@@ -88,9 +88,10 @@
 **Goal**: Diagnose failures and compare finite profiles while keeping judges private.
 **Independent test**: Controlled case runs, deliberately wrong semantic claim with valid citation, pending-human/not-run, isolated grading and profile comparison.
 
-- [ ] T013 [US4] Define versioned case/report schemas, 36-case development/regression inventory and explicit fixture profiles in eval/questions/types.ts and eval/questions/cases.ts with tests/runtime/contract/questions.test.ts.
+- [X] T013 [US4] Define versioned case/report schemas, 36-case development/regression inventory and explicit fixture profiles in eval/questions/types.ts and eval/questions/cases.ts with tests/runtime/contract/questions.test.ts.
   - **Dependencies**: T002.
   - **Acceptance**: Categories/counts/size distribution, retrieval resource profile and report fields from evaluation contract; no plaintext held-out material claimed private; separate evaluator-only input required.
+  - **Evidence**: Independent merger `/root/merger`, registered `rag-eval-merger`, accepted `c187040d7b5440d4bc4b7746014a4b5b3cc5a9b0` on 2026-11-27. Focused source/fresh emitted contract suites passed 65/65 each; independent public-boundary probes passed 8/8 each, including actual fixture digest/span checks at all three size bands, exact profile limits, rubric isolation and report configuration/revision/turn binding. An isolated digest-binding fault failed its intended assertions; restored baseline passed 5/5 and live source remained unchanged. Local verdict: `.agent-work/2026-11-27/rag-evaluation-harness/merger/T013-c187040d-verdict.json`. Source/controlled evidence only; live/held-out/quality acceptance and successor tasks remain separate gates.
 - [ ] T014 [US4] Implement isolated case driver, metadata-only diagnostics and configured sanitized result artifacts in eval/questions/runner.ts with tests/runtime/integration/question-evaluation.test.ts.
   - **Dependencies**: T013, T012.
   - **Acceptance**: Case/model/config/repo bindings; no grading data to model; compliant artifact policy required; canary logs tests; controlled vs live tiers explicit; unsupported live prerequisites not-run.
