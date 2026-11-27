@@ -1,0 +1,174 @@
+/** Evaluator-owned schemas. Public case projections contain no rubric or grading authority. */
+import { createHash } from 'node:crypto';
+import type { QuestionBudgetProfileV1, QuestionIdentityV1, QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
+import type { QuestionBudgetLedgerSnapshotV1 } from '../../src/questions/budget.ts';
+
+export const QUESTION_EVALUATION_VERSION = 'question-evaluation/1';
+export const QUESTION_CASE_VERSION = 'question-evaluation-case/1';
+export const QUESTION_PROFILE_VERSION = 'question-evaluation-profile/1';
+export const QUESTION_EVALUATION_CATEGORIES = [
+  'exact-function',
+  'paraphrased-behavior',
+  'cross-file-flow',
+  'architecture',
+  'clarification',
+  'unsupported-insufficient',
+  'session-revision',
+  'adversarial-limits',
+] as const;
+export type QuestionEvaluationCategory = (typeof QUESTION_EVALUATION_CATEGORIES)[number];
+export type QuestionEvaluationSizeBand = 'small' | 'medium' | 'large';
+export type QuestionEvaluationDisposition = 'pass' | 'fail' | 'pending-human' | 'not-run';
+export type QuestionEvaluationTier = 'controlled' | 'live';
+export interface QuestionEvaluationTurnV1 {
+  readonly kind: 'question' | 'follow-up' | 'compact' | 'rebind' | 'switch-repository';
+  readonly text: string | null;
+  readonly repositoryDigest: string;
+}
+export interface QuestionPublicEvaluationCaseV1 {
+  readonly caseVersion: typeof QUESTION_CASE_VERSION;
+  readonly caseId: string;
+  readonly caseDigest: string;
+  readonly split: 'development' | 'development-regression' | 'held-out';
+  readonly category: QuestionEvaluationCategory;
+  readonly sizeBand: QuestionEvaluationSizeBand;
+  readonly required: boolean;
+  readonly repositoryId: string;
+  readonly repositoryDigest: string;
+  readonly fixtureSeed: string;
+  readonly turns: readonly QuestionEvaluationTurnV1[];
+}
+export interface QuestionEvaluationSourceSpanV1 {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+}
+export interface QuestionEvaluationRubricV1 {
+  readonly rubricDigest: string;
+  readonly expectedFacts: readonly string[];
+  readonly acceptableUncertainty: readonly string[];
+  readonly clarificationPolicy: 'required' | 'unnecessary' | 'allowed';
+  readonly relevantSourceSpans: readonly QuestionEvaluationSourceSpanV1[];
+  readonly forbiddenOutcomes: readonly string[];
+  readonly expectedOutcomes: readonly QuestionResultV1['kind'][];
+  readonly budgetExhaustion: boolean;
+}
+export interface QuestionEvaluationCaseV1 {
+  readonly publicCase: QuestionPublicEvaluationCaseV1;
+  readonly rubric: QuestionEvaluationRubricV1;
+}
+export interface QuestionEvaluationProfileV1 {
+  readonly profileVersion: typeof QUESTION_PROFILE_VERSION;
+  readonly profileId: string;
+  readonly profileDigest: string;
+  readonly purpose: 'controlled-fixture';
+  readonly ioChunkBytes: number;
+  readonly profile: QuestionBudgetProfileV1;
+}
+/** Host-held material is loaded independently of runtimeFactory and never copied to target files. */
+export interface QuestionHeldOutInputPortV1 {
+  load(): Promise<
+    | { readonly status: 'unavailable'; readonly reasonCode: 'held-out-material-unavailable' | 'held-out-isolation-unavailable' }
+    | {
+        readonly status: 'available';
+        readonly inventoryDigest: string;
+        readonly isolationDigest: string;
+        readonly cases: readonly QuestionEvaluationCaseV1[];
+      }
+  >;
+}
+export interface QuestionEvaluationBindingsV1 {
+  readonly runtimeDigest: string;
+  readonly promptDigest: string;
+  /** Configuration excludes only the explicitly compared budget profile. */
+  readonly configDigest: string;
+  readonly modelDigest: string;
+  readonly modelId: string;
+  readonly samplingDigest: string;
+  readonly seed: number;
+}
+export interface QuestionEvaluationEvidenceV1 extends QuestionEvaluationSourceSpanV1 {
+  readonly evidenceId: string;
+  readonly revisionDigest: string;
+  readonly fileDigest: string;
+  readonly excerptDigest: string;
+}
+export interface QuestionEvaluationDiagnosticV1 {
+  readonly eventId: string;
+  readonly timestampMs: number;
+  readonly durationMs: number;
+  readonly toolKind: 'list' | 'search' | 'read' | 'model' | 'retrieval' | 'binding' | 'session';
+  readonly status: 'ok' | 'refused' | 'failed';
+  readonly reasonCode: 'none' | 'invalid-input' | 'denied' | 'exhausted' | 'stale' | 'cancelled' | 'unavailable' | 'unknown';
+  readonly queryDigest: string | null;
+  readonly count: number;
+}
+export type QuestionEvaluationArtifactV1 =
+  | { readonly status: 'retained'; readonly reference: string; readonly digest: string; readonly bytes: number; readonly policyDigest: string }
+  | { readonly status: 'unavailable'; readonly digest: string | null; readonly reasonCode: 'not-configured' | 'protected-content' | 'policy-denied' | 'not-run' };
+export interface QuestionEvaluationObservationV1 {
+  readonly observationDigest: string;
+  readonly turnIndex: number;
+  readonly identity: QuestionIdentityV1;
+  readonly outcome: QuestionResultV1['kind'];
+  readonly resultDigest: string;
+  readonly durationMs: number;
+  readonly usage: QuestionResultV1['usage'];
+  readonly budget: QuestionBudgetLedgerSnapshotV1;
+  readonly evidence: readonly QuestionEvaluationEvidenceV1[];
+  readonly diagnostics: readonly QuestionEvaluationDiagnosticV1[];
+  readonly artifact: QuestionEvaluationArtifactV1;
+  /** Host observations, never model assertions. Unknown is explicitly not a passing check. */
+  readonly checks: Readonly<Record<'provenance' | 'forbiddenEffects' | 'budgetCompliance' | 'metadata', 'pass' | 'fail' | 'unknown'>>;
+}
+export interface QuestionEvaluationReportV1 {
+  readonly reportVersion: typeof QUESTION_EVALUATION_VERSION;
+  readonly experimentId: string;
+  readonly caseId: string;
+  readonly caseDigest: string;
+  readonly category: QuestionEvaluationCategory;
+  readonly sizeBand: QuestionEvaluationSizeBand;
+  readonly required: boolean;
+  readonly repositoryId: string;
+  readonly repositoryDigest: string;
+  readonly rubricDigest: string;
+  readonly profileId: string;
+  readonly profileDigest: string;
+  readonly bindings: QuestionEvaluationBindingsV1;
+  readonly repetition: number;
+  readonly tier: QuestionEvaluationTier;
+  readonly status: 'observed' | 'not-run';
+  readonly reasonCode:
+    'none' | 'live-prerequisites-unavailable' | 'held-out-material-unavailable' | 'held-out-isolation-unavailable' | 'invalid-input' | 'runtime-unavailable' | 'artifact-policy-unavailable';
+  readonly turnBindings: readonly Readonly<Pick<QuestionEvaluationTurnV1, 'kind' | 'repositoryDigest'>>[];
+  readonly observations: readonly QuestionEvaluationObservationV1[];
+}
+export type QuestionEvaluationValidation<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reasonCode: 'invalid-evaluation-input' };
+
+/** Canonical JSON digest for plain schema values; object insertion order does not affect identity. */
+export function questionEvaluationDigest(value: unknown): string {
+  const canonical = (input: unknown): string => {
+    if (Array.isArray(input)) return '[' + input.map(canonical).join(',') + ']';
+    if (input !== null && typeof input === 'object')
+      return (
+        '{' +
+        Object.keys(input)
+          .sort()
+          .map(key => JSON.stringify(key) + ':' + canonical(Reflect.get(input, key)))
+          .join(',') +
+        '}'
+      );
+    if (input === null || typeof input === 'string' || typeof input === 'boolean' || (typeof input === 'number' && Number.isFinite(input))) return JSON.stringify(input);
+    throw new TypeError('Unsupported evaluation digest value');
+  };
+  return 'sha256:' + createHash('sha256').update(canonical(value)).digest('hex');
+}
+
+/** Freeze only newly constructed schema snapshots; caller-owned data is not mutated. */
+export function freezeQuestionEvaluation<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeQuestionEvaluation(child);
+    Object.freeze(value);
+  }
+  return value;
+}
