@@ -35,8 +35,12 @@ export interface QuestionComparisonRow {
   readonly semanticQuality: QuestionEvaluationDisposition | null;
   readonly sourceDiscovery: QuestionSourceDiscoveryV1 | null;
   readonly latencyMs: number | null;
+  /** Directional totals require at most one call per run and matching settled billable deltas.
+   * Known cumulative settled billables/cost remain available when directional totals are partial.
+   */
   readonly usage: {
-    readonly status: 'complete' | 'unavailable';
+    readonly status: 'complete' | 'partial' | 'unavailable';
+    readonly reasonCode: 'verified-run-deltas' | 'directional-totals-unavailable' | 'accounting-unavailable' | 'not-observed';
     readonly inputTokens: number | null;
     readonly outputTokens: number | null;
     readonly billableTokens: number | null;
@@ -64,7 +68,8 @@ export interface QuestionComparison {
   readonly aggregation: {
     readonly denominator: 'selected-case-profile-repetition';
     readonly counters: 'last-cumulative-snapshot-per-session-task';
-    readonly usage: 'sum-complete-run-usage-otherwise-unavailable';
+    readonly usage: 'sum-wire-usage-only-when-run-ledger-deltas-prove-completeness';
+    readonly settledUsage: 'last-cumulative-task-ledgers-when-accounting-known';
     readonly latency: 'sum-observed-turn-durations';
   };
 }

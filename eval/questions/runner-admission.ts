@@ -20,7 +20,7 @@ export function evaluationRecord(value: unknown, required: readonly string[], op
   return Object.fromEntries(Object.entries(entries).map(([key, item]) => [key, item.value]));
 }
 /** Copies plain data using descriptors, so validation never invokes borrowed accessors. */
-export function snapshotQuestionEvaluationData(input: unknown): unknown {
+export function snapshotQuestionEvaluationData(input: unknown, omitUndefinedObjectValues = false): unknown {
   const seen = new WeakSet<object>();
   let count = 0;
   let bytes = 0;
@@ -45,7 +45,11 @@ export function snapshotQuestionEvaluationData(input: unknown): unknown {
       });
     } else {
       const record = evaluationRecord(value, [], Object.keys(value));
-      result = Object.fromEntries(Object.entries(record).map(([key, child]) => [key, copy(child, depth + 1)]));
+      result = Object.fromEntries(
+        Object.entries(record)
+          .filter(([, child]) => !omitUndefinedObjectValues || child !== undefined)
+          .map(([key, child]) => [key, copy(child, depth + 1)]),
+      );
     }
     seen.delete(value);
     return result;
@@ -185,7 +189,22 @@ export async function admitQuestionArtifactRoots(policy: QuestionEvaluationArtif
   return { target, artifact };
 }
 export function evaluationPayloadProtected(input: unknown, canaries: readonly string[]): boolean {
-  const text = JSON.stringify(input);
+  // The driver deliberately omits its diagnostic callback using an undefined object field.
+  const snapshot = snapshotQuestionEvaluationData(input, true);
+  let bytes = 0;
+  const matches = (value: string): boolean => {
+    bytes += Buffer.byteLength(value);
+    requireEvaluation(bytes <= 2097152);
+    return canaries.some(canary => value.includes(canary));
+  };
+  const protectedCanary = (value: unknown): boolean => {
+    if (typeof value === 'string') return matches(value);
+    if (value === null || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, child]) => matches(key) || protectedCanary(child));
+  };
+  // Snapshot descriptors first; JSON escaping must not hide a canary in a decoded string or key.
+  if (protectedCanary(snapshot)) return true;
+  const text = JSON.stringify(snapshot);
   requireEvaluation(typeof text === 'string');
   return containsProtectedContent(text) || canaries.some(canary => text.includes(canary));
 }

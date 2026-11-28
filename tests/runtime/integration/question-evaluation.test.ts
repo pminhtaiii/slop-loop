@@ -100,6 +100,7 @@ import type { QuestionIndexGenerationV1, SourceSnapshotV1, QuestionModelDecision
 async function graphRuntime(
   context: QuestionEvaluationFactoryContext,
   observed: { sessions: string[]; tasks: string[]; dispose: number; model: number; factoryPayloads: string[] },
+  wireUsage?: { readonly inputTokens: number; readonly outputTokens: number },
 ): Promise<QuestionEvaluationRuntime> {
   observed.sessions.push(context.sessionId);
   observed.factoryPayloads.push(JSON.stringify(context));
@@ -221,7 +222,7 @@ async function graphRuntime(
                   limitations: [],
                 };
               }
-              return { decision, usage: { status: 'complete', inputTokens: compiled.inputTokens, outputTokens: 20 } };
+              return { decision, usage: { status: 'complete', ...(wireUsage ?? { inputTokens: compiled.inputTokens, outputTokens: 20 }) } };
             },
           },
         },
@@ -777,4 +778,117 @@ test('evaluation refuses protected runtime workspace and switched repository ide
     assert.equal(counts.runs, 0);
     assert.equal(counts.disposed, 1);
   }
+});
+
+test('evaluation rejects escaped configured canaries before factory or artifact sink effects', async () => {
+  for (const canary of ['EVALUATOR"PRIVATE', 'EVALUATOR\\PRIVATE', 'EVALUATOR\nPRIVATE']) {
+    const options = baseOptions();
+    const { caseDigest, ...caseBody } = options.publicCase;
+    assert.ok(caseDigest);
+    const changedBody = { ...caseBody, turns: caseBody.turns.map((turn, index) => (index === 0 ? { ...turn, text: canary } : turn)) };
+    const publicCase = { ...changedBody, caseDigest: digest(changedBody) };
+    let factories = 0,
+      sinks = 0;
+    const result = await runQuestionEvaluation({
+      ...options,
+      publicCase,
+      runtimeFactory: async () => {
+        factories++;
+        throw new Error('Protected question must never reach a factory');
+      },
+      evaluatorPorts: {
+        ...options.evaluatorPorts,
+        caseDefinition: { ...options.evaluatorPorts.caseDefinition, publicCase },
+        canaries: [canary],
+        retain: async () => {
+          sinks++;
+        },
+      },
+    });
+    assert.deepEqual(result, { ok: false, reasonCode: 'invalid-input' });
+    assert.equal(factories, 0);
+    assert.equal(sinks, 0);
+  }
+});
+
+test('evaluation prevents escaped configured canaries from reaching an actual artifact sink', async () => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'question-artifact-escaped-'));
+  const policyBody = { mode: 'retain-sanitized', root: artifactRoot, access: 'evaluator-only', maxBytes: 16384, retentionMs: 3600000, cleanup: 'operator-managed' };
+  const artifactPolicy = { ...policyBody, policyDigest: digest(policyBody) };
+  try {
+    for (const canary of ['EVALUATOR"PRIVATE', 'EVALUATOR\\PRIVATE', 'EVALUATOR\nPRIVATE']) {
+      const counts = { runs: 0, disposed: 0 },
+        retained: unknown[] = [];
+      const result = await runQuestionEvaluation({
+        ...baseOptions(),
+        runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+          const runtime = await tinyRuntime(context, counts);
+          return {
+            ...runtime,
+            async run(request: Parameters<typeof runtime.run>[0], bounded: Parameters<typeof runtime.run>[1]) {
+              const run = await runtime.run(request, bounded);
+              assert.equal(run.result.kind, 'insufficient-evidence');
+              return { ...run, result: { ...run.result, explanation: canary } };
+            },
+          };
+        },
+        evaluatorPorts: {
+          ...baseOptions().evaluatorPorts,
+          artifactPolicy,
+          canaries: [canary],
+          async retain(request: QuestionEvaluationArtifactRequest) {
+            retained.push(request.result);
+            return { reference: 'safe-artifact', digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
+          },
+        },
+      });
+      assert.ok(result.ok);
+      assert.equal(result.report.observations[0]?.outcome, 'failed');
+      for (const payload of [...retained, result]) assert.equal(JSON.stringify(payload).includes(JSON.stringify(canary).slice(1, -1)), false);
+      assert.equal(counts.runs, 1);
+      assert.equal(counts.disposed, 1);
+    }
+  } finally {
+    await rm(artifactRoot, { recursive: true, force: true });
+  }
+});
+
+import { compareQuestionEvaluations } from '../../../eval/questions/compare.ts';
+
+test('evaluation comparison keeps two-call graph directional usage partial while preserving settled billables', async () => {
+  const options = baseOptions(),
+    observed = { sessions: [] as string[], tasks: [] as string[], dispose: 0, model: 0, factoryPayloads: [] as string[] };
+  const evaluated = await runQuestionEvaluation({ ...options, runtimeFactory: (context: QuestionEvaluationFactoryContext) => graphRuntime(context, observed, { inputTokens: 10, outputTokens: 2 }) });
+  assert.ok(evaluated.ok);
+  assert.equal(evaluated.report.observations[0]?.outcome, 'answered');
+  assert.equal(observed.model, 2);
+  assert.equal(evaluated.report.observations[0]?.budget.consumed.billableTokens, 24);
+  assert.deepEqual(evaluated.report.observations[0]?.usage, { status: 'complete', inputTokens: 10, outputTokens: 2 });
+  const body = { experimentId: options.experimentId, tier: options.tier, bindings, cases: [options.evaluatorPorts.caseDefinition], profiles: [options.profile], repetitions: [1] };
+  const result = await compareQuestionEvaluations({ selection: { ...body, selectionDigest: digest(body) }, reports: [evaluated.report], grades: [] });
+  assert.ok(result.ok);
+  assert.equal(result.comparison.rows[0]?.usage.status, 'partial');
+  assert.equal(result.comparison.rows[0]?.usage.reasonCode, 'directional-totals-unavailable');
+  assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
+  assert.equal(result.comparison.rows[0]?.usage.outputTokens, null);
+  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 24);
+  assert.equal(result.comparison.rows[0]?.usage.costMicros, 0);
+  assert.equal(result.comparison.rows[0]?.reservations?.billableTokens, 0);
+});
+
+import { evaluationPayloadProtected } from '../../../eval/questions/runner-admission.ts';
+
+test('evaluation protection scans escaped keys without invoking borrowed accessors', () => {
+  for (const canary of ['EVALUATOR"PRIVATE', 'EVALUATOR\\PRIVATE', 'EVALUATOR\nPRIVATE']) assert.equal(evaluationPayloadProtected({ [canary]: 'value' }, [canary]), true);
+  let reads = 0;
+  const borrowed = Object.defineProperty({}, 'value', {
+    enumerable: true,
+    get() {
+      reads++;
+      return 'private';
+    },
+  });
+  assert.throws(() => evaluationPayloadProtected(borrowed, ['private']), TypeError);
+  assert.equal(reads, 0);
+  assert.throws(() => evaluationPayloadProtected({ ['x'.repeat(2097153)]: 'value' }, []), TypeError);
 });

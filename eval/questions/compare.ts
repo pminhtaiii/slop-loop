@@ -180,7 +180,8 @@ export async function compareQuestionEvaluations(input: unknown): Promise<Questi
         aggregation: {
           denominator: 'selected-case-profile-repetition',
           counters: 'last-cumulative-snapshot-per-session-task',
-          usage: 'sum-complete-run-usage-otherwise-unavailable',
+          usage: 'sum-wire-usage-only-when-run-ledger-deltas-prove-completeness',
+          settledUsage: 'last-cumulative-task-ledgers-when-accounting-known',
           latency: 'sum-observed-turn-durations',
         },
       }),
@@ -199,7 +200,16 @@ function makeRow(
 ): QuestionComparisonRow {
   const observed = report?.status === 'observed' && report.observations.length > 0;
   const finalTasks = new Map<string, QuestionEvaluationReportV1['observations'][number]>();
-  for (const obs of report?.observations ?? []) finalTasks.set(JSON.stringify([obs.identity.sessionId, obs.identity.taskId]), obs);
+  let directionalComplete = true;
+  for (const obs of report?.observations ?? []) {
+    const taskKey = JSON.stringify([obs.identity.sessionId, obs.identity.taskId]);
+    const previous = finalTasks.get(taskKey);
+    const modelCalls = obs.budget.consumed.modelCalls - (previous?.budget.consumed.modelCalls ?? 0);
+    const billableTokens = obs.budget.consumed.billableTokens - (previous?.budget.consumed.billableTokens ?? 0);
+    // Terminal wire usage can describe only the last response of a multi-call run.
+    if (obs.usage.status !== 'complete' || modelCalls < 0 || modelCalls > 1 || billableTokens < 0 || obs.usage.inputTokens + obs.usage.outputTokens !== billableTokens) directionalComplete = false;
+    finalTasks.set(taskKey, obs);
+  }
   const counters = emptyCounters(),
     reservations = emptyCounters();
   for (const obs of finalTasks.values())
@@ -207,10 +217,8 @@ function makeRow(
       counters[field] += obs.budget.consumed[field];
       reservations[field] += obs.budget.reserved[field];
     }
-  const complete =
-    observed &&
-    report.observations.every(obs => obs.usage.status === 'complete') &&
-    [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
+  const accountingKnown = observed && [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
+  const complete = accountingKnown && directionalComplete;
   const sumUsage = (field: 'inputTokens' | 'outputTokens') => (report?.observations ?? []).reduce((total, obs) => total + (obs.usage.status === 'complete' ? obs.usage[field] : 0), 0);
   const dimensions = grade?.dimensions ?? baseline?.dimensions ?? null;
   const reasons = dimensions
@@ -236,11 +244,12 @@ function makeRow(
     sourceDiscovery: grade?.sourceDiscovery ?? baseline?.sourceDiscovery ?? null,
     latencyMs: observed ? report.observations.reduce((total, obs) => total + obs.durationMs, 0) : null,
     usage: {
-      status: complete ? 'complete' : 'unavailable',
+      status: complete ? 'complete' : accountingKnown ? 'partial' : 'unavailable',
+      reasonCode: complete ? 'verified-run-deltas' : accountingKnown ? 'directional-totals-unavailable' : observed ? 'accounting-unavailable' : 'not-observed',
       inputTokens: complete ? sumUsage('inputTokens') : null,
       outputTokens: complete ? sumUsage('outputTokens') : null,
-      billableTokens: complete ? counters.billableTokens : null,
-      costMicros: complete ? counters.costMicros : null,
+      billableTokens: accountingKnown ? counters.billableTokens : null,
+      costMicros: accountingKnown ? counters.costMicros : null,
     },
     counters: observed ? counters : null,
     reservations: observed ? reservations : null,

@@ -211,6 +211,9 @@ test('comparison reports mixed dispositions over the pinned grid with each repet
   assert.equal(result.comparison.rows[0]?.semanticQuality, 'pass');
   assert.equal(result.comparison.rows[0]?.sourceDiscovery?.numerator, 0);
   assert.equal(result.comparison.rows[0]?.usage.inputTokens, 1);
+  assert.equal(result.comparison.rows[0]?.usage.outputTokens, 1);
+  assert.equal(result.comparison.rows[0]?.usage.status, 'complete');
+  assert.equal(result.comparison.rows[0]?.usage.reasonCode, 'verified-run-deltas');
   assert.equal(result.comparison.rows[0]?.usage.billableTokens, 2);
   assert.equal(result.comparison.rows[0]?.usage.costMicros, 0);
   assert.equal(result.comparison.rows.find(row => row.disposition === 'not-run')?.latencyMs, null);
@@ -366,6 +369,9 @@ test('comparison uses final task ledgers across compaction and keeps unknown usa
   assert.equal(compared.comparison.rows[0]?.counters?.summaryOperations, 1);
   assert.equal(compared.comparison.rows[0]?.usage.billableTokens, 4);
   assert.equal(compared.comparison.rows[0]?.usage.inputTokens, 2);
+  assert.equal(compared.comparison.rows[0]?.usage.outputTokens, 2);
+  assert.equal(compared.comparison.rows[0]?.usage.status, 'complete');
+  assert.equal(compared.comparison.rows[0]?.usage.reasonCode, 'verified-run-deltas');
   const unknownCase = selectedCase('unsupported-01'),
     unknown = await runAndGrade(unknownCase, p, 1, 'unknown');
   const unavailable = await compareQuestionEvaluations({ selection: pin([unknownCase], [p], [1, 2]), reports: [unknown.report], grades: [unknown.grade] });
@@ -434,4 +440,24 @@ test('comparison refuses repository identity drift within a pinned case', async 
   assert.ok(_second);
   Object.assign(secondObservation, { observationDigest: digest(secondBody) });
   assert.deepEqual(await compareQuestionEvaluations({ selection: pin([c], [p]), reports: [fixture.report, second], grades: [] }), { ok: false, reasonCode: 'invalid-input' });
+});
+
+test('comparison keeps directional totals partial when one-call terminal wire totals disagree with settled deltas', async () => {
+  const c = selectedCase('unsupported-01'),
+    p = selectedProfile(),
+    fixture = await runAndGrade(c, p, 1);
+  const report = structuredClone(fixture.report),
+    observation = report.observations[0];
+  assert.ok(observation);
+  Object.assign(observation, { usage: { status: 'complete', inputTokens: 1, outputTokens: 0 } });
+  const { observationDigest, ...body } = observation;
+  assert.ok(observationDigest);
+  Object.assign(observation, { observationDigest: digest(body) });
+  const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [] });
+  assert.ok(result.ok);
+  assert.equal(result.comparison.rows[0]?.usage.status, 'partial');
+  assert.equal(result.comparison.rows[0]?.usage.reasonCode, 'directional-totals-unavailable');
+  assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
+  assert.equal(result.comparison.rows[0]?.usage.outputTokens, null);
+  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 2);
 });

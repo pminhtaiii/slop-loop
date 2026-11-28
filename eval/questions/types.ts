@@ -113,6 +113,10 @@ export interface QuestionEvaluationObservationV1 {
   readonly outcome: QuestionResultV1['kind'];
   readonly resultDigest: string;
   readonly durationMs: number;
+  /** Terminal result wire usage, which may describe only the last model response of this run.
+   * The cumulative task ledger is authoritative for settled billables; directional run totals
+   * require independent completeness evidence and cannot be inferred from this field alone.
+   */
   readonly usage: QuestionResultV1['usage'];
   readonly budget: QuestionBudgetLedgerSnapshotV1;
   readonly evidence: readonly QuestionEvaluationEvidenceV1[];
