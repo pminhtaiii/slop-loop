@@ -2,7 +2,7 @@
 
 See [architecture.md](architecture.md) for runtime authority and flow.
 
-The controlled evaluator in `eval/questions/` provides 36 cases, finite profiles, isolated sessions, sanitized artifacts, bound grading and profile comparisons. Rubrics stay evaluator-side; live quality and T024–T026 remain gated.
+The controlled evaluator in `eval/questions/` provides 36 cases, finite profiles, isolated sessions, sanitized artifacts, bound grading and profile comparisons. Token breakdowns may be partial. Rubrics stay evaluator-side; live quality and T024–T026 remain gated.
 
 UC-02 index checks use disposable on-disk SQLite with controlled embedding and repository ports. They exercise incremental refresh, atomic publication, explicit reopen admission, vector reuse, interruption, revocation and finite resources through the public index boundary. These local-store observations do not establish real embedding quality, Recall@5, graph delivery or durable question-session recovery; the [retrieval contract](../specs/008-retrieval-augmented-generation/contracts/retrieval.md) and task ledger keep those scopes separate.
 
