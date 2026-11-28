@@ -452,6 +452,7 @@ function createMockReviewerAdmissionResolver(statePort: MemoryStatePortV02) {
     const contextDigest = reviewerContextDigest(task, diff.diff, [], state.repositoryRevisionDigest, {
       runId: state.runId,
       expectedTaskStateVersion: state.stateVersion,
+      clarification: state.clarification,
     });
     if (contextDigest === null) return undefined;
     const request = createTestProviderRequest({
@@ -1578,6 +1579,28 @@ test('Mock route delivers only after baseline, owner-settled patch, current chec
   assert.equal(staleD0Setup.repositoryPort.patches.length, 1);
   assert.equal(staleD0Run.reviewerCalls, 0);
 
+  for (const keepOrdinary of [false, true]) {
+    const bounded = createTestSetup({ contextualApprovalIssuer: true, initialReviewStatus: 'findings' });
+    const originalReview = bounded.reviewerPort.review.bind(bounded.reviewerPort);
+    bounded.reviewerPort.review = async (...args) => {
+      const result = await originalReview(...args);
+      const ordinary = result.findings[0];
+      assert.ok(ordinary);
+      const file = `${('a'.repeat(64) + '/').repeat(8)}x.py`;
+      assert.equal(Buffer.byteLength(file), 524);
+      return { ...result, findings: [{ ...ordinary, file }, ...(keepOrdinary ? [ordinary] : [])] };
+    };
+    const repaired = await runPassingMockRoute(bounded);
+    assert.equal(repaired.reviewerCalls, 1);
+    assert.equal(repaired.result.state?.node, 'Repair');
+    assert.equal(repaired.result.state.nextAction, 'repair-review-findings');
+    assert.equal(repaired.result.state.reviewFindings?.truncated, true);
+    assert.deepEqual(
+      repaired.result.state.reviewFindings?.findings.map(item => item.file),
+      keepOrdinary ? ['src/calculator.py'] : [],
+    );
+  }
+
   const openClaimSetup = createTestSetup({ contextualApprovalIssuer: true });
   let concurrentResult: Awaited<ReturnType<typeof runUC03Graph>> | undefined;
   await runPassingMockRoute(openClaimSetup, undefined, undefined, undefined, async (current, rerun, reviewerCalls) => {
@@ -2361,4 +2384,64 @@ test('production runner refuses a real-labeled reviewer without canonical accoun
   assert.equal(result.state, null);
   assert.ok(result.reasons.some(reason => reason.includes('canonical accounted model ingress')));
   assert.equal(calls, 0);
+});
+
+test('Route identifies a bounded approval deadline without exposing exception text', async () => {
+  const { ApprovalServiceError } = await import('../../../src/approvals/service.ts');
+  const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+  statePort.getUnderlying().transition = async () => {
+    const error = new ApprovalServiceError('unavailable', 'approval-operation-deadline-exceeded');
+    error.message = 'MARKER_SECRET_APPROVAL_EXCEPTION';
+    throw error;
+  };
+  const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+  assert.equal(result.outcome, 'INCOMPLETE');
+  assert.ok(result.diagnostic?.limitations.includes('Thrown error class: ApprovalServiceError; code: approval-operation-deadline-exceeded'));
+  assert.equal(result.diagnostic?.component, 'approval');
+  assert.equal(result.diagnostic?.reasonCode, 'approval-operation-deadline-exceeded');
+  assert.equal(result.diagnostic?.attributionConfidence, 'observed');
+  assert.equal(result.diagnostic?.effects, 'unknown');
+  assert.doesNotMatch(JSON.stringify(result), /MARKER_SECRET_APPROVAL_EXCEPTION/u);
+});
+
+test('Route keeps unknown approval codes on the generic thrown-route fallback', async () => {
+  const { ApprovalServiceError } = await import('../../../src/approvals/service.ts');
+  const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+  statePort.getUnderlying().transition = async () => {
+    throw new ApprovalServiceError('unavailable', 'MARKER_SECRET_UNKNOWN_APPROVAL_CODE');
+  };
+  const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+  assert.equal(result.diagnostic?.component, 'workflow');
+  assert.equal(result.diagnostic?.reasonCode, 'unconfirmed-owner-transition');
+  assert.equal(result.diagnostic?.attributionConfidence, 'unknown');
+  assert.doesNotMatch(JSON.stringify(result), /MARKER_SECRET_UNKNOWN_APPROVAL_CODE/u);
+});
+
+test('Route classifies bounded project errors and omits unsafe codes and plain Error messages', async () => {
+  class OwnerTransitionError extends Error {
+    readonly code: string;
+    constructor(code: string) {
+      super('DO_NOT_RETAIN_MESSAGE https://private.invalid/payload');
+      this.code = code;
+    }
+  }
+  const constructorless = [null, undefined].map(constructor => Object.defineProperty(new Error('DO_NOT_RETAIN_MESSAGE'), 'constructor', { value: constructor }));
+  for (const [error, expected] of [
+    ...constructorless.map(error => [error, 'Thrown error class: unknown'] as const),
+    [new OwnerTransitionError('owner-state-conflict'), 'Thrown error class: OwnerTransitionError; code: owner-state-conflict'],
+    [new OwnerTransitionError('https://private.invalid/DO_NOT_RETAIN_CODE'), 'Thrown error class: OwnerTransitionError'],
+    [new Error('DO_NOT_RETAIN_MESSAGE'), 'Thrown error class: unknown'],
+  ] as const) {
+    const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+    await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+    statePort.getUnderlying().transition = async () => {
+      throw error;
+    };
+    const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+    assert.equal(result.diagnostic?.reasonCode, 'unconfirmed-owner-transition');
+    assert.ok(result.diagnostic?.limitations.includes(expected));
+    assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RETAIN|private\.invalid/u);
+  }
 });
