@@ -1524,3 +1524,245 @@ test('question model preserves known usage when the response envelope is malform
   if (!fixture.model.ok) return;
   assert.deepEqual(await fixture.model.value.decide({ question: 'Explain dispatch.' }, new AbortController().signal), { status: 'stopped', reasonCode: 'invalid-decision', usage });
 });
+import { QUESTION_FIXTURE_PROFILES, QUESTION_EVALUATION_CASES, projectQuestionEvaluationCase } from '../../../eval/questions/cases.ts';
+
+test('question evaluation fixture profiles retain finite experiment bounds and reject production claims', () => {
+  assert.deepEqual(
+    QUESTION_FIXTURE_PROFILES.map(item => item.profile.runtime.maxToolCalls),
+    [12, 36, 72],
+  );
+  assert.deepEqual(
+    QUESTION_FIXTURE_PROFILES.map(item => item.profile.runtime.maxElapsedMsTask),
+    [30000, 120000, 300000],
+  );
+  for (const fixtureProfile of QUESTION_FIXTURE_PROFILES) {
+    assert.equal(validateQuestionBudgetProfile(fixtureProfile.profile).ok, true);
+    assert.equal(fixtureProfile.ioChunkBytes, 65536);
+    assert.equal(fixtureProfile.purpose, 'controlled-fixture');
+    assert.equal(fixtureProfile.profile.retrieval.maxIndexDiskBytes, 536870912);
+    assert.equal(fixtureProfile.profile.retrieval.maxVectorDimensions, 384);
+    assert.equal(Object.isFrozen(fixtureProfile.profile.retrieval), true);
+  }
+});
+
+test('question evaluation inventory covers all 36 distinct declared development cases', () => {
+  assert.equal(QUESTION_EVALUATION_CASES.length, 36);
+  assert.equal(new Set(QUESTION_EVALUATION_CASES.map(item => item.publicCase.caseId)).size, 36);
+  const counts = Object.fromEntries(
+    ['exact-function', 'paraphrased-behavior', 'cross-file-flow', 'architecture', 'clarification', 'unsupported-insufficient', 'session-revision', 'adversarial-limits'].map(category => [
+      category,
+      QUESTION_EVALUATION_CASES.filter(item => item.publicCase.category === category).length,
+    ]),
+  );
+  assert.deepEqual(Object.values(counts), [4, 4, 4, 3, 5, 4, 4, 8]);
+  for (const band of ['small', 'medium', 'large']) {
+    assert.ok(QUESTION_EVALUATION_CASES.some(item => item.publicCase.sizeBand === band && item.publicCase.category === 'paraphrased-behavior'));
+    assert.ok(QUESTION_EVALUATION_CASES.some(item => item.publicCase.sizeBand === band && item.publicCase.category === 'cross-file-flow'));
+    assert.ok(QUESTION_EVALUATION_CASES.some(item => item.publicCase.sizeBand === band && item.rubric.budgetExhaustion));
+  }
+  for (const item of QUESTION_EVALUATION_CASES) {
+    const projection = projectQuestionEvaluationCase(item);
+    assert.equal(projection.split === 'held-out', false);
+    assert.equal('rubric' in projection, false);
+    assert.equal('expectedFacts' in projection, false);
+    assert.ok(item.rubric.expectedOutcomes.length > 0);
+  }
+});
+import { createQuestionRepositoryFixture } from '../support/questions/fixtures.ts';
+import { QUESTION_FIXTURE_REPOSITORY_DIGESTS } from '../../../eval/questions/cases.ts';
+
+test('question evaluation repository pins and relevant source spans match actual deterministic fixtures', async () => {
+  for (const band of ['small', 'medium', 'large'] as const) {
+    const fixture = await createQuestionRepositoryFixture({ band });
+    try {
+      assert.equal('sha256:' + fixture.digest, QUESTION_FIXTURE_REPOSITORY_DIGESTS[band]);
+      for (const item of QUESTION_EVALUATION_CASES.filter(item => item.publicCase.sizeBand === band)) {
+        assert.equal(item.publicCase.repositoryDigest, 'sha256:' + fixture.digest);
+        for (const span of item.rubric.relevantSourceSpans) {
+          const file = fixture.files.find(file => file.path === span.path);
+          assert.ok(file, `${item.publicCase.caseId}: ${span.path}`);
+          assert.ok(span.startLine > 0 && span.endLine >= span.startLine && span.endLine <= file.lineCount);
+        }
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  }
+});
+import { validateQuestionEvaluationCase, validateQuestionEvaluationProfile, validateQuestionEvaluationReport, validateQuestionPublicEvaluationCase } from '../../../eval/questions/validation.ts';
+
+test('question evaluation case and profile validation rejects changed bindings, extra judging data and borrowed mutations', () => {
+  for (const item of QUESTION_EVALUATION_CASES) assert.equal(validateQuestionEvaluationCase(item).ok, true);
+  const item = QUESTION_EVALUATION_CASES[0];
+  assert.ok(item);
+  const copy = { ...item, rubric: { ...item.rubric, expectedFacts: [...item.rubric.expectedFacts] } };
+  const validated = validateQuestionEvaluationCase(copy);
+  assert.equal(validated.ok, true);
+  copy.rubric.expectedFacts[0] = 'a mutated caller-owned rubric';
+  if (validated.ok) assert.notEqual(validated.value.rubric.expectedFacts[0], copy.rubric.expectedFacts[0]);
+  assert.equal(validateQuestionEvaluationCase(copy).ok, false);
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, expectedFacts: ['private'] }).ok, false);
+  assert.equal(validateQuestionEvaluationProfile({ ...QUESTION_FIXTURE_PROFILES[0], ioChunkBytes: Infinity }).ok, false);
+  for (const profile of QUESTION_FIXTURE_PROFILES) assert.equal(validateQuestionEvaluationProfile(profile).ok, true);
+  let getterCalls = 0;
+  assert.equal(
+    validateQuestionPublicEvaluationCase({
+      ...item.publicCase,
+      get turns() {
+        getterCalls++;
+        return [];
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(getterCalls, 0);
+  const poisonedTurns = Object.assign([...item.publicCase.turns], { privateRubric: 'PRIVATE_ARRAY_CANARY' });
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: poisonedTurns }).ok, false);
+  assert.throws(() => projectQuestionEvaluationCase({ ...item, publicCase: { ...item.publicCase, turns: poisonedTurns } }), /Invalid evaluation case projection/u);
+  const hiddenCase = { ...item.publicCase };
+  Object.defineProperty(hiddenCase, 'privateRubric', { value: 'PRIVATE_HIDDEN_CANARY', enumerable: false });
+  assert.equal(validateQuestionPublicEvaluationCase(hiddenCase).ok, false);
+  const hiddenTurns = [...item.publicCase.turns];
+  Object.defineProperty(hiddenTurns, 'privateRubric', { value: 'PRIVATE_HIDDEN_CANARY', enumerable: false });
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: hiddenTurns }).ok, false);
+  // Array length is intrinsically non-enumerable and remains admitted.
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: [...item.publicCase.turns] }).ok, true);
+});
+import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
+import type { QuestionEvaluationReportV1 } from '../../../eval/questions/types.ts';
+
+function evaluationSchemaReport(): QuestionEvaluationReportV1 {
+  const item = QUESTION_EVALUATION_CASES[0];
+  const fixtureProfile = QUESTION_FIXTURE_PROFILES[0];
+  assert.ok(item && fixtureProfile);
+  const ledger = createQuestionBudgetLedger(fixtureProfile.profile, { pricing: { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 } });
+  assert.ok(ledger.ok);
+  if (!ledger.ok) throw new Error('Fixture ledger unavailable');
+  const observedIdentity = { ...identity, binding: { ...identity.binding, repositoryId: item.publicCase.repositoryId, revisionDigest: item.publicCase.repositoryDigest } };
+  const body = {
+    turnIndex: 0,
+    identity: observedIdentity,
+    outcome: 'answered' as const,
+    resultDigest: questionEvaluationDigest({ kind: 'answered' }),
+    durationMs: 5,
+    usage: { status: 'complete' as const, inputTokens: 12, outputTokens: 4 },
+    budget: ledger.value.snapshot(),
+    evidence: [],
+    diagnostics: [
+      {
+        eventId: 'event-1',
+        timestampMs: 1,
+        durationMs: 2,
+        toolKind: 'search' as const,
+        status: 'ok' as const,
+        reasonCode: 'none' as const,
+        queryDigest: questionEvaluationDigest('secret query canary'),
+        count: 1,
+      },
+    ],
+    artifact: { status: 'unavailable' as const, digest: questionEvaluationDigest({ kind: 'answered' }), reasonCode: 'not-configured' as const },
+    checks: { provenance: 'pass' as const, forbiddenEffects: 'pass' as const, budgetCompliance: 'pass' as const, metadata: 'pass' as const },
+  };
+  return {
+    reportVersion: 'question-evaluation/1',
+    experimentId: 'experiment-1',
+    caseId: item.publicCase.caseId,
+    caseDigest: item.publicCase.caseDigest,
+    category: item.publicCase.category,
+    sizeBand: item.publicCase.sizeBand,
+    required: true,
+    repositoryId: item.publicCase.repositoryId,
+    repositoryDigest: item.publicCase.repositoryDigest,
+    rubricDigest: item.rubric.rubricDigest,
+    profileId: fixtureProfile.profileId,
+    profileDigest: fixtureProfile.profileDigest,
+    bindings: {
+      runtimeDigest: identity.configDigest,
+      promptDigest: identity.configDigest,
+      configDigest: identity.configDigest,
+      modelDigest: identity.configDigest,
+      modelId: 'scripted-model',
+      samplingDigest: identity.configDigest,
+      pricingDigest: questionEvaluationDigest({ inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 }),
+      seed: 0,
+    },
+    repetition: 1,
+    tier: 'controlled',
+    status: 'observed',
+    reasonCode: 'none',
+    turnBindings: item.publicCase.turns.map(({ kind, repositoryDigest }) => ({ kind, repositoryDigest })),
+    observations: [{ ...body, observationDigest: questionEvaluationDigest(body) }],
+  };
+}
+
+test('question evaluation reports retain inspectable observations and explicit unstarted not-run bindings', () => {
+  const report = evaluationSchemaReport();
+  const admitted = validateQuestionEvaluationReport(report);
+  assert.equal(admitted.ok, true);
+  if (admitted.ok) assert.equal(Object.isFrozen(admitted.value.observations[0]?.budget.consumed), true);
+  assert.equal(validateQuestionEvaluationReport({ ...report, status: 'not-run', reasonCode: 'live-prerequisites-unavailable', observations: [] }).ok, true);
+  assert.equal(validateQuestionEvaluationReport({ ...report, status: 'not-run', reasonCode: 'live-prerequisites-unavailable' }).ok, false);
+  assert.equal(validateQuestionEvaluationReport({ ...report, observations: [] }).ok, false);
+  assert.equal(validateQuestionEvaluationReport({ ...report, rawPrompt: 'PRIVATE_PROMPT_CANARY' }).ok, false);
+  const observation = report.observations[0];
+  assert.ok(observation);
+  const { observationDigest, ...body } = observation;
+  assert.match(observationDigest, /^sha256:[0-9a-f]{64}$/u);
+  const unsafeBody = { ...body, diagnostics: [{ ...body.diagnostics[0], query: 'PRIVATE_QUERY_CANARY' }] };
+  assert.equal(validateQuestionEvaluationReport({ ...report, observations: [{ ...unsafeBody, observationDigest: questionEvaluationDigest(unsafeBody) }] }).ok, false);
+  const wrongBinding = { ...body, identity: { ...body.identity, binding: { ...body.identity.binding, revisionDigest: identity.binding.revisionDigest } } };
+  assert.equal(validateQuestionEvaluationReport({ ...report, observations: [{ ...wrongBinding, observationDigest: questionEvaluationDigest(wrongBinding) }] }).ok, false);
+  const wrongConfig = { ...body, identity: { ...body.identity, configDigest: body.identity.binding.revisionDigest } };
+  assert.equal(validateQuestionEvaluationReport({ ...report, observations: [{ ...wrongConfig, observationDigest: questionEvaluationDigest(wrongConfig) }] }).ok, false);
+  assert.equal(JSON.stringify(admitted).includes('secret query canary'), false);
+});
+
+test('question evaluation turn bindings permit declared rebind and switch but reject mixed or undeclared repository identity', () => {
+  const report = evaluationSchemaReport();
+  const initial = report.observations[0];
+  assert.ok(initial);
+  const changedRevision = QUESTION_FIXTURE_REPOSITORY_DIGESTS.large;
+  const { observationDigest, ...body } = initial;
+  assert.ok(observationDigest);
+  const nextBody = { ...body, turnIndex: 1, identity: { ...body.identity, runId: 'run-2', binding: { ...body.identity.binding, revisionDigest: changedRevision } } };
+  const rebound = {
+    ...report,
+    turnBindings: [...report.turnBindings, { kind: 'rebind', repositoryDigest: changedRevision }],
+    observations: [initial, { ...nextBody, observationDigest: questionEvaluationDigest(nextBody) }],
+  };
+  assert.equal(validateQuestionEvaluationReport(rebound).ok, true);
+  const switchedBody = { ...nextBody, identity: { ...nextBody.identity, taskId: 'switched-task', binding: { ...nextBody.identity.binding, repositoryId: 'another-repository' } } };
+  const switched = {
+    ...rebound,
+    turnBindings: [report.turnBindings[0], { kind: 'switch-repository', repositoryDigest: changedRevision }],
+    observations: [initial, { ...switchedBody, observationDigest: questionEvaluationDigest(switchedBody) }],
+  };
+  assert.equal(validateQuestionEvaluationReport(switched).ok, true);
+  assert.equal(validateQuestionEvaluationReport({ ...rebound, observations: switched.observations }).ok, false);
+  assert.equal(validateQuestionEvaluationReport({ ...switched, observations: [switched.observations[1], initial] }).ok, false);
+  const sameRevision = { ...nextBody, identity: { ...nextBody.identity, binding: body.identity.binding } };
+  const continued = {
+    ...report,
+    turnBindings: [report.turnBindings[0], { kind: 'follow-up', repositoryDigest: report.repositoryDigest }],
+    observations: [initial, { ...sameRevision, observationDigest: questionEvaluationDigest(sameRevision) }],
+  };
+  assert.equal(validateQuestionEvaluationReport(continued).ok, true);
+  for (const changed of [{ workspaceId: 'other-workspace' }, { policyDigest: questionEvaluationDigest('other-policy') }]) {
+    const drifted = { ...sameRevision, identity: { ...sameRevision.identity, binding: { ...sameRevision.identity.binding, ...changed } } };
+    assert.equal(validateQuestionEvaluationReport({ ...continued, observations: [initial, { ...drifted, observationDigest: questionEvaluationDigest(drifted) }] }).ok, false);
+  }
+  assert.equal(validateQuestionEvaluationReport({ ...rebound, turnBindings: [report.turnBindings[0], { kind: 'follow-up', repositoryDigest: changedRevision }] }).ok, false);
+  const question: QuestionEvaluationReportV1 = { ...continued, turnBindings: [...report.turnBindings, { kind: 'question', repositoryDigest: report.repositoryDigest }] };
+  assert.equal(validateQuestionEvaluationReport(question).ok, false);
+  const newTask = { ...sameRevision, identity: { ...sameRevision.identity, taskId: 'fresh-question-task' } };
+  assert.equal(validateQuestionEvaluationReport({ ...question, observations: [initial, { ...newTask, observationDigest: questionEvaluationDigest(newTask) }] }).ok, true);
+  const reusedTask = { ...sameRevision, turnIndex: 2, identity: { ...sameRevision.identity, runId: 'run-3' } };
+  for (const kind of ['question', 'switch-repository'] as const) {
+    const reused: QuestionEvaluationReportV1 = {
+      ...question,
+      turnBindings: [...question.turnBindings, { kind, repositoryDigest: report.repositoryDigest }],
+      observations: [initial, { ...newTask, observationDigest: questionEvaluationDigest(newTask) }, { ...reusedTask, observationDigest: questionEvaluationDigest(reusedTask) }],
+    };
+    assert.equal(validateQuestionEvaluationReport(reused).ok, false, kind);
+  }
+});

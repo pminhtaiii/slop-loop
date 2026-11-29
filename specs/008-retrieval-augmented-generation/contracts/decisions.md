@@ -1,5 +1,11 @@
 # Scope and authorization decisions
 
+## 2026-11-27 — T013–T016 controlled evaluation implementation release
+
+The user explicitly requested T013–T016 in the canonical task ledger and selected `feat/rag-evaluation-harness`. Execute T013, T014, T015 and T016 in dependency order, retaining T002 and T012 as accepted prerequisites. This release covers versioned evaluation cases/reports and finite fixture profiles, the isolated case driver and sanitized artifacts, deterministic grading with bound semantic/human adjudication, and profile comparisons at source/controlled-test tier. The approved task and evaluation contract boundaries define the public verification seams.
+
+T017 onward, T024 absence delivery, T025 retrieval scoring, T026 embedding measurements, live provider/owner composition, held-out material admission, real-model quality, production defaults, durable sessions and protected-branch merging retain their separate gates. Missing live prerequisites remain not-run. Contributor integration, independent verification/review and paired publication follow the existing workflow.
+
 ## 2026-11-12 — Planning release
 
 Authority: user conversation and [ADR-0008](../../../docs/adr/0008-read-only-target-repository-questions.md). Confirmed: read-only questions over a separate selected Python repo; existing tools with match-centered evidence/ranged reads; no BM25/semantic index; citations; configurable budgets selected experimentally; clarification evaluation; active-session follow-ups, one repo/investigation, no restart recovery; deterministic and human semantic judging. User requested coordinator-authored planning and independent review sub-agents using the coordinator's inherited model, not Luna.
