@@ -250,7 +250,7 @@ function observation(input: unknown, report: Record<string, unknown>): void {
     requireValue(item['outcome'] === 'not-found');
     const receipt = validateQuestionAbsenceReceipt(item['absenceReceipt']);
     requireValue(receipt.ok && questionEvaluationDigest(receipt.value.binding) === questionEvaluationDigest(identity.value.binding));
-  } else if (item['absenceReceipt'] === null) {
+  } else {
     requireValue(item['outcome'] !== 'not-found');
   }
   matchingDigest(item, 'observationDigest');

@@ -1107,6 +1107,7 @@ test('evaluation comparison keeps two-call graph directional usage partial while
 });
 
 import { evaluationPayloadProtected } from '../../../eval/questions/runner-admission.ts';
+import { validateQuestionEvaluationReport } from '../../../eval/questions/validation.ts';
 
 test('evaluation protection scans escaped keys without invoking borrowed accessors', () => {
   for (const canary of ['EVALUATOR"PRIVATE', 'EVALUATOR\\PRIVATE', 'EVALUATOR\nPRIVATE']) assert.equal(evaluationPayloadProtected({ [canary]: 'value' }, [canary]), true);
@@ -1132,4 +1133,16 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   assert.ok(obs);
   assert.equal(obs.retrieval?.status, 'empty');
   assert.equal(obs.evidence[0]?.path, 'src/orders/api.py');
+
+  // Omitted (undefined) or null absenceReceipt is rejected when outcome is not-found
+  const { observationDigest: _ignored, ...obsBody } = obs;
+  void _ignored;
+  const missingReceiptObs = { ...obsBody, outcome: 'not-found' as const };
+  assert.equal(
+    validateQuestionEvaluationReport({
+      ...evaluated.report,
+      observations: [{ ...missingReceiptObs, observationDigest: digest(missingReceiptObs) }],
+    }).ok,
+    false,
+  );
 });

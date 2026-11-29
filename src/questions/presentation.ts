@@ -101,7 +101,7 @@ export function renderValidatedQuestionNotFound(receipt: QuestionAbsenceReceiptV
   return 'không tìm thấy trong repo\nScope: ' + scope + '\nExplanation: ' + escapeMarkdownText(clean);
 }
 
-function safeConversationText(input: string): string | undefined {
+export function safeConversationText(input: string): string | undefined {
   const clean = input
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, ' ')
     .replace(/\s+/gu, ' ')

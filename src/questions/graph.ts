@@ -17,7 +17,7 @@ import { createQuestionModelPort, type QuestionModelOutcomeV1 } from './model.ts
 import { withRetrievalControl } from './retrieval-control.ts';
 import { createQuestionRetrieval } from './retrieval.ts';
 import { sameBinding } from './retrieval-admission.ts';
-import { createQuestionConversationNodes } from './graph-outcomes.ts';
+import { createQuestionConversationNodes, hasValidStaticAbsenceConfig } from './graph-outcomes.ts';
 import { admitInvestigationBinding, budgetStop, definitionHint, investigateQuestionTool, investigationRepository, questionStop, repositoryStop } from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
@@ -60,11 +60,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
   const preparedContinuation = prepareQuestionContinuation(options.continuation, identity.value, profile.value);
   if (!preparedContinuation) return { ok: false, reasonCode: 'invalid-config' };
   const continuation = preparedContinuation;
-  if (
-    options.staticLookup !== undefined &&
-    (typeof options.staticLookup !== 'string' || !options.staticLookup.trim() || hasQuestionControlCharacters(options.staticLookup) || containsProtectedContent(options.staticLookup))
-  )
-    return { ok: false, reasonCode: 'invalid-config' };
+  if (!hasValidStaticAbsenceConfig(options, snapshot.value, profile.value)) return { ok: false, reasonCode: 'invalid-config' };
   const config: QuestionInvestigationConfiguration = Object.freeze({
     ...options,
     identity: identity.value,

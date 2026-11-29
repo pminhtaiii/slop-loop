@@ -1,11 +1,34 @@
 /** Conversation terminal nodes: budgeted clarification, registry-validated partial knowledge, and host-verified absence. */
-import type { QuestionClosedOutcomeV1, QuestionModelDecisionV1, QuestionResultV1, QuestionUsageV1 } from '../contracts/questions/contracts.ts';
+import type { QuestionBudgetProfileV1, QuestionClosedOutcomeV1, QuestionModelDecisionV1, QuestionResultV1, QuestionUsageV1, SourceSnapshotV1 } from '../contracts/questions/contracts.ts';
+import { isCanonicalRelativePath } from '../contracts/questions/validation/shared.ts';
+import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionEvidenceRegistryV1 } from './evidence.ts';
 import { questionStop, repositoryStop } from './graph-investigation.ts';
-import type { QuestionInvestigationConfiguration } from './graph-types.ts';
-import { presentQuestionClarification, presentQuestionInsufficientEvidence, presentQuestionNotFound } from './presentation.ts';
+import type { QuestionInvestigationConfiguration, QuestionInvestigationOptions } from './graph-types.ts';
+import { presentQuestionClarification, presentQuestionInsufficientEvidence, presentQuestionNotFound, safeConversationText } from './presentation.ts';
+import { hasQuestionControlCharacters } from './question-text.ts';
 import type { QuestionRetrieval } from './retrieval.ts';
+
+/** Validates static-lookup and canonical scope host options before constructing investigation retrieval. */
+export function hasValidStaticAbsenceConfig(options: Pick<QuestionInvestigationOptions, 'staticLookup' | 'scope'>, snapshot: SourceSnapshotV1, profile: QuestionBudgetProfileV1): boolean {
+  if (
+    options.staticLookup !== undefined &&
+    (typeof options.staticLookup !== 'string' || !options.staticLookup.trim() || hasQuestionControlCharacters(options.staticLookup) || containsProtectedContent(options.staticLookup))
+  )
+    return false;
+  if (options.scope !== undefined) {
+    const manifestPaths = new Set(snapshot.manifest.map(entry => entry.path));
+    if (
+      !Array.isArray(options.scope) ||
+      options.scope.length === 0 ||
+      options.scope.length > profile.retrieval.maxFiles ||
+      options.scope.some((path, i) => typeof path !== 'string' || !isCanonicalRelativePath(path) || !manifestPaths.has(path) || (i > 0 && path <= (options.scope?.[i - 1] ?? '')))
+    )
+      return false;
+  }
+  return true;
+}
 
 interface ConversationState {
   readonly decision: QuestionModelDecisionV1 | null;
@@ -76,7 +99,9 @@ export function createQuestionConversationNodes(
       const before = stop();
       if (before) return close(before, state);
       if (state.decision?.kind !== 'absence') return close(questionStop('invalid-decision'), state);
+      if (state.usage.status === 'unknown') return close(questionStop('invalid-usage'), state);
       const decision = state.decision;
+      if (!safeConversationText(decision.explanation)) return close(questionStop('protected-content'), state);
       const proved = await source.proveAbsence(control);
       const afterProve = stop(proved.status !== 'ok' && proved.status !== 'insufficient' ? repositoryStop(proved) : undefined);
       if (afterProve) return close(afterProve, state);
@@ -90,10 +115,7 @@ export function createQuestionConversationNodes(
         return { result: presentQuestionInsufficientEvidence(config.identity, state.usage, explanation, config.profile.runtime.maxFinalBytes) };
       }
       if (proved.status !== 'ok') return close(repositoryStop(proved), state);
-      const fresh = await source.validateAbsence(proved.receipt, control);
-      const afterFresh = stop(fresh.status !== 'ok' ? repositoryStop(fresh) : undefined);
-      if (afterFresh) return close(afterFresh, state);
-      if (fresh.status !== 'ok') return close(repositoryStop(fresh), state);
+      // source.proveAbsence already confirmed current freshness inside one final-validation reservation before issuing receipt.
       return {
         result: presentQuestionNotFound(config.identity, state.usage, proved.receipt, decision.explanation, config.profile.runtime.maxFinalBytes),
       };

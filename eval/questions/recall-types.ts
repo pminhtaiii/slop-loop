@@ -28,6 +28,7 @@ export interface ScoreRetrievalTurnInput {
   readonly turnIndex?: number | undefined;
   readonly corpus?: RetrievalCorpusRevision | undefined;
   readonly refreshEvidence?: unknown;
+  readonly countTokens?: RetrievalPassageTokenCounter | undefined;
 }
 
 export interface RetrievalGoldMatchDetail {
@@ -87,6 +88,14 @@ export interface RetrievalLanguageCoverage {
   readonly macroRecallAt5: number | null;
 }
 
+export interface RetrievalScenarioCoverage {
+  readonly family: QuestionRetrievalScenarioFamily;
+  readonly totalCases: number;
+  readonly positiveCases: number;
+  readonly requiredCases: number;
+  readonly macroRecallAt5: number | null;
+}
+
 export interface RetrievalRepetitionEvaluation {
   readonly repetition: number;
   readonly positiveCount: number;
@@ -99,6 +108,7 @@ export interface RetrievalRepetitionEvaluation {
   readonly missingOrFailedRequired: readonly string[];
   readonly accepted: boolean;
   readonly familyGates: readonly RetrievalFamilyGateSummary[];
+  readonly scenarioCoverage: readonly RetrievalScenarioCoverage[];
   readonly languageCoverage: readonly RetrievalLanguageCoverage[];
   readonly caseScores: readonly QuestionRetrievalTurnScore[];
 }

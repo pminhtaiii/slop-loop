@@ -42,6 +42,16 @@
 | `en` | `7` | `6` | `1` | `0.8333333333333334` |
 | `vi` | `5` | `4` | `1` | `1` |
 
+### Scenario Coverage Including Optional Cases (Per Repetition `1`, `2`, `3`)
+
+| Scenario Family | Total Cases | Positive Cases | Required Cases | Unrounded Macro Recall@5 |
+| --- | --- | --- | --- | --- |
+| `exact-function-location` | `3` | `3` | `3` | `1` |
+| `cross-file-call-flow` | `3` | `3` | `2` | `0.6666666666666666` |
+| `run-or-config-guidance` | `2` | `2` | `2` | `1` |
+| `absent-functionality` | `2` | `0` | `2` | `null` |
+| `post-edit-question` | `2` | `2` | `2` | `1` |
+
 ### Mandatory Scenario-Family Gates (Identical Across Repetitions `1`, `2`, `3`)
 
 | Scenario Family | Required Passed / Count | Gate Passed | Failing Cases |
@@ -71,16 +81,17 @@
 
 ## Persistence, Restart, Refresh & Long-Definition Checks
 
-- **Initial v1 SQLite Index Sync (`generation-6348ee02-1b8e-47f6-ba86-47b3d11826fe`)**: `8` files indexed (`docs/architecture.md`, `pyproject.toml`, `src/late_definition.py`, `src/orders/api.py`, `src/orders/legacy.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`), `19` vector writes.
+- **Initial v1 SQLite Index Sync (`generation-5903ed19-b495-4459-9414-07404f8acb57`)**: `8` files indexed (`docs/architecture.md`, `pyproject.toml`, `src/late_definition.py`, `src/orders/api.py`, `src/orders/legacy.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`), `19` vector writes.
 - **Physical Restart on Unchanged v1**: `v1RestartVectorWrites: 0`, `v1RestartReusedChunks: 19`, zero corpus passage embeddings executed.
-- **Incremental Edit/Add/Delete Refresh (`v1` -> `v2`, `generation-d5d258df-4c37-4a3c-b8f7-f3062f5ab663`)**:
+- **Incremental Edit/Add/Delete Refresh (`v1` -> `v2`, `generation-fecacf43-7ace-4dbe-9358-a7c2fa3c0de8`)**:
   - `unchangedPaths` (`6` files reused, `reusedChunks: 10`): `docs/architecture.md`, `pyproject.toml`, `src/orders/api.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`
   - `embeddedPaths` (`vectorWrites: 9`): `src/late_definition.py` (modified), `src/orders/audit.py` (added)
   - `deletedPaths`: `src/orders/legacy.py`
 - **Physical Restart on Unchanged v2**: `v2RestartVectorWrites: 0`, `v2RestartReusedChunks: 19`, zero corpus passage embeddings executed.
 - **Interrupted Refresh Recovery**: Cancelled update returned `interruptedStatus: cancelled`; reopening on the intact v2 generation returned `reopenAfterInterruptStatus: ok` with zero re-embeddings.
-- **Long Definition (`> 60` lines) Split & Guarded Continuation**: 125-line Python definition split into `3` chunks (`[86, 125]`, `[1, 42]`, `[43, 85]`), produced `rankedCount: 3`, resolved to `outcome: answered`.
-- **Single Query Embedding Charge per Run**: Total `trackedQueryEmbeds: 37` across `3 × 12 = 36` benchmark runs plus `1` long-definition run.
+- **Long Definition (`> 60` lines) Split & Guarded Continuation**: 125-line Python definition split into `3` chunks (`[86, 125]`, `[1, 42]`, `[43, 85]`), produced `rankedCount: 3`, resolved to `outcome: answered` under `medium` profile.
+- **Long Definition Incomplete Under Tight Limits**: Re-running the same 125-line split definition with `maxToolCalls: 4` returned explicit incomplete `outcome: budget-exhausted` (`reasonCode: tool-limit`) with `frozenRankingUnchanged: true` (identical top-3 chunk IDs and line coordinates).
+- **Single Query Embedding Charge per Run**: Total `trackedQueryEmbeds: 38` across `3 × 12 = 36` benchmark runs plus `2` long-definition runs.
 
 ## Remaining Gated Scope
 

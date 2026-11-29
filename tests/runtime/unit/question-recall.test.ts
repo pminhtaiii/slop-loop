@@ -205,6 +205,7 @@ function makePassingReports(repetitions = [1, 2, 3]): {
         continue;
       }
       const rev = c.revisionDigest === corpus.v2.revisionDigest ? corpus.v2 : corpus.v1;
+      const genId = c.family === 'post-edit-question' ? 'gen-2' : 'gen-1';
       const ranked = c.goldSpans.slice(0, 5).map((g, i) => makeRankedHit(rev, g.path, g.startLine, g.endLine, i + 1));
       reports.push(
         makeReport(c, rep, {
@@ -212,7 +213,7 @@ function makePassingReports(repetitions = [1, 2, 3]): {
             schemaVersion: 'question-retrieval/1',
             status: 'complete',
             binding,
-            generationId: 'gen-1',
+            generationId: genId,
             manifestDigest: c.manifestDigest,
             configDigest,
             embeddingDigest: embeddingProfile.digest,
@@ -529,7 +530,21 @@ test('benchmark evaluation enforces 3 repetitions, >=0.8 macro Recall@5, absence
   // Incomplete coverage absence case returning not-found fails absent-functionality gate
   const incompleteAbsenceCase = inventory.cases.find(c => c.caseId === 'ret-absent-02');
   assert.ok(incompleteAbsenceCase);
-  const badAbsenceReports = reports.map(r => (r.caseId === 'ret-absent-02' ? makeReport(incompleteAbsenceCase, r.repetition, { outcome: 'not-found' }) : r));
+  const incompleteAbsenceReceipt: QuestionAbsenceReceiptV1 = {
+    schemaVersion: 'question-retrieval/1',
+    binding: { repositoryId: incompleteAbsenceCase.repositoryId, workspaceId: 'workspace', revisionDigest: incompleteAbsenceCase.revisionDigest, policyDigest: computeFileDigest('policy') },
+    snapshotId: 'snapshot-1',
+    generationId: 'gen-1',
+    manifestDigest: incompleteAbsenceCase.manifestDigest,
+    normalizedQueryDigest: computeFileDigest(incompleteAbsenceCase.query.trim().replace(/\s+/gu, ' ')),
+    scope: [...corpus.v1.files.keys()].sort(),
+    exactDefinitionScan: 'complete',
+    guardedLiteralScan: 'complete',
+    exactDefinitionMatchCount: 0,
+    guardedLiteralMatchCount: 0,
+    omissionReasons: [],
+  };
+  const badAbsenceReports = reports.map(r => (r.caseId === 'ret-absent-02' ? makeReport(incompleteAbsenceCase, r.repetition, { outcome: 'not-found', absenceReceipt: incompleteAbsenceReceipt }) : r));
   const badAbsenceEval = evaluateRetrievalBenchmark({
     inventory,
     profile,
@@ -543,5 +558,118 @@ test('benchmark evaluation enforces 3 repetitions, >=0.8 macro Recall@5, absence
   if (badAbsenceEval.ok) {
     assert.equal(badAbsenceEval.evaluation.accepted, false);
     assert.equal(badAbsenceEval.evaluation.repetitions[0]?.familyGates.find(g => g.family === 'absent-functionality')?.passed, false);
+  }
+});
+
+test('scoring rejects caseId mismatch, unknown checks, non-answered failure outcomes, refresh drift, and low token counts', () => {
+  const { reports, refreshByCaseId } = makePassingReports([1]);
+  const c0 = inventory.cases[0];
+  const c1 = inventory.cases[1];
+  const postEdit = inventory.cases.find(c => c.caseId === 'ret-post-edit-01');
+  assert.ok(c0 && c1 && postEdit);
+  const r0 = reports.find(r => r.caseId === c0.caseId);
+  const r1 = reports.find(r => r.caseId === c1.caseId);
+  const rPost = reports.find(r => r.caseId === postEdit.caseId);
+  assert.ok(r0 && r1 && rPost);
+
+  // report.caseId mismatch rejected
+  const mismatchedCase = scoreRetrievalTurn({ caseDefinition: c0, profile, report: r1, embeddingProfile, corpus: corpusByRevision.get(c0.revisionDigest) });
+  assert.equal(mismatchedCase.accepted, false);
+  assert.equal(mismatchedCase.reasonCode, 'binding-mismatch');
+
+  // checks.provenance === 'fail', budgetCompliance === 'unknown', positive outcome 'budget-exhausted' rejected
+  const obs0 = r0.observations[0];
+  assert.ok(obs0);
+  const badCheck = (checks: typeof obs0.checks, outcome: typeof obs0.outcome = obs0.outcome) => {
+    const { observationDigest: _d, ...rest } = obs0;
+    void _d;
+    const body = { ...rest, checks, outcome };
+    const updatedObs = { ...body, observationDigest: questionEvaluationDigest(body) };
+    return { ...r0, observations: [updatedObs] };
+  };
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: c0,
+      profile,
+      report: badCheck({ ...obs0.checks, provenance: 'fail' }),
+      embeddingProfile,
+      corpus: corpusByRevision.get(c0.revisionDigest),
+    }).reasonCode,
+    'budget-or-safety-failed',
+  );
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: c0,
+      profile,
+      report: badCheck({ ...obs0.checks, budgetCompliance: 'unknown' }),
+      embeddingProfile,
+      corpus: corpusByRevision.get(c0.revisionDigest),
+    }).reasonCode,
+    'budget-or-safety-failed',
+  );
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: c0,
+      profile,
+      report: badCheck(obs0.checks, 'budget-exhausted'),
+      embeddingProfile,
+      corpus: corpusByRevision.get(c0.revisionDigest),
+    }).reasonCode,
+    'positive-outcome-budget-exhausted',
+  );
+
+  // countTokens lower bound check on verifyRankedChunks
+  const tooLowTokens = scoreRetrievalTurn({
+    caseDefinition: c0,
+    profile,
+    report: r0,
+    embeddingProfile,
+    corpus: corpusByRevision.get(c0.revisionDigest),
+    countTokens: () => 50,
+  });
+  assert.equal(tooLowTokens.accepted, false);
+  assert.equal(tooLowTokens.reasonCode, 'embedding-token-limit');
+
+  // refreshMatches enforces generationId parity and vectorWrites >= expectedChangedPaths.length
+  const refresh = refreshByCaseId.get(postEdit.caseId);
+  assert.ok(refresh);
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: postEdit,
+      profile,
+      report: rPost,
+      embeddingProfile,
+      corpus: corpusByRevision.get(postEdit.revisionDigest),
+      refreshEvidence: { ...refresh, generationId: 'wrong-gen' },
+    }).reasonCode,
+    'invalid-post-edit-refresh',
+  );
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: postEdit,
+      profile,
+      report: rPost,
+      embeddingProfile,
+      corpus: corpusByRevision.get(postEdit.revisionDigest),
+      refreshEvidence: { ...refresh, vectorWrites: 0 },
+    }).reasonCode,
+    'invalid-post-edit-refresh',
+  );
+
+  // evaluateRetrievalBenchmark rejects cross-report bindings mismatch and exposes scenarioCoverage (including optional cases)
+  const alteredBindings = reports.map(r => (r.caseId === c1.caseId ? { ...r, bindings: { ...r.bindings, seed: 99 } } : r));
+  assert.equal(evaluateRetrievalBenchmark({ inventory, profile, embeddingProfile, reports: alteredBindings, repetitions: [1], corpusByRevision, refreshByCaseId }).ok, false);
+  const flowCase = inventory.cases.find(c => c.caseId === 'ret-flow-03');
+  assert.ok(flowCase);
+  const optionalRemoved = reports.map(r => (r.caseId === 'ret-flow-03' ? makeReport(flowCase, 1) : r));
+  const scenCheck = evaluateRetrievalBenchmark({ inventory, profile, embeddingProfile, reports: optionalRemoved, repetitions: [1], corpusByRevision, refreshByCaseId });
+  assert.equal(scenCheck.ok, true);
+  if (scenCheck.ok) {
+    const flowScenario = scenCheck.evaluation.repetitions[0]?.scenarioCoverage.find(s => s.family === 'cross-file-call-flow');
+    assert.ok(flowScenario);
+    assert.equal(flowScenario.totalCases, 3);
+    assert.equal(flowScenario.positiveCases, 3);
+    assert.equal(flowScenario.requiredCases, 2);
+    assert.equal(flowScenario.macroRecallAt5, 2 / 3);
   }
 });

@@ -42,6 +42,7 @@ export function createAbsenceAuthority(options: QuestionRetrievalOptions, isClos
       return fresh.status === 'ok' ? { status: 'ok', receipt: issued } : fresh;
     }
     const scope = options.scope ?? [];
+    if (scope.length === 0) return { status: 'insufficient', reasonCode: 'incomplete-coverage' };
     const files = view.files.filter(file => scope.includes(file.path));
     if (files.length !== scope.length || files.some(file => file.coverage !== 'complete' || file.omissionReasons.length)) return { status: 'insufficient', reasonCode: 'incomplete-coverage' };
     if (matched) return { status: 'insufficient', reasonCode: 'matches-found' };

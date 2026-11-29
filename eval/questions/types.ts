@@ -9,7 +9,8 @@ export const QUESTION_PROFILE_VERSION = 'question-evaluation-profile/1';
 export const QUESTION_RETRIEVAL_BENCHMARK_VERSION = 'question-retrieval-benchmark/1';
 export const QUESTION_RETRIEVAL_SCENARIO_FAMILIES = ['exact-function-location', 'cross-file-call-flow', 'run-or-config-guidance', 'absent-functionality', 'post-edit-question'] as const;
 export type QuestionRetrievalScenarioFamily = (typeof QUESTION_RETRIEVAL_SCENARIO_FAMILIES)[number];
-export type QuestionRetrievalLanguage = 'en' | 'vi';
+export const QUESTION_RETRIEVAL_LANGUAGES = ['en', 'vi'] as const;
+export type QuestionRetrievalLanguage = (typeof QUESTION_RETRIEVAL_LANGUAGES)[number];
 export const QUESTION_EVALUATION_CATEGORIES = [
   'exact-function',
   'paraphrased-behavior',

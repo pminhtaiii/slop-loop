@@ -5,7 +5,7 @@ import { isCanonicalRelativePath, MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_N
 import { computeFileDigest, containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest, lineArray } from '../../src/foundation/question-repository-primitives.ts';
 import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
-import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, QUESTION_RETRIEVAL_SCENARIO_FAMILIES, questionEvaluationDigest } from './types.ts';
+import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, QUESTION_RETRIEVAL_LANGUAGES, QUESTION_RETRIEVAL_SCENARIO_FAMILIES, questionEvaluationDigest } from './types.ts';
 import type {
   QuestionEvaluationProfileV1,
   QuestionEvaluationValidation,
@@ -13,6 +13,7 @@ import type {
   QuestionIndexRefreshEvidenceV1,
   QuestionRetrievalBenchmarkCaseV1,
   QuestionRetrievalBenchmarkInventoryV1,
+  QuestionRetrievalLanguage,
   QuestionRetrievalPostEditSpecV1,
   QuestionRetrievalScenarioFamily,
 } from './types.ts';
@@ -75,6 +76,13 @@ export function validateEmbeddingSpec(input: unknown): RetrievalEmbeddingProfile
   };
 }
 
+function extractNormalizedExcerpt(content: string, startLine: number, endLine: number): { readonly excerpt: string; readonly bytes: number } | undefined {
+  const lines = lineArray(content.replace(/\r\n/gu, '\n'));
+  if (endLine > lines.length) return undefined;
+  const excerpt = lines.slice(startLine - 1, endLine).join('\n');
+  return { excerpt, bytes: Buffer.byteLength(excerpt, 'utf8') };
+}
+
 function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>, countTokens?: RetrievalPassageTokenCounter): QuestionGoldSpanV1 {
   const record = evaluationRecord(input, ['revisionDigest', 'path', 'fileDigest', 'startLine', 'endLine', 'requiredForFamily']);
   const revisionDigest = validateDigestValue(record['revisionDigest']);
@@ -90,13 +98,10 @@ function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRe
     requireCheck(corpus);
     const file = corpus.files.get(path);
     requireCheck(file && file.originalByteDigest === fileDigest && !containsProtectedContent(file.content));
-    const lines = lineArray(file.content.replace(/\r\n/gu, '\n'));
-    requireCheck(endLine <= lines.length);
-    const excerpt = lines.slice(startLine - 1, endLine).join('\n');
-    const bytes = Buffer.byteLength(excerpt, 'utf8');
-    requireCheck(bytes > 0 && bytes <= MAX_QUESTION_CHUNK_NORMALIZED_BYTES);
+    const sliced = extractNormalizedExcerpt(file.content, startLine, endLine);
+    requireCheck(sliced && sliced.bytes > 0 && sliced.bytes <= MAX_QUESTION_CHUNK_NORMALIZED_BYTES);
     if (countTokens) {
-      const tokens = countTokens({ kind: 'passage', text: JSON.stringify({ path, startLine, endLine, symbol: null, excerpt }) });
+      const tokens = countTokens({ kind: 'passage', text: JSON.stringify({ path, startLine, endLine, symbol: null, excerpt: sliced.excerpt }) });
       requireCheck(Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= embeddingMaxTokens);
     }
   }
@@ -129,7 +134,7 @@ export function validateBenchmarkCase(
   requireCheck(typeof family === 'string' && QUESTION_RETRIEVAL_SCENARIO_FAMILIES.includes(family as QuestionRetrievalScenarioFamily));
   const typedFamily = family as QuestionRetrievalScenarioFamily;
   const language = record['language'];
-  requireCheck(language === 'en' || language === 'vi');
+  requireCheck(typeof language === 'string' && QUESTION_RETRIEVAL_LANGUAGES.includes(language as QuestionRetrievalLanguage));
   const sizeBand = record['sizeBand'];
   requireCheck(sizeBand === 'small' || sizeBand === 'medium' || sizeBand === 'large');
   requireCheck(typeof record['required'] === 'boolean');
@@ -170,7 +175,7 @@ export function validateBenchmarkCase(
   return {
     caseId,
     family: typedFamily,
-    language,
+    language: language as QuestionRetrievalLanguage,
     sizeBand,
     required: record['required'],
     query,
@@ -230,8 +235,8 @@ export function validateRetrievalBenchmarkInventory(
   }
 }
 
-export function validateRefreshEvidence(input: unknown): QuestionIndexRefreshEvidenceV1 | undefined {
-  if (input === undefined || input === null) return undefined;
+export function validateRefreshEvidence(input: unknown): { readonly ok: true; readonly value: QuestionIndexRefreshEvidenceV1 | undefined } | { readonly ok: false } {
+  if (input === undefined || input === null) return { ok: true, value: undefined };
   try {
     const record = evaluationRecord(snapshotQuestionEvaluationData(input), [
       'previousGenerationId',
@@ -253,9 +258,9 @@ export function validateRefreshEvidence(input: unknown): QuestionIndexRefreshEvi
     const deletedPaths = validatePathList(record['deletedPaths']);
     const reusedChunks = validateNonNegativeInt(record['reusedChunks']);
     const vectorWrites = validateNonNegativeInt(record['vectorWrites']);
-    return { previousGenerationId, generationId, previousRevisionDigest, revisionDigest, unchangedPaths, embeddedPaths, deletedPaths, reusedChunks, vectorWrites };
+    return { ok: true, value: { previousGenerationId, generationId, previousRevisionDigest, revisionDigest, unchangedPaths, embeddedPaths, deletedPaths, reusedChunks, vectorWrites } };
   } catch {
-    return undefined;
+    return { ok: false };
   }
 }
 
@@ -265,6 +270,7 @@ export function verifyRankedChunks(
   profile: QuestionEvaluationProfileV1,
   embeddingProfile: RetrievalEmbeddingProfileSpec,
   corpus?: RetrievalCorpusRevision,
+  countTokens?: RetrievalPassageTokenCounter,
 ): string | undefined {
   if (ranked.length > 5 || ranked.length > profile.profile.retrieval.maxChunks || ranked.length > profile.profile.retrieval.maxExactScanVectors) {
     return 'profile-limit-exceeded';
@@ -280,20 +286,30 @@ export function verifyRankedChunks(
       if (corpus.manifestDigest !== caseDef.manifestDigest) return 'manifest-mismatch';
       const file = corpus.files.get(hit.path);
       if (!file || file.originalByteDigest !== hit.originalByteDigest) return 'source-digest-mismatch';
-      const lines = lineArray(file.content.replace(/\r\n/gu, '\n'));
-      if (hit.endLine > lines.length) return 'out-of-file-hit';
-      const excerpt = lines.slice(hit.startLine - 1, hit.endLine).join('\n');
-      if (computeFileDigest(excerpt) !== hit.excerptDigest || Buffer.byteLength(excerpt, 'utf8') !== hit.normalizedByteLength) return 'source-bytes-mismatch';
+      const sliced = extractNormalizedExcerpt(file.content, hit.startLine, hit.endLine);
+      if (!sliced) return 'out-of-file-hit';
+      if (computeFileDigest(sliced.excerpt) !== hit.excerptDigest || sliced.bytes !== hit.normalizedByteLength) return 'source-bytes-mismatch';
+      if (countTokens) {
+        const minTokens = countTokens({ kind: 'passage', text: JSON.stringify({ path: hit.path, startLine: hit.startLine, endLine: hit.endLine, symbol: null, excerpt: sliced.excerpt }) });
+        if (!Number.isSafeInteger(minTokens) || minTokens < 1 || hit.embeddingInputTokens < minTokens) return 'embedding-token-limit';
+      }
     }
   }
   return undefined;
 }
 
-export function refreshMatches(caseDef: QuestionRetrievalBenchmarkCaseV1, refresh: QuestionIndexRefreshEvidenceV1 | undefined, ranked: readonly QuestionRankedChunkV1[]): boolean {
+export function refreshMatches(
+  caseDef: QuestionRetrievalBenchmarkCaseV1,
+  refresh: QuestionIndexRefreshEvidenceV1 | undefined,
+  ranked: readonly QuestionRankedChunkV1[],
+  generationId: string,
+): boolean {
   const spec = caseDef.postEdit;
   if (!spec || !refresh) return false;
+  if (refresh.generationId !== generationId || refresh.previousGenerationId === refresh.generationId) return false;
   if (refresh.previousRevisionDigest !== spec.previousRevisionDigest || refresh.revisionDigest !== caseDef.revisionDigest) return false;
   if (refresh.reusedChunks < 1) return false;
+  if (spec.expectedChangedPaths.length > 0 && refresh.vectorWrites < spec.expectedChangedPaths.length) return false;
   if (JSON.stringify(sortedStrings(refresh.unchangedPaths)) !== JSON.stringify(sortedStrings(spec.expectedUnchangedPaths))) return false;
   if (JSON.stringify(sortedStrings(refresh.embeddedPaths)) !== JSON.stringify(sortedStrings(spec.expectedChangedPaths))) return false;
   if (JSON.stringify(sortedStrings(refresh.deletedPaths)) !== JSON.stringify(sortedStrings(spec.expectedDeletedPaths))) return false;

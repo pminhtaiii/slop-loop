@@ -2113,6 +2113,31 @@ test('host-verified static absence delivers scoped not-found while refusing part
   assert.ok(driftedGraph.ok);
   const driftedRun = await driftedGraph.value.run('Where is encrypt_order defined?', control());
   assert.equal(driftedRun.result.kind, 'stale-repository');
+
+  // 7. Empty host scope refuses configuration cleanly before retrieval construction
+  const emptyScope = fixture([() => ({ kind: 'absence', explanation: 'Empty scope test.' })], texts);
+  assert.deepEqual(createQuestionInvestigation({ ...emptyScope.options, scope: [], staticLookup: 'encrypt_order' }), { ok: false, reasonCode: 'invalid-config' });
+
+  // 8. Protected explanation on absence decision rejects without reading repository files
+  const canary = 'MARKER_SECRET_ABSENCE_T024';
+  const protectedAbs = fixture([() => ({ kind: 'absence', explanation: 'Secret ' + canary })], texts);
+  const readsBeforeProtected = protectedAbs.guarded.reads.length;
+  const protectedAbsGraph = createQuestionInvestigation({ ...protectedAbs.options, staticLookup: 'encrypt_order', index: makeComplete(protectedAbs) });
+  assert.ok(protectedAbsGraph.ok);
+  const protectedAbsRun = await protectedAbsGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(protectedAbsRun.result.kind, 'failed');
+  if (protectedAbsRun.result.kind === 'failed') assert.equal(protectedAbsRun.result.reasonCode, 'protected-content');
+  // Admitted hits may read once each (2 files), while proveAbsence must not run extra full-scope reads.
+  assert.equal(protectedAbs.guarded.reads.length - readsBeforeProtected, 2);
+
+  // 9. Confirmed scoped absence consumes exactly one final-validation reservation (no double charge)
+  const singleCharge = fixture([() => ({ kind: 'absence', explanation: 'Single final validation check.' })], texts, undefined, { maxToolCalls: 5 });
+  const singleChargeGraph = createQuestionInvestigation({ ...singleCharge.options, staticLookup: 'encrypt_order', index: makeComplete(singleCharge) });
+  assert.ok(singleChargeGraph.ok);
+  const singleChargeRun = await singleChargeGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(singleChargeRun.result.kind, 'not-found');
+  assert.equal(singleCharge.guarded.reads.length, 4);
+  assert.equal(singleCharge.options.budget.snapshot().consumed.toolCalls, 5);
 });
 
 test('real on-disk index reuses unchanged vectors across physical restart and updates changed-source answers', async () => {
