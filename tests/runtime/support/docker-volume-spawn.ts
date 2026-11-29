@@ -16,7 +16,9 @@ export function createVolumeSpawn(): {
     if (args[0] === 'volume') {
       if (args[1] === 'create') volumes.set(volumeId, new Map());
       if (args[1] === 'rm') volumes.delete(volumeId);
-      if (args[1] === 'inspect' && !volumes.has(volumeId)) return { ...ok(), exitCode: 1 };
+      if (args[1] === 'inspect' && !volumes.has(volumeId)) {
+        return { exitCode: 1, stdout: '', stderr: `Error response from daemon: no such volume: ${volumeId}`, timedOut: false };
+      }
       return ok();
     }
     if (args[0] !== 'run') return ok();

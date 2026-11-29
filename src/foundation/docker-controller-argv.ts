@@ -1,7 +1,66 @@
-import { validateExecutionLimits } from '../contracts/foundation/uc03.ts';
+import { isCanonicalRelativePath, validateExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
-import { ALLOWED_EXECUTABLES, containsProtectedContent, DEFAULT_MAX_OUTPUT_BYTES, FORBIDDEN_ENV_KEYS, SHELL_METACHARS_RE } from './docker-workspace-policy.ts';
-import type { DockerContainerPlan, DockerMountConfig, DockerProfile } from './docker-workspace-types.ts';
+import { ALLOWED_EXECUTABLES, computeFileDigest, containsProtectedContent, DEFAULT_MAX_OUTPUT_BYTES, FORBIDDEN_ENV_KEYS, SHELL_METACHARS_RE, truncateUtf8 } from './docker-workspace-policy.ts';
+import type { CanonicalSnapshotEntry, DockerContainerPlan, DockerMountConfig, DockerProfile } from './docker-workspace-types.ts';
+
+export const SNAPSHOT_SCRIPT = [
+  'import base64,json,os',
+  "root='/workspace/repo'",
+  'entries=[]',
+  'for base,dirs,files in os.walk(root):',
+  '  dirs.sort()',
+  '  for name in sorted(files):',
+  '    full=os.path.join(base,name)',
+  '    if os.path.islink(full):',
+  '      continue',
+  "    rel=os.path.relpath(full,root).replace(os.sep,'/')",
+  "    with open(full,'rb') as handle:",
+  "      entries.append({'path':rel,'content':base64.b64encode(handle.read()).decode('ascii')})",
+  "print(json.dumps({'entries':entries}))",
+].join('\n');
+
+export const WRITE_SCRIPT = [
+  'import base64,json,os,sys',
+  "root='/workspace/repo'",
+  'payload=json.load(sys.stdin)',
+  "for item in payload['files']:",
+  "  path=item['path']",
+  "  if path.startswith('/') or '..' in path.split('/'):",
+  '    raise SystemExit(2)',
+  '  full=os.path.join(root,path)',
+  '  parent=os.path.dirname(full)',
+  '  if parent:',
+  '    os.makedirs(parent,exist_ok=True)',
+  "  with open(full,'wb') as handle:",
+  "    handle.write(base64.b64decode(item['b64']))",
+  "print(json.dumps({'written':len(payload['files'])}))",
+].join('\n');
+
+export function parseSnapshotEntries(stdout: string): readonly CanonicalSnapshotEntry[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error(`INVALID_SNAPSHOT_OUTPUT: volume snapshot is not valid JSON: ${truncateUtf8(stdout, 256).text}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as Record<string, unknown>)['entries'])) {
+    throw new Error('INVALID_SNAPSHOT_OUTPUT: expected { entries: [...] }');
+  }
+  const entries: CanonicalSnapshotEntry[] = [];
+  for (const item of (parsed as { entries: readonly unknown[] }).entries) {
+    if (typeof item !== 'object' || item === null) throw new Error('INVALID_SNAPSHOT_OUTPUT: entry must be an object');
+    const record = item as Record<string, unknown>;
+    const filePath = record['path'];
+    const content = record['content'];
+    if (typeof filePath !== 'string' || !isCanonicalRelativePath(filePath)) {
+      throw new Error(`INVALID_SNAPSHOT_OUTPUT: path '${String(filePath)}' is not a canonical relative path`);
+    }
+    if (typeof content !== 'string') throw new Error(`INVALID_SNAPSHOT_OUTPUT: entry '${filePath}' is missing base64 content`);
+    const bytes = Buffer.from(content, 'base64');
+    entries.push({ path: filePath, kind: 'regular', content: bytes, digest: computeFileDigest(bytes) });
+  }
+  return entries.sort((left, right) => left.path.localeCompare(right.path));
+}
 
 export interface RunArgumentSpec {
   readonly user: string;

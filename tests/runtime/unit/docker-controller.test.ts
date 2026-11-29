@@ -223,6 +223,33 @@ test('volumes are created per workspace, are idempotent and report existence', a
   await assert.rejects(controller.createVolume('../escape'), /INVALID_VOLUME_ID/);
 });
 
+test('hasVolumeStrict returns false only on confirmed no-such-volume stderr and rejects on inspect failures', async () => {
+  const scenarios: {
+    readonly label: string;
+    readonly res: { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; truncated?: boolean };
+    readonly expected: boolean | RegExp;
+  }[] = [
+    { label: 'present', res: { exitCode: 0, stdout: '[{}]', stderr: '', timedOut: false }, expected: true },
+    { label: 'daemon no such volume', res: { exitCode: 1, stdout: '', stderr: 'Error response from daemon: no such volume: vol-a', timedOut: false }, expected: false },
+    { label: 'cli No such volume', res: { exitCode: 1, stdout: '', stderr: 'Error: No such volume: vol-a', timedOut: false }, expected: false },
+    { label: 'daemon connection error', res: { exitCode: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon', timedOut: false }, expected: /VOLUME_INSPECT_FAILED/ },
+    { label: 'empty stderr nonzero exit', res: { exitCode: 1, stdout: '', stderr: '', timedOut: false }, expected: /VOLUME_INSPECT_FAILED/ },
+    { label: 'signal null exitCode', res: { exitCode: null, stdout: '', stderr: 'no such volume', timedOut: false }, expected: /VOLUME_INSPECT_FAILED/ },
+    { label: 'truncated output', res: { exitCode: 1, stdout: '', stderr: 'no such volume', timedOut: false, truncated: true }, expected: /VOLUME_INSPECT_FAILED/ },
+    { label: 'timeout', res: { exitCode: null, stdout: '', stderr: '', timedOut: true }, expected: /VOLUME_INSPECT_TIMEOUT/ },
+  ];
+
+  for (const scenario of scenarios) {
+    const { spawn } = recorder(() => scenario.res);
+    const controller = makeController(spawn);
+    if (typeof scenario.expected === 'boolean') {
+      assert.equal(await controller.hasVolumeStrict('vol-a'), scenario.expected, scenario.label);
+    } else {
+      await assert.rejects(() => controller.hasVolumeStrict('vol-a'), scenario.expected, scenario.label);
+    }
+  }
+});
+
 test('materializeView writes only admitted bytes into the view volume, which execution mounts read-only', async () => {
   const { calls, spawn } = recorder();
   const controller = makeController(spawn);

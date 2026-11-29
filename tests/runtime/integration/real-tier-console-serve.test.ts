@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -3007,7 +3007,11 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
   let throwOnStateTransition = false;
   let stateTransitionThrew = false;
   let failNextVolumeRm = false;
+  let failNextVolumeInspect = false;
+  let failCopyRemove = false;
+  let copyRemoveCalls = 0;
   let volumeRmCalls = 0;
+  let repoScratchRmCalls = 0;
   let clarifySeq = 0;
   const orderTrace: string[] = [];
   let holdNextRecheck: { readonly entered: ReturnType<typeof deferred>; readonly release: ReturnType<typeof deferred> } | undefined;
@@ -3023,12 +3027,20 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
 
   const origSpawn = sc.spawnSpy.spawn;
   const wrappedSpawn: StructuredSpawn = async (command, args, options) => {
+    if (args[0] === 'volume' && args[1] === 'inspect') {
+      const targetVol = args[2] ?? '';
+      if ((targetVol.startsWith('vol-repo-') || targetVol.startsWith('vol-scratch-') || targetVol.startsWith('view-')) && failNextVolumeInspect) {
+        failNextVolumeInspect = false;
+        return { exitCode: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon', timedOut: false };
+      }
+    }
     if (args[0] === 'volume' && args[1] === 'rm') {
       const targetVol = args[2] ?? '';
-      if (targetVol.startsWith('vol-repo-') || targetVol.startsWith('vol-scratch-')) {
+      if (targetVol.startsWith('vol-repo-') || targetVol.startsWith('vol-scratch-') || targetVol.startsWith('view-')) {
         volumeRmCalls += 1;
+        if (!targetVol.startsWith('view-')) repoScratchRmCalls += 1;
         orderTrace.push('volumeRm');
-        if (failNextVolumeRm) {
+        if (failNextVolumeRm && !targetVol.startsWith('view-')) {
           failNextVolumeRm = false;
           return { exitCode: 1, stdout: '', stderr: 'simulated docker volume rm failure', timedOut: false };
         }
@@ -3110,6 +3122,14 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     spawn: wrappedSpawn,
     fetch: wrappedFetch,
     graderCapability: tracedCap,
+    removeWorkingCopy: (root: string) => {
+      if (failCopyRemove) {
+        failCopyRemove = false;
+        copyRemoveCalls += 1;
+        throw new Error('SIMULATED_COPY_REMOVE_FAILURE');
+      }
+      rmSync(root, { recursive: true, force: true });
+    },
   });
 
   let cliResult: Awaited<ReturnType<typeof runEvaluateCli>> | undefined;
@@ -3120,17 +3140,18 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(cliResult.exitCode, 0);
     const { host, port } = JSON.parse(cliResult.output) as { host: string; port: number };
     const client = makeClient(`http://${host}:${port}`, envToken);
-    const workspaceVolumes = () => [...sc.spawnSpy.volumes.keys()].filter(name => name.startsWith('vol-repo-') || name.startsWith('vol-scratch-'));
+    const workspaceVolumes = () => [...sc.spawnSpy.volumes.keys()].filter(name => name.startsWith('vol-repo-') || name.startsWith('vol-scratch-') || name.startsWith('view-'));
 
     // 1. Catalog completed: retains volumes at waiting-approval (plan & verify), releases on completed.
     const rmBeforeCatDone = volumeRmCalls;
+    const repoScratchRmBeforeCatDone = repoScratchRmCalls;
     const catDoneStart = client.unwrap<{ experiment: ExperimentViewShape }>(
       await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-done'), source: { kind: 'catalog', caseIds: ['C01'] } }),
       'vr-cat-done',
     ).experiment;
     assert.equal(catDoneStart.status, 'waiting-approval');
-    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain repo and scratch volumes at waiting-approval');
-    assert.equal(volumeRmCalls, rmBeforeCatDone);
+    assert.equal(workspaceVolumes().length, 3, 'catalog run should retain repo, scratch, and current view volumes at waiting-approval');
+    assert.equal(repoScratchRmCalls, repoScratchRmBeforeCatDone);
 
     const cp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catDoneStart.id}/approval`), 'vr-cat-p0');
     const cd0 = client.unwrap<DecisionReplyShape>(
@@ -3148,7 +3169,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       catDoneStart.version,
     );
     assert.equal(catVerify.experiment.status, 'waiting-approval');
-    assert.equal(workspaceVolumes().length, 2, 'catalog run should still retain volumes at verify approval');
+    assert.equal(workspaceVolumes().length, 3, 'catalog run should still retain repo, scratch, and current view volumes at verify approval');
     const cp1 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catDoneStart.id}/approval`), 'vr-cat-p1');
     const cd1 = client.unwrap<DecisionReplyShape>(
       await client.post(`/api/experiments/${catDoneStart.id}/decision`, {
@@ -3167,7 +3188,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(catCompleted.experiment.status, 'completed');
     assert.equal(catCompleted.experiment.workflowReport?.cases[0]?.grade, 'pass');
     assert.equal(workspaceVolumes().length, 0, 'completed catalog run must release its Docker workspace volumes');
-    assert.ok(volumeRmCalls >= rmBeforeCatDone + 2);
+    assert.ok(volumeRmCalls >= rmBeforeCatDone + 3);
 
     // 2. Catalog ended-at-clarification: retains at waiting-info, holds release until recheckCurrentFinalTree resolves, then releases volumes + copy.
     mode = 'clarify';
@@ -3178,32 +3199,47 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     ).experiment;
     assert.equal(catClarStart.status, 'waiting-info');
     assert.ok(catClarStart.control);
-    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain repo and scratch volumes at waiting-info');
+    assert.equal(workspaceVolumes().length, 3, 'catalog run should retain repo, scratch, and current view volumes at waiting-info');
     const rmBeforeCatEnd = volumeRmCalls;
     orderTrace.length = 0;
     const recheckEntered = deferred();
     const releaseRecheck = deferred();
     holdNextRecheck = { entered: recheckEntered, release: releaseRecheck };
-    const catClarEndPromise = client.issueAndContinue(
-      catClarStart.id,
-      { kind: 'end', expectedTaskVersion: catClarStart.control.taskVersion, expectedControlVersion: catClarStart.control.controlVersion, label: 'vr-cat-clar-end' },
-      catClarStart.version,
-    );
-    await recheckEntered.promise;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(volumeRmCalls, rmBeforeCatEnd, 'no workspace volume rm may start while recheckCurrentFinalTree is still held');
-    assert.equal(workspaceVolumes().length, 2, 'volumes must remain retained while recheckCurrentFinalTree is open');
-    releaseRecheck.resolve();
-    const catClarEnd = await catClarEndPromise;
-    assert.equal(catClarEnd.experiment.status, 'incomplete');
-    assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.grade, 'pass');
-    assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.gradeReason, 'criteria-satisfied');
-    assert.equal(workspaceVolumes().length, 0, 'ended catalog C02 must release its Docker workspace volumes');
-    assert.ok(volumeRmCalls >= rmBeforeCatEnd + 2);
-    const recheckIdx = orderTrace.indexOf('recheckCurrentFinalTree');
-    const freezeIdx = orderTrace.indexOf('freezeFinalTree');
-    const firstRmIdx = orderTrace.indexOf('volumeRm');
-    assert.ok(freezeIdx >= 0 && recheckIdx > freezeIdx && firstRmIdx > recheckIdx, `expected freeze -> recheck -> volumeRm, got ${JSON.stringify(orderTrace)}`);
+    let catClarEndPromise: ReturnType<typeof client.issueAndContinue> | undefined;
+    try {
+      catClarEndPromise = client.issueAndContinue(
+        catClarStart.id,
+        { kind: 'end', expectedTaskVersion: catClarStart.control.taskVersion, expectedControlVersion: catClarStart.control.controlVersion, label: 'vr-cat-clar-end' },
+        catClarStart.version,
+      );
+      const recheckRace = await Promise.race([
+        recheckEntered.promise.then(() => ({ status: 'entered' as const })),
+        catClarEndPromise.then(
+          result => ({ status: 'completed' as const, result }),
+          error => ({ status: 'rejected' as const, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
+        ),
+      ]);
+      if (recheckRace.status !== 'entered') {
+        assert.fail(`expected recheckCurrentFinalTree to be entered before End settled, got ${JSON.stringify(recheckRace)}`);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(volumeRmCalls, rmBeforeCatEnd, 'no workspace volume rm may start while recheckCurrentFinalTree is still held');
+      assert.equal(workspaceVolumes().length, 3, 'volumes must remain retained while recheckCurrentFinalTree is open');
+      releaseRecheck.resolve();
+      const catClarEnd = await catClarEndPromise;
+      assert.equal(catClarEnd.experiment.status, 'incomplete');
+      assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.grade, 'pass');
+      assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.gradeReason, 'criteria-satisfied');
+      assert.equal(workspaceVolumes().length, 0, 'ended catalog C02 must release its Docker workspace volumes');
+      assert.ok(volumeRmCalls >= rmBeforeCatEnd + 3);
+      const recheckIdx = orderTrace.indexOf('recheckCurrentFinalTree');
+      const freezeIdx = orderTrace.indexOf('freezeFinalTree');
+      const firstRmIdx = orderTrace.indexOf('volumeRm');
+      assert.ok(freezeIdx >= 0 && recheckIdx > freezeIdx && firstRmIdx > recheckIdx, `expected freeze -> recheck -> volumeRm, got ${JSON.stringify(orderTrace)}`);
+    } finally {
+      releaseRecheck.resolve();
+      if (catClarEndPromise) await Promise.allSettled([catClarEndPromise]);
+    }
     mode = 'repair';
 
     // 3. Catalog INCOMPLETE (plan rejected -> AwaitFeedback -> end): releases volumes.
@@ -3271,7 +3307,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-exc'), source: { kind: 'catalog', caseIds: ['C01'] } }),
       'vr-cat-exc',
     ).experiment;
-    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain volumes at waiting-approval before thrown continue');
+    assert.equal(workspaceVolumes().length, 3, 'catalog run should retain repo, scratch, and current view volumes at waiting-approval before thrown continue');
     const ep0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catExcStart.id}/approval`), 'vr-cat-exc-p0');
     const ed0 = client.unwrap<DecisionReplyShape>(
       await client.post(`/api/experiments/${catExcStart.id}/decision`, {
@@ -3318,7 +3354,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       'vr-cust-done',
     ).experiment;
     assert.equal(custDoneStart.status, 'waiting-approval');
-    assert.equal(workspaceVolumes().length, 2, 'custom run should retain volumes at waiting-approval');
+    assert.equal(workspaceVolumes().length, 3, 'custom run should retain repo, scratch, and current view volumes at waiting-approval');
     const kup0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${custDoneStart.id}/approval`), 'vr-cust-p0');
     const kud0 = client.unwrap<DecisionReplyShape>(
       await client.post(`/api/experiments/${custDoneStart.id}/decision`, {
@@ -3365,7 +3401,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     ).experiment;
     assert.equal(custClarStart.status, 'waiting-info');
     assert.ok(custClarStart.control);
-    assert.equal(workspaceVolumes().length, 2, 'custom run should retain volumes at waiting-info');
+    assert.equal(workspaceVolumes().length, 3, 'custom run should retain repo, scratch, and current view volumes at waiting-info');
     const custClarEnd = await client.issueAndContinue(
       custClarStart.id,
       { kind: 'end', expectedTaskVersion: custClarStart.control.taskVersion, expectedControlVersion: custClarStart.control.controlVersion, label: 'vr-cust-clar-end' },
@@ -3467,6 +3503,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       { kind: 'resume', expectedTaskVersion: rd0.controlVersion, expectedControlVersion: rd0.controlVersion, label: 'vr-cat-retry-verify' },
       catRetryStart.version,
     );
+    assert.equal(rVerify.experiment.status, 'waiting-approval');
     const rp1 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catRetryStart.id}/approval`), 'vr-cat-retry-p1');
     const rd1 = client.unwrap<DecisionReplyShape>(
       await client.post(`/api/experiments/${catRetryStart.id}/decision`, {
@@ -3488,13 +3525,13 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     const leftoverVolumes = workspaceVolumes();
     assert.equal(leftoverVolumes.length, 1, 'exactly the failed volume remains before next bind');
 
-    // Starting next run retries and removes the leftover failed volume before binding the new case's 2 volumes.
+    // Starting next run retries and removes the leftover failed volume before binding the new case's 3 volumes.
     const nextAfterRetry = client.unwrap<{ experiment: ExperimentViewShape }>(
       await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-after-retry'), source: { kind: 'catalog', caseIds: ['C01'] } }),
       'vr-cat-after-retry',
     ).experiment;
     assert.equal(nextAfterRetry.status, 'waiting-approval');
-    assert.equal(workspaceVolumes().length, 2, 'sweep must have retired prior leftover volume leaving only the new waiting run volumes');
+    assert.equal(workspaceVolumes().length, 3, 'sweep must have retired prior leftover volume leaving only the new waiting run volumes');
     assert.equal(
       workspaceVolumes().some(volName => leftoverVolumes.includes(volName)),
       false,
@@ -3518,6 +3555,8 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       nextAfterRetry.version,
     );
     assert.ok(nrfb.experiment.control);
+    // Transient volume inspect failure (daemon error) must reject release so leftover volume is retried on next bind.
+    failNextVolumeInspect = true;
     const nrend = await client.issueAndContinue(
       nextAfterRetry.id,
       {
@@ -3530,22 +3569,25 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       nrfb.experiment.version,
     );
     assert.equal(nrend.experiment.status, 'incomplete');
-    assert.equal(workspaceVolumes().length, 0, 'closed final run must release its volumes');
+    const inspectLeftover = workspaceVolumes();
+    assert.equal(inspectLeftover.length, 1, 'inspect failure must keep session marked unreleased so the 1 uninspected volume stays for retry');
 
-    // Copy-removal failure still releases workspace volumes on terminal end.
+    // Copy-removal failure still releases workspace volumes on terminal end (and starting this bind sweeps inspectLeftover).
     const copiesBeforeLock = countConsoleCopies();
     const lockStart = client.unwrap<{ experiment: ExperimentViewShape }>(
       await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-copy-fail'), source: { kind: 'catalog', caseIds: ['C01'] } }),
       'vr-cat-copy-fail',
     ).experiment;
+    assert.equal(
+      workspaceVolumes().some(volName => inspectLeftover.includes(volName)),
+      false,
+      'next bind sweep must retry and release the volume whose prior inspect failed',
+    );
     const lockCopyDirs = [...countConsoleCopies()].filter(dir => !copiesBeforeLock.has(dir));
     assert.equal(lockCopyDirs.length, 1);
     const lockCopyDir = lockCopyDirs[0];
     assert.ok(lockCopyDir);
     const lockCopyPath = join(tmpdir(), lockCopyDir);
-    const repoSubdir = readdirSync(lockCopyPath).find(entry => entry.startsWith('repo-'));
-    assert.ok(repoSubdir);
-    const lockedFd = openSync(join(lockCopyPath, repoSubdir, 'src', 'calculator.py'), 'r');
     try {
       const lp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${lockStart.id}/approval`), 'vr-cat-copy-fail-p0');
       const ld0 = client.unwrap<DecisionReplyShape>(
@@ -3563,6 +3605,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
         lockStart.version,
       );
       assert.ok(lfb.experiment.control);
+      failCopyRemove = true;
       const lend = await client.issueAndContinue(
         lockStart.id,
         {
@@ -3575,9 +3618,11 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
         lfb.experiment.version,
       );
       assert.equal(lend.experiment.status, 'incomplete');
+      assert.equal(copyRemoveCalls, 1, 'failing working-copy removal must have been invoked');
+      assert.equal(existsSync(lockCopyPath), true, 'failed copy removal leaves working copy until test cleanup');
       assert.equal(workspaceVolumes().length, 0, 'volumes must still be released even if copy directory removal fails');
     } finally {
-      closeSync(lockedFd);
+      failCopyRemove = false;
       rmSync(lockCopyPath, { recursive: true, force: true });
     }
 
@@ -3586,6 +3631,82 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     }
   } finally {
     await cliResult?.close?.();
+    sc.cleanup();
+    t.mock.timers.reset();
+  }
+});
+
+test('real-tier console releases only via onTerminal and never inside grade or recheck wrappers during grading', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW_MS });
+  const sc = await setupServeScenario({ tag: 'no-early-rel', mode: 'clarify' });
+  const copiesBefore = countConsoleCopies();
+  try {
+    const built = createHostAssembly(sc.deps);
+    if (!('assembly' in built)) assert.fail(`expected assembly, got ${built.reasonCode}`);
+    const identity = {
+      profileId: sc.digests.profileId,
+      profileDigest: sc.digests.profileDigest,
+      configDigest: sc.digests.configDigest,
+      pricingDigest: sc.digests.pricingDigest,
+    };
+    const configuration = {
+      identity,
+      profileDigest: sc.digests.profileDigest,
+      configDigest: sc.digests.configDigest,
+      pricingDigest: sc.digests.pricingDigest,
+      requestedModel: sc.digests.requestedModel,
+      adapterVersions: sc.digests.adapterVersions,
+    };
+    const pins = {
+      contractVersion: REAL_TIER_DELIVERY_CONTRACT,
+      revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, REV])),
+    };
+    const readiness = prepareUC03Host({ ...built.host, pins, identity });
+    if (readiness.status !== 'ready') assert.fail(`expected ready host, got ${readiness.status}`);
+    const consoleAsm = built.console({ readiness, configuration });
+    const c02Route = consoleAsm.routesFor(readiness, consoleAsm.catalog).get('C02');
+    assert.ok(c02Route?.entry && c02Route.bindCase);
+    const source = { kind: 'catalog' as const, status: 'bound' as const, bindings: [c02Route.entry] };
+    const experimentId = 'exp-no-early-release';
+    const task = await c02Route.resolveTask({ experimentId, source, priorState: null, answers: [] });
+    const bound = await c02Route.bindCase({ experimentId, source, task, priorState: null, answers: [] });
+    assert.equal(bound.ok, true);
+    if (!bound.ok) assert.fail('expected bound case');
+    const state = await bound.ports.statePort.loadTask(bound.task.taskId);
+    assert.ok(state && bound.workflowEvidence);
+
+    const workspaceVolumes = () => [...sc.spawnSpy.volumes.keys()].filter(name => name.startsWith('vol-repo-') || name.startsWith('vol-scratch-') || name.startsWith('view-'));
+    assert.equal(workspaceVolumes().length, 2, 'bound task starts with repo and scratch volumes');
+
+    // Simulate clarification-end accepted before reportUC03GraphResult grades and rechecks.
+    c02Route.onClarificationEndAccepted?.(experimentId);
+    const treeBinding = {
+      taskId: bound.task.taskId,
+      runId: state.runId,
+      workspaceId: state.workspaceId,
+      repositoryId: bound.task.repositoryId,
+      initialRevisionDigest: bound.task.initialRevisionDigest,
+      finalRevisionDigest: bound.task.initialRevisionDigest,
+    };
+    const frozen = (await bound.workflowEvidence.finalTree.freezeFinalTree(treeBinding)) as { readonly snapshotId: string } | undefined;
+    assert.ok(frozen);
+    await bound.workflowEvidence.grader.grade('C02', {});
+    assert.equal(workspaceVolumes().length, 2, 'grader.grade must never release workspace volumes before onTerminal');
+    assert.equal([...countConsoleCopies()].filter(dir => !copiesBefore.has(dir)).length, 1, 'grader.grade must never delete working copy before onTerminal');
+
+    await bound.workflowEvidence.finalTree.recheckCurrentFinalTree(treeBinding, {
+      snapshotId: frozen.snapshotId,
+      digest: bound.task.initialRevisionDigest,
+    });
+    assert.equal(workspaceVolumes().length, 2, 'recheckCurrentFinalTree must never release workspace volumes before onTerminal');
+    assert.equal([...countConsoleCopies()].filter(dir => !copiesBefore.has(dir)).length, 1, 'recheckCurrentFinalTree must never delete working copy before onTerminal');
+
+    await c02Route.onTerminal?.(experimentId);
+    assert.equal(workspaceVolumes().length, 0, 'onTerminal releases all workspace volumes after grading completes');
+    for (const dir of countConsoleCopies()) {
+      assert.equal(copiesBefore.has(dir), true, `onTerminal removes working copy (${dir})`);
+    }
+  } finally {
     sc.cleanup();
     t.mock.timers.reset();
   }

@@ -1495,44 +1495,69 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
       idempotencyKey: 'order-dir',
     });
     assert.ok(dir.ok && 'receiptRef' in dir.value.receipt);
-    const endedPromise = service.continueExperiment({
-      id: started.value.experiment.id,
-      expectedVersion: dir.value.experiment.version,
-      directionRef: dir.value.receipt.receiptRef,
-      idempotencyKey: 'order-cont',
-    });
-    await gradeEntered.promise;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(released, false, 'onTerminal must not run while grade is still in flight');
-    assert.equal(
-      events.some(event => event.startsWith('onTerminal:')),
-      false,
-    );
-    releaseGrade.resolve();
+    let endedPromise: ReturnType<typeof service.continueExperiment> | undefined;
+    try {
+      endedPromise = service.continueExperiment({
+        id: started.value.experiment.id,
+        expectedVersion: dir.value.experiment.version,
+        directionRef: dir.value.receipt.receiptRef,
+        idempotencyKey: 'order-cont',
+      });
+      const gradeRace = await Promise.race([
+        gradeEntered.promise.then(() => ({ status: 'entered' as const })),
+        endedPromise.then(
+          result => ({ status: 'completed' as const, result }),
+          error => ({ status: 'rejected' as const, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
+        ),
+      ]);
+      if (gradeRace.status !== 'entered') {
+        assert.fail(`expected grade to be entered before continuation completed, got ${JSON.stringify(gradeRace)}`);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(released, false, 'onTerminal must not run while grade is still in flight');
+      assert.equal(
+        events.some(event => event.startsWith('onTerminal:')),
+        false,
+      );
+      releaseGrade.resolve();
 
-    await recheckEntered.promise;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(released, false, 'onTerminal must not run while recheckCurrentFinalTree is still in flight');
-    assert.equal(
-      events.some(event => event.startsWith('onTerminal:')),
-      false,
-    );
-    releaseRecheck.resolve();
+      const recheckRace = await Promise.race([
+        recheckEntered.promise.then(() => ({ status: 'entered' as const })),
+        endedPromise.then(
+          result => ({ status: 'completed' as const, result }),
+          error => ({ status: 'rejected' as const, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
+        ),
+      ]);
+      if (recheckRace.status !== 'entered') {
+        assert.fail(`expected recheckCurrentFinalTree to be entered before continuation completed, got ${JSON.stringify(recheckRace)}`);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(released, false, 'onTerminal must not run while recheckCurrentFinalTree is still in flight');
+      assert.equal(
+        events.some(event => event.startsWith('onTerminal:')),
+        false,
+      );
+      releaseRecheck.resolve();
 
-    const ended = await endedPromise;
-    assert.ok(ended.ok);
-    assert.equal(ended.value.experiment.status, 'incomplete');
-    assert.ok(events.includes('onClarificationEndAccepted:released=false'));
-    assert.ok(events.includes('freezeFinalTree:released=false'), `expected freezeFinalTree to run before release, got: ${JSON.stringify(events)}`);
-    assert.ok(events.includes('grade:released=false'), `expected grade to run before release, got: ${JSON.stringify(events)}`);
-    assert.ok(events.includes('recheckCurrentFinalTree:released=false'), `expected recheckCurrentFinalTree to run before release, got: ${JSON.stringify(events)}`);
-    assert.ok(events.includes('onTerminal:released=true'));
-    const idxEnd = events.indexOf('onClarificationEndAccepted:released=false');
-    const idxFreeze = events.indexOf('freezeFinalTree:released=false');
-    const idxGrade = events.indexOf('grade:released=false');
-    const idxRecheck = events.indexOf('recheckCurrentFinalTree:released=false');
-    const idxTerminal = events.indexOf('onTerminal:released=true');
-    assert.ok(idxEnd < idxFreeze && idxFreeze < idxGrade && idxGrade < idxRecheck && idxRecheck < idxTerminal, `unexpected event order: ${JSON.stringify(events)}`);
+      const ended = await endedPromise;
+      assert.ok(ended.ok);
+      assert.equal(ended.value.experiment.status, 'incomplete');
+      assert.ok(events.includes('onClarificationEndAccepted:released=false'));
+      assert.ok(events.includes('freezeFinalTree:released=false'), `expected freezeFinalTree to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('grade:released=false'), `expected grade to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('recheckCurrentFinalTree:released=false'), `expected recheckCurrentFinalTree to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('onTerminal:released=true'));
+      const idxEnd = events.indexOf('onClarificationEndAccepted:released=false');
+      const idxFreeze = events.indexOf('freezeFinalTree:released=false');
+      const idxGrade = events.indexOf('grade:released=false');
+      const idxRecheck = events.indexOf('recheckCurrentFinalTree:released=false');
+      const idxTerminal = events.indexOf('onTerminal:released=true');
+      assert.ok(idxEnd < idxFreeze && idxFreeze < idxGrade && idxGrade < idxRecheck && idxRecheck < idxTerminal, `unexpected event order: ${JSON.stringify(events)}`);
+    } finally {
+      releaseGrade.resolve();
+      releaseRecheck.resolve();
+      if (endedPromise) await Promise.allSettled([endedPromise]);
+    }
   } finally {
     await rm(env.files, { recursive: true, force: true });
   }

@@ -2,11 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8, validateDockerProfile } from './docker-workspace-policy.ts';
-import { assertPlan, assertVolumeName, runArguments, type RunArgumentSpec } from './docker-controller-argv.ts';
+import { assertPlan, assertVolumeName, parseSnapshotEntries, runArguments, SNAPSHOT_SCRIPT, WRITE_SCRIPT, type RunArgumentSpec } from './docker-controller-argv.ts';
 import { confirmedContainerRemoval, mirrorRepositoryVolume, runRepositoryHelper } from './docker-repository-mirror.ts';
 import type {
   CanonicalRepositorySnapshot,
-  CanonicalSnapshotEntry,
   ContainerExecutionOutput,
   DockerContainerPlan,
   DockerLifecycleController as DockerLifecycleControllerPort,
@@ -48,42 +47,6 @@ const VOLUME_OP_OPTIONS: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_
 // shortcut: 8 MiB view payload ceiling, raise when a pinned case repository legitimately exceeds it.
 const MAX_VIEW_PAYLOAD_BYTES = 8 * 1024 * 1024;
 
-// Runs inside the pinned image; prints one JSON record per regular file with base64 bytes.
-// shortcut: symlink entries omitted (the view builder binds a link's digest to its target's content), add when a pinned case repo contains symlinks.
-const SNAPSHOT_SCRIPT = [
-  'import base64,json,os',
-  "root='/workspace/repo'",
-  'entries=[]',
-  'for base,dirs,files in os.walk(root):',
-  '  dirs.sort()',
-  '  for name in sorted(files):',
-  '    full=os.path.join(base,name)',
-  '    if os.path.islink(full):',
-  '      continue',
-  "    rel=os.path.relpath(full,root).replace(os.sep,'/')",
-  "    with open(full,'rb') as handle:",
-  "      entries.append({'path':rel,'content':base64.b64encode(handle.read()).decode('ascii')})",
-  "print(json.dumps({'entries':entries}))",
-].join('\n');
-
-// Writes trusted host bytes into the admitted view volume only; execution later mounts it read-only.
-const WRITE_SCRIPT = [
-  'import base64,json,os,sys',
-  "root='/workspace/repo'",
-  'payload=json.load(sys.stdin)',
-  "for item in payload['files']:",
-  "  path=item['path']",
-  "  if path.startswith('/') or '..' in path.split('/'):",
-  '    raise SystemExit(2)',
-  '  full=os.path.join(root,path)',
-  '  parent=os.path.dirname(full)',
-  '  if parent:',
-  '    os.makedirs(parent,exist_ok=True)',
-  "  with open(full,'wb') as handle:",
-  "    handle.write(base64.b64decode(item['b64']))",
-  "print(json.dumps({'written':len(payload['files'])}))",
-].join('\n');
-
 interface ContainerRecord {
   readonly name: string;
   readonly kind: 'execution' | 'helper';
@@ -95,33 +58,6 @@ interface ContainerRecord {
 
 function failureDetail(stderr: string): string {
   return truncateUtf8(stderr, 2048).text;
-}
-
-function parseSnapshotEntries(stdout: string): readonly CanonicalSnapshotEntry[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    // Translation only: volume output is untrusted, so a parse failure must surface as a refusal.
-    throw new Error(`INVALID_SNAPSHOT_OUTPUT: volume snapshot is not valid JSON: ${truncateUtf8(stdout, 256).text}`);
-  }
-  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as Record<string, unknown>)['entries'])) {
-    throw new Error('INVALID_SNAPSHOT_OUTPUT: expected { entries: [...] }');
-  }
-  const entries: CanonicalSnapshotEntry[] = [];
-  for (const item of (parsed as { entries: readonly unknown[] }).entries) {
-    if (typeof item !== 'object' || item === null) throw new Error('INVALID_SNAPSHOT_OUTPUT: entry must be an object');
-    const record = item as Record<string, unknown>;
-    const filePath = record['path'];
-    const content = record['content'];
-    if (typeof filePath !== 'string' || !isCanonicalRelativePath(filePath)) {
-      throw new Error(`INVALID_SNAPSHOT_OUTPUT: path '${String(filePath)}' is not a canonical relative path`);
-    }
-    if (typeof content !== 'string') throw new Error(`INVALID_SNAPSHOT_OUTPUT: entry '${filePath}' is missing base64 content`);
-    const bytes = Buffer.from(content, 'base64');
-    entries.push({ path: filePath, kind: 'regular', content: bytes, digest: computeFileDigest(bytes) });
-  }
-  return entries.sort((left, right) => left.path.localeCompare(right.path));
 }
 
 export class DockerLifecycleController implements DockerLifecycleControllerPort {
@@ -194,11 +130,35 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return result.exitCode === 0;
   }
 
+  /** Inspects a volume strictly for terminal release: only confirmed "no such volume" returns false. */
+  async hasVolumeStrict(volumeId: string): Promise<boolean> {
+    assertVolumeName(volumeId);
+    const result = await this.spawnProcess('docker', ['volume', 'inspect', volumeId], VOLUME_OP_OPTIONS);
+    if (result.timedOut) throw new Error(`VOLUME_INSPECT_TIMEOUT: '${volumeId}'`);
+    if (result.exitCode === 0) return true;
+    if (result.exitCode !== null && result.truncated !== true && /\bno such volume\b/iu.test(result.stderr)) return false;
+    throw new Error(`VOLUME_INSPECT_FAILED: '${volumeId}': ${failureDetail(result.stderr)}`);
+  }
+
+  /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
+  getWorkspaceViewVolumes(workspaceId: string): readonly string[] {
+    const out: string[] = [];
+    const current = this.currentViewVolume.get(workspaceId);
+    if (current !== undefined) out.push(current);
+    for (const volumeId of this.supersededVolumes) {
+      if (this.volumeOwners.get(volumeId) === workspaceId && !out.includes(volumeId)) out.push(volumeId);
+    }
+    return out;
+  }
+
   async removeVolume(volumeId: string): Promise<void> {
     assertVolumeName(volumeId);
     const result = await this.spawnProcess('docker', ['volume', 'rm', volumeId], VOLUME_OP_OPTIONS);
     if (result.timedOut || result.exitCode !== 0) throw new Error(`VOLUME_REMOVE_FAILED: '${volumeId}': ${failureDetail(result.stderr)}`);
     this.createdVolumes.delete(volumeId);
+    const owner = this.volumeOwners.get(volumeId);
+    if (owner !== undefined && this.currentViewVolume.get(owner) === volumeId) this.currentViewVolume.delete(owner);
+    this.supersededVolumes.delete(volumeId);
     this.volumeOwners.delete(volumeId);
   }
 
