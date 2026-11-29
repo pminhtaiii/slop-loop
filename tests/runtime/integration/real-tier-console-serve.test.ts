@@ -1874,7 +1874,9 @@ test('serve --host real assembly: ending NeedsInfo wait closes bounded incomplet
     assert.equal(ended.control, null);
     assert.equal(ended.workflowClarification, null);
     assert.equal(ended.workflowReport?.cases[0]?.workflowOutcome, 'INCOMPLETE');
-    assert.equal(ended.workflowReport?.cases[0]?.grade, 'not-run');
+    assert.equal(ended.workflowReport?.cases[0]?.grade, 'pass');
+    assert.equal(ended.workflowReport?.cases[0]?.gradeReason, 'criteria-satisfied');
+    assert.equal([...sc.spawnSpy.volumes.keys()].filter(name => name.startsWith('vol-repo-') || name.startsWith('vol-scratch-')).length, 0, 'ended C02 should release its Docker workspace volumes');
     assert.equal(sc.fetchSpy.requests.length, callsAtPause);
     assert.equal(
       sc.fetchSpy.requests.some(req => req.purpose !== 'propose-plan'),
@@ -2978,6 +2980,472 @@ test('serve --host real assembly: custom-bug route refuses unconfigured inputs, 
     assert.equal(sc.fetchSpy.requests.length, fetchesBeforeDocker);
     for (const dir of countConsoleCopies()) {
       assert.equal(copiesBefore.has(dir), true, `refused custom run should leave no temporary copy ${dir}`);
+    }
+  } finally {
+    await cliResult?.close?.();
+    sc.cleanup();
+    t.mock.timers.reset();
+  }
+});
+
+test('serve --host real assembly: releases Docker workspace volumes on completed, ended, INCOMPLETE, and thrown catalog and custom runs, retains while waiting, and retries failed releases on the next bind', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW_MS });
+  const envToken = ['real', 'serve', 'vol', 'rel', '0123'].join('-');
+  const sc = await setupServeScenario({ tag: 'vol-rel', mode: 'repair', extraEnv: { [REAL_CONSOLE_TOKEN_ENV]: envToken } });
+  let mode: 'repair' | 'clarify' = 'repair';
+  let clarifyAsked = false;
+  let throwOnFetch = false;
+  let failNextVolumeRm = false;
+  let volumeRmCalls = 0;
+  let clarifySeq = 0;
+  const orderTrace: string[] = [];
+
+  const origSpawn = sc.spawnSpy.spawn;
+  const wrappedSpawn: StructuredSpawn = async (command, args, options) => {
+    if (args[0] === 'volume' && args[1] === 'rm') {
+      const targetVol = args[2] ?? '';
+      if (targetVol.startsWith('vol-repo-') || targetVol.startsWith('vol-scratch-')) {
+        volumeRmCalls += 1;
+        orderTrace.push('volumeRm');
+        if (failNextVolumeRm) {
+          failNextVolumeRm = false;
+          return { exitCode: 1, stdout: '', stderr: 'simulated docker volume rm failure', timedOut: false };
+        }
+      }
+    }
+    return origSpawn(command, args, options);
+  };
+
+  const baseFetch = sc.fetchSpy.fetch;
+  const wrappedFetch: typeof globalThis.fetch = async (input, init) => {
+    if (throwOnFetch) throw new Error('SIMULATED_FETCH_THROW');
+    if (mode === 'clarify') {
+      const bodyText = typeof init?.body === 'string' ? init.body : '';
+      const parsedBody = JSON.parse(bodyText) as { messages?: { content?: string }[] };
+      const prompt = JSON.parse(parsedBody.messages?.[0]?.content ?? '{}') as {
+        task?: { evidenceRefs?: readonly string[] };
+        request?: { role?: string; purpose?: string };
+        untrustedEvidence?: readonly unknown[];
+      };
+      if (prompt.request?.role === 'coder' && prompt.request?.purpose === 'propose-plan') {
+        const hasEvidence = (prompt.task?.evidenceRefs?.length ?? 0) > 0 || (prompt.untrustedEvidence?.length ?? 0) > 0;
+        if (hasEvidence && !clarifyAsked) {
+          clarifyAsked = true;
+          return new Response(
+            JSON.stringify({
+              id: `msg_clar_${++clarifySeq}`,
+              type: 'message',
+              role: 'assistant',
+              model: RETURNED_MODEL,
+              stop_reason: 'end_turn',
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    kind: 'request-info',
+                    proposalId: `clar-${clarifySeq}`,
+                    questions: [{ questionId: 'q-denominator', text: 'Should divide raise CalculationError on zero?' }],
+                    evidenceRefs: ['src/calculator.py'],
+                  }),
+                },
+              ],
+              usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 0 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+      }
+    }
+    return baseFetch(input, init);
+  };
+
+  const baseCap = createRealTierGraderCapability({ spawn: wrappedSpawn });
+  const tracedCap: GraderCapability = {
+    tier: baseCap.tier,
+    isolationAuthority: baseCap.isolationAuthority,
+    executor: baseCap.executor,
+    bindCase: pins => baseCap.bindCase?.(pins),
+    finalTree: {
+      freezeFinalTree: async binding => {
+        orderTrace.push('freezeFinalTree');
+        return baseCap.finalTree.freezeFinalTree(binding);
+      },
+      recheckCurrentFinalTree: async (binding, snap) => {
+        orderTrace.push('recheckCurrentFinalTree');
+        return baseCap.finalTree.recheckCurrentFinalTree(binding, snap);
+      },
+    },
+  };
+
+  const origDeps = (globalThis as Record<string, unknown>)[HOOK_KEY] as () => RealTierDependencies;
+  (globalThis as Record<string, unknown>)[HOOK_KEY] = () => ({
+    ...origDeps(),
+    spawn: wrappedSpawn,
+    fetch: wrappedFetch,
+    graderCapability: tracedCap,
+  });
+
+  let cliResult: Awaited<ReturnType<typeof runEvaluateCli>> | undefined;
+  const copiesBefore = countConsoleCopies();
+  try {
+    const started = await sc.captureStderr(() => runEvaluateCli(['serve', '--host', sc.hostFile]));
+    cliResult = started.value;
+    assert.equal(cliResult.exitCode, 0);
+    const { host, port } = JSON.parse(cliResult.output) as { host: string; port: number };
+    const client = makeClient(`http://${host}:${port}`, envToken);
+    const workspaceVolumes = () => [...sc.spawnSpy.volumes.keys()].filter(name => name.startsWith('vol-repo-') || name.startsWith('vol-scratch-'));
+
+    // 1. Catalog completed: retains volumes at waiting-approval (plan & verify), releases on completed.
+    const rmBeforeCatDone = volumeRmCalls;
+    const catDoneStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-done'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-done',
+    ).experiment;
+    assert.equal(catDoneStart.status, 'waiting-approval');
+    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain repo and scratch volumes at waiting-approval');
+    assert.equal(volumeRmCalls, rmBeforeCatDone);
+
+    const cp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catDoneStart.id}/approval`), 'vr-cat-p0');
+    const cd0 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catDoneStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-d0'),
+        decision: 'approve',
+        expectedVersion: cp0.presentation.requestVersion,
+        presentationDigest: cp0.presentation.presentationDigest,
+      }),
+      'vr-cat-d0',
+    );
+    const catVerify = await client.issueAndContinue(
+      catDoneStart.id,
+      { kind: 'resume', expectedTaskVersion: cd0.controlVersion, expectedControlVersion: cd0.controlVersion, label: 'vr-cat-verify' },
+      catDoneStart.version,
+    );
+    assert.equal(catVerify.experiment.status, 'waiting-approval');
+    assert.equal(workspaceVolumes().length, 2, 'catalog run should still retain volumes at verify approval');
+    const cp1 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catDoneStart.id}/approval`), 'vr-cat-p1');
+    const cd1 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catDoneStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-d1'),
+        decision: 'approve',
+        expectedVersion: cp1.presentation.requestVersion,
+        presentationDigest: cp1.presentation.presentationDigest,
+      }),
+      'vr-cat-d1',
+    );
+    const catCompleted = await client.issueAndContinue(
+      catDoneStart.id,
+      { kind: 'resume', expectedTaskVersion: cd1.controlVersion, expectedControlVersion: cd1.controlVersion, label: 'vr-cat-deliver' },
+      catVerify.experiment.version,
+    );
+    assert.equal(catCompleted.experiment.status, 'completed');
+    assert.equal(catCompleted.experiment.workflowReport?.cases[0]?.grade, 'pass');
+    assert.equal(workspaceVolumes().length, 0, 'completed catalog run must release its Docker workspace volumes');
+    assert.ok(volumeRmCalls >= rmBeforeCatDone + 2);
+
+    // 2. Catalog ended-at-clarification: retains at waiting-info, grades before release, then releases volumes + copy.
+    mode = 'clarify';
+    clarifyAsked = false;
+    const catClarStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-clar'), source: { kind: 'catalog', caseIds: ['C02'] } }),
+      'vr-cat-clar',
+    ).experiment;
+    assert.equal(catClarStart.status, 'waiting-info');
+    assert.ok(catClarStart.control);
+    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain repo and scratch volumes at waiting-info');
+    const rmBeforeCatEnd = volumeRmCalls;
+    orderTrace.length = 0;
+    const catClarEnd = await client.issueAndContinue(
+      catClarStart.id,
+      { kind: 'end', expectedTaskVersion: catClarStart.control.taskVersion, expectedControlVersion: catClarStart.control.controlVersion, label: 'vr-cat-clar-end' },
+      catClarStart.version,
+    );
+    assert.equal(catClarEnd.experiment.status, 'incomplete');
+    assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.grade, 'pass');
+    assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.gradeReason, 'criteria-satisfied');
+    assert.equal(workspaceVolumes().length, 0, 'ended catalog C02 must release its Docker workspace volumes');
+    assert.ok(volumeRmCalls >= rmBeforeCatEnd + 2);
+    const recheckIdx = orderTrace.indexOf('recheckCurrentFinalTree');
+    const freezeIdx = orderTrace.indexOf('freezeFinalTree');
+    const firstRmIdx = orderTrace.indexOf('volumeRm');
+    assert.ok(freezeIdx >= 0 && recheckIdx > freezeIdx && firstRmIdx > recheckIdx, `expected freeze -> recheck -> volumeRm, got ${JSON.stringify(orderTrace)}`);
+    mode = 'repair';
+
+    // 3. Catalog INCOMPLETE (plan rejected -> AwaitFeedback -> end): releases volumes.
+    const catIncStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-inc'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-inc',
+    ).experiment;
+    const ip0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catIncStart.id}/approval`), 'vr-cat-inc-p0');
+    const irej = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catIncStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-inc-rej'),
+        decision: 'reject',
+        expectedVersion: ip0.presentation.requestVersion,
+        presentationDigest: ip0.presentation.presentationDigest,
+      }),
+      'vr-cat-inc-rej',
+    );
+    const ifb = await client.issueAndContinue(
+      catIncStart.id,
+      { kind: 'resume', expectedTaskVersion: irej.controlVersion, expectedControlVersion: irej.controlVersion, label: 'vr-cat-inc-fb' },
+      catIncStart.version,
+    );
+    assert.ok(ifb.experiment.control);
+    const catIncEnd = await client.issueAndContinue(
+      catIncStart.id,
+      {
+        kind: 'end',
+        expectedTaskVersion: ifb.experiment.control.taskVersion,
+        expectedControlVersion: ifb.experiment.control.controlVersion,
+        decisionRef: ip0.binding.decisionId,
+        label: 'vr-cat-inc-end',
+      },
+      ifb.experiment.version,
+    );
+    assert.equal(catIncEnd.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'INCOMPLETE catalog run must release its Docker workspace volumes');
+
+    // 4. Catalog thrown run (after bind, fetch throws on continue): releases volumes & copy.
+    const catThrowStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-throw'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-throw',
+    ).experiment;
+    const tp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catThrowStart.id}/approval`), 'vr-cat-throw-p0');
+    const td0 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catThrowStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-throw-d0'),
+        decision: 'approve',
+        expectedVersion: tp0.presentation.requestVersion,
+        presentationDigest: tp0.presentation.presentationDigest,
+      }),
+      'vr-cat-throw-d0',
+    );
+    throwOnFetch = true;
+    const catThrown = await client.issueAndContinue(
+      catThrowStart.id,
+      { kind: 'resume', expectedTaskVersion: td0.controlVersion, expectedControlVersion: td0.controlVersion, label: 'vr-cat-throw-cont' },
+      catThrowStart.version,
+    );
+    throwOnFetch = false;
+    assert.equal(catThrown.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'thrown catalog run must release its Docker workspace volumes');
+
+    // 5. Custom completed: retains while waiting-approval, releases on completed.
+    const customBug = {
+      goal: 'Custom volume release test',
+      observedBehavior: 'ZeroDivisionError on zero divisor',
+      expectedBehavior: 'Raise CalculationError',
+      reproduction: 'pytest -q tests/test_calculator.py',
+      acceptanceCriteria: ['Raises CalculationError'],
+    };
+    const custDoneStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', {
+        profileId: sc.profileId,
+        idempotencyKey: client.nextKey('vr-cust-done'),
+        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
+      }),
+      'vr-cust-done',
+    ).experiment;
+    assert.equal(custDoneStart.status, 'waiting-approval');
+    assert.equal(workspaceVolumes().length, 2, 'custom run should retain volumes at waiting-approval');
+    const kup0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${custDoneStart.id}/approval`), 'vr-cust-p0');
+    const kud0 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${custDoneStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cust-d0'),
+        decision: 'approve',
+        expectedVersion: kup0.presentation.requestVersion,
+        presentationDigest: kup0.presentation.presentationDigest,
+      }),
+      'vr-cust-d0',
+    );
+    const custVerify = await client.issueAndContinue(
+      custDoneStart.id,
+      { kind: 'resume', expectedTaskVersion: kud0.controlVersion, expectedControlVersion: kud0.controlVersion, label: 'vr-cust-verify' },
+      custDoneStart.version,
+    );
+    const kup1 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${custDoneStart.id}/approval`), 'vr-cust-p1');
+    const kud1 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${custDoneStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cust-d1'),
+        decision: 'approve',
+        expectedVersion: kup1.presentation.requestVersion,
+        presentationDigest: kup1.presentation.presentationDigest,
+      }),
+      'vr-cust-d1',
+    );
+    const custCompleted = await client.issueAndContinue(
+      custDoneStart.id,
+      { kind: 'resume', expectedTaskVersion: kud1.controlVersion, expectedControlVersion: kud1.controlVersion, label: 'vr-cust-deliver' },
+      custVerify.experiment.version,
+    );
+    assert.equal(custCompleted.experiment.status, 'completed');
+    assert.equal(workspaceVolumes().length, 0, 'completed custom run must release its Docker workspace volumes');
+
+    // 6. Custom ended-at-clarification: retains at waiting-info, releases on end.
+    mode = 'clarify';
+    clarifyAsked = false;
+    const custClarStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', {
+        profileId: sc.profileId,
+        idempotencyKey: client.nextKey('vr-cust-clar'),
+        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
+      }),
+      'vr-cust-clar',
+    ).experiment;
+    assert.equal(custClarStart.status, 'waiting-info');
+    assert.ok(custClarStart.control);
+    assert.equal(workspaceVolumes().length, 2, 'custom run should retain volumes at waiting-info');
+    const custClarEnd = await client.issueAndContinue(
+      custClarStart.id,
+      { kind: 'end', expectedTaskVersion: custClarStart.control.taskVersion, expectedControlVersion: custClarStart.control.controlVersion, label: 'vr-cust-clar-end' },
+      custClarStart.version,
+    );
+    assert.equal(custClarEnd.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'ended custom clarification run must release its Docker workspace volumes');
+    mode = 'repair';
+
+    // 7. Custom INCOMPLETE (reject -> end) and failed release retry on next bind!
+    const custIncStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', {
+        profileId: sc.profileId,
+        idempotencyKey: client.nextKey('vr-cust-inc'),
+        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
+      }),
+      'vr-cust-inc',
+    ).experiment;
+    const cip0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${custIncStart.id}/approval`), 'vr-cust-inc-p0');
+    const cirej = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${custIncStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cust-inc-rej'),
+        decision: 'reject',
+        expectedVersion: cip0.presentation.requestVersion,
+        presentationDigest: cip0.presentation.presentationDigest,
+      }),
+      'vr-cust-inc-rej',
+    );
+    const cifb = await client.issueAndContinue(
+      custIncStart.id,
+      { kind: 'resume', expectedTaskVersion: cirej.controlVersion, expectedControlVersion: cirej.controlVersion, label: 'vr-cust-inc-fb' },
+      custIncStart.version,
+    );
+    assert.ok(cifb.experiment.control);
+    // Simulate transient volume rm failure during this terminal end; outcome stays INCOMPLETE and volume stays for retry.
+    failNextVolumeRm = true;
+    const custIncEnd = await client.issueAndContinue(
+      custIncStart.id,
+      {
+        kind: 'end',
+        expectedTaskVersion: cifb.experiment.control.taskVersion,
+        expectedControlVersion: cifb.experiment.control.controlVersion,
+        decisionRef: cip0.binding.decisionId,
+        label: 'vr-cust-inc-end',
+      },
+      cifb.experiment.version,
+    );
+    assert.equal(custIncEnd.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 1, 'failed release leaves 1 leftover volume until next bind sweep retries');
+
+    // 8. Custom thrown run (starting a new bind first retries the failed release from #7!).
+    throwOnFetch = true;
+    const custThrown = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', {
+        profileId: sc.profileId,
+        idempotencyKey: client.nextKey('vr-cust-throw'),
+        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
+      }),
+      'vr-cust-throw',
+    ).experiment;
+    throwOnFetch = false;
+    assert.equal(custThrown.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'next bind retries failed release and thrown custom run releases its own volumes');
+
+    // Also test retry on a completed catalog run whose release fails once: outcome & grade stay pass, next bind sweeps it.
+    const catRetryStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-retry'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-retry',
+    ).experiment;
+    const rp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catRetryStart.id}/approval`), 'vr-cat-retry-p0');
+    const rd0 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catRetryStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-retry-d0'),
+        decision: 'approve',
+        expectedVersion: rp0.presentation.requestVersion,
+        presentationDigest: rp0.presentation.presentationDigest,
+      }),
+      'vr-cat-retry-d0',
+    );
+    const rVerify = await client.issueAndContinue(
+      catRetryStart.id,
+      { kind: 'resume', expectedTaskVersion: rd0.controlVersion, expectedControlVersion: rd0.controlVersion, label: 'vr-cat-retry-verify' },
+      catRetryStart.version,
+    );
+    const rp1 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catRetryStart.id}/approval`), 'vr-cat-retry-p1');
+    const rd1 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catRetryStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-retry-d1'),
+        decision: 'approve',
+        expectedVersion: rp1.presentation.requestVersion,
+        presentationDigest: rp1.presentation.presentationDigest,
+      }),
+      'vr-cat-retry-d1',
+    );
+    failNextVolumeRm = true;
+    const catRetryDone = await client.issueAndContinue(
+      catRetryStart.id,
+      { kind: 'resume', expectedTaskVersion: rd1.controlVersion, expectedControlVersion: rd1.controlVersion, label: 'vr-cat-retry-deliver' },
+      rVerify.experiment.version,
+    );
+    assert.equal(catRetryDone.experiment.status, 'completed');
+    assert.equal(catRetryDone.experiment.workflowReport?.cases[0]?.grade, 'pass', 'failed volume release must never change run outcome or grade');
+    const leftoverVolumes = workspaceVolumes();
+    assert.equal(leftoverVolumes.length, 1, 'exactly the failed volume remains before next bind');
+
+    // Starting next run retries and removes the leftover failed volume before binding the new case's 2 volumes.
+    const nextAfterRetry = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-after-retry'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-after-retry',
+    ).experiment;
+    assert.equal(nextAfterRetry.status, 'waiting-approval');
+    assert.equal(workspaceVolumes().length, 2, 'sweep must have retired prior leftover volume leaving only the new waiting run volumes');
+    assert.equal(
+      workspaceVolumes().some(volName => leftoverVolumes.includes(volName)),
+      false,
+      'leftover volume must have been released',
+    );
+    assert.equal([...countConsoleCopies()].filter(dir => !copiesBefore.has(dir)).length, 1, 'only the open waiting run should hold a working copy');
+
+    const nrp = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${nextAfterRetry.id}/approval`), 'vr-cat-after-p0');
+    const nrd = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${nextAfterRetry.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-after-rej'),
+        decision: 'reject',
+        expectedVersion: nrp.presentation.requestVersion,
+        presentationDigest: nrp.presentation.presentationDigest,
+      }),
+      'vr-cat-after-rej',
+    );
+    const nrfb = await client.issueAndContinue(
+      nextAfterRetry.id,
+      { kind: 'resume', expectedTaskVersion: nrd.controlVersion, expectedControlVersion: nrd.controlVersion, label: 'vr-cat-after-fb' },
+      nextAfterRetry.version,
+    );
+    assert.ok(nrfb.experiment.control);
+    const nrend = await client.issueAndContinue(
+      nextAfterRetry.id,
+      {
+        kind: 'end',
+        expectedTaskVersion: nrfb.experiment.control.taskVersion,
+        expectedControlVersion: nrfb.experiment.control.controlVersion,
+        decisionRef: nrp.binding.decisionId,
+        label: 'vr-cat-after-end',
+      },
+      nrfb.experiment.version,
+    );
+    assert.equal(nrend.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'closed final run must release its volumes');
+
+    for (const dir of countConsoleCopies()) {
+      assert.equal(copiesBefore.has(dir), true, `no stale working copies should remain (${dir})`);
     }
   } finally {
     await cliResult?.close?.();

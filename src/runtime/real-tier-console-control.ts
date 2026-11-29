@@ -18,6 +18,7 @@ export interface RealConsoleSession {
   lastControlVersion: number;
   terminal: boolean;
   cleanupCopy: () => void;
+  cleanupVolumes: (forceRetry?: boolean) => Promise<void>;
 }
 
 /** Reads required task and control versions directly from owner state when a direction can be issued. */

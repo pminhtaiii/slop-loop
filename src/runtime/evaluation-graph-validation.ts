@@ -3,7 +3,7 @@
 import { computeCanonicalSha256, computeClarificationAnswerDigest, validateBugTask, type BugTask, type ClarificationQuestion, type TaskState } from '../contracts/foundation/uc03.ts';
 import { recordClarificationAnswer } from '../uc03/clarification.ts';
 import { reuseClarificationBaseline } from '../uc03/graph-investigation-baseline.ts';
-import type { UC03WorkflowResult } from '../uc03/graph-types.ts';
+import { attachUC03ExecutionEvidence, type UC03WorkflowResult } from '../uc03/graph-types.ts';
 import { checkControlledPortsV02, checkProductionPortsV02, type UC03GraphConfigV02, type UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
 import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
 import type { WorkflowCaseHost } from '../../eval/uc03/workflow-driver.ts';
@@ -229,7 +229,10 @@ export async function resolveNeedsInfoDirection(input: {
       return { kind: 'refused' };
     }
     if (!validClarificationEndReceipt(endReceipt, direction, current)) return { kind: 'refused' };
-    return { kind: 'end', result: { outcome: 'INCOMPLETE', state: current, reasons: ['human-directed-termination'], milestones: [] } };
+    return {
+      kind: 'end',
+      result: attachUC03ExecutionEvidence({ outcome: 'INCOMPLETE', state: current, reasons: ['human-directed-termination'], milestones: [] }, { state: current }),
+    };
   }
   const clarification = current.clarification;
   const answer = answerItems(clarification, input.answers);

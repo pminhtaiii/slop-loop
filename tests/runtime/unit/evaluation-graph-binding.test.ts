@@ -1326,3 +1326,148 @@ test('post-bind INCOMPLETE releases a custom run working copy when owner reload 
     }
   }
 });
+
+test('clarification end fires onClarificationEndAccepted before grading and runs onTerminal only after final-tree checks', async () => {
+  const fixture = await controlledGeneratedPlanFixture({
+    taskState: { evidenceRefs: ['src/calculator.py'] },
+    firstResponse: {
+      proposalId: 'bind-clarification-order-ask',
+      content: JSON.stringify({
+        kind: 'request-info',
+        proposalId: 'bind-clarification-order-ask',
+        questions: [{ questionId: 'q-denominator', text: 'What should zero division return?' }],
+        evidenceRefs: [],
+      }),
+    },
+  });
+  const env = createCatalogProfile([{ caseId: 'C02', initialRevisionDigest: fixture.task.initialRevisionDigest }]);
+  const bundle = prepareCaseBundle(fixture, env.identity);
+  const events: string[] = [];
+  let released = false;
+  const baseBinding: EvaluationGraphReportBinding = {
+    profileDigest: env.profile.profileDigest,
+    configDigest: env.profile.configDigest,
+    pricingDigest: env.profile.pricingDigest,
+    adapterVersions: env.profile.adapterVersions,
+    requestedModel: env.profile.model,
+    timestamp: '2026-11-29T00:00:00.000Z',
+  };
+  const stubEvidence: NonNullable<EvaluationGraphReportBinding['workflowEvidence']> = {
+    grader: {
+      grade: async caseId => {
+        events.push(`grade:released=${released}`);
+        return {
+          caseId: caseId === 'C02' ? 'C02' : null,
+          criterionId: null,
+          grade: 'not-run',
+          reason: 'private-grading',
+          evidenceIds: [],
+          snapshot: null,
+          evidenceDigest: null,
+          criteriaDigest: `sha256:${digest('criteria')}`,
+          limitations: ['stub'],
+        };
+      },
+    },
+    finalTree: {
+      freezeFinalTree: binding => {
+        events.push(`freezeFinalTree:released=${released}`);
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [] };
+      },
+      recheckCurrentFinalTree: binding => {
+        events.push(`recheckCurrentFinalTree:released=${released}`);
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [] };
+      },
+    },
+  };
+  const ownerDirections = new Map<string, Readonly<{ receipt: ServiceControlReceipt; taskVersion: number }>>();
+  try {
+    const graph = createUC03EvaluationGraph({
+      catalogRoutes: new Map([
+        [
+          'C02',
+          {
+            entry: env.catalog[0],
+            readiness: throwingStartupReadiness(env.identity, []),
+            coderBudget: { maxModelCalls: 8, maxActiveMs: 60_000, maxRepairs: 2, maxReplans: 3 },
+            expectedWait: 'waiting-info',
+            workflowReport: baseBinding,
+            resolveTask: () => fixture.task,
+            bindCase: () => ({ ok: true, ...bundle, workflowEvidence: stubEvidence }),
+            resolveDirection: () => undefined,
+            async resolveClarificationEnd(input) {
+              const current = await fixture.statePort.loadTask(fixture.task.taskId);
+              const stored = input.direction ? ownerDirections.get(input.direction.receiptRef) : undefined;
+              if (!current || !stored || !input.direction || stored.taskVersion !== current.stateVersion || current.node !== 'NeedsInfo') return undefined;
+              return {
+                receiptRef: input.direction.receiptRef,
+                controlVersion: input.direction.controlVersion,
+                taskId: current.taskId,
+                runId: current.runId,
+                workspaceId: current.workspaceId,
+                stateVersion: current.stateVersion,
+              };
+            },
+            onClarificationEndAccepted: () => {
+              events.push(`onClarificationEndAccepted:released=${released}`);
+            },
+            onTerminal: () => {
+              released = true;
+              events.push('onTerminal:released=true');
+            },
+          },
+        ],
+      ]),
+    });
+    let seq = 0;
+    const service = createEvaluationService({
+      profile: env.profile,
+      catalog: env.catalog,
+      repositoryIds: [fixture.task.repositoryId],
+      checkSetIds: ['checks-configured'],
+      control: {
+        async issue(input) {
+          const receipt = Object.freeze({ receiptRef: `ctrl-order-${++seq}`, kind: input.kind, taskId: fixture.task.taskId, controlVersion: input.expectedControlVersion + 1 });
+          ownerDirections.set(receipt.receiptRef, { receipt, taskVersion: input.expectedTaskVersion });
+          return receipt;
+        },
+      },
+      graph,
+      ids: () => 'exp-order-1',
+    });
+
+    const started = await service.startExperiment({
+      source: { kind: 'catalog', caseIds: ['C02'] },
+      profileId: env.profile.profileId,
+      idempotencyKey: 'order-start',
+    });
+    assert.ok(started.ok);
+    assert.equal(started.value.experiment.status, 'waiting-info');
+    events.length = 0;
+    const owner = await fixture.statePort.loadTask(fixture.task.taskId);
+    assert.ok(owner);
+    const dir = await service.issueDirection({
+      id: started.value.experiment.id,
+      expectedTaskVersion: owner.stateVersion,
+      expectedControlVersion: 0,
+      kind: 'end',
+      idempotencyKey: 'order-dir',
+    });
+    assert.ok(dir.ok && 'receiptRef' in dir.value.receipt);
+    const ended = await service.continueExperiment({
+      id: started.value.experiment.id,
+      expectedVersion: dir.value.experiment.version,
+      directionRef: dir.value.receipt.receiptRef,
+      idempotencyKey: 'order-cont',
+    });
+    assert.ok(ended.ok);
+    assert.equal(ended.value.experiment.status, 'incomplete');
+    assert.ok(events.includes('onClarificationEndAccepted:released=false'));
+    assert.ok(events.includes('freezeFinalTree:released=false'), `expected freezeFinalTree to run before release, got: ${JSON.stringify(events)}`);
+    assert.ok(events.includes('onTerminal:released=true'));
+    assert.ok(events.indexOf('onClarificationEndAccepted:released=false') < events.indexOf('freezeFinalTree:released=false'));
+    assert.ok(events.indexOf('freezeFinalTree:released=false') < events.indexOf('onTerminal:released=true'));
+  } finally {
+    await rm(env.files, { recursive: true, force: true });
+  }
+});

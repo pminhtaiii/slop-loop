@@ -35,7 +35,8 @@ export interface CreateCustomConsoleRouteInput {
   readonly pendingCustomTasks: Map<string, PendingCustomTask>;
   readonly allowRevise: boolean;
   readonly bindCustomCase: (input: { readonly experimentId: string; readonly entry: CatalogEntry; readonly customTask: BugTask }) => Promise<EvaluationCaseBinding>;
-  readonly retireSession: (experimentId: string) => void;
+  readonly markSessionTerminal: (experimentId: string) => void;
+  readonly releaseSession: (experimentId: string) => Promise<void>;
 }
 
 /** Verifies candidate keeps all non-public template fields intact and matches the bound bug input on the six public fields. */
@@ -75,7 +76,7 @@ export function buildCustomConsoleTask(input: BuildCustomConsoleTaskInput): BugT
 
 /** Builds the real console's `customRoute` without a catalog `entry` or `workflowReport` so custom runs stay exploratory and ungraded. */
 export function createCustomConsoleRoute(input: CreateCustomConsoleRouteInput): UC03EvaluationGraphRoute {
-  const { readiness, coderBudget, templatesByRepo, catalogTaskIds, sessions, pendingCustomTasks, allowRevise, bindCustomCase, retireSession } = input;
+  const { readiness, coderBudget, templatesByRepo, catalogTaskIds, sessions, pendingCustomTasks, allowRevise, bindCustomCase, markSessionTerminal, releaseSession } = input;
   let customSeq = 0;
 
   return {
@@ -111,7 +112,7 @@ export function createCustomConsoleRoute(input: CreateCustomConsoleRouteInput): 
     resolveDirection: dirInput => resolveRealConsoleDirection(sessions, allowRevise, dirInput),
     resolveClarificationResume: resumeInput => resolveRealConsoleClarificationResume(sessions, resumeInput),
     resolveClarificationEnd: endInput => resolveRealConsoleClarificationEnd(sessions, endInput),
-    onClarificationEndAccepted: retireSession,
-    onTerminal: retireSession,
+    onClarificationEndAccepted: markSessionTerminal,
+    onTerminal: releaseSession,
   };
 }

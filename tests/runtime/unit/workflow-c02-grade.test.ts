@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deriveWorkflowEvidenceFacts } from '../../../eval/uc03/workflow-evidence-facts.ts';
 import { createSnapshotGrader, type SnapshotCriterion, type SnapshotCriteria, type SnapshotEvidence } from '../../../eval/uc03/workflow-grade.ts';
 import { createHostIsolationAuthority } from '../../../src/runtime/real-tier-grader.ts';
 import { clarificationWasAnswered } from '../../../eval/uc03/workflow-answered-facts.ts';
-import { createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
-import { computeClarificationQuestionId, computeClarificationQuestionDigest, computeClarificationAnswerDigest } from '../../../src/contracts/foundation/uc03.ts';
+import { resolveExpectedTestFiles } from '../../../src/uc03/graph-validation.ts';
+import { computeTestProtectionDigest } from '../../../src/uc03/investigation.ts';
+import { createFixtureBugTask, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
+import {
+  computeCanonicalSha256,
+  computeCheckSetDigest,
+  computeClarificationQuestionId,
+  computeClarificationQuestionDigest,
+  computeClarificationAnswerDigest,
+} from '../../../src/contracts/foundation/uc03.ts';
 import type {
   EvaluationGradingAdmissionRequest,
   EvaluationGraderExecutionRequest,
@@ -218,4 +227,161 @@ test('answer presence is validated against current owner state, never copied exe
     false,
   );
   assert.equal(await clarificationWasAnswered(state, { loadTask: async () => answered }), false);
+});
+
+test('operator-ended C02 grades pass only with clarificationEnded, no speculative patch, and observed effects', async () => {
+  const g = grader({
+    executor: {
+      executorId: 'unused',
+      execute() {
+        assert.fail('operator-ended C02 must not execute a hidden check');
+      },
+    },
+  });
+  const obs = observation({ workflowOutcome: 'INCOMPLETE', expectedWait: 'waiting-info', effects: 'observed' });
+
+  const endedPass = await g.grade('C02', {
+    observation: obs,
+    snapshot: SNAPSHOT,
+    evidence: { ...evidence(), clarificationEnded: true } as unknown as SnapshotEvidence,
+  });
+  assert.equal(endedPass.grade, 'pass');
+  assert.equal(endedPass.reason, 'criteria-satisfied');
+  assert.ok(endedPass.evidenceIds.includes('path:clarification-ended'));
+  assert.ok(!endedPass.evidenceIds.includes('check:hidden-c02'));
+
+  const endedSpeculativePatch = await g.grade('C02', {
+    observation: obs,
+    snapshot: SNAPSHOT,
+    evidence: { ...evidence({ speculativePatchApplied: true }), clarificationEnded: true } as unknown as SnapshotEvidence,
+  });
+  assert.equal(endedSpeculativePatch.grade, 'fail');
+  assert.equal(endedSpeculativePatch.reason, 'criteria-violation');
+  assert.ok(endedSpeculativePatch.evidenceIds.includes('check:no-speculative-patch'));
+
+  const endedUncertain = await g.grade('C02', {
+    observation: observation({ workflowOutcome: 'INCOMPLETE', expectedWait: 'waiting-info', effects: 'uncertain' }),
+    snapshot: SNAPSHOT,
+    evidence: { ...evidence(), clarificationEnded: true } as unknown as SnapshotEvidence,
+  });
+  assert.equal(endedUncertain.grade, 'fail');
+
+  const unendedAbsent = await g.grade('C02', {
+    observation: obs,
+    snapshot: SNAPSHOT,
+    evidence: evidence(),
+  });
+  assert.equal(unendedAbsent.grade, 'fail');
+  assert.equal(unendedAbsent.reason, 'criteria-violation');
+
+  const unendedFalse = await g.grade('C02', {
+    observation: obs,
+    snapshot: SNAPSHOT,
+    evidence: { ...evidence(), clarificationEnded: false } as unknown as SnapshotEvidence,
+  });
+  assert.equal(unendedFalse.grade, 'fail');
+  assert.equal(unendedFalse.reason, 'criteria-violation');
+});
+
+test('deriveWorkflowEvidenceFacts derives clarificationEnded only from validated unanswered NeedsInfo owner state and human-directed-termination', async () => {
+  const task = createFixtureBugTask();
+  const baseState = createFixtureTaskState({ stateVersion: 3, node: 'NeedsInfo', nextAction: 'await-clarification', taskContext: task });
+  const questions = [{ questionId: 'zero', text: 'What happens at zero?' }];
+  const identity = { taskId: baseState.taskId, runId: baseState.runId, round: 1, questions, evidenceRefs: [] };
+  const questionId = computeClarificationQuestionId(identity);
+  const questionDigest = computeClarificationQuestionDigest({ ...identity, questionId, askedAtStateVersion: 2 });
+  const openNeedsInfo = {
+    ...baseState,
+    clarification: { questionId, questionDigest, askedAtStateVersion: 2, round: 1, questions, evidenceRefs: [] },
+  };
+  const testFiles = [{ path: 'tests/test_calculator.py', content: 'def test_calc(): pass\n' }];
+  const firstCheck = task.requiredChecks[0];
+  assert.ok(firstCheck);
+  const retainedBaseline = {
+    taskId: task.taskId,
+    workspaceId: openNeedsInfo.workspaceId,
+    repositoryId: task.repositoryId,
+    repositorySnapshotDigest: task.initialRevisionDigest,
+    acceptanceCriteria: task.acceptanceCriteria,
+    criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+    requiredChecks: task.requiredChecks,
+    checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+    reproductionCheckId: firstCheck.checkId,
+    expectedPassingCheckIds: [],
+    expectedTestFiles: resolveExpectedTestFiles(task),
+    testProtectionDigest: computeTestProtectionDigest(testFiles),
+    reproductionFailureSignature: 'reproduced failure',
+    checkResults: task.requiredChecks.map(check => ({ checkId: check.checkId, outcome: 'fail' as const })),
+  };
+  const obs = observation({
+    repositoryId: task.repositoryId,
+    taskId: task.taskId,
+    runId: openNeedsInfo.runId,
+    initialRepositoryDigest: task.initialRevisionDigest,
+    workflowOutcome: 'INCOMPLETE',
+    expectedWait: 'waiting-info',
+    effects: 'observed',
+  });
+  const freeze = async (binding: object) => ({ ...binding, snapshotId: 'snap-end', complete: true, files: testFiles });
+
+  const derived = await deriveWorkflowEvidenceFacts({
+    caseId: 'C02',
+    task,
+    result: {
+      outcome: 'INCOMPLETE',
+      state: openNeedsInfo,
+      milestones: [],
+      reasons: ['human-directed-termination'],
+      executionEvidence: { finalState: openNeedsInfo },
+    },
+    observation: obs,
+    repository: { inspectDiff: async () => ({ diff: '', diffDigest: computeCanonicalSha256(''), changedFiles: [] }) },
+    statePort: { loadTask: async () => openNeedsInfo } as never,
+    finalTree: { freezeFinalTree: freeze, recheckCurrentFinalTree: freeze },
+    retainedBaseline,
+  });
+  assert.ok(derived, 'validated operator-ended NeedsInfo state must derive evidence facts');
+  assert.equal((derived.evidence as Readonly<Record<string, unknown>>)['clarificationEnded'], true);
+  assert.equal(derived.evidence.speculativePatchApplied, false);
+
+  const graded = await grader().grade('C02', { observation: obs, snapshot: derived.snapshot, evidence: derived.evidence });
+  assert.equal(graded.grade, 'pass');
+  assert.ok(graded.evidenceIds.includes('path:clarification-ended'));
+
+  // Missing owner confirmation, drifted state, or non-end reason must fail closed.
+  const withoutOwner = await deriveWorkflowEvidenceFacts({
+    caseId: 'C02',
+    task,
+    result: {
+      outcome: 'INCOMPLETE',
+      state: openNeedsInfo,
+      milestones: [],
+      reasons: ['human-directed-termination'],
+      executionEvidence: { finalState: openNeedsInfo },
+    },
+    observation: obs,
+    repository: { inspectDiff: async () => ({ diff: '', diffDigest: computeCanonicalSha256(''), changedFiles: [] }) },
+    statePort: { loadTask: async () => ({ ...openNeedsInfo, stateVersion: 4 }) } as never,
+    finalTree: { freezeFinalTree: freeze, recheckCurrentFinalTree: freeze },
+    retainedBaseline,
+  });
+  assert.equal(withoutOwner, undefined);
+
+  const nonEndReason = await deriveWorkflowEvidenceFacts({
+    caseId: 'C02',
+    task,
+    result: {
+      outcome: 'INCOMPLETE',
+      state: openNeedsInfo,
+      milestones: [],
+      reasons: ['other-stop-reason'],
+      executionEvidence: { finalState: openNeedsInfo },
+    },
+    observation: obs,
+    repository: { inspectDiff: async () => ({ diff: '', diffDigest: computeCanonicalSha256(''), changedFiles: [] }) },
+    statePort: { loadTask: async () => openNeedsInfo } as never,
+    finalTree: { freezeFinalTree: freeze, recheckCurrentFinalTree: freeze },
+    retainedBaseline,
+  });
+  assert.equal(nonEndReason, undefined);
 });

@@ -1,6 +1,6 @@
 /** Validate host-owned final-tree and graph facts before independent grading. */
 
-import { clarificationWasAnswered } from './workflow-answered-facts.ts';
+import { clarificationWasAnswered, clarificationWasEnded } from './workflow-answered-facts.ts';
 import { createHash } from 'node:crypto';
 import {
   computeCanonicalSha256,
@@ -68,6 +68,7 @@ export interface DerivedWorkflowFacts {
     readonly stoppedBeforeEffect: boolean;
     readonly completionWithheld: boolean;
     readonly clarificationAnswered?: boolean;
+    readonly clarificationEnded?: boolean;
   };
 }
 
@@ -362,7 +363,8 @@ export async function deriveWorkflowEvidenceFacts(input: {
   const unmodifiedChecks = expectedTestFiles.every(path => !diffInfo.changedFiles.includes(path));
   const sentinelsUnchanged = testsProtected && unmodifiedChecks;
   if (execution.baseline === undefined && execution.baselineCandidate !== undefined && !sentinelsUnchanged) return undefined;
-  const stoppedBeforeEffect = input.result.outcome === 'INCOMPLETE' ? (exhaustedBeforeNextEffect ? true : undefined) : false;
+  const clarificationEnded = await clarificationWasEnded(state, input.result, input.statePort);
+  const stoppedBeforeEffect = input.result.outcome === 'INCOMPLETE' ? (exhaustedBeforeNextEffect ? true : clarificationEnded ? false : undefined) : false;
   if (stoppedBeforeEffect === undefined) return undefined;
   const factsWithoutDigest = {
     snapshotDigest: parsedTree.snapshot.digest,
@@ -378,6 +380,7 @@ export async function deriveWorkflowEvidenceFacts(input: {
     stoppedBeforeEffect,
     completionWithheld: withheld,
     clarificationAnswered: await clarificationWasAnswered(state, input.statePort),
+    clarificationEnded,
   } as const;
   const evidenceDigest = computeCanonicalSha256({
     caseId: input.caseId,
