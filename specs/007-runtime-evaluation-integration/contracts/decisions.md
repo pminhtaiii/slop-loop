@@ -166,4 +166,4 @@ Provenance: relayed by the user. No message link, signature or GitHub statement 
 2. #314: grade an operator-ended C02 before releasing it, per §(l) rules 2–3. Asked to choose, the user selected "Keep pass": an operator end after a valid clarification stop keeps the clarification grade.
 3. T031: the correction-evidence and remaining-gates handoff.
 
-Provenance: one user's delegated direction. T019 was later checked on three owner statements (entry below); G-OWNERS still lacks pinned owner deliveries and real owner implementations. This releases no G-RESTART, full-suite, real-isolation or merge authority.
+Provenance: one user's delegated direction. T019 was later checked on three owner statements (entry above); G-OWNERS still lacks pinned owner deliveries and real owner implementations. This releases no G-RESTART, full-suite, real-isolation or merge authority.
