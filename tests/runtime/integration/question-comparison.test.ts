@@ -3,6 +3,7 @@ import test from 'node:test';
 import { compareQuestionEvaluations } from '../../../eval/questions/compare.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest as digest } from '../../../eval/questions/types.ts';
+import { validateQuestionEvaluationReport } from '../../../eval/questions/validation.ts';
 import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
 import type { QuestionEvaluationRuntime, QuestionEvaluationFactoryContext } from '../../../eval/questions/runner.ts';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from '../../../eval/questions/grade.ts';
@@ -249,15 +250,36 @@ test('comparison refuses incompatible experiment factors, malformed selections a
     fixture = await runAndGrade(c, p, 1);
   const original = { selection: pin([c], [p], [1]), reports: [fixture.report], grades: [fixture.grade] };
   const refused = async (input: unknown) => assert.deepEqual(await compareQuestionEvaluations(input), { ok: false, reasonCode: 'invalid-input' });
+  const refuseIncompatibleReport = async (report: QuestionEvaluationReportV1) => {
+    assert.equal(validateQuestionEvaluationReport(report).ok, true);
+    await refused({ ...original, reports: [report], grades: [] });
+  };
   for (const field of ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'samplingDigest', 'pricingDigest', 'modelId', 'seed'] as const) {
-    const changed = structuredClone(original);
-    Object.assign(changed.reports[0]?.bindings ?? {}, { [field]: field === 'seed' ? 17 : field === 'modelId' ? 'another-model' : digest('changed') });
-    await refused(changed);
+    const changedBindings = { ...fixture.report.bindings, [field]: field === 'seed' ? 17 : field === 'modelId' ? 'another-model' : digest('changed') };
+    const observations =
+      field === 'configDigest'
+        ? fixture.report.observations.map(({ observationDigest: _digest, ...observation }) => {
+            void _digest;
+            const body = { ...observation, identity: { ...observation.identity, configDigest: changedBindings.configDigest } };
+            return { ...body, observationDigest: digest(body) };
+          })
+        : fixture.report.observations;
+    await refuseIncompatibleReport({ ...fixture.report, bindings: changedBindings, observations });
   }
-  for (const field of ['experimentId', 'caseDigest', 'repositoryDigest', 'rubricDigest', 'profileDigest', 'tier', 'repetition', 'category', 'sizeBand'] as const) {
-    const changed = structuredClone(original);
-    Object.assign(changed.reports[0] ?? {}, { [field]: field === 'repetition' ? 2 : field.endsWith('Digest') ? digest('wrong') : 'wrong' });
-    await refused(changed);
+  const unstarted = { ...fixture.report, status: 'not-run', reasonCode: 'runtime-unavailable', observations: [] } as const;
+  const repositoryDigest = digest('other-repository');
+  for (const factor of [
+    { experimentId: 'wrong' },
+    { caseDigest: digest('wrong') },
+    { repositoryDigest, turnBindings: unstarted.turnBindings.map((turn, index) => (index === 0 ? { ...turn, repositoryDigest } : turn)) },
+    { rubricDigest: digest('wrong') },
+    { profileDigest: digest('wrong') },
+    { tier: 'live' },
+    { repetition: 2 },
+    { category: 'architecture' },
+    { sizeBand: unstarted.sizeBand === 'small' ? 'medium' : 'small' },
+  ] as const) {
+    await refuseIncompatibleReport({ ...unstarted, ...factor });
   }
   await refused({ ...original, reports: [fixture.report, fixture.report] });
   await refused({ ...original, grades: [fixture.grade, fixture.grade] });
@@ -359,6 +381,29 @@ test('comparison supports the complete 36-case three-profile three-repetition in
   assert.equal(result.comparison.rows.length, 324);
 });
 
+test('comparison marks terminal compaction counters unavailable while preserving model accounting', async () => {
+  const source = selectedCase('session-02');
+  const { caseDigest: _digest, ...caseBody } = source.publicCase;
+  void _digest;
+  const body = { ...caseBody, turns: caseBody.turns.slice(0, 2) };
+  assert.equal(body.turns[1]?.kind, 'compact');
+  const c = { ...source, publicCase: { ...body, caseDigest: digest(body) } };
+  const p = selectedProfile(1);
+  const fixture = await runAndGrade(c, p, 1);
+  assert.equal(fixture.report.observations.length, 1);
+  const compared = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [fixture.report], grades: [fixture.grade] });
+  assert.ok(compared.ok);
+  const row = compared.comparison.rows[0];
+  assert.equal(row?.counters?.conversationBytes, null);
+  assert.equal(row?.counters?.summaryOperations, null);
+  assert.equal(row?.counters?.elapsedMs, null);
+  assert.equal(row?.counters?.modelCalls, 1);
+  assert.equal(row?.usage.status, 'partial');
+  assert.equal(row?.usage.reasonCode, 'uncaptured-compaction');
+  assert.equal(row?.usage.billableTokens, 2);
+  assert.equal(row?.usage.costMicros, 0);
+});
+
 test('comparison uses final task ledgers across compaction and keeps unknown usage unavailable', async () => {
   const c = selectedCase('session-02'),
     p = selectedProfile(1),
@@ -406,6 +451,7 @@ test('comparison refuses self-rehashed grade contradictions and detaches nested 
   Object.assign(grade.observations[0] ?? {}, { observationDigest: observation.observationDigest });
   Object.assign(grade, { reportDigest: digest(report) });
   const { gradeDigest: _digest, ...gradeBody } = grade;
+  void _digest;
   assert.ok(_digest);
   const contradictory = { ...gradeBody, gradeDigest: digest(gradeBody) };
   assert.ok(validateQuestionEvaluationGrade(contradictory).ok);
@@ -471,6 +517,7 @@ function rehashObservation(report: QuestionEvaluationReportV1, index: number): v
   const observation = report.observations[index];
   assert.ok(observation);
   const { observationDigest: _digest, ...body } = observation;
+  void _digest;
   assert.ok(_digest);
   Object.assign(observation, { observationDigest: digest(body) });
 }

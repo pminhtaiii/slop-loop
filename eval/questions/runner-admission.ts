@@ -1,4 +1,5 @@
 /** Admission and metadata projection for evaluator host ports. Exceptions are translated by the driver. */
+import { safeSessionText } from '../../src/questions/session-projection.ts';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
@@ -72,6 +73,7 @@ export function prepareQuestionEvaluation(input: unknown): PreparedQuestionEvalu
   const publicCase = validateQuestionPublicEvaluationCase(options['publicCase']);
   const profile = validateQuestionEvaluationProfile(options['profile']);
   requireEvaluation(publicCase.ok && profile.ok && typeof options['runtimeFactory'] === 'function' && (options['now'] === undefined || typeof options['now'] === 'function'));
+  requireEvaluation(publicCase.value.turns.every(turn => turn.kind === 'compact' || safeSessionText(turn.text, profile.value.profile.repository.maxQueryBytes)));
   const ports = evaluationRecord(options['evaluatorPorts'], ['caseDefinition'], ['artifactPolicy', 'canaries', 'retain']);
   const privateCase = validateQuestionEvaluationCase(ports['caseDefinition']);
   requireEvaluation(privateCase.ok && questionEvaluationDigest(privateCase.value.publicCase) === questionEvaluationDigest(publicCase.value));

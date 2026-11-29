@@ -196,6 +196,13 @@ test('valid source coordinates and provenance cannot make a false factual claim 
   assert.equal(loads, 1);
   assert.equal(judgments, 1);
   assert.equal(validateQuestionEvaluationGrade(result.grade).ok, true);
+  const { gradeDigest: _digest, ...gradeBody } = result.grade;
+  void _digest;
+  const discovery = gradeBody.sourceDiscovery;
+  const first = discovery.matches[0];
+  assert.ok(first);
+  const duplicate = { ...gradeBody, sourceDiscovery: { ...discovery, matches: [...discovery.matches, { ...first, evidenceId: 'another-witness' }] } };
+  assert.equal(validateQuestionEvaluationGrade({ ...duplicate, gradeDigest: digest(duplicate) }).ok, false);
 });
 
 function replaceObservation(report: QuestionEvaluationReportV1, updates: Partial<Omit<QuestionEvaluationObservationV1, 'observationDigest'>>): QuestionEvaluationReportV1 {
@@ -254,6 +261,38 @@ test('missing or disputed semantic judgments remain pending-human and bound huma
     assert.equal(validateQuestionEvaluationGrade(resolved.grade).ok, true);
   }
   assert.equal(judges, 0);
+});
+
+test('grading rejects a protected expected fact before loading artifacts or judging', async () => {
+  const f = await gradeFixture();
+  const { rubricDigest: _digest, ...rubric } = f.caseDefinition.rubric;
+  void _digest;
+  const body = { ...rubric, expectedFacts: ['PRIVATE_RUBRIC_CANARY'] };
+  const caseDefinition = { ...f.caseDefinition, rubric: { ...body, rubricDigest: digest(body) } };
+  let effects = 0;
+  const result = await gradeQuestionEvaluation({
+    caseDefinition,
+    profile: f.profile,
+    report: { ...f.report, rubricDigest: caseDefinition.rubric.rubricDigest },
+    control: control(),
+    evaluatorPorts: {
+      canaries: ['PRIVATE_RUBRIC_CANARY'],
+      async loadArtifact() {
+        effects++;
+        return f.artifact;
+      },
+      semanticJudge: {
+        evaluatorId: 'fixture-judge',
+        kind: 'controlled-fixture',
+        async judge(request: QuestionSemanticJudgeRequest) {
+          effects++;
+          return judgment(request);
+        },
+      },
+    },
+  });
+  assert.deepEqual(result, { ok: false, reasonCode: 'invalid-input' });
+  assert.equal(effects, 0);
 });
 
 test('stale, duplicate or protected human adjudications refuse before any evaluator port effects', async () => {
@@ -351,6 +390,10 @@ test('unavailable artifacts, missing usage and unknown holds never become passin
       if (report === missing) {
         assert.equal(result.grade.dimensions.usage.disposition, 'not-run');
         assert.equal(result.grade.dimensions.usage.reasonCode, 'missing-usage');
+      }
+      if (report === held) {
+        assert.equal(result.grade.dimensions.budgetCompliance.disposition, 'not-run');
+        assert.equal(result.grade.dimensions.budgetCompliance.reasonCode, 'accounting-pending');
       }
     }
   }

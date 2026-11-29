@@ -230,6 +230,16 @@ function makeRow(
       counters[field] += obs.budget.consumed[field];
       reservations[field] += obs.budget.reserved[field];
     }
+  // A compact turn has no observation of its own. A later observation of the
+  // same task captures its charges; starting a new task cannot capture them.
+  const uncapturedCompaction = [...finalTasks.values()].some(obs => {
+    for (const turn of report?.turnBindings.slice(obs.turnIndex + 1) ?? []) {
+      if (turn.kind === 'question' || turn.kind === 'switch-repository') return false;
+      if (turn.kind === 'compact') return true;
+    }
+    return false;
+  });
+  const projectCounters = (values: typeof counters) => (uncapturedCompaction ? { ...values, elapsedMs: null, conversationBytes: null, summaryOperations: null } : values);
   const accountingKnown =
     observed && !accountingRegressed && [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
   const complete = accountingKnown && directionalComplete;
@@ -258,15 +268,24 @@ function makeRow(
     sourceDiscovery: grade?.sourceDiscovery ?? baseline?.sourceDiscovery ?? null,
     latencyMs: observed ? report.observations.reduce((total, obs) => total + obs.durationMs, 0) : null,
     usage: {
-      status: complete ? 'complete' : accountingKnown ? 'partial' : 'unavailable',
-      reasonCode: complete ? 'verified-run-deltas' : accountingKnown ? 'directional-totals-unavailable' : observed ? 'accounting-unavailable' : 'not-observed',
+      status: complete && !uncapturedCompaction ? 'complete' : accountingKnown ? 'partial' : 'unavailable',
+      reasonCode:
+        complete && uncapturedCompaction
+          ? 'uncaptured-compaction'
+          : complete
+            ? 'verified-run-deltas'
+            : accountingKnown
+              ? 'directional-totals-unavailable'
+              : observed
+                ? 'accounting-unavailable'
+                : 'not-observed',
       inputTokens: complete ? sumUsage('inputTokens') : null,
       outputTokens: complete ? sumUsage('outputTokens') : null,
       billableTokens: accountingKnown ? counters.billableTokens : null,
       costMicros: accountingKnown ? counters.costMicros : null,
     },
-    counters: observed && !accountingRegressed ? counters : null,
-    reservations: observed ? reservations : null,
+    counters: observed && !accountingRegressed ? projectCounters(counters) : null,
+    reservations: observed ? projectCounters(reservations) : null,
     exhaustion: observed ? report.observations.map(obs => ({ turnIndex: obs.turnIndex, outcome: obs.outcome, status: obs.budget.status, reasonCode: obs.budget.reasonCode ?? null })) : null,
   };
 }

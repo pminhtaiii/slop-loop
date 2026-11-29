@@ -102,6 +102,7 @@ export function prepareQuestionGrade(input: unknown): PreparedQuestionGrade {
   // The preceding check establishes each value is a bounded string.
   const safeCanaries = Object.freeze(canaries as readonly string[]);
   requireEvaluation(!evaluationPayloadProtected({ report: r, profile: profile.value, publicCase: c }, safeCanaries));
+  requireEvaluation(!evaluationPayloadProtected(selected.value.rubric, safeCanaries));
   let semanticJudge: QuestionSemanticJudgePort | undefined;
   if (ports['semanticJudge'] !== undefined) {
     const judge = evaluationRecord(ports['semanticJudge'], ['evaluatorId', 'kind', 'judge']);
@@ -256,20 +257,16 @@ export function validateQuestionEvaluationGrade(input: unknown): QuestionEvaluat
     const missing = array(discovery['missingReferenceIndexes']).map(integer);
     requireEvaluation(new Set(missing).size === missing.length && missing.every(index => index < denominator));
     const matched = new Set<number>();
-    const matchKeys = new Set<string>();
     for (const value of array(discovery['matches'])) {
       const match = evaluationRecord(value, ['referenceIndex', 'observationDigest', 'turnIndex', 'revisionDigest', 'evidenceId']);
       const index = integer(match['referenceIndex']);
-      requireEvaluation(index < denominator);
+      requireEvaluation(index < denominator && !matched.has(index));
       digest(match['observationDigest']);
       digest(match['revisionDigest']);
       id(match['evidenceId']);
       integer(match['turnIndex']);
       const row = observations.find(row => row['observationDigest'] === match['observationDigest']);
       requireEvaluation(row && row['turnIndex'] === match['turnIndex'] && row['revisionDigest'] === match['revisionDigest']);
-      const key = questionEvaluationDigest(match);
-      requireEvaluation(!matchKeys.has(key));
-      matchKeys.add(key);
       matched.add(index);
     }
     requireEvaluation(matched.size === numerator && missing.length + matched.size === denominator && missing.every(index => !matched.has(index)));

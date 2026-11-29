@@ -292,7 +292,8 @@ function report(input: unknown): QuestionEvaluationReportV1 {
     let repositoryId = item['repositoryId'];
     let sessionId: unknown;
     let taskId: unknown;
-    let revisionDigest: unknown;
+    let activeBinding: Record<string, unknown> | undefined;
+    const startedTaskIds = new Set<unknown>();
     observations.forEach(value => {
       const observation = value as Record<string, unknown>;
       const turnIndex = integer(observation['turnIndex']);
@@ -301,17 +302,17 @@ function report(input: unknown): QuestionEvaluationReportV1 {
       const binding = identity['binding'] as Record<string, unknown>;
       const kind = (turnBindings[turnIndex] as Record<string, unknown>)['kind'];
       if (priorTurn >= 0) requireValue(identity['sessionId'] === sessionId);
-      if (priorTurn >= 0 && kind === 'question') requireValue(identity['taskId'] !== taskId);
-      if (kind === 'follow-up') requireValue(binding['revisionDigest'] === revisionDigest);
-      if (kind === 'switch-repository') requireValue(identity['taskId'] !== taskId);
-      else {
+      if (kind === 'question' || kind === 'switch-repository') requireValue(!startedTaskIds.has(identity['taskId']));
+      if (kind === 'follow-up') requireValue(activeBinding && questionEvaluationDigest(binding) === questionEvaluationDigest(activeBinding));
+      if (kind !== 'switch-repository') {
         requireValue(binding['repositoryId'] === repositoryId);
         if (priorTurn >= 0 && kind !== 'question') requireValue(identity['taskId'] === taskId);
       }
       repositoryId = binding['repositoryId'];
       sessionId = identity['sessionId'];
       taskId = identity['taskId'];
-      revisionDigest = binding['revisionDigest'];
+      startedTaskIds.add(taskId);
+      activeBinding = binding;
       priorTurn = turnIndex;
     });
   }

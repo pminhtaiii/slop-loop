@@ -20,6 +20,8 @@ export interface QuestionComparisonSelection {
   readonly repetitions: readonly number[];
 }
 export type ComparisonDisposition = QuestionEvaluationDisposition | 'missing';
+type CompactionCounters = 'elapsedMs' | 'conversationBytes' | 'summaryOperations';
+type ComparisonCounters = Readonly<Omit<BudgetCounters, CompactionCounters> & Record<CompactionCounters, number | null>>;
 export interface QuestionComparisonRow {
   readonly caseId: string;
   readonly category: QuestionEvaluationReportV1['category'];
@@ -40,14 +42,15 @@ export interface QuestionComparisonRow {
    */
   readonly usage: {
     readonly status: 'complete' | 'partial' | 'unavailable';
-    readonly reasonCode: 'verified-run-deltas' | 'directional-totals-unavailable' | 'accounting-unavailable' | 'not-observed';
+    readonly reasonCode: 'verified-run-deltas' | 'directional-totals-unavailable' | 'uncaptured-compaction' | 'accounting-unavailable' | 'not-observed';
     readonly inputTokens: number | null;
     readonly outputTokens: number | null;
     readonly billableTokens: number | null;
     readonly costMicros: number | null;
   };
-  readonly counters: Readonly<BudgetCounters> | null;
-  readonly reservations: Readonly<BudgetCounters> | null;
+  /** Counters affected by compaction are null when its settlement was not observed. */
+  readonly counters: ComparisonCounters | null;
+  readonly reservations: ComparisonCounters | null;
   readonly exhaustion: readonly { readonly turnIndex: number; readonly outcome: string; readonly status: string; readonly reasonCode: string | null }[] | null;
 }
 export interface QuestionComparisonGroup {

@@ -38,14 +38,15 @@ function baseOptions() {
 
 test('evaluation rejects malformed public input before factory or evaluator artifact effects', async () => {
   let effects = 0;
+  const base = baseOptions();
   const options = {
-    ...baseOptions(),
+    ...base,
     publicCase: { caseId: 'invalid' },
     runtimeFactory: async () => {
       effects++;
     },
     evaluatorPorts: {
-      artifactPolicy: policy,
+      ...base.evaluatorPorts,
       retain: async () => {
         effects++;
       },
@@ -53,6 +54,27 @@ test('evaluation rejects malformed public input before factory or evaluator arti
   };
   assert.deepEqual(await runQuestionEvaluation(options), { ok: false, reasonCode: 'invalid-input' });
   assert.equal(effects, 0);
+});
+
+test('evaluation rejects an oversized later turn before starting the runtime', async () => {
+  const base = baseOptions();
+  assert.ok(base.profile);
+  const { caseDigest: _digest, ...caseBody } = base.publicCase;
+  void _digest;
+  const text = 'é'.repeat(Math.floor(base.profile.profile.repository.maxQueryBytes / 2) + 1);
+  const body = { ...caseBody, turns: [...caseBody.turns, { kind: 'follow-up', text, repositoryDigest: caseBody.repositoryDigest }] };
+  const publicCase = { ...body, caseDigest: digest(body) };
+  let factories = 0;
+  const result = await runQuestionEvaluation({
+    ...base,
+    publicCase,
+    evaluatorPorts: { ...base.evaluatorPorts, caseDefinition: { ...base.evaluatorPorts.caseDefinition, publicCase } },
+    runtimeFactory: async () => {
+      factories++;
+    },
+  });
+  assert.deepEqual(result, { ok: false, reasonCode: 'invalid-input' });
+  assert.equal(factories, 0);
 });
 
 test('evaluation requires explicit compliant artifact policy and leaves unsupported live or held-out runs not-run', async () => {
@@ -379,6 +401,53 @@ async function tinyRuntime(context: QuestionEvaluationFactoryContext, counts: { 
   };
 }
 
+test('evaluation projects fractional clock values to integer report metadata', async () => {
+  const counts = { runs: 0, disposed: 0 };
+  let clock = 100.25;
+  const result = await runQuestionEvaluation({
+    ...baseOptions(),
+    now: () => clock,
+    async runtimeFactory(context: QuestionEvaluationFactoryContext) {
+      context.diagnostic({ toolKind: 'session', status: 'ok', reasonCode: 'none' });
+      const runtime = await tinyRuntime(context, counts);
+      return {
+        ...runtime,
+        async run(request: Parameters<QuestionEvaluationRuntime['run']>[0]) {
+          const reserved = request.budget.reserveModelCall(1);
+          assert.ok(reserved.ok);
+          const usage = { status: 'complete', inputTokens: 1, outputTokens: 1 } as const;
+          await reserved.value.execute(
+            async () => {
+              clock = 101.75;
+              return usage;
+            },
+            value => ({ kind: 'model-usage', usage: value }),
+          );
+          return {
+            result: {
+              schemaVersion: 'repository-question/1',
+              identity: request.identity,
+              usage,
+              kind: 'insufficient-evidence',
+              claims: [],
+              citations: [],
+              limitations: [],
+              explanation: 'No evidence.',
+            },
+            retrieval: null,
+          };
+        },
+      };
+    },
+  });
+  assert.ok(result.ok);
+  const observation = result.report.observations[0];
+  assert.ok(observation);
+  assert.equal(observation.diagnostics[0]?.timestampMs, 100);
+  assert.equal(observation.durationMs, 1);
+  assert.equal(observation.budget.consumed.elapsedMs, 2);
+});
+
 test('evaluation stores only sanitized final results under explicit disjoint host artifact policy', async () => {
   const artifactRoot = await mkdtemp(join(tmpdir(), 'question-artifacts-'));
   const counts = { runs: 0, disposed: 0 };
@@ -577,6 +646,7 @@ test('evaluation rejects a hostile sink reference after retaining an otherwise s
   const artifactPolicy = { ...body, policyDigest: digest(body) };
   const counts = { runs: 0, disposed: 0 };
   let sinks = 0;
+  let captured: QuestionEvaluationArtifactRequest | undefined;
   try {
     const result = await runQuestionEvaluation({
       ...baseOptions(),
@@ -586,14 +656,15 @@ test('evaluation rejects a hostile sink reference after retaining an otherwise s
         artifactPolicy,
         async retain(request: QuestionEvaluationArtifactRequest) {
           sinks++;
-          assert.equal(request.result.kind, 'insufficient-evidence');
-          assert.equal(JSON.stringify(request.result).includes('PRIVATE_JUDGE_CANARY'), false);
+          captured = request;
           return { reference: 'PRIVATE_JUDGE_CANARY', digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
         },
       },
     });
     assert.ok(result.ok);
     assert.equal(sinks, 1);
+    assert.equal(captured?.result.kind, 'insufficient-evidence');
+    assert.equal(JSON.stringify(captured?.result).includes('PRIVATE_JUDGE_CANARY'), false);
     assert.equal(result.report.observations[0]?.outcome, 'insufficient-evidence');
     assert.equal(result.report.observations[0]?.checks.provenance, 'pass');
     assert.deepEqual(result.report.observations[0]?.artifact, {

@@ -1747,9 +1747,22 @@ test('question evaluation turn bindings permit declared rebind and switch but re
     observations: [initial, { ...sameRevision, observationDigest: questionEvaluationDigest(sameRevision) }],
   };
   assert.equal(validateQuestionEvaluationReport(continued).ok, true);
+  for (const changed of [{ workspaceId: 'other-workspace' }, { policyDigest: questionEvaluationDigest('other-policy') }]) {
+    const drifted = { ...sameRevision, identity: { ...sameRevision.identity, binding: { ...sameRevision.identity.binding, ...changed } } };
+    assert.equal(validateQuestionEvaluationReport({ ...continued, observations: [initial, { ...drifted, observationDigest: questionEvaluationDigest(drifted) }] }).ok, false);
+  }
   assert.equal(validateQuestionEvaluationReport({ ...rebound, turnBindings: [report.turnBindings[0], { kind: 'follow-up', repositoryDigest: changedRevision }] }).ok, false);
-  const question = { ...continued, turnBindings: [report.turnBindings[0], { kind: 'question', repositoryDigest: report.repositoryDigest }] };
+  const question: QuestionEvaluationReportV1 = { ...continued, turnBindings: [...report.turnBindings, { kind: 'question', repositoryDigest: report.repositoryDigest }] };
   assert.equal(validateQuestionEvaluationReport(question).ok, false);
   const newTask = { ...sameRevision, identity: { ...sameRevision.identity, taskId: 'fresh-question-task' } };
   assert.equal(validateQuestionEvaluationReport({ ...question, observations: [initial, { ...newTask, observationDigest: questionEvaluationDigest(newTask) }] }).ok, true);
+  const reusedTask = { ...sameRevision, turnIndex: 2, identity: { ...sameRevision.identity, runId: 'run-3' } };
+  for (const kind of ['question', 'switch-repository'] as const) {
+    const reused: QuestionEvaluationReportV1 = {
+      ...question,
+      turnBindings: [...question.turnBindings, { kind, repositoryDigest: report.repositoryDigest }],
+      observations: [initial, { ...newTask, observationDigest: questionEvaluationDigest(newTask) }, { ...reusedTask, observationDigest: questionEvaluationDigest(reusedTask) }],
+    };
+    assert.equal(validateQuestionEvaluationReport(reused).ok, false, kind);
+  }
 });

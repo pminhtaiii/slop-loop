@@ -47,11 +47,11 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
   let closeSession: (() => void) | undefined;
   const stamp = () => {
     const value = prepared.now();
-    requireEvaluation(Number.isSafeInteger(value) && value >= 0);
+    requireEvaluation(Number.isFinite(value) && value >= 0);
     return value;
   };
   const diagnostic = (event: unknown) => {
-    if (active && diagnostics.length < 4096) diagnostics.push(questionDiagnostic(event, diagnostics.length, stamp()));
+    if (active && diagnostics.length < 4096) diagnostics.push(questionDiagnostic(event, diagnostics.length, reportMilliseconds(stamp())));
   };
   try {
     const sessionId = 'evaluation-session-' + randomUUID();
@@ -84,7 +84,13 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
     requireEvaluation(rawRuntime);
     const runtime = captureQuestionRuntime(rawRuntime, prepared);
     requireEvaluation(!evaluationPayloadProtected({ bindings: runtime.bindings, repositoryBindings: runtime.repositoryBindings, pricing: runtime.pricing }, prepared.canaries));
-    const roots = await admitQuestionArtifactRoots(prepared.policy, runtime.targetRoot);
+    const policy = prepared.policy;
+    const roots = await withRetrievalControl(
+      prepared.control,
+      () => admitQuestionArtifactRoots(policy, runtime.targetRoot),
+      () => null,
+    );
+    requireEvaluation(roots);
     const sourceReferences = new Map<string, readonly QuestionSourceReference[]>();
     const invalidRuns = new Set<string>();
     const creation = openSession({
@@ -196,7 +202,7 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
         identity: result.identity,
         outcome: result.kind,
         resultDigest,
-        durationMs: Math.max(0, stamp() - start),
+        durationMs: reportMilliseconds(stamp() - start),
         usage: result.usage,
         budget,
         evidence: projectEvidence(result, sourceReferences.get(result.identity.runId) ?? []),
@@ -235,6 +241,9 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
   return report.ok ? { ok: true, report: report.value } : unavailableQuestionEvaluation(prepared, 'runtime-unavailable');
 }
 
+function reportMilliseconds(value: number): number {
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(value)));
+}
 function closedResult(identity: QuestionIdentityV1, reasonCode: 'invalid-decision' | 'protected-content', usage: QuestionResultV1['usage'] = { status: 'missing' }): QuestionResultV1 {
   return freezeQuestionEvaluation({ schemaVersion: 'repository-question/1', identity, usage, kind: 'failed', reasonCode });
 }
