@@ -7,12 +7,12 @@ import { normalizePytestSelector } from '../contracts/foundation/uc03/pytest-sel
 import { computeContextDigest } from '../foundation/model.ts';
 import { microUsd } from '../foundation/deepseek-transport-request.ts';
 import { admissionCommandView } from '../foundation/repository-admission.ts';
-import { DEFAULT_POLICY_PROFILE } from '../persistence/adapters/approval-types.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { UC03CoderAdmissionResolver } from '../uc03/graph-types.ts';
 import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
+import { realTierApprovalProfile } from './real-tier-owners.ts';
 import { DEFAULT_CHECK_WORKING_DIRECTORY, verifyCheckAdmission } from './real-tier-verify-admission.ts';
 import { approvedPlanCoderAdmission } from './real-tier-coder-admission.ts';
 
@@ -92,9 +92,7 @@ export function policyFacts(task: BugTask, state: TaskState, owner: Verification
 export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: BugTask, port: DurableStatePortV02): Admissions {
   const task = structuredClone(boundTask);
   const policyFor = (facts: PolicyFactsV02) => ({
-    ...DEFAULT_POLICY_PROFILE,
-    profileVersion: assembly.profile.approvalPolicy.profileVersion,
-    policyIdentity: facts.policyIdentity,
+    ...realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, facts.policyIdentity),
     commandRules: task.requiredChecks.map(check => ({
       ruleId: check.checkId,
       executableRef: check.executable,

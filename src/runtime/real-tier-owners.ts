@@ -19,7 +19,7 @@ import { createApprovalService } from '../approvals/service.ts';
 import { createRealContextProvider, type RealContextSource } from '../approvals/real-context-provider.ts';
 import { type ApprovalPort, type TaskState } from '../contracts/foundation/uc03.ts';
 import type { PolicyAuthorityRefV02 } from '../contracts/foundation/uc03.ts';
-import type { TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
+import type { PolicyIdentity, PolicyProfile, TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
 import type { GuardedReadOwnerPort } from '../foundation/guarded-read-capability.ts';
 import { isProductionJournal } from '../foundation/production-journal-registry.ts';
 import type { ExecutionProfileSourceV02 } from '../persistence/adapters/state-port-v02-admission.ts';
@@ -113,6 +113,19 @@ const unbound = (): never => {
 /** The host console's operator identity; a decision is only ever recorded when an operator submits one. */
 const HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' });
 
+/** Bounded real-tier UC-05 approval host operation deadline (real-tier contract §(k)). */
+export const REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS = 15_000;
+
+/** Builds the real-tier UC-05 policy profile: keeps fixture bounds except the 15 s operation deadline. */
+export function realTierApprovalProfile(profileVersion: string, policyIdentity?: PolicyIdentity): PolicyProfile {
+  return Object.freeze({
+    ...DEFAULT_POLICY_PROFILE,
+    profileVersion,
+    operationDeadlineMs: REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS,
+    ...(policyIdentity === undefined ? {} : { policyIdentity }),
+  });
+}
+
 export { observedSyntheticPlan };
 
 export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOwners {
@@ -169,11 +182,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       ...(binding.executionProfile === undefined ? {} : { executionProfile: binding.executionProfile }),
     });
     // The UC-05 policy identity must be the task's own, or every action fact classifies as unbound.
-    const profile = Object.freeze({
-      ...DEFAULT_POLICY_PROFILE,
-      profileVersion: options.approvalProfileVersion,
-      ...(binding.policyIdentity === undefined ? {} : { policyIdentity: binding.policyIdentity }),
-    });
+    const profile = realTierApprovalProfile(options.approvalProfileVersion, binding.policyIdentity);
     const approvalStore = new DurableApprovalStore({ storageDir: join(stateRoot, 'approvals'), durableStore: store, profile, provenance: 'real' });
     // The per-task observed-action source is what makes an approval request admissible (§3); without
     // one the service maps the throwing loader to its own `unavailable` rather than guessing facts.

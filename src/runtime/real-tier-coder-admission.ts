@@ -13,13 +13,13 @@ import { computeCanonicalSha256, computeCheckSetDigest, computeRequestContentDig
 import type { BugTask, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ProviderRequest, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
 import { computeContextDigest } from '../foundation/model.ts';
 import { microUsd } from '../foundation/deepseek-transport-request.ts';
-import { DEFAULT_POLICY_PROFILE as DEFAULT_PROFILE } from '../persistence/adapters/approval-types.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { CoderPurpose } from '../uc03/graph-generation.ts';
 import type { UC03CoderAdmission } from '../uc03/graph-types.ts';
 import { fitTokenReservation } from './real-tier-admission-budgets.ts';
 import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
+import { realTierApprovalProfile } from './real-tier-owners.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
 export interface ApprovedPlanCoderRequest {
@@ -222,9 +222,7 @@ async function resolveAdmission(assembly: RealTierAssembly, task: BugTask, port:
 /** The UC-05 profile with the task's configured command rules, as the evaluator's `commandRules` reads them. */
 function policyFor(assembly: RealTierAssembly, task: BugTask, facts: PolicyFactsV02): Record<string, unknown> {
   return {
-    ...DEFAULT_PROFILE,
-    profileVersion: assembly.profile.approvalPolicy.profileVersion,
-    policyIdentity: facts.policyIdentity,
+    ...realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, facts.policyIdentity),
     commandRules: task.requiredChecks.map(check => ({
       ruleId: check.checkId,
       executableRef: check.executable,
