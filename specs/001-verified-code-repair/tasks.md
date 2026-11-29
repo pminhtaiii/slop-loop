@@ -57,11 +57,12 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
   - **Owned Paths**: fixtures/uc03/success/; fixtures/uc03/input/.
   - **Acceptance Checks**: Task declares reproduction/criteria/check-set; public Python/pytest source has localized bug, failing reproduction and required existing passing checks. Include missing/ambiguous input, non-reproduction and collection-error vectors. No hidden answers in agent-visible files; no pytest execution until real guard is integrated (T024/T028).
 
-- [ ] T006 [P] [US1] Build Docker workspace lifecycle and structured executor in src/foundation/docker-workspace.ts.
+- [X] T006 [P] [US1] Build Docker workspace lifecycle and structured executor in src/foundation/docker-workspace.ts.
   - **Owner**: Tai / container lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/docker-workspace.ts; tests/runtime/unit/docker-workspace.test.ts; docker/uc03/Dockerfile; docker/uc03/profile.json.
   - **Acceptance Checks**: Test-first fake-controller checks enforce the interfaces.md command-view boundary: canonical repository writable only by trusted patches without repository-code execution, protected paths/content excluded before view creation, byte-identical admitted source/tests mounted read-only for every repository command, only scratch writable, no writable source overlay or canonical-volume access. Enforce non-root/read-only root, prepared image, network none, finite resources and absent host/socket/credential/grader mounts. Reject stale views and required files with protected content; no silent executable-source redaction. Preserve canonical workspace identity through UC-04 resume and invalidate derived views on change. Actual malicious-pytest read/write/isolation proof awaits T024; no real repository execution before that gate.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `b6b0b06e` (ticket #317). The worker appended tests covering three things: the checked-in profile and Dockerfile containment contract, workspace identity when a fresh manager resumes under UC-04, and release of the view volume. `node --test tests/runtime/unit/docker-workspace.test.ts` passes 98/98 and `tsc --noEmit` exits 0. The real malicious-pytest proof is owned by T024 (component) and T031 (integrated); this records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T006-verdict.md`.
 
 - [ ] T007 [P] [US1] Implement controlled repository operations in src/foundation/repository-tools.ts.
   - **Owner**: Tai / repository-tools lane (shared foundation).
