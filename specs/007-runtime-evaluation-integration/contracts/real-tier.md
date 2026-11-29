@@ -275,3 +275,21 @@ This section implements [integration contract](integration.md) §1's typed bug s
 - The same load under the fixture profile still times out.
 - A load that never settles still times out at the real deadline.
 - The real serve suite passes under the same parallel load that reproduced the defect.
+
+## (l) Terminal release and the operator-ended clarification (#311, #314) — 2026-11-29
+
+**Defects.**
+- **#311:** a finished real console run releases its host working copy, but never its Docker workspace volumes. `releaseWorkspace` runs only when initial setup fails. Completed, ended, incomplete and thrown runs, both catalog and custom, all keep their repository and scratch volumes, so repeated operator runs pile them up.
+- **#314:** when the operator ends a run at an open clarification, the evaluation graph calls `onClarificationEndAccepted` before the run is graded. The console maps that hook to session retirement, which deletes the working copy, so the grader cannot read the final tree. In the 2026-11-29 live run, C02 was graded pass while waiting, then `not-run (invalid-observation)` after End.
+
+**Rules.**
+1. **Release is a terminal step.** Releasing a session removes its working copy and calls the assembly's `releaseWorkspace` for the session's task and workspace. It runs only after the run is graded, and its final tree is frozen and rechecked. It never runs while the run is `waiting-approval` or `waiting-info`. A release that fails is retried by the next bind's sweep of terminal sessions. It never changes the run's outcome or grade.
+2. **Accepting an end is not a release.** When an end is accepted at a clarification, the session is marked terminal at once, so further directions are refused. Resources are released only by the terminal hook, after the report is graded.
+3. **An operator end keeps the clarification grade.** The clarification predicate also holds for an `INCOMPLETE` run whose pinned expected wait is `waiting-info`, but only when a bounded host-held fact shows the operator ended the run there: the validated owner record must be at `NeedsInfo` with an open, unanswered clarification, and the result must carry `human-directed-termination`. That fact is part of the evidence digest. The no-speculative-patch and no-uncertain-effects rules are unchanged. Any other `INCOMPLETE` run with that expected wait still fails.
+
+**Verification.** Controlled tests show:
+- release on completed, ended, incomplete and thrown runs, for catalog and custom routes;
+- retention while a run waits for approval or info;
+- an ended C02 graded pass;
+- an ended run with a speculative patch graded fail;
+- an `INCOMPLETE` run that the operator did not end graded fail.

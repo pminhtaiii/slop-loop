@@ -152,3 +152,11 @@ Provenance: one user's delegated direction, not Thanh Tan's or Trong Tan's deliv
 - Because the cap is now higher, a profile with a deadline between 2,000 and 15,000 ms now validates; one above 15,000 is still refused.
 
 Provenance: one user's delegated UC-05 lane authority, consistent with the 2026-11-14 delegated owner-lane direction. It is not Trong Tan's delivery or signature; G-OWNERS stays single-attested, and the UC-05 ledger keeps owning its own acceptance.
+
+**Feature 007 closeout release — 2026-11-29.** After #313 merged (`7f3afe8e`) and the live run confirmed #286 and the custom route, the user directed "okay finish off the remaining tasks for feature 007 first" (Asia/Bangkok). This releases three items:
+
+1. #311: release workspace volumes on terminal runs, per [real-tier contract](real-tier.md) §(l) rule 1.
+2. #314: grade an operator-ended C02 before releasing it, per §(l) rules 2–3. Asked to choose, the user selected "Keep pass": an operator end after a valid clarification stop keeps the clarification grade.
+3. T031: the correction-evidence and remaining-gates handoff.
+
+Provenance: one user's delegated direction. G-OWNERS stays single-attested. T019 stays unchecked until three explicit owner statements, or an owner amendment of `tasks.md:140`, exist. This releases no G-RESTART, full-suite, real-isolation or merge authority.
