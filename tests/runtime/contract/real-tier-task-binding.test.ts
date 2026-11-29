@@ -1052,3 +1052,42 @@ test('admitted catalog digest drift refuses before owner claim or seed', async (
     assert.equal(assembly.owners.claimTask('other-task-after-drift'), true, 'drift must not claim the assembly');
   }
 });
+
+test('(f3) a post-creation binding refusal releases workspace volumes created by that call', async () => {
+  const catalog = fixtureOf();
+  const docker = createVolumeSpawn();
+  const { assembly } = assemblyFor(catalog, { spawn: docker.spawn });
+  const retained = join(catalog.catalogDir, 'not-a-directory-f3');
+  writeFileSync(retained, 'x', 'utf8');
+
+  const bound = await bindRealTierTask(assembly, optionsOf(catalog, { retainedRoot: retained }));
+  assert.equal(bound.status, 'unavailable');
+  if (bound.status !== 'unavailable') return;
+  assert.equal(bound.reasonCode, 'binding-unavailable');
+  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'create').length, 2, 'workspace volumes must have been created before post-creation failure');
+  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'rm').length, 2, 'post-creation refusal must release both newly created volumes');
+  assert.equal(docker.volumes.size, 0, 'no volumes may remain after post-creation refusal');
+  const persisted = await assembly.owners.components.statePort.loadTask(catalog.task.taskId);
+  assert.ok(persisted);
+  assert.equal(assembly.workspaceManager.getWorkspace(persisted.workspaceId), undefined, 'workspace manager state must be cleared on rollback');
+});
+
+test('(m2) a rebind refusal preserves pre-existing workspace volumes', async () => {
+  const catalog = fixtureOf();
+  const docker = createVolumeSpawn();
+  const { assembly } = assemblyFor(catalog, { spawn: docker.spawn });
+  const retainedRoot = join(catalog.catalogDir, 'retained-m2');
+  const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog, { retainedRoot })));
+  assert.equal(docker.volumes.size, 2);
+
+  const retained = join(retainedRoot, 'repository', first.ids.taskId);
+  writeFileSync(join(retained, 'src', 'calculator.py'), 'def divide(a, b):\n    return b / a\n', 'utf8');
+
+  const second = await bindRealTierTask(assembly, optionsOf(catalog, { retainedRoot }));
+  assert.equal(second.status, 'unavailable');
+  if (second.status !== 'unavailable') return;
+  assert.equal(second.reasonCode, 'binding-unavailable');
+  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'rm').length, 0, 'rebind refusal must not remove pre-existing workspace volumes');
+  assert.equal(docker.volumes.size, 2, 'pre-existing workspace volumes must remain intact');
+  assert.ok(assembly.workspaceManager.getWorkspace(first.ids.workspaceId), 'pre-existing workspace manager entry must remain intact');
+});

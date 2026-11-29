@@ -1344,6 +1344,18 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
   const bundle = prepareCaseBundle(fixture, env.identity);
   const events: string[] = [];
   let released = false;
+  let armed = false;
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(r => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const gradeEntered = deferred();
+  const releaseGrade = deferred();
+  const recheckEntered = deferred();
+  const releaseRecheck = deferred();
   const baseBinding: EvaluationGraphReportBinding = {
     profileDigest: env.profile.profileDigest,
     configDigest: env.profile.configDigest,
@@ -1354,8 +1366,32 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
   };
   const stubEvidence: NonNullable<EvaluationGraphReportBinding['workflowEvidence']> = {
     grader: {
-      grade: async caseId => {
+      grade: async (caseId, gradeInput) => {
         events.push(`grade:released=${released}`);
+        const parsed =
+          typeof gradeInput === 'object' && gradeInput !== null
+            ? (gradeInput as {
+                readonly snapshot?: { readonly snapshotId: string; readonly digest: string } | undefined;
+                readonly evidence?: { readonly digest: string } | undefined;
+              })
+            : undefined;
+        if (parsed?.snapshot && parsed?.evidence) {
+          if (armed) {
+            gradeEntered.resolve();
+            await releaseGrade.promise;
+          }
+          return {
+            caseId: caseId === 'C02' ? 'C02' : null,
+            criterionId: 'crit-c02',
+            grade: 'pass',
+            reason: 'criteria-satisfied',
+            evidenceIds: ['criterion:crit-c02'],
+            snapshot: parsed.snapshot,
+            evidenceDigest: parsed.evidence.digest,
+            criteriaDigest: `sha256:${digest('criteria')}`,
+            limitations: ['stub'],
+          };
+        }
         return {
           caseId: caseId === 'C02' ? 'C02' : null,
           criterionId: null,
@@ -1372,11 +1408,15 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
     finalTree: {
       freezeFinalTree: binding => {
         events.push(`freezeFinalTree:released=${released}`);
-        return { ...binding, snapshotId: 'snap-order', complete: true, files: [] };
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [{ path: 'tests/test_calculator.py', content: 'def test_divide(): pass\n' }] };
       },
-      recheckCurrentFinalTree: binding => {
+      recheckCurrentFinalTree: async binding => {
         events.push(`recheckCurrentFinalTree:released=${released}`);
-        return { ...binding, snapshotId: 'snap-order', complete: true, files: [] };
+        if (armed) {
+          recheckEntered.resolve();
+          await releaseRecheck.promise;
+        }
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [{ path: 'tests/test_calculator.py', content: 'def test_divide(): pass\n' }] };
       },
     },
   };
@@ -1444,6 +1484,7 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
     assert.ok(started.ok);
     assert.equal(started.value.experiment.status, 'waiting-info');
     events.length = 0;
+    armed = true;
     const owner = await fixture.statePort.loadTask(fixture.task.taskId);
     assert.ok(owner);
     const dir = await service.issueDirection({
@@ -1454,19 +1495,44 @@ test('clarification end fires onClarificationEndAccepted before grading and runs
       idempotencyKey: 'order-dir',
     });
     assert.ok(dir.ok && 'receiptRef' in dir.value.receipt);
-    const ended = await service.continueExperiment({
+    const endedPromise = service.continueExperiment({
       id: started.value.experiment.id,
       expectedVersion: dir.value.experiment.version,
       directionRef: dir.value.receipt.receiptRef,
       idempotencyKey: 'order-cont',
     });
+    await gradeEntered.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(released, false, 'onTerminal must not run while grade is still in flight');
+    assert.equal(
+      events.some(event => event.startsWith('onTerminal:')),
+      false,
+    );
+    releaseGrade.resolve();
+
+    await recheckEntered.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(released, false, 'onTerminal must not run while recheckCurrentFinalTree is still in flight');
+    assert.equal(
+      events.some(event => event.startsWith('onTerminal:')),
+      false,
+    );
+    releaseRecheck.resolve();
+
+    const ended = await endedPromise;
     assert.ok(ended.ok);
     assert.equal(ended.value.experiment.status, 'incomplete');
     assert.ok(events.includes('onClarificationEndAccepted:released=false'));
     assert.ok(events.includes('freezeFinalTree:released=false'), `expected freezeFinalTree to run before release, got: ${JSON.stringify(events)}`);
+    assert.ok(events.includes('grade:released=false'), `expected grade to run before release, got: ${JSON.stringify(events)}`);
+    assert.ok(events.includes('recheckCurrentFinalTree:released=false'), `expected recheckCurrentFinalTree to run before release, got: ${JSON.stringify(events)}`);
     assert.ok(events.includes('onTerminal:released=true'));
-    assert.ok(events.indexOf('onClarificationEndAccepted:released=false') < events.indexOf('freezeFinalTree:released=false'));
-    assert.ok(events.indexOf('freezeFinalTree:released=false') < events.indexOf('onTerminal:released=true'));
+    const idxEnd = events.indexOf('onClarificationEndAccepted:released=false');
+    const idxFreeze = events.indexOf('freezeFinalTree:released=false');
+    const idxGrade = events.indexOf('grade:released=false');
+    const idxRecheck = events.indexOf('recheckCurrentFinalTree:released=false');
+    const idxTerminal = events.indexOf('onTerminal:released=true');
+    assert.ok(idxEnd < idxFreeze && idxFreeze < idxGrade && idxGrade < idxRecheck && idxRecheck < idxTerminal, `unexpected event order: ${JSON.stringify(events)}`);
   } finally {
     await rm(env.files, { recursive: true, force: true });
   }

@@ -64,7 +64,6 @@ function readFixtureTask(entry: CatalogEntry): BugTask {
 }
 
 function removeCopyDir(root: string): void {
-  if (statSync(root, { throwIfNoEntry: false }) === undefined) return;
   try {
     rmSync(root, { recursive: true, force: true });
   } catch {

@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -111,11 +111,20 @@ interface ExperimentViewShape {
       readonly workflowOutcome: string;
       readonly grade: string;
       readonly gradeReason: string;
+      readonly diagnostic?: string;
       readonly limitations: readonly string[];
       readonly returnedModel: string | null;
       readonly graderDigest: string | null;
     }[];
   } | null;
+}
+
+function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 interface ApprovalPresentationShape {
@@ -2988,17 +2997,29 @@ test('serve --host real assembly: custom-bug route refuses unconfigured inputs, 
   }
 });
 
-test('serve --host real assembly: releases Docker workspace volumes on completed, ended, INCOMPLETE, and thrown catalog and custom runs, retains while waiting, and retries failed releases on the next bind', async t => {
+test('serve --host real assembly: releases Docker workspace volumes on completed, ended, INCOMPLETE, provider-failure, and thrown catalog and custom runs, retains while waiting, and retries failed releases on the next bind', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: FIXED_NOW_MS });
   const envToken = ['real', 'serve', 'vol', 'rel', '0123'].join('-');
   const sc = await setupServeScenario({ tag: 'vol-rel', mode: 'repair', extraEnv: { [REAL_CONSOLE_TOKEN_ENV]: envToken } });
   let mode: 'repair' | 'clarify' = 'repair';
   let clarifyAsked = false;
   let throwOnFetch = false;
+  let throwOnStateTransition = false;
+  let stateTransitionThrew = false;
   let failNextVolumeRm = false;
   let volumeRmCalls = 0;
   let clarifySeq = 0;
   const orderTrace: string[] = [];
+  let holdNextRecheck: { readonly entered: ReturnType<typeof deferred>; readonly release: ReturnType<typeof deferred> } | undefined;
+
+  const origTransition = DurableStatePortV02.prototype.transition;
+  t.mock.method(DurableStatePortV02.prototype, 'transition', function (this: InstanceType<typeof DurableStatePortV02>, nextState: Parameters<typeof origTransition>[0], expectedVersion: number) {
+    if (throwOnStateTransition && expectedVersion >= 1) {
+      stateTransitionThrew = true;
+      throw new Error('SIMULATED_STATE_TRANSITION_THROW');
+    }
+    return origTransition.call(this, nextState, expectedVersion);
+  });
 
   const origSpawn = sc.spawnSpy.spawn;
   const wrappedSpawn: StructuredSpawn = async (command, args, options) => {
@@ -3072,6 +3093,12 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
       },
       recheckCurrentFinalTree: async (binding, snap) => {
         orderTrace.push('recheckCurrentFinalTree');
+        if (holdNextRecheck) {
+          const gate = holdNextRecheck;
+          holdNextRecheck = undefined;
+          gate.entered.resolve();
+          await gate.release.promise;
+        }
         return baseCap.finalTree.recheckCurrentFinalTree(binding, snap);
       },
     },
@@ -3142,7 +3169,7 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(workspaceVolumes().length, 0, 'completed catalog run must release its Docker workspace volumes');
     assert.ok(volumeRmCalls >= rmBeforeCatDone + 2);
 
-    // 2. Catalog ended-at-clarification: retains at waiting-info, grades before release, then releases volumes + copy.
+    // 2. Catalog ended-at-clarification: retains at waiting-info, holds release until recheckCurrentFinalTree resolves, then releases volumes + copy.
     mode = 'clarify';
     clarifyAsked = false;
     const catClarStart = client.unwrap<{ experiment: ExperimentViewShape }>(
@@ -3154,11 +3181,20 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(workspaceVolumes().length, 2, 'catalog run should retain repo and scratch volumes at waiting-info');
     const rmBeforeCatEnd = volumeRmCalls;
     orderTrace.length = 0;
-    const catClarEnd = await client.issueAndContinue(
+    const recheckEntered = deferred();
+    const releaseRecheck = deferred();
+    holdNextRecheck = { entered: recheckEntered, release: releaseRecheck };
+    const catClarEndPromise = client.issueAndContinue(
       catClarStart.id,
       { kind: 'end', expectedTaskVersion: catClarStart.control.taskVersion, expectedControlVersion: catClarStart.control.controlVersion, label: 'vr-cat-clar-end' },
       catClarStart.version,
     );
+    await recheckEntered.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(volumeRmCalls, rmBeforeCatEnd, 'no workspace volume rm may start while recheckCurrentFinalTree is still held');
+    assert.equal(workspaceVolumes().length, 2, 'volumes must remain retained while recheckCurrentFinalTree is open');
+    releaseRecheck.resolve();
+    const catClarEnd = await catClarEndPromise;
     assert.equal(catClarEnd.experiment.status, 'incomplete');
     assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.grade, 'pass');
     assert.equal(catClarEnd.experiment.workflowReport?.cases[0]?.gradeReason, 'criteria-satisfied');
@@ -3205,29 +3241,64 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(catIncEnd.experiment.status, 'incomplete');
     assert.equal(workspaceVolumes().length, 0, 'INCOMPLETE catalog run must release its Docker workspace volumes');
 
-    // 4. Catalog thrown run (after bind, fetch throws on continue): releases volumes & copy.
-    const catThrowStart = client.unwrap<{ experiment: ExperimentViewShape }>(
-      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-throw'), source: { kind: 'catalog', caseIds: ['C01'] } }),
-      'vr-cat-throw',
+    // 4. Catalog provider-failure run (after bind, fetch throws -> transport returns uncertain): releases volumes & copy.
+    const catProviderFailStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-prov-fail'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-prov-fail',
     ).experiment;
-    const tp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catThrowStart.id}/approval`), 'vr-cat-throw-p0');
+    const tp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catProviderFailStart.id}/approval`), 'vr-cat-prov-fail-p0');
     const td0 = client.unwrap<DecisionReplyShape>(
-      await client.post(`/api/experiments/${catThrowStart.id}/decision`, {
-        idempotencyKey: client.nextKey('vr-cat-throw-d0'),
+      await client.post(`/api/experiments/${catProviderFailStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-prov-fail-d0'),
         decision: 'approve',
         expectedVersion: tp0.presentation.requestVersion,
         presentationDigest: tp0.presentation.presentationDigest,
       }),
-      'vr-cat-throw-d0',
+      'vr-cat-prov-fail-d0',
     );
     throwOnFetch = true;
-    const catThrown = await client.issueAndContinue(
-      catThrowStart.id,
-      { kind: 'resume', expectedTaskVersion: td0.controlVersion, expectedControlVersion: td0.controlVersion, label: 'vr-cat-throw-cont' },
-      catThrowStart.version,
+    const catProviderFailed = await client.issueAndContinue(
+      catProviderFailStart.id,
+      { kind: 'resume', expectedTaskVersion: td0.controlVersion, expectedControlVersion: td0.controlVersion, label: 'vr-cat-prov-fail-cont' },
+      catProviderFailStart.version,
     );
     throwOnFetch = false;
-    assert.equal(catThrown.experiment.status, 'incomplete');
+    assert.equal(catProviderFailed.experiment.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'provider-failure catalog run must release its Docker workspace volumes');
+
+    // 4b. Catalog thrown run (statePort.transition throws inside graph execution): records thrown outcome and releases volumes.
+    const catExcStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-exc'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-exc',
+    ).experiment;
+    assert.equal(workspaceVolumes().length, 2, 'catalog run should retain volumes at waiting-approval before thrown continue');
+    const ep0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${catExcStart.id}/approval`), 'vr-cat-exc-p0');
+    const ed0 = client.unwrap<DecisionReplyShape>(
+      await client.post(`/api/experiments/${catExcStart.id}/decision`, {
+        idempotencyKey: client.nextKey('vr-cat-exc-d0'),
+        decision: 'approve',
+        expectedVersion: ep0.presentation.requestVersion,
+        presentationDigest: ep0.presentation.presentationDigest,
+      }),
+      'vr-cat-exc-d0',
+    );
+    stateTransitionThrew = false;
+    throwOnStateTransition = true;
+    const catExc = await client.issueAndContinue(
+      catExcStart.id,
+      { kind: 'resume', expectedTaskVersion: ed0.controlVersion, expectedControlVersion: ed0.controlVersion, label: 'vr-cat-exc-cont' },
+      catExcStart.version,
+    );
+    throwOnStateTransition = false;
+    assert.equal(stateTransitionThrew, true, 'statePort.transition must have thrown inside graph execution');
+    assert.equal(catExc.experiment.status, 'incomplete');
+    assert.equal(catExc.experiment.workflowReport?.cases[0]?.workflowOutcome, 'INCOMPLETE');
+    assert.match(catExc.experiment.workflowReport?.cases[0]?.diagnostic ?? '', /unconfirmed-owner-transition/u);
+    assert.equal(
+      catExc.experiment.workflowReport?.cases[0]?.limitations.some(item => item.startsWith('Thrown error class: ')),
+      true,
+      `expected thrown error limitation, got ${JSON.stringify(catExc.experiment.workflowReport?.cases[0]?.limitations)}`,
+    );
     assert.equal(workspaceVolumes().length, 0, 'thrown catalog run must release its Docker workspace volumes');
 
     // 5. Custom completed: retains while waiting-approval, releases on completed.
@@ -3345,19 +3416,36 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     assert.equal(custIncEnd.experiment.status, 'incomplete');
     assert.equal(workspaceVolumes().length, 1, 'failed release leaves 1 leftover volume until next bind sweep retries');
 
-    // 8. Custom thrown run (starting a new bind first retries the failed release from #7!).
+    // 8. Custom provider-failure run (starting a new bind first retries the failed release from #7!).
     throwOnFetch = true;
-    const custThrown = client.unwrap<{ experiment: ExperimentViewShape }>(
+    const custProviderFailed = client.unwrap<{ experiment: ExperimentViewShape }>(
       await client.post('/api/experiments', {
         profileId: sc.profileId,
-        idempotencyKey: client.nextKey('vr-cust-throw'),
+        idempotencyKey: client.nextKey('vr-cust-prov-fail'),
         source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
       }),
-      'vr-cust-throw',
+      'vr-cust-prov-fail',
     ).experiment;
     throwOnFetch = false;
-    assert.equal(custThrown.status, 'incomplete');
-    assert.equal(workspaceVolumes().length, 0, 'next bind retries failed release and thrown custom run releases its own volumes');
+    assert.equal(custProviderFailed.status, 'incomplete');
+    assert.equal(workspaceVolumes().length, 0, 'next bind retries failed release and provider-failure custom run releases its own volumes');
+
+    // 8b. Custom thrown run (statePort.transition throws inside graph execution): ends incomplete and releases volumes.
+    stateTransitionThrew = false;
+    throwOnStateTransition = true;
+    const custExc = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', {
+        profileId: sc.profileId,
+        idempotencyKey: client.nextKey('vr-cust-exc'),
+        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug },
+      }),
+      'vr-cust-exc',
+    ).experiment;
+    throwOnStateTransition = false;
+    assert.equal(stateTransitionThrew, true, 'statePort.transition must have thrown inside custom graph execution');
+    assert.equal(custExc.status, 'incomplete');
+    assert.equal(custExc.workflowReport, null);
+    assert.equal(workspaceVolumes().length, 0, 'thrown custom run must release its Docker workspace volumes');
 
     // Also test retry on a completed catalog run whose release fails once: outcome & grade stay pass, next bind sweeps it.
     const catRetryStart = client.unwrap<{ experiment: ExperimentViewShape }>(
@@ -3443,6 +3531,55 @@ test('serve --host real assembly: releases Docker workspace volumes on completed
     );
     assert.equal(nrend.experiment.status, 'incomplete');
     assert.equal(workspaceVolumes().length, 0, 'closed final run must release its volumes');
+
+    // Copy-removal failure still releases workspace volumes on terminal end.
+    const copiesBeforeLock = countConsoleCopies();
+    const lockStart = client.unwrap<{ experiment: ExperimentViewShape }>(
+      await client.post('/api/experiments', { profileId: sc.profileId, idempotencyKey: client.nextKey('vr-cat-copy-fail'), source: { kind: 'catalog', caseIds: ['C01'] } }),
+      'vr-cat-copy-fail',
+    ).experiment;
+    const lockCopyDirs = [...countConsoleCopies()].filter(dir => !copiesBeforeLock.has(dir));
+    assert.equal(lockCopyDirs.length, 1);
+    const lockCopyDir = lockCopyDirs[0];
+    assert.ok(lockCopyDir);
+    const lockCopyPath = join(tmpdir(), lockCopyDir);
+    const repoSubdir = readdirSync(lockCopyPath).find(entry => entry.startsWith('repo-'));
+    assert.ok(repoSubdir);
+    const lockedFd = openSync(join(lockCopyPath, repoSubdir, 'src', 'calculator.py'), 'r');
+    try {
+      const lp0 = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${lockStart.id}/approval`), 'vr-cat-copy-fail-p0');
+      const ld0 = client.unwrap<DecisionReplyShape>(
+        await client.post(`/api/experiments/${lockStart.id}/decision`, {
+          idempotencyKey: client.nextKey('vr-cat-copy-fail-rej'),
+          decision: 'reject',
+          expectedVersion: lp0.presentation.requestVersion,
+          presentationDigest: lp0.presentation.presentationDigest,
+        }),
+        'vr-cat-copy-fail-rej',
+      );
+      const lfb = await client.issueAndContinue(
+        lockStart.id,
+        { kind: 'resume', expectedTaskVersion: ld0.controlVersion, expectedControlVersion: ld0.controlVersion, label: 'vr-cat-copy-fail-fb' },
+        lockStart.version,
+      );
+      assert.ok(lfb.experiment.control);
+      const lend = await client.issueAndContinue(
+        lockStart.id,
+        {
+          kind: 'end',
+          expectedTaskVersion: lfb.experiment.control.taskVersion,
+          expectedControlVersion: lfb.experiment.control.controlVersion,
+          decisionRef: lp0.binding.decisionId,
+          label: 'vr-cat-copy-fail-end',
+        },
+        lfb.experiment.version,
+      );
+      assert.equal(lend.experiment.status, 'incomplete');
+      assert.equal(workspaceVolumes().length, 0, 'volumes must still be released even if copy directory removal fails');
+    } finally {
+      closeSync(lockedFd);
+      rmSync(lockCopyPath, { recursive: true, force: true });
+    }
 
     for (const dir of countConsoleCopies()) {
       assert.equal(copiesBefore.has(dir), true, `no stale working copies should remain (${dir})`);

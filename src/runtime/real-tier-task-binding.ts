@@ -233,9 +233,10 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
 
   // From here the task is persisted. A capability that cannot be constructed is the documented
   // recover/translate case: a bounded refusal, never a rejection, and never a silent success.
+  let createdWorkspace = false;
   let bound: BoundCapabilities;
   try {
-    await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes);
+    createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes);
     bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
       authorityRef,
       currentRevision: seeded.repositoryRevisionDigest,
@@ -249,6 +250,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     // The one genuinely post-seed effect: capturing the retained initial tree (§7).
     await bound.diff.prepare();
   } catch {
+    if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
     return refused('binding-unavailable', '$');
   }
 
@@ -261,7 +263,10 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     pins: options.pins,
     identity: options.identity,
   });
-  if (readiness.status !== 'ready') return refused(`host-${readiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
+  if (readiness.status !== 'ready') {
+    if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
+    return refused(`host-${readiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
+  }
 
   return Object.freeze({
     status: 'task-bound',
