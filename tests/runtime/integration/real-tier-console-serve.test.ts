@@ -2321,7 +2321,7 @@ test('serve --host real assembly: custom-bug route selects first catalog templat
       goal: 'Custom bug 1: return CalculationError when divisor is zero',
       observedBehavior: 'ZeroDivisionError raised on divide(1, 0)',
       expectedBehavior: 'CalculationError raised on divide(1, 0)',
-      reproduction: 'pytest -q tests/test_calculator.py',
+      reproduction: 'Call divide(1, 0) and inspect the raised exception',
       acceptanceCriteria: ['divide(1, 0) raises CalculationError'],
       constraints: ['Keep existing signature', 'Do not modify tests'],
     };
@@ -2334,7 +2334,18 @@ test('serve --host real assembly: custom-bug route selects first catalog templat
       await client.post('/api/experiments', {
         profileId: sc.profileId,
         idempotencyKey: client.nextKey('cust-1-start'),
-        source: { kind: 'bug', repositoryId: `repo-${sc.tag}-C01`, checkSetId: 'checks-configured', bugInput: customBug1 },
+        source: {
+          kind: 'bug',
+          repositoryId: `repo-${sc.tag}-C01`,
+          checkSetId: 'checks-configured',
+          bugInput: {
+            ...customBug1,
+            goal: `  ${customBug1.goal}  `,
+            observedBehavior: ` ${customBug1.observedBehavior} `,
+            expectedBehavior: ` ${customBug1.expectedBehavior} `,
+            reproduction: ` ${customBug1.reproduction} `,
+          },
+        },
       }),
       'cust-1-start',
     ).experiment;
@@ -2735,7 +2746,9 @@ test('serve --host real assembly: custom-bug route refuses unconfigured inputs, 
       sourceHost,
     );
     assert.equal(boundBug.ok, true);
-    if (!boundBug.ok || boundBug.value.kind !== 'bug') return;
+    assert.ok(boundBug.ok);
+    assert.equal(boundBug.value.kind, 'bug');
+    if (boundBug.value.kind !== 'bug') throw new Error('Expected bug source');
     const bugSource = boundBug.value;
 
     const customRoute = hostAssembly.customRoute;

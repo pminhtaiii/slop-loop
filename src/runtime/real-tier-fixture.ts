@@ -10,6 +10,7 @@ import { sha256Text } from '../uc01/contracts.ts';
 
 /** One catalog entry, as the T047 profile's catalog file already declares it. */
 export interface RealTierCatalogEntry {
+  readonly caseDigest: string;
   readonly fixturePath: string;
   readonly fixtureDigest: string;
   readonly initialRepositoryDigest: string;
@@ -24,6 +25,12 @@ export interface RealTierFixture {
 export type RealTierFixtureRefusal = Readonly<{ status: 'unavailable'; reasonCode: string; path: string }>;
 
 const refused = (reasonCode: string, path = '$'): RealTierFixtureRefusal => Object.freeze({ status: 'unavailable', reasonCode, path });
+
+/** Shared case identity for real catalogs, whose rows omit an explicit caseDigest. */
+export function realTierCaseDigestOf(input: Readonly<{ caseId: string; initialRepositoryDigest: string; fixtureDigest: string; graderDigest: string; criteria?: unknown }>): string {
+  const { caseId, initialRepositoryDigest, fixtureDigest, graderDigest, criteria } = input;
+  return sha256Text(JSON.stringify({ caseId, initialRepositoryDigest, fixtureDigest, graderDigest, ...(criteria === undefined ? {} : { criteria }) }));
+}
 
 /** Reads one catalog entry by `caseId`, or returns a bounded refusal. */
 export function entryOf(source: string, caseId: string): RealTierCatalogEntry | RealTierFixtureRefusal {
@@ -40,6 +47,13 @@ export function entryOf(source: string, caseId: string): RealTierCatalogEntry | 
   const record = entry as Readonly<Record<string, unknown>>;
   if (typeof record['fixturePath'] !== 'string' || typeof record['fixtureDigest'] !== 'string') return refused('catalog-invalid', '$.catalog');
   return {
+    caseDigest: realTierCaseDigestOf({
+      caseId,
+      initialRepositoryDigest: typeof record['initialRepositoryDigest'] === 'string' ? record['initialRepositoryDigest'].replace(/^sha256:/u, '') : '',
+      fixtureDigest: record['fixtureDigest'].replace(/^sha256:/u, ''),
+      graderDigest: typeof (record['grader'] as { digest?: unknown } | null)?.digest === 'string' ? (record['grader'] as { digest: string }).digest.replace(/^sha256:/u, '') : '',
+      criteria: record['criteria'],
+    }),
     fixturePath: record['fixturePath'],
     fixtureDigest: record['fixtureDigest'],
     initialRepositoryDigest: typeof record['initialRepositoryDigest'] === 'string' ? record['initialRepositoryDigest'] : '',

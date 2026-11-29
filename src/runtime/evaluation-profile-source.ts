@@ -18,11 +18,11 @@ function textList(value: unknown, path: string, maxItems: number, maxBytes: numb
 
 function bugInputOf(value: unknown, path: string): BugInput {
   const record = keysOf(value, BUG_KEYS, path);
-  const goal = text(record.goal, `${path}.goal`);
-  const observedBehavior = text(record.observedBehavior, `${path}.observedBehavior`);
-  const expectedBehavior = text(record.expectedBehavior, `${path}.expectedBehavior`);
+  const goal = text(record.goal, `${path}.goal`).trim();
+  const observedBehavior = text(record.observedBehavior, `${path}.observedBehavior`).trim();
+  const expectedBehavior = text(record.expectedBehavior, `${path}.expectedBehavior`).trim();
   // Absent or blank reproduction/criteria is incomplete intake, not invalid input.
-  const reproduction = record.reproduction === undefined || (typeof record.reproduction === 'string' && !record.reproduction.trim()) ? '' : text(record.reproduction, `${path}.reproduction`);
+  const reproduction = record.reproduction === undefined || (typeof record.reproduction === 'string' && !record.reproduction.trim()) ? '' : text(record.reproduction, `${path}.reproduction`).trim();
   const acceptanceCriteria = record.acceptanceCriteria === undefined ? Object.freeze([] as string[]) : textList(record.acceptanceCriteria, `${path}.acceptanceCriteria`, 16, 1024);
   const constraints = record.constraints === undefined ? undefined : textList(record.constraints, `${path}.constraints`, 16, 1024);
   const input: BugInput =

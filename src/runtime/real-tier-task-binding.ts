@@ -41,6 +41,8 @@ export type { RealTierFixture };
 export interface RealTierBindingOptions {
   /** The catalog entry to bind, by `caseId`; the catalog itself is the profile's `catalog.path`. */
   readonly caseId: string;
+  /** Pins the admitted catalog row across the binding reread. */
+  readonly expectedEntry?: Readonly<{ caseDigest: string; fixtureDigest: string }> | undefined;
   /** Host.json pins and identity, so binding re-runs `prepareUC03Host` on the bound inputs. */
   readonly pins: UC03HostInputs['pins'];
   readonly identity: Readonly<Record<string, string>>;
@@ -120,6 +122,8 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
   }
   const found = entryOf(catalogText, options.caseId);
   if ('status' in found) return found;
+  if (options.expectedEntry && (found.caseDigest !== options.expectedEntry.caseDigest || found.fixtureDigest !== options.expectedEntry.fixtureDigest))
+    return refused('catalog-entry-drift', '$.catalog');
   const fixture = loadFixture(readText, found, catalogPath);
   if ('status' in fixture) return fixture;
   let task = fixture.task;

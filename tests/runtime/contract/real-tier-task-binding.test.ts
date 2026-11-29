@@ -1,3 +1,4 @@
+import { entryOf } from '../../../src/runtime/real-tier-fixture.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T061 — per-task real-tier binding (host contract §1 second stage, real-tier contract §(a)
@@ -1030,4 +1031,24 @@ test('(t2) customTask refuses before seed when invalid, reusing fixture taskId, 
     optionsOf(tampered, { retainedRoot: join(tempRoot('retained-t2-tamper'), 'artifacts'), customTask: { ...validCustom, taskId: 'task-custom-t02-tamper' } }),
     'fixture-digest-mismatch',
   );
+});
+
+test('admitted catalog digest drift refuses before owner claim or seed', async () => {
+  for (const field of ['caseDigest', 'fixtureDigest'] as const) {
+    const catalog = fixtureOf();
+    const { assembly, effects } = assemblyFor(catalog);
+    const catalogText = readFileSync(catalog.catalogPath, 'utf8');
+    const admitted = entryOf(catalogText, CASE);
+    assert.ok(!('status' in admitted));
+    const expectedEntry = { caseDigest: admitted.caseDigest, fixtureDigest: admitted.fixtureDigest };
+    const changed = JSON.parse(catalogText) as { catalog: { initialRepositoryDigest: string; fixtureDigest: string }[] };
+    const row = changed.catalog[0];
+    assert.ok(row);
+    if (field === 'caseDigest') row.initialRepositoryDigest = sha256Text('drift');
+    else row.fixtureDigest = sha256Text('drift');
+    writeFileSync(catalog.catalogPath, JSON.stringify(changed), 'utf8');
+    await assertRefused(assembly, { ...optionsOf(catalog), expectedEntry }, 'catalog-entry-drift');
+    assert.deepEqual(effects, { fetch: 0, spawn: 0 });
+    assert.equal(assembly.owners.claimTask('other-task-after-drift'), true, 'drift must not claim the assembly');
+  }
 });

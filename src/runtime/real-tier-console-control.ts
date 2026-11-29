@@ -41,7 +41,7 @@ export function createRealConsoleControl(sessions: ReadonlyMap<string, RealConso
       const session = sessions.get(input.experimentId);
       if (!session || session.terminal) return INVALID_RECEIPT;
       const [ownerState, listed] = await Promise.all([session.statePort.loadTask(session.task.taskId), session.approvalService.list(session.task.taskId)]);
-      if (!ownerState) return INVALID_RECEIPT;
+      if (session.terminal || !ownerState) return INVALID_RECEIPT;
       if (input.kind === 'end' && hasPendingEndDirection(session, ownerState.stateVersion)) return INVALID_RECEIPT;
 
       const expectedCtrl = Math.max(listed.control.version, session.lastControlVersion);
