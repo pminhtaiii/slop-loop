@@ -4319,3 +4319,211 @@ test('DockerWorkspaceManager.releaseWorkspace removes a view volume whose write 
   assert.equal(volumes.has(viewVolume), false, 'a view volume left by a failed write must be removed on releaseWorkspace');
   assert.equal(volumes.size, 0);
 });
+
+test('T006 repo artifacts: docker/uc03/profile.json and docker/uc03/Dockerfile satisfy prepared non-root read-only containment contract', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { resolve } = await import('node:path');
+
+  const dockerDir = resolve(import.meta.dirname, '../../../docker/uc03');
+  const profileRaw = await readFile(resolve(dockerDir, 'profile.json'), 'utf8');
+  const dockerfile = await readFile(resolve(dockerDir, 'Dockerfile'), 'utf8');
+
+  const parsedProfile: unknown = JSON.parse(profileRaw);
+  const validation = validateDockerProfile(parsedProfile);
+  assert.equal(validation.ok, true, validation.ok ? '' : `Expected docker/uc03/profile.json to validate: ${validation.errors.map(e => e.message).join('; ')}`);
+
+  if (validation.ok) {
+    assert.equal(validation.value.profileId, 'uc03-prepared-runtime-v1');
+    assert.equal(validation.value.user, '1000:1000');
+    assert.equal(validation.value.readOnlyRootFilesystem, true);
+    assert.equal(validation.value.network, 'none');
+    assert.match(validation.value.imageDigest, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(validation.value.limits.timeoutMs > 0);
+    assert.ok(validation.value.limits.maxMemoryBytes > 0);
+    assert.ok(validation.value.limits.maxCpuCores > 0);
+    assert.ok(validation.value.limits.maxPids > 0);
+    assert.ok((validation.value.limits.maxOutputBytes ?? 0) > 0);
+    assert.deepEqual(
+      validation.value.mounts.map(m => ({ target: m.target, readOnly: m.readOnly })),
+      [
+        { target: '/workspace/repo', readOnly: true },
+        { target: '/workspace/scratch', readOnly: false },
+      ],
+    );
+  }
+
+  assert.match(dockerfile, /^ARG PYTHON_BASE$/m);
+  assert.match(dockerfile, /^FROM \$\{PYTHON_BASE\}$/m);
+  assert.match(dockerfile, /pytest==\d+\.\d+\.\d+/);
+  assert.match(dockerfile, /adduser\s+-D\s+-u\s+1000\s+runner/);
+  assert.match(dockerfile, /\/workspace\/repo\s+\/workspace\/scratch/);
+  assert.match(dockerfile, /^USER 1000:1000$/m);
+  assert.equal(/docker\.sock|USER\s+(?:0|root)\b/i.test(dockerfile), false);
+});
+
+test('DockerWorkspaceManager: preserves canonical identity across UC-04 fresh-manager resume, rejects missing volumes/revision mismatch, and invalidates stale views', async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager1 = new DockerWorkspaceManager({ controller });
+  const profile = createValidProfile();
+  const rev1 = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+  const rev2 = 'sha256:2222222222222222222222222222222222222222222222222222222222222222';
+
+  const created = await manager1.createWorkspace({
+    taskId: 'task-uc04-resume-01',
+    workspaceId: 'ws-uc04-resume-01',
+    initialRevisionDigest: rev1,
+    profile,
+  });
+  controller.snapshotToReturn = {
+    canonicalRevisionDigest: rev1,
+    entries: [createSnapshotEntry('src/app.py', 'def f(): return 1\n')],
+  };
+  await manager1.admitCommandView({ workspaceId: created.workspaceId });
+  assert.equal(controller.createdVolumes.length, 2);
+
+  // Simulate persisted UC-04 workspace state recovered by a fresh manager instance
+  const manager2 = new DockerWorkspaceManager({ controller });
+  const resumed = await manager2.resumeWorkspace({
+    workspace: { ...created },
+    profile,
+    expectedRevisionDigest: rev1,
+  });
+  assert.deepEqual(resumed, created);
+  assert.equal(controller.createdVolumes.length, 2, 'resume must not allocate replacement volumes');
+  assert.equal(manager2.getCanonicalRevision(created.workspaceId), rev1);
+  assert.equal(manager2.getActiveCommandView(created.workspaceId), null);
+
+  const executor2 = manager2.createCommandExecutor(profile);
+  const limits: ExecutionLimits = {
+    timeoutMs: 10000,
+    maxOutputBytes: 65536,
+    maxCpuCores: 1,
+    maxMemoryBytes: 536870912,
+    maxPids: 64,
+  };
+  await assert.rejects(
+    executor2.execute({
+      workspaceId: created.workspaceId,
+      executable: 'pytest',
+      argv: ['-q'],
+      limits,
+    }),
+    /COMMAND_VIEW_REQUIRED/,
+  );
+  assert.equal(controller.executedPlans.length, 0);
+
+  const resumedView = await manager2.admitCommandView({ workspaceId: created.workspaceId });
+  await executor2.execute({
+    workspaceId: created.workspaceId,
+    executable: 'pytest',
+    argv: ['-q'],
+    limits,
+  });
+  assert.equal(controller.executedPlans.length, 1);
+  assert.deepEqual(controller.executedPlans[0]?.mounts, [
+    { source: resumedView.viewId, target: '/workspace/repo', readOnly: true },
+    { source: created.scratchVolumeId, target: '/workspace/scratch', readOnly: false },
+  ]);
+
+  // Reject revision mismatch on resume without mutating canonical state
+  await assert.rejects(
+    manager2.resumeWorkspace({
+      workspace: { ...created },
+      profile,
+      expectedRevisionDigest: rev2,
+    }),
+    /REVISION_MISMATCH/,
+  );
+  assert.equal(manager2.getActiveCommandView(created.workspaceId)?.viewId, resumedView.viewId);
+
+  // Advancing expectedRepoState via resume invalidates the derived view for rev1
+  await manager2.resumeWorkspace({
+    workspace: { ...created, expectedRepoState: rev2 },
+    profile,
+    expectedRevisionDigest: rev2,
+  });
+  assert.equal(manager2.getCanonicalRevision(created.workspaceId), rev2);
+  assert.equal(manager2.getActiveCommandView(created.workspaceId), null);
+
+  // Reject missing controller volumes on resume
+  const emptyController = new FakeDockerLifecycleController();
+  const managerMissingVol = new DockerWorkspaceManager({ controller: emptyController });
+  await assert.rejects(
+    managerMissingVol.resumeWorkspace({
+      workspace: { ...created },
+      profile,
+    }),
+    /VOLUME_NOT_FOUND/,
+  );
+});
+
+test('DockerWorkspaceManager & StructuredCommandExecutor: preserves byte-identical Uint8Array and Python files across repeated read-only commands', async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const profile = createValidProfile();
+  const rev = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
+
+  const ws = await manager.createWorkspace({
+    taskId: 'task-bytes-01',
+    workspaceId: 'ws-bytes-01',
+    initialRevisionDigest: rev,
+    profile,
+  });
+
+  const pySrc = 'def add(a: int, b: int) -> int:\n    return a + b\n';
+  const pyTest = 'from src.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n';
+  const binBytes = new Uint8Array([0x00, 0x01, 0x0a, 0x7f, 0x80, 0xff]);
+
+  controller.snapshotToReturn = {
+    canonicalRevisionDigest: rev,
+    entries: [
+      createSnapshotEntry('src/calc.py', pySrc),
+      createSnapshotEntry('tests/test_calc.py', pyTest),
+      {
+        path: 'fixtures/data.bin',
+        kind: 'regular',
+        content: binBytes,
+        digest: computeFileDigest(binBytes),
+      },
+    ],
+  };
+
+  const view = await manager.admitCommandView({ workspaceId: ws.workspaceId });
+  assert.equal(view.mountedReadOnly, true);
+  assert.equal(controller.materializedViews.length, 1);
+
+  const mat = controller.materializedViews[0];
+  assert.ok(mat);
+  assert.equal(mat.files['src/calc.py'], pySrc);
+  assert.equal(mat.files['tests/test_calc.py'], pyTest);
+  assert.ok(mat.files['fixtures/data.bin'] instanceof Uint8Array);
+  assert.equal(Buffer.compare(Buffer.from(mat.files['fixtures/data.bin']), Buffer.from(binBytes)), 0);
+  assert.equal(view.admittedFiles.find(f => f.path === 'fixtures/data.bin')?.digest, computeFileDigest(binBytes));
+
+  const executor = manager.createCommandExecutor(profile);
+  const limits: ExecutionLimits = {
+    timeoutMs: 10000,
+    maxOutputBytes: 65536,
+    maxCpuCores: 1,
+    maxMemoryBytes: 536870912,
+    maxPids: 64,
+  };
+
+  await executor.execute({ workspaceId: ws.workspaceId, executable: 'pytest', argv: ['-q'], limits });
+  await executor.execute({ workspaceId: ws.workspaceId, executable: 'python3', argv: ['-c', 'print(1)'], limits });
+
+  assert.equal(controller.executedPlans.length, 2);
+  for (const plan of controller.executedPlans) {
+    assert.deepEqual(plan.mounts, [
+      { source: view.viewId, target: '/workspace/repo', readOnly: true },
+      { source: ws.scratchVolumeId, target: '/workspace/scratch', readOnly: false },
+    ]);
+    assert.equal(
+      plan.mounts.some(m => m.source === ws.repoVolumeId),
+      false,
+    );
+    assert.equal(plan.env['PYTHONDONTWRITEBYTECODE'], '1');
+    assert.equal(plan.env['TMPDIR'], '/workspace/scratch');
+    assert.equal(plan.env['HOME'], '/workspace/scratch');
+  }
+});
