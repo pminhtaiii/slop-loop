@@ -11,6 +11,7 @@ import { createHmac } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { isModelId } from '../contracts/approvals/v01/validation.ts';
+import { realTierCaseDigestOf } from './real-tier-fixture.ts';
 import { pinnedEndpointUrl } from '../foundation/deepseek-transport-request.ts';
 import { sha256Text, type Validation } from '../uc01/contracts.ts';
 import type { EvaluationConsoleConfiguration } from './evaluation-console-host.ts';
@@ -318,7 +319,7 @@ function deriveRealTierCatalog(catalogPath: string): readonly CatalogEntry[] {
       deny('GRADER_DIGEST_MISMATCH', `${ep}.grader.digest`);
     }
 
-    const caseDigest = sha256Text(JSON.stringify({ caseId, initialRepositoryDigest, fixtureDigest, graderDigest, ...(record.criteria === undefined ? {} : { criteria: record.criteria }) }));
+    const caseDigest = realTierCaseDigestOf({ caseId, initialRepositoryDigest, fixtureDigest, graderDigest, criteria: record.criteria });
     return Object.freeze({
       catalogEntryId: `entry-${caseId}`,
       caseId,
