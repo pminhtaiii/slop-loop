@@ -233,11 +233,12 @@ First release candidate: T001–T010 for controlled graph-backed integration and
 
 ## Phase 9: Cross-Cutting correction handoff
 
-- [ ] T031 Record correction evidence and remaining real gates in specs/007-runtime-evaluation-integration/quickstart.md and context/progress_checker.md.
+- [x] T031 Record correction evidence and remaining real gates in specs/007-runtime-evaluation-integration/quickstart.md and context/progress_checker.md.
   - **Dependencies**: T030.
   - **Owned Paths**: specs/007-runtime-evaluation-integration/quickstart.md; context/progress_checker.md; context/architecture.md; context/testing.md; context/tech_stack.md; context/runtime_policy.md.
   - **Acceptance Checks**: Trace FR-013–018/SC-006–007 to exact candidate/tests and retained evidence; review/context updater/contributor workflow. Name unmet owner delivery, command-view, approval control, UC-03 T024/T025/T026/T066 and profile gates. Request original-owner review of original-ledger closure; leave T011 unchecked until actual successful real repair. No automatic marking of old acceptance or fixture publication. Planning completion alone never checks T019–T034. **Amended 2026-11-07**: record the §8 clarification round cap of 3 in `context/runtime_policy.md` beside the accepted three-material-replan limit, since that document currently sets no other numeric default and this amendment adds one; wording it as a second accepted exception, not as a general default. The recorded number must match the constant T026 ships — read it from `src/uc03/clarification.ts` when writing the sentence rather than restating it from this ledger.
   - **Remaining Acceptance**: Existing context and quickstart record bounded recovery evidence, but the prerequisite complete controlled traversal and its final acceptance/review/handoff remain incomplete.
+  - **Verification Evidence (2026-11-29)**: The quickstart's T030 evidence map traces FR-013–018 and SC-006–007, and its gates list names the unmet owner-delivery, restart, full-suite and original-ledger gates. The context refresh records the 2026-11-29 live run, #310, #313 and #311/#314. The original-owner review of UC-03 ledger closure was requested from Tai on 2026-11-29 and is pending. No original-ledger task is closed by this check. The clarification round cap of 3 is already recorded in `context/runtime_policy.md`, and it matches `CLARIFICATION_ROUND_CAP`.
 
 ### Remediation dependency and parallel policy
 
