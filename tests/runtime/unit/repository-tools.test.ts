@@ -3516,3 +3516,727 @@ it('UC-02 T003 filesystem work operations stay bounded and observe cancellation'
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+describe('UC-03 T007 acceptance coverage closeout (controlled tier)', () => {
+  const PROFILE_ID = 'profile-uc03-test';
+  const TASK_ID = 'task-test-1';
+  const WORKSPACE_ID = 'ws-test-1';
+  const REPOSITORY_ID = 'repo-1';
+  const PROFILE_DIGEST = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const INITIAL_FILES: Readonly<Record<string, string>> = {
+    'src/calc.py': 'def add(a, b):\n    return a - b\n',
+    'tests/test_calc.py': 'def test_add():\n    assert True\n',
+  };
+  const LIMITS: RepositoryReadLimits = {
+    maxExcerptBytes: 4096,
+    maxResultCount: 50,
+  };
+
+  interface T007Fixture {
+    readonly baseDir: string;
+    readonly retainedDir: string;
+    readonly currentDir: string;
+    readonly outsideDir: string;
+    readonly fsPort: WorkspaceFilesystemPort;
+    readonly baseRevision: string;
+    readonly controller: RepositoryTestDockerController;
+    readonly manager: DockerWorkspaceManager;
+    readonly executor: StructuredCommandExecutor;
+    readonly statePort: FakeStatePortV02;
+    readonly guard: FakeGuardCapability & { readonly taskId: string; readonly workspaceId: string; readonly provenance: 'real' | 'mock' };
+    readonly repositoryDiff: RepositoryDiffSourceOptions;
+    readonly fileDigest: (content: string | Uint8Array) => string;
+  }
+
+  function createT007Profile() {
+    return {
+      profileId: PROFILE_ID,
+      image: 'ghcr.io/test:0.1',
+      imageDigest: PROFILE_DIGEST,
+      user: '1000:1000',
+      readOnlyRootFilesystem: true as const,
+      network: 'none' as const,
+      limits: { timeoutMs: 30000, maxMemoryBytes: 2147483648, maxCpuCores: 2, maxPids: 256 },
+      mounts: [],
+    };
+  }
+
+  async function withT007Fixture(run: (fx: T007Fixture) => Promise<void>): Promise<void> {
+    const [{ dirname }, { computeFileDigest }, { createRepositoryBaselineSource }] = await Promise.all([
+      import('node:path'),
+      import('../../../src/foundation/docker-workspace-policy.ts'),
+      import('../../../src/runtime/repository-baseline-source.ts'),
+    ]);
+    const baseDir = mkdtempSync(join(tmpdir(), 'uc03-t007-closeout-'));
+    const retainedDir = join(baseDir, 'retained');
+    const currentDir = join(baseDir, 'current');
+    const outsideDir = join(baseDir, 'outside');
+    mkdirSync(retainedDir, { recursive: true });
+    mkdirSync(currentDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    for (const [relPath, content] of Object.entries(INITIAL_FILES)) {
+      for (const root of [retainedDir, currentDir]) {
+        mkdirSync(dirname(join(root, relPath)), { recursive: true });
+        writeFileSync(join(root, relPath), content, 'utf8');
+      }
+    }
+    const entries = Object.entries(INITIAL_FILES).map(([path, content]) => ({
+      path,
+      digest: computeFileDigest(content),
+      sizeBytes: Buffer.byteLength(content, 'utf8'),
+    }));
+    const fsPort = new WorkspaceFilesystemPort({ root: currentDir, provenance: 'real' });
+    const baseRevision = await fsPort.getCurrentRevisionDigest();
+    const controller = new RepositoryTestDockerController();
+    const manager = new DockerWorkspaceManager({ controller });
+    const profile = createT007Profile();
+    await manager.createWorkspace({
+      taskId: TASK_ID,
+      workspaceId: WORKSPACE_ID,
+      initialRevisionDigest: baseRevision,
+      profile,
+    });
+    const executor = new StructuredCommandExecutor({
+      manager,
+      controller,
+      profile,
+      adapterIdentity: 'structured-command-executor',
+      processIncarnation: 'inc-t007-closeout-1',
+      fencingGeneration: 1,
+    });
+    const statePort = new FakeStatePortV02();
+    const guard = Object.assign(new FakeGuardCapability(), {
+      provenance: 'real' as const,
+      taskId: TASK_ID,
+      workspaceId: WORKSPACE_ID,
+    });
+    const baseline = createRepositoryBaselineSource({
+      root: retainedDir,
+      taskId: TASK_ID,
+      workspaceId: WORKSPACE_ID,
+      repositoryId: REPOSITORY_ID,
+      baseRevision,
+      manifest: entries,
+      maxFileBytes: 65536,
+    });
+    const repositoryDiff: RepositoryDiffSourceOptions = {
+      baseline,
+      taskId: TASK_ID,
+      workspaceId: WORKSPACE_ID,
+      repositoryId: REPOSITORY_ID,
+      maxFileBytes: 65536,
+      maxDiffBytes: 131072,
+    };
+
+    try {
+      await run({
+        baseDir,
+        retainedDir,
+        currentDir,
+        outsideDir,
+        fsPort,
+        baseRevision,
+        controller,
+        manager,
+        executor,
+        statePort,
+        guard,
+        repositoryDiff,
+        fileDigest: computeFileDigest,
+      });
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  }
+
+  function createT007Tools(
+    fx: T007Fixture,
+    applyAdmittedPatchFn: (filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number) => Promise<{ readonly applied: true; readonly newRevisionDigest: string }>,
+  ) {
+    return new ControlledRepositoryTools({
+      provenance: 'real',
+      guardCapability: fx.guard,
+      fsPort: fx.fsPort,
+      limits: LIMITS,
+      statePort: fx.statePort,
+      workspaceManager: fx.manager,
+      commandExecutor: fx.executor,
+      trustedCommandResourcePolicy: {
+        isolationProfileRef: PROFILE_ID,
+        limits: { timeoutMs: 30000, maxOutputBytes: 65536, maxCpuCores: 2, maxMemoryBytes: 2147483648, maxPids: 256 },
+      },
+      repositoryDiff: fx.repositoryDiff,
+      adapterIdentity: 'structured-command-executor',
+      processIncarnation: 'inc-t007-closeout-1',
+      fencingGeneration: 1,
+      patchRecoveryHandoff: createTestPatchRecoveryHandoff(),
+      attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+      unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+      patchReceiver: async patch => {
+        const applied = await applyAdmittedPatchFn(fx.fsPort, patch, 65536);
+        fx.manager.setCanonicalRevision(WORKSPACE_ID, applied.newRevisionDigest);
+        return applied;
+      },
+    });
+  }
+
+  it('applies unified diff (edit + new nested file) with zero container execution and inspects bounded diff via ExecutionGuard', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+      const patchContent = [
+        '--- a/src/calc.py',
+        '+++ b/src/calc.py',
+        '@@ -1,2 +1,2 @@',
+        ' def add(a, b):',
+        '-    return a - b',
+        '+    return a + b',
+        '--- /dev/null',
+        '+++ b/src/helpers/math_helper.py',
+        '@@ -0,0 +1,2 @@',
+        '+def double(x):',
+        '+    return x * 2',
+        '',
+      ].join('\n');
+      const patch: ApplyPatchAction = {
+        actionId: 'act-t007-unified-1',
+        kind: 'apply_patch',
+        patchContent,
+        targetPaths: ['src/calc.py', 'src/helpers/math_helper.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const context = createTestAdmissionContext({
+        action: patch,
+        baseRevision: fx.baseRevision,
+        patchBounds: { maxPatchBytes: 4096, maxChangedPaths: 4 },
+      });
+
+      const patchResult = await tools.applyPatch(patch, context);
+      assert.equal(patchResult.applied, true);
+      assert.equal(patchResult.newRevisionDigest, await fx.fsPort.getCurrentRevisionDigest());
+      assert.notEqual(patchResult.newRevisionDigest, fx.baseRevision);
+      assert.equal(fx.controller.executedPlans.length, 0, 'Trusted patch path never executes repository hooks or containers');
+      assert.equal('pid' in patchResult || 'kill' in patchResult || 'spawn' in patchResult, false);
+
+      const mediatedBeforeDiff = fx.guard.mediatedOperations.length;
+      const diffResult = await tools.inspectDiff(fx.baseRevision);
+      assert.ok(fx.guard.mediatedOperations.length > mediatedBeforeDiff, 'inspectDiff requires ExecutionGuard mediation');
+      assert.deepEqual(diffResult.changedFiles, ['src/calc.py', 'src/helpers/math_helper.py']);
+      assert.match(diffResult.diff, /\+\s+return a \+ b/u);
+      assert.match(diffResult.diff, /\+def double\(x\):/u);
+      assert.match(diffResult.diffDigest, /^sha256:[a-f0-9]{64}$/u);
+      assert.equal('pid' in diffResult || 'kill' in diffResult || 'stdio' in diffResult, false);
+
+      const wrongRevision = fx.baseRevision.endsWith('0') ? `${fx.baseRevision.slice(0, -1)}1` : `${fx.baseRevision.slice(0, -1)}0`;
+      await assert.rejects(() => tools.inspectDiff(wrongRevision), /REVISION_MISMATCH/);
+
+      fx.guard.allowOperations = false;
+      await assert.rejects(() => tools.inspectDiff(fx.baseRevision), /GUARD_DENIED/);
+    });
+  });
+
+  it('rechecks canonical target paths and new-file parent directories, refusing traversal and symlink/junction parent escapes', async () => {
+    const [{ symlinkSync }, { applyAdmittedPatch }] = await Promise.all([import('node:fs'), import('../../../src/runtime/real-tier-patch-receiver.ts')]);
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+      const outsideTarget = join(fx.outsideDir, 'pwned.py');
+      const linkParent = join(fx.currentDir, 'src', 'linked_out');
+      symlinkSync(fx.outsideDir, linkParent, process.platform === 'win32' ? 'junction' : 'dir');
+      const updatedBaseRevision = await fx.fsPort.getCurrentRevisionDigest();
+      fx.manager.setCanonicalRevision(WORKSPACE_ID, updatedBaseRevision);
+
+      for (const badPath of ['../escape.py', '/abs/escape.py', '.env']) {
+        const badPatch: ApplyPatchAction = {
+          actionId: `act-t007-bad-path-${badPath.replace(/[^a-z0-9]/giu, '_')}`,
+          kind: 'apply_patch',
+          patchContent: `--- /dev/null\n+++ b/${badPath}\n@@ -0,0 +1 @@\n+x = 1\n`,
+          targetPaths: [badPath],
+          baseRevisionDigest: updatedBaseRevision,
+        };
+        const badContext = createTestAdmissionContext({
+          action: badPatch,
+          baseRevision: updatedBaseRevision,
+        });
+        await assert.rejects(() => tools.applyPatch(badPatch, badContext), /INVALID_ADMISSION_CONTEXT/);
+      }
+      assert.equal(fx.statePort.claimCalls.length, 0);
+      assert.equal(fx.statePort.beginAttemptCalls.length, 0);
+
+      const escapePatch: ApplyPatchAction = {
+        actionId: 'act-t007-parent-escape',
+        kind: 'apply_patch',
+        patchContent: '--- /dev/null\n+++ b/src/linked_out/pwned.py\n@@ -0,0 +1 @@\n+owned = True\n',
+        targetPaths: ['src/linked_out/pwned.py'],
+        baseRevisionDigest: updatedBaseRevision,
+      };
+      const escapeContext = createTestAdmissionContext({
+        action: escapePatch,
+        baseRevision: updatedBaseRevision,
+      });
+      await assert.rejects(() => tools.applyPatch(escapePatch, escapeContext), /PATCH_OUTCOME_PENDING/);
+      const fsAfter = await import('node:fs');
+      assert.equal(fsAfter.existsSync(outsideTarget), false, 'Parent escape symlink/junction must never create files outside workspace');
+    });
+  });
+
+  it('denies protected content in patch and diff inspection without leaking secrets', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+      const secretPatch: ApplyPatchAction = {
+        actionId: 'act-t007-secret-patch',
+        kind: 'apply_patch',
+        patchContent: '--- a/src/calc.py\n+++ b/src/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return "MARKER_SECRET_synthetic_001"\n',
+        targetPaths: ['src/calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const secretContext = createTestAdmissionContext({
+        action: secretPatch,
+        baseRevision: fx.baseRevision,
+      });
+      await assert.rejects(() => tools.applyPatch(secretPatch, secretContext), /PATCH_OUTCOME_PENDING/);
+      assert.equal(await fx.fsPort.readTextFile('src/calc.py', 4096), INITIAL_FILES['src/calc.py']);
+
+      writeFileSync(join(fx.currentDir, 'src', 'leaked.py'), 'TOKEN = "MARKER_SECRET_synthetic_001"\n', 'utf8');
+      await assert.rejects(() => tools.inspectDiff(fx.baseRevision), /PROTECTED_CONTENT/);
+    });
+  });
+
+  it('prevents weakening existing tests via FORBIDDEN policy, test deletion, unadmitted test edits, and pre-plan source edits', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+
+      // 1. Policy FORBIDDEN on modifying existing test fails before claim/attempt
+      const testWeakenPatch: ApplyPatchAction = {
+        actionId: 'act-t007-test-forbidden',
+        kind: 'apply_patch',
+        patchContent: '--- a/tests/test_calc.py\n+++ b/tests/test_calc.py\n@@ -1,2 +1,2 @@\n def test_add():\n-    assert True\n+    assert True  # weakened\n',
+        targetPaths: ['tests/test_calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const forbiddenBase = createTestAdmissionContext({ action: testWeakenPatch, baseRevision: fx.baseRevision });
+      const forbiddenContext: RepositoryAdmissionContextV02 = {
+        ...forbiddenBase,
+        policyEvaluationReceipt: { ...forbiddenBase.policyEvaluationReceipt, result: 'FORBIDDEN' },
+      };
+      await assert.rejects(() => tools.applyPatch(testWeakenPatch, forbiddenContext), /POLICY_FORBIDDEN/);
+      assert.equal(fx.statePort.claimCalls.length, 0);
+      assert.equal(fx.statePort.beginAttemptCalls.length, 0);
+
+      // 2. Test deletion via /dev/null is refused and leaves tests/test_calc.py intact
+      const deleteTestPatch: ApplyPatchAction = {
+        actionId: 'act-t007-delete-test',
+        kind: 'apply_patch',
+        patchContent: '--- a/tests/test_calc.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_add():\n-    assert True\n',
+        targetPaths: ['tests/test_calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      await assert.rejects(() => applyAdmittedPatch(fx.fsPort, deleteTestPatch, 65536), /PATCH_DELETION_REFUSED/);
+      const deleteContext = createTestAdmissionContext({ action: deleteTestPatch, baseRevision: fx.baseRevision });
+      await assert.rejects(() => tools.applyPatch(deleteTestPatch, deleteContext), /PATCH_OUTCOME_PENDING/);
+      assert.equal(await fx.fsPort.readTextFile('tests/test_calc.py', 4096), INITIAL_FILES['tests/test_calc.py']);
+
+      // 3. Unadmitted test modification bundled alongside admitted source path is refused atomically
+      const sneakTestPatch: ApplyPatchAction = {
+        actionId: 'act-t007-sneak-test',
+        kind: 'apply_patch',
+        patchContent: [
+          '--- a/src/calc.py',
+          '+++ b/src/calc.py',
+          '@@ -1,2 +1,2 @@',
+          ' def add(a, b):',
+          '-    return a - b',
+          '+    return a + b',
+          '--- a/tests/test_calc.py',
+          '+++ b/tests/test_calc.py',
+          '@@ -1,2 +1,2 @@',
+          ' def test_add():',
+          '-    assert True',
+          '+    assert False',
+          '',
+        ].join('\n'),
+        targetPaths: ['src/calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      await assert.rejects(() => applyAdmittedPatch(fx.fsPort, sneakTestPatch, 65536), /PATCH_PATH_REFUSED/);
+      assert.equal(await fx.fsPort.readTextFile('src/calc.py', 4096), INITIAL_FILES['src/calc.py']);
+      assert.equal(await fx.fsPort.readTextFile('tests/test_calc.py', 4096), INITIAL_FILES['tests/test_calc.py']);
+
+      // 4. Pre-plan diagnostic patch cannot modify non-test paths
+      const claimsBeforeDiag = fx.statePort.claimCalls.length;
+      const diagNonTestPatch: ApplyPatchAction = {
+        actionId: 'act-t007-diag-nontest',
+        kind: 'apply_patch',
+        patchContent: '--- a/src/calc.py\n+++ b/src/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n',
+        targetPaths: ['src/calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const diagBase = createTestAdmissionContext({ action: diagNonTestPatch, baseRevision: fx.baseRevision }) as unknown as Record<string, unknown>;
+      const diagEntries = Object.entries(diagBase).filter(([key]) => key !== 'planBindingDigest' && key !== 'planDecisionRef');
+      const diagNonTestContext = {
+        ...Object.fromEntries(diagEntries),
+        planApplicability: 'pre-plan-diagnostic',
+        diagnosticPurpose: 'test repro',
+        taskCriteriaDigest: 'sha256:crit1',
+        checkSetDigest: 'sha256:set1',
+        testPath: 'src/calc.py',
+      } as unknown as RepositoryAdmissionContextV02;
+      await assert.rejects(() => tools.applyPatch(diagNonTestPatch, diagNonTestContext), /TEST_ONLY_PATCH_POLICY_VIOLATION/);
+      assert.equal(fx.statePort.claimCalls.length, claimsBeforeDiag);
+    });
+  });
+
+  it('validates patch breadth bounds and rejects disallowed executables and shell metacharacters without shell', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+
+      // 1. Over-bound patch byte length and target path count rejected before claim/attempt
+      const largePatch: ApplyPatchAction = {
+        actionId: 'act-t007-over-bytes',
+        kind: 'apply_patch',
+        patchContent: '--- a/src/calc.py\n+++ b/src/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n',
+        targetPaths: ['src/calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const tightByteContext = createTestAdmissionContext({
+        action: largePatch,
+        baseRevision: fx.baseRevision,
+        patchBounds: { maxPatchBytes: 16, maxChangedPaths: 5 },
+      });
+      await assert.rejects(() => tools.applyPatch(largePatch, tightByteContext), /PATCH_ADMISSION_MISMATCH/);
+
+      const multiTargetPatch: ApplyPatchAction = {
+        actionId: 'act-t007-over-paths',
+        kind: 'apply_patch',
+        patchContent: '--- a/src/calc.py\n+++ b/src/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n',
+        targetPaths: ['src/calc.py', 'tests/test_calc.py'],
+        baseRevisionDigest: fx.baseRevision,
+      };
+      const tightPathContext = createTestAdmissionContext({
+        action: multiTargetPatch,
+        baseRevision: fx.baseRevision,
+        patchBounds: { maxPatchBytes: 4096, maxChangedPaths: 1 },
+      });
+      await assert.rejects(() => tools.applyPatch(multiTargetPatch, tightPathContext), /PATCH_ADMISSION_MISMATCH/);
+      assert.equal(fx.statePort.claimCalls.length, 0);
+      assert.equal(fx.statePort.beginAttemptCalls.length, 0);
+
+      // 2. Shell characters in executable fail admission before claim/attempt/controller
+      const shellExeAction: RunCommandAction = {
+        actionId: 'act-t007-shell-exe',
+        kind: 'run_command',
+        executable: 'pytest;id',
+        argv: ['-q'],
+        workingDirectory: '/workspace/repo',
+      };
+      const shellExeContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({
+          action: shellExeAction,
+          checkId: 'chk-shell-exe',
+        }),
+        canonicalRevision: fx.baseRevision,
+      };
+      await assert.rejects(() => tools.runCommand(shellExeAction, shellExeContext), /FORBIDDEN_SHELL_CHARACTERS/);
+      await assert.rejects(
+        () => tools.runTests({ checkId: 'chk-shell-exe', executable: 'pytest;id', argv: ['-q'], workingDirectory: '/workspace/repo', purpose: 'reproduction' }, shellExeContext),
+        /FORBIDDEN_SHELL_CHARACTERS/,
+      );
+      assert.equal(fx.statePort.claimCalls.length, 0);
+      assert.equal(fx.controller.executedPlans.length, 0);
+
+      // 3. Disallowed executable (bash) and shell metacharacters in argv fail with zero controller dispatch
+      fx.controller.snapshotToReturn = {
+        canonicalRevisionDigest: fx.baseRevision,
+        entries: Object.entries(INITIAL_FILES).map(([path, content]) => ({
+          path,
+          kind: 'regular' as const,
+          content,
+          digest: fx.fileDigest(content),
+        })),
+      };
+      const view = await fx.manager.admitCommandView({ workspaceId: WORKSPACE_ID });
+      const admittedView: CommandViewV02 = {
+        viewId: view.viewId,
+        viewDigest: computeCommandViewDigest({
+          viewId: view.viewId,
+          taskId: view.taskId,
+          workspaceId: view.workspaceId,
+          canonicalRevisionDigest: view.canonicalRevisionDigest,
+          admittedFiles: view.admittedFiles,
+          exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+          scratchIdentity: view.scratchIdentity,
+          mountedReadOnly: true as const,
+        }),
+        taskId: view.taskId,
+        workspaceId: view.workspaceId,
+        canonicalRevision: view.canonicalRevisionDigest,
+        admittedFiles: view.admittedFiles,
+        exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+        scratchIdentity: view.scratchIdentity,
+        mountedReadOnly: true,
+        isolationProfileRef: PROFILE_ID,
+      };
+
+      const bashAction: RunCommandAction = {
+        actionId: 'act-t007-bash',
+        kind: 'run_command',
+        executable: 'bash',
+        argv: ['-c', 'echo pwned'],
+        workingDirectory: '/workspace/repo',
+      };
+      await assert.rejects(
+        () =>
+          fx.executor.execute({
+            workspaceId: WORKSPACE_ID,
+            action: bashAction,
+            limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 134217728, maxPids: 8 },
+            view,
+            attempt: {
+              attemptId: 'att-direct-bash',
+              claimId: 'claim-direct-bash',
+              taskId: TASK_ID,
+              executorIdentity: { adapterIdentity: 'structured-command-executor', processIncarnation: 'inc-t007-closeout-1', fencingGeneration: 1, payloadDigest: computeActionDigest(bashAction) },
+              preAttemptTaskStateVersion: 1,
+              postBeginTaskStateVersion: 1,
+              preAttemptControlVersion: 2,
+              postBeginControlVersion: 3,
+              epoch: 1,
+              status: 'attempting',
+            },
+          }),
+        /DISALLOWED_EXECUTABLE/,
+      );
+      const bashContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({ action: bashAction, commandView: admittedView }),
+        canonicalRevision: fx.baseRevision,
+      };
+      await assert.rejects(() => tools.runCommand(bashAction, bashContext), /COMMAND_OUTCOME_PENDING/);
+
+      const metaArgvAction: RunCommandAction = {
+        actionId: 'act-t007-meta-argv',
+        kind: 'run_command',
+        executable: 'pytest',
+        argv: ['-q; rm -rf /'],
+        workingDirectory: '/workspace/repo',
+      };
+      await assert.rejects(
+        () =>
+          fx.executor.execute({
+            workspaceId: WORKSPACE_ID,
+            action: metaArgvAction,
+            limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 134217728, maxPids: 8 },
+            view,
+            attempt: {
+              attemptId: 'att-direct-meta',
+              claimId: 'claim-direct-meta',
+              taskId: TASK_ID,
+              executorIdentity: { adapterIdentity: 'structured-command-executor', processIncarnation: 'inc-t007-closeout-1', fencingGeneration: 1, payloadDigest: computeActionDigest(metaArgvAction) },
+              preAttemptTaskStateVersion: 1,
+              postBeginTaskStateVersion: 1,
+              preAttemptControlVersion: 2,
+              postBeginControlVersion: 3,
+              epoch: 1,
+              status: 'attempting',
+            },
+          }),
+        /FORBIDDEN_SHELL_CHARACTERS/,
+      );
+      const metaCheckContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({ action: metaArgvAction, checkId: 'chk-meta-argv', commandView: admittedView }),
+        canonicalRevision: fx.baseRevision,
+      };
+      await assert.rejects(
+        () => tools.runTests({ checkId: 'chk-meta-argv', executable: 'pytest', argv: ['-q; rm -rf /'], workingDirectory: '/workspace/repo', purpose: 'reproduction' }, metaCheckContext),
+        /COMMAND_OUTCOME_PENDING/,
+      );
+      assert.equal(fx.controller.executedPlans.length, 0, 'Disallowed executables and shell-metacharacter argv never reach container execution');
+    });
+  });
+
+  it('builds/verifies command-view digests, excludes protected content before copy, rejects stale source, and never mounts canonical writable repo', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      let materializedAdmittedPaths: readonly string[] = [];
+      const origMaterialize = fx.controller.materializeView.bind(fx.controller);
+      fx.controller.materializeView = async params => {
+        materializedAdmittedPaths = params.view.admittedFiles.map(file => file.path);
+        return await origMaterialize(params);
+      };
+
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+      fx.controller.snapshotToReturn = {
+        canonicalRevisionDigest: fx.baseRevision,
+        entries: [
+          { path: 'src/calc.py', kind: 'regular', content: INITIAL_FILES['src/calc.py'] ?? '', digest: fx.fileDigest(INITIAL_FILES['src/calc.py'] ?? '') },
+          { path: 'tests/test_calc.py', kind: 'regular', content: INITIAL_FILES['tests/test_calc.py'] ?? '', digest: fx.fileDigest(INITIAL_FILES['tests/test_calc.py'] ?? '') },
+          { path: '.env', kind: 'regular', content: 'PLAIN=1', digest: fx.fileDigest('PLAIN=1') },
+          { path: 'src/unrequired_secret.py', kind: 'regular', content: 'KEY="MARKER_SECRET_synthetic_001"', digest: fx.fileDigest('KEY="MARKER_SECRET_synthetic_001"') },
+        ],
+      };
+
+      await assert.rejects(() => fx.manager.admitCommandView({ workspaceId: WORKSPACE_ID, requiredFiles: ['src/unrequired_secret.py'] }), /PROTECTED_CONTENT/);
+      assert.equal(fx.controller.materializedViews, 0, 'Required file with protected content rejects before materialization');
+
+      const view = await fx.manager.admitCommandView({ workspaceId: WORKSPACE_ID, requiredFiles: ['src/calc.py', 'tests/test_calc.py'] });
+      assert.equal(fx.controller.materializedViews, 1);
+      assert.deepEqual(materializedAdmittedPaths, ['src/calc.py', 'tests/test_calc.py']);
+      assert.equal(view.mountedReadOnly, true);
+      assert.equal(computeCommandViewDigest(view), view.viewDigest);
+
+      const action: RunCommandAction = {
+        actionId: 'act-t007-view-mounts',
+        kind: 'run_command',
+        executable: 'pytest',
+        argv: ['-q', 'tests/test_calc.py'],
+        workingDirectory: '/workspace/repo',
+      };
+      const admittedView: CommandViewV02 = {
+        viewId: view.viewId,
+        viewDigest: view.viewDigest,
+        taskId: view.taskId,
+        workspaceId: view.workspaceId,
+        canonicalRevision: view.canonicalRevisionDigest,
+        admittedFiles: view.admittedFiles,
+        exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+        scratchIdentity: view.scratchIdentity,
+        mountedReadOnly: true,
+        isolationProfileRef: PROFILE_ID,
+      };
+      const writableViewContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({
+          action,
+          commandView: { ...admittedView, mountedReadOnly: false as unknown as true },
+        }),
+        canonicalRevision: fx.baseRevision,
+      };
+      await assert.rejects(() => tools.runCommand(action, writableViewContext), /READONLY_REQUIRED/);
+      assert.equal(fx.controller.executedPlans.length, 0);
+
+      const validContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({ action, checkId: 'chk-t007-ro', commandView: admittedView }),
+        canonicalRevision: fx.baseRevision,
+      };
+      fx.controller.outputToReturn = { exitCode: 0, stdout: '1 passed\n', stderr: '', durationMs: 25 };
+      const runRes = await tools.runCommand(action, validContext);
+      assert.equal(runRes.exitCode, 0);
+      assert.equal(fx.controller.executedPlans.length, 1);
+      assert.deepEqual(fx.controller.executedPlans[0]?.mounts, [
+        { target: '/workspace/repo', source: view.viewId, readOnly: true },
+        { target: '/workspace/scratch', source: view.scratchIdentity, readOnly: false },
+      ]);
+      assert.equal(
+        fx.controller.executedPlans[0]?.mounts.some(mount => mount.source === fx.manager.getWorkspace(WORKSPACE_ID)?.repoVolumeId),
+        false,
+        'Commands never receive canonical repository volume mount',
+      );
+
+      // Semantically changed canonical revision invalidates prior view before execution
+      const nextRev = fx.baseRevision.endsWith('0') ? `${fx.baseRevision.slice(0, -1)}1` : `${fx.baseRevision.slice(0, -1)}0`;
+      fx.manager.setCanonicalRevision(WORKSPACE_ID, nextRev);
+      const staleAction: RunCommandAction = { ...action, actionId: 'act-t007-stale-rev' };
+      const staleContext: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({ action: staleAction, commandView: admittedView }),
+        canonicalRevision: fx.baseRevision,
+      };
+      const claimsBeforeStale = fx.statePort.beginAttemptCalls.length;
+      await assert.rejects(() => tools.runCommand(staleAction, staleContext), /STALE_REVISION_DRIFT/);
+      assert.equal(fx.manager.getActiveCommandView(WORKSPACE_ID), null, 'Changed canonical revision invalidates active command view');
+      await assert.rejects(
+        () =>
+          fx.executor.execute({
+            workspaceId: WORKSPACE_ID,
+            action: staleAction,
+            limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 134217728, maxPids: 8 },
+            view,
+          }),
+        /COMMAND_VIEW_REQUIRED/,
+      );
+      fx.controller.snapshotToReturn = { ...fx.controller.snapshotToReturn, canonicalRevisionDigest: nextRev };
+      await fx.manager.admitCommandView({ workspaceId: WORKSPACE_ID, requiredFiles: ['src/calc.py', 'tests/test_calc.py'] });
+      await assert.rejects(
+        () =>
+          fx.executor.execute({
+            workspaceId: WORKSPACE_ID,
+            action: staleAction,
+            limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 134217728, maxPids: 8 },
+            view,
+          }),
+        /STALE_COMMAND_VIEW/,
+      );
+      assert.equal(fx.statePort.beginAttemptCalls.length, claimsBeforeStale);
+      assert.equal(fx.controller.executedPlans.length, 1);
+    });
+  });
+
+  it('prevents failed pytest runs from promoting scratch writes into canonical source or tests', async () => {
+    const { applyAdmittedPatch } = await import('../../../src/runtime/real-tier-patch-receiver.ts');
+    await withT007Fixture(async fx => {
+      const tools = createT007Tools(fx, applyAdmittedPatch);
+      fx.controller.snapshotToReturn = {
+        canonicalRevisionDigest: fx.baseRevision,
+        entries: Object.entries(INITIAL_FILES).map(([path, content]) => ({
+          path,
+          kind: 'regular' as const,
+          content,
+          digest: fx.fileDigest(content),
+        })),
+      };
+      const view = await fx.manager.admitCommandView({ workspaceId: WORKSPACE_ID });
+      const check: CheckDefinition = {
+        checkId: 'chk-t007-failed-pytest',
+        executable: 'pytest',
+        argv: ['-q'],
+        workingDirectory: '/workspace/repo',
+        purpose: 'reproduction',
+      };
+      const action: RunCommandAction = {
+        actionId: 'act-t007-failed-pytest',
+        kind: 'run_command',
+        executable: check.executable,
+        argv: check.argv,
+        workingDirectory: '/workspace/repo',
+      };
+      const context: RepositoryAdmissionContextV02 = {
+        ...createTestAdmissionContext({
+          action,
+          checkId: check.checkId,
+          commandView: {
+            viewId: view.viewId,
+            viewDigest: view.viewDigest,
+            taskId: view.taskId,
+            workspaceId: view.workspaceId,
+            canonicalRevision: view.canonicalRevisionDigest,
+            admittedFiles: view.admittedFiles,
+            exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+            scratchIdentity: view.scratchIdentity,
+            mountedReadOnly: true,
+            isolationProfileRef: PROFILE_ID,
+          },
+        }),
+        canonicalRevision: fx.baseRevision,
+      };
+      fx.controller.outputToReturn = {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'FAILED tests/test_calc.py::test_add\nattempted scratch write /workspace/scratch/promoted.py\n',
+        durationMs: 42,
+      };
+
+      const checkResult = await tools.runTests(check, context);
+      assert.equal(checkResult.outcome, 'fail');
+      assert.equal(fx.controller.executedPlans.length, 1);
+      assert.equal(fx.controller.executedPlans[0]?.mounts.find(m => m.target === '/workspace/repo')?.readOnly, true);
+      assert.equal(fx.controller.executedPlans[0]?.mounts.find(m => m.target === '/workspace/scratch')?.readOnly, false);
+
+      // Canonical source, canonical test, workspace revision, and diff remain byte-identical
+      assert.equal(await fx.fsPort.readTextFile('src/calc.py', 4096), INITIAL_FILES['src/calc.py']);
+      assert.equal(await fx.fsPort.readTextFile('tests/test_calc.py', 4096), INITIAL_FILES['tests/test_calc.py']);
+      assert.equal(await fx.fsPort.getCurrentRevisionDigest(), fx.baseRevision);
+      const diffAfterFail = await tools.inspectDiff(fx.baseRevision);
+      assert.deepEqual(diffAfterFail.changedFiles, []);
+      assert.equal(diffAfterFail.diff, '');
+    });
+  });
+});
