@@ -10,12 +10,12 @@
 import { evaluatePolicyV02, type PolicyFactsV02 } from '../approvals/policy.ts';
 import { computeActionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { BugTask, TaskState } from '../contracts/foundation/uc03.ts';
-import { DEFAULT_POLICY_PROFILE } from '../persistence/adapters/approval-types.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { UC03RepositoryAdmission } from '../uc03/graph-types.ts';
 import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
+import { realTierApprovalProfile } from './real-tier-owners.ts';
 import { countPatchEdits } from './real-tier-patch-receiver.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
@@ -30,9 +30,12 @@ export interface PatchAdmissionRequest {
 /** The production UC-05 profile the batch is admitted under: the task's pinned policy identity and its checks. */
 export function realTierPolicyProfile(assembly: RealTierAssembly, task: BugTask): Record<string, unknown> {
   return {
-    ...DEFAULT_POLICY_PROFILE,
-    profileVersion: assembly.profile.approvalPolicy.profileVersion,
-    policyIdentity: { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion },
+    ...realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
+      policyId: task.configId,
+      policyVersion: task.configVersion,
+      configId: task.configId,
+      configVersion: task.configVersion,
+    }),
     commandRules: task.requiredChecks.map(check => ({
       ruleId: check.checkId,
       executableRef: check.executable,
