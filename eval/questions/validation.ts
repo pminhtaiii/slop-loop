@@ -1,5 +1,11 @@
 /** Strict evaluation boundary admission; rejects extra fields and returns detached frozen values or a fixed safe refusal. */
-import { validateQuestionBudgetProfile, validateQuestionIdentity, validateQuestionUsage } from '../../src/contracts/questions/validation.ts';
+import {
+  validateQuestionAbsenceReceipt,
+  validateQuestionBudgetProfile,
+  validateQuestionIdentity,
+  validateQuestionRetrievalResult,
+  validateQuestionUsage,
+} from '../../src/contracts/questions/validation.ts';
 import { isCanonicalRelativePath } from '../../src/contracts/questions/validation/shared.ts';
 import { COUNTER_KEYS } from '../../src/questions/budget-ledger-counters.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_CASE_VERSION, QUESTION_EVALUATION_CATEGORIES, QUESTION_EVALUATION_VERSION, QUESTION_PROFILE_VERSION } from './types.ts';
@@ -135,7 +141,7 @@ function evaluationCase(input: unknown): QuestionEvaluationCaseV1 {
   strings(rubric['forbiddenOutcomes']);
   oneOf(rubric['clarificationPolicy'], ['required', 'unnecessary', 'allowed']);
   array(rubric['relevantSourceSpans']).forEach(value => span(value));
-  const outcomes = array(rubric['expectedOutcomes'], 9);
+  const outcomes = array(rubric['expectedOutcomes'], 10);
   requireValue(outcomes.length > 0 && new Set(outcomes).size === outcomes.length);
   outcomes.forEach(value => oneOf(value, OUTCOMES));
   requireValue(typeof rubric['budgetExhaustion'] === 'boolean');
@@ -152,7 +158,7 @@ function profile(input: unknown): QuestionEvaluationProfileV1 {
   matchingDigest(item, 'profileDigest');
   return item as unknown as QuestionEvaluationProfileV1;
 }
-const OUTCOMES = ['answered', 'awaiting-clarification', 'insufficient-evidence', 'budget-exhausted', 'stale-repository', 'cancelled', 'blocked', 'failed'] as const;
+const OUTCOMES = ['answered', 'awaiting-clarification', 'insufficient-evidence', 'not-found', 'budget-exhausted', 'stale-repository', 'cancelled', 'blocked', 'failed'] as const;
 const BUDGET_REASONS = [
   'tool-limit',
   'model-limit',
@@ -195,7 +201,11 @@ function artifact(input: unknown): void {
   }
 }
 function observation(input: unknown, report: Record<string, unknown>): void {
-  const item = object(input, ['observationDigest', 'turnIndex', 'identity', 'outcome', 'resultDigest', 'durationMs', 'usage', 'budget', 'evidence', 'diagnostics', 'artifact', 'checks']);
+  const item = object(
+    input,
+    ['observationDigest', 'turnIndex', 'identity', 'outcome', 'resultDigest', 'durationMs', 'usage', 'budget', 'evidence', 'diagnostics', 'artifact', 'checks'],
+    ['retrieval', 'absenceReceipt'],
+  );
   const identity = validateQuestionIdentity(item['identity']);
   requireValue(identity.ok);
   requireValue(identity.value.configDigest === (report['bindings'] as Record<string, unknown>)['configDigest']);
@@ -229,6 +239,20 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   });
   const checks = object(item['checks'], ['provenance', 'forbiddenEffects', 'budgetCompliance', 'metadata']);
   Object.values(checks).forEach(value => oneOf(value, ['pass', 'fail', 'unknown']));
+  if (item['retrieval'] !== undefined && item['retrieval'] !== null) {
+    const retrieval = validateQuestionRetrievalResult(item['retrieval']);
+    requireValue(retrieval.ok);
+    if (retrieval.value.status === 'complete' || retrieval.value.status === 'empty') {
+      requireValue(questionEvaluationDigest(retrieval.value.binding) === questionEvaluationDigest(identity.value.binding) && retrieval.value.configDigest === identity.value.configDigest);
+    }
+  }
+  if (item['absenceReceipt'] !== undefined && item['absenceReceipt'] !== null) {
+    requireValue(item['outcome'] === 'not-found');
+    const receipt = validateQuestionAbsenceReceipt(item['absenceReceipt']);
+    requireValue(receipt.ok && questionEvaluationDigest(receipt.value.binding) === questionEvaluationDigest(identity.value.binding));
+  } else if (item['absenceReceipt'] === null) {
+    requireValue(item['outcome'] !== 'not-found');
+  }
   matchingDigest(item, 'observationDigest');
 }
 function report(input: unknown): QuestionEvaluationReportV1 {

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import type {
@@ -15,6 +18,8 @@ import { computeSourceManifestDigest } from '../../../src/foundation/question-re
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
+import { createQuestionIndex } from '../../../src/questions/index.ts';
+import { renderValidatedQuestionNotFound } from '../../../src/questions/presentation.ts';
 import { projectQuestionSession } from '../../../src/questions/session-projection.ts';
 import { openSession } from '../../../src/questions/session.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
@@ -2020,4 +2025,459 @@ test('session projection trims oldest optional turns to the direct graph limit',
   assert.ok(projected);
   assert.deepEqual(projected, { ...context, conversation: context.conversation.slice(1) });
   assert.ok(createQuestionInvestigation({ ...f.options, continuation: { context: projected } }).ok);
+});
+
+test('host-verified static absence delivers scoped not-found while refusing partial, ambiguous, matched, narrowed and drifted cases', async () => {
+  const texts = new Map([
+    ['entry.py', 'def start():\n    return process()'],
+    ['process.py', 'def process():\n    return "ok"'],
+  ]);
+  const makeComplete = (f: ReturnType<typeof fixture>) => ({
+    ...f.options.index,
+    async read() {
+      const base = await f.options.index.read();
+      assert.equal(base.status, 'ok');
+      return {
+        ...base,
+        files: f.options.snapshot.manifest.map(file => ({
+          ...file,
+          fileType: 'python-source' as const,
+          coverage: 'complete' as const,
+          omissionReasons: [] as const,
+        })),
+      };
+    },
+  });
+
+  // 1. Confirmed scoped absence over complete host-derived scope
+  const confirmed = fixture([() => ({ kind: 'absence', explanation: 'encrypt_order is absent across eligible files.' })], texts);
+  const confirmedGraph = createQuestionInvestigation({
+    ...confirmed.options,
+    staticLookup: 'encrypt_order',
+    index: makeComplete(confirmed),
+  });
+  assert.ok(confirmedGraph.ok);
+  const absentRun = await confirmedGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(absentRun.result.kind, 'not-found', JSON.stringify(absentRun));
+  if (absentRun.result.kind === 'not-found') {
+    assert.equal(absentRun.result.message, 'không tìm thấy trong repo');
+    assert.deepEqual(absentRun.result.receipt.scope, ['entry.py', 'process.py']);
+    assert.equal(absentRun.result.receipt.exactDefinitionMatchCount, 0);
+    assert.equal(absentRun.result.receipt.guardedLiteralMatchCount, 0);
+    assert.deepEqual(absentRun.result.receipt.omissionReasons, []);
+    const rendered = renderValidatedQuestionNotFound(absentRun.result.receipt, absentRun.result.explanation);
+    assert.ok(rendered?.includes('không tìm thấy trong repo'));
+    assert.ok(rendered?.includes('`entry.py`') && rendered?.includes('`process.py`'));
+  }
+
+  // 2. Partial coverage cannot deliver not-found
+  const partial = fixture([() => ({ kind: 'absence', explanation: 'Attempted absence under partial coverage.' })], texts);
+  const partialGraph = createQuestionInvestigation({ ...partial.options, staticLookup: 'encrypt_order' });
+  assert.ok(partialGraph.ok);
+  const partialRun = await partialGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(partialRun.result.kind, 'insufficient-evidence');
+
+  // 3. Behavioral / non-static question without host staticLookup cannot deliver not-found
+  const nonStatic = fixture([() => ({ kind: 'absence', explanation: 'No encryption flow observed.' })], texts);
+  const nonStaticGraph = createQuestionInvestigation({ ...nonStatic.options, index: makeComplete(nonStatic) });
+  assert.ok(nonStaticGraph.ok);
+  const nonStaticRun = await nonStaticGraph.value.run('Does this repository encrypt orders?', control());
+  assert.equal(nonStaticRun.result.kind, 'insufficient-evidence');
+
+  // 4. Existing symbol in scope cannot deliver not-found
+  const matched = fixture([() => ({ kind: 'absence', explanation: 'Claiming start is absent.' })], texts);
+  const matchedGraph = createQuestionInvestigation({ ...matched.options, staticLookup: 'start', index: makeComplete(matched) });
+  assert.ok(matchedGraph.ok);
+  const matchedRun = await matchedGraph.value.run('Where is start defined?', control());
+  assert.equal(matchedRun.result.kind, 'insufficient-evidence');
+
+  // 5. Model attempt to narrow scope via extra decision field fails before absence proof
+  const narrowed = fixture([() => ({ kind: 'absence', explanation: 'Narrowing scope.', scope: ['process.py'] }) as unknown as QuestionModelDecisionV1], texts);
+  const narrowedGraph = createQuestionInvestigation({ ...narrowed.options, staticLookup: 'encrypt_order', index: makeComplete(narrowed) });
+  assert.ok(narrowedGraph.ok);
+  const narrowedRun = await narrowedGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(narrowedRun.result.kind, 'failed');
+  if (narrowedRun.result.kind === 'failed') assert.equal(narrowedRun.result.reasonCode, 'invalid-decision');
+
+  // 6. Drift before final absence validation yields stale-repository, never not-found
+  const drifted = fixture([() => ({ kind: 'absence', explanation: 'Absent before drift.' })], texts);
+  let checks = 0;
+  const driftedIndex = {
+    ...makeComplete(drifted),
+    async validateCurrent() {
+      checks++;
+      return checks >= 5 ? { status: 'stale' as const, reasonCode: 'binding-mismatch' as const } : { status: 'ok' as const };
+    },
+  };
+  const driftedGraph = createQuestionInvestigation({ ...drifted.options, staticLookup: 'encrypt_order', index: driftedIndex });
+  assert.ok(driftedGraph.ok);
+  const driftedRun = await driftedGraph.value.run('Where is encrypt_order defined?', control());
+  assert.equal(driftedRun.result.kind, 'stale-repository');
+});
+
+test('real on-disk index reuses unchanged vectors across physical restart and updates changed-source answers', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'question-runtime-restart-'));
+  const target = join(directory, 'target');
+  await mkdir(target);
+  const configDigest = digest('config');
+  const embeddingDigest = digest('embedding');
+  const policyDigest = digest('policy');
+  let embeds = 0;
+  const embedding = createControlledQuestionEmbedding(
+    { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+    input => input.split(/\s+/u).map((_, index) => index + 1),
+    input => {
+      embeds++;
+      return input.length % 2 === 0 ? [1, 0] : [0, 1];
+    },
+  );
+  const profile: QuestionBudgetProfileV1 = {
+    schemaVersion: 'question-budget/1',
+    runtime: {
+      maxToolCalls: 80,
+      maxModelCalls: 8,
+      maxScannedFiles: 500,
+      maxScannedBytes: 5_000_000,
+      maxReturnedBytes: 500_000,
+      maxInputTokensPerCall: 8000,
+      maxOutputTokensPerCall: 500,
+      maxBillableTokensTask: 100_000,
+      maxCostMicrosTask: 1_000_000,
+      maxElapsedMsTask: 120_000,
+      maxClarificationRounds: 2,
+      maxConversationBytes: 16_000,
+      maxFinalBytes: 16_000,
+    },
+    repository: { maxFileBytes: 50_000, maxSpanBytes: 8192, maxSpanLines: 60, maxPageEntries: 50, maxSearchHits: 20, maxQueryBytes: 512, maxPathBytes: 512 },
+    retrieval: {
+      maxFiles: 20,
+      maxChunks: 100,
+      maxVectorDimensions: 2,
+      maxBatchSize: 8,
+      maxConcurrentIndexWriters: 1,
+      maxConcurrentRetrievalWorkers: 1,
+      maxIndexDiskBytes: 16_000_000,
+      maxSqliteCacheBytes: 64_000,
+      maxWorkerMemoryBytes: 64_000_000,
+      maxExactScanVectors: 100,
+      maxIndexDeadlineMs: 20_000,
+      maxRetrievalDeadlineMs: 10_000,
+    },
+  };
+  const makeSnapshot = (texts: ReadonlyMap<string, string>, snapshotId: string, revision: string) => {
+    const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest(revision), policyDigest };
+    const manifest = [...texts.entries()].map(([path, body]) => ({ path, originalByteDigest: digest(body) })).sort((a, b) => (a.path < b.path ? -1 : 1));
+    const snapshot: SourceSnapshotV1 = {
+      snapshotId,
+      binding,
+      manifestDigest: computeSourceManifestDigest(manifest),
+      acquisitionId: 'acq-' + snapshotId,
+      admissionLimits: { maxFiles: manifest.length, maxBytes: 64_000, maxElapsedMs: 5000 },
+      manifest,
+    };
+    return { binding, manifest, snapshot };
+  };
+  const makeSources = (texts: ReadonlyMap<string, string>, snapshot: SourceSnapshotV1, repository: QuestionRepositoryPort) =>
+    snapshot.manifest.map(file => {
+      const content = texts.get(file.path) ?? '';
+      return {
+        file: { ...file, fileType: 'python-source' as const, lineCount: content.split('\n').length },
+        binding: snapshot.binding,
+        snapshotId: snapshot.snapshotId,
+        manifestDigest: snapshot.manifestDigest,
+        repository,
+        pageLines: 60,
+        maxSourceBytes: 4096,
+        maxChunks: 100,
+      };
+    });
+  const makeBudget = () => {
+    const created = createQuestionBudgetLedger(profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
+    assert.ok(created.ok);
+    return created.value;
+  };
+  const makeIndex = (budget: ReturnType<typeof makeBudget>) =>
+    createQuestionIndex({
+      databasePath: join(directory, 'index.sqlite'),
+      targetRoots: [target],
+      limits: profile.retrieval,
+      embedding,
+      budget,
+      configDigest,
+      embeddingDigest,
+      authorize: async () => true,
+    });
+
+  const v1Texts = new Map([
+    ['entry.py', 'def start():\n    return "v1"'],
+    ['helper.py', 'def helper():\n    return 42'],
+    ['removed.py', 'def legacy_removed():\n    return "old"'],
+  ]);
+  const v1 = makeSnapshot(v1Texts, 'snapshot-1', 'rev-1');
+  const v1Identity = { sessionId: 'sess', taskId: 'task-1', runId: 'run-1', questionId: 'q-1', binding: v1.binding, configDigest };
+  const v1Budget = makeBudget();
+  const v1Guarded = guardedRetrievalRepository(
+    {
+      identity: v1Identity,
+      snapshot: v1.snapshot,
+      generationId: 'pending',
+      embeddingDigest,
+      limits: profile.retrieval,
+      repositoryLimits: profile.repository,
+      budget: v1Budget,
+      repository: {} as QuestionRepositoryPort,
+      index: {
+        async read() {
+          return { status: 'unavailable', reasonCode: 'store-unavailable' };
+        },
+        async validateCurrent() {
+          return { status: 'unavailable', reasonCode: 'store-unavailable' };
+        },
+      },
+      embedding,
+    },
+    v1Texts,
+  );
+  let index = makeIndex(v1Budget);
+  try {
+    const synced1 = await index.synchronize({ snapshot: v1.snapshot, sources: makeSources(v1Texts, v1.snapshot, v1Guarded.repository), expectedGenerationId: null }, control());
+    assert.equal(synced1.status, 'ok');
+    if (synced1.status !== 'ok') return;
+    assert.equal(synced1.vectorWrites, 3, JSON.stringify(synced1));
+    assert.equal(embeds, 3);
+    await index.close();
+
+    // Physical restart with unchanged corpus (and fresh snapshot ID): zero corpus embedding calls!
+    const embedsBeforeRestart = embeds;
+    const v1RestartBudget = makeBudget();
+    const v1RestartSnap = makeSnapshot(v1Texts, 'snapshot-1-rebound', 'rev-1');
+    const v1RestartId = { ...v1Identity, runId: 'run-2', questionId: 'q-2' };
+    const v1RestartGuarded = guardedRetrievalRepository(
+      {
+        identity: v1RestartId,
+        snapshot: v1RestartSnap.snapshot,
+        generationId: synced1.generation.generationId,
+        embeddingDigest,
+        limits: profile.retrieval,
+        repositoryLimits: profile.repository,
+        budget: v1RestartBudget,
+        repository: {} as QuestionRepositoryPort,
+        index: {
+          async read() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+          async validateCurrent() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+        },
+        embedding,
+      },
+      v1Texts,
+    );
+    index = makeIndex(v1RestartBudget);
+    const syncedRestart = await index.synchronize(
+      {
+        snapshot: v1RestartSnap.snapshot,
+        sources: makeSources(v1Texts, v1RestartSnap.snapshot, v1RestartGuarded.repository),
+        expectedGenerationId: synced1.generation.generationId,
+      },
+      control(),
+    );
+    assert.equal(syncedRestart.status, 'ok');
+    if (syncedRestart.status !== 'ok') return;
+    assert.equal(syncedRestart.vectorWrites, 0);
+    assert.equal(syncedRestart.reusedChunks, 3);
+    assert.equal(embeds, embedsBeforeRestart, 'unchanged corpus after restart must perform zero corpus embeddings');
+
+    const graph1 = createQuestionInvestigation({
+      identity: v1RestartId,
+      snapshot: v1RestartSnap.snapshot,
+      profile,
+      budget: v1RestartBudget,
+      repository: v1RestartGuarded.repository,
+      index,
+      embedding,
+      generationId: syncedRestart.generation.generationId,
+      embeddingDigest,
+      model: {
+        providerId: 'controlled',
+        modelId: 'scripted',
+        counter: controlledQuestionRequestCounter,
+        transport: new ScriptedQuestionTransport([request => answer(JSON.parse(request.serialized) as VisibleContext, ['entry.py'])]),
+      },
+    });
+    assert.ok(graph1.ok);
+    const run1 = await graph1.value.run('What does start return?', control());
+    assert.equal(run1.result.kind, 'answered');
+    assert.equal(embeds, embedsBeforeRestart + 1, 'only the single query embedding is charged');
+    await index.close();
+
+    // Edit entry.py, keep helper.py unchanged, delete removed.py, add added.py -> restart/refresh embeds only changed/added paths
+    const v2Texts = new Map([
+      ['entry.py', 'def start():\n    return "v2_updated"'],
+      ['helper.py', 'def helper():\n    return 42'],
+      ['added.py', 'def added():\n    return "new"'],
+    ]);
+    const v2 = makeSnapshot(v2Texts, 'snapshot-2', 'rev-2');
+    const v2Identity = { sessionId: 'sess', taskId: 'task-2', runId: 'run-3', questionId: 'q-3', binding: v2.binding, configDigest };
+    const v2Budget = makeBudget();
+    const v2Guarded = guardedRetrievalRepository(
+      {
+        identity: v2Identity,
+        snapshot: v2.snapshot,
+        generationId: syncedRestart.generation.generationId,
+        embeddingDigest,
+        limits: profile.retrieval,
+        repositoryLimits: profile.repository,
+        budget: v2Budget,
+        repository: {} as QuestionRepositoryPort,
+        index: {
+          async read() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+          async validateCurrent() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+        },
+        embedding,
+      },
+      v2Texts,
+    );
+    index = makeIndex(v2Budget);
+    const embedsBeforeV2 = embeds;
+    const synced2 = await index.synchronize(
+      {
+        snapshot: v2.snapshot,
+        sources: makeSources(v2Texts, v2.snapshot, v2Guarded.repository),
+        expectedGenerationId: syncedRestart.generation.generationId,
+      },
+      control(),
+    );
+    assert.equal(synced2.status, 'ok');
+    if (synced2.status !== 'ok') return;
+    assert.equal(synced2.reusedChunks, 1, 'helper.py vector is reused');
+    assert.equal(synced2.vectorWrites, 2, 'only modified entry.py and added.py are written');
+    assert.equal(embeds, embedsBeforeV2 + 2, 'only modified + added paths invoke corpus embedding');
+
+    const graph2 = createQuestionInvestigation({
+      identity: v2Identity,
+      snapshot: v2.snapshot,
+      profile,
+      budget: v2Budget,
+      repository: v2Guarded.repository,
+      index,
+      embedding,
+      generationId: synced2.generation.generationId,
+      embeddingDigest,
+      model: {
+        providerId: 'controlled',
+        modelId: 'scripted',
+        counter: controlledQuestionRequestCounter,
+        transport: new ScriptedQuestionTransport([
+          request => {
+            const visible = JSON.parse(request.serialized) as VisibleContext;
+            const entrySpan = visible.evidence.spans.find(span => span.path === 'entry.py');
+            assert.ok(entrySpan && entrySpan.excerpt.includes('v2_updated'));
+            assert.ok(!visible.evidence.spans.some(span => span.path === 'removed.py'), 'deleted path must not appear in v2 evidence');
+            return {
+              kind: 'answer',
+              claims: [{ claimId: 'v2', kind: 'observation', text: 'start returns v2_updated.', evidence: [{ evidenceId: entrySpan.evidenceId, range: entrySpan.range }] }],
+              limitations: [],
+            };
+          },
+        ]),
+      },
+    });
+    assert.ok(graph2.ok);
+    const run2 = await graph2.value.run('What does start return?', control());
+    assert.equal(run2.result.kind, 'answered');
+    assert.equal(run2.retrieval?.status, 'complete');
+    if (run2.retrieval?.status === 'complete') {
+      assert.ok(!run2.retrieval.ranked.some(hit => hit.path === 'removed.py'), 'deleted path must be absent from ranked hits');
+    }
+    if (run2.result.kind === 'answered') {
+      assert.equal(run2.result.identity.binding.revisionDigest, v2.binding.revisionDigest);
+      assert.equal(run2.result.citations[0]?.originalByteDigest, digest(v2Texts.get('entry.py') ?? ''));
+    }
+
+    // Cancelled refresh before commit leaves committed v2 generation intact after physical reopen
+    const v3Texts = new Map([
+      ['entry.py', 'def start():\n    return "v3_uncommitted"'],
+      ['helper.py', 'def helper():\n    return 42'],
+      ['added.py', 'def added():\n    return "new"'],
+    ]);
+    const v3 = makeSnapshot(v3Texts, 'snapshot-3', 'rev-3');
+    const v3Abort = new AbortController();
+    v3Abort.abort();
+    const v3Budget = makeBudget();
+    const v3Guarded = guardedRetrievalRepository(
+      {
+        identity: { ...v2Identity, runId: 'run-4', questionId: 'q-4', binding: v3.binding },
+        snapshot: v3.snapshot,
+        generationId: synced2.generation.generationId,
+        embeddingDigest,
+        limits: profile.retrieval,
+        repositoryLimits: profile.repository,
+        budget: v3Budget,
+        repository: {} as QuestionRepositoryPort,
+        index: {
+          async read() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+          async validateCurrent() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+        },
+        embedding,
+      },
+      v3Texts,
+    );
+    const cancelledSync = await index.synchronize(
+      {
+        snapshot: v3.snapshot,
+        sources: makeSources(v3Texts, v3.snapshot, v3Guarded.repository),
+        expectedGenerationId: synced2.generation.generationId,
+      },
+      { signal: v3Abort.signal, deadlineEpochMs: Date.now() + 20_000 },
+    );
+    assert.equal(cancelledSync.status, 'cancelled');
+    await index.close();
+    const reopenedBudget = makeBudget();
+    index = makeIndex(reopenedBudget);
+    const revalidated = await index.synchronize(
+      {
+        snapshot: v2.snapshot,
+        sources: makeSources(v2Texts, v2.snapshot, v2Guarded.repository),
+        expectedGenerationId: synced2.generation.generationId,
+      },
+      control(),
+    );
+    assert.equal(revalidated.status, 'ok');
+    if (revalidated.status !== 'ok') return;
+    assert.equal(revalidated.vectorWrites, 0);
+    assert.equal(revalidated.reusedChunks, 3);
+    const staleGraph = createQuestionInvestigation({
+      identity: { ...v2Identity, runId: 'run-5', questionId: 'q-5', binding: v3.binding },
+      snapshot: v3.snapshot,
+      profile,
+      budget: reopenedBudget,
+      repository: v3Guarded.repository,
+      index,
+      embedding,
+      generationId: revalidated.generation.generationId,
+      embeddingDigest,
+      model: {
+        providerId: 'controlled',
+        modelId: 'scripted',
+        counter: controlledQuestionRequestCounter,
+        transport: new ScriptedQuestionTransport([]),
+      },
+    });
+    assert.ok(staleGraph.ok);
+    const staleRun = await staleGraph.value.run('What does start return?', control());
+    assert.equal(staleRun.result.kind, 'stale-repository');
+  } finally {
+    await index.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

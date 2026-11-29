@@ -144,6 +144,18 @@ export async function compareQuestionEvaluations(input: unknown): Promise<Questi
         const previous = repositoryBindings.get(bindingKey);
         requireEvaluation(previous === undefined || previous === bindingDigest);
         repositoryBindings.set(bindingKey, bindingDigest);
+        if (observation.retrieval) {
+          const ret = observation.retrieval;
+          if (ret.status === 'complete' || ret.status === 'empty') {
+            requireEvaluation(
+              digest(ret.binding) === digest(observation.identity.binding) &&
+                ret.configDigest === selection.bindings.configDigest &&
+                ret.ranked.length <= profile.profile.retrieval.maxChunks &&
+                ret.ranked.length <= profile.profile.retrieval.maxExactScanVectors &&
+                ret.ranked.every(hit => hit.revisionDigest === observation.identity.binding.revisionDigest && hit.embeddingInputTokens > 0),
+            );
+          }
+        }
       }
       const reportKey = key(r.caseId, r.profileId, r.repetition);
       requireEvaluation(!reports.has(reportKey));
@@ -252,6 +264,20 @@ function makeRow(
     : [];
   const reasonCodes = [...new Set([...(!report ? ['missing-report'] : report.status === 'not-run' ? [report.reasonCode] : []), ...(!grade && report ? ['missing-grade'] : []), ...reasons])];
   const disposition = !report ? 'missing' : report.status === 'not-run' ? 'not-run' : (grade?.disposition ?? 'missing');
+  const retrievalObs = (report?.observations ?? []).filter(obs => obs.retrieval !== undefined && obs.retrieval !== null);
+  const retrieval =
+    observed && retrievalObs.length > 0
+      ? retrievalObs.map(obs => {
+          const ret = obs.retrieval;
+          return {
+            turnIndex: obs.turnIndex,
+            status: ret?.status ?? 'unavailable',
+            rankedCount: ret && (ret.status === 'complete' || ret.status === 'empty') ? ret.ranked.length : 0,
+            generationId: ret && (ret.status === 'complete' || ret.status === 'empty') ? ret.generationId : null,
+            embeddingDigest: ret && (ret.status === 'complete' || ret.status === 'empty') ? ret.embeddingDigest : null,
+          };
+        })
+      : null;
   return {
     caseId: item.publicCase.caseId,
     category: item.publicCase.category,
@@ -287,6 +313,7 @@ function makeRow(
     counters: observed && !accountingRegressed ? projectCounters(counters) : null,
     reservations: observed ? projectCounters(reservations) : null,
     exhaustion: observed ? report.observations.map(obs => ({ turnIndex: obs.turnIndex, outcome: obs.outcome, status: obs.budget.status, reasonCode: obs.budget.reasonCode ?? null })) : null,
+    retrieval,
   };
 }
 function counts(): Record<ComparisonDisposition, number> {

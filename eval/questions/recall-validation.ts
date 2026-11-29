@@ -1,0 +1,302 @@
+/** Validation helpers for UC-02 retrieval benchmark inventories, ranked chunks and refresh evidence. */
+import { isProtectedPath } from '../../src/contracts/foundation/uc03.ts';
+import type { QuestionRankedChunkV1 } from '../../src/contracts/questions/contracts.ts';
+import { isCanonicalRelativePath, MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_NORMALIZED_BYTES } from '../../src/contracts/questions/validation/shared.ts';
+import { computeFileDigest, containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
+import { computeSourceManifestDigest, lineArray } from '../../src/foundation/question-repository-primitives.ts';
+import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
+import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, QUESTION_RETRIEVAL_SCENARIO_FAMILIES, questionEvaluationDigest } from './types.ts';
+import type {
+  QuestionEvaluationProfileV1,
+  QuestionEvaluationValidation,
+  QuestionGoldSpanV1,
+  QuestionIndexRefreshEvidenceV1,
+  QuestionRetrievalBenchmarkCaseV1,
+  QuestionRetrievalBenchmarkInventoryV1,
+  QuestionRetrievalPostEditSpecV1,
+  QuestionRetrievalScenarioFamily,
+} from './types.ts';
+import type { RetrievalCorpusRevision, RetrievalEmbeddingProfileSpec, RetrievalPassageTokenCounter } from './recall-types.ts';
+
+const DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+export const RECALL_THRESHOLD = 0.8 as const;
+
+export function requireCheck(condition: unknown): asserts condition {
+  if (!condition) throw new TypeError('Invalid retrieval evaluation input');
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function sortedStrings(values: readonly string[]): string[] {
+  return [...values].sort(compareText);
+}
+
+function validateDigestValue(value: unknown): string {
+  requireCheck(typeof value === 'string' && DIGEST_RE.test(value));
+  return value;
+}
+
+function validateIdValue(value: unknown): string {
+  requireCheck(typeof value === 'string' && ID_RE.test(value));
+  return value;
+}
+
+function validatePositiveInt(value: unknown): number {
+  requireCheck(typeof value === 'number' && Number.isSafeInteger(value) && value >= 1);
+  return value;
+}
+
+function validateNonNegativeInt(value: unknown): number {
+  requireCheck(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+  return value;
+}
+
+function validatePathList(value: unknown): readonly string[] {
+  requireCheck(Array.isArray(value) && value.length <= 4096);
+  const items = value.map(item => {
+    requireCheck(typeof item === 'string' && isCanonicalRelativePath(item));
+    return item;
+  });
+  requireCheck(new Set(items).size === items.length);
+  return items;
+}
+
+export function validateEmbeddingSpec(input: unknown): RetrievalEmbeddingProfileSpec {
+  const record = evaluationRecord(input, ['id', 'digest', 'dimension', 'maxTokens']);
+  requireCheck(typeof record['id'] === 'string' && record['id'].trim().length > 0 && record['id'].length <= 256);
+  return {
+    id: record['id'],
+    digest: validateDigestValue(record['digest']),
+    dimension: validatePositiveInt(record['dimension']),
+    maxTokens: validatePositiveInt(record['maxTokens']),
+  };
+}
+
+function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>, countTokens?: RetrievalPassageTokenCounter): QuestionGoldSpanV1 {
+  const record = evaluationRecord(input, ['revisionDigest', 'path', 'fileDigest', 'startLine', 'endLine', 'requiredForFamily']);
+  const revisionDigest = validateDigestValue(record['revisionDigest']);
+  const path = record['path'];
+  requireCheck(typeof path === 'string' && isCanonicalRelativePath(path) && !isProtectedPath(path));
+  const fileDigest = validateDigestValue(record['fileDigest']);
+  const startLine = validatePositiveInt(record['startLine']);
+  const endLine = validatePositiveInt(record['endLine']);
+  requireCheck(startLine <= endLine && endLine - startLine + 1 <= MAX_QUESTION_CHUNK_LINES);
+  requireCheck(typeof record['requiredForFamily'] === 'boolean');
+  if (corpusByRevision) {
+    const corpus = corpusByRevision.get(revisionDigest);
+    requireCheck(corpus);
+    const file = corpus.files.get(path);
+    requireCheck(file && file.originalByteDigest === fileDigest && !containsProtectedContent(file.content));
+    const lines = lineArray(file.content.replace(/\r\n/gu, '\n'));
+    requireCheck(endLine <= lines.length);
+    const excerpt = lines.slice(startLine - 1, endLine).join('\n');
+    const bytes = Buffer.byteLength(excerpt, 'utf8');
+    requireCheck(bytes > 0 && bytes <= MAX_QUESTION_CHUNK_NORMALIZED_BYTES);
+    if (countTokens) {
+      const tokens = countTokens({ kind: 'passage', text: JSON.stringify({ path, startLine, endLine, symbol: null, excerpt }) });
+      requireCheck(Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= embeddingMaxTokens);
+    }
+  }
+  return { revisionDigest, path, fileDigest, startLine, endLine, requiredForFamily: record['requiredForFamily'] };
+}
+
+function validatePostEditSpec(input: unknown): QuestionRetrievalPostEditSpecV1 {
+  const record = evaluationRecord(input, ['previousRevisionDigest', 'expectedUnchangedPaths', 'expectedChangedPaths', 'expectedDeletedPaths']);
+  return {
+    previousRevisionDigest: validateDigestValue(record['previousRevisionDigest']),
+    expectedUnchangedPaths: validatePathList(record['expectedUnchangedPaths']),
+    expectedChangedPaths: validatePathList(record['expectedChangedPaths']),
+    expectedDeletedPaths: validatePathList(record['expectedDeletedPaths']),
+  };
+}
+
+export function validateBenchmarkCase(
+  input: unknown,
+  embeddingMaxTokens: number,
+  corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
+  countTokens?: RetrievalPassageTokenCounter,
+): QuestionRetrievalBenchmarkCaseV1 {
+  const record = evaluationRecord(
+    input,
+    ['caseId', 'family', 'language', 'sizeBand', 'required', 'query', 'repositoryId', 'revisionDigest', 'manifestDigest', 'goldSpans'],
+    ['staticLookup', 'absenceDisposition', 'postEdit'],
+  );
+  const caseId = validateIdValue(record['caseId']);
+  const family = record['family'];
+  requireCheck(typeof family === 'string' && QUESTION_RETRIEVAL_SCENARIO_FAMILIES.includes(family as QuestionRetrievalScenarioFamily));
+  const typedFamily = family as QuestionRetrievalScenarioFamily;
+  const language = record['language'];
+  requireCheck(language === 'en' || language === 'vi');
+  const sizeBand = record['sizeBand'];
+  requireCheck(sizeBand === 'small' || sizeBand === 'medium' || sizeBand === 'large');
+  requireCheck(typeof record['required'] === 'boolean');
+  const query = record['query'];
+  requireCheck(typeof query === 'string' && query.trim().length > 0 && Buffer.byteLength(query, 'utf8') <= 1024);
+  const repositoryId = validateIdValue(record['repositoryId']);
+  const revisionDigest = validateDigestValue(record['revisionDigest']);
+  const manifestDigest = validateDigestValue(record['manifestDigest']);
+  if (corpusByRevision) {
+    const corpus = corpusByRevision.get(revisionDigest);
+    requireCheck(corpus && corpus.manifestDigest === manifestDigest);
+    const computedManifest = computeSourceManifestDigest(
+      [...corpus.files.entries()].map(([path, file]) => ({ path, originalByteDigest: file.originalByteDigest })).sort((a, b) => compareText(a.path, b.path)),
+    );
+    requireCheck(computedManifest === manifestDigest);
+  }
+  const staticLookup = record['staticLookup'];
+  if (staticLookup !== undefined) requireCheck(typeof staticLookup === 'string' && staticLookup.trim().length > 0 && Buffer.byteLength(staticLookup, 'utf8') <= 256);
+  requireCheck(Array.isArray(record['goldSpans']) && record['goldSpans'].length <= 128);
+  const goldSpans = record['goldSpans'].map(item => validateGoldSpan(item, embeddingMaxTokens, corpusByRevision, countTokens));
+  const tupleKeys = new Set(goldSpans.map(gold => JSON.stringify([gold.revisionDigest, gold.path, gold.fileDigest, gold.startLine, gold.endLine])));
+  requireCheck(tupleKeys.size === goldSpans.length);
+  requireCheck(goldSpans.every(gold => gold.revisionDigest === revisionDigest));
+
+  const absenceDisposition = record['absenceDisposition'];
+  const postEdit = record['postEdit'] === undefined ? undefined : validatePostEditSpec(record['postEdit']);
+  if (typedFamily === 'absent-functionality') {
+    requireCheck(goldSpans.length === 0);
+    requireCheck(absenceDisposition === 'confirmed-not-found' || absenceDisposition === 'incomplete-must-not-say-not-found');
+    if (absenceDisposition === 'confirmed-not-found') requireCheck(staticLookup !== undefined);
+  } else {
+    requireCheck(absenceDisposition === undefined && goldSpans.length > 0);
+    if (typedFamily === 'post-edit-question') {
+      requireCheck(postEdit !== undefined && postEdit.previousRevisionDigest !== revisionDigest);
+    }
+    if (record['required']) requireCheck(goldSpans.some(gold => gold.requiredForFamily));
+  }
+  return {
+    caseId,
+    family: typedFamily,
+    language,
+    sizeBand,
+    required: record['required'],
+    query,
+    repositoryId,
+    revisionDigest,
+    manifestDigest,
+    ...(staticLookup === undefined ? {} : { staticLookup }),
+    ...(absenceDisposition === undefined ? {} : { absenceDisposition: absenceDisposition as 'confirmed-not-found' | 'incomplete-must-not-say-not-found' }),
+    goldSpans,
+    ...(postEdit === undefined ? {} : { postEdit }),
+  };
+}
+
+/** Validates a pinned UC-02 retrieval benchmark inventory and all five mandatory scenario families. */
+export function validateRetrievalBenchmarkInventory(
+  input: unknown,
+  corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
+  countTokens?: RetrievalPassageTokenCounter,
+): QuestionEvaluationValidation<QuestionRetrievalBenchmarkInventoryV1> {
+  try {
+    const cloned = snapshotQuestionEvaluationData(input);
+    const record = evaluationRecord(cloned, ['benchmarkVersion', 'inventoryId', 'inventoryDigest', 'embeddingProfileId', 'embeddingDimension', 'embeddingMaxTokens', 'cases']);
+    requireCheck(record['benchmarkVersion'] === QUESTION_RETRIEVAL_BENCHMARK_VERSION);
+    const inventoryId = validateIdValue(record['inventoryId']);
+    const inventoryDigest = validateDigestValue(record['inventoryDigest']);
+    const embeddingProfileId = record['embeddingProfileId'];
+    requireCheck(typeof embeddingProfileId === 'string' && embeddingProfileId.trim().length > 0 && embeddingProfileId.length <= 256);
+    const embeddingDimension = validatePositiveInt(record['embeddingDimension']);
+    const embeddingMaxTokens = validatePositiveInt(record['embeddingMaxTokens']);
+    requireCheck(Array.isArray(record['cases']) && record['cases'].length > 0 && record['cases'].length <= 512);
+    const cases = record['cases'].map(item => validateBenchmarkCase(item, embeddingMaxTokens, corpusByRevision, countTokens));
+    requireCheck(new Set(cases.map(item => item.caseId)).size === cases.length);
+    for (const family of QUESTION_RETRIEVAL_SCENARIO_FAMILIES) {
+      if (family === 'absent-functionality') {
+        const requiredAbsence = cases.filter(item => item.family === family && item.required);
+        requireCheck(requiredAbsence.some(item => item.absenceDisposition === 'confirmed-not-found') && requiredAbsence.some(item => item.absenceDisposition === 'incomplete-must-not-say-not-found'));
+      } else {
+        requireCheck(cases.some(item => item.family === family && item.required && item.goldSpans.some(gold => gold.requiredForFamily)));
+      }
+    }
+    const { inventoryDigest: storedDigest, ...body } = record;
+    requireCheck(storedDigest === questionEvaluationDigest(body));
+    return {
+      ok: true,
+      value: freezeQuestionEvaluation({
+        benchmarkVersion: QUESTION_RETRIEVAL_BENCHMARK_VERSION,
+        inventoryId,
+        inventoryDigest,
+        embeddingProfileId,
+        embeddingDimension,
+        embeddingMaxTokens,
+        cases,
+      }),
+    };
+  } catch {
+    return { ok: false, reasonCode: 'invalid-evaluation-input' };
+  }
+}
+
+export function validateRefreshEvidence(input: unknown): QuestionIndexRefreshEvidenceV1 | undefined {
+  if (input === undefined || input === null) return undefined;
+  try {
+    const record = evaluationRecord(snapshotQuestionEvaluationData(input), [
+      'previousGenerationId',
+      'generationId',
+      'previousRevisionDigest',
+      'revisionDigest',
+      'unchangedPaths',
+      'embeddedPaths',
+      'deletedPaths',
+      'reusedChunks',
+      'vectorWrites',
+    ]);
+    const previousGenerationId = record['previousGenerationId'] === null ? null : validateIdValue(record['previousGenerationId']);
+    const generationId = validateIdValue(record['generationId']);
+    const previousRevisionDigest = validateDigestValue(record['previousRevisionDigest']);
+    const revisionDigest = validateDigestValue(record['revisionDigest']);
+    const unchangedPaths = validatePathList(record['unchangedPaths']);
+    const embeddedPaths = validatePathList(record['embeddedPaths']);
+    const deletedPaths = validatePathList(record['deletedPaths']);
+    const reusedChunks = validateNonNegativeInt(record['reusedChunks']);
+    const vectorWrites = validateNonNegativeInt(record['vectorWrites']);
+    return { previousGenerationId, generationId, previousRevisionDigest, revisionDigest, unchangedPaths, embeddedPaths, deletedPaths, reusedChunks, vectorWrites };
+  } catch {
+    return undefined;
+  }
+}
+
+export function verifyRankedChunks(
+  ranked: readonly QuestionRankedChunkV1[],
+  caseDef: QuestionRetrievalBenchmarkCaseV1,
+  profile: QuestionEvaluationProfileV1,
+  embeddingProfile: RetrievalEmbeddingProfileSpec,
+  corpus?: RetrievalCorpusRevision,
+): string | undefined {
+  if (ranked.length > 5 || ranked.length > profile.profile.retrieval.maxChunks || ranked.length > profile.profile.retrieval.maxExactScanVectors) {
+    return 'profile-limit-exceeded';
+  }
+  const seenIds = new Set<string>();
+  for (const hit of ranked) {
+    if (seenIds.has(hit.chunkId)) return 'duplicate-chunk';
+    seenIds.add(hit.chunkId);
+    if (hit.revisionDigest !== caseDef.revisionDigest) return 'stale-candidate';
+    if (hit.endLine - hit.startLine + 1 > MAX_QUESTION_CHUNK_LINES || hit.normalizedByteLength > MAX_QUESTION_CHUNK_NORMALIZED_BYTES) return 'oversized-chunk';
+    if (hit.embeddingInputTokens < 1 || hit.embeddingInputTokens > embeddingProfile.maxTokens) return 'embedding-token-limit';
+    if (corpus) {
+      if (corpus.manifestDigest !== caseDef.manifestDigest) return 'manifest-mismatch';
+      const file = corpus.files.get(hit.path);
+      if (!file || file.originalByteDigest !== hit.originalByteDigest) return 'source-digest-mismatch';
+      const lines = lineArray(file.content.replace(/\r\n/gu, '\n'));
+      if (hit.endLine > lines.length) return 'out-of-file-hit';
+      const excerpt = lines.slice(hit.startLine - 1, hit.endLine).join('\n');
+      if (computeFileDigest(excerpt) !== hit.excerptDigest || Buffer.byteLength(excerpt, 'utf8') !== hit.normalizedByteLength) return 'source-bytes-mismatch';
+    }
+  }
+  return undefined;
+}
+
+export function refreshMatches(caseDef: QuestionRetrievalBenchmarkCaseV1, refresh: QuestionIndexRefreshEvidenceV1 | undefined, ranked: readonly QuestionRankedChunkV1[]): boolean {
+  const spec = caseDef.postEdit;
+  if (!spec || !refresh) return false;
+  if (refresh.previousRevisionDigest !== spec.previousRevisionDigest || refresh.revisionDigest !== caseDef.revisionDigest) return false;
+  if (refresh.reusedChunks < 1) return false;
+  if (JSON.stringify(sortedStrings(refresh.unchangedPaths)) !== JSON.stringify(sortedStrings(spec.expectedUnchangedPaths))) return false;
+  if (JSON.stringify(sortedStrings(refresh.embeddedPaths)) !== JSON.stringify(sortedStrings(spec.expectedChangedPaths))) return false;
+  if (JSON.stringify(sortedStrings(refresh.deletedPaths)) !== JSON.stringify(sortedStrings(spec.expectedDeletedPaths))) return false;
+  const deleted = new Set(spec.expectedDeletedPaths);
+  return !ranked.some(hit => deleted.has(hit.path));
+}

@@ -1,10 +1,11 @@
-/** Conversation terminal nodes: budgeted clarification and registry-validated partial knowledge. */
+/** Conversation terminal nodes: budgeted clarification, registry-validated partial knowledge, and host-verified absence. */
 import type { QuestionClosedOutcomeV1, QuestionModelDecisionV1, QuestionResultV1, QuestionUsageV1 } from '../contracts/questions/contracts.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionEvidenceRegistryV1 } from './evidence.ts';
-import { questionStop } from './graph-investigation.ts';
+import { questionStop, repositoryStop } from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration } from './graph-types.ts';
-import { presentQuestionClarification, presentQuestionInsufficientEvidence } from './presentation.ts';
+import { presentQuestionClarification, presentQuestionInsufficientEvidence, presentQuestionNotFound } from './presentation.ts';
+import type { QuestionRetrieval } from './retrieval.ts';
 
 interface ConversationState {
   readonly decision: QuestionModelDecisionV1 | null;
@@ -18,9 +19,14 @@ interface ConversationUpdate {
 export function createQuestionConversationNodes(
   config: QuestionInvestigationConfiguration,
   registry: QuestionEvidenceRegistryV1,
+  source: Pick<QuestionRetrieval, 'proveAbsence' | 'validateAbsence'>,
   control: QuestionRepositoryOperationControl,
   stop: (preferred?: QuestionClosedOutcomeV1) => QuestionClosedOutcomeV1 | undefined,
-): { clarify(state: ConversationState): Promise<ConversationUpdate>; insufficient(state: ConversationState): Promise<ConversationUpdate> } {
+): {
+  clarify(state: ConversationState): Promise<ConversationUpdate>;
+  insufficient(state: ConversationState): Promise<ConversationUpdate>;
+  absence(state: ConversationState): Promise<ConversationUpdate>;
+} {
   const close = (outcome: QuestionClosedOutcomeV1, state: ConversationState): ConversationUpdate => ({
     result: Object.freeze({ schemaVersion: 'repository-question/1', identity: config.identity, usage: state.usage, ...outcome }),
   });
@@ -64,6 +70,32 @@ export function createQuestionConversationNodes(
           citations: supported.citations,
           limitations: [],
         }),
+      };
+    },
+    async absence(state) {
+      const before = stop();
+      if (before) return close(before, state);
+      if (state.decision?.kind !== 'absence') return close(questionStop('invalid-decision'), state);
+      const decision = state.decision;
+      const proved = await source.proveAbsence(control);
+      const afterProve = stop(proved.status !== 'ok' && proved.status !== 'insufficient' ? repositoryStop(proved) : undefined);
+      if (afterProve) return close(afterProve, state);
+      if (proved.status === 'insufficient') {
+        const explanation =
+          proved.reasonCode === 'incomplete-coverage'
+            ? 'Eligible scope coverage is incomplete; cannot confirm absence in repository.'
+            : proved.reasonCode === 'matches-found'
+              ? 'Matching candidates exist in the admitted scope; cannot confirm absence.'
+              : 'Absence confirmation requires an explicit host-classified static lookup; cannot confirm absence.';
+        return { result: presentQuestionInsufficientEvidence(config.identity, state.usage, explanation, config.profile.runtime.maxFinalBytes) };
+      }
+      if (proved.status !== 'ok') return close(repositoryStop(proved), state);
+      const fresh = await source.validateAbsence(proved.receipt, control);
+      const afterFresh = stop(fresh.status !== 'ok' ? repositoryStop(fresh) : undefined);
+      if (afterFresh) return close(afterFresh, state);
+      if (fresh.status !== 'ok') return close(repositoryStop(fresh), state);
+      return {
+        result: presentQuestionNotFound(config.identity, state.usage, proved.receipt, decision.explanation, config.profile.runtime.maxFinalBytes),
       };
     },
   };

@@ -123,9 +123,10 @@ export async function loadLocalQuestionEmbedding(directory: string, artifactDige
   }
   if (digest.digest('hex') !== artifactDigest) throw new Error('Embedding artifact pin mismatch');
   const { XLMRobertaTokenizer, Tensor, mean_pooling } = await import('@huggingface/transformers');
-  const { InferenceSession } = await import('onnxruntime-node');
+  const { InferenceSession, Tensor: OrtTensor } = await import('onnxruntime-node');
   const tokenizer = new XLMRobertaTokenizer(JSON.parse(tokenizerJson.toString('utf8')), JSON.parse(tokenizerConfig.toString('utf8')));
   const model = await InferenceSession.create(weights, { executionProviders: ['cpu'] });
+  const needsTokenTypeIds = model.inputNames.includes('token_type_ids');
   return createAdapter(
     { id: `multilingual-e5-small/q8/mean-pooling/1:${artifactDigest}`, maxTokens: 512, dimension: 384 },
     text => {
@@ -133,7 +134,14 @@ export async function loadLocalQuestionEmbedding(directory: string, artifactDige
       return { tokens: encoded.input_ids.size, encoded };
     },
     async encoded => {
-      const output = await model.run({ input_ids: encoded.input_ids.ort_tensor, attention_mask: encoded.attention_mask.ort_tensor });
+      const feeds: Record<string, InstanceType<typeof OrtTensor>> = {
+        input_ids: encoded.input_ids.ort_tensor,
+        attention_mask: encoded.attention_mask.ort_tensor,
+      };
+      if (needsTokenTypeIds) {
+        feeds['token_type_ids'] = new OrtTensor('int64', new BigInt64Array(encoded.input_ids.size), encoded.input_ids.dims);
+      }
+      const output = await model.run(feeds);
       const hidden = output['last_hidden_state'];
       if (hidden?.type !== 'float32' || hidden.dims.length !== 3 || hidden.dims[0] !== 1 || hidden.dims[1] !== encoded.input_ids.size || hidden.dims[2] !== 384) return [];
       const pooled = mean_pooling(new Tensor(hidden), encoded.attention_mask);

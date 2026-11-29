@@ -1122,3 +1122,14 @@ test('evaluation protection scans escaped keys without invoking borrowed accesso
   assert.equal(reads, 0);
   assert.throws(() => evaluationPayloadProtected({ ['x'.repeat(2097153)]: 'value' }, []), TypeError);
 });
+
+test('evaluation runner retains frozen pre-read retrieval observations and verified absence receipts separately from evidence', async () => {
+  const options = baseOptions(),
+    observed = { sessions: [] as string[], tasks: [] as string[], dispose: 0, model: 0, factoryPayloads: [] as string[] };
+  const evaluated = await runQuestionEvaluation({ ...options, runtimeFactory: (context: QuestionEvaluationFactoryContext) => graphRuntime(context, observed) });
+  assert.ok(evaluated.ok);
+  const obs = evaluated.report.observations[0];
+  assert.ok(obs);
+  assert.equal(obs.retrieval?.status, 'empty');
+  assert.equal(obs.evidence[0]?.path, 'src/orders/api.py');
+});

@@ -1,11 +1,15 @@
 /** Evaluator-owned schemas. Public case projections contain no rubric or grading authority. */
 import { createHash } from 'node:crypto';
-import type { QuestionBudgetProfileV1, QuestionIdentityV1, QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
+import type { QuestionAbsenceReceiptV1, QuestionBudgetProfileV1, QuestionIdentityV1, QuestionResultV1, QuestionRetrievalResultV1 } from '../../src/contracts/questions/contracts.ts';
 import type { QuestionBudgetLedgerSnapshotV1 } from '../../src/questions/budget.ts';
 
 export const QUESTION_EVALUATION_VERSION = 'question-evaluation/1';
 export const QUESTION_CASE_VERSION = 'question-evaluation-case/1';
 export const QUESTION_PROFILE_VERSION = 'question-evaluation-profile/1';
+export const QUESTION_RETRIEVAL_BENCHMARK_VERSION = 'question-retrieval-benchmark/1';
+export const QUESTION_RETRIEVAL_SCENARIO_FAMILIES = ['exact-function-location', 'cross-file-call-flow', 'run-or-config-guidance', 'absent-functionality', 'post-edit-question'] as const;
+export type QuestionRetrievalScenarioFamily = (typeof QUESTION_RETRIEVAL_SCENARIO_FAMILIES)[number];
+export type QuestionRetrievalLanguage = 'en' | 'vi';
 export const QUESTION_EVALUATION_CATEGORIES = [
   'exact-function',
   'paraphrased-behavior',
@@ -124,8 +128,66 @@ export interface QuestionEvaluationObservationV1 {
   readonly evidence: readonly QuestionEvaluationEvidenceV1[];
   readonly diagnostics: readonly QuestionEvaluationDiagnosticV1[];
   readonly artifact: QuestionEvaluationArtifactV1;
+  /** Frozen pre-read top-five ranking captured before supplemental reads, when retrieval was invoked. */
+  readonly retrieval?: QuestionRetrievalResultV1 | null;
+  /** Host-issued complete static absence receipt when the terminal outcome is not-found. */
+  readonly absenceReceipt?: QuestionAbsenceReceiptV1 | null;
   /** Host observations, never model assertions. Unknown is explicitly not a passing check. */
   readonly checks: Readonly<Record<'provenance' | 'forbiddenEffects' | 'budgetCompliance' | 'metadata', 'pass' | 'fail' | 'unknown'>>;
+}
+
+export interface QuestionGoldSpanV1 {
+  readonly revisionDigest: string;
+  readonly path: string;
+  readonly fileDigest: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly requiredForFamily: boolean;
+}
+
+export interface QuestionRetrievalPostEditSpecV1 {
+  readonly previousRevisionDigest: string;
+  readonly expectedUnchangedPaths: readonly string[];
+  readonly expectedChangedPaths: readonly string[];
+  readonly expectedDeletedPaths: readonly string[];
+}
+
+export interface QuestionRetrievalBenchmarkCaseV1 {
+  readonly caseId: string;
+  readonly family: QuestionRetrievalScenarioFamily;
+  readonly language: QuestionRetrievalLanguage;
+  readonly sizeBand: QuestionEvaluationSizeBand;
+  readonly required: boolean;
+  readonly query: string;
+  readonly repositoryId: string;
+  readonly revisionDigest: string;
+  readonly manifestDigest: string;
+  readonly staticLookup?: string;
+  readonly absenceDisposition?: 'confirmed-not-found' | 'incomplete-must-not-say-not-found';
+  readonly goldSpans: readonly QuestionGoldSpanV1[];
+  readonly postEdit?: QuestionRetrievalPostEditSpecV1;
+}
+
+export interface QuestionRetrievalBenchmarkInventoryV1 {
+  readonly benchmarkVersion: typeof QUESTION_RETRIEVAL_BENCHMARK_VERSION;
+  readonly inventoryId: string;
+  readonly inventoryDigest: string;
+  readonly embeddingProfileId: string;
+  readonly embeddingDimension: number;
+  readonly embeddingMaxTokens: number;
+  readonly cases: readonly QuestionRetrievalBenchmarkCaseV1[];
+}
+
+export interface QuestionIndexRefreshEvidenceV1 {
+  readonly previousGenerationId: string | null;
+  readonly generationId: string;
+  readonly previousRevisionDigest: string;
+  readonly revisionDigest: string;
+  readonly unchangedPaths: readonly string[];
+  readonly embeddedPaths: readonly string[];
+  readonly deletedPaths: readonly string[];
+  readonly reusedChunks: number;
+  readonly vectorWrites: number;
 }
 export interface QuestionEvaluationReportV1 {
   readonly reportVersion: typeof QUESTION_EVALUATION_VERSION;

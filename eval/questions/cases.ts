@@ -1,6 +1,6 @@
 /** Versioned public development inventory with evaluator-only rubrics and finite fixture hypotheses. */
 import type { QuestionBudgetProfileV1 } from '../../src/contracts/questions/contracts.ts';
-import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_PROFILE_VERSION, QUESTION_CASE_VERSION } from './types.ts';
+import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_CASE_VERSION, QUESTION_PROFILE_VERSION } from './types.ts';
 import type {
   QuestionEvaluationCaseV1,
   QuestionEvaluationProfileV1,
@@ -12,6 +12,7 @@ import type {
   QuestionEvaluationTurnV1,
 } from './types.ts';
 import { validateQuestionEvaluationCase } from './validation.ts';
+export { createQuestionRetrievalBenchmarkCorpus, createQuestionRetrievalBenchmarkInventory, type RetrievalBenchmarkCorpusSnapshot } from './recall-cases.ts';
 
 function fixtureProfile(profileId: string, limits: readonly number[]): QuestionEvaluationProfileV1 {
   const [maxToolCalls = 0, maxModelCalls = 0, maxScannedFiles = 0, maxScannedBytes = 0, maxReturnedBytes = 0, maxBillableTokensTask = 0, maxCostMicrosTask = 0, maxElapsedMsTask = 0] = limits;

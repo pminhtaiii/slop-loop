@@ -60,6 +60,11 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
   const preparedContinuation = prepareQuestionContinuation(options.continuation, identity.value, profile.value);
   if (!preparedContinuation) return { ok: false, reasonCode: 'invalid-config' };
   const continuation = preparedContinuation;
+  if (
+    options.staticLookup !== undefined &&
+    (typeof options.staticLookup !== 'string' || !options.staticLookup.trim() || hasQuestionControlCharacters(options.staticLookup) || containsProtectedContent(options.staticLookup))
+  )
+    return { ok: false, reasonCode: 'invalid-config' };
   const config: QuestionInvestigationConfiguration = Object.freeze({
     ...options,
     identity: identity.value,
@@ -73,7 +78,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
     }),
     index: Object.freeze({ read: options.index.read.bind(options.index), validateCurrent: options.index.validateCurrent.bind(options.index) }),
   });
-  const model = createQuestionModelPort({ ...config.model, identity: config.identity, profile: config.profile, budget: config.budget });
+  const model = createQuestionModelPort({ ...config.model, identity: config.identity, profile: config.profile, budget: config.budget, allowAbsence: config.staticLookup !== undefined });
   if (!model.ok) return { ok: false, reasonCode: 'invalid-config' };
   const modelPort = model.value;
   const repository = investigationRepository(config);
@@ -94,6 +99,8 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       repository: config.repository,
       budget: config.budget,
       embedding: config.embedding,
+      ...(config.scope !== undefined ? { scope: config.scope } : {}),
+      ...(config.staticLookup !== undefined ? { staticLookup: config.staticLookup } : {}),
       index: {
         ...config.index,
         async read(request, control) {
@@ -147,7 +154,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
     };
     if (Buffer.byteLength(modelQuestion) > QUESTION_MODEL_QUESTION_MAX_BYTES) return failed(stop() ?? questionStop('context-limit'));
     const close = (outcome: QuestionClosedOutcomeV1, state: State) => ({ result: closedResult(outcome, state.usage) });
-    const conversation = createQuestionConversationNodes(config, evidenceRegistry, control, stop);
+    const conversation = createQuestionConversationNodes(config, evidenceRegistry, source, control, stop);
     const navigation = createQuestionNavigation(config);
     const app = new StateGraph(InvestigationState)
       .addNode('Admit', async (state: State) => {
@@ -239,7 +246,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         const before = stop();
         if (before) return close(before, state);
         const decision = state.decision;
-        if (!decision || !['answer', 'read', 'search', 'list', 'clarify', 'insufficient'].includes(decision.kind)) return close(questionStop('invalid-decision'), state);
+        if (!decision || !['answer', 'read', 'search', 'list', 'clarify', 'insufficient', 'absence'].includes(decision.kind)) return close(questionStop('invalid-decision'), state);
         if (
           (decision.kind === 'answer' || decision.kind === 'insufficient') &&
           decision.claims?.some(claim => claim.evidence.some(reference => !state.visibleEvidenceIds.includes(reference.evidenceId)))
@@ -249,6 +256,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       })
       .addNode('Clarify', conversation.clarify)
       .addNode('Insufficient', conversation.insufficient)
+      .addNode('Absence', conversation.absence)
       .addNode('Read', async (state: State) => {
         const before = stop();
         if (before) return close(before, state);
@@ -289,12 +297,23 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       .addConditionalEdges('Admit', state => (state.result ? END : 'Decide'))
       .addConditionalEdges('Decide', state => (state.result ? END : 'Validate'))
       .addConditionalEdges('Validate', state =>
-        state.result ? END : state.decision?.kind === 'answer' ? 'Deliver' : state.decision?.kind === 'clarify' ? 'Clarify' : state.decision?.kind === 'insufficient' ? 'Insufficient' : 'Read',
+        state.result
+          ? END
+          : state.decision?.kind === 'answer'
+            ? 'Deliver'
+            : state.decision?.kind === 'clarify'
+              ? 'Clarify'
+              : state.decision?.kind === 'insufficient'
+                ? 'Insufficient'
+                : state.decision?.kind === 'absence'
+                  ? 'Absence'
+                  : 'Read',
       )
       .addConditionalEdges('Read', state => (state.result ? END : 'Decide'))
       .addEdge('Deliver', END)
       .addEdge('Clarify', END)
       .addEdge('Insufficient', END)
+      .addEdge('Absence', END)
       .compile();
     try {
       const final = await app.invoke(

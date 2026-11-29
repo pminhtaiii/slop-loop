@@ -1,0 +1,87 @@
+# UC-02 Retrieval Evaluation Record (T026)
+
+**Date**: 2026-11-29
+**Feature**: `specs/008-retrieval-augmented-generation` (`T026`)
+**Scope Tier**: Controlled retrieval-stage evaluation with real local `multilingual-e5-small` quantized ONNX embeddings and real on-disk SQLite + `sqlite-vec` persistence (no live LLM calls; scripted controlled model decisions).
+
+## Pinned Model & Benchmark Inputs
+
+- **Host Model Directory** (external to repository target roots): `D:\UIT\PROJECT\SE373_PROJECT\CODING_AGENT\models\multilingual-e5-small`
+- **Embedding Profile ID**: `multilingual-e5-small/q8/mean-pooling/1:c62025691c12fb88be5397f8514062929f0da3451b9f57f13bf53d87f2eb1d7a`
+- **Embedding Profile Digest**: `sha256:9e973646f40b89ae0a8b8df0e626b0de31e7b1c02e9fdbd7f0a455ff2ac58178`
+- **Embedding Artifact Outer Pin Digest**: `c62025691c12fb88be5397f8514062929f0da3451b9f57f13bf53d87f2eb1d7a`
+- **Model Dimension / Max Tokens**: `384` / `512`
+- **Artifact File Sizes & SHA-256 Digests**:
+  - `tokenizer.json`: `17082730` bytes (`sha256:0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39`)
+  - `tokenizer_config.json`: `443` bytes (`sha256:a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b`)
+  - `onnx/model_quantized.onnx`: `118308185` bytes (`sha256:f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`)
+- **Benchmark Version / Inventory ID**: `question-retrieval-benchmark/1` / `uc02-retrieval-benchmark-v1`
+- **Inventory Digest**: `sha256:9606aa4b4c3338b42f64041afe08cf720af1641cf6b15c673a64cff97e7c8a1d`
+- **Evaluation Budget Profile**: `medium` (`sha256:7114be5ac31db5c338356ca8a6d14b52362c29383ef5eb99cd6ea2a956dd677b`)
+
+## Runtime Defect Uncovered & Fixed During T026 Execution
+
+- Executing `loadLocalQuestionEmbedding` against the real `Xenova/multilingual-e5-small` ONNX artifact failed initially because `onnx/model_quantized.onnx` declares `model.inputNames = ['input_ids', 'attention_mask', 'token_type_ids']` while `XLMRobertaTokenizer` emits only `input_ids` and `attention_mask`.
+- Fixed `loadLocalQuestionEmbedding` in `src/questions/embedding.ts` to populate `token_type_ids` as zero-initialized `int64` `onnxruntime-node` tensors whenever `model.inputNames.includes('token_type_ids')`.
+
+## Three-Repetition Evaluation Summary
+
+- **Acceptance Verdict**: `accepted: true`
+- **Unrounded Macro Recall@5 Threshold**: `0.8`
+
+| Repetition | Positive Cases | Total Hits / Gold | Unrounded Macro Recall@5 | Threshold Met | All 5 Family Gates Passed | Accepted |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1` | `10` | `14 / 16` | `0.9` | `true` | `true` | `true` |
+| `2` | `10` | `14 / 16` | `0.9` | `true` | `true` | `true` |
+| `3` | `10` | `14 / 16` | `0.9` | `true` | `true` | `true` |
+
+### Language Coverage (Per Repetition `1`, `2`, `3`)
+
+| Language | Total Cases | Positive Cases | Absence Cases | Unrounded Macro Recall@5 |
+| --- | --- | --- | --- | --- |
+| `en` | `7` | `6` | `1` | `0.8333333333333334` |
+| `vi` | `5` | `4` | `1` | `1` |
+
+### Mandatory Scenario-Family Gates (Identical Across Repetitions `1`, `2`, `3`)
+
+| Scenario Family | Required Passed / Count | Gate Passed | Failing Cases |
+| --- | --- | --- | --- |
+| `exact-function-location` | `3 / 3` | `true` | none |
+| `cross-file-call-flow` | `2 / 2` | `true` | none |
+| `run-or-config-guidance` | `2 / 2` | `true` | none |
+| `absent-functionality` | `2 / 2` | `true` | none |
+| `post-edit-question` | `2 / 2` | `true` | none |
+
+### Per-Case Retrieval Metrics (Consistent Across Repetitions `1`, `2`, `3`)
+
+| Case ID | Family | Language | Required | Recall@5 | Hits / Gold | Top Matched Ranks | Outcome Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ret-exact-01` | `exact-function-location` | `en` | `true` | `1` | `1 / 1` | rank `1` (`src/orders/api.py:5-8`) | `passed` |
+| `ret-exact-02` | `exact-function-location` | `vi` | `true` | `1` | `1 / 1` | rank `1` (`src/orders/validation.py:3-6`) | `passed` |
+| `ret-exact-03` | `exact-function-location` | `en` | `true` | `1` | `1 / 1` | rank `1` (`src/late_definition.py:241-243`) | `passed` |
+| `ret-flow-01` | `cross-file-call-flow` | `en` | `true` | `1` | `3 / 3` | ranks `1, 2, 3` (`api.py`, `validation.py`, `store.py`) | `passed` |
+| `ret-flow-02` | `cross-file-call-flow` | `vi` | `true` | `1` | `3 / 3` | ranks `3, 2, 1` (`api.py`, `store.py`, `test_orders.py`) | `passed` |
+| `ret-flow-03` | `cross-file-call-flow` | `en` | `false` | `0` | `0 / 2` | missed top-5 on paraphrased query | `passed` (optional) |
+| `ret-config-01` | `run-or-config-guidance` | `en` | `true` | `1` | `1 / 1` | rank `1` (`pyproject.toml:1-7`) | `passed` |
+| `ret-config-02` | `run-or-config-guidance` | `vi` | `true` | `1` | `1 / 1` | rank `3` (`docs/architecture.md:1-6`) | `passed` |
+| `ret-post-edit-01` | `post-edit-question` | `en` | `true` | `1` | `2 / 2` | ranks `1, 2` (`src/late_definition.py:241-243`, `src/orders/audit.py:3-5`) | `passed` |
+| `ret-post-edit-02` | `post-edit-question` | `vi` | `true` | `1` | `1 / 1` | rank `1` (`src/orders/audit.py:3-5`) | `passed` |
+| `ret-absent-01` | `absent-functionality` | `vi` | `true` | `null` (excluded) | `0 / 0` | `rankedCount: 5`; verified scoped `not-found` (`không tìm thấy trong repo`) | `passed` |
+| `ret-absent-02` | `absent-functionality` | `en` | `true` | `null` (excluded) | `0 / 0` | `rankedCount: 5`; refused `not-found` on incomplete coverage (`insufficient-evidence`) | `passed` |
+
+## Persistence, Restart, Refresh & Long-Definition Checks
+
+- **Initial v1 SQLite Index Sync (`generation-6348ee02-1b8e-47f6-ba86-47b3d11826fe`)**: `8` files indexed (`docs/architecture.md`, `pyproject.toml`, `src/late_definition.py`, `src/orders/api.py`, `src/orders/legacy.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`), `19` vector writes.
+- **Physical Restart on Unchanged v1**: `v1RestartVectorWrites: 0`, `v1RestartReusedChunks: 19`, zero corpus passage embeddings executed.
+- **Incremental Edit/Add/Delete Refresh (`v1` -> `v2`, `generation-d5d258df-4c37-4a3c-b8f7-f3062f5ab663`)**:
+  - `unchangedPaths` (`6` files reused, `reusedChunks: 10`): `docs/architecture.md`, `pyproject.toml`, `src/orders/api.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`
+  - `embeddedPaths` (`vectorWrites: 9`): `src/late_definition.py` (modified), `src/orders/audit.py` (added)
+  - `deletedPaths`: `src/orders/legacy.py`
+- **Physical Restart on Unchanged v2**: `v2RestartVectorWrites: 0`, `v2RestartReusedChunks: 19`, zero corpus passage embeddings executed.
+- **Interrupted Refresh Recovery**: Cancelled update returned `interruptedStatus: cancelled`; reopening on the intact v2 generation returned `reopenAfterInterruptStatus: ok` with zero re-embeddings.
+- **Long Definition (`> 60` lines) Split & Guarded Continuation**: 125-line Python definition split into `3` chunks (`[86, 125]`, `[1, 42]`, `[43, 85]`), produced `rankedCount: 3`, resolved to `outcome: answered`.
+- **Single Query Embedding Charge per Run**: Total `trackedQueryEmbeds: 37` across `3 × 12 = 36` benchmark runs plus `1` long-definition run.
+
+## Remaining Gated Scope
+
+- `G-LIVE`, `G-QUALITY`, live provider LLM answer generation and answer-quality scoring, held-out private evaluation material, production numeric budget/latency defaults, durable session recovery, `T017`–`T018`, and protected-branch merges remain gated and unverified by this controlled retrieval benchmark.
