@@ -1245,3 +1245,84 @@ test('NeedsInfo end requires exact owner versions while resume retains initial a
   assert.equal(valid('resume', 0, 0), true);
   assert.equal(valid('resume', 2, 2), true);
 });
+
+test('post-bind INCOMPLETE releases a custom run working copy when owner reload fails', async () => {
+  for (const throws of [false, true]) {
+    const fixture = await controlledGeneratedPlanFixture();
+    const env = createCatalogProfile([{ caseId: 'C01', initialRevisionDigest: fixture.task.initialRevisionDigest }]);
+    const copy = mkdtempSync(join(tmpdir(), 'uc03-custom-incomplete-'));
+    const bundle = prepareCaseBundle(fixture, env.identity);
+    let terminalCalls = 0;
+    const graph = createUC03EvaluationGraph({
+      catalogRoutes: new Map(),
+      customRoute: {
+        readiness: throwingStartupReadiness(env.identity, []),
+        coderBudget: { maxModelCalls: 8, maxActiveMs: 60_000, maxRepairs: 2, maxReplans: 3 },
+        expectedWait: null,
+        resolveTask: () => fixture.task,
+        bindCase: () => ({
+          ok: true,
+          ...bundle,
+          ports: {
+            ...bundle.ports,
+            statePort: new Proxy(bundle.ports.statePort, {
+              get(target, key) {
+                if (key === 'loadTask')
+                  return async () => {
+                    if (throws) throw new Error('Owner read unavailable');
+                    return null;
+                  };
+                const value: unknown = Reflect.get(target, key);
+                return typeof value === 'function' ? value.bind(target) : value;
+              },
+            }),
+          },
+        }),
+        resolveDirection: () => undefined,
+        onTerminal: () => {
+          terminalCalls += 1;
+          rmSync(copy, { recursive: true, force: true });
+        },
+      },
+    });
+    try {
+      const service = createEvaluationService({
+        profile: env.profile,
+        catalog: env.catalog,
+        repositoryIds: [fixture.task.repositoryId],
+        checkSetIds: ['checks-configured'],
+        control: {
+          issue: () => {
+            throw new Error('Unexpected control');
+          },
+        },
+        graph,
+      });
+      const started = await service.startExperiment({
+        profileId: env.profile.profileId,
+        idempotencyKey: 'custom-owner-reload',
+        source: {
+          kind: 'bug',
+          repositoryId: fixture.task.repositoryId,
+          checkSetId: 'checks-configured',
+          bugInput: {
+            goal: fixture.task.goal,
+            observedBehavior: fixture.task.observedBehavior,
+            expectedBehavior: fixture.task.expectedBehavior,
+            reproduction: fixture.task.reproduction,
+            acceptanceCriteria: fixture.task.acceptanceCriteria,
+            constraints: fixture.task.constraints,
+          },
+        },
+      });
+      assert.ok(started.ok);
+      assert.equal(started.value.experiment.status, 'incomplete');
+      assert.equal(terminalCalls, 1);
+      assert.equal(existsSync(copy), false);
+      assert.deepEqual(fixture.modelCalls, []);
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+      await rm(env.files, { recursive: true, force: true });
+    }
+  }
+});

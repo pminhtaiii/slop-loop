@@ -79,6 +79,8 @@ export interface UC03EvaluationGraphRoute {
   readonly resolveClarificationEnd?: ((input: EvaluationDirectionResolutionInput) => ClarificationEndReceipt | undefined | Promise<ClarificationEndReceipt | undefined>) | undefined;
   /** Runs terminal host effects only after the NeedsInfo end receipt is accepted. */
   readonly onClarificationEndAccepted?: ((experimentId: string) => void) | undefined;
+  /** Runs terminal host cleanup after a terminal graph result (when no grader hooks run). */
+  readonly onTerminal?: ((experimentId: string) => void | Promise<void>) | undefined;
   /** Host-only report identity and optional controlled grader wiring; never accepted from service input. */
   readonly workflowReport?: EvaluationGraphReportBinding | undefined;
 }
@@ -154,183 +156,192 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
       const token = portTokens.get(input.ports);
       if (!token || token.experimentId !== input.experimentId || token.source !== input.source || token.refusal || !token.route) return incomplete(input.priorState);
       const route = token.route;
-      const readiness = route.readiness;
-      if (readiness?.status !== 'ready' && readiness?.status !== 'controlled-ready') return incomplete(input.priorState);
-      if (route.bindCase === undefined) {
-        if (readiness.config.generation !== undefined) return incomplete(input.priorState);
-      } else if (typeof route.bindCase !== 'function') {
-        return incomplete(input.priorState);
-      }
-
-      let resolvedTask: BugTask;
+      let hasBound = sessions.has(input.experimentId);
+      let terminal = true;
       try {
-        resolvedTask = await route.resolveTask({
-          experimentId: input.experimentId,
-          source: input.source,
-          priorState: input.priorState,
-          answers: input.answers,
-        });
-      } catch {
-        return incomplete(input.priorState);
-      }
-      if (!validateBugTask(resolvedTask).ok || !taskMatchesSource(resolvedTask, input.source)) return incomplete(input.priorState);
-      const expectedInitialRevision = input.source.kind === 'catalog' ? input.source.bindings[0]?.initialRepositoryDigest : undefined;
-      if (expectedInitialRevision !== undefined && resolvedTask.initialRevisionDigest.replace(/^sha256:/u, '') !== expectedInitialRevision) return incomplete(input.priorState);
+        const readiness = route.readiness;
+        if (readiness?.status !== 'ready' && readiness?.status !== 'controlled-ready') return incomplete(input.priorState);
+        if (route.bindCase === undefined) {
+          if (readiness.config.generation !== undefined) return incomplete(input.priorState);
+        } else if (typeof route.bindCase !== 'function') {
+          return incomplete(input.priorState);
+        }
 
-      const resolvedTaskDigest = computeCanonicalSha256(resolvedTask);
-      const priorSession = sessions.get(input.experimentId);
-      if (priorSession && (priorSession.route !== route || (priorSession.resolvedTaskDigest !== resolvedTaskDigest && priorSession.taskDigest !== resolvedTaskDigest))) {
-        return incomplete(input.priorState);
-      }
-
-      let task: BugTask;
-      let activePorts: UC03GraphPortsV02;
-      let activeConfig: UC03GraphConfigV02;
-      let boundEvidence: WorkflowCaseHost['workflowEvidence'] | undefined;
-      if (priorSession) {
-        task = priorSession.task;
-        activePorts = priorSession.ports;
-        activeConfig = priorSession.config;
-        boundEvidence = priorSession.workflowEvidence;
-      } else if (route.bindCase !== undefined) {
-        let bound: ReturnType<typeof validateCaseBinding>;
+        let resolvedTask: BugTask;
         try {
-          const rawBinding = await route.bindCase({
+          resolvedTask = await route.resolveTask({
             experimentId: input.experimentId,
             source: input.source,
-            task: resolvedTask,
             priorState: input.priorState,
             answers: input.answers,
           });
-          bound = validateCaseBinding(rawBinding, readiness.status, input.source, expectedInitialRevision);
         } catch {
           return incomplete(input.priorState);
         }
-        if (!bound) return incomplete(input.priorState);
-        task = bound.task;
-        activePorts = bound.ports;
-        activeConfig = bound.config;
-        boundEvidence = bound.workflowEvidence;
-      } else {
-        task = resolvedTask;
-        activePorts = readiness.ports;
-        activeConfig = readiness.config;
-      }
+        if (!validateBugTask(resolvedTask).ok || !taskMatchesSource(resolvedTask, input.source)) return incomplete(input.priorState);
+        const expectedInitialRevision = input.source.kind === 'catalog' ? input.source.bindings[0]?.initialRepositoryDigest : undefined;
+        if (expectedInitialRevision !== undefined && resolvedTask.initialRevisionDigest.replace(/^sha256:/u, '') !== expectedInitialRevision) return incomplete(input.priorState);
 
-      let current: TaskState | null;
-      try {
-        current = await activePorts.statePort.loadTask(task.taskId);
-      } catch {
-        return incomplete(input.priorState);
-      }
-      if (!current || !validateTaskState(current).ok || current.taskId !== task.taskId || current.repositoryId !== task.repositoryId) return incomplete(input.priorState);
-      if (input.priorState !== null && (input.priorState.taskId !== current.taskId || input.priorState.runId !== current.runId || input.priorState.workspaceId !== current.workspaceId))
-        return incomplete(input.priorState);
-      if (input.direction && input.direction.taskId !== current.taskId) return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
+        const resolvedTaskDigest = computeCanonicalSha256(resolvedTask);
+        const priorSession = sessions.get(input.experimentId);
+        if (priorSession && (priorSession.route !== route || (priorSession.resolvedTaskDigest !== resolvedTaskDigest && priorSession.taskDigest !== resolvedTaskDigest))) {
+          return incomplete(input.priorState);
+        }
 
-      let session = priorSession;
-      if (!session) {
+        let task: BugTask;
+        let activePorts: UC03GraphPortsV02;
+        let activeConfig: UC03GraphConfigV02;
+        let boundEvidence: WorkflowCaseHost['workflowEvidence'] | undefined;
+        if (priorSession) {
+          task = priorSession.task;
+          activePorts = priorSession.ports;
+          activeConfig = priorSession.config;
+          boundEvidence = priorSession.workflowEvidence;
+        } else if (route.bindCase !== undefined) {
+          let bound: ReturnType<typeof validateCaseBinding>;
+          try {
+            const rawBinding = await route.bindCase({
+              experimentId: input.experimentId,
+              source: input.source,
+              task: resolvedTask,
+              priorState: input.priorState,
+              answers: input.answers,
+            });
+            if (rawBinding?.ok === true) hasBound = true;
+            bound = validateCaseBinding(rawBinding, readiness.status, input.source, expectedInitialRevision);
+          } catch {
+            return incomplete(input.priorState);
+          }
+          if (!bound) return incomplete(input.priorState);
+          task = bound.task;
+          activePorts = bound.ports;
+          activeConfig = bound.config;
+          boundEvidence = bound.workflowEvidence;
+        } else {
+          task = resolvedTask;
+          activePorts = readiness.ports;
+          activeConfig = readiness.config;
+        }
+
+        hasBound = true;
+        let current: TaskState | null;
         try {
-          const generation = createHostCoderGeneration({
-            model: activePorts.modelPort,
-            repository: activePorts.repositoryPort,
-            guardedRead: activePorts.guardedRead,
-            admissionContextForCheck: activeConfig.trustedExpectedContext.admissionContextForCheck,
-            budget: route.coderBudget,
-          });
-          session = {
-            route,
-            resolvedTaskDigest,
-            taskDigest: computeCanonicalSha256(task),
-            task,
-            ports: activePorts,
-            config: activeConfig,
-            generation,
-            ...(boundEvidence === undefined ? {} : { workflowEvidence: boundEvidence }),
-          };
-          sessions.set(input.experimentId, session);
+          current = await activePorts.statePort.loadTask(task.taskId);
         } catch {
           return incomplete(input.priorState);
         }
-      }
+        if (!current || !validateTaskState(current).ok || current.taskId !== task.taskId || current.repositoryId !== task.repositoryId) return incomplete(input.priorState);
+        if (input.priorState !== null && (input.priorState.taskId !== current.taskId || input.priorState.runId !== current.runId || input.priorState.workspaceId !== current.workspaceId))
+          return incomplete(input.priorState);
+        if (input.direction && input.direction.taskId !== current.taskId) return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
 
-      let trustedDirection: TrustedReplanDirection | undefined;
-      try {
-        trustedDirection = await route.resolveDirection({
-          experimentId: input.experimentId,
-          task,
-          currentState: current,
-          direction: input.direction,
-          answers: input.answers,
-        });
-      } catch {
-        return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
-      }
-      let graphInitialState: TaskState | undefined;
-      let endedNeedsInfo: UC03WorkflowResult | undefined;
-      if (input.direction !== null && current.node === 'NeedsInfo') {
-        const resolvedNeeds = await resolveNeedsInfoDirection({
-          experimentId: input.experimentId,
-          task,
-          current,
-          direction: input.direction,
-          answers: input.answers,
-          ports: activePorts,
-          expectedContext: activeConfig.trustedExpectedContext,
-          generation: session.generation,
-          trustedDirection,
-          resolveClarificationResume: route.resolveClarificationResume,
-          resolveClarificationEnd: route.resolveClarificationEnd,
-        });
-        if (resolvedNeeds.kind === 'refused') {
+        let session = priorSession;
+        if (!session) {
+          try {
+            const generation = createHostCoderGeneration({
+              model: activePorts.modelPort,
+              repository: activePorts.repositoryPort,
+              guardedRead: activePorts.guardedRead,
+              admissionContextForCheck: activeConfig.trustedExpectedContext.admissionContextForCheck,
+              budget: route.coderBudget,
+            });
+            session = {
+              route,
+              resolvedTaskDigest,
+              taskDigest: computeCanonicalSha256(task),
+              task,
+              ports: activePorts,
+              config: activeConfig,
+              generation,
+              ...(boundEvidence === undefined ? {} : { workflowEvidence: boundEvidence }),
+            };
+            sessions.set(input.experimentId, session);
+          } catch {
+            return incomplete(input.priorState);
+          }
+        }
+
+        let trustedDirection: TrustedReplanDirection | undefined;
+        try {
+          trustedDirection = await route.resolveDirection({
+            experimentId: input.experimentId,
+            task,
+            currentState: current,
+            direction: input.direction,
+            answers: input.answers,
+          });
+        } catch {
           return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
         }
-        if (resolvedNeeds.kind === 'end') {
-          route.onClarificationEndAccepted?.(input.experimentId);
-          endedNeedsInfo = resolvedNeeds.result;
-        } else graphInitialState = resolvedNeeds.initialState;
+        let graphInitialState: TaskState | undefined;
+        let endedNeedsInfo: UC03WorkflowResult | undefined;
+        if (input.direction !== null && current.node === 'NeedsInfo') {
+          const resolvedNeeds = await resolveNeedsInfoDirection({
+            experimentId: input.experimentId,
+            task,
+            current,
+            direction: input.direction,
+            answers: input.answers,
+            ports: activePorts,
+            expectedContext: activeConfig.trustedExpectedContext,
+            generation: session.generation,
+            trustedDirection,
+            resolveClarificationResume: route.resolveClarificationResume,
+            resolveClarificationEnd: route.resolveClarificationEnd,
+          });
+          if (resolvedNeeds.kind === 'refused') {
+            return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
+          }
+          if (resolvedNeeds.kind === 'end') {
+            route.onClarificationEndAccepted?.(input.experimentId);
+            endedNeedsInfo = resolvedNeeds.result;
+          } else graphInitialState = resolvedNeeds.initialState;
+        }
+        if (input.direction === null && trustedDirection !== undefined) return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
+        if (trustedDirection && (!input.direction || !validDirection(trustedDirection, current, input.direction))) {
+          return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
+        }
+        const config: UC03GraphConfigV02 = {
+          ...activeConfig,
+          generation: session.generation,
+          trustedDirection,
+        };
+        const graphResult =
+          endedNeedsInfo ??
+          (readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState));
+        terminal = graphResult.outcome !== 'pending-approval' && graphResult.outcome !== 'needs-info';
+        const state = graphResult.executionEvidence?.finalState ?? graphResult.state;
+        const reportBinding = reportBindings.get(route);
+        const workflowEvidence = session.workflowEvidence ?? reportBinding?.workflowEvidence;
+        const workflowReport =
+          reportBinding && route.entry
+            ? await reportUC03GraphResult({
+                host: {
+                  entry: route.entry,
+                  task,
+                  expectedWait: route.expectedWait,
+                  ...(workflowEvidence === undefined ? {} : { workflowEvidence }),
+                } satisfies WorkflowCaseHost,
+                result: graphResult,
+                ports: activePorts,
+                generation: session.generation,
+                trustedExpectedContext: activeConfig.trustedExpectedContext,
+                binding: reportBinding,
+                mode: readiness.status === 'ready' ? 'real' : 'mock',
+              })
+            : undefined;
+        const milestones = projectMilestones(graphResult.milestones);
+        return {
+          outcome: graphResult.outcome,
+          state: state ? { taskId: state.taskId, runId: state.runId, workspaceId: state.workspaceId } : null,
+          workflowClarification: endedNeedsInfo ? null : clarificationView(state),
+          ...(graphResult.finalReport ? { usage: { tokensConsumed: graphResult.finalReport.usage.tokensConsumed, costUsd: graphResult.finalReport.usage.costUsd } } : {}),
+          ...(workflowReport === undefined ? {} : { workflowReport }),
+          ...(milestones === null ? {} : { milestones }),
+        };
+      } finally {
+        if (hasBound && terminal) await route.onTerminal?.(input.experimentId);
       }
-      if (input.direction === null && trustedDirection !== undefined) return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
-      if (trustedDirection && (!input.direction || !validDirection(trustedDirection, current, input.direction))) {
-        return incomplete(input.priorState ?? { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
-      }
-      const config: UC03GraphConfigV02 = {
-        ...activeConfig,
-        generation: session.generation,
-        trustedDirection,
-      };
-      const graphResult =
-        endedNeedsInfo ??
-        (readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState));
-      const state = graphResult.executionEvidence?.finalState ?? graphResult.state;
-      const reportBinding = reportBindings.get(route);
-      const workflowEvidence = session.workflowEvidence ?? reportBinding?.workflowEvidence;
-      const workflowReport =
-        reportBinding && route.entry
-          ? await reportUC03GraphResult({
-              host: {
-                entry: route.entry,
-                task,
-                expectedWait: route.expectedWait,
-                ...(workflowEvidence === undefined ? {} : { workflowEvidence }),
-              } satisfies WorkflowCaseHost,
-              result: graphResult,
-              ports: activePorts,
-              generation: session.generation,
-              trustedExpectedContext: activeConfig.trustedExpectedContext,
-              binding: reportBinding,
-              mode: readiness.status === 'ready' ? 'real' : 'mock',
-            })
-          : undefined;
-      const milestones = projectMilestones(graphResult.milestones);
-      return {
-        outcome: graphResult.outcome,
-        state: state ? { taskId: state.taskId, runId: state.runId, workspaceId: state.workspaceId } : null,
-        workflowClarification: endedNeedsInfo ? null : clarificationView(state),
-        ...(graphResult.finalReport ? { usage: { tokensConsumed: graphResult.finalReport.usage.tokensConsumed, costUsd: graphResult.finalReport.usage.costUsd } } : {}),
-        ...(workflowReport === undefined ? {} : { workflowReport }),
-        ...(milestones === null ? {} : { milestones }),
-      };
     },
   };
 }
