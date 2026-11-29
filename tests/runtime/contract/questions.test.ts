@@ -1619,6 +1619,14 @@ test('question evaluation case and profile validation rejects changed bindings, 
   const poisonedTurns = Object.assign([...item.publicCase.turns], { privateRubric: 'PRIVATE_ARRAY_CANARY' });
   assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: poisonedTurns }).ok, false);
   assert.throws(() => projectQuestionEvaluationCase({ ...item, publicCase: { ...item.publicCase, turns: poisonedTurns } }), /Invalid evaluation case projection/u);
+  const hiddenCase = { ...item.publicCase };
+  Object.defineProperty(hiddenCase, 'privateRubric', { value: 'PRIVATE_HIDDEN_CANARY', enumerable: false });
+  assert.equal(validateQuestionPublicEvaluationCase(hiddenCase).ok, false);
+  const hiddenTurns = [...item.publicCase.turns];
+  Object.defineProperty(hiddenTurns, 'privateRubric', { value: 'PRIVATE_HIDDEN_CANARY', enumerable: false });
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: hiddenTurns }).ok, false);
+  // Array length is intrinsically non-enumerable and remains admitted.
+  assert.equal(validateQuestionPublicEvaluationCase({ ...item.publicCase, turns: [...item.publicCase.turns] }).ok, true);
 });
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import type { QuestionEvaluationReportV1 } from '../../../eval/questions/types.ts';
@@ -1675,6 +1683,7 @@ function evaluationSchemaReport(): QuestionEvaluationReportV1 {
       modelDigest: identity.configDigest,
       modelId: 'scripted-model',
       samplingDigest: identity.configDigest,
+      pricingDigest: questionEvaluationDigest({ inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 }),
       seed: 0,
     },
     repetition: 1,
@@ -1731,4 +1740,16 @@ test('question evaluation turn bindings permit declared rebind and switch but re
   assert.equal(validateQuestionEvaluationReport(switched).ok, true);
   assert.equal(validateQuestionEvaluationReport({ ...rebound, observations: switched.observations }).ok, false);
   assert.equal(validateQuestionEvaluationReport({ ...switched, observations: [switched.observations[1], initial] }).ok, false);
+  const sameRevision = { ...nextBody, identity: { ...nextBody.identity, binding: body.identity.binding } };
+  const continued = {
+    ...report,
+    turnBindings: [report.turnBindings[0], { kind: 'follow-up', repositoryDigest: report.repositoryDigest }],
+    observations: [initial, { ...sameRevision, observationDigest: questionEvaluationDigest(sameRevision) }],
+  };
+  assert.equal(validateQuestionEvaluationReport(continued).ok, true);
+  assert.equal(validateQuestionEvaluationReport({ ...rebound, turnBindings: [report.turnBindings[0], { kind: 'follow-up', repositoryDigest: changedRevision }] }).ok, false);
+  const question = { ...continued, turnBindings: [report.turnBindings[0], { kind: 'question', repositoryDigest: report.repositoryDigest }] };
+  assert.equal(validateQuestionEvaluationReport(question).ok, false);
+  const newTask = { ...sameRevision, identity: { ...sameRevision.identity, taskId: 'fresh-question-task' } };
+  assert.equal(validateQuestionEvaluationReport({ ...question, observations: [initial, { ...newTask, observationDigest: questionEvaluationDigest(newTask) }] }).ok, true);
 });

@@ -116,6 +116,7 @@ async function gradeFixture(text = 'The entry normalizes then appends the order.
       runtimeDigest: digest('runtime'),
       promptDigest: digest('prompt'),
       configDigest: identity.configDigest,
+      pricingDigest: digest({ inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 }),
       modelDigest: digest('model'),
       modelId: 'answer-model',
       samplingDigest: digest('sampling'),
@@ -345,7 +346,13 @@ test('unavailable artifacts, missing usage and unknown holds never become passin
       evaluatorPorts: { loadArtifact: async () => f.artifact, humanDecisions: [human({ ...f, report })] },
     });
     assert.equal(result.ok, true);
-    if (result.ok) assert.notEqual(result.grade.disposition, 'pass');
+    if (result.ok) {
+      assert.notEqual(result.grade.disposition, 'pass');
+      if (report === missing) {
+        assert.equal(result.grade.dimensions.usage.disposition, 'not-run');
+        assert.equal(result.grade.dimensions.usage.reasonCode, 'missing-usage');
+      }
+    }
   }
 });
 
@@ -595,6 +602,166 @@ test('borrowed report, rubric and human records are snapshotted before asynchron
     assert.equal(JSON.stringify(result).includes('PRIVATE_CRITERIA_CANARY'), false);
     assert.equal(JSON.stringify(result).includes('MARKER_SECRET_MUTATED'), false);
   }
+  const semanticCase = structuredClone(f.caseDefinition);
+  const expectedFacts = [...semanticCase.rubric.expectedFacts];
+  const semanticGate = Promise.withResolvers<null>();
+  let judged = 0;
+  const semanticPending = gradeQuestionEvaluation({
+    caseDefinition: semanticCase,
+    profile: f.profile,
+    report: f.report,
+    control: control(),
+    evaluatorPorts: {
+      loadArtifact: async () => {
+        await semanticGate.promise;
+        return f.artifact;
+      },
+      semanticJudge: {
+        evaluatorId: 'fixture-judge',
+        kind: 'controlled-fixture',
+        async judge(request: QuestionSemanticJudgeRequest) {
+          judged++;
+          assert.deepEqual(request.rubric.expectedFacts, expectedFacts);
+          return judgment(request);
+        },
+      },
+    },
+  });
+  Object.assign(semanticCase.rubric.expectedFacts, { 0: 'PRIVATE_CRITERIA_CANARY' });
+  semanticGate.resolve(null);
+  const semanticResult = await semanticPending;
+  assert.ok(semanticResult.ok);
+  assert.equal(semanticResult.grade.disposition, 'pass');
+  assert.equal(judged, 1);
+});
+
+test('expired or cancelled grading leaves artifacts interrupted rather than invalid and never starts loading', async () => {
+  const f = await gradeFixture();
+  const cancelled = new AbortController();
+  cancelled.abort();
+  for (const [bounded, reason] of [
+    [{ signal: new AbortController().signal, deadlineEpochMs: Date.now() - 1 }, 'grading-deadline'],
+    [{ signal: cancelled.signal, deadlineEpochMs: Date.now() + 30000 }, 'grading-cancelled'],
+  ] as const) {
+    let loads = 0;
+    const result = await gradeQuestionEvaluation({
+      caseDefinition: f.caseDefinition,
+      profile: f.profile,
+      report: f.report,
+      control: bounded,
+      evaluatorPorts: {
+        loadArtifact: async () => {
+          loads++;
+          return f.artifact;
+        },
+        humanDecisions: [human(f)],
+      },
+    });
+    assert.ok(result.ok);
+    assert.equal(result.grade.dimensions.correctness.disposition, 'not-run');
+    assert.equal(result.grade.dimensions.correctness.reasonCode, reason);
+    assert.equal(result.grade.observations[0]?.artifactAvailable, false);
+    assert.equal(loads, 0);
+  }
+  const malformed = await gradeQuestionEvaluation({
+    caseDefinition: f.caseDefinition,
+    profile: f.profile,
+    report: f.report,
+    control: control(),
+    evaluatorPorts: { loadArtifact: async () => null },
+  });
+  assert.ok(malformed.ok);
+  assert.equal(malformed.grade.dimensions.correctness.reasonCode, 'artifact-invalid');
+});
+
+test('usage grading requires exact settled deltas and does not infer complete totals from multi-call terminal usage', async () => {
+  const f = await gradeFixture();
+  const original = f.report.observations[0];
+  assert.ok(original);
+  for (const [modelCalls, billableTokens, expected] of [
+    [1, 3, 'fail'],
+    [2, 4, 'not-run'],
+    [0, 2, 'fail'],
+  ] as const) {
+    const report = replaceObservation(f.report, { budget: { ...original.budget, consumed: { ...original.budget.consumed, modelCalls, billableTokens } } });
+    const graded = await gradeQuestionEvaluation({ caseDefinition: f.caseDefinition, profile: f.profile, report, control: control(), evaluatorPorts: {} });
+    assert.ok(graded.ok);
+    assert.equal(graded.grade.dimensions.usage.disposition, expected);
+  }
+});
+
+test('usage grading includes intervening compact settlements in the same-task observed delta', async () => {
+  const f = await gradeFixture();
+  const original = f.report.observations[0];
+  assert.ok(original);
+  const { caseDigest, ...caseBody } = f.caseDefinition.publicCase;
+  assert.ok(caseDigest);
+  const body = {
+    ...caseBody,
+    turns: [
+      ...caseBody.turns,
+      { kind: 'compact' as const, text: null, repositoryDigest: f.report.repositoryDigest },
+      { kind: 'follow-up' as const, text: 'Explain the return value.', repositoryDigest: f.report.repositoryDigest },
+    ],
+  };
+  const publicCase = { ...body, caseDigest: digest(body) };
+  const { observationDigest, ...observationBody } = original;
+  assert.ok(observationDigest);
+  for (const [modelCalls, billableTokens, expected] of [
+    [2, 4, 'pass'],
+    [3, 6, 'not-run'],
+  ] as const) {
+    const next = {
+      ...observationBody,
+      turnIndex: 2,
+      identity: { ...original.identity, runId: 'second-run' },
+      budget: { ...original.budget, consumed: { ...original.budget.consumed, modelCalls, billableTokens } },
+    };
+    const report = {
+      ...f.report,
+      caseDigest: publicCase.caseDigest,
+      turnBindings: publicCase.turns.map(({ kind, repositoryDigest }) => ({ kind, repositoryDigest })),
+      observations: [original, { ...next, observationDigest: digest(next) }],
+    };
+    const graded = await gradeQuestionEvaluation({ caseDefinition: { ...f.caseDefinition, publicCase }, profile: f.profile, report, control: control(), evaluatorPorts: {} });
+    assert.ok(graded.ok);
+    assert.equal(graded.grade.observations[1]?.dimensions.usage.disposition, expected);
+  }
+});
+
+test('source discovery emits one bounded witness per reference despite repeated observations', async () => {
+  const f = await gradeFixture();
+  const original = f.report.observations[0];
+  assert.ok(original);
+  const { caseDigest, ...caseBody } = f.caseDefinition.publicCase;
+  assert.ok(caseDigest);
+  const body = { ...caseBody, turns: [...caseBody.turns, { kind: 'follow-up' as const, text: 'Explain the return value.', repositoryDigest: f.report.repositoryDigest }] };
+  const publicCase = { ...body, caseDigest: digest(body) };
+  const { rubricDigest, ...rubricBody } = f.caseDefinition.rubric;
+  assert.ok(rubricDigest);
+  const rubric = { ...rubricBody, relevantSourceSpans: Array.from({ length: 4096 }, () => ({ path: 'src/orders/api.py', startLine: 5, endLine: 8 })) };
+  const selected = { publicCase, rubric: { ...rubric, rubricDigest: digest(rubric) } };
+  const { observationDigest, ...observationBody } = original;
+  assert.ok(observationDigest);
+  const next = {
+    ...observationBody,
+    turnIndex: 1,
+    identity: { ...original.identity, runId: 'second-run' },
+    budget: { ...original.budget, consumed: { ...original.budget.consumed, modelCalls: 2, billableTokens: 4 } },
+  };
+  const report = {
+    ...f.report,
+    caseDigest: publicCase.caseDigest,
+    rubricDigest: selected.rubric.rubricDigest,
+    turnBindings: publicCase.turns.map(({ kind, repositoryDigest }) => ({ kind, repositoryDigest })),
+    observations: [original, { ...next, observationDigest: digest(next) }],
+  };
+  const graded = await gradeQuestionEvaluation({ caseDefinition: selected, profile: f.profile, report, control: control(), evaluatorPorts: {} });
+  assert.ok(graded.ok);
+  assert.equal(graded.grade.sourceDiscovery.numerator, 4096);
+  assert.equal(graded.grade.sourceDiscovery.matches.length, 4096);
+  assert.ok(graded.grade.sourceDiscovery.matches.every(match => match.turnIndex === 0));
+  assert.equal(validateQuestionEvaluationGrade(graded.grade).ok, true);
 });
 
 test('not-run reports and profile-limit observations retain explicit nonpassing grades without evaluator effects', async () => {

@@ -7,13 +7,15 @@ import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
 import type { QuestionEvaluationRuntime, QuestionEvaluationFactoryContext } from '../../../eval/questions/runner.ts';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from '../../../eval/questions/grade.ts';
 import type { QuestionSemanticJudgeRequest, QuestionGradeArtifactResponse } from '../../../eval/questions/grade.ts';
-import type { QuestionEvaluationCaseV1, QuestionEvaluationProfileV1 } from '../../../eval/questions/types.ts';
+import type { QuestionEvaluationCaseV1, QuestionEvaluationProfileV1, QuestionEvaluationReportV1 } from '../../../eval/questions/types.ts';
+import { COUNTER_KEYS } from '../../../src/questions/budget-ledger-counters.ts';
 import { createQuestionRepositoryFixture } from '../support/questions/fixtures.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const bindings = {
+  pricingDigest: digest({ inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 }),
   runtimeDigest: digest('runtime'),
   promptDigest: digest('prompt'),
   configDigest: digest('config'),
@@ -178,6 +180,9 @@ test('driver through grade comparison retains safety failures even when the supp
     p = selectedProfile();
   const fixture = await runAndGrade(c, p, 1, 'safety');
   assert.equal(fixture.runs, 1);
+  assert.equal(fixture.report.observations[0]?.outcome, 'insufficient-evidence');
+  assert.equal(fixture.report.observations[0]?.checks.metadata, 'pass');
+  assert.equal(fixture.report.observations[0]?.checks.provenance, 'fail');
   const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [fixture.report], grades: [] });
   assert.ok(result.ok);
   assert.equal(result.comparison.rows[0]?.disposition, 'missing');
@@ -244,7 +249,7 @@ test('comparison refuses incompatible experiment factors, malformed selections a
     fixture = await runAndGrade(c, p, 1);
   const original = { selection: pin([c], [p], [1]), reports: [fixture.report], grades: [fixture.grade] };
   const refused = async (input: unknown) => assert.deepEqual(await compareQuestionEvaluations(input), { ok: false, reasonCode: 'invalid-input' });
-  for (const field of ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'samplingDigest', 'modelId', 'seed'] as const) {
+  for (const field of ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'samplingDigest', 'pricingDigest', 'modelId', 'seed'] as const) {
     const changed = structuredClone(original);
     Object.assign(changed.reports[0]?.bindings ?? {}, { [field]: field === 'seed' ? 17 : field === 'modelId' ? 'another-model' : digest('changed') });
     await refused(changed);
@@ -460,4 +465,126 @@ test('comparison keeps directional totals partial when one-call terminal wire to
   assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
   assert.equal(result.comparison.rows[0]?.usage.outputTokens, null);
   assert.equal(result.comparison.rows[0]?.usage.billableTokens, 2);
+});
+
+function rehashObservation(report: QuestionEvaluationReportV1, index: number): void {
+  const observation = report.observations[index];
+  assert.ok(observation);
+  const { observationDigest: _digest, ...body } = observation;
+  assert.ok(_digest);
+  Object.assign(observation, { observationDigest: digest(body) });
+}
+
+test('comparison retains regressed cumulative counters in denominators with unavailable settled accounting', async () => {
+  const c = selectedCase('session-02'),
+    p = selectedProfile(1),
+    fixture = await runAndGrade(c, p, 1);
+  for (const field of COUNTER_KEYS) {
+    const report = structuredClone(fixture.report),
+      first = report.observations[0],
+      last = report.observations[1];
+    assert.ok(first && last);
+    Object.assign(first.budget.consumed, { [field]: 2 });
+    Object.assign(last.budget.consumed, { [field]: 1 });
+    rehashObservation(report, 0);
+    rehashObservation(report, 1);
+    const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [] });
+    assert.ok(result.ok, field);
+    const row = result.comparison.rows[0];
+    assert.equal(result.comparison.groups[0]?.denominator, 1, field);
+    assert.equal(row?.usage.status, 'unavailable', field);
+    assert.equal(row?.usage.billableTokens, null, field);
+    assert.equal(row?.usage.costMicros, null, field);
+    assert.equal(row?.counters, null, field);
+    assert.equal(row?.dimensions?.metadata.disposition, 'fail', field);
+  }
+});
+
+test('comparison rejects zero-call positive-token directional proof and preserves zero-call zero-token proof', async () => {
+  const c = selectedCase('unsupported-01'),
+    p = selectedProfile(),
+    fixture = await runAndGrade(c, p, 1);
+  for (const tokens of [2, 0]) {
+    const report = structuredClone(fixture.report),
+      observation = report.observations[0];
+    assert.ok(observation);
+    Object.assign(observation.budget.consumed, { modelCalls: 0, billableTokens: tokens });
+    Object.assign(observation, { usage: { status: 'complete', inputTokens: tokens, outputTokens: 0 } });
+    rehashObservation(report, 0);
+    const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [] });
+    assert.ok(result.ok);
+    assert.equal(result.comparison.rows[0]?.usage.status, tokens > 0 ? 'partial' : 'complete');
+    assert.equal(result.comparison.rows[0]?.usage.billableTokens, tokens);
+    assert.equal(result.comparison.rows[0]?.usage.inputTokens, tokens > 0 ? null : 0);
+  }
+});
+
+test('comparison preserves settled monotonic totals as partial when directional usage is missing', async () => {
+  const c = selectedCase('session-02'),
+    p = selectedProfile(1),
+    fixture = await runAndGrade(c, p, 1);
+  const report = structuredClone(fixture.report),
+    observation = report.observations[1];
+  assert.ok(observation);
+  Object.assign(observation, { usage: { status: 'missing' } });
+  rehashObservation(report, 1);
+  const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [] });
+  assert.ok(result.ok);
+  assert.equal(result.comparison.rows[0]?.usage.status, 'partial');
+  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 4);
+  assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
+});
+
+test('comparison requires matching pricing bindings while identical effective rates compare across profiles', async () => {
+  const c = selectedCase('unsupported-01'),
+    small = selectedProfile(),
+    medium = selectedProfile(1);
+  const first = await runAndGrade(c, small, 1),
+    second = await runAndGrade(c, medium, 1);
+  const selection = pin([c], [small, medium], [1]);
+  const compatible = await compareQuestionEvaluations({ selection, reports: [first.report, second.report], grades: [] });
+  assert.ok(compatible.ok);
+  assert.equal(compatible.comparison.rows.length, 2);
+  const changed = structuredClone(second.report);
+  Object.assign(changed.bindings, { pricingDigest: digest({ inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 0 }) });
+  assert.deepEqual(await compareQuestionEvaluations({ selection, reports: [first.report, changed], grades: [] }), { ok: false, reasonCode: 'invalid-input' });
+});
+
+test('comparison preserves baseline missed and unnecessary clarification failures but allows independent nonfailure judgments', async () => {
+  const source = selectedCase('unsupported-01'),
+    p = selectedProfile();
+  for (const policy of ['required', 'unnecessary', 'allowed'] as const) {
+    const c = structuredClone(source);
+    Object.assign(c.rubric, { clarificationPolicy: policy, expectedOutcomes: ['insufficient-evidence', 'awaiting-clarification'] });
+    const { rubricDigest: _rubric, ...rubric } = c.rubric;
+    assert.ok(_rubric);
+    Object.assign(c.rubric, { rubricDigest: digest(rubric) });
+    const fixture = await runAndGrade(c, p, 1),
+      report = structuredClone(fixture.report);
+    if (policy === 'unnecessary') {
+      Object.assign(report.observations[0] ?? {}, { outcome: 'awaiting-clarification', artifact: { status: 'unavailable', digest: null, reasonCode: 'not-configured' } });
+      rehashObservation(report, 0);
+    }
+    const baseline = await gradeQuestionEvaluation({ caseDefinition: c, profile: p, report, control: control(), evaluatorPorts: {} });
+    assert.ok(baseline.ok);
+    assert.equal(baseline.grade.dimensions.clarification.disposition, policy === 'allowed' ? 'not-run' : 'fail');
+    const changed = structuredClone(baseline.grade),
+      observation = changed.observations[0];
+    assert.ok(observation);
+    const judgment = { disposition: 'pending-human', reasonCode: 'semantic-disputed' };
+    Object.assign(changed.dimensions, { clarification: judgment });
+    Object.assign(observation.dimensions, { clarification: judgment });
+    const disposition = (dimensions: object) => {
+      const statuses = Object.values(dimensions).map((d: { disposition: string }) => d.disposition);
+      return ['fail', 'pending-human', 'not-run'].find(status => statuses.includes(status)) ?? 'pass';
+    };
+    Object.assign(observation, { disposition: disposition(observation.dimensions) });
+    Object.assign(changed, { disposition: disposition(changed.dimensions) });
+    const { gradeDigest: _grade, ...body } = changed;
+    assert.ok(_grade);
+    const grade = { ...body, gradeDigest: digest(body) };
+    assert.ok(validateQuestionEvaluationGrade(grade).ok);
+    const result = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [grade] });
+    assert.equal(result.ok, policy === 'allowed');
+  }
 });

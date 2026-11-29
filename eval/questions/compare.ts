@@ -94,6 +94,7 @@ function admitGrade(grade: QuestionEvaluationGradeV1, report: QuestionEvaluation
     requireEvaluation(digest(grade[field]) === digest(expected[field]));
   requireEvaluation(grade.observations.length === report.observations.length);
   for (const field of deterministicKeys) requireEvaluation(digest(grade.dimensions[field]) === digest(expected.dimensions[field]));
+  if (expected.dimensions.clarification.disposition === 'fail') requireEvaluation(digest(grade.dimensions.clarification) === digest(expected.dimensions.clarification));
   requireEvaluation(grade.dimensions.provenance.disposition === 'fail' || digest(grade.dimensions.provenance) === digest(expected.dimensions.provenance));
   for (let index = 0; index < grade.observations.length; index++) {
     const actual = grade.observations[index],
@@ -102,6 +103,7 @@ function admitGrade(grade: QuestionEvaluationGradeV1, report: QuestionEvaluation
     requireEvaluation(actual && observed && standard);
     for (const field of ['observationDigest', 'turnIndex', 'repositoryId', 'revisionDigest', 'resultDigest'] as const) requireEvaluation(actual[field] === standard[field]);
     for (const field of deterministicKeys) if (field !== 'turnCoverage') requireEvaluation(digest(actual.dimensions[field]) === digest(standard.dimensions[field]));
+    if (standard.dimensions.clarification.disposition === 'fail') requireEvaluation(digest(actual.dimensions.clarification) === digest(standard.dimensions.clarification));
     requireEvaluation(actual.dimensions.provenance.disposition === 'fail' || digest(actual.dimensions.provenance) === digest(standard.dimensions.provenance));
     requireEvaluation(!actual.artifactAvailable || observed.artifact.status === 'retained');
   }
@@ -201,13 +203,24 @@ function makeRow(
   const observed = report?.status === 'observed' && report.observations.length > 0;
   const finalTasks = new Map<string, QuestionEvaluationReportV1['observations'][number]>();
   let directionalComplete = true;
+  let accountingRegressed = false;
   for (const obs of report?.observations ?? []) {
     const taskKey = JSON.stringify([obs.identity.sessionId, obs.identity.taskId]);
     const previous = finalTasks.get(taskKey);
+    if (previous && COUNTER_KEYS.some(field => obs.budget.consumed[field] < previous.budget.consumed[field])) accountingRegressed = true;
     const modelCalls = obs.budget.consumed.modelCalls - (previous?.budget.consumed.modelCalls ?? 0);
     const billableTokens = obs.budget.consumed.billableTokens - (previous?.budget.consumed.billableTokens ?? 0);
-    // Terminal wire usage can describe only the last response of a multi-call run.
-    if (obs.usage.status !== 'complete' || modelCalls < 0 || modelCalls > 1 || billableTokens < 0 || obs.usage.inputTokens + obs.usage.outputTokens !== billableTokens) directionalComplete = false;
+    // Compact settlements are included in the next observed task delta; terminal wire
+    // usage can describe only the last response of a multi-call run.
+    if (
+      obs.usage.status !== 'complete' ||
+      modelCalls < 0 ||
+      modelCalls > 1 ||
+      billableTokens < 0 ||
+      (modelCalls === 0 && billableTokens > 0) ||
+      obs.usage.inputTokens + obs.usage.outputTokens !== billableTokens
+    )
+      directionalComplete = false;
     finalTasks.set(taskKey, obs);
   }
   const counters = emptyCounters(),
@@ -217,7 +230,8 @@ function makeRow(
       counters[field] += obs.budget.consumed[field];
       reservations[field] += obs.budget.reserved[field];
     }
-  const accountingKnown = observed && [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
+  const accountingKnown =
+    observed && !accountingRegressed && [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
   const complete = accountingKnown && directionalComplete;
   const sumUsage = (field: 'inputTokens' | 'outputTokens') => (report?.observations ?? []).reduce((total, obs) => total + (obs.usage.status === 'complete' ? obs.usage[field] : 0), 0);
   const dimensions = grade?.dimensions ?? baseline?.dimensions ?? null;
@@ -251,7 +265,7 @@ function makeRow(
       billableTokens: accountingKnown ? counters.billableTokens : null,
       costMicros: accountingKnown ? counters.costMicros : null,
     },
-    counters: observed ? counters : null,
+    counters: observed && !accountingRegressed ? counters : null,
     reservations: observed ? reservations : null,
     exhaustion: observed ? report.observations.map(obs => ({ turnIndex: obs.turnIndex, outcome: obs.outcome, status: obs.budget.status, reasonCode: obs.budget.reasonCode ?? null })) : null,
   };

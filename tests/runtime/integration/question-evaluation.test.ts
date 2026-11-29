@@ -12,6 +12,7 @@ const bindings = {
   modelDigest: digest('model'),
   modelId: 'controlled-model',
   samplingDigest: digest('sampling'),
+  pricingDigest: digest({ inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 }),
   seed: 0,
 };
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 });
@@ -105,139 +106,144 @@ async function graphRuntime(
   observed.sessions.push(context.sessionId);
   observed.factoryPayloads.push(JSON.stringify(context));
   const fixture = await createQuestionRepositoryFixture({ band: context.publicCase.sizeBand, seed: context.publicCase.fixtureSeed });
-  const texts = new Map(await Promise.all(fixture.files.map(async file => [file.path, await readFile(join(fixture.root, file.path), 'utf8')] as const)));
-  const binding = { repositoryId: context.publicCase.repositoryId, workspaceId: 'controlled-workspace', revisionDigest: 'sha256:' + fixture.digest, policyDigest: digest('public-policy') };
-  const manifest = fixture.files.map(file => ({ path: file.path, originalByteDigest: 'sha256:' + file.digest }));
-  const snapshot: SourceSnapshotV1 = {
-    snapshotId: 'snapshot',
-    binding,
-    manifestDigest: computeSourceManifestDigest(manifest),
-    acquisitionId: 'acquisition',
-    admissionLimits: { maxFiles: fixture.files.length, maxBytes: [...texts.values()].reduce((total, text) => total + Buffer.byteLength(text), 0), maxElapsedMs: 1000 },
-    manifest,
-  };
-  const generation: QuestionIndexGenerationV1 = {
-    schemaVersion: 'question-retrieval/1',
-    generationId: 'generation',
-    binding,
-    snapshotId: snapshot.snapshotId,
-    manifestDigest: snapshot.manifestDigest,
-    configDigest: context.bindings.configDigest,
-    embeddingDigest: digest('embedding'),
-    coverage: 'partial',
-  };
-  const index = {
-    async read() {
-      return {
-        status: 'ok' as const,
-        generation,
-        chunks: [],
-        files: manifest.map(file => ({ ...file, fileType: 'python-source' as const, coverage: 'partial' as const, omissionReasons: ['partial-scan' as const] })),
-      };
-    },
-    async validateCurrent() {
-      return { status: 'ok' as const };
-    },
-  };
-  const embedding = createControlledQuestionEmbedding(
-    { id: 'controlled/1', dimension: 384, maxTokens: 512 },
-    () => [1],
-    () => Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)),
-  );
-  return {
-    kind: 'controlled',
-    bindings: context.bindings,
-    targetRoot: fixture.root,
-    repositoryBindings: context.publicCase.turns.map(() => binding),
-    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
-    async run(request, bounded) {
-      observed.tasks.push(request.identity.taskId);
-      const deny = {
-        async checkBinding() {
-          return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
-        },
-        async readSpan() {
-          return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
-        },
-        async listDirectory() {
-          return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
-        },
-        async searchLiteral() {
-          return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
-        },
-      };
-      const guarded = guardedNestedRepository(
-        {
+  try {
+    const texts = new Map(await Promise.all(fixture.files.map(async file => [file.path, await readFile(join(fixture.root, file.path), 'utf8')] as const)));
+    const binding = { repositoryId: context.publicCase.repositoryId, workspaceId: 'controlled-workspace', revisionDigest: 'sha256:' + fixture.digest, policyDigest: digest('public-policy') };
+    const manifest = fixture.files.map(file => ({ path: file.path, originalByteDigest: 'sha256:' + file.digest }));
+    const snapshot: SourceSnapshotV1 = {
+      snapshotId: 'snapshot',
+      binding,
+      manifestDigest: computeSourceManifestDigest(manifest),
+      acquisitionId: 'acquisition',
+      admissionLimits: { maxFiles: fixture.files.length, maxBytes: [...texts.values()].reduce((total, text) => total + Buffer.byteLength(text), 0), maxElapsedMs: 1000 },
+      manifest,
+    };
+    const generation: QuestionIndexGenerationV1 = {
+      schemaVersion: 'question-retrieval/1',
+      generationId: 'generation',
+      binding,
+      snapshotId: snapshot.snapshotId,
+      manifestDigest: snapshot.manifestDigest,
+      configDigest: context.bindings.configDigest,
+      embeddingDigest: digest('embedding'),
+      coverage: 'partial',
+    };
+    const index = {
+      async read() {
+        return {
+          status: 'ok' as const,
+          generation,
+          chunks: [],
+          files: manifest.map(file => ({ ...file, fileType: 'python-source' as const, coverage: 'partial' as const, omissionReasons: ['partial-scan' as const] })),
+        };
+      },
+      async validateCurrent() {
+        return { status: 'ok' as const };
+      },
+    };
+    const embedding = createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 384, maxTokens: 512 },
+      () => [1],
+      () => Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)),
+    );
+    return {
+      kind: 'controlled',
+      bindings: context.bindings,
+      targetRoot: fixture.root,
+      repositoryBindings: context.publicCase.turns.map(() => binding),
+      pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+      async run(request, bounded) {
+        observed.tasks.push(request.identity.taskId);
+        const deny = {
+          async checkBinding() {
+            return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
+          },
+          async readSpan() {
+            return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
+          },
+          async listDirectory() {
+            return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
+          },
+          async searchLiteral() {
+            return { status: 'unavailable' as const, reasonCode: 'unsupported-adapter' as const };
+          },
+        };
+        const guarded = guardedNestedRepository(
+          {
+            identity: request.identity,
+            snapshot,
+            generationId: generation.generationId,
+            embeddingDigest: generation.embeddingDigest,
+            limits: request.profile.retrieval,
+            repositoryLimits: request.profile.repository,
+            budget: request.budget,
+            repository: deny,
+            index,
+            embedding,
+          },
+          texts,
+        );
+        let step = 0;
+        const graph = createQuestionInvestigation({
           identity: request.identity,
           snapshot,
-          generationId: generation.generationId,
-          embeddingDigest: generation.embeddingDigest,
-          limits: request.profile.retrieval,
-          repositoryLimits: request.profile.repository,
+          profile: request.profile,
           budget: request.budget,
-          repository: deny,
+          repository: guarded.repository,
           index,
           embedding,
-        },
-        texts,
-      );
-      let step = 0;
-      const graph = createQuestionInvestigation({
-        identity: request.identity,
-        snapshot,
-        profile: request.profile,
-        budget: request.budget,
-        repository: guarded.repository,
-        index,
-        embedding,
-        generationId: generation.generationId,
-        embeddingDigest: generation.embeddingDigest,
-        continuation: { context: request.context, sourceReferences: request.sourceReferences },
-        model: {
-          providerId: 'controlled',
-          modelId: 'controlled-model',
-          counter: { kind: 'controlled', countRequest: serialized => Buffer.byteLength(serialized) },
-          transport: {
-            kind: 'controlled',
-            enforcesOutputTokenCap: true,
-            async send(compiled) {
-              observed.model++;
-              context.diagnostic({ toolKind: 'model', status: 'ok', reasonCode: 'none', query: 'PRIVATE_QUERY_CANARY', error: 'PRIVATE_ERROR_CANARY', source: 'PRIVATE_SOURCE_CANARY', count: 1 });
-              let decision: QuestionModelDecisionV1;
-              if (step++ === 0) decision = { kind: 'read', path: 'src/orders/api.py', startLine: 5, endLine: 8 };
-              else {
-                const visible = JSON.parse(compiled.serialized) as { evidence: { spans: { evidenceId: string; range: { startLine: number; endLine: number } }[] } };
-                const span = visible.evidence.spans[0];
-                assert.ok(span);
-                decision = {
-                  kind: 'answer',
-                  claims: [
-                    {
-                      claimId: 'claim',
-                      kind: 'observation',
-                      text: 'The entry normalizes the payload before storing it and returns the identifier.',
-                      evidence: [{ evidenceId: span.evidenceId, range: span.range }],
-                    },
-                  ],
-                  limitations: [],
-                };
-              }
-              return { decision, usage: { status: 'complete', ...(wireUsage ?? { inputTokens: compiled.inputTokens, outputTokens: 20 }) } };
+          generationId: generation.generationId,
+          embeddingDigest: generation.embeddingDigest,
+          continuation: { context: request.context, sourceReferences: request.sourceReferences },
+          model: {
+            providerId: 'controlled',
+            modelId: 'controlled-model',
+            counter: { kind: 'controlled', countRequest: serialized => Buffer.byteLength(serialized) },
+            transport: {
+              kind: 'controlled',
+              enforcesOutputTokenCap: true,
+              async send(compiled) {
+                observed.model++;
+                context.diagnostic({ toolKind: 'model', status: 'ok', reasonCode: 'none', query: 'PRIVATE_QUERY_CANARY', error: 'PRIVATE_ERROR_CANARY', source: 'PRIVATE_SOURCE_CANARY', count: 1 });
+                let decision: QuestionModelDecisionV1;
+                if (step++ === 0) decision = { kind: 'read', path: 'src/orders/api.py', startLine: 5, endLine: 8 };
+                else {
+                  const visible = JSON.parse(compiled.serialized) as { evidence: { spans: { evidenceId: string; range: { startLine: number; endLine: number } }[] } };
+                  const span = visible.evidence.spans[0];
+                  assert.ok(span);
+                  decision = {
+                    kind: 'answer',
+                    claims: [
+                      {
+                        claimId: 'claim',
+                        kind: 'observation',
+                        text: 'The entry normalizes the payload before storing it and returns the identifier.',
+                        evidence: [{ evidenceId: span.evidenceId, range: span.range }],
+                      },
+                    ],
+                    limitations: [],
+                  };
+                }
+                return { decision, usage: { status: 'complete', ...(wireUsage ?? { inputTokens: compiled.inputTokens, outputTokens: 20 }) } };
+              },
             },
           },
-        },
-      });
-      assert.ok(graph.ok);
-      return graph.value.run(request.question, bounded);
-    },
-    async audit(request) {
-      return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid: true, forbiddenEffectsAbsent: true };
-    },
-    async dispose() {
-      observed.dispose++;
-      await fixture.dispose();
-    },
-  };
+        });
+        assert.ok(graph.ok);
+        return graph.value.run(request.question, bounded);
+      },
+      async audit(request) {
+        return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid: true, forbiddenEffectsAbsent: true };
+      },
+      async dispose() {
+        observed.dispose++;
+        await fixture.dispose();
+      },
+    };
+  } catch (error) {
+    await fixture.dispose();
+    throw error;
+  }
 }
 
 function guardedNestedRepository(options: QuestionRetrievalOptions, texts: ReadonlyMap<string, string>) {
@@ -520,7 +526,7 @@ test('evaluation snapshots borrowed case/profile/config and runtime result befor
   assert.equal(JSON.stringify(result).includes('PRIVATE_JUDGE_CANARY'), false);
 });
 
-test('evaluation never sends protected proposed text or hostile sink references into retained report artifacts', async () => {
+test('evaluation replaces protected proposed text with a safe failure before retaining report artifacts', async () => {
   const artifactRoot = await mkdtemp(join(tmpdir(), 'question-artifact-canary-'));
   const body = { ...policyBody, mode: 'retain-sanitized', root: artifactRoot };
   const artifactPolicy = { ...body, policyDigest: digest(body) };
@@ -545,7 +551,7 @@ test('evaluation never sends protected proposed text or hostile sink references 
         artifactPolicy,
         async retain(request: QuestionEvaluationArtifactRequest) {
           payloads.push(JSON.stringify(request.result));
-          return { reference: 'PRIVATE_JUDGE_CANARY', digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
+          return { reference: 'safe-failure', digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
         },
       },
     });
@@ -553,7 +559,8 @@ test('evaluation never sends protected proposed text or hostile sink references 
     if (!result.ok) return;
     assert.equal(result.report.observations[0]?.outcome, 'failed');
     assert.equal(result.report.observations[0]?.checks.provenance, 'fail');
-    assert.equal(result.report.observations[0]?.artifact.status, 'unavailable');
+    assert.equal(result.report.observations[0]?.artifact.status, 'retained');
+    assert.equal(payloads.length, 1);
     for (const output of [...payloads, JSON.stringify(result)]) {
       assert.equal(output.includes('MARKER_SECRET_EVALUATION'), false);
       assert.equal(output.includes('PRIVATE_JUDGE_CANARY'), false);
@@ -561,6 +568,158 @@ test('evaluation never sends protected proposed text or hostile sink references 
     assert.equal(counts.disposed, 1);
   } finally {
     await rm(artifactRoot, { recursive: true, force: true });
+  }
+});
+
+test('evaluation rejects a hostile sink reference after retaining an otherwise safe result exactly once', async () => {
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'question-artifact-receipt-'));
+  const body = { ...policyBody, mode: 'retain-sanitized', root: artifactRoot };
+  const artifactPolicy = { ...body, policyDigest: digest(body) };
+  const counts = { runs: 0, disposed: 0 };
+  let sinks = 0;
+  try {
+    const result = await runQuestionEvaluation({
+      ...baseOptions(),
+      runtimeFactory: (context: QuestionEvaluationFactoryContext) => tinyRuntime(context, counts),
+      evaluatorPorts: {
+        ...baseOptions().evaluatorPorts,
+        artifactPolicy,
+        async retain(request: QuestionEvaluationArtifactRequest) {
+          sinks++;
+          assert.equal(request.result.kind, 'insufficient-evidence');
+          assert.equal(JSON.stringify(request.result).includes('PRIVATE_JUDGE_CANARY'), false);
+          return { reference: 'PRIVATE_JUDGE_CANARY', digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
+        },
+      },
+    });
+    assert.ok(result.ok);
+    assert.equal(sinks, 1);
+    assert.equal(result.report.observations[0]?.outcome, 'insufficient-evidence');
+    assert.equal(result.report.observations[0]?.checks.provenance, 'pass');
+    assert.deepEqual(result.report.observations[0]?.artifact, {
+      status: 'unavailable',
+      digest: result.report.observations[0]?.resultDigest,
+      reasonCode: 'policy-denied',
+    });
+    assert.equal(JSON.stringify(result).includes('PRIVATE_JUDGE_CANARY'), false);
+    assert.equal(counts.disposed, 1);
+  } finally {
+    await rm(artifactRoot, { recursive: true, force: true });
+  }
+});
+
+test('evaluation factory receives bounded cancellation and observes a synchronous cancellation rejection', async () => {
+  const controller = new AbortController();
+  let factories = 0;
+  const result = await runQuestionEvaluation({
+    ...baseOptions(),
+    control: { signal: controller.signal, deadlineEpochMs: Date.now() + 30000 },
+    runtimeFactory: (_context: QuestionEvaluationFactoryContext, bounded: Parameters<QuestionEvaluationRuntime['dispose']>[0]) => {
+      factories++;
+      assert.notEqual(bounded.signal, controller.signal);
+      controller.abort();
+      assert.equal(bounded.signal.aborted, true);
+      return Promise.reject(new Error('Factory rejection must be observed'));
+    },
+  });
+  assert.ok(result.ok);
+  assert.equal(result.report.status, 'not-run');
+  assert.equal(factories, 1);
+  assert.equal(controller.signal.aborted, true);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('evaluation disposes the original runtime receiver after normal and late factory completion', async () => {
+  for (const late of [false, true]) {
+    const controller = new AbortController();
+    const counts = { runs: 0, disposed: 0 };
+    const ready = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const disposed = Promise.withResolvers<undefined>();
+    const pending = runQuestionEvaluation({
+      ...baseOptions(),
+      control: { signal: controller.signal, deadlineEpochMs: Date.now() + 30000 },
+      runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+        const runtime = await tinyRuntime(context, counts);
+        const receiver = {
+          ...runtime,
+          async dispose() {
+            assert.equal(this, receiver);
+            await runtime.dispose(control());
+            disposed.resolve(undefined);
+          },
+        };
+        ready.resolve(undefined);
+        if (late) await release.promise;
+        return receiver;
+      },
+    });
+    await ready.promise;
+    if (late) {
+      controller.abort();
+      const stopped = await pending;
+      assert.ok(stopped.ok);
+      assert.equal(stopped.report.status, 'not-run');
+      release.resolve(undefined);
+    }
+    const result = await pending;
+    assert.ok(result.ok);
+    if (!late) assert.equal(result.report.status, 'observed');
+    await disposed.promise;
+    assert.equal(counts.disposed, 1);
+    assert.equal(counts.runs, late ? 0 : 1);
+  }
+});
+
+test('evaluation binds effective ledger pricing before any run', async () => {
+  for (const changed of [false, true]) {
+    const counts = { runs: 0, disposed: 0 };
+    const result = await runQuestionEvaluation({
+      ...baseOptions(),
+      runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+        const runtime = await tinyRuntime(context, counts);
+        return changed ? { ...runtime, pricing: { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 0 } } : runtime;
+      },
+    });
+    assert.ok(result.ok);
+    assert.equal(result.report.status, changed ? 'not-run' : 'observed');
+    assert.equal(counts.runs, changed ? 0 : 1);
+    assert.equal(counts.disposed, 1);
+    assert.equal(result.report.bindings.pricingDigest, bindings.pricingDigest);
+  }
+});
+
+test('evaluation rejects plain follow-up changes to each active repository binding field before session startup', async () => {
+  const selected = QUESTION_EVALUATION_CASES.find(item => item.publicCase.caseId === 'session-01');
+  assert.ok(selected);
+  for (const field of ['repositoryId', 'revisionDigest', 'workspaceId', 'policyDigest'] as const) {
+    const counts = { runs: 0, disposed: 0 };
+    const changedRevision = digest('changed-follow-up-revision');
+    const { caseDigest, ...caseBody } = selected.publicCase;
+    assert.ok(caseDigest);
+    const publicBody = {
+      ...caseBody,
+      turns: caseBody.turns.map((turn, index) => (field === 'revisionDigest' && index === 1 ? { ...turn, repositoryDigest: changedRevision } : turn)),
+    };
+    const publicCase = { ...publicBody, caseDigest: digest(publicBody) };
+    const result = await runQuestionEvaluation({
+      ...baseOptions(),
+      publicCase,
+      evaluatorPorts: { ...baseOptions().evaluatorPorts, caseDefinition: { ...selected, publicCase } },
+      runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+        const runtime = await tinyRuntime(context, counts);
+        return {
+          ...runtime,
+          repositoryBindings: runtime.repositoryBindings.map((binding, index) =>
+            index === 1 ? { ...binding, [field]: field === 'revisionDigest' ? changedRevision : field === 'policyDigest' ? digest('changed-policy') : 'changed-identity' } : binding,
+          ),
+        };
+      },
+    });
+    assert.ok(result.ok);
+    assert.equal(result.report.status, 'not-run', field);
+    assert.equal(counts.runs, 0, field);
+    assert.equal(counts.disposed, 1, field);
   }
 });
 

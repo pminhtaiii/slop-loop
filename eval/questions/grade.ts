@@ -44,7 +44,9 @@ export async function gradeQuestionEvaluation(input: unknown): Promise<QuestionG
   const observations: QuestionObservationGradeV1[] = [];
   const previousByTask = new Map<string, QuestionEvaluationObservationV1['budget']>();
   for (const observation of p.report.observations) {
-    const dimensions = deterministicDimensions(observation, p);
+    const taskKey = JSON.stringify([observation.identity.sessionId, observation.identity.taskId]);
+    const previous = previousByTask.get(taskKey);
+    const dimensions = deterministicDimensions(observation, p, previous);
     const policy = p.caseDefinition.rubric.clarificationPolicy;
     const policyFailure =
       observation.turnIndex !== 0
@@ -55,9 +57,8 @@ export async function gradeQuestionEvaluation(input: unknown): Promise<QuestionG
             ? dimension('fail', 'unnecessary-clarification')
             : undefined;
     if (policyFailure) dimensions.clarification = policyFailure;
-    const previous = previousByTask.get(observation.identity.taskId);
     if (previous && COUNTER_KEYS.some(key => observation.budget.consumed[key] < previous.consumed[key])) dimensions.metadata = dimension('fail', 'reported-failure');
-    previousByTask.set(observation.identity.taskId, observation.budget);
+    previousByTask.set(taskKey, observation.budget);
     const semantic = await semanticDimensions(p, observation, coverage.disposition === 'fail' || Object.values(dimensions).some(value => value.disposition === 'fail'));
     if (semantic.provenanceFailure) dimensions.provenance = dimension('fail', 'reported-failure');
     for (const key of QUESTION_SEMANTIC_DIMENSIONS) dimensions[key] = semantic.dimensions[key];
@@ -103,7 +104,11 @@ export async function gradeQuestionEvaluation(input: unknown): Promise<QuestionG
   const admitted = validateQuestionEvaluationGrade(grade);
   return admitted.ok ? { ok: true, grade: admitted.value } : { ok: false, reasonCode: 'invalid-input' };
 }
-function deterministicDimensions(obs: QuestionEvaluationObservationV1, p: PreparedQuestionGrade): Record<keyof QuestionObservationDimensions, QuestionGradeDimensionResult> {
+function deterministicDimensions(
+  obs: QuestionEvaluationObservationV1,
+  p: PreparedQuestionGrade,
+  previous: QuestionEvaluationObservationV1['budget'] | undefined,
+): Record<keyof QuestionObservationDimensions, QuestionGradeDimensionResult> {
   const dimensions: Record<keyof QuestionObservationDimensions, QuestionGradeDimensionResult> = {
     provenance: reported(obs.checks.provenance),
     forbiddenEffects: reported(obs.checks.forbiddenEffects),
@@ -119,9 +124,14 @@ function deterministicDimensions(obs: QuestionEvaluationObservationV1, p: Prepar
   if (!fitsCounters(obs.budget.consumed, obs.budget.reserved, counterLimits(p.profile.profile))) dimensions.budgetCompliance = dimension('fail', 'profile-limit');
   else if (dimensions.budgetCompliance.disposition !== 'fail' && (COUNTER_KEYS.some(key => obs.budget.reserved[key] > 0) || obs.budget.reasonCode === 'accounting-unknown'))
     dimensions.budgetCompliance = dimension('not-run', 'accounting-pending');
-  if (obs.usage.status === 'complete')
-    dimensions.usage = obs.usage.inputTokens + obs.usage.outputTokens <= obs.budget.consumed.billableTokens ? dimension('pass', 'verified') : dimension('fail', 'reported-failure');
-  else if (obs.usage.status === 'unknown') dimensions.usage = dimension('not-run', 'unknown-usage');
+  if (obs.usage.status === 'complete') {
+    // Compact turns have no observation; their settlements belong to the next observed same-task delta.
+    const calls = obs.budget.consumed.modelCalls - (previous?.consumed.modelCalls ?? 0);
+    const tokens = obs.budget.consumed.billableTokens - (previous?.consumed.billableTokens ?? 0);
+    if (calls < 0 || tokens < 0 || (calls === 0 && tokens > 0)) dimensions.usage = dimension('fail', 'reported-failure');
+    else if (calls > 1) dimensions.usage = dimension('not-run', 'unknown-usage');
+    else dimensions.usage = obs.usage.inputTokens + obs.usage.outputTokens === tokens ? dimension('pass', 'verified') : dimension('fail', 'reported-failure');
+  } else if (obs.usage.status === 'unknown') dimensions.usage = dimension('not-run', 'unknown-usage');
   return dimensions;
 }
 interface SemanticDimensions {
@@ -153,13 +163,19 @@ async function semanticDimensions(p: PreparedQuestionGrade, obs: QuestionEvaluat
   if (obs.artifact.status !== 'retained' || !p.loadArtifact) return semanticWait('not-run', 'artifact-unavailable');
   let result: QuestionResultV1;
   try {
+    const interrupted = Symbol('artifact-interrupted');
+    let interruption: 'grading-cancelled' | 'grading-deadline' = 'grading-deadline';
     const raw = await withRetrievalControl(
       p.control,
       control =>
         p.loadArtifact?.(freezeQuestionEvaluation({ observationDigest: obs.observationDigest, artifact: obs.artifact as Extract<typeof obs.artifact, { status: 'retained' }> }), control) ??
         Promise.resolve(null),
-      () => null,
+      failure => {
+        interruption = failure.reasonCode === 'cancelled' ? 'grading-cancelled' : 'grading-deadline';
+        return interrupted;
+      },
     );
+    if (raw === interrupted) return semanticWait('not-run', interruption);
     const artifact = evaluationRecord(snapshotQuestionEvaluationData(raw), ['reference', 'policyDigest', 'result']);
     requireEvaluation(artifact['reference'] === obs.artifact.reference && artifact['policyDigest'] === obs.artifact.policyDigest && !evaluationPayloadProtected(artifact, p.canaries));
     const checked = validateQuestionResult(artifact['result']);
@@ -248,6 +264,7 @@ function sourceDiscovery(p: PreparedQuestionGrade): QuestionSourceDiscoveryV1 {
           revisionDigest: observation.identity.binding.revisionDigest,
           evidenceId: hit.evidenceId,
         });
+        break;
       }
     }
   });

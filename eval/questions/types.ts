@@ -85,6 +85,8 @@ export interface QuestionEvaluationBindingsV1 {
   readonly modelDigest: string;
   readonly modelId: string;
   readonly samplingDigest: string;
+  /** Digest of the effective input/output rates used by the task ledger. */
+  readonly pricingDigest: string;
   readonly seed: number;
 }
 export interface QuestionEvaluationEvidenceV1 extends QuestionEvaluationSourceSpanV1 {

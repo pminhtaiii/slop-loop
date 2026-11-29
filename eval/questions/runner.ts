@@ -57,30 +57,32 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
     const sessionId = 'evaluation-session-' + randomUUID();
     const context = Object.freeze({ publicCase: prepared.publicCase.value, profile: prepared.profile.value, bindings: prepared.template.bindings, sessionId, diagnostic });
     requireEvaluation(!evaluationPayloadProtected({ ...context, diagnostic: undefined }, prepared.canaries));
-    const factoryPromise = prepared.runtimeFactory(context, prepared.control).then(async value => {
-      const callback = typeof value === 'object' && value !== null ? Object.getOwnPropertyDescriptor(value, 'dispose') : undefined;
-      if (callback && 'value' in callback && typeof callback.value === 'function') {
-        dispose = callback.value;
-        if (!active)
-          await withRetrievalControl(
-            { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 5000 },
-            async control => {
-              await dispose?.(control);
-              return true;
-            },
-            () => false,
-          );
-      }
-      return value;
-    });
     const rawRuntime = await withRetrievalControl(
       prepared.control,
-      () => factoryPromise,
+      bounded =>
+        prepared.runtimeFactory(context, bounded).then(async value => {
+          const descriptor = typeof value === 'object' && value !== null ? Object.getOwnPropertyDescriptor(value, 'dispose') : undefined;
+          const callback: unknown = descriptor && 'value' in descriptor ? descriptor.value : undefined;
+          if (typeof callback === 'function') {
+            dispose = async control => {
+              await callback.call(value, control);
+            };
+            if (!active)
+              await withRetrievalControl(
+                { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 5000 },
+                async control => {
+                  await dispose?.(control);
+                  return true;
+                },
+                () => false,
+              );
+          }
+          return value;
+        }),
       () => null,
     );
     requireEvaluation(rawRuntime);
     const runtime = captureQuestionRuntime(rawRuntime, prepared);
-    dispose = runtime.dispose;
     requireEvaluation(!evaluationPayloadProtected({ bindings: runtime.bindings, repositoryBindings: runtime.repositoryBindings, pricing: runtime.pricing }, prepared.canaries));
     const roots = await admitQuestionArtifactRoots(prepared.policy, runtime.targetRoot);
     const sourceReferences = new Map<string, readonly QuestionSourceReference[]>();

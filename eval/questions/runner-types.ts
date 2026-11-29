@@ -69,7 +69,7 @@ export interface RunQuestionEvaluationOptions {
   readonly bindings: QuestionEvaluationBindingsV1;
   readonly repetition: number;
   readonly tier: 'controlled' | 'live';
-  readonly control: QuestionRepositoryOperationControl;
+  readonly control: Omit<QuestionRepositoryOperationControl, 'work'>;
   readonly runtimeFactory: QuestionEvaluationRuntimeFactory;
   readonly evaluatorPorts: QuestionEvaluationEvaluatorPorts;
   readonly now?: () => number;

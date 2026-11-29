@@ -156,14 +156,18 @@ export function captureQuestionRuntime(input: unknown, prepared: PreparedQuestio
   requireEvaluation(echo.ok && questionEvaluationDigest(echo.value.bindings) === questionEvaluationDigest(prepared.template.bindings));
   const supplied = snapshotQuestionEvaluationData(runtime['repositoryBindings']);
   requireEvaluation(Array.isArray(supplied) && supplied.length === prepared.publicCase.value.turns.length && Object.keys(supplied).length === supplied.length);
+  let activeBinding: unknown;
   const repositoryBindings = supplied.map((input, index) => {
     const checked = validateRepositoryBinding(structuredClone(input));
     requireEvaluation(checked.ok && checked.value.revisionDigest === prepared.publicCase.value.turns[index]?.repositoryDigest);
     if (index === 0) requireEvaluation(checked.value.repositoryId === prepared.publicCase.value.repositoryId);
+    else if (prepared.publicCase.value.turns[index]?.kind === 'follow-up') requireEvaluation(questionEvaluationDigest(checked.value) === questionEvaluationDigest(activeBinding));
+    if (prepared.publicCase.value.turns[index]?.kind !== 'compact') activeBinding = checked.value;
     return checked.value;
   });
   const pricing = evaluationRecord(runtime['pricing'], ['inputMicrosPerMillionTokens', 'outputMicrosPerMillionTokens']);
   Object.values(pricing).forEach(value => requireEvaluation(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0));
+  requireEvaluation(questionEvaluationDigest(pricing) === prepared.template.bindings.pricingDigest);
   return Object.freeze({
     kind: 'controlled',
     bindings: echo.value.bindings,

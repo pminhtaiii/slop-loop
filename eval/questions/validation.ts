@@ -66,7 +66,7 @@ function cloneData(input: unknown): unknown {
     for (const key of Reflect.ownKeys(value)) {
       requireValue(typeof key === 'string');
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      requireValue(descriptor && 'value' in descriptor);
+      requireValue(descriptor && 'value' in descriptor && (descriptor.enumerable || (Array.isArray(value) && key === 'length')));
       check(descriptor.value, depth + 1);
     }
     seen.delete(value);
@@ -261,8 +261,8 @@ function report(input: unknown): QuestionEvaluationReportV1 {
   requireValue(typeof item['required'] === 'boolean');
   integer(item['repetition'], true);
   oneOf(item['tier'], ['controlled', 'live']);
-  const bindings = object(item['bindings'], ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'modelId', 'samplingDigest', 'seed']);
-  ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'samplingDigest'].forEach(key => digest(bindings[key]));
+  const bindings = object(item['bindings'], ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'modelId', 'samplingDigest', 'pricingDigest', 'seed']);
+  ['runtimeDigest', 'promptDigest', 'configDigest', 'modelDigest', 'samplingDigest', 'pricingDigest'].forEach(key => digest(bindings[key]));
   id(bindings['modelId']);
   integer(bindings['seed']);
   const turnBindings = array(item['turnBindings'], 128);
@@ -292,6 +292,7 @@ function report(input: unknown): QuestionEvaluationReportV1 {
     let repositoryId = item['repositoryId'];
     let sessionId: unknown;
     let taskId: unknown;
+    let revisionDigest: unknown;
     observations.forEach(value => {
       const observation = value as Record<string, unknown>;
       const turnIndex = integer(observation['turnIndex']);
@@ -300,6 +301,8 @@ function report(input: unknown): QuestionEvaluationReportV1 {
       const binding = identity['binding'] as Record<string, unknown>;
       const kind = (turnBindings[turnIndex] as Record<string, unknown>)['kind'];
       if (priorTurn >= 0) requireValue(identity['sessionId'] === sessionId);
+      if (priorTurn >= 0 && kind === 'question') requireValue(identity['taskId'] !== taskId);
+      if (kind === 'follow-up') requireValue(binding['revisionDigest'] === revisionDigest);
       if (kind === 'switch-repository') requireValue(identity['taskId'] !== taskId);
       else {
         requireValue(binding['repositoryId'] === repositoryId);
@@ -308,6 +311,7 @@ function report(input: unknown): QuestionEvaluationReportV1 {
       repositoryId = binding['repositoryId'];
       sessionId = identity['sessionId'];
       taskId = identity['taskId'];
+      revisionDigest = binding['revisionDigest'];
       priorTurn = turnIndex;
     });
   }

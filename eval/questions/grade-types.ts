@@ -36,6 +36,8 @@ export type QuestionGradeReason =
   | 'unnecessary-clarification'
   | 'artifact-unavailable'
   | 'artifact-invalid'
+  | 'grading-cancelled'
+  | 'grading-deadline'
   | 'semantic-unavailable'
   | 'semantic-disputed'
   | 'semantic-failure'
@@ -103,7 +105,8 @@ export interface GradeQuestionEvaluationOptions {
   readonly profile: unknown;
   readonly report: unknown;
   readonly evaluatorPorts: QuestionGradingPorts;
-  readonly control: QuestionRepositoryOperationControl;
+  /** Grading bounds evaluator ports by cancellation/deadline; it does not meter repository work. */
+  readonly control: Omit<QuestionRepositoryOperationControl, 'work'>;
 }
 export interface QuestionObservationGradeV1 {
   readonly observationDigest: string;
@@ -125,6 +128,7 @@ export interface QuestionSourceDiscoveryV1 {
   readonly numerator: number;
   readonly denominator: number;
   readonly missingReferenceIndexes: readonly number[];
+  /** First observed covering span per reference, bounded by the 4096-reference inventory. */
   readonly matches: readonly { readonly referenceIndex: number; readonly observationDigest: string; readonly turnIndex: number; readonly revisionDigest: string; readonly evidenceId: string }[];
 }
 export interface QuestionEvaluationGradeV1 {

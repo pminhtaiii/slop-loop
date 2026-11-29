@@ -23,6 +23,8 @@ const reasons = [
   'unnecessary-clarification',
   'artifact-unavailable',
   'artifact-invalid',
+  'grading-cancelled',
+  'grading-deadline',
   'semantic-unavailable',
   'semantic-disputed',
   'semantic-failure',
@@ -62,7 +64,7 @@ export interface PreparedQuestionGrade {
   readonly profile: QuestionEvaluationProfileV1;
   readonly report: QuestionEvaluationReportV1;
   readonly reportDigest: string;
-  readonly control: QuestionRepositoryOperationControl;
+  readonly control: Omit<QuestionRepositoryOperationControl, 'work'>;
   readonly loadArtifact: QuestionGradingPorts['loadArtifact'];
   readonly semanticJudge: QuestionSemanticJudgePort | undefined;
   readonly humanDecisions: readonly QuestionHumanAdjudicationV1[];
