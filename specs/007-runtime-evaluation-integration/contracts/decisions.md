@@ -146,3 +146,9 @@ This releases **planning** of the real-tier prerequisites now, and their impleme
 2. Diagnosis and repair of #286, the intermittent `AwaitPlan` INCOMPLETE, using live C01/C02 console runs under the same profile.
 
 Provenance: one user's delegated direction, not Thanh Tan's or Trong Tan's delivery or signature; G-OWNERS stays single-attested. This releases no grade or acceptance for custom submissions, and no G-RESTART, full-suite, T019, T031 or merge authority.
+
+**UC-05 validator cap amendment for #286 — 2026-11-28.** The real-tier deadline in [real-tier contract](real-tier.md) §(k) cannot pass policy validation while the shared UC-05 validator caps `operationDeadlineMs` at 2,000 ms for every profile. Asked to choose, the user selected "Raise shared cap": raise only that cap, from 2,000 to 15,000, in `src/contracts/approvals/v01/policy-validator.ts`.
+- The `uc05-local-v1` fixture value and UC-05 test vectors stay at 2,000 ms, and every other cap is unchanged.
+- Because the cap is now higher, a profile with a deadline between 2,000 and 15,000 ms now validates; one above 15,000 is still refused.
+
+Provenance: one user's delegated UC-05 lane authority, consistent with the 2026-11-14 delegated owner-lane direction. It is not Trong Tan's delivery or signature; G-OWNERS stays single-attested, and the UC-05 ledger keeps owning its own acceptance.

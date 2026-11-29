@@ -25,7 +25,7 @@ import type { GraderCapability } from '../../../src/runtime/real-tier-case-grade
 import { createRealTierGraderCapability } from '../../../src/runtime/real-tier-grader.ts';
 import { createRealTierConsoleFactory, REAL_CONSOLE_TOKEN_ENV } from '../../../src/runtime/real-tier-console.ts';
 import { admitRealTierConsole, realTierHostDigestsOf } from '../../../src/runtime/real-tier-console-admission.ts';
-import { REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
+import { REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS, REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
 import { loadRealTierProfile, type RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
 import { prepareUC03Host } from '../../../src/runtime/uc03-host-bootstrap.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -2038,7 +2038,7 @@ test('serve --host real assembly: slow plan request deadline does not reproduce 
     if (delayNextMeasurement) {
       delayNextMeasurement = false;
       delayedMeasurements += 1;
-      await new Promise(resolve => setTimeout(resolve, 2_100));
+      await new Promise(resolve => setTimeout(resolve, REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS + 100));
     }
     try {
       return await measure.apply(this, args);

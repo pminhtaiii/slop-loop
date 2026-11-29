@@ -260,3 +260,18 @@ This section implements [integration contract](integration.md) §1's typed bug s
 **Verification.**
 - Controlled tests cover: template selection, the six-field replacement, refusal of submission-supplied extra fields, fresh identity per experiment, exploratory ungraded reporting, and that no catalog grade or pin is touched.
 - The real evidence is an operator-driven browser run labelled real-route custom-bug, exploratory, ungraded.
+
+## (k) Real approval operation deadline (#286) — 2026-11-28
+
+**Defect.** Real-tier owners built their UC-05 policy profile from `DEFAULT_POLICY_PROFILE`, the `uc05-local-v1` fixture vector, which the [UC-05 policy contract](../../003-uc05-human-approval/contracts/policy.md) calls "test vectors only, not production recommendations". The real approval host therefore bounded every operation (resolve, list, decide and the rest) by that fixture's 2,000 ms. Real operations read the durable journal and state and renew the action lease. Under ordinary host load (Docker checks, the browser, parallel work) `resolve` overran 2,000 ms. That ended the run `INCOMPLETE` at `AwaitPlan` with `approval/unknown/approval-operation-deadline-exceeded`, and `GET /approval` returned 409. Six parallel serve-suite runs under CPU load reproduced it (`operation: resolve; deadlineMs: 2000`).
+
+**Rule.** The real tier's approval profile keeps every other fixture field, but sets `operationDeadlineMs` to the real-tier constant **15,000 ms**. The constant is finite, still bounds a context provider that never settles, and stays far below the profile's active-execution budget.
+- Policy validation still applies; command-rule timeouts must stay at or under the deadline. The shared UC-05 validator (`src/contracts/approvals/v01/policy-validator.ts`) capped `operationDeadlineMs` at 2,000 for every profile. The cap is raised to 15,000 under the 2026-11-28 delegated UC-05 amendment (decision record); every other cap is unchanged.
+- No operation is retried automatically.
+- Controlled-tier fixtures and UC-05 test vectors keep 2,000 ms.
+
+**Verification.**
+- An approval service under the real-tier profile resolves when its context load takes longer than 2,000 ms but less than the real deadline.
+- The same load under the fixture profile still times out.
+- A load that never settles still times out at the real deadline.
+- The real serve suite passes under the same parallel load that reproduced the defect.
