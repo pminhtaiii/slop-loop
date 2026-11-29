@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { validateBugTask, type BugTask, type TaskNode } from '../contracts/foundation/uc03.ts';
+import { validateBugTask, type BugTask } from '../contracts/foundation/uc03.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
 import { structuredSpawn } from '../foundation/docker-spawn.ts';
 import { sha256Text } from '../uc01/contracts.ts';
@@ -31,7 +31,6 @@ export const REAL_CONSOLE_TOKEN_ENV = 'UC03_REAL_CONSOLE_TOKEN';
 
 const TOKEN_PATTERN = /^[\x21-\x7e]{16,512}$/u;
 const IDENTIFIER = /^[A-Za-z0-9._:/@-]{1,256}$/u;
-const TERMINAL_NODES: ReadonlySet<TaskNode> = new Set(['Deliver', 'Incomplete']);
 
 function resolveOperatorToken(env: RealTierEnvironment): Readonly<{ token: string; fromEnv: boolean }> {
   const supplied = Object.hasOwn(env, REAL_CONSOLE_TOKEN_ENV) ? env[REAL_CONSOLE_TOKEN_ENV] : undefined;
@@ -63,10 +62,10 @@ function readFixtureTask(entry: CatalogEntry): BugTask {
   return Object.freeze(task);
 }
 
-function removeCopyDir(root: string): void {
-  if (statSync(root, { throwIfNoEntry: false }) === undefined) return;
+function removeCopyDir(root: string, removeWorkingCopy?: (root: string) => void): void {
   try {
-    rmSync(root, { recursive: true, force: true });
+    if (removeWorkingCopy) removeWorkingCopy(root);
+    else rmSync(root, { recursive: true, force: true });
   } catch {
     /* best-effort cleanup */
   }
@@ -143,12 +142,18 @@ export function createRealTierConsoleFactory(
     const control = createRealConsoleControl(sessions, allowRevise);
     const approval = createRealConsoleApproval(sessions);
 
-    const retireSession = (experimentId: string): void => {
+    const markSessionTerminal = (experimentId: string): void => {
       pendingCustomTasks.delete(experimentId);
       const session = sessions.get(experimentId);
+      if (session) session.terminal = true;
+    };
+
+    const releaseSession = async (experimentId: string): Promise<void> => {
+      markSessionTerminal(experimentId);
+      const session = sessions.get(experimentId);
       if (session) {
-        session.terminal = true;
         session.cleanupCopy();
+        await session.cleanupVolumes(false);
       }
     };
 
@@ -159,7 +164,12 @@ export function createRealTierConsoleFactory(
       readonly customTask?: BugTask | undefined;
     }): Promise<EvaluationCaseBinding> => {
       const { experimentId, entry, requirePinnedGrader, customTask } = input;
-      for (const [expId, prior] of sessions) if (expId !== experimentId && prior.terminal) prior.cleanupCopy();
+      for (const [expId, prior] of sessions) {
+        if (expId !== experimentId && prior.terminal) {
+          prior.cleanupCopy();
+          await prior.cleanupVolumes(true);
+        }
+      }
       if (requirePinnedGrader && PINS[entry.caseId] === undefined) return { ok: false, reasonCode: 'UNPINNED_CASE' };
 
       const docker = await observeDockerReadiness(spawn, initialAssembly.metadata.imageId);
@@ -184,6 +194,7 @@ export function createRealTierConsoleFactory(
 
       const workingCopyRoot = mkdtempSync(join(tmpdir(), 'uc03-real-console-copy-'));
       let keepCopy = false;
+      let boundIds: { readonly taskId: string; readonly workspaceId: string } | undefined;
       try {
         const bound = await bindRealTierTask(fresh, {
           caseId: entry.caseId,
@@ -195,8 +206,32 @@ export function createRealTierConsoleFactory(
           ...(customTask === undefined ? {} : { customTask }),
         });
         if (bound.status !== 'task-bound') return { ok: false, reasonCode: bound.reasonCode };
+        boundIds = bound.ids;
 
         const owners = fresh.owners.taskOwners({ taskId: bound.ids.taskId, workspaceId: bound.ids.workspaceId, repositoryId: bound.task.repositoryId });
+        let volumesReleased = false;
+        let releaseAttempted = false;
+        let inFlightRelease: Promise<void> | undefined;
+        const cleanupVolumes = (forceRetry = false): Promise<void> => {
+          if (volumesReleased) return Promise.resolve();
+          if (inFlightRelease) return inFlightRelease;
+          if (!forceRetry && releaseAttempted) return Promise.resolve();
+          releaseAttempted = true;
+          inFlightRelease = fresh.workspaceManager
+            .releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId)
+            .then(
+              () => {
+                volumesReleased = true;
+              },
+              () => {
+                /* Catch only so synchronous retirement never throws and the next bind sweep retries release. */
+              },
+            )
+            .finally(() => {
+              inFlightRelease = undefined;
+            });
+          return inFlightRelease;
+        };
         const session: RealConsoleSession = {
           task: bound.task,
           statePort: bound.ports.statePort,
@@ -206,44 +241,21 @@ export function createRealTierConsoleFactory(
           directionsIssued: 0,
           lastControlVersion: 0,
           terminal: false,
-          cleanupCopy: () => removeCopyDir(workingCopyRoot),
+          cleanupCopy: () => removeCopyDir(workingCopyRoot, dependencies.removeWorkingCopy),
+          cleanupVolumes,
         };
         sessions.set(experimentId, session);
         keepCopy = true;
 
         if (!requirePinnedGrader) return { ok: true, task: bound.task, ports: bound.ports, config: bound.config };
 
-        const baseEv = createRealTierReportEvidenceHost({ assembly: fresh, caseId: entry.caseId, task: bound.task, repositoryRoot: bound.repositoryRoot, spawn, ...capOpt });
-        const finishIfTerminal = async () => {
-          const st = await session.statePort.loadTask(session.task.taskId);
-          if (session.terminal || (st && TERMINAL_NODES.has(st.node))) retireSession(experimentId);
-        };
-        const grade: typeof baseEv.grader.grade = async (caseId, gradeInput) => {
-          const noSnap = typeof gradeInput !== 'object' || gradeInput === null || !('snapshot' in gradeInput) || gradeInput.snapshot === undefined;
-          let outcome: Awaited<ReturnType<typeof baseEv.grader.grade>> | undefined;
-          try {
-            outcome = await baseEv.grader.grade(caseId, gradeInput);
-            return outcome;
-          } finally {
-            // Snapshot receipts stay live through recheck; rejected receipts are followed by a no-snapshot grade.
-            if (noSnap || outcome === undefined || outcome.snapshot === null) await finishIfTerminal();
-          }
-        };
-        const recheck: typeof baseEv.finalTree.recheckCurrentFinalTree = async (binding, snap) => {
-          try {
-            return await baseEv.finalTree.recheckCurrentFinalTree(binding, snap);
-          } finally {
-            await finishIfTerminal();
-          }
-        };
-        const workflowEvidence = Object.freeze({
-          grader: Object.freeze({ grade }),
-          finalTree: Object.freeze({ freezeFinalTree: baseEv.finalTree.freezeFinalTree, recheckCurrentFinalTree: recheck }),
-        });
-
+        const workflowEvidence = createRealTierReportEvidenceHost({ assembly: fresh, caseId: entry.caseId, task: bound.task, repositoryRoot: bound.repositoryRoot, spawn, ...capOpt });
         return { ok: true, task: bound.task, ports: bound.ports, config: bound.config, workflowEvidence };
       } finally {
-        if (!keepCopy) removeCopyDir(workingCopyRoot);
+        if (!keepCopy) {
+          removeCopyDir(workingCopyRoot, dependencies.removeWorkingCopy);
+          if (boundIds) await fresh.workspaceManager.releaseWorkspace(boundIds.taskId, boundIds.workspaceId).catch(() => undefined);
+        }
       }
     };
 
@@ -268,8 +280,8 @@ export function createRealTierConsoleFactory(
         resolveDirection: input => resolveRealConsoleDirection(sessions, allowRevise, input),
         resolveClarificationResume: input => resolveRealConsoleClarificationResume(sessions, input),
         resolveClarificationEnd: input => resolveRealConsoleClarificationEnd(sessions, input),
-        onClarificationEndAccepted: retireSession,
-        onTerminal: retireSession,
+        onClarificationEndAccepted: markSessionTerminal,
+        onTerminal: releaseSession,
       };
     };
 
@@ -282,7 +294,8 @@ export function createRealTierConsoleFactory(
       pendingCustomTasks,
       allowRevise,
       bindCustomCase: ({ experimentId, entry, customTask }) => bindConsoleCase({ experimentId, entry, requirePinnedGrader: false, customTask }),
-      retireSession,
+      markSessionTerminal,
+      releaseSession,
     });
 
     return {

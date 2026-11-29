@@ -387,12 +387,12 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'src/contracts/foundation/uc03/v02/admission/attempt-outcome.ts', 83, ''],
     ['generic-api-key', 'tests/runtime/uc01/assess.test.ts', 315, ''],
     ['generic-api-key', 'tests/runtime/uc01/intake.test.ts', 34, ''],
-    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 847, ''],
-    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 851, ''],
-    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 1155, ''],
-    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 1743, ''],
-    ['github-pat', 'tests/runtime/unit/docker-workspace.test.ts', 1156, ''],
-    ['github-pat', 'tests/runtime/unit/docker-workspace.test.ts', 1742, ''],
+    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 848, ''],
+    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 852, ''],
+    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 1156, ''],
+    ['generic-api-key', 'tests/runtime/unit/docker-workspace.test.ts', 1744, ''],
+    ['github-pat', 'tests/runtime/unit/docker-workspace.test.ts', 1157, ''],
+    ['github-pat', 'tests/runtime/unit/docker-workspace.test.ts', 1743, ''],
     ['private-key', 'tests/runtime/unit/telemetry.test.ts', 569, ''],
     ['generic-api-key', 'tests/runtime/unit/telemetry.test.ts', 298, ''],
     ['generic-api-key', 'tests/runtime/unit/uc03-report.test.ts', 306, ''],
@@ -456,10 +456,10 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     reviewed,
     'the shipped list covers exactly the reviewed findings, no blanket allowlist',
   );
-  const nearby = applyExemptions([...findings, { ruleId: 'generic-api-key', path: 'tests/runtime/unit/docker-workspace.test.ts', line: 848, commit: '' }], shipped);
+  const nearby = applyExemptions([...findings, { ruleId: 'generic-api-key', path: 'tests/runtime/unit/docker-workspace.test.ts', line: 849, commit: '' }], shipped);
   assert.deepEqual(
     nearby.map(item => item.line),
-    [848],
+    [849],
     'a nearby unlisted finding still fails',
   );
 });

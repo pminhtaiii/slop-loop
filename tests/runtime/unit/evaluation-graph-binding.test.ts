@@ -1326,3 +1326,239 @@ test('post-bind INCOMPLETE releases a custom run working copy when owner reload 
     }
   }
 });
+
+test('clarification end fires onClarificationEndAccepted before grading and runs onTerminal only after final-tree checks', async () => {
+  const fixture = await controlledGeneratedPlanFixture({
+    taskState: { evidenceRefs: ['src/calculator.py'] },
+    firstResponse: {
+      proposalId: 'bind-clarification-order-ask',
+      content: JSON.stringify({
+        kind: 'request-info',
+        proposalId: 'bind-clarification-order-ask',
+        questions: [{ questionId: 'q-denominator', text: 'What should zero division return?' }],
+        evidenceRefs: [],
+      }),
+    },
+  });
+  const env = createCatalogProfile([{ caseId: 'C02', initialRevisionDigest: fixture.task.initialRevisionDigest }]);
+  const bundle = prepareCaseBundle(fixture, env.identity);
+  const events: string[] = [];
+  let released = false;
+  let armed = false;
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(r => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const gradeEntered = deferred();
+  const releaseGrade = deferred();
+  const recheckEntered = deferred();
+  const releaseRecheck = deferred();
+  const baseBinding: EvaluationGraphReportBinding = {
+    profileDigest: env.profile.profileDigest,
+    configDigest: env.profile.configDigest,
+    pricingDigest: env.profile.pricingDigest,
+    adapterVersions: env.profile.adapterVersions,
+    requestedModel: env.profile.model,
+    timestamp: '2026-11-29T00:00:00.000Z',
+  };
+  const stubEvidence: NonNullable<EvaluationGraphReportBinding['workflowEvidence']> = {
+    grader: {
+      grade: async (caseId, gradeInput) => {
+        events.push(`grade:released=${released}`);
+        const parsed =
+          typeof gradeInput === 'object' && gradeInput !== null
+            ? (gradeInput as {
+                readonly snapshot?: { readonly snapshotId: string; readonly digest: string } | undefined;
+                readonly evidence?: { readonly digest: string } | undefined;
+              })
+            : undefined;
+        if (parsed?.snapshot && parsed?.evidence) {
+          if (armed) {
+            gradeEntered.resolve();
+            await releaseGrade.promise;
+          }
+          return {
+            caseId: caseId === 'C02' ? 'C02' : null,
+            criterionId: 'crit-c02',
+            grade: 'pass',
+            reason: 'criteria-satisfied',
+            evidenceIds: ['criterion:crit-c02'],
+            snapshot: parsed.snapshot,
+            evidenceDigest: parsed.evidence.digest,
+            criteriaDigest: `sha256:${digest('criteria')}`,
+            limitations: ['stub'],
+          };
+        }
+        return {
+          caseId: caseId === 'C02' ? 'C02' : null,
+          criterionId: null,
+          grade: 'not-run',
+          reason: 'private-grading',
+          evidenceIds: [],
+          snapshot: null,
+          evidenceDigest: null,
+          criteriaDigest: `sha256:${digest('criteria')}`,
+          limitations: ['stub'],
+        };
+      },
+    },
+    finalTree: {
+      freezeFinalTree: binding => {
+        events.push(`freezeFinalTree:released=${released}`);
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [{ path: 'tests/test_calculator.py', content: 'def test_divide(): pass\n' }] };
+      },
+      recheckCurrentFinalTree: async binding => {
+        events.push(`recheckCurrentFinalTree:released=${released}`);
+        if (armed) {
+          recheckEntered.resolve();
+          await releaseRecheck.promise;
+        }
+        return { ...binding, snapshotId: 'snap-order', complete: true, files: [{ path: 'tests/test_calculator.py', content: 'def test_divide(): pass\n' }] };
+      },
+    },
+  };
+  const ownerDirections = new Map<string, Readonly<{ receipt: ServiceControlReceipt; taskVersion: number }>>();
+  try {
+    const graph = createUC03EvaluationGraph({
+      catalogRoutes: new Map([
+        [
+          'C02',
+          {
+            entry: env.catalog[0],
+            readiness: throwingStartupReadiness(env.identity, []),
+            coderBudget: { maxModelCalls: 8, maxActiveMs: 60_000, maxRepairs: 2, maxReplans: 3 },
+            expectedWait: 'waiting-info',
+            workflowReport: baseBinding,
+            resolveTask: () => fixture.task,
+            bindCase: () => ({ ok: true, ...bundle, workflowEvidence: stubEvidence }),
+            resolveDirection: () => undefined,
+            async resolveClarificationEnd(input) {
+              const current = await fixture.statePort.loadTask(fixture.task.taskId);
+              const stored = input.direction ? ownerDirections.get(input.direction.receiptRef) : undefined;
+              if (!current || !stored || !input.direction || stored.taskVersion !== current.stateVersion || current.node !== 'NeedsInfo') return undefined;
+              return {
+                receiptRef: input.direction.receiptRef,
+                controlVersion: input.direction.controlVersion,
+                taskId: current.taskId,
+                runId: current.runId,
+                workspaceId: current.workspaceId,
+                stateVersion: current.stateVersion,
+              };
+            },
+            onClarificationEndAccepted: () => {
+              events.push(`onClarificationEndAccepted:released=${released}`);
+            },
+            onTerminal: () => {
+              released = true;
+              events.push('onTerminal:released=true');
+            },
+          },
+        ],
+      ]),
+    });
+    let seq = 0;
+    const service = createEvaluationService({
+      profile: env.profile,
+      catalog: env.catalog,
+      repositoryIds: [fixture.task.repositoryId],
+      checkSetIds: ['checks-configured'],
+      control: {
+        async issue(input) {
+          const receipt = Object.freeze({ receiptRef: `ctrl-order-${++seq}`, kind: input.kind, taskId: fixture.task.taskId, controlVersion: input.expectedControlVersion + 1 });
+          ownerDirections.set(receipt.receiptRef, { receipt, taskVersion: input.expectedTaskVersion });
+          return receipt;
+        },
+      },
+      graph,
+      ids: () => 'exp-order-1',
+    });
+
+    const started = await service.startExperiment({
+      source: { kind: 'catalog', caseIds: ['C02'] },
+      profileId: env.profile.profileId,
+      idempotencyKey: 'order-start',
+    });
+    assert.ok(started.ok);
+    assert.equal(started.value.experiment.status, 'waiting-info');
+    events.length = 0;
+    armed = true;
+    const owner = await fixture.statePort.loadTask(fixture.task.taskId);
+    assert.ok(owner);
+    const dir = await service.issueDirection({
+      id: started.value.experiment.id,
+      expectedTaskVersion: owner.stateVersion,
+      expectedControlVersion: 0,
+      kind: 'end',
+      idempotencyKey: 'order-dir',
+    });
+    assert.ok(dir.ok && 'receiptRef' in dir.value.receipt);
+    let endedPromise: ReturnType<typeof service.continueExperiment> | undefined;
+    try {
+      endedPromise = service.continueExperiment({
+        id: started.value.experiment.id,
+        expectedVersion: dir.value.experiment.version,
+        directionRef: dir.value.receipt.receiptRef,
+        idempotencyKey: 'order-cont',
+      });
+      const gradeRace = await Promise.race([
+        gradeEntered.promise.then(() => ({ status: 'entered' as const })),
+        endedPromise.then(
+          result => ({ status: 'completed' as const, result }),
+          error => ({ status: 'rejected' as const, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
+        ),
+      ]);
+      if (gradeRace.status !== 'entered') {
+        assert.fail(`expected grade to be entered before continuation completed, got ${JSON.stringify(gradeRace)}`);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(released, false, 'onTerminal must not run while grade is still in flight');
+      assert.equal(
+        events.some(event => event.startsWith('onTerminal:')),
+        false,
+      );
+      releaseGrade.resolve();
+
+      const recheckRace = await Promise.race([
+        recheckEntered.promise.then(() => ({ status: 'entered' as const })),
+        endedPromise.then(
+          result => ({ status: 'completed' as const, result }),
+          error => ({ status: 'rejected' as const, error: error instanceof Error ? (error.stack ?? error.message) : String(error) }),
+        ),
+      ]);
+      if (recheckRace.status !== 'entered') {
+        assert.fail(`expected recheckCurrentFinalTree to be entered before continuation completed, got ${JSON.stringify(recheckRace)}`);
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(released, false, 'onTerminal must not run while recheckCurrentFinalTree is still in flight');
+      assert.equal(
+        events.some(event => event.startsWith('onTerminal:')),
+        false,
+      );
+      releaseRecheck.resolve();
+
+      const ended = await endedPromise;
+      assert.ok(ended.ok);
+      assert.equal(ended.value.experiment.status, 'incomplete');
+      assert.ok(events.includes('onClarificationEndAccepted:released=false'));
+      assert.ok(events.includes('freezeFinalTree:released=false'), `expected freezeFinalTree to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('grade:released=false'), `expected grade to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('recheckCurrentFinalTree:released=false'), `expected recheckCurrentFinalTree to run before release, got: ${JSON.stringify(events)}`);
+      assert.ok(events.includes('onTerminal:released=true'));
+      const idxEnd = events.indexOf('onClarificationEndAccepted:released=false');
+      const idxFreeze = events.indexOf('freezeFinalTree:released=false');
+      const idxGrade = events.indexOf('grade:released=false');
+      const idxRecheck = events.indexOf('recheckCurrentFinalTree:released=false');
+      const idxTerminal = events.indexOf('onTerminal:released=true');
+      assert.ok(idxEnd < idxFreeze && idxFreeze < idxGrade && idxGrade < idxRecheck && idxRecheck < idxTerminal, `unexpected event order: ${JSON.stringify(events)}`);
+    } finally {
+      releaseGrade.resolve();
+      releaseRecheck.resolve();
+      if (endedPromise) await Promise.allSettled([endedPromise]);
+    }
+  } finally {
+    await rm(env.files, { recursive: true, force: true });
+  }
+});

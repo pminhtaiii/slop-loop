@@ -19,6 +19,7 @@ export class DockerWorkspaceManager {
   private readonly canonicalVolumes = new Map<string, { readonly repoVolumeId: string; readonly scratchVolumeId: string }>();
   private readonly canonicalRevisions = new Map<string, string>();
   private readonly activeViews = new Map<string, CommandView>();
+  private readonly issuedViewIds = new Map<string, Set<string>>();
   private readonly activeWriterLeases = new Map<string, WorkspaceLease>();
   private readonly activeReaderLeases = new Map<string, Set<WorkspaceLease>>();
   private readonly leaseWaiters = new Map<string, (() => void)[]>();
@@ -311,18 +312,24 @@ export class DockerWorkspaceManager {
     this.invalidateViews(workspaceId);
   }
 
-  /** Releases failed setup, including a partially allocated pair of canonical volumes. */
+  /** Releases failed setup or terminal workspaces, including repo, scratch, and command-view volumes. */
   async releaseWorkspace(taskId: string, workspaceId: string): Promise<void> {
     this.invalidateViews(workspaceId);
     this.workspaces.delete(workspaceId);
     this.canonicalVolumes.delete(workspaceId);
     this.canonicalRevisions.delete(workspaceId);
-    const volumes = computeWorkspaceVolumeIds(taskId, workspaceId);
+    const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(taskId, workspaceId);
+    const trackedViews = this.issuedViewIds.get(workspaceId);
+    const controllerViews = this.controller.getWorkspaceViewVolumes?.(workspaceId) ?? [];
+    const volumes = new Set([repoVolumeId, scratchVolumeId, ...(trackedViews ?? []), ...controllerViews]);
+    const checkExists = (volume: string) => (this.controller.hasVolumeStrict ? this.controller.hasVolumeStrict(volume) : this.controller.hasVolume(volume));
     const results = await Promise.allSettled(
-      Object.values(volumes).map(async volume => {
-        if (await this.controller.hasVolume(volume)) await this.controller.removeVolume(volume);
+      [...volumes].map(async volume => {
+        if (await checkExists(volume)) await this.controller.removeVolume(volume);
+        trackedViews?.delete(volume);
       }),
     );
+    if (trackedViews && trackedViews.size === 0) this.issuedViewIds.delete(workspaceId);
     if (results.some(result => result.status === 'rejected')) throw new Error('WORKSPACE_RELEASE_FAILED');
   }
 
@@ -352,7 +359,15 @@ export class DockerWorkspaceManager {
       getCanonicalRevision: workspaceId => this.getCanonicalRevision(workspaceId),
       acquireReadLease: (workspaceId, expectedRevision) => this.acquireReadLease(workspaceId, expectedRevision),
       invalidateViews: workspaceId => this.invalidateViews(workspaceId),
-      publishView: (workspaceId, view) => this.activeViews.set(workspaceId, view),
+      publishView: (workspaceId, view) => {
+        let views = this.issuedViewIds.get(workspaceId);
+        if (!views) {
+          views = new Set();
+          this.issuedViewIds.set(workspaceId, views);
+        }
+        views.add(view.viewId);
+        this.activeViews.set(workspaceId, view);
+      },
     });
   }
 }

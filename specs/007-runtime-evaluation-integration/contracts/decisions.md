@@ -159,3 +159,11 @@ Provenance: one user's delegated UC-05 lane authority, consistent with the 2026-
 - Trong Tan (UC-05 owner): "So you need my agreement right, yeah T019 seems good". Zalo, 2026-11-28 11:10.
 
 Provenance: relayed by the user. No message link, signature or GitHub statement under either teammate's own account is on file. Both statements endorse T019 as a whole and list no surfaces; the surfaces are those recorded in the 2026-11-04 entry above, which is unchanged. Together with Tai's 2026-11-04 attestation, these meet T019's re-check condition, and T019 is checked. G-OWNERS still lacks pinned delivery revisions and real owner implementations. No provider call, container execution, owner delivery, restart, full-suite or merge authority follows from this entry.
+
+**Feature 007 closeout release — 2026-11-29.** After #313 merged (`7f3afe8e`) and the live run confirmed #286 and the custom route, the user directed "okay finish off the remaining tasks for feature 007 first" (Asia/Bangkok). This releases three items:
+
+1. #311: release workspace volumes on terminal runs, per [real-tier contract](real-tier.md) §(l) rule 1.
+2. #314: grade an operator-ended C02 before releasing it, per §(l) rules 2–3. Asked to choose, the user selected "Keep pass": an operator end after a valid clarification stop keeps the clarification grade.
+3. T031: the correction-evidence and remaining-gates handoff.
+
+Provenance: one user's delegated direction. T019 was later checked on three owner statements (entry above); G-OWNERS still lacks pinned owner deliveries and real owner implementations. This releases no G-RESTART, full-suite, real-isolation or merge authority.

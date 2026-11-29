@@ -113,7 +113,11 @@ export interface DockerLifecycleController {
   readonly provenance: 'mock' | 'real';
   createVolume(volumeId: string): Promise<void>;
   hasVolume(volumeId: string): Promise<boolean>;
+  /** Strictly distinguishes confirmed absence from inspect failures for terminal release retryability. */
+  hasVolumeStrict?(volumeId: string): Promise<boolean>;
   removeVolume(volumeId: string): Promise<void>;
+  /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
+  getWorkspaceViewVolumes?(workspaceId: string): readonly string[];
   getCanonicalSnapshot?(workspaceId: string): Promise<CanonicalRepositorySnapshot>;
   materializeView?(params: MaterializeViewParams): Promise<void>;
   executeContainer?(plan: DockerContainerPlan): Promise<ContainerExecutionOutput>;

@@ -50,8 +50,8 @@ export async function mirrorRealTierWorkspace(assembly: RealTierAssembly, ids: S
 
 const initializing = new WeakMap<RealTierAssembly['workspaceManager'], Map<string, Promise<void>>>();
 
-/** Rebinds resume without filling twice; failed initial fills release their entire allocation. */
-export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, filesystem: WorkspaceFilesystemPort, revision: string, maxFileBytes: number): Promise<void> {
+/** Rebinds resume without filling twice; failed initial fills release their entire allocation. Returns true only when this call initialized the workspace. */
+export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, filesystem: WorkspaceFilesystemPort, revision: string, maxFileBytes: number): Promise<boolean> {
   const profile = dockerProfileOf(assembly.profile);
   if ('status' in profile) throw new Error('MIRROR_PROFILE_INVALID');
   const manager = assembly.workspaceManager;
@@ -64,7 +64,7 @@ export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: See
     if (existing.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISMATCH');
     await assembly.workspaceManager.resumeWorkspace({ workspace: existing, profile, expectedRevisionDigest: revision });
     if ((await hostRevision(filesystem, controlOf(assembly))) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
-    return;
+    return false;
   }
   const initialize = async (): Promise<void> => {
     try {
@@ -82,4 +82,5 @@ export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: See
   } finally {
     fills.delete(ids.workspaceId);
   }
+  return true;
 }

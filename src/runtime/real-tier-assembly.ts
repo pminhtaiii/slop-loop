@@ -54,6 +54,7 @@ export interface RealTierDependencies {
   readonly components?: Partial<RealTierComponents> | undefined;
   readonly operatorIo?: OperatorIo | undefined;
   readonly graderCapability?: GraderCapability | undefined;
+  readonly removeWorkingCopy?: ((root: string) => void) | undefined;
 }
 
 /** Safe, allowlisted projection of the pinned identity (contract §(i)); validated by the CLI in T060. */

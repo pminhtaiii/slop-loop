@@ -77,9 +77,9 @@ export interface UC03EvaluationGraphRoute {
   readonly resolveClarificationResume?: ((input: ClarificationResumeResolutionInput) => ClarificationResumeReceipt | undefined | Promise<ClarificationResumeReceipt | undefined>) | undefined;
   /** Resolves current owner control/state for ending an unresolved NeedsInfo wait without resuming the graph. */
   readonly resolveClarificationEnd?: ((input: EvaluationDirectionResolutionInput) => ClarificationEndReceipt | undefined | Promise<ClarificationEndReceipt | undefined>) | undefined;
-  /** Runs terminal host effects only after the NeedsInfo end receipt is accepted. */
+  /** Marks the host session terminal after the NeedsInfo end receipt is accepted without releasing resources before grading. */
   readonly onClarificationEndAccepted?: ((experimentId: string) => void) | undefined;
-  /** Runs terminal host cleanup after a terminal graph result (when no grader hooks run). */
+  /** Runs terminal host cleanup after a terminal graph result and any report grading complete. */
   readonly onTerminal?: ((experimentId: string) => void | Promise<void>) | undefined;
   /** Host-only report identity and optional controlled grader wiring; never accepted from service input. */
   readonly workflowReport?: EvaluationGraphReportBinding | undefined;
@@ -309,7 +309,6 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
         const graphResult =
           endedNeedsInfo ??
           (readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState));
-        terminal = graphResult.outcome !== 'pending-approval' && graphResult.outcome !== 'needs-info';
         const state = graphResult.executionEvidence?.finalState ?? graphResult.state;
         const reportBinding = reportBindings.get(route);
         const workflowEvidence = session.workflowEvidence ?? reportBinding?.workflowEvidence;
@@ -330,6 +329,7 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
                 mode: readiness.status === 'ready' ? 'real' : 'mock',
               })
             : undefined;
+        terminal = graphResult.outcome !== 'pending-approval' && graphResult.outcome !== 'needs-info';
         const milestones = projectMilestones(graphResult.milestones);
         return {
           outcome: graphResult.outcome,
