@@ -228,6 +228,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     // materialization is replaced rather than written over (WRITE_SCRIPT never deletes files).
     if (await this.hasVolume(view.viewId)) await this.removeVolume(view.viewId);
     await this.createVolume(view.viewId);
+    // Owned before the write, so a failed write leaves the volume where release and cleanup find it.
+    this.volumeOwners.set(view.viewId, view.workspaceId);
+    this.supersededVolumes.add(view.viewId);
     const limits = this.trustedProfile.limits;
     const result = await this.spawnProcess(
       'docker',
