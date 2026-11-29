@@ -58,7 +58,7 @@ T025, T026 and the dependent T027–T031 paths are extended by these amendments 
 |---|---|---|
 | G-PLAN | Automated validation + independent Standards/Architecture and Testability/Edge Cases; no open P0/P1 | Design quality only |
 | G-AUTH | Explicit exact implementation batch release | T001–T011 (2026-11-01), T012–T018 (2026-11-04), T020–T034 (2026-11-04), T011 live CLI (2026-11-24, PR #263), and T014 real two-attempt comparison / T055 closeout (2026-11-25), and T039 source/controlled (2026-11-28) released as recorded above/below; T019 agreement recorded; T039 accepted (#306) and T017 accepted by user approval with custom-bug and #286 carried forward (2026-11-28); T018 closed after review (2026-11-28); T031 and G-RESTART remain unaccepted |
-| G-OWNERS | Tai/Thanh Tan/Trong Tan confirm exact v0.2 production capabilities, evidence writer, atomic accounting, approval presentation/continuation and public seams; pinned delivery revisions | Surfaces and public seams agreed at T019 by single attested signoff; pinned delivery revisions, real implementations and independent per-owner signatures still absent, so real composition is unestablished |
+| G-OWNERS | Tai/Thanh Tan/Trong Tan confirm exact v0.2 production capabilities, evidence writer, atomic accounting, approval presentation/continuation and public seams; pinned delivery revisions | Surfaces and public seams agreed at T019: Tai's 2026-11-04 attestation, plus Thanh Tan's and Trong Tan's 2026-11-28 statements relayed by the user (2026-11-29 entry). Pinned delivery revisions and real implementations are still absent, so real composition is unestablished |
 | G-ROUTE | Fresh evidence closes relevant UC-03 T026/T066 recorded gaps; old ledgers own acceptance | Real route/reused claims |
 | G-PROFILE | Operator credentials/config, conservative billable/pricing bounds, image/platform/limits, protected artifact profile and conforming adapters | Corresponding real operations |
 | G-ISOLATION | UC-03 T024 actual hostile-pytest/view/secret/network/resource/sentinel proof on exact profile/controller | Real repository execution/mutation |
@@ -152,3 +152,10 @@ Provenance: one user's delegated direction, not Thanh Tan's or Trong Tan's deliv
 - Because the cap is now higher, a profile with a deadline between 2,000 and 15,000 ms now validates; one above 15,000 is still refused.
 
 Provenance: one user's delegated UC-05 lane authority, consistent with the 2026-11-14 delegated owner-lane direction. It is not Trong Tan's delivery or signature; G-OWNERS stays single-attested, and the UC-05 ledger keeps owning its own acceptance.
+
+**T019 teammate statements — 2026-11-29.** The user reported that both teammates agreed with T019 and, asked how to record it, pasted their messages (Asia/Bangkok). The statements, quoted verbatim:
+
+- Thanh Tan (UC-04 owner): "Yeah I feel like T019 is good, no need to concern about it". Zalo, 2026-11-28 11:05.
+- Trong Tan (UC-05 owner): "So you need my agreement right, yeah T019 seems good". Zalo, 2026-11-28 11:10.
+
+Provenance: relayed by the user. No message link, signature or GitHub statement under either teammate's own account is on file. Both statements endorse T019 as a whole and list no surfaces; the surfaces are those recorded in the 2026-11-04 entry above, which is unchanged. Together with Tai's 2026-11-04 attestation, these meet T019's re-check condition, and T019 is checked. G-OWNERS still lacks pinned delivery revisions and real owner implementations. No provider call, container execution, owner delivery, restart, full-suite or merge authority follows from this entry.
