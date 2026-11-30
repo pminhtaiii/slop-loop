@@ -192,12 +192,20 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
 
 ## Phase 6: Integration, Evaluation & Cross-Cutting Concerns
 
-- [ ] T026 Wire the gated LangGraph route and thin entry point in src/uc03/graph.ts and src/cli/uc03.ts.
+- [X] T026 Wire the gated LangGraph route and thin entry point in src/uc03/graph.ts and src/cli/uc03.ts.
   - **Owner**: Tai / workflow integrator.
   - **Dependencies**: T013, T014, T018, T022, T023.
   - **Owned Paths**: src/uc03/graph.ts; src/cli/uc03.ts; tests/runtime/unit/uc03-graph.test.ts.
   - **Acceptance Checks**: Test-first full route with T004 mocks covers success, pending/feedback, repair/replan, verification/review and honest delivery. Validate restored state and typed outcomes. Production adapter path refuses mock dependencies and real dispatch until accepted real components are supplied; no unrestricted host IO. Mock route pass is development evidence only.
   - **Current Evidence (2026-10-27)**: The original positive-route regression now reaches returned COMPLETED and persisted Deliver using fresh explicit post-patch approval and immutable patch ancestry. Source/emitted graph, authority, provider and conformance suites pass 165/165; independent correction Spec/Standards R2 reviews have no blockers. Replan baseline/renewed approval, STD-R3-002 post-review accounting and SPEC-R3-001 subset-repair cumulative-diff gaps remain open. T026 stays unchecked; full publication/CI and real acceptance remain separate.
+  - **Verification Evidence (2026-11-30)**: The independent merger accepted the controlled-tier closure at `bce712e6` (ticket #321).
+    - The three 2026-10-27 gaps were already fixed upstream in `replan.ts`, `graph-feedback.ts`, `graph-review.ts`, `graph-completion.ts` and `graph-completion-paths.ts`, so no source change was needed. The worker appended one full-route witness for each to `tests/runtime/unit/uc03-graph.test.ts`:
+      1. A swapped baseline is refused; replan moves to plan version 2 and asks for approval again.
+      2. Budget ledgers on entering Repair match those right after the findings, with one reviewer dispatch per pass.
+      3. A repair that touches a subset of paths still completes with the cumulative changed paths.
+    - `node --test tests/runtime/unit/uc03-graph.test.ts` passes 35/35. The route regression suites pass 19/19, plus one placeholder skip whose rows run in `uc03-graph-gaps-subset-repair.test.ts`. `tsc --noEmit` and eslint exit 0.
+    - The merger judged the CLI's `node:fs` use bounded: it touches only the operator-named task, config and output files.
+    - Mock route evidence only; no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T026-verdict.md`.
 
 - [X] T027 [P] Build one-command evaluation and comparison in eval/uc03/runner.ts and eval/uc03/compare.ts.
   - **Owner**: Tai / evaluation infrastructure (shared foundation).
