@@ -1923,3 +1923,354 @@ test('ordinary task identifiers remain data while actual protected tokens refuse
     assert.equal(containsProtectedContent(`task-independent ${secret}`), true);
   }
 });
+
+// ----------------------------------------------------------------------------
+// 10. T008 Closeout Boundary Regressions (HostModelPort & HostModelPortV02)
+// ----------------------------------------------------------------------------
+
+test('HostModelPort and HostModelPortV02: invalid proposal actions cannot dispatch tools while preserving/settling valid observedUsage', async () => {
+  const invalidActionResponse = {
+    proposal: {
+      proposalId: 'prop-invalid-action-001',
+      content: 'Attempt shell execution',
+      actions: [
+        {
+          actionId: 'act-shell-001',
+          kind: 'run_command',
+          executable: 'sh -c rm',
+          argv: ['-rf', '/'],
+          workingDirectory: 'tests',
+        },
+      ],
+    },
+    observedUsage: {
+      inputTokens: 120,
+      outputTokens: 40,
+      billableTokens: 160,
+      costUsd: 0.004,
+    },
+  };
+
+  const v1 = createValidSetup();
+  v1.transport.response = invalidActionResponse;
+  const v1Result = await v1.port.propose(v1.state, v1.evidence, v1.request);
+  assert.equal(v1.transport.callCount, 1);
+  assert.equal(v1Result.outcome, 'invalid');
+  if (v1Result.outcome === 'invalid') {
+    assert.ok(v1Result.errors.length > 0);
+    assert.equal(v1Result.observedUsage?.billableTokens, 160);
+  }
+
+  const v2 = createValidV02Setup({ requestId: 'req-invalid-action-v02' });
+  v2.transport.response = invalidActionResponse;
+  const v2Result = await v2.port.propose(v2.state, v2.evidence, v2.request, v2.context);
+  assert.equal(v2.transport.callCount, 1);
+  assert.equal(v2Result.outcome, 'invalid');
+  assert.equal(v2Result.observedUsage?.billableTokens, 160);
+  const journal = v2.statePort.getJournalSnapshot();
+  assert.equal(journal.outcomes.length, 1);
+  assert.equal(journal.outcomes[0]?.outcome, 'observed');
+  assert.equal(journal.activeClaimId, null);
+  const persisted = await v2.statePort.loadTask(v2.state.taskId);
+  assert.equal(persisted?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens')?.consumed, 160);
+  assert.equal(persisted?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost')?.consumed, 0.004);
+});
+
+test('HostModelPortV02: transport-reported invalid outcome with observedUsage settles billable usage once', async () => {
+  const s = createValidV02Setup({ requestId: 'req-transport-invalid-usage-001' });
+  s.transport.response = {
+    outcome: 'invalid',
+    errors: [{ path: 'stop_reason', code: 'TOOL_CALL_FORBIDDEN', message: 'Provider requested an unsupported tool call' }],
+    observedUsage: {
+      inputTokens: 80,
+      outputTokens: 20,
+      billableTokens: 100,
+      costUsd: 0.002,
+    },
+  };
+
+  const result = await s.port.propose(s.state, s.evidence, s.request, s.context);
+  assert.equal(s.transport.callCount, 1);
+  assert.equal(result.outcome, 'invalid');
+  assert.equal(result.observedUsage?.billableTokens, 100);
+  const journal = s.statePort.getJournalSnapshot();
+  assert.equal(journal.outcomes.length, 1);
+  assert.equal(journal.outcomes[0]?.outcome, 'observed');
+  const persisted = await s.statePort.loadTask(s.state.taskId);
+  for (const scope of ['task', 'run'] as const) {
+    const tokens = persisted?.budgetLedgers?.find(l => l.scope === scope && l.kind === 'tokens');
+    const cost = persisted?.budgetLedgers?.find(l => l.scope === scope && l.kind === 'cost');
+    assert.equal(tokens?.consumed, 100);
+    assert.equal(tokens?.reservations.length, 0);
+    assert.equal(cost?.consumed, 0.002);
+    assert.equal(cost?.reservations.length, 0);
+  }
+});
+
+test('HostModelPort: host providerConfig enforces modelId, configId, and pricingPolicyId and stays on host', async () => {
+  for (const field of ['modelId', 'configId', 'pricingPolicyId'] as const) {
+    const { transport, state, evidence, request, context } = createValidSetup();
+    const port = new HostModelPort({
+      transport,
+      admissionLoader: async () => context,
+      providerConfig: {
+        providerId: request.providerId,
+        modelId: request.modelId,
+        configId: request.configId,
+        pricingPolicyId: request.pricingPolicyId,
+        [field]: `host-other-${field}`,
+      },
+    });
+    const result = await port.propose(state, evidence, request);
+    assert.equal(transport.callCount, 0, `Transport must NOT be called on ${field} mismatch`);
+    assert.equal(result.outcome, 'invalid');
+  }
+
+  const valid = createValidSetup();
+  const observed = await valid.port.propose(valid.state, valid.evidence, valid.request);
+  assert.equal(observed.outcome, 'observed');
+  assert.ok(valid.transport.lastPayload);
+  assert.equal('providerConfig' in valid.transport.lastPayload, false);
+  assert.equal('apiKey' in valid.transport.lastPayload, false);
+  assert.equal('endpoint' in valid.transport.lastPayload, false);
+  assert.equal('providerConfig' in observed, false);
+});
+
+test('HostModelPort: enforces finite timeoutMs and output/cost caps on request and observedUsage', async () => {
+  const zeroTimeout = createValidSetup();
+  const zeroTimeoutRes = await zeroTimeout.port.propose(zeroTimeout.state, zeroTimeout.evidence, { ...zeroTimeout.request, timeoutMs: 0 });
+  assert.equal(zeroTimeout.transport.callCount, 0);
+  assert.equal(zeroTimeoutRes.outcome, 'invalid');
+
+  const negativeCost = createValidSetup();
+  const negativeCostRes = await negativeCost.port.propose(negativeCost.state, negativeCost.evidence, { ...negativeCost.request, maxCostUsd: -0.01 });
+  assert.equal(negativeCost.transport.callCount, 0);
+  assert.equal(negativeCostRes.outcome, 'invalid');
+
+  const overOutput = createValidSetup();
+  overOutput.transport.response = {
+    proposal: { proposalId: 'prop-over-output', content: 'ok' },
+    observedUsage: { inputTokens: 100, outputTokens: overOutput.request.maxOutputTokens + 1, costUsd: 0.001 },
+  };
+  const overOutputRes = await overOutput.port.propose(overOutput.state, overOutput.evidence, overOutput.request);
+  assert.equal(overOutput.transport.callCount, 1);
+  assert.equal(overOutputRes.outcome, 'invalid');
+
+  const overCost = createValidSetup();
+  overCost.transport.response = {
+    proposal: { proposalId: 'prop-over-cost', content: 'ok' },
+    observedUsage: { inputTokens: 100, outputTokens: 50, costUsd: overCost.request.maxCostUsd + 0.01 },
+  };
+  const overCostRes = await overCost.port.propose(overCost.state, overCost.evidence, overCost.request);
+  assert.equal(overCost.transport.callCount, 1);
+  assert.equal(overCostRes.outcome, 'invalid');
+});
+
+test('HostModelPort: ZERO dispatch on missing, inconsistent, or telemetry-estimate budgets and partial reservations', async () => {
+  const runCase = async (buildContext: (request: ProviderRequest) => ReturnType<typeof createFixtureAdmissionContext>['context'], expectedPattern: RegExp) => {
+    const transport = new StubTransport();
+    const state = createFixtureTaskState();
+    const evidence = [createFixtureSourceEvidence({ revisionDigest: state.repositoryRevisionDigest })];
+    const contextDigest = computeContextDigest(state, evidence);
+    const request = createFixtureProviderRequest({ contextDigest });
+    const admissionContext = buildContext(request);
+    const port = new HostModelPort({
+      transport,
+      admissionLoader: async () => admissionContext,
+    });
+    const result = await port.propose(state, evidence, request);
+    assert.equal(transport.callCount, 0);
+    assert.equal(result.outcome, 'denied');
+    if (result.outcome === 'denied') {
+      assert.match(result.reason, expectedPattern);
+    }
+  };
+
+  await runCase(req => {
+    const { context } = createFixtureAdmissionContext({ request: req });
+    const withoutBundle = { ...context };
+    Reflect.deleteProperty(withoutBundle, 'reservationBundle');
+    return withoutBundle;
+  }, /ABSENT_RESERVATION_BUNDLE/);
+
+  await runCase(req => {
+    const { context } = createFixtureAdmissionContext({ request: req });
+    return { ...context, ledgers: context.ledgers.filter(l => !(l.scope === 'run' && l.kind === 'cost')), ledgerIdentities: context.ledgerIdentities.slice(0, 3) };
+  }, /LEDGER_NOT_FOUND/);
+
+  await runCase(req => {
+    const { context } = createFixtureAdmissionContext({ request: req });
+    return { ...context, ledgers: context.ledgers.map(l => ({ ...l, configurationId: 'inconsistent-config-v9' })) };
+  }, /LEDGER_CONFIG_MISMATCH/);
+
+  await runCase(req => createFixtureAdmissionContext({ request: req, taskAccountingStatus: 'unknown' }).context, /UNTRUSTED_DISPATCH_AUTHORIZATION/);
+  await runCase(req => createFixtureAdmissionContext({ request: req, isTelemetryEstimate: true }).context, /TELEMETRY_ESTIMATE_CANNOT_AUTHORIZE/);
+  await runCase(req => createFixtureAdmissionContext({ request: req, omitTaskTokenRes: true }).context, /PARTIAL_RESERVATION/);
+  await runCase(req => createFixtureAdmissionContext({ request: req, omitTaskCostRes: true }).context, /PARTIAL_RESERVATION/);
+  await runCase(req => createFixtureAdmissionContext({ request: req, omitRunTokenRes: true }).context, /PARTIAL_RESERVATION/);
+});
+
+test('HostModelPortV02: ZERO dispatch on missing budget ledger, partial budgetRefs, and exhausted task budget under new runId', async () => {
+  const missingLedgerSetup = createValidV02Setup({ requestId: 'req-missing-ledger-v02' });
+  const remainingLedgers = missingLedgerSetup.statePort.getUnderlying().getLedgers().filter(l => !(l.scope === 'run' && l.kind === 'cost'));
+  const missingLedgerStatePort = new MemoryStatePortV02({
+    initialTaskState: { ...missingLedgerSetup.state, budgetLedgers: remainingLedgers },
+    initialAuthorityRef: missingLedgerSetup.authority,
+    initialControlVersion: missingLedgerSetup.context.expectedControlVersion,
+    initialEpoch: missingLedgerSetup.context.expectedEpoch,
+  });
+  const missingLedgerPort = new HostModelPortV02({
+    ...missingLedgerSetup.port.options,
+    statePort: missingLedgerStatePort,
+  });
+  const missingRes = await missingLedgerPort.propose(missingLedgerSetup.state, missingLedgerSetup.evidence, missingLedgerSetup.request, missingLedgerSetup.context);
+  assert.equal(missingLedgerSetup.transport.callCount, 0);
+  assert.equal(missingRes.outcome, 'denied');
+  assert.equal(missingLedgerStatePort.getJournalSnapshot().attempts.length, 0);
+
+  const partialSetup = createValidV02Setup({ requestId: 'req-partial-refs-v02' });
+  const partialContext: ProviderAdmissionContextV02 = {
+    ...partialSetup.context,
+    budgetRefs: partialSetup.context.budgetRefs.slice(0, 3),
+  };
+  const partialLedgersBefore = partialSetup.statePort.getUnderlying().getLedgers();
+  const partialRes = await partialSetup.port.propose(partialSetup.state, partialSetup.evidence, partialSetup.request, partialContext);
+  assert.equal(partialSetup.transport.callCount, 0);
+  assert.equal(partialRes.outcome, 'denied');
+  assert.deepEqual(partialSetup.statePort.getUnderlying().getLedgers(), partialLedgersBefore);
+
+  const base = createValidV02Setup({ requestId: 'req-new-run-exhausted-task' });
+  const taskExhaustedLedgers = (base.state.budgetLedgers ?? []).map(ledger => {
+    if (ledger.scope === 'task' && ledger.kind === 'tokens') {
+      return { ...ledger, consumed: ledger.limit, reservations: [] };
+    }
+    return { ...ledger, consumed: 0, reservations: [] };
+  });
+  const newRunState: TaskState = {
+    ...base.state,
+    runId: 'run-replenish-attempt-002',
+    budgetLedgers: taskExhaustedLedgers,
+  };
+  const newRunDigest = computeContextDigest(newRunState, base.evidence);
+  const newRunRequest = createTestProviderRequest({
+    providerRequestId: 'req-new-run-exhausted-task-002',
+    taskId: newRunState.taskId,
+    runId: newRunState.runId,
+    role: 'coder',
+    contextDigest: newRunDigest,
+  });
+  const newRunContext = createTestProviderAdmissionContextV02({
+    taskId: newRunState.taskId,
+    runId: newRunState.runId,
+    planApplicability: 'approved-plan',
+    providerRequest: newRunRequest,
+  });
+  const newRunStatePort = new MemoryStatePortV02({
+    initialTaskState: newRunState,
+    initialAuthorityRef: authorityForV02(newRunContext),
+    initialControlVersion: newRunContext.expectedControlVersion,
+    initialEpoch: newRunContext.expectedEpoch,
+  });
+  const newRunTransport = new StubTransport();
+  const newRunPort = new HostModelPortV02({
+    ...base.port.options,
+    transport: newRunTransport,
+    statePort: newRunStatePort,
+  });
+  const newRunRes = await newRunPort.propose(newRunState, base.evidence, newRunRequest, newRunContext);
+  assert.equal(newRunTransport.callCount, 0);
+  assert.equal(newRunRes.outcome, 'denied');
+  assert.equal(newRunStatePort.getJournalSnapshot().attempts.length, 0);
+});
+
+test('HostModelPort: ZERO dispatch on replay of uncertain, dispatched, or settled requests and redacts stub refusal reasons without retry', async () => {
+  for (const dispatchState of ['uncertain', 'dispatched', 'settled'] as const) {
+    const transport = new StubTransport();
+    const state = createFixtureTaskState();
+    const evidence = [createFixtureSourceEvidence({ revisionDigest: state.repositoryRevisionDigest })];
+    const contextDigest = computeContextDigest(state, evidence);
+    const { context } = createFixtureAdmissionContext({
+      request: createFixtureProviderRequest({ contextDigest }),
+    });
+    const replayRequest: ProviderRequest = {
+      ...context.expectedRequest,
+      dispatchState,
+      ...(dispatchState === 'uncertain' ? { uncertainReason: 'Prior timeout' } : {}),
+      ...(dispatchState === 'settled' ? { observedUsage: { inputTokens: 10, outputTokens: 5, costUsd: 0.001 } } : {}),
+    };
+    const port = new HostModelPort({
+      transport,
+      admissionLoader: async () => context,
+    });
+    const result = await port.propose(state, evidence, replayRequest);
+    assert.equal(transport.callCount, 0, `Transport must NOT replay request in state ${dispatchState}`);
+    assert.equal(result.outcome, 'denied');
+  }
+
+  for (const stubOutcome of ['denied', 'uncertain'] as const) {
+    const valid = createValidSetup();
+    const secret = 'sk-stub-refusal-secret-12345';
+    valid.transport.response = {
+      outcome: stubOutcome,
+      reason: `Upstream ${stubOutcome} with api_key=${secret} at https://provider.test/v1/messages?token=${secret}`,
+    };
+    const res = await valid.port.propose(valid.state, valid.evidence, valid.request);
+    assert.equal(valid.transport.callCount, 1, 'No permissive retry fallback on stub denial/uncertainty');
+    assert.equal(res.outcome, stubOutcome);
+    if (res.outcome === stubOutcome) {
+      assert.equal(res.reason.includes(secret), false);
+    }
+  }
+});
+
+test('HostModelPortV02: timeout retains held reservations, denies blind replay and subsequent requests until reconciled', async () => {
+  const s = createValidV02Setup({ requestId: 'req-timeout-hold-001' });
+  const timeoutErr = new Error('Timed out after 30000ms');
+  timeoutErr.name = 'TimeoutError';
+  s.transport.throwError = timeoutErr;
+
+  const first = await s.port.propose(s.state, s.evidence, s.request, s.context);
+  assert.equal(s.transport.callCount, 1);
+  assert.equal(first.outcome, 'uncertain');
+
+  const persisted = await s.statePort.loadTask(s.state.taskId);
+  for (const scope of ['task', 'run'] as const) {
+    const tokens = persisted?.budgetLedgers?.find(l => l.scope === scope && l.kind === 'tokens');
+    const cost = persisted?.budgetLedgers?.find(l => l.scope === scope && l.kind === 'cost');
+    assert.equal(tokens?.consumed, 0);
+    assert.equal(tokens?.reservations.length, 1);
+    assert.equal(tokens?.reservations[0]?.amount, s.request.maxBillableTokens);
+    assert.equal(cost?.consumed, 0);
+    assert.equal(cost?.reservations.length, 1);
+    assert.equal(cost?.reservations[0]?.amount, s.request.maxCostUsd);
+  }
+
+  // Same request replay returns cached uncertain outcome without re-dispatching transport.
+  const replay = await s.port.propose(s.state, s.evidence, s.request, s.context);
+  assert.equal(s.transport.callCount, 1);
+  assert.deepEqual(replay, first);
+
+  // Subsequent distinct request for the same task is denied with zero transport while uncertain claim is unresolved.
+  const followUpTransport = new StubTransport();
+  const followUpRequest = createTestProviderRequest({
+    providerRequestId: 'req-timeout-followup-002',
+    taskId: s.state.taskId,
+    runId: s.state.runId,
+    role: 'coder',
+    contextDigest: s.contextDigest,
+  });
+  const followUpContext = createTestProviderAdmissionContextV02({
+    taskId: s.state.taskId,
+    runId: s.state.runId,
+    planApplicability: 'approved-plan',
+    expectedControlVersion: s.statePort.getJournalSnapshot().controlVersion,
+    providerRequest: followUpRequest,
+  });
+  const followUpPort = new HostModelPortV02({
+    ...s.port.options,
+    transport: followUpTransport,
+  });
+  const followUpRes = await followUpPort.propose(s.state, s.evidence, followUpRequest, followUpContext);
+  assert.equal(followUpTransport.callCount, 0);
+  assert.equal(followUpRes.outcome, 'denied');
+});
