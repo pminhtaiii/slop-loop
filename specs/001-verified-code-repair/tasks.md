@@ -64,11 +64,21 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
   - **Acceptance Checks**: Test-first fake-controller checks enforce the interfaces.md command-view boundary: canonical repository writable only by trusted patches without repository-code execution, protected paths/content excluded before view creation, byte-identical admitted source/tests mounted read-only for every repository command, only scratch writable, no writable source overlay or canonical-volume access. Enforce non-root/read-only root, prepared image, network none, finite resources and absent host/socket/credential/grader mounts. Reject stale views and required files with protected content; no silent executable-source redaction. Preserve canonical workspace identity through UC-04 resume and invalidate derived views on change. Actual malicious-pytest read/write/isolation proof awaits T024; no real repository execution before that gate.
   - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `b6b0b06e` (ticket #317). The worker appended tests covering three things: the checked-in profile and Dockerfile containment contract, workspace identity when a fresh manager resumes under UC-04, and release of the view volume. `node --test tests/runtime/unit/docker-workspace.test.ts` passes 98/98 and `tsc --noEmit` exits 0. The real malicious-pytest proof is owned by T024 (component) and T031 (integrated); this records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T006-verdict.md`.
 
-- [ ] T007 [P] [US1] Implement controlled repository operations in src/foundation/repository-tools.ts.
+- [X] T007 [P] [US1] Implement controlled repository operations in src/foundation/repository-tools.ts.
   - **Owner**: Tai / repository-tools lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/repository-tools.ts; tests/runtime/unit/repository-tools.test.ts.
   - **Acceptance Checks**: Test-first injected-executor suite covers list/read/search/unified patch, test commands and diff inspection; canonical paths and new-file parents rechecked; protected paths/content sanitized or denied; existing tests cannot be weakened; patch breadth and argv validated without shell. Tool calls require ExecutionGuard capability, never expose raw process access. Use T004 ports/executor spy until T024. Trusted patch path never runs repository hooks/plugins with writable canonical access. Build/check admitted command-view digests, exclude protected content before copying and reject stale or semantically changed source; commands get no canonical writable mount. Verify failed pytest write attempts cannot be promoted from scratch into canonical source/tests.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `1f1ede50` (ticket #318). Production code was unchanged. The worker appended seven tests covering:
+    - an end-to-end unified patch with guarded diff inspection;
+    - rechecking canonical paths and new-file parents;
+    - protected-content denial;
+    - refusal of edits that weaken existing tests;
+    - patch-breadth limits and shell-free argv;
+    - command-view digests and rejection of stale views;
+    - no promotion of a failed pytest run's scratch writes.
+
+    `node --test tests/runtime/unit/repository-tools.test.ts` passes 82/82 and `tsc --noEmit` exits 0. This records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T007-verdict.md`.
 
 - [ ] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
   - **Owner**: Tai / model lane (shared foundation).
