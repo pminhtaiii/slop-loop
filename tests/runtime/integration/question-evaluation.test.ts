@@ -1145,4 +1145,71 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
     }).ok,
     false,
   );
+
+  // not-found requires known usage status and matching retrieval generationId/manifestDigest when complete/empty retrieval is present
+  assert.ok(obs.retrieval && obs.retrieval.status === 'empty');
+  const validReceipt = {
+    schemaVersion: 'question-retrieval/1' as const,
+    binding: obs.identity.binding,
+    snapshotId: 'snap-1',
+    generationId: obs.retrieval.generationId,
+    manifestDigest: obs.retrieval.manifestDigest,
+    normalizedQueryDigest: digest('query'),
+    scope: ['src/orders/api.py'],
+    exactDefinitionScan: 'complete' as const,
+    guardedLiteralScan: 'complete' as const,
+    exactDefinitionMatchCount: 0,
+    guardedLiteralMatchCount: 0,
+    omissionReasons: [] as const,
+  };
+  const validNotFound = { ...obsBody, outcome: 'not-found' as const, absenceReceipt: validReceipt };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...validNotFound, observationDigest: digest(validNotFound) }] }).ok, true);
+  const { retrieval: _noRet, ...receiptOnly } = validNotFound;
+  void _noRet;
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...receiptOnly, observationDigest: digest(receiptOnly) }] }).ok, true);
+  const unknownUsageNotFound = { ...validNotFound, usage: { status: 'unknown' as const, reasonCode: 'provider-unreported' as const } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...unknownUsageNotFound, observationDigest: digest(unknownUsageNotFound) }] }).ok, false);
+  const genMismatchNotFound = { ...validNotFound, absenceReceipt: { ...validReceipt, generationId: 'other-generation' } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...genMismatchNotFound, observationDigest: digest(genMismatchNotFound) }] }).ok, false);
+  const manifestMismatchNotFound = { ...validNotFound, absenceReceipt: { ...validReceipt, manifestDigest: digest('other-manifest') } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...manifestMismatchNotFound, observationDigest: digest(manifestMismatchNotFound) }] }).ok, false);
+
+  // runQuestionEvaluation rejects not-found paired with non-complete/empty retrieval
+  const badNotFound = await runQuestionEvaluation({
+    ...options,
+    runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+      const inner = await graphRuntime(context, observed);
+      return {
+        ...inner,
+        async run(request: Parameters<typeof inner.run>[0]) {
+          return {
+            result: {
+              schemaVersion: 'repository-question/1',
+              identity: request.identity,
+              usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+              kind: 'not-found',
+              message: 'không tìm thấy trong repo',
+              explanation: 'absent',
+              receipt: { ...validReceipt, binding: request.identity.binding },
+            },
+            retrieval: {
+              schemaVersion: 'question-retrieval/1',
+              status: 'unavailable',
+              reasonCode: 'store-unavailable',
+              binding: request.identity.binding,
+              generationId: 'gen-1',
+              manifestDigest: digest('manifest'),
+              configDigest: request.identity.configDigest,
+              embeddingDigest: digest('embedding'),
+              ranked: [],
+            },
+          };
+        },
+      };
+    },
+  });
+  assert.equal(badNotFound.ok, true);
+  if (badNotFound.ok) {
+    assert.equal(badNotFound.report.observations[0]?.outcome, 'failed');
+  }
 });

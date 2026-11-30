@@ -155,6 +155,7 @@ export interface QuestionRetrievalPostEditSpecV1 {
 
 export interface QuestionRetrievalBenchmarkCaseV1 {
   readonly caseId: string;
+  readonly caseDigest: string;
   readonly family: QuestionRetrievalScenarioFamily;
   readonly language: QuestionRetrievalLanguage;
   readonly sizeBand: QuestionEvaluationSizeBand;

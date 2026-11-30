@@ -2099,20 +2099,28 @@ test('host-verified static absence delivers scoped not-found while refusing part
   assert.equal(narrowedRun.result.kind, 'failed');
   if (narrowedRun.result.kind === 'failed') assert.equal(narrowedRun.result.reasonCode, 'invalid-decision');
 
-  // 6. Drift before final absence validation yields stale-repository, never not-found
+  // 6. Drift during final absence validation after scope scans yields stale-repository, never not-found
   const drifted = fixture([() => ({ kind: 'absence', explanation: 'Absent before drift.' })], texts);
-  let checks = 0;
+  const driftStages: string[] = [];
   const driftedIndex = {
     ...makeComplete(drifted),
     async validateCurrent() {
-      checks++;
-      return checks >= 5 ? { status: 'stale' as const, reasonCode: 'binding-mismatch' as const } : { status: 'ok' as const };
+      // Initial retrieval admission/ranking/binding perform reads 1..2 and proveAbsence scope scans perform reads 3..4;
+      // only final absence validation after all scope scans returns stale.
+      if (drifted.guarded.reads.length < 4) {
+        driftStages.push('ok');
+        return { status: 'ok' as const };
+      }
+      driftStages.push('stale-final');
+      return { status: 'stale' as const, reasonCode: 'binding-mismatch' as const };
     },
   };
   const driftedGraph = createQuestionInvestigation({ ...drifted.options, staticLookup: 'encrypt_order', index: driftedIndex });
   assert.ok(driftedGraph.ok);
   const driftedRun = await driftedGraph.value.run('Where is encrypt_order defined?', control());
   assert.equal(driftedRun.result.kind, 'stale-repository');
+  assert.equal(drifted.guarded.reads.length, 4);
+  assert.ok(driftStages.length >= 2 && driftStages.slice(0, -1).every(stage => stage === 'ok') && driftStages.at(-1) === 'stale-final');
 
   // 7. Empty host scope refuses configuration cleanly before retrieval construction
   const emptyScope = fixture([() => ({ kind: 'absence', explanation: 'Empty scope test.' })], texts);
@@ -2142,135 +2150,137 @@ test('host-verified static absence delivers scoped not-found while refusing part
 
 test('real on-disk index reuses unchanged vectors across physical restart and updates changed-source answers', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'question-runtime-restart-'));
-  const target = join(directory, 'target');
-  await mkdir(target);
-  const configDigest = digest('config');
-  const embeddingDigest = digest('embedding');
-  const policyDigest = digest('policy');
-  let embeds = 0;
-  const embedding = createControlledQuestionEmbedding(
-    { id: 'controlled/1', dimension: 2, maxTokens: 512 },
-    input => input.split(/\s+/u).map((_, index) => index + 1),
-    input => {
-      embeds++;
-      return input.length % 2 === 0 ? [1, 0] : [0, 1];
-    },
-  );
-  const profile: QuestionBudgetProfileV1 = {
-    schemaVersion: 'question-budget/1',
-    runtime: {
-      maxToolCalls: 80,
-      maxModelCalls: 8,
-      maxScannedFiles: 500,
-      maxScannedBytes: 5_000_000,
-      maxReturnedBytes: 500_000,
-      maxInputTokensPerCall: 8000,
-      maxOutputTokensPerCall: 500,
-      maxBillableTokensTask: 100_000,
-      maxCostMicrosTask: 1_000_000,
-      maxElapsedMsTask: 120_000,
-      maxClarificationRounds: 2,
-      maxConversationBytes: 16_000,
-      maxFinalBytes: 16_000,
-    },
-    repository: { maxFileBytes: 50_000, maxSpanBytes: 8192, maxSpanLines: 60, maxPageEntries: 50, maxSearchHits: 20, maxQueryBytes: 512, maxPathBytes: 512 },
-    retrieval: {
-      maxFiles: 20,
-      maxChunks: 100,
-      maxVectorDimensions: 2,
-      maxBatchSize: 8,
-      maxConcurrentIndexWriters: 1,
-      maxConcurrentRetrievalWorkers: 1,
-      maxIndexDiskBytes: 16_000_000,
-      maxSqliteCacheBytes: 64_000,
-      maxWorkerMemoryBytes: 64_000_000,
-      maxExactScanVectors: 100,
-      maxIndexDeadlineMs: 20_000,
-      maxRetrievalDeadlineMs: 10_000,
-    },
-  };
-  const makeSnapshot = (texts: ReadonlyMap<string, string>, snapshotId: string, revision: string) => {
-    const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest(revision), policyDigest };
-    const manifest = [...texts.entries()].map(([path, body]) => ({ path, originalByteDigest: digest(body) })).sort((a, b) => (a.path < b.path ? -1 : 1));
-    const snapshot: SourceSnapshotV1 = {
-      snapshotId,
-      binding,
-      manifestDigest: computeSourceManifestDigest(manifest),
-      acquisitionId: 'acq-' + snapshotId,
-      admissionLimits: { maxFiles: manifest.length, maxBytes: 64_000, maxElapsedMs: 5000 },
-      manifest,
-    };
-    return { binding, manifest, snapshot };
-  };
-  const makeSources = (texts: ReadonlyMap<string, string>, snapshot: SourceSnapshotV1, repository: QuestionRepositoryPort) =>
-    snapshot.manifest.map(file => {
-      const content = texts.get(file.path) ?? '';
-      return {
-        file: { ...file, fileType: 'python-source' as const, lineCount: content.split('\n').length },
-        binding: snapshot.binding,
-        snapshotId: snapshot.snapshotId,
-        manifestDigest: snapshot.manifestDigest,
-        repository,
-        pageLines: 60,
-        maxSourceBytes: 4096,
-        maxChunks: 100,
-      };
-    });
-  const makeBudget = () => {
-    const created = createQuestionBudgetLedger(profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
-    assert.ok(created.ok);
-    return created.value;
-  };
-  const makeIndex = (budget: ReturnType<typeof makeBudget>) =>
-    createQuestionIndex({
-      databasePath: join(directory, 'index.sqlite'),
-      targetRoots: [target],
-      limits: profile.retrieval,
-      embedding,
-      budget,
-      configDigest,
-      embeddingDigest,
-      authorize: async () => true,
-    });
-
-  const v1Texts = new Map([
-    ['entry.py', 'def start():\n    return "v1"'],
-    ['helper.py', 'def helper():\n    return 42'],
-    ['removed.py', 'def legacy_removed():\n    return "old"'],
-  ]);
-  const v1 = makeSnapshot(v1Texts, 'snapshot-1', 'rev-1');
-  const v1Identity = { sessionId: 'sess', taskId: 'task-1', runId: 'run-1', questionId: 'q-1', binding: v1.binding, configDigest };
-  const v1Budget = makeBudget();
-  const v1Guarded = guardedRetrievalRepository(
-    {
-      identity: v1Identity,
-      snapshot: v1.snapshot,
-      generationId: 'pending',
-      embeddingDigest,
-      limits: profile.retrieval,
-      repositoryLimits: profile.repository,
-      budget: v1Budget,
-      repository: {} as QuestionRepositoryPort,
-      index: {
-        async read() {
-          return { status: 'unavailable', reasonCode: 'store-unavailable' };
-        },
-        async validateCurrent() {
-          return { status: 'unavailable', reasonCode: 'store-unavailable' };
-        },
-      },
-      embedding,
-    },
-    v1Texts,
-  );
-  let index = makeIndex(v1Budget);
+  let index: ReturnType<typeof createQuestionIndex> | undefined;
   try {
+    const target = join(directory, 'target');
+    await mkdir(target);
+    const configDigest = digest('config');
+    const embeddingDigest = digest('embedding');
+    const policyDigest = digest('policy');
+    let embeds = 0;
+    const embedding = createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+      input => input.split(/\s+/u).map((_, index) => index + 1),
+      input => {
+        embeds++;
+        return input.length % 2 === 0 ? [1, 0] : [0, 1];
+      },
+    );
+    const profile: QuestionBudgetProfileV1 = {
+      schemaVersion: 'question-budget/1',
+      runtime: {
+        maxToolCalls: 80,
+        maxModelCalls: 8,
+        maxScannedFiles: 500,
+        maxScannedBytes: 5_000_000,
+        maxReturnedBytes: 500_000,
+        maxInputTokensPerCall: 8000,
+        maxOutputTokensPerCall: 500,
+        maxBillableTokensTask: 100_000,
+        maxCostMicrosTask: 1_000_000,
+        maxElapsedMsTask: 120_000,
+        maxClarificationRounds: 2,
+        maxConversationBytes: 16_000,
+        maxFinalBytes: 16_000,
+      },
+      repository: { maxFileBytes: 50_000, maxSpanBytes: 8192, maxSpanLines: 60, maxPageEntries: 50, maxSearchHits: 20, maxQueryBytes: 512, maxPathBytes: 512 },
+      retrieval: {
+        maxFiles: 20,
+        maxChunks: 100,
+        maxVectorDimensions: 2,
+        maxBatchSize: 8,
+        maxConcurrentIndexWriters: 1,
+        maxConcurrentRetrievalWorkers: 1,
+        maxIndexDiskBytes: 16_000_000,
+        maxSqliteCacheBytes: 64_000,
+        maxWorkerMemoryBytes: 64_000_000,
+        maxExactScanVectors: 100,
+        maxIndexDeadlineMs: 20_000,
+        maxRetrievalDeadlineMs: 10_000,
+      },
+    };
+    const makeSnapshot = (texts: ReadonlyMap<string, string>, snapshotId: string, revision: string) => {
+      const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest(revision), policyDigest };
+      const manifest = [...texts.entries()].map(([path, body]) => ({ path, originalByteDigest: digest(body) })).sort((a, b) => (a.path < b.path ? -1 : 1));
+      const snapshot: SourceSnapshotV1 = {
+        snapshotId,
+        binding,
+        manifestDigest: computeSourceManifestDigest(manifest),
+        acquisitionId: 'acq-' + snapshotId,
+        admissionLimits: { maxFiles: manifest.length, maxBytes: 64_000, maxElapsedMs: 5000 },
+        manifest,
+      };
+      return { binding, manifest, snapshot };
+    };
+    const makeSources = (texts: ReadonlyMap<string, string>, snapshot: SourceSnapshotV1, repository: QuestionRepositoryPort) =>
+      snapshot.manifest.map(file => {
+        const content = texts.get(file.path) ?? '';
+        return {
+          file: { ...file, fileType: 'python-source' as const, lineCount: content.split('\n').length },
+          binding: snapshot.binding,
+          snapshotId: snapshot.snapshotId,
+          manifestDigest: snapshot.manifestDigest,
+          repository,
+          pageLines: 60,
+          maxSourceBytes: 4096,
+          maxChunks: 100,
+        };
+      });
+    const makeBudget = () => {
+      const created = createQuestionBudgetLedger(profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
+      assert.ok(created.ok);
+      return created.value;
+    };
+    const makeIndex = (budget: ReturnType<typeof makeBudget>) =>
+      createQuestionIndex({
+        databasePath: join(directory, 'index.sqlite'),
+        targetRoots: [target],
+        limits: profile.retrieval,
+        embedding,
+        budget,
+        configDigest,
+        embeddingDigest,
+        authorize: async () => true,
+      });
+
+    const v1Texts = new Map([
+      ['entry.py', 'def start():\n    return "v1"'],
+      ['helper.py', 'def helper():\n    return 42'],
+      ['removed.py', 'def legacy_removed():\n    return "old"'],
+    ]);
+    const v1 = makeSnapshot(v1Texts, 'snapshot-1', 'rev-1');
+    const v1Identity = { sessionId: 'sess', taskId: 'task-1', runId: 'run-1', questionId: 'q-1', binding: v1.binding, configDigest };
+    const v1Budget = makeBudget();
+    const v1Guarded = guardedRetrievalRepository(
+      {
+        identity: v1Identity,
+        snapshot: v1.snapshot,
+        generationId: 'pending',
+        embeddingDigest,
+        limits: profile.retrieval,
+        repositoryLimits: profile.repository,
+        budget: v1Budget,
+        repository: {} as QuestionRepositoryPort,
+        index: {
+          async read() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+          async validateCurrent() {
+            return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          },
+        },
+        embedding,
+      },
+      v1Texts,
+    );
+    index = makeIndex(v1Budget);
     const synced1 = await index.synchronize({ snapshot: v1.snapshot, sources: makeSources(v1Texts, v1.snapshot, v1Guarded.repository), expectedGenerationId: null }, control());
     assert.equal(synced1.status, 'ok');
     if (synced1.status !== 'ok') return;
     assert.equal(synced1.vectorWrites, 3, JSON.stringify(synced1));
     assert.equal(embeds, 3);
     await index.close();
+    index = undefined;
 
     // Physical restart with unchanged corpus (and fresh snapshot ID): zero corpus embedding calls!
     const embedsBeforeRestart = embeds;
@@ -2336,6 +2346,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
     assert.equal(run1.result.kind, 'answered');
     assert.equal(embeds, embedsBeforeRestart + 1, 'only the single query embedding is charged');
     await index.close();
+    index = undefined;
 
     // Edit entry.py, keep helper.py unchanged, delete removed.py, add added.py -> restart/refresh embeds only changed/added paths
     const v2Texts = new Map([
@@ -2467,6 +2478,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
     );
     assert.equal(cancelledSync.status, 'cancelled');
     await index.close();
+    index = undefined;
     const reopenedBudget = makeBudget();
     index = makeIndex(reopenedBudget);
     const revalidated = await index.synchronize(
@@ -2502,7 +2514,10 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
     const staleRun = await staleGraph.value.run('What does start return?', control());
     assert.equal(staleRun.result.kind, 'stale-repository');
   } finally {
-    await index.close();
-    await rm(directory, { recursive: true, force: true });
+    try {
+      await index?.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 });

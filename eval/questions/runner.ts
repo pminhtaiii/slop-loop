@@ -110,6 +110,9 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
           if (rawRetrieval !== null && rawRetrieval !== undefined) {
             const retrievalChecked = validateQuestionRetrievalResult(snapshotQuestionEvaluationData(rawRetrieval));
             requireEvaluation(retrievalChecked.ok);
+            if (checked.value.kind === 'not-found') {
+              requireEvaluation(retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty');
+            }
             if (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') {
               requireEvaluation(
                 questionEvaluationDigest(retrievalChecked.value.binding) === questionEvaluationDigest(request.identity.binding) &&

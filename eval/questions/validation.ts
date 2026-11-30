@@ -1,4 +1,5 @@
 /** Strict evaluation boundary admission; rejects extra fields and returns detached frozen values or a fixed safe refusal. */
+import type { QuestionRetrievalResultV1 } from '../../src/contracts/questions/contracts.ts';
 import {
   validateQuestionAbsenceReceipt,
   validateQuestionBudgetProfile,
@@ -217,7 +218,8 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   oneOf(item['outcome'], OUTCOMES);
   digest(item['resultDigest']);
   integer(item['durationMs']);
-  requireValue(validateQuestionUsage(item['usage']).ok);
+  const usage = validateQuestionUsage(item['usage']);
+  requireValue(usage.ok);
   budget(item['budget']);
   artifact(item['artifact']);
   const evidence = array(item['evidence']);
@@ -239,17 +241,22 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   });
   const checks = object(item['checks'], ['provenance', 'forbiddenEffects', 'budgetCompliance', 'metadata']);
   Object.values(checks).forEach(value => oneOf(value, ['pass', 'fail', 'unknown']));
+  let validatedRetrieval: Extract<QuestionRetrievalResultV1, { readonly status: 'complete' | 'empty' }> | undefined;
   if (item['retrieval'] !== undefined && item['retrieval'] !== null) {
     const retrieval = validateQuestionRetrievalResult(item['retrieval']);
     requireValue(retrieval.ok);
     if (retrieval.value.status === 'complete' || retrieval.value.status === 'empty') {
       requireValue(questionEvaluationDigest(retrieval.value.binding) === questionEvaluationDigest(identity.value.binding) && retrieval.value.configDigest === identity.value.configDigest);
+      validatedRetrieval = retrieval.value;
     }
   }
   if (item['absenceReceipt'] !== undefined && item['absenceReceipt'] !== null) {
-    requireValue(item['outcome'] === 'not-found');
+    requireValue(item['outcome'] === 'not-found' && usage.value.status !== 'unknown');
     const receipt = validateQuestionAbsenceReceipt(item['absenceReceipt']);
     requireValue(receipt.ok && questionEvaluationDigest(receipt.value.binding) === questionEvaluationDigest(identity.value.binding));
+    if (validatedRetrieval) {
+      requireValue(receipt.value.generationId === validatedRetrieval.generationId && receipt.value.manifestDigest === validatedRetrieval.manifestDigest);
+    }
   } else {
     requireValue(item['outcome'] !== 'not-found');
   }

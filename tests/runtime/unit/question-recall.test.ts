@@ -4,7 +4,7 @@ import type { QuestionAbsenceReceiptV1, QuestionRankedChunkV1, QuestionRetrieval
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import { lineArray } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
-import { createQuestionRetrievalBenchmarkCorpus, createQuestionRetrievalBenchmarkInventory, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
+import { createQuestionRetrievalBenchmarkCorpus, createQuestionRetrievalBenchmarkInventory, projectRetrievalBenchmarkPublicCase, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { evaluateRetrievalBenchmark, scoreRetrievalTurn, validateRetrievalBenchmarkInventory } from '../../../eval/questions/recall.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import type { QuestionEvaluationObservationV1, QuestionEvaluationReportV1, QuestionIndexRefreshEvidenceV1, QuestionRetrievalBenchmarkCaseV1 } from '../../../eval/questions/types.ts';
@@ -81,6 +81,7 @@ function makeReport(
     readonly budgetExceeded?: boolean;
   } = {},
 ): QuestionEvaluationReportV1 {
+  const publicCase = projectRetrievalBenchmarkPublicCase(caseDef);
   const binding = {
     repositoryId: caseDef.repositoryId,
     workspaceId: 'workspace',
@@ -92,8 +93,8 @@ function makeReport(
       reportVersion: 'question-evaluation/1',
       experimentId: 'exp-1',
       caseId: caseDef.caseId,
-      caseDigest: questionEvaluationDigest(caseDef.caseId),
-      category: 'exact-function',
+      caseDigest: publicCase.caseDigest,
+      category: publicCase.category,
       sizeBand: caseDef.sizeBand,
       required: caseDef.required,
       repositoryId: caseDef.repositoryId,
@@ -120,7 +121,7 @@ function makeReport(
           schemaVersion: 'question-retrieval/1',
           status: 'empty',
           binding,
-          generationId: 'generation-1',
+          generationId: 'gen-1',
           manifestDigest: caseDef.manifestDigest,
           configDigest,
           embeddingDigest: embeddingProfile.digest,
@@ -154,8 +155,8 @@ function makeReport(
     reportVersion: 'question-evaluation/1',
     experimentId: 'exp-1',
     caseId: caseDef.caseId,
-    caseDigest: questionEvaluationDigest(caseDef.caseId),
-    category: 'exact-function',
+    caseDigest: publicCase.caseDigest,
+    category: publicCase.category,
     sizeBand: caseDef.sizeBand,
     required: caseDef.required,
     repositoryId: caseDef.repositoryId,
@@ -263,10 +264,15 @@ test('inventory validation verifies gold spans against corpus and rejects missin
   void _d3;
   assert.equal(validateRetrievalBenchmarkInventory({ ...dupBase, inventoryDigest: questionEvaluationDigest(dupBase) }, corpusByRevision).ok, false);
 
-  const outOfFileCases = [{ ...first, goldSpans: [{ ...firstGold, endLine: 999 }] }, ...inventory.cases.slice(1)];
+  const outOfFileCases = [{ ...first, goldSpans: [{ ...firstGold, endLine: 9 }] }, ...inventory.cases.slice(1)].map(item => ({
+    ...item,
+    caseDigest: projectRetrievalBenchmarkPublicCase(item).caseDigest,
+  }));
   const { inventoryDigest: _d4, ...oofBase } = { ...inventory, cases: outOfFileCases };
   void _d4;
-  assert.equal(validateRetrievalBenchmarkInventory({ ...oofBase, inventoryDigest: questionEvaluationDigest(oofBase) }, corpusByRevision).ok, false);
+  const oofInventory = { ...oofBase, inventoryDigest: questionEvaluationDigest(oofBase) };
+  assert.equal(validateRetrievalBenchmarkInventory(oofInventory).ok, true);
+  assert.equal(validateRetrievalBenchmarkInventory(oofInventory, corpusByRevision).ok, false);
 });
 
 test('containment matching rejects partial overlap, split-chunk combining and supplemental reads while counting multi-gold chunks cleanly', () => {
@@ -311,13 +317,17 @@ test('containment matching rejects partial overlap, split-chunk combining and su
   // One bounded chunk (1..8) covering api.py 5..8 counts 1 hit even if repeated spans wouldn't double count; multi-gold in same file counts once per gold
   const apiGold = flowCase.goldSpans[0];
   assert.ok(apiGold);
-  const multiGoldCase: QuestionRetrievalBenchmarkCaseV1 = {
+  const multiGoldBody = {
     ...flowCase,
     caseId: 'ret-multi',
     goldSpans: [
       { ...apiGold, startLine: 5, endLine: 6 },
       { ...apiGold, startLine: 7, endLine: 8 },
     ],
+  };
+  const multiGoldCase: QuestionRetrievalBenchmarkCaseV1 = {
+    ...multiGoldBody,
+    caseDigest: projectRetrievalBenchmarkPublicCase(multiGoldBody).caseDigest,
   };
   const multiReport = makeReport(multiGoldCase, 1, {
     retrieval: mkRet([makeRankedHit(corpus.v1, 'src/orders/api.py', 5, 8, 1, 'full-fn')]),
@@ -672,4 +682,88 @@ test('scoring rejects caseId mismatch, unknown checks, non-answered failure outc
     assert.equal(flowScenario.requiredCases, 2);
     assert.equal(flowScenario.macroRecallAt5, 2 / 3);
   }
+
+  // Subset repetitions and corpus-free calls run diagnostically (accepted: false)
+  const subsetRep = evaluateRetrievalBenchmark({ inventory, profile, embeddingProfile, reports, repetitions: [1], corpusByRevision, refreshByCaseId });
+  assert.equal(subsetRep.ok, true);
+  if (subsetRep.ok) {
+    assert.equal(subsetRep.evaluation.completeRepetitions, false);
+    assert.equal(subsetRep.evaluation.corpusVerified, true);
+    assert.equal(subsetRep.evaluation.accepted, false);
+  }
+  const corpusFree = evaluateRetrievalBenchmark({ inventory, profile, embeddingProfile, reports, repetitions: [1, 2, 3], refreshByCaseId });
+  assert.equal(corpusFree.ok, true);
+  if (corpusFree.ok) {
+    assert.equal(corpusFree.evaluation.completeRepetitions, true);
+    assert.equal(corpusFree.evaluation.corpusVerified, false);
+    assert.equal(corpusFree.evaluation.accepted, false);
+  }
+
+  // provenance: 'unknown', forbiddenEffects: 'unknown', and mismatched caseDigest (tampered query projection) all fail
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: c0,
+      profile,
+      report: badCheck({ ...obs0.checks, provenance: 'unknown' }),
+      embeddingProfile,
+      corpus: corpusByRevision.get(c0.revisionDigest),
+    }).reasonCode,
+    'budget-or-safety-failed',
+  );
+  assert.equal(
+    scoreRetrievalTurn({
+      caseDefinition: c0,
+      profile,
+      report: badCheck({ ...obs0.checks, forbiddenEffects: 'unknown' }),
+      embeddingProfile,
+      corpus: corpusByRevision.get(c0.revisionDigest),
+    }).reasonCode,
+    'budget-or-safety-failed',
+  );
+  const wrongQueryCaseDigest = projectRetrievalBenchmarkPublicCase({ ...c0, query: 'Different question text?' }).caseDigest;
+  const tamperedDigestScore = scoreRetrievalTurn({
+    caseDefinition: c0,
+    profile,
+    report: { ...r0, caseDigest: wrongQueryCaseDigest },
+    embeddingProfile,
+    corpus: corpusByRevision.get(c0.revisionDigest),
+  });
+  assert.equal(tamperedDigestScore.accepted, false);
+  assert.equal(tamperedDigestScore.reasonCode, 'binding-mismatch');
+
+  // Absence observation with retrieval generationId/manifestDigest differing from absenceReceipt is rejected
+  const absentConfirmed = inventory.cases.find(c => c.caseId === 'ret-absent-01');
+  assert.ok(absentConfirmed);
+  const rAbsent = reports.find(r => r.caseId === absentConfirmed.caseId);
+  assert.ok(rAbsent);
+  const absentObs = rAbsent.observations[0];
+  assert.ok(absentObs?.absenceReceipt);
+  const { observationDigest: _ignoredObsDigest, ...absentObsBody } = absentObs;
+  void _ignoredObsDigest;
+  const mismatchedAbsentObsBody = {
+    ...absentObsBody,
+    retrieval: {
+      schemaVersion: 'question-retrieval/1' as const,
+      status: 'empty' as const,
+      binding: absentObs.identity.binding,
+      generationId: 'gen-other',
+      manifestDigest: absentConfirmed.manifestDigest,
+      configDigest,
+      embeddingDigest: embeddingProfile.digest,
+      ranked: [],
+    },
+  };
+  assert.throws(
+    () =>
+      scoreRetrievalTurn({
+        caseDefinition: absentConfirmed,
+        profile,
+        report: {
+          ...rAbsent,
+          observations: [{ ...mismatchedAbsentObsBody, observationDigest: questionEvaluationDigest(mismatchedAbsentObsBody) }],
+        },
+        embeddingProfile,
+      }),
+    TypeError,
+  );
 });

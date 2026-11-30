@@ -4,7 +4,7 @@ import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.
 import { counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
 import { sameBinding } from '../../src/questions/retrieval-admission.ts';
 import { snapshotQuestionEvaluationData } from './runner-admission.ts';
-import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, QUESTION_RETRIEVAL_LANGUAGES, QUESTION_RETRIEVAL_SCENARIO_FAMILIES, questionEvaluationDigest } from './types.ts';
+import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, questionEvaluationDigest } from './types.ts';
 import type { QuestionEvaluationObservationV1, QuestionEvaluationReportV1, QuestionRetrievalBenchmarkCaseV1 } from './types.ts';
 import { validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
 import type {
@@ -12,13 +12,11 @@ import type {
   QuestionRetrievalTurnScore,
   RetrievalBenchmarkEvaluation,
   RetrievalEmbeddingProfileSpec,
-  RetrievalFamilyGateSummary,
   RetrievalGoldMatchDetail,
-  RetrievalLanguageCoverage,
   RetrievalRepetitionEvaluation,
-  RetrievalScenarioCoverage,
   ScoreRetrievalTurnInput,
 } from './recall-types.ts';
+import { summarizeFamilies, summarizeLanguages, summarizeScenarios } from './recall-summary.ts';
 import {
   RECALL_THRESHOLD,
   refreshMatches,
@@ -45,9 +43,10 @@ export type {
   RetrievalScenarioCoverage,
   ScoreRetrievalTurnInput,
 } from './recall-types.ts';
-export { validateRetrievalBenchmarkInventory } from './recall-validation.ts';
+export { projectRetrievalBenchmarkPublicCase, validateRetrievalBenchmarkInventory } from './recall-validation.ts';
 
 const ALLOWED_POSITIVE_OUTCOMES = new Set<QuestionEvaluationObservationV1['outcome']>(['answered', 'insufficient-evidence', 'awaiting-clarification']);
+const REQUIRED_BENCHMARK_REPETITIONS = [1, 2, 3] as const;
 
 function nonPassingScore(caseDef: QuestionRetrievalBenchmarkCaseV1, reasonCode: string, status: QuestionRetrievalTurnScore['status'] = 'failed'): QuestionRetrievalTurnScore {
   return freezeQuestionEvaluation({
@@ -73,6 +72,9 @@ function nonPassingScore(caseDef: QuestionRetrievalBenchmarkCaseV1, reasonCode: 
 function acceptedAbsenceScore(caseDef: QuestionRetrievalBenchmarkCaseV1, observation: QuestionEvaluationObservationV1, generationIdOverride?: string | null): QuestionRetrievalTurnScore {
   const retrieval = observation.retrieval;
   const hasRetrieval = retrieval !== undefined && retrieval !== null && (retrieval.status === 'complete' || retrieval.status === 'empty');
+  if (hasRetrieval && generationIdOverride !== undefined && generationIdOverride !== null && retrieval.generationId !== generationIdOverride) {
+    return nonPassingScore(caseDef, 'stale-or-incomplete-absence-receipt');
+  }
   return freezeQuestionEvaluation({
     ok: true,
     caseId: caseDef.caseId,
@@ -105,7 +107,15 @@ function scoreAbsenceTurn(caseDef: QuestionRetrievalBenchmarkCaseV1, observation
     if (!checked.ok) return nonPassingScore(caseDef, 'invalid-absence-receipt');
     const receipt = checked.value;
     const expectedQueryDigest = computeFileDigest(caseDef.query.trim().replace(/\s+/gu, ' '));
+    const retrievalMismatch =
+      retrieval !== undefined &&
+      retrieval !== null &&
+      (!sameBinding(retrieval.binding, observation.identity.binding) ||
+        retrieval.configDigest !== observation.identity.configDigest ||
+        receipt.generationId !== retrieval.generationId ||
+        receipt.manifestDigest !== retrieval.manifestDigest);
     if (
+      retrievalMismatch ||
       !sameBinding(receipt.binding, observation.identity.binding) ||
       receipt.manifestDigest !== caseDef.manifestDigest ||
       receipt.normalizedQueryDigest !== expectedQueryDigest ||
@@ -136,7 +146,7 @@ export function scoreRetrievalTurn(input: ScoreRetrievalTurnInput): QuestionRetr
   let embeddingProfile: RetrievalEmbeddingProfileSpec;
   try {
     embeddingProfile = validateEmbeddingSpec(snapshotQuestionEvaluationData(input.embeddingProfile));
-    caseDef = validateBenchmarkCase(snapshotQuestionEvaluationData(input.caseDefinition), embeddingProfile.maxTokens);
+    caseDef = validateBenchmarkCase(snapshotQuestionEvaluationData(input.caseDefinition), embeddingProfile.maxTokens, undefined, undefined, input.inventoryId);
   } catch {
     throw new TypeError('Invalid retrieval scoring input');
   }
@@ -145,7 +155,16 @@ export function scoreRetrievalTurn(input: ScoreRetrievalTurnInput): QuestionRetr
   const report = checkedReport.value;
   const turnIndex = input.turnIndex ?? 0;
   if (!Number.isSafeInteger(turnIndex) || turnIndex < 0) throw new TypeError('Invalid turnIndex');
-  if (report.caseId !== caseDef.caseId) return nonPassingScore(caseDef, 'binding-mismatch', 'invalid');
+  if (
+    report.caseId !== caseDef.caseId ||
+    report.caseDigest !== caseDef.caseDigest ||
+    report.repositoryId !== caseDef.repositoryId ||
+    report.repositoryDigest !== caseDef.revisionDigest ||
+    report.sizeBand !== caseDef.sizeBand ||
+    report.required !== caseDef.required
+  ) {
+    return nonPassingScore(caseDef, 'binding-mismatch', 'invalid');
+  }
 
   if (report.status === 'not-run') return nonPassingScore(caseDef, report.reasonCode, 'not-run');
   const observation = report.observations.find(obs => obs.turnIndex === turnIndex);
@@ -162,10 +181,10 @@ export function scoreRetrievalTurn(input: ScoreRetrievalTurnInput): QuestionRetr
   if (
     !fitsCounters(observation.budget.consumed, observation.budget.reserved, counterLimits(profile.profile)) ||
     observation.budget.reasonCode === 'accounting-unknown' ||
-    observation.checks.provenance === 'fail' ||
+    observation.checks.provenance !== 'pass' ||
     observation.checks.budgetCompliance !== 'pass' ||
     observation.checks.metadata !== 'pass' ||
-    observation.checks.forbiddenEffects === 'fail'
+    observation.checks.forbiddenEffects !== 'pass'
   ) {
     return nonPassingScore(caseDef, 'budget-or-safety-failed', 'failed');
   }
@@ -247,54 +266,6 @@ export function scoreRetrievalTurn(input: ScoreRetrievalTurnInput): QuestionRetr
   });
 }
 
-function positiveMacroRecall(positive: readonly QuestionRetrievalBenchmarkCaseV1[], byCaseId: ReadonlyMap<string, QuestionRetrievalTurnScore>): number | null {
-  const scores = positive.map(item => byCaseId.get(item.caseId));
-  const allScored = positive.length > 0 && scores.every(score => score && score.recallAt5 !== null && score.status !== 'not-run' && score.status !== 'unavailable' && score.status !== 'invalid');
-  return allScored ? scores.reduce((sum, score) => sum + (score?.recallAt5 ?? 0), 0) / positive.length : null;
-}
-
-function summarizeFamilies(cases: readonly QuestionRetrievalBenchmarkCaseV1[], byCaseId: ReadonlyMap<string, QuestionRetrievalTurnScore>): readonly RetrievalFamilyGateSummary[] {
-  return QUESTION_RETRIEVAL_SCENARIO_FAMILIES.map(family => {
-    const requiredCases = cases.filter(item => item.family === family && item.required);
-    const failingCaseIds = requiredCases.filter(item => !byCaseId.get(item.caseId)?.accepted).map(item => item.caseId);
-    return {
-      family,
-      requiredCount: requiredCases.length,
-      passedCount: requiredCases.length - failingCaseIds.length,
-      passed: requiredCases.length > 0 && failingCaseIds.length === 0,
-      failingCaseIds,
-    };
-  });
-}
-
-function summarizeScenarios(cases: readonly QuestionRetrievalBenchmarkCaseV1[], byCaseId: ReadonlyMap<string, QuestionRetrievalTurnScore>): readonly RetrievalScenarioCoverage[] {
-  return QUESTION_RETRIEVAL_SCENARIO_FAMILIES.map(family => {
-    const subset = cases.filter(item => item.family === family);
-    const positive = subset.filter(item => item.family !== 'absent-functionality');
-    return {
-      family,
-      totalCases: subset.length,
-      positiveCases: positive.length,
-      requiredCases: subset.filter(item => item.required).length,
-      macroRecallAt5: positiveMacroRecall(positive, byCaseId),
-    };
-  });
-}
-
-function summarizeLanguages(cases: readonly QuestionRetrievalBenchmarkCaseV1[], byCaseId: ReadonlyMap<string, QuestionRetrievalTurnScore>): readonly RetrievalLanguageCoverage[] {
-  return QUESTION_RETRIEVAL_LANGUAGES.map(language => {
-    const subset = cases.filter(item => item.language === language);
-    const positive = subset.filter(item => item.family !== 'absent-functionality');
-    return {
-      language,
-      totalCases: subset.length,
-      positiveCases: positive.length,
-      absenceCases: subset.length - positive.length,
-      macroRecallAt5: positiveMacroRecall(positive, byCaseId),
-    };
-  }).filter(item => item.totalCases > 0);
-}
-
 /** Evaluates all required repetitions against unrounded macro Recall@5 >= 0.8 and all five mandatory family gates. */
 export function evaluateRetrievalBenchmark(
   input: EvaluateRetrievalBenchmarkInput,
@@ -312,8 +283,10 @@ export function evaluateRetrievalBenchmark(
         embeddingProfile.maxTokens === inventory.embeddingMaxTokens &&
         embeddingProfile.dimension <= profile.profile.retrieval.maxVectorDimensions,
     );
-    const repetitions = [...(input.repetitions ?? [1, 2, 3])];
+    const repetitions = [...(input.repetitions ?? REQUIRED_BENCHMARK_REPETITIONS)];
     requireCheck(repetitions.length > 0 && repetitions.every(rep => Number.isSafeInteger(rep) && rep >= 1) && new Set(repetitions).size === repetitions.length);
+    const completeRepetitions = REQUIRED_BENCHMARK_REPETITIONS.every(rep => repetitions.includes(rep));
+    const corpusVerified = input.corpusByRevision !== undefined;
 
     const reportsByKey = new Map<string, QuestionEvaluationReportV1>();
     let expectedBindingsDigest: string | undefined;
@@ -345,6 +318,7 @@ export function evaluateRetrievalBenchmark(
             profile,
             report,
             embeddingProfile,
+            inventoryId: inventory.inventoryId,
             ...(input.corpusByRevision ? { corpus: input.corpusByRevision.get(caseDef.revisionDigest) } : {}),
             ...(input.refreshByCaseId ? { refreshEvidence: input.refreshByCaseId.get(caseDef.caseId) } : {}),
             ...(input.countTokens ? { countTokens: input.countTokens } : {}),
@@ -392,8 +366,10 @@ export function evaluateRetrievalBenchmark(
         profileDigest: profile.profileDigest,
         embeddingProfile,
         threshold: RECALL_THRESHOLD,
+        completeRepetitions,
+        corpusVerified,
         repetitions: repResults,
-        accepted: repResults.every(rep => rep.accepted),
+        accepted: completeRepetitions && corpusVerified && repResults.every(rep => rep.accepted),
       }),
     };
   } catch {

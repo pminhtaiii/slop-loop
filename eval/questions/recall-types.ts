@@ -25,6 +25,7 @@ export interface ScoreRetrievalTurnInput {
   readonly profile: unknown;
   readonly report: unknown;
   readonly embeddingProfile: unknown;
+  readonly inventoryId?: string | undefined;
   readonly turnIndex?: number | undefined;
   readonly corpus?: RetrievalCorpusRevision | undefined;
   readonly refreshEvidence?: unknown;
@@ -121,6 +122,8 @@ export interface RetrievalBenchmarkEvaluation {
   readonly profileDigest: string;
   readonly embeddingProfile: RetrievalEmbeddingProfileSpec;
   readonly threshold: 0.8;
+  readonly completeRepetitions: boolean;
+  readonly corpusVerified: boolean;
   readonly repetitions: readonly RetrievalRepetitionEvaluation[];
   readonly accepted: boolean;
 }

@@ -2,6 +2,7 @@
 import type { QuestionIndexedFileTypeV1 } from '../../src/contracts/questions/contracts.ts';
 import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest } from '../../src/foundation/question-repository-primitives.ts';
+import { projectRetrievalBenchmarkPublicCase } from './recall-validation.ts';
 import { questionEvaluationDigest, freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION } from './types.ts';
 import type { QuestionRetrievalBenchmarkCaseV1, QuestionRetrievalBenchmarkInventoryV1 } from './types.ts';
 
@@ -155,7 +156,7 @@ export function createQuestionRetrievalBenchmarkInventory(embeddingProfile: { re
     expectedChangedPaths: ['src/late_definition.py', 'src/orders/audit.py'],
     expectedDeletedPaths: ['src/orders/legacy.py'],
   };
-  const cases: readonly QuestionRetrievalBenchmarkCaseV1[] = [
+  const rawCases: readonly Omit<QuestionRetrievalBenchmarkCaseV1, 'caseDigest'>[] = [
     {
       caseId: 'ret-exact-01',
       family: 'exact-function-location',
@@ -258,7 +259,7 @@ export function createQuestionRetrievalBenchmarkInventory(embeddingProfile: { re
       language: 'en',
       sizeBand: 'small',
       required: true,
-      query: 'In the updated repository, what does retry_window_seconds return and how does record_order_audit log submissions?',
+      query: 'In the updated repository, what does retry_window_seconds return and what audit record does record_order_audit create?',
       repositoryId: v2.repositoryId,
       revisionDigest: v2.revisionDigest,
       manifestDigest: v2.manifestDigest,
@@ -307,6 +308,12 @@ export function createQuestionRetrievalBenchmarkInventory(embeddingProfile: { re
       goldSpans: [],
     },
   ];
+  const cases: readonly QuestionRetrievalBenchmarkCaseV1[] = rawCases.map(item =>
+    freezeQuestionEvaluation({
+      ...item,
+      caseDigest: projectRetrievalBenchmarkPublicCase(item, 'uc02-retrieval-benchmark-v1').caseDigest,
+    }),
+  );
   const body: Omit<QuestionRetrievalBenchmarkInventoryV1, 'inventoryDigest'> = {
     benchmarkVersion: QUESTION_RETRIEVAL_BENCHMARK_VERSION,
     inventoryId: 'uc02-retrieval-benchmark-v1',

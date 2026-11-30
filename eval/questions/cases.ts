@@ -13,6 +13,7 @@ import type {
 } from './types.ts';
 import { validateQuestionEvaluationCase } from './validation.ts';
 export { createQuestionRetrievalBenchmarkCorpus, createQuestionRetrievalBenchmarkInventory, type RetrievalBenchmarkCorpusSnapshot } from './recall-cases.ts';
+export { projectRetrievalBenchmarkPublicCase } from './recall-validation.ts';
 
 function fixtureProfile(profileId: string, limits: readonly number[]): QuestionEvaluationProfileV1 {
   const [maxToolCalls = 0, maxModelCalls = 0, maxScannedFiles = 0, maxScannedBytes = 0, maxReturnedBytes = 0, maxBillableTokensTask = 0, maxCostMicrosTask = 0, maxElapsedMsTask = 0] = limits;

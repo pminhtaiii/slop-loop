@@ -16,7 +16,7 @@
   - `tokenizer_config.json`: `443` bytes (`sha256:a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b`)
   - `onnx/model_quantized.onnx`: `118308185` bytes (`sha256:f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193`)
 - **Benchmark Version / Inventory ID**: `question-retrieval-benchmark/1` / `uc02-retrieval-benchmark-v1`
-- **Inventory Digest**: `sha256:9606aa4b4c3338b42f64041afe08cf720af1641cf6b15c673a64cff97e7c8a1d`
+- **Inventory Digest**: `sha256:b26c2e199d098128403575068daab8c459d7bc3a38b6ee686b674171f061d940`
 - **Evaluation Budget Profile**: `medium` (`sha256:7114be5ac31db5c338356ca8a6d14b52362c29383ef5eb99cd6ea2a956dd677b`)
 
 ## Runtime Defect Uncovered & Fixed During T026 Execution
@@ -26,7 +26,7 @@
 
 ## Three-Repetition Evaluation Summary
 
-- **Acceptance Verdict**: `accepted: true`
+- **Acceptance Verdict**: `accepted: true` (`completeRepetitions: true`, `corpusVerified: true`)
 - **Unrounded Macro Recall@5 Threshold**: `0.8`
 
 | Repetition | Positive Cases | Total Hits / Gold | Unrounded Macro Recall@5 | Threshold Met | All 5 Family Gates Passed | Accepted |
@@ -81,9 +81,9 @@
 
 ## Persistence, Restart, Refresh & Long-Definition Checks
 
-- **Initial v1 SQLite Index Sync (`generation-5903ed19-b495-4459-9414-07404f8acb57`)**: `8` files indexed (`docs/architecture.md`, `pyproject.toml`, `src/late_definition.py`, `src/orders/api.py`, `src/orders/legacy.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`), `19` vector writes.
+- **Initial v1 SQLite Index Sync (`generation-865f0eb2-9ac8-46c2-9f21-c9175915009e`)**: `8` files indexed (`docs/architecture.md`, `pyproject.toml`, `src/late_definition.py`, `src/orders/api.py`, `src/orders/legacy.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`), `19` vector writes.
 - **Physical Restart on Unchanged v1**: `v1RestartVectorWrites: 0`, `v1RestartReusedChunks: 19`, zero corpus passage embeddings executed.
-- **Incremental Edit/Add/Delete Refresh (`v1` -> `v2`, `generation-fecacf43-7ace-4dbe-9358-a7c2fa3c0de8`)**:
+- **Incremental Edit/Add/Delete Refresh (`v1` -> `v2`, `generation-d8702676-3750-4f17-a98c-21791ec583d7`)**:
   - `unchangedPaths` (`6` files reused, `reusedChunks: 10`): `docs/architecture.md`, `pyproject.toml`, `src/orders/api.py`, `src/orders/store.py`, `src/orders/validation.py`, `tests/test_orders.py`
   - `embeddedPaths` (`vectorWrites: 9`): `src/late_definition.py` (modified), `src/orders/audit.py` (added)
   - `deletedPaths`: `src/orders/legacy.py`

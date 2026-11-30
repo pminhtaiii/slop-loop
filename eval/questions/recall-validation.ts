@@ -5,12 +5,21 @@ import { isCanonicalRelativePath, MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_N
 import { computeFileDigest, containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest, lineArray } from '../../src/foundation/question-repository-primitives.ts';
 import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
-import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_BENCHMARK_VERSION, QUESTION_RETRIEVAL_LANGUAGES, QUESTION_RETRIEVAL_SCENARIO_FAMILIES, questionEvaluationDigest } from './types.ts';
+import {
+  freezeQuestionEvaluation,
+  QUESTION_CASE_VERSION,
+  QUESTION_RETRIEVAL_BENCHMARK_VERSION,
+  QUESTION_RETRIEVAL_LANGUAGES,
+  QUESTION_RETRIEVAL_SCENARIO_FAMILIES,
+  questionEvaluationDigest,
+} from './types.ts';
 import type {
+  QuestionEvaluationCategory,
   QuestionEvaluationProfileV1,
   QuestionEvaluationValidation,
   QuestionGoldSpanV1,
   QuestionIndexRefreshEvidenceV1,
+  QuestionPublicEvaluationCaseV1,
   QuestionRetrievalBenchmarkCaseV1,
   QuestionRetrievalBenchmarkInventoryV1,
   QuestionRetrievalLanguage,
@@ -118,18 +127,52 @@ function validatePostEditSpec(input: unknown): QuestionRetrievalPostEditSpecV1 {
   };
 }
 
+function benchmarkCategoryForFamily(family: QuestionRetrievalScenarioFamily): QuestionEvaluationCategory {
+  switch (family) {
+    case 'exact-function-location':
+      return 'exact-function';
+    case 'cross-file-call-flow':
+      return 'cross-file-flow';
+    case 'run-or-config-guidance':
+      return 'architecture';
+    case 'absent-functionality':
+      return 'unsupported-insufficient';
+    case 'post-edit-question':
+      return 'session-revision';
+  }
+}
+
+/** Builds the canonical public-case projection and trusted caseDigest for a retrieval benchmark case. */
+export function projectRetrievalBenchmarkPublicCase(caseDef: Omit<QuestionRetrievalBenchmarkCaseV1, 'caseDigest'>, fixtureSeed = 'uc02-retrieval-benchmark-v1'): QuestionPublicEvaluationCaseV1 {
+  const publicBody: Omit<QuestionPublicEvaluationCaseV1, 'caseDigest'> = {
+    caseVersion: QUESTION_CASE_VERSION,
+    caseId: caseDef.caseId,
+    split: 'development-regression',
+    category: benchmarkCategoryForFamily(caseDef.family),
+    sizeBand: caseDef.sizeBand,
+    required: caseDef.required,
+    repositoryId: caseDef.repositoryId,
+    repositoryDigest: caseDef.revisionDigest,
+    fixtureSeed,
+    turns: [{ kind: 'question', text: caseDef.query, repositoryDigest: caseDef.revisionDigest }],
+  };
+  return freezeQuestionEvaluation({ ...publicBody, caseDigest: questionEvaluationDigest(publicBody) });
+}
+
 export function validateBenchmarkCase(
   input: unknown,
   embeddingMaxTokens: number,
   corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
   countTokens?: RetrievalPassageTokenCounter,
+  fixtureSeed = 'uc02-retrieval-benchmark-v1',
 ): QuestionRetrievalBenchmarkCaseV1 {
   const record = evaluationRecord(
     input,
-    ['caseId', 'family', 'language', 'sizeBand', 'required', 'query', 'repositoryId', 'revisionDigest', 'manifestDigest', 'goldSpans'],
+    ['caseId', 'caseDigest', 'family', 'language', 'sizeBand', 'required', 'query', 'repositoryId', 'revisionDigest', 'manifestDigest', 'goldSpans'],
     ['staticLookup', 'absenceDisposition', 'postEdit'],
   );
   const caseId = validateIdValue(record['caseId']);
+  const caseDigest = validateDigestValue(record['caseDigest']);
   const family = record['family'];
   requireCheck(typeof family === 'string' && QUESTION_RETRIEVAL_SCENARIO_FAMILIES.includes(family as QuestionRetrievalScenarioFamily));
   const typedFamily = family as QuestionRetrievalScenarioFamily;
@@ -172,7 +215,7 @@ export function validateBenchmarkCase(
     }
     if (record['required']) requireCheck(goldSpans.some(gold => gold.requiredForFamily));
   }
-  return {
+  const parsedCaseWithoutDigest: Omit<QuestionRetrievalBenchmarkCaseV1, 'caseDigest'> = {
     caseId,
     family: typedFamily,
     language: language as QuestionRetrievalLanguage,
@@ -186,6 +229,11 @@ export function validateBenchmarkCase(
     ...(absenceDisposition === undefined ? {} : { absenceDisposition: absenceDisposition as 'confirmed-not-found' | 'incomplete-must-not-say-not-found' }),
     goldSpans,
     ...(postEdit === undefined ? {} : { postEdit }),
+  };
+  requireCheck(caseDigest === projectRetrievalBenchmarkPublicCase(parsedCaseWithoutDigest, fixtureSeed).caseDigest);
+  return {
+    ...parsedCaseWithoutDigest,
+    caseDigest,
   };
 }
 
@@ -206,7 +254,7 @@ export function validateRetrievalBenchmarkInventory(
     const embeddingDimension = validatePositiveInt(record['embeddingDimension']);
     const embeddingMaxTokens = validatePositiveInt(record['embeddingMaxTokens']);
     requireCheck(Array.isArray(record['cases']) && record['cases'].length > 0 && record['cases'].length <= 512);
-    const cases = record['cases'].map(item => validateBenchmarkCase(item, embeddingMaxTokens, corpusByRevision, countTokens));
+    const cases = record['cases'].map(item => validateBenchmarkCase(item, embeddingMaxTokens, corpusByRevision, countTokens, inventoryId));
     requireCheck(new Set(cases.map(item => item.caseId)).size === cases.length);
     for (const family of QUESTION_RETRIEVAL_SCENARIO_FAMILIES) {
       if (family === 'absent-functionality') {
