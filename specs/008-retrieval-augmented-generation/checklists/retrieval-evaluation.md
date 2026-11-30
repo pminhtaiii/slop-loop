@@ -93,6 +93,10 @@
 - **Long Definition Incomplete Under Tight Limits**: Re-running the same 125-line split definition with `maxToolCalls: 4` returned explicit incomplete `outcome: budget-exhausted` (`reasonCode: tool-limit`) with `frozenRankingUnchanged: true` (identical top-3 chunk IDs and line coordinates).
 - **Single Query Embedding Charge per Run**: Total `trackedQueryEmbeds: 38` across `3 × 12 = 36` benchmark runs plus `2` long-definition runs.
 
+## Limitations of this benchmark (v1)
+
+This is a controlled retrieval-stage benchmark on a small synthetic corpus (8 files, 19 chunks), so the top five results cover roughly a quarter of the corpus and a hit is easier than at repository scale; the ~1k/~10k/~30k LOC size bands were not measured. Every query except `ret-flow-03` names an identifier, file or tool, so the macro Recall@5 of 0.9 mostly reflects the exact-name lane of the hybrid ranking and does not isolate embedding quality. `ret-flow-03`, the only paraphrase without an explicit name, missed the top five in all three repetitions (0/2) and is marked optional, so it does not fail the cross-file family gate although it counts in the macro average. The three repetitions are identical because local embeddings are deterministic, so they add no statistical evidence. This is a development inventory with a scripted model and no live LLM: it does not establish that `multilingual-e5-small` is a good choice or measure answer quality. A larger benchmark version (more positive questions, more paraphrases without identifiers, three repository size bands, semantic-lane score reported separately) is needed before drawing that conclusion.
+
 ## Remaining Gated Scope
 
 - `G-LIVE`, `G-QUALITY`, live provider LLM answer generation and answer-quality scoring, held-out private evaluation material, production numeric budget/latency defaults, durable session recovery, `T017`–`T018`, and protected-branch merges remain gated and unverified by this controlled retrieval benchmark.
