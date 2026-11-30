@@ -250,20 +250,17 @@ export class HostModelPortV02 implements ModelPortV02 {
     const transportRes = await executeTransport(this.options.transport, payload, snapshotRequest);
 
     const usage = 'observedUsage' in transportRes ? transportRes.observedUsage : undefined;
-    const bounds = snapshotContext.finiteBounds;
-    const accounted =
-      usage !== undefined &&
-      usage.inputTokens <= Math.min(snapshotRequest.maxInputTokens, bounds.maxInputTokens) &&
-      usage.outputTokens <= Math.min(snapshotRequest.maxOutputTokens, bounds.maxOutputTokens) &&
-      (usage.billableTokens ?? usage.inputTokens + usage.outputTokens) <= Math.min(snapshotRequest.maxBillableTokens, bounds.maxBillableTokens) &&
-      usage.costUsd <= Math.min(snapshotRequest.maxCostUsd, bounds.maxCostUsd);
+    // A response that reports usage is observed usage even past the admitted ceilings: the ledger
+    // settles it (capped at its limit) and the receipt keeps the full amount. Uncertain holds stay
+    // limited to timeout, crash or missing usage.
+    const observed = usage !== undefined;
     const receipt = buildProviderOutcomeReceipt(
       snapshotContext,
       claim,
       attempt,
-      accounted ? 'observed' : 'uncertain',
+      observed ? 'observed' : 'uncertain',
       transportRes.outcome === 'observed' ? transportRes.result : { outcome: transportRes.outcome },
-      accounted ? usage : undefined,
+      usage,
     );
     const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt);
     if (pending.result) return pending.result;
