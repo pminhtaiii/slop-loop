@@ -133,8 +133,19 @@ export interface InsufficientQuestionDecisionV1 {
   readonly claims?: readonly QuestionClaimV1[];
 }
 
+export interface AbsenceQuestionDecisionV1 {
+  readonly kind: 'absence';
+  readonly explanation: string;
+}
+
 export type QuestionModelDecisionV1 =
-  ListQuestionFilesDecisionV1 | SearchQuestionFilesDecisionV1 | ReadQuestionSpanDecisionV1 | AnswerQuestionDecisionV1 | ClarifyQuestionDecisionV1 | InsufficientQuestionDecisionV1;
+  | ListQuestionFilesDecisionV1
+  | SearchQuestionFilesDecisionV1
+  | ReadQuestionSpanDecisionV1
+  | AnswerQuestionDecisionV1
+  | ClarifyQuestionDecisionV1
+  | InsufficientQuestionDecisionV1
+  | AbsenceQuestionDecisionV1;
 
 export type QuestionUsageV1 =
   | { readonly status: 'complete'; readonly inputTokens: number; readonly outputTokens: number }
@@ -384,6 +395,12 @@ export type QuestionResultV1 = QuestionResultBaseV1 &
         readonly claims: readonly QuestionClaimV1[];
         readonly citations: readonly QuestionCitationV1[];
         readonly limitations: readonly string[];
+        readonly explanation: string;
+      }
+    | {
+        readonly kind: 'not-found';
+        readonly message: 'không tìm thấy trong repo';
+        readonly receipt: QuestionAbsenceReceiptV1;
         readonly explanation: string;
       }
     | QuestionClosedOutcomeV1

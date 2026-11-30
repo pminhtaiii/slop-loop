@@ -635,3 +635,38 @@ test('comparison preserves baseline missed and unnecessary clarification failure
     assert.equal(result.ok, policy === 'allowed');
   }
 });
+
+test('comparison validates and projects retrieval observations while rejecting mismatched retrieval bindings', async () => {
+  const c = selectedCase('exact-01'),
+    p = selectedProfile();
+  const fixture = await runAndGrade(c, p, 1);
+  const obs = fixture.report.observations[0];
+  assert.ok(obs);
+  const { observationDigest: _old, ...body } = obs;
+  void _old;
+  const retrieval = {
+    schemaVersion: 'question-retrieval/1' as const,
+    status: 'empty' as const,
+    binding: obs.identity.binding,
+    generationId: 'generation-1',
+    manifestDigest: digest('manifest'),
+    configDigest: obs.identity.configDigest,
+    embeddingDigest: digest('embedding'),
+    ranked: [] as const,
+  };
+  const nextObs = { ...body, retrieval };
+  const report: QuestionEvaluationReportV1 = {
+    ...fixture.report,
+    observations: [{ ...nextObs, observationDigest: digest(nextObs) }],
+  };
+  const compared = await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [report], grades: [] });
+  assert.ok(compared.ok);
+  assert.deepEqual(compared.comparison.rows[0]?.retrieval, [{ turnIndex: 0, status: 'empty', rankedCount: 0, generationId: 'generation-1', embeddingDigest: digest('embedding') }]);
+
+  const mismatchedObs = { ...body, retrieval: { ...retrieval, configDigest: digest('other-config') } };
+  const badReport: QuestionEvaluationReportV1 = {
+    ...fixture.report,
+    observations: [{ ...mismatchedObs, observationDigest: digest(mismatchedObs) }],
+  };
+  assert.deepEqual(await compareQuestionEvaluations({ selection: pin([c], [p], [1]), reports: [badReport], grades: [] }), { ok: false, reasonCode: 'invalid-input' });
+});
