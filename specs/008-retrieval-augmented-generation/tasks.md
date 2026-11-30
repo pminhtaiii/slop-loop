@@ -137,15 +137,18 @@
 - [X] T023 [US1] Implement hybrid retrieval and coverage receipts in src/questions/retrieval.ts and tests/runtime/unit/question-retrieval.test.ts.
   - **Dependencies**: T021, T006.
   - **Acceptance**: Stable rank/ties, exact-name semantics, no stale candidates, guarded re-admission and bounded complete coverage for scoped absence.
-- [ ] T024 [US2] Integrate host-issued absence and changed-source/restart verification in src/questions/graph.ts, src/questions/presentation.ts and tests/runtime/integration/question-runtime.test.ts.
+- [X] T024 [US2] Integrate host-issued absence and changed-source/restart verification in src/questions/graph.ts, src/questions/presentation.ts and tests/runtime/integration/question-runtime.test.ts.
   - **Dependencies**: T012, T023.
   - **Acceptance**: Confirmed scoped absence versus partial/ambiguous cases; changed-source answers and unchanged vector reuse after process restart.
-- [ ] T025 [US4] Implement pinned gold matching and mandatory scenario coverage in eval/questions/recall.ts, eval/questions/cases.ts, eval/questions/types.ts, eval/questions/runner.ts, eval/questions/compare.ts and tests/runtime/unit/question-recall.test.ts.
+  - **Evidence**: Implemented scoped static `not-found` (`không tìm thấy trong repo`) across `src/contracts/questions/{contracts.ts,validation/model.ts}`, `src/questions/{model-types.ts,model-compiler.ts,presentation.ts,graph-types.ts,graph-outcomes.ts,graph.ts}` with contract and integration tests in `tests/runtime/contract/questions.test.ts` and `tests/runtime/integration/question-runtime.test.ts` (+ fresh `dist/`): scoped absence delivery, partial/non-static/matched/narrowed/drifted refusals, real on-disk SQLite restart zero-corpus-embedding reuse, incremental edit/add/delete refresh, and interrupted-commit recovery (controlled tier; independent merger & CI complete at PR head).
+- [X] T025 [US4] Implement pinned gold matching and mandatory scenario coverage in eval/questions/recall.ts, eval/questions/cases.ts, eval/questions/types.ts, eval/questions/runner.ts, eval/questions/compare.ts and tests/runtime/unit/question-recall.test.ts.
   - **Dependencies**: T016, T024.
   - **Acceptance**: Recompute score from the frozen pre-read observation, verify budget/profile binding and reject partial runs, deterministic containment/macro average, no oversized or stale hits, absence excluded from Recall@5, missing mandatory cases block acceptance.
-- [ ] T026 [US4] Run the pinned real embedding benchmark and record measurements in specs/008-retrieval-augmented-generation/checklists/retrieval-evaluation.md.
+  - **Evidence**: Implemented `eval/questions/recall.ts`, `QUESTION_RETRIEVAL_BENCHMARK_VERSION` inventory/corpus builders in `eval/questions/cases.ts`, frozen pre-read retrieval & receipt retention in `eval/questions/{types,validation,runner,compare-types,compare}.ts`, and unit/integration suites (`tests/runtime/unit/question-recall.test.ts`, `question-evaluation.test.ts`, `question-comparison.test.ts`, + fresh `dist/`) enforcing containment matching, budget/profile binding, partial-run refusal, absence exclusion, and all 5 mandatory scenario-family gates.
+- [X] T026 [US4] Run the pinned real embedding benchmark and record measurements in specs/008-retrieval-augmented-generation/checklists/retrieval-evaluation.md.
   - **Dependencies**: T025; external explicit local embedding experiment release.
   - **Acceptance**: Report actual Recall@5 and evidence per required repetition. If below 0.8, evaluate an alternative without changing criteria; distinguish retrieval from real answer quality.
+  - **Evidence**: Recorded in [retrieval-evaluation.md](checklists/retrieval-evaluation.md). Three repetitions against host-provisioned `multilingual-e5-small/q8/mean-pooling/1:c62025691c12fb88be5397f8514062929f0da3451b9f57f13bf53d87f2eb1d7a` (`D:\UIT\PROJECT\SE373_PROJECT\CODING_AGENT\models\multilingual-e5-small`) scored `macroRecallAt5 = 0.9` (`14/16`, threshold `0.8`, `en` `0.8333333333333334`, `vi` `1`) with all 5 mandatory family gates passing across repetitions `1`, `2`, and `3` (`accepted: true`); uncovered and fixed `token_type_ids` ONNX input feed in `src/questions/embedding.ts`; `G-LIVE`/`G-QUALITY` and real LLM answer quality remain separate gated scopes.
 
 ## Dependencies & Execution Order
 

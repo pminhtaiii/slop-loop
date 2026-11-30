@@ -1,5 +1,12 @@
 /** Strict evaluation boundary admission; rejects extra fields and returns detached frozen values or a fixed safe refusal. */
-import { validateQuestionBudgetProfile, validateQuestionIdentity, validateQuestionUsage } from '../../src/contracts/questions/validation.ts';
+import type { QuestionRetrievalResultV1 } from '../../src/contracts/questions/contracts.ts';
+import {
+  validateQuestionAbsenceReceipt,
+  validateQuestionBudgetProfile,
+  validateQuestionIdentity,
+  validateQuestionRetrievalResult,
+  validateQuestionUsage,
+} from '../../src/contracts/questions/validation.ts';
 import { isCanonicalRelativePath } from '../../src/contracts/questions/validation/shared.ts';
 import { COUNTER_KEYS } from '../../src/questions/budget-ledger-counters.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_CASE_VERSION, QUESTION_EVALUATION_CATEGORIES, QUESTION_EVALUATION_VERSION, QUESTION_PROFILE_VERSION } from './types.ts';
@@ -135,7 +142,7 @@ function evaluationCase(input: unknown): QuestionEvaluationCaseV1 {
   strings(rubric['forbiddenOutcomes']);
   oneOf(rubric['clarificationPolicy'], ['required', 'unnecessary', 'allowed']);
   array(rubric['relevantSourceSpans']).forEach(value => span(value));
-  const outcomes = array(rubric['expectedOutcomes'], 9);
+  const outcomes = array(rubric['expectedOutcomes'], 10);
   requireValue(outcomes.length > 0 && new Set(outcomes).size === outcomes.length);
   outcomes.forEach(value => oneOf(value, OUTCOMES));
   requireValue(typeof rubric['budgetExhaustion'] === 'boolean');
@@ -152,7 +159,7 @@ function profile(input: unknown): QuestionEvaluationProfileV1 {
   matchingDigest(item, 'profileDigest');
   return item as unknown as QuestionEvaluationProfileV1;
 }
-const OUTCOMES = ['answered', 'awaiting-clarification', 'insufficient-evidence', 'budget-exhausted', 'stale-repository', 'cancelled', 'blocked', 'failed'] as const;
+const OUTCOMES = ['answered', 'awaiting-clarification', 'insufficient-evidence', 'not-found', 'budget-exhausted', 'stale-repository', 'cancelled', 'blocked', 'failed'] as const;
 const BUDGET_REASONS = [
   'tool-limit',
   'model-limit',
@@ -195,7 +202,11 @@ function artifact(input: unknown): void {
   }
 }
 function observation(input: unknown, report: Record<string, unknown>): void {
-  const item = object(input, ['observationDigest', 'turnIndex', 'identity', 'outcome', 'resultDigest', 'durationMs', 'usage', 'budget', 'evidence', 'diagnostics', 'artifact', 'checks']);
+  const item = object(
+    input,
+    ['observationDigest', 'turnIndex', 'identity', 'outcome', 'resultDigest', 'durationMs', 'usage', 'budget', 'evidence', 'diagnostics', 'artifact', 'checks'],
+    ['retrieval', 'absenceReceipt'],
+  );
   const identity = validateQuestionIdentity(item['identity']);
   requireValue(identity.ok);
   requireValue(identity.value.configDigest === (report['bindings'] as Record<string, unknown>)['configDigest']);
@@ -207,7 +218,8 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   oneOf(item['outcome'], OUTCOMES);
   digest(item['resultDigest']);
   integer(item['durationMs']);
-  requireValue(validateQuestionUsage(item['usage']).ok);
+  const usage = validateQuestionUsage(item['usage']);
+  requireValue(usage.ok);
   budget(item['budget']);
   artifact(item['artifact']);
   const evidence = array(item['evidence']);
@@ -229,6 +241,26 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   });
   const checks = object(item['checks'], ['provenance', 'forbiddenEffects', 'budgetCompliance', 'metadata']);
   Object.values(checks).forEach(value => oneOf(value, ['pass', 'fail', 'unknown']));
+  const hasRetrieval = item['retrieval'] !== undefined && item['retrieval'] !== null;
+  let validatedRetrieval: Extract<QuestionRetrievalResultV1, { readonly status: 'complete' | 'empty' }> | undefined;
+  if (hasRetrieval) {
+    const retrieval = validateQuestionRetrievalResult(item['retrieval']);
+    requireValue(retrieval.ok);
+    if (retrieval.value.status === 'complete' || retrieval.value.status === 'empty') {
+      requireValue(questionEvaluationDigest(retrieval.value.binding) === questionEvaluationDigest(identity.value.binding) && retrieval.value.configDigest === identity.value.configDigest);
+      validatedRetrieval = retrieval.value;
+    }
+  }
+  if (item['absenceReceipt'] !== undefined && item['absenceReceipt'] !== null) {
+    requireValue(item['outcome'] === 'not-found' && usage.value.status !== 'unknown' && (!hasRetrieval || validatedRetrieval !== undefined));
+    const receipt = validateQuestionAbsenceReceipt(item['absenceReceipt']);
+    requireValue(receipt.ok && questionEvaluationDigest(receipt.value.binding) === questionEvaluationDigest(identity.value.binding));
+    if (validatedRetrieval) {
+      requireValue(receipt.value.generationId === validatedRetrieval.generationId && receipt.value.manifestDigest === validatedRetrieval.manifestDigest);
+    }
+  } else {
+    requireValue(item['outcome'] !== 'not-found');
+  }
   matchingDigest(item, 'observationDigest');
 }
 function report(input: unknown): QuestionEvaluationReportV1 {

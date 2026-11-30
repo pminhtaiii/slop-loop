@@ -2,7 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { openSession } from '../../src/questions/session.ts';
-import { validateQuestionResult } from '../../src/contracts/questions/validation.ts';
+import { validateQuestionRetrievalResult, validateQuestionResult } from '../../src/contracts/questions/validation.ts';
+import { computeAbsenceQueryDigest } from '../../src/questions/retrieval-absence.ts';
 import { withRetrievalControl } from '../../src/questions/retrieval-control.ts';
 import { copyQuestionSourceReferences } from '../../src/questions/graph-continuation.ts';
 import { COUNTER_KEYS, counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
@@ -103,14 +104,39 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
           const run = evaluationRecord(raw, ['result', 'retrieval'], ['sourceReferences']);
           const checked = validateQuestionResult(snapshotQuestionEvaluationData(run['result']));
           requireEvaluation(checked.ok && questionEvaluationDigest(checked.value.identity) === questionEvaluationDigest(request.identity));
+          if (checked.value.kind === 'not-found') requireEvaluation(checked.value.receipt.normalizedQueryDigest === computeAbsenceQueryDigest(request.question));
           const references = copyQuestionSourceReferences(snapshotQuestionEvaluationData(run['sourceReferences'] ?? []), request.identity, request.profile);
           requireEvaluation(references);
-          if (evaluationPayloadProtected(checked.value, prepared.canaries) || evaluationPayloadProtected(references, prepared.canaries)) {
+          const rawRetrieval = run['retrieval'];
+          let validatedRetrieval: Awaited<ReturnType<typeof runtime.run>>['retrieval'] = null;
+          if (rawRetrieval !== null && rawRetrieval !== undefined) {
+            const retrievalChecked = validateQuestionRetrievalResult(snapshotQuestionEvaluationData(rawRetrieval));
+            requireEvaluation(retrievalChecked.ok);
+            if (checked.value.kind === 'not-found') {
+              requireEvaluation(
+                (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') &&
+                  checked.value.receipt.generationId === retrievalChecked.value.generationId &&
+                  checked.value.receipt.manifestDigest === retrievalChecked.value.manifestDigest,
+              );
+            }
+            if (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') {
+              requireEvaluation(
+                questionEvaluationDigest(retrievalChecked.value.binding) === questionEvaluationDigest(request.identity.binding) &&
+                  retrievalChecked.value.configDigest === request.identity.configDigest,
+              );
+            }
+            validatedRetrieval = retrievalChecked.value;
+          }
+          if (
+            evaluationPayloadProtected(checked.value, prepared.canaries) ||
+            evaluationPayloadProtected(references, prepared.canaries) ||
+            (validatedRetrieval !== null && evaluationPayloadProtected(validatedRetrieval, prepared.canaries))
+          ) {
             invalidRuns.add(request.identity.runId);
             return { result: closedResult(request.identity, 'protected-content', checked.value.usage), retrieval: null };
           }
           sourceReferences.set(request.identity.runId, references);
-          return { result: checked.value, retrieval: run['retrieval'] as Awaited<ReturnType<typeof runtime.run>>['retrieval'], sourceReferences: references };
+          return { result: checked.value, retrieval: validatedRetrieval, sourceReferences: references };
         } catch {
           invalidRuns.add(request.identity.runId);
           diagnostic({ toolKind: 'session', status: 'failed', reasonCode: 'unavailable' });
@@ -208,6 +234,8 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
         evidence: projectEvidence(result, sourceReferences.get(result.identity.runId) ?? []),
         diagnostics: diagnostics.slice(diagnosticStart),
         artifact,
+        ...(returned.retrieval !== null ? { retrieval: returned.retrieval } : {}),
+        ...(result.kind === 'not-found' ? { absenceReceipt: result.receipt } : {}),
         checks: { provenance, forbiddenEffects, budgetCompliance, metadata },
       };
       diagnosticStart = diagnostics.length;

@@ -1,4 +1,5 @@
 /** Public evaluator comparison data; selection fixes the expected experimental cells. */
+import type { QuestionRetrievalResultV1 } from '../../src/contracts/questions/contracts.ts';
 import type { QuestionGradeDimensions, QuestionSourceDiscoveryV1 } from './grade.ts';
 import type {
   QuestionEvaluationBindingsV1,
@@ -52,6 +53,15 @@ export interface QuestionComparisonRow {
   readonly counters: ComparisonCounters | null;
   readonly reservations: ComparisonCounters | null;
   readonly exhaustion: readonly { readonly turnIndex: number; readonly outcome: string; readonly status: string; readonly reasonCode: string | null }[] | null;
+  readonly retrieval:
+    | readonly {
+        readonly turnIndex: number;
+        readonly status: QuestionRetrievalResultV1['status'];
+        readonly rankedCount: number;
+        readonly generationId: string | null;
+        readonly embeddingDigest: string | null;
+      }[]
+    | null;
 }
 export interface QuestionComparisonGroup {
   readonly dimension: 'aggregate' | 'profile' | 'case' | 'category' | 'size' | 'repetition';
