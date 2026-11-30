@@ -85,6 +85,15 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/model.ts; tests/runtime/unit/model.test.ts.
   - **Acceptance Checks**: Invalid outputs cannot dispatch tools; validated proposals receive approved bounded evidence/provenance and usage/cost; provider config stays on host. Test provider stub errors/timeouts/injection handling. T028 separately exercises real configured model; no delegated coding-agent product. Implement the host-provider budget protocol in interfaces.md for every coder request: stable providerRequestId, enforced conservative input/output token/cost ceilings and pricing/config IDs, atomic UC-04 reservation before network, observed billable usage settlement even on invalid output, charged uncertain timeout/crash requests and no blind replay. Stub/spy tests assert zero dispatch on missing/exhausted/inconsistent budgets and no dispatch on partial reservation; no permissive retry fallback.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `20ea8929` (ticket #319). Production code is unchanged, and source inspection shows the only outbound call is the injected transport. The worker appended eight tests covering:
+    - settlement of invalid outputs;
+    - provider config staying on the host;
+    - enforcement of the config and pricing IDs;
+    - zero dispatch when a budget is missing, exhausted or only partly reserved;
+    - timeout holds that block replay and follow-up requests.
+
+    `node --test tests/runtime/unit/model.test.ts` passes 121/121 and `tsc --noEmit` exits 0. The real configured model remains T028's. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T008-verdict.md`.
+  - **Open gap (2026-11-30, PR #336 review)**: T008 stays unchecked. When a provider reports usage above the request cap, the V02 port records an `uncertain` hold with zero consumed (`src/foundation/model-v02.ts` `accounted` gate). The test `HostModelPortV02 post-network overcap` asserts that behaviour. Under the host-provider budget protocol, that usage is observed usage and must be settled (step 3), because uncertain holds are limited to timeout, crash or missing usage (step 4). The UC-03 port cannot fix this alone. The durable ledger refuses any `settle` above the reserved amount or past the ledger limit (`src/persistence/adapters/state-port-v02-ledgers.ts`, and its mock twin in `tests/runtime/support/uc03/memory-state.ts`), so loosening the gate would record nothing at all. The next step needs a UC-04 decision. Either UC-04 allows an over-reservation settlement, which would block further reservations until reconciliation, or step 4 is amended to treat over-envelope usage as a legitimate hold. Analysis: `.agent-work/2026-11-29/uc03-ledger-closeout/T008-cr/analysis.md`.
 
 - [X] T009 [P] [US1] Implement distinct read-only reviewer boundary in src/foundation/reviewer.ts.
   - **Owner**: Tai / reviewer lane (shared foundation assignment accepted at T001).
