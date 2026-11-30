@@ -80,7 +80,7 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
 
     `node --test tests/runtime/unit/repository-tools.test.ts` passes 82/82 and `tsc --noEmit` exits 0. This records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T007-verdict.md`.
 
-- [X] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
+- [ ] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
   - **Owner**: Tai / model lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/model.ts; tests/runtime/unit/model.test.ts.
@@ -93,6 +93,7 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
     - timeout holds that block replay and follow-up requests.
 
     `node --test tests/runtime/unit/model.test.ts` passes 121/121 and `tsc --noEmit` exits 0. The real configured model remains T028's. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T008-verdict.md`.
+  - **Open gap (2026-11-30, PR #336 review)**: T008 stays unchecked. When a provider reports usage above the request cap, the V02 port records an `uncertain` hold with zero consumed (`src/foundation/model-v02.ts` `accounted` gate). The test `HostModelPortV02 post-network overcap` asserts that behaviour. Under the host-provider budget protocol, that usage is observed usage and must be settled (step 3), because uncertain holds are limited to timeout, crash or missing usage (step 4). The UC-03 port cannot fix this alone. The durable ledger refuses any `settle` above the reserved amount or past the ledger limit (`src/persistence/adapters/state-port-v02-ledgers.ts`, and its mock twin in `tests/runtime/support/uc03/memory-state.ts`), so loosening the gate would record nothing at all. The next step needs a UC-04 decision. Either UC-04 allows an over-reservation settlement, which would block further reservations until reconciliation, or step 4 is amended to treat over-envelope usage as a legitimate hold. Analysis: `.agent-work/2026-11-29/uc03-ledger-closeout/T008-cr/analysis.md`.
 
 - [X] T009 [P] [US1] Implement distinct read-only reviewer boundary in src/foundation/reviewer.ts.
   - **Owner**: Tai / reviewer lane (shared foundation assignment accepted at T001).
