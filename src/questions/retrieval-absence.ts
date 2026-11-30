@@ -8,6 +8,11 @@ import { sameBinding } from './retrieval-admission.ts';
 import type { QuestionAbsenceResult, QuestionRetrievalOptions } from './retrieval-types.ts';
 import { retrievalInterruption as stopped, trackRepositoryWork, withRetrievalControl } from './retrieval-control.ts';
 
+/** Binds an absence receipt to the query with insignificant whitespace collapsed. */
+export function computeAbsenceQueryDigest(query: string): string {
+  return computeFileDigest(query.trim().replace(/\s+/gu, ' '));
+}
+
 export interface QuestionAbsenceAuthority {
   prove(view: QuestionIndexView | undefined, query: string | undefined, eligible: boolean, matched: boolean, control: QuestionRepositoryOperationControl): Promise<QuestionAbsenceResult>;
   validate(receipt: unknown, control: QuestionRepositoryOperationControl): Promise<{ readonly status: 'ok' } | QuestionIndexFailure>;
@@ -42,6 +47,7 @@ export function createAbsenceAuthority(options: QuestionRetrievalOptions, isClos
       return fresh.status === 'ok' ? { status: 'ok', receipt: issued } : fresh;
     }
     const scope = options.scope ?? [];
+    if (scope.length === 0) return { status: 'insufficient', reasonCode: 'incomplete-coverage' };
     const files = view.files.filter(file => scope.includes(file.path));
     if (files.length !== scope.length || files.some(file => file.coverage !== 'complete' || file.omissionReasons.length)) return { status: 'insufficient', reasonCode: 'incomplete-coverage' };
     if (matched) return { status: 'insufficient', reasonCode: 'matches-found' };
@@ -101,7 +107,7 @@ export function createAbsenceAuthority(options: QuestionRetrievalOptions, isClos
         snapshotId: options.snapshot.snapshotId,
         generationId: options.generationId,
         manifestDigest: options.snapshot.manifestDigest,
-        normalizedQueryDigest: computeFileDigest(query.trim().replace(/\s+/gu, ' ')),
+        normalizedQueryDigest: computeAbsenceQueryDigest(query),
         scope: Object.freeze([...scope]),
         exactDefinitionScan: 'complete',
         guardedLiteralScan: 'complete',

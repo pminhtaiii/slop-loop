@@ -29,6 +29,10 @@ export interface QuestionInvestigationOptions {
   readonly model: Omit<CreateQuestionModelPortOptionsV1, 'identity' | 'profile' | 'budget'>;
   /** Host-held advisory context and source coordinates; every reused span is re-read and reissued. */
   readonly continuation?: unknown;
+  /** Canonical eligible file paths derived by the host from explicit user scope; omission defaults to full manifest. */
+  readonly scope?: readonly string[];
+  /** Host-classified concrete static-definition lookup eligible for absence verification. */
+  readonly staticLookup?: string;
 }
 
 export interface QuestionInvestigationConfiguration extends Omit<QuestionInvestigationOptions, 'identity' | 'snapshot' | 'profile'> {

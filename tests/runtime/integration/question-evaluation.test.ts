@@ -3,6 +3,8 @@ import test from 'node:test';
 import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
+import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import type { QuestionRetrievalResultV1 } from '../../../src/contracts/questions/contracts.ts';
 
 const digest = (value: unknown) => questionEvaluationDigest(value);
 const bindings = {
@@ -1107,6 +1109,7 @@ test('evaluation comparison keeps two-call graph directional usage partial while
 });
 
 import { evaluationPayloadProtected } from '../../../eval/questions/runner-admission.ts';
+import { validateQuestionEvaluationReport } from '../../../eval/questions/validation.ts';
 
 test('evaluation protection scans escaped keys without invoking borrowed accessors', () => {
   for (const canary of ['EVALUATOR"PRIVATE', 'EVALUATOR\\PRIVATE', 'EVALUATOR\nPRIVATE']) assert.equal(evaluationPayloadProtected({ [canary]: 'value' }, [canary]), true);
@@ -1121,4 +1124,119 @@ test('evaluation protection scans escaped keys without invoking borrowed accesso
   assert.throws(() => evaluationPayloadProtected(borrowed, ['private']), TypeError);
   assert.equal(reads, 0);
   assert.throws(() => evaluationPayloadProtected({ ['x'.repeat(2097153)]: 'value' }, []), TypeError);
+});
+
+test('evaluation runner retains frozen pre-read retrieval observations and verified absence receipts separately from evidence', async () => {
+  const options = baseOptions(),
+    observed = { sessions: [] as string[], tasks: [] as string[], dispose: 0, model: 0, factoryPayloads: [] as string[] };
+  const evaluated = await runQuestionEvaluation({ ...options, runtimeFactory: (context: QuestionEvaluationFactoryContext) => graphRuntime(context, observed) });
+  assert.ok(evaluated.ok);
+  const obs = evaluated.report.observations[0];
+  assert.ok(obs);
+  assert.equal(obs.retrieval?.status, 'empty');
+  assert.equal(obs.evidence[0]?.path, 'src/orders/api.py');
+
+  // Omitted (undefined) or null absenceReceipt is rejected when outcome is not-found
+  const { observationDigest: _ignored, ...obsBody } = obs;
+  void _ignored;
+  const missingReceiptObs = { ...obsBody, outcome: 'not-found' as const };
+  assert.equal(
+    validateQuestionEvaluationReport({
+      ...evaluated.report,
+      observations: [{ ...missingReceiptObs, observationDigest: digest(missingReceiptObs) }],
+    }).ok,
+    false,
+  );
+
+  // not-found requires known usage status and matching retrieval generationId/manifestDigest when complete/empty retrieval is present
+  assert.ok(obs.retrieval && obs.retrieval.status === 'empty');
+  const validReceipt = {
+    schemaVersion: 'question-retrieval/1' as const,
+    binding: obs.identity.binding,
+    snapshotId: 'snap-1',
+    generationId: obs.retrieval.generationId,
+    manifestDigest: obs.retrieval.manifestDigest,
+    normalizedQueryDigest: digest('query'),
+    scope: ['src/orders/api.py'],
+    exactDefinitionScan: 'complete' as const,
+    guardedLiteralScan: 'complete' as const,
+    exactDefinitionMatchCount: 0,
+    guardedLiteralMatchCount: 0,
+    omissionReasons: [] as const,
+  };
+  const validNotFound = { ...obsBody, outcome: 'not-found' as const, absenceReceipt: validReceipt };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...validNotFound, observationDigest: digest(validNotFound) }] }).ok, true);
+  const { retrieval: _noRet, ...receiptOnly } = validNotFound;
+  void _noRet;
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...receiptOnly, observationDigest: digest(receiptOnly) }] }).ok, true);
+  const unknownUsageNotFound = { ...validNotFound, usage: { status: 'unknown' as const, reasonCode: 'provider-unreported' as const } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...unknownUsageNotFound, observationDigest: digest(unknownUsageNotFound) }] }).ok, false);
+  const genMismatchNotFound = { ...validNotFound, absenceReceipt: { ...validReceipt, generationId: 'other-generation' } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...genMismatchNotFound, observationDigest: digest(genMismatchNotFound) }] }).ok, false);
+  const manifestMismatchNotFound = { ...validNotFound, absenceReceipt: { ...validReceipt, manifestDigest: digest('other-manifest') } };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...manifestMismatchNotFound, observationDigest: digest(manifestMismatchNotFound) }] }).ok, false);
+  const unavailableRetrievalNotFound = {
+    ...validNotFound,
+    retrieval: {
+      schemaVersion: 'question-retrieval/1' as const,
+      status: 'unavailable' as const,
+      reasonCode: 'store-unavailable' as const,
+    },
+  };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...unavailableRetrievalNotFound, observationDigest: digest(unavailableRetrievalNotFound) }] }).ok, false);
+
+  const turn = options.publicCase.turns[0];
+  assert.ok(turn && turn.text !== null);
+  const queryDigest = computeFileDigest(turn.text.trim().replace(/\s+/gu, ' '));
+  for (const scenario of ['matching', 'unavailable', 'wrong-generation', 'wrong-query', 'wrong-query-without-retrieval'] as const) {
+    const run = await runQuestionEvaluation({
+      ...options,
+      runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+        const inner = await graphRuntime(context, observed);
+        return {
+          ...inner,
+          async run(request: Parameters<typeof inner.run>[0]) {
+            const retrieval: QuestionRetrievalResultV1 | null =
+              scenario === 'unavailable'
+                ? { schemaVersion: 'question-retrieval/1', status: 'unavailable', reasonCode: 'store-unavailable' }
+                : scenario === 'wrong-query-without-retrieval'
+                  ? null
+                  : {
+                      schemaVersion: 'question-retrieval/1',
+                      status: 'empty',
+                      binding: request.identity.binding,
+                      generationId: validReceipt.generationId,
+                      manifestDigest: validReceipt.manifestDigest,
+                      configDigest: request.identity.configDigest,
+                      embeddingDigest: digest('embedding'),
+                      ranked: [],
+                    };
+            return {
+              result: {
+                schemaVersion: 'repository-question/1',
+                identity: request.identity,
+                usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+                kind: 'not-found',
+                message: 'không tìm thấy trong repo',
+                explanation: 'absent',
+                receipt: {
+                  ...validReceipt,
+                  binding: request.identity.binding,
+                  generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
+                  normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
+                },
+              },
+              retrieval,
+            };
+          },
+        };
+      },
+    });
+    assert.ok(run.ok, scenario);
+    assert.equal(run.report.status, 'observed', scenario);
+    const observation = run.report.observations[0];
+    assert.ok(observation, scenario);
+    assert.equal(observation.outcome, scenario === 'matching' ? 'not-found' : 'failed', scenario);
+    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario === 'matching' ? queryDigest : undefined, scenario);
+  }
 });
