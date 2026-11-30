@@ -4321,10 +4321,15 @@ test('DockerWorkspaceManager.releaseWorkspace removes a view volume whose write 
 });
 
 test('T006 repo artifacts: docker/uc03/profile.json and docker/uc03/Dockerfile satisfy prepared non-root read-only containment contract', async () => {
+  const { existsSync } = await import('node:fs');
   const { readFile } = await import('node:fs/promises');
-  const { resolve } = await import('node:path');
+  const { dirname, resolve } = await import('node:path');
 
-  const dockerDir = resolve(import.meta.dirname, '../../../docker/uc03');
+  let repoRoot = import.meta.dirname;
+  while (repoRoot !== dirname(repoRoot) && !(existsSync(resolve(repoRoot, 'package.json')) && existsSync(resolve(repoRoot, 'docker/uc03/profile.json')))) {
+    repoRoot = dirname(repoRoot);
+  }
+  const dockerDir = resolve(repoRoot, 'docker/uc03');
   const profileRaw = await readFile(resolve(dockerDir, 'profile.json'), 'utf8');
   const dockerfile = await readFile(resolve(dockerDir, 'Dockerfile'), 'utf8');
 
