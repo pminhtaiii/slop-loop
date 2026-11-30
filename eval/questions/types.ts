@@ -7,6 +7,11 @@ export const QUESTION_EVALUATION_VERSION = 'question-evaluation/1';
 export const QUESTION_CASE_VERSION = 'question-evaluation-case/1';
 export const QUESTION_PROFILE_VERSION = 'question-evaluation-profile/1';
 export const QUESTION_RETRIEVAL_BENCHMARK_VERSION = 'question-retrieval-benchmark/1';
+export const QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION = 'question-retrieval-benchmark/2';
+export const QUESTION_RETRIEVAL_QUERY_STYLES = ['identifier', 'paraphrase-no-identifier'] as const;
+export type QuestionRetrievalQueryStyle = (typeof QUESTION_RETRIEVAL_QUERY_STYLES)[number];
+export const QUESTION_RETRIEVAL_CORPUS_TRACKS = ['synthetic-gate', 'real-repo-diagnostic'] as const;
+export type QuestionRetrievalCorpusTrack = (typeof QUESTION_RETRIEVAL_CORPUS_TRACKS)[number];
 export const QUESTION_RETRIEVAL_SCENARIO_FAMILIES = ['exact-function-location', 'cross-file-call-flow', 'run-or-config-guidance', 'absent-functionality', 'post-edit-question'] as const;
 export type QuestionRetrievalScenarioFamily = (typeof QUESTION_RETRIEVAL_SCENARIO_FAMILIES)[number];
 export const QUESTION_RETRIEVAL_LANGUAGES = ['en', 'vi'] as const;
@@ -178,6 +183,29 @@ export interface QuestionRetrievalBenchmarkInventoryV1 {
   readonly embeddingDimension: number;
   readonly embeddingMaxTokens: number;
   readonly cases: readonly QuestionRetrievalBenchmarkCaseV1[];
+}
+
+export interface QuestionRetrievalBenchmarkCaseV2 extends QuestionRetrievalBenchmarkCaseV1 {
+  readonly queryStyle: QuestionRetrievalQueryStyle;
+  readonly corpusTrack: QuestionRetrievalCorpusTrack;
+}
+
+export interface QuestionRetrievalSourcePinV2 {
+  readonly repositoryUrl: string;
+  readonly commitSha: string;
+  readonly manifestDigest: string;
+}
+
+export interface QuestionRetrievalBenchmarkInventoryV2 {
+  readonly benchmarkVersion: typeof QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION;
+  readonly inventoryId: string;
+  readonly inventoryDigest: string;
+  readonly corpusTrack: QuestionRetrievalCorpusTrack;
+  readonly embeddingProfileId: string;
+  readonly embeddingDimension: number;
+  readonly embeddingMaxTokens: number;
+  readonly sourcePin?: QuestionRetrievalSourcePinV2;
+  readonly cases: readonly QuestionRetrievalBenchmarkCaseV2[];
 }
 
 export interface QuestionIndexRefreshEvidenceV1 {

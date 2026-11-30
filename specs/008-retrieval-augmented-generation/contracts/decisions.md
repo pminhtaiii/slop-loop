@@ -1,5 +1,14 @@
 # Scope and authorization decisions
 
+## 2026-11-30 — Benchmark V2 multi-band retrieval evaluation release
+
+After reviewing Benchmark V1 limitations, the user explicitly approved all 18 Benchmark V2 configuration items and authorized creating branch `feat/rag-retrieval-benchmark-v2` from `development` (`3ed7ff76`) to build and run the multi-band retrieval evaluation release (`question-retrieval-benchmark/2`):
+
+- Synthetic gate track (`uc02-retrieval-benchmark-v2`, locked pre-measurement `inventoryDigest`: `sha256:ffeb6b5b761e67cb63aae48029dfa9341cdaf8bd9221dc988ede0e3b38a2f599`): 36 development cases across three deterministic synthetic Python bands (`small` ~1k LOC, `medium` ~10k LOC, `large` ~30k LOC), 10 positive (2 exact, 3 cross-file, 2 config, 3 post-edit) + 2 absence (1 confirmed `not-found`, 1 incomplete refusal) per band; 9/10 positive `required: true` and 1/10 optional; `>= 50%` identifier-free paraphrases (`>= 50%` required); ~50% Vietnamese / 50% English; `medium` budget profile; chunking unchanged (`60` lines, `4096` bytes, `512` tokens). Option B acceptance gate requires every synthetic band independently to achieve unrounded `Macro Recall@5 >= 0.8` and pass all 5 mandatory scenario-family gates across repetitions `1`, `2`, and `3`.
+- Real open-source diagnostic track (`uc02-retrieval-benchmark-v2-flight-agent`, locked pre-measurement `inventoryDigest`: `sha256:8cbeb2f33527c0d22c043b5f34f1639c853b2b7b779cafb2f22638f03ffaec5f`): 12 development cases (2/3/2/3 positive + 2 absence) evaluated against an external host checkout of `https://github.com/quocthai912/SE373-Flight-Agent` pinned to commit `eb69398e0c1a3656eb4dbc93545aeba58ca3978f` (excluded from repo source trees). Reported separately across 3 repetitions (`diagnosticOnly: true`; not merged into synthetic Option-B acceptance).
+- Primary model remains `multilingual-e5-small/q8/mean-pooling/1` (`384` dims, `512` tokens). `multilingual-e5-base` remains conditional fallback only; `384`-dim contract bounds in `src/contracts/questions/validation/admission.ts` and `src/questions/embedding.ts` remain untouched unless the synthetic gate falls below `0.8` and explicit follow-up approval is obtained.
+- Hybrid retrieval only is measured (per user decision to skip a semantic-only diagnostic lane). Benchmark V1 (`question-retrieval-benchmark/1`) and all existing `G-LIVE`, `G-QUALITY`, live LLM quality, held-out private admission, production numeric defaults, durable sessions, T017–T018, and protected-branch merge gates remain separate and unchanged.
+
 ## 2026-11-29 — T024–T026 scoped absence, recall evaluation and local embedding benchmark release
 
 The user explicitly requested implementation of T024–T026 in [`tasks.md`](../tasks.md) and selected `feat/rag-absence-recall-benchmark` (with full contributor workflow through paired draft PR publication). Execute T024, T025 and T026 in strict dependency order, retaining T012, T016 and T023 as accepted prerequisites.
