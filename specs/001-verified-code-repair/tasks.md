@@ -69,11 +69,19 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
   - **Owned Paths**: src/foundation/repository-tools.ts; tests/runtime/unit/repository-tools.test.ts.
   - **Acceptance Checks**: Test-first injected-executor suite covers list/read/search/unified patch, test commands and diff inspection; canonical paths and new-file parents rechecked; protected paths/content sanitized or denied; existing tests cannot be weakened; patch breadth and argv validated without shell. Tool calls require ExecutionGuard capability, never expose raw process access. Use T004 ports/executor spy until T024. Trusted patch path never runs repository hooks/plugins with writable canonical access. Build/check admitted command-view digests, exclude protected content before copying and reject stale or semantically changed source; commands get no canonical writable mount. Verify failed pytest write attempts cannot be promoted from scratch into canonical source/tests.
 
-- [ ] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
+- [X] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
   - **Owner**: Tai / model lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/model.ts; tests/runtime/unit/model.test.ts.
   - **Acceptance Checks**: Invalid outputs cannot dispatch tools; validated proposals receive approved bounded evidence/provenance and usage/cost; provider config stays on host. Test provider stub errors/timeouts/injection handling. T028 separately exercises real configured model; no delegated coding-agent product. Implement the host-provider budget protocol in interfaces.md for every coder request: stable providerRequestId, enforced conservative input/output token/cost ceilings and pricing/config IDs, atomic UC-04 reservation before network, observed billable usage settlement even on invalid output, charged uncertain timeout/crash requests and no blind replay. Stub/spy tests assert zero dispatch on missing/exhausted/inconsistent budgets and no dispatch on partial reservation; no permissive retry fallback.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `20ea8929` (ticket #319). Production code is unchanged, and source inspection shows the only outbound call is the injected transport. The worker appended eight tests covering:
+    - settlement of invalid outputs;
+    - provider config staying on the host;
+    - enforcement of the config and pricing IDs;
+    - zero dispatch when a budget is missing, exhausted or only partly reserved;
+    - timeout holds that block replay and follow-up requests.
+
+    `node --test tests/runtime/unit/model.test.ts` passes 121/121 and `tsc --noEmit` exits 0. The real configured model remains T028's. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T008-verdict.md`.
 
 - [ ] T009 [P] [US1] Implement distinct read-only reviewer boundary in src/foundation/reviewer.ts.
   - **Owner**: Tai / reviewer lane (shared foundation assignment accepted at T001).
