@@ -111,7 +111,11 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
             const retrievalChecked = validateQuestionRetrievalResult(snapshotQuestionEvaluationData(rawRetrieval));
             requireEvaluation(retrievalChecked.ok);
             if (checked.value.kind === 'not-found') {
-              requireEvaluation(retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty');
+              requireEvaluation(
+                (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') &&
+                  checked.value.receipt.generationId === retrievalChecked.value.generationId &&
+                  checked.value.receipt.manifestDigest === retrievalChecked.value.manifestDigest,
+              );
             }
             if (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') {
               requireEvaluation(

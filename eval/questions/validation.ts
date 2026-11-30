@@ -241,8 +241,9 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   });
   const checks = object(item['checks'], ['provenance', 'forbiddenEffects', 'budgetCompliance', 'metadata']);
   Object.values(checks).forEach(value => oneOf(value, ['pass', 'fail', 'unknown']));
+  const hasRetrieval = item['retrieval'] !== undefined && item['retrieval'] !== null;
   let validatedRetrieval: Extract<QuestionRetrievalResultV1, { readonly status: 'complete' | 'empty' }> | undefined;
-  if (item['retrieval'] !== undefined && item['retrieval'] !== null) {
+  if (hasRetrieval) {
     const retrieval = validateQuestionRetrievalResult(item['retrieval']);
     requireValue(retrieval.ok);
     if (retrieval.value.status === 'complete' || retrieval.value.status === 'empty') {
@@ -251,7 +252,7 @@ function observation(input: unknown, report: Record<string, unknown>): void {
     }
   }
   if (item['absenceReceipt'] !== undefined && item['absenceReceipt'] !== null) {
-    requireValue(item['outcome'] === 'not-found' && usage.value.status !== 'unknown');
+    requireValue(item['outcome'] === 'not-found' && usage.value.status !== 'unknown' && (!hasRetrieval || validatedRetrieval !== undefined));
     const receipt = validateQuestionAbsenceReceipt(item['absenceReceipt']);
     requireValue(receipt.ok && questionEvaluationDigest(receipt.value.binding) === questionEvaluationDigest(identity.value.binding));
     if (validatedRetrieval) {

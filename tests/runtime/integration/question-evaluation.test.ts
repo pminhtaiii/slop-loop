@@ -1173,8 +1173,17 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...genMismatchNotFound, observationDigest: digest(genMismatchNotFound) }] }).ok, false);
   const manifestMismatchNotFound = { ...validNotFound, absenceReceipt: { ...validReceipt, manifestDigest: digest('other-manifest') } };
   assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...manifestMismatchNotFound, observationDigest: digest(manifestMismatchNotFound) }] }).ok, false);
+  const unavailableRetrievalNotFound = {
+    ...validNotFound,
+    retrieval: {
+      schemaVersion: 'question-retrieval/1' as const,
+      status: 'unavailable' as const,
+      reasonCode: 'store-unavailable' as const,
+    },
+  };
+  assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...unavailableRetrievalNotFound, observationDigest: digest(unavailableRetrievalNotFound) }] }).ok, false);
 
-  // runQuestionEvaluation rejects not-found paired with non-complete/empty retrieval
+  // runQuestionEvaluation rejects not-found paired with non-complete/empty retrieval or mismatched retrieval generationId
   const badNotFound = await runQuestionEvaluation({
     ...options,
     runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
@@ -1210,6 +1219,44 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   });
   assert.equal(badNotFound.ok, true);
   if (badNotFound.ok) {
+    assert.equal(badNotFound.report.status, 'observed');
     assert.equal(badNotFound.report.observations[0]?.outcome, 'failed');
+  }
+  const mismatchedGenNotFound = await runQuestionEvaluation({
+    ...options,
+    runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+      const inner = await graphRuntime(context, observed);
+      return {
+        ...inner,
+        async run(request: Parameters<typeof inner.run>[0]) {
+          return {
+            result: {
+              schemaVersion: 'repository-question/1',
+              identity: request.identity,
+              usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+              kind: 'not-found',
+              message: 'không tìm thấy trong repo',
+              explanation: 'absent',
+              receipt: { ...validReceipt, binding: request.identity.binding, generationId: 'gen-receipt' },
+            },
+            retrieval: {
+              schemaVersion: 'question-retrieval/1',
+              status: 'empty',
+              binding: request.identity.binding,
+              generationId: 'gen-retrieval',
+              manifestDigest: validReceipt.manifestDigest,
+              configDigest: request.identity.configDigest,
+              embeddingDigest: digest('embedding'),
+              ranked: [],
+            },
+          };
+        },
+      };
+    },
+  });
+  assert.equal(mismatchedGenNotFound.ok, true);
+  if (mismatchedGenNotFound.ok) {
+    assert.equal(mismatchedGenNotFound.report.status, 'observed');
+    assert.equal(mismatchedGenNotFound.report.observations[0]?.outcome, 'failed');
   }
 });
