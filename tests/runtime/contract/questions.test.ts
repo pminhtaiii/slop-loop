@@ -1766,3 +1766,51 @@ test('question evaluation turn bindings permit declared rebind and switch but re
     assert.equal(validateQuestionEvaluationReport(reused).ok, false, kind);
   }
 });
+
+test('absence decision and not-found result contracts enforce strict fields and binding parity', () => {
+  const validDecision = { kind: 'absence', explanation: 'Static lookup found no matches across eligible files.' };
+  assert.equal(validateQuestionDecision(validDecision).ok, true);
+  assert.equal(validateQuestionDecision({ ...validDecision, scope: ['src/only.py'] }).ok, false);
+  assert.equal(validateQuestionDecision({ ...validDecision, path: 'src/only.py' }).ok, false);
+
+  const validReceipt = {
+    schemaVersion: 'question-retrieval/1',
+    binding: identity.binding,
+    snapshotId: 'snapshot-001',
+    generationId: 'generation-001',
+    manifestDigest: 'sha256:' + '2'.repeat(64),
+    normalizedQueryDigest: 'sha256:' + '3'.repeat(64),
+    scope: ['src/orders/api.py'],
+    exactDefinitionScan: 'complete',
+    guardedLiteralScan: 'complete',
+    exactDefinitionMatchCount: 0,
+    guardedLiteralMatchCount: 0,
+    omissionReasons: [],
+  };
+  const validResult = {
+    schemaVersion: 'repository-question/1',
+    identity,
+    usage: { status: 'complete', inputTokens: 10, outputTokens: 5 },
+    kind: 'not-found',
+    message: 'không tìm thấy trong repo',
+    receipt: validReceipt,
+    explanation: 'Checked the complete eligible scope with zero matches.',
+  };
+  assert.equal(validateQuestionResult(validResult).ok, true);
+  assert.equal(validateQuestionResult({ ...validResult, message: 'not found' }).ok, false);
+  assert.equal(validateQuestionResult({ ...validResult, usage: { status: 'unknown', reasonCode: 'timeout' } }).ok, false);
+  assert.equal(
+    validateQuestionResult({
+      ...validResult,
+      receipt: { ...validReceipt, binding: { ...identity.binding, revisionDigest: 'sha256:' + 'f'.repeat(64) } },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateQuestionResult({
+      ...validResult,
+      receipt: { ...validReceipt, exactDefinitionMatchCount: 1 },
+    }).ok,
+    false,
+  );
+});

@@ -1,4 +1,5 @@
 import type {
+  AbsenceQuestionDecisionV1,
   AnswerQuestionDecisionV1,
   ClarifyQuestionDecisionV1,
   InsufficientQuestionDecisionV1,
@@ -14,6 +15,7 @@ import type {
   QuestionValidationResult,
 } from '../contracts.ts';
 import { validateQuestionIdentity } from './admission.ts';
+import { validateQuestionAbsenceReceipt } from './retrieval/results.ts';
 import {
   hasExactKeys,
   invalid,
@@ -192,6 +194,13 @@ export function validateQuestionDecision(input: unknown): QuestionValidationResu
     return { ok: true, value };
   }
 
+  if (kind === 'absence') {
+    if (!hasExactKeys(input, ['explanation', 'kind'])) return invalid('invalid-decision', 'decision');
+    if (!isBoundedText(input['explanation'], 2_048)) return invalid('invalid-decision', 'decision.explanation');
+    const value: AbsenceQuestionDecisionV1 = Object.freeze({ kind, explanation: input['explanation'] });
+    return { ok: true, value };
+  }
+
   return invalid('invalid-decision', 'decision.kind');
 }
 
@@ -320,6 +329,38 @@ export function validateQuestionResult(input: unknown): QuestionValidationResult
         ...base,
         kind,
         clarification: Object.freeze({ clarificationId: clarificationId as string, round, question, explanation, unresolvedReferents: referents.value }),
+      }),
+    };
+  }
+
+  if (kind === 'not-found') {
+    const explanation = input['explanation'];
+    if (
+      usage.value.status === 'unknown' ||
+      !hasExactKeys(input, [...RESULT_KEYS, 'explanation', 'message', 'receipt']) ||
+      input['message'] !== 'không tìm thấy trong repo' ||
+      !isBoundedText(explanation, 2_048)
+    ) {
+      return invalid('invalid-result', 'result');
+    }
+    const receipt = validateQuestionAbsenceReceipt(input['receipt']);
+    if (!receipt.ok) return receipt;
+    if (
+      receipt.value.binding.repositoryId !== identity.value.binding.repositoryId ||
+      receipt.value.binding.workspaceId !== identity.value.binding.workspaceId ||
+      receipt.value.binding.revisionDigest !== identity.value.binding.revisionDigest ||
+      receipt.value.binding.policyDigest !== identity.value.binding.policyDigest
+    ) {
+      return invalid('invalid-result', 'result.receipt');
+    }
+    return {
+      ok: true,
+      value: Object.freeze({
+        ...base,
+        kind,
+        message: 'không tìm thấy trong repo',
+        receipt: receipt.value,
+        explanation,
       }),
     };
   }

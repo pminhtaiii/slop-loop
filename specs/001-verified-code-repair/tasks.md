@@ -57,29 +57,50 @@ Tai is accountable for all local tasks, including shared foundation. Named lanes
   - **Owned Paths**: fixtures/uc03/success/; fixtures/uc03/input/.
   - **Acceptance Checks**: Task declares reproduction/criteria/check-set; public Python/pytest source has localized bug, failing reproduction and required existing passing checks. Include missing/ambiguous input, non-reproduction and collection-error vectors. No hidden answers in agent-visible files; no pytest execution until real guard is integrated (T024/T028).
 
-- [ ] T006 [P] [US1] Build Docker workspace lifecycle and structured executor in src/foundation/docker-workspace.ts.
+- [X] T006 [P] [US1] Build Docker workspace lifecycle and structured executor in src/foundation/docker-workspace.ts.
   - **Owner**: Tai / container lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/docker-workspace.ts; tests/runtime/unit/docker-workspace.test.ts; docker/uc03/Dockerfile; docker/uc03/profile.json.
   - **Acceptance Checks**: Test-first fake-controller checks enforce the interfaces.md command-view boundary: canonical repository writable only by trusted patches without repository-code execution, protected paths/content excluded before view creation, byte-identical admitted source/tests mounted read-only for every repository command, only scratch writable, no writable source overlay or canonical-volume access. Enforce non-root/read-only root, prepared image, network none, finite resources and absent host/socket/credential/grader mounts. Reject stale views and required files with protected content; no silent executable-source redaction. Preserve canonical workspace identity through UC-04 resume and invalidate derived views on change. Actual malicious-pytest read/write/isolation proof awaits T024; no real repository execution before that gate.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `b6b0b06e` (ticket #317). The worker appended tests covering three things: the checked-in profile and Dockerfile containment contract, workspace identity when a fresh manager resumes under UC-04, and release of the view volume. `node --test tests/runtime/unit/docker-workspace.test.ts` passes 98/98 and `tsc --noEmit` exits 0. The real malicious-pytest proof is owned by T024 (component) and T031 (integrated); this records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T006-verdict.md`.
 
-- [ ] T007 [P] [US1] Implement controlled repository operations in src/foundation/repository-tools.ts.
+- [X] T007 [P] [US1] Implement controlled repository operations in src/foundation/repository-tools.ts.
   - **Owner**: Tai / repository-tools lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/repository-tools.ts; tests/runtime/unit/repository-tools.test.ts.
   - **Acceptance Checks**: Test-first injected-executor suite covers list/read/search/unified patch, test commands and diff inspection; canonical paths and new-file parents rechecked; protected paths/content sanitized or denied; existing tests cannot be weakened; patch breadth and argv validated without shell. Tool calls require ExecutionGuard capability, never expose raw process access. Use T004 ports/executor spy until T024. Trusted patch path never runs repository hooks/plugins with writable canonical access. Build/check admitted command-view digests, exclude protected content before copying and reject stale or semantically changed source; commands get no canonical writable mount. Verify failed pytest write attempts cannot be promoted from scratch into canonical source/tests.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `1f1ede50` (ticket #318). Production code was unchanged. The worker appended seven tests covering:
+    - an end-to-end unified patch with guarded diff inspection;
+    - rechecking canonical paths and new-file parents;
+    - protected-content denial;
+    - refusal of edits that weaken existing tests;
+    - patch-breadth limits and shell-free argv;
+    - command-view digests and rejection of stale views;
+    - no promotion of a failed pytest run's scratch writes.
+
+    `node --test tests/runtime/unit/repository-tools.test.ts` passes 82/82 and `tsc --noEmit` exits 0. This records no real-tier claim. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T007-verdict.md`.
 
 - [ ] T008 [P] [US1] Implement validated host model boundary in src/foundation/model.ts.
   - **Owner**: Tai / model lane (shared foundation).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/model.ts; tests/runtime/unit/model.test.ts.
   - **Acceptance Checks**: Invalid outputs cannot dispatch tools; validated proposals receive approved bounded evidence/provenance and usage/cost; provider config stays on host. Test provider stub errors/timeouts/injection handling. T028 separately exercises real configured model; no delegated coding-agent product. Implement the host-provider budget protocol in interfaces.md for every coder request: stable providerRequestId, enforced conservative input/output token/cost ceilings and pricing/config IDs, atomic UC-04 reservation before network, observed billable usage settlement even on invalid output, charged uncertain timeout/crash requests and no blind replay. Stub/spy tests assert zero dispatch on missing/exhausted/inconsistent budgets and no dispatch on partial reservation; no permissive retry fallback.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `20ea8929` (ticket #319). Production code is unchanged, and source inspection shows the only outbound call is the injected transport. The worker appended eight tests covering:
+    - settlement of invalid outputs;
+    - provider config staying on the host;
+    - enforcement of the config and pricing IDs;
+    - zero dispatch when a budget is missing, exhausted or only partly reserved;
+    - timeout holds that block replay and follow-up requests.
 
-- [ ] T009 [P] [US1] Implement distinct read-only reviewer boundary in src/foundation/reviewer.ts.
+    `node --test tests/runtime/unit/model.test.ts` passes 121/121 and `tsc --noEmit` exits 0. The real configured model remains T028's. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T008-verdict.md`.
+  - **Open gap (2026-11-30, PR #336 review)**: T008 stays unchecked. When a provider reports usage above the request cap, the V02 port records an `uncertain` hold with zero consumed (`src/foundation/model-v02.ts` `accounted` gate). The test `HostModelPortV02 post-network overcap` asserts that behaviour. Under the host-provider budget protocol, that usage is observed usage and must be settled (step 3), because uncertain holds are limited to timeout, crash or missing usage (step 4). The UC-03 port cannot fix this alone. The durable ledger refuses any `settle` above the reserved amount or past the ledger limit (`src/persistence/adapters/state-port-v02-ledgers.ts`, and its mock twin in `tests/runtime/support/uc03/memory-state.ts`), so loosening the gate would record nothing at all. The next step needs a UC-04 decision. Either UC-04 allows an over-reservation settlement, which would block further reservations until reconciliation, or step 4 is amended to treat over-envelope usage as a legitimate hold. Analysis: `.agent-work/2026-11-29/uc03-ledger-closeout/T008-cr/analysis.md`.
+
+- [X] T009 [P] [US1] Implement distinct read-only reviewer boundary in src/foundation/reviewer.ts.
   - **Owner**: Tai / reviewer lane (shared foundation assignment accepted at T001).
   - **Dependencies**: T004.
   - **Owned Paths**: src/foundation/reviewer.ts; tests/runtime/unit/reviewer.test.ts.
   - **Acceptance Checks**: Separate role/config, validated findings and real diff line membership, read-only bounded evidence, write/execute rejection and finite iteration reservations. T004 scripted outputs enable tests; reviewer quality and real enforcement need T030. Route all reviewer model calls through the same budgeted ModelPort protocol; reserve reviewer iterations and token/cost ceilings before provider dispatch, settle actual usage and retain unknown charges on interruption. Tests independently assert zero reviewer provider calls with absent/exhausted token/cost or iteration allowances. Model/reviewer telemetry never replenishes the shared task ledger.
+  - **Verification Evidence (2026-11-29)**: The independent merger accepted the controlled-tier closure at `da4d5ead` (ticket #320). The owned `tests/runtime/unit/reviewer.test.ts` did not exist before and was created test-first. Its write/execute test went RED: the reviewer accepted model-proposed actions whenever no review-context resolver was supplied, which is how the real-tier assembly builds it. The fix removes only that gate. The diff parser moved verbatim into `src/foundation/reviewer-diff.ts` so both files stay under the size limit. The new suite passes 8/8, the three existing reviewer suites pass 23/23, and `tsc --noEmit` exits 0. Reviewer quality and real enforcement remain T030's. Verdict: `.agent-work/2026-11-29/uc03-ledger-closeout/merger/T009-verdict.md`.
 
 - [X] T010 [P] [US1] Implement sanitized activity and usage event boundary in src/foundation/telemetry.ts.
   - **Owner**: Tai / telemetry lane (shared foundation).

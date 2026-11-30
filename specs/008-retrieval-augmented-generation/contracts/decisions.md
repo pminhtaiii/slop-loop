@@ -1,5 +1,16 @@
 # Scope and authorization decisions
 
+## 2026-11-29 — T024–T026 scoped absence, recall evaluation and local embedding benchmark release
+
+The user explicitly requested implementation of T024–T026 in [`tasks.md`](../tasks.md) and selected `feat/rag-absence-recall-benchmark` (with full contributor workflow through paired draft PR publication). Execute T024, T025 and T026 in strict dependency order, retaining T012, T016 and T023 as accepted prerequisites.
+
+This release covers:
+- T024: host-issued scoped `not-found` absence (`"không tìm thấy trong repo"`) integration and changed-source / physical SQLite restart verification in `src/questions/graph.ts`, `src/questions/presentation.ts`, and their supporting question contract/validation modules at source/controlled-test tier.
+- T025: pinned gold span containment scoring, frozen pre-read retrieval observations, budget/profile binding, partial-run refusal, and mandatory 5-scenario-family gating in `eval/questions/recall.ts`, `eval/questions/cases.ts`, `eval/questions/types.ts`, `eval/questions/runner.ts`, `eval/questions/compare.ts`, and `eval/questions/validation.ts`.
+- T026: running the pinned local `multilingual-e5-small` q8 ONNX embedding retrieval experiment across 3 repetitions using artifacts stored outside the repository (`D:\UIT\PROJECT\SE373_PROJECT\CODING_AGENT\models\multilingual-e5-small`) and recording the measurements in `specs/008-retrieval-augmented-generation/checklists/retrieval-evaluation.md`.
+
+T026 measures local embedding retrieval Recall@5 only; no real LLM or external provider transport is invoked. `G-LIVE`, `G-QUALITY`, real-model answer quality, held-out private material admission, production numeric defaults, durable question sessions, T017–T018, and protected-branch merging retain separate gates.
+
 ## 2026-11-27 — T013–T016 controlled evaluation implementation release
 
 The user explicitly requested T013–T016 in the canonical task ledger and selected `feat/rag-evaluation-harness`. Execute T013, T014, T015 and T016 in dependency order, retaining T002 and T012 as accepted prerequisites. This release covers versioned evaluation cases/reports and finite fixture profiles, the isolated case driver and sanitized artifacts, deterministic grading with bound semantic/human adjudication, and profile comparisons at source/controlled-test tier. The approved task and evaluation contract boundaries define the public verification seams.

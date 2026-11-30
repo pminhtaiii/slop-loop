@@ -53,6 +53,7 @@ export interface CreateQuestionModelPortOptionsV1 {
   readonly modelId: string;
   readonly counter: QuestionRequestTokenCounterV1;
   readonly transport: QuestionModelTransportV1;
+  readonly allowAbsence?: boolean;
 }
 
 export interface QuestionModelConfigurationV1 extends Omit<CreateQuestionModelPortOptionsV1, 'identity' | 'profile'> {
