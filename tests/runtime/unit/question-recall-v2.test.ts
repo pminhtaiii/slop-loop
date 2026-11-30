@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { validateQuestionBudgetProfile } from '../../../src/contracts/questions/validation.ts';
 import type { QuestionAbsenceReceiptV1, QuestionRankedChunkV1, QuestionRetrievalResultV1 } from '../../../src/contracts/questions/contracts.ts';
 import { isProtectedPath } from '../../../src/contracts/foundation/uc03.ts';
 import { computeFileDigest, containsProtectedContent } from '../../../src/foundation/docker-workspace-policy.ts';
@@ -382,4 +383,18 @@ test('real-repo diagnostic loader excludes protected/empty files and marks evalu
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('budget contract accepts 768-dim profiles and rejects 769-dim while preserving default 384-dim fixture profiles', () => {
+  assert.equal(profile.profile.retrieval.maxVectorDimensions, 384);
+  const profile768 = {
+    ...profile.profile,
+    retrieval: { ...profile.profile.retrieval, maxVectorDimensions: 768 },
+  };
+  assert.equal(validateQuestionBudgetProfile(profile768).ok, true);
+  const profile769 = {
+    ...profile.profile,
+    retrieval: { ...profile.profile.retrieval, maxVectorDimensions: 769 },
+  };
+  assert.equal(validateQuestionBudgetProfile(profile769).ok, false);
 });

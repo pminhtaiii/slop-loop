@@ -197,7 +197,7 @@ export function validateRetrievalResourceLimits(input: unknown): QuestionValidat
   const ceilings = [
     ['maxFiles', 2_000],
     ['maxChunks', 20_000],
-    ['maxVectorDimensions', 384],
+    ['maxVectorDimensions', 768],
     ['maxBatchSize', 32],
     ['maxConcurrentIndexWriters', 1],
     ['maxConcurrentRetrievalWorkers', 1],
