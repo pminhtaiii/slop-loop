@@ -205,7 +205,7 @@ export function validateRetrievalResourceLimits(input: unknown): QuestionValidat
     ['maxSqliteCacheBytes', 32 * 1024 * 1024],
     ['maxWorkerMemoryBytes', 1024 * 1024 * 1024],
     ['maxExactScanVectors', 20_000],
-    ['maxIndexDeadlineMs', 120_000],
+    ['maxIndexDeadlineMs', 1_200_000],
     ['maxRetrievalDeadlineMs', 10_000],
   ] as const;
   for (const [key, ceiling] of ceilings) {

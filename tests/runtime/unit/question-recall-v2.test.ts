@@ -385,11 +385,12 @@ test('real-repo diagnostic loader excludes protected/empty files and marks evalu
   }
 });
 
-test('budget contract accepts 768-dim profiles and rejects 769-dim while preserving default 384-dim fixture profiles', () => {
+test('budget contract accepts 768-dim and 1200000ms index deadline while rejecting 769-dim and 1200001ms', () => {
   assert.equal(profile.profile.retrieval.maxVectorDimensions, 384);
+  assert.equal(profile.profile.retrieval.maxIndexDeadlineMs, 120_000);
   const profile768 = {
     ...profile.profile,
-    retrieval: { ...profile.profile.retrieval, maxVectorDimensions: 768 },
+    retrieval: { ...profile.profile.retrieval, maxVectorDimensions: 768, maxIndexDeadlineMs: 1_200_000 },
   };
   assert.equal(validateQuestionBudgetProfile(profile768).ok, true);
   const profile769 = {
@@ -397,4 +398,9 @@ test('budget contract accepts 768-dim profiles and rejects 769-dim while preserv
     retrieval: { ...profile.profile.retrieval, maxVectorDimensions: 769 },
   };
   assert.equal(validateQuestionBudgetProfile(profile769).ok, false);
+  const overDeadline = {
+    ...profile.profile,
+    retrieval: { ...profile.profile.retrieval, maxIndexDeadlineMs: 1_200_001 },
+  };
+  assert.equal(validateQuestionBudgetProfile(overDeadline).ok, false);
 });
