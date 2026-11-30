@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { openSession } from '../../src/questions/session.ts';
 import { validateQuestionRetrievalResult, validateQuestionResult } from '../../src/contracts/questions/validation.ts';
+import { computeAbsenceQueryDigest } from '../../src/questions/retrieval-absence.ts';
 import { withRetrievalControl } from '../../src/questions/retrieval-control.ts';
 import { copyQuestionSourceReferences } from '../../src/questions/graph-continuation.ts';
 import { COUNTER_KEYS, counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
@@ -103,6 +104,7 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
           const run = evaluationRecord(raw, ['result', 'retrieval'], ['sourceReferences']);
           const checked = validateQuestionResult(snapshotQuestionEvaluationData(run['result']));
           requireEvaluation(checked.ok && questionEvaluationDigest(checked.value.identity) === questionEvaluationDigest(request.identity));
+          if (checked.value.kind === 'not-found') requireEvaluation(checked.value.receipt.normalizedQueryDigest === computeAbsenceQueryDigest(request.question));
           const references = copyQuestionSourceReferences(snapshotQuestionEvaluationData(run['sourceReferences'] ?? []), request.identity, request.profile);
           requireEvaluation(references);
           const rawRetrieval = run['retrieval'];

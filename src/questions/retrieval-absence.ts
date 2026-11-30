@@ -8,6 +8,11 @@ import { sameBinding } from './retrieval-admission.ts';
 import type { QuestionAbsenceResult, QuestionRetrievalOptions } from './retrieval-types.ts';
 import { retrievalInterruption as stopped, trackRepositoryWork, withRetrievalControl } from './retrieval-control.ts';
 
+/** Binds an absence receipt to the query with insignificant whitespace collapsed. */
+export function computeAbsenceQueryDigest(query: string): string {
+  return computeFileDigest(query.trim().replace(/\s+/gu, ' '));
+}
+
 export interface QuestionAbsenceAuthority {
   prove(view: QuestionIndexView | undefined, query: string | undefined, eligible: boolean, matched: boolean, control: QuestionRepositoryOperationControl): Promise<QuestionAbsenceResult>;
   validate(receipt: unknown, control: QuestionRepositoryOperationControl): Promise<{ readonly status: 'ok' } | QuestionIndexFailure>;
@@ -102,7 +107,7 @@ export function createAbsenceAuthority(options: QuestionRetrievalOptions, isClos
         snapshotId: options.snapshot.snapshotId,
         generationId: options.generationId,
         manifestDigest: options.snapshot.manifestDigest,
-        normalizedQueryDigest: computeFileDigest(query.trim().replace(/\s+/gu, ' ')),
+        normalizedQueryDigest: computeAbsenceQueryDigest(query),
         scope: Object.freeze([...scope]),
         exactDefinitionScan: 'complete',
         guardedLiteralScan: 'complete',

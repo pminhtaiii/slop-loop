@@ -936,6 +936,21 @@ for (const variant of ['wrong-column', 'wrong-text', 'truncated-away', 'valid-un
   });
 }
 
+const denyRepository: QuestionRepositoryPort = {
+  async checkBinding() {
+    return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
+  },
+  async readSpan() {
+    return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
+  },
+  async listDirectory() {
+    return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
+  },
+  async searchLiteral() {
+    return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
+  },
+};
+
 test('over-reserved snapshot work blocks the graph and keeps the full held allowance', async () => {
   const f = fixture([]);
   const reserve = f.budget.reserveSnapshotAdmission.bind(f.budget);
@@ -1078,20 +1093,6 @@ function fixture(
     async validateCurrent() {
       bindingChecks++;
       return current ? { status: 'ok' as const } : { status: 'stale' as const, reasonCode: 'binding-mismatch' as const };
-    },
-  };
-  const denyRepository: QuestionRepositoryPort = {
-    async checkBinding() {
-      return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
-    },
-    async readSpan() {
-      return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
-    },
-    async listDirectory() {
-      return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
-    },
-    async searchLiteral() {
-      return { status: 'unavailable', reasonCode: 'unsupported-adapter' };
     },
   };
   const guarded = guardedRetrievalRepository(
@@ -2260,7 +2261,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
         limits: profile.retrieval,
         repositoryLimits: profile.repository,
         budget: v1Budget,
-        repository: {} as QuestionRepositoryPort,
+        repository: denyRepository,
         index: {
           async read() {
             return { status: 'unavailable', reasonCode: 'store-unavailable' };
@@ -2296,7 +2297,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
         limits: profile.retrieval,
         repositoryLimits: profile.repository,
         budget: v1RestartBudget,
-        repository: {} as QuestionRepositoryPort,
+        repository: denyRepository,
         index: {
           async read() {
             return { status: 'unavailable', reasonCode: 'store-unavailable' };
@@ -2366,7 +2367,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
         limits: profile.retrieval,
         repositoryLimits: profile.repository,
         budget: v2Budget,
-        repository: {} as QuestionRepositoryPort,
+        repository: denyRepository,
         index: {
           async read() {
             return { status: 'unavailable', reasonCode: 'store-unavailable' };
@@ -2455,7 +2456,7 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
         limits: profile.retrieval,
         repositoryLimits: profile.repository,
         budget: v3Budget,
-        repository: {} as QuestionRepositoryPort,
+        repository: denyRepository,
         index: {
           async read() {
             return { status: 'unavailable', reasonCode: 'store-unavailable' };

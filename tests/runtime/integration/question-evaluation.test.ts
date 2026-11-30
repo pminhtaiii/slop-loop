@@ -3,6 +3,8 @@ import test from 'node:test';
 import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
+import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import type { QuestionRetrievalResultV1 } from '../../../src/contracts/questions/contracts.ts';
 
 const digest = (value: unknown) => questionEvaluationDigest(value);
 const bindings = {
@@ -1183,80 +1185,58 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   };
   assert.equal(validateQuestionEvaluationReport({ ...evaluated.report, observations: [{ ...unavailableRetrievalNotFound, observationDigest: digest(unavailableRetrievalNotFound) }] }).ok, false);
 
-  // runQuestionEvaluation rejects not-found paired with non-complete/empty retrieval or mismatched retrieval generationId
-  const badNotFound = await runQuestionEvaluation({
-    ...options,
-    runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
-      const inner = await graphRuntime(context, observed);
-      return {
-        ...inner,
-        async run(request: Parameters<typeof inner.run>[0]) {
-          return {
-            result: {
-              schemaVersion: 'repository-question/1',
-              identity: request.identity,
-              usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
-              kind: 'not-found',
-              message: 'không tìm thấy trong repo',
-              explanation: 'absent',
-              receipt: { ...validReceipt, binding: request.identity.binding },
-            },
-            retrieval: {
-              schemaVersion: 'question-retrieval/1',
-              status: 'unavailable',
-              reasonCode: 'store-unavailable',
-              binding: request.identity.binding,
-              generationId: 'gen-1',
-              manifestDigest: digest('manifest'),
-              configDigest: request.identity.configDigest,
-              embeddingDigest: digest('embedding'),
-              ranked: [],
-            },
-          };
-        },
-      };
-    },
-  });
-  assert.equal(badNotFound.ok, true);
-  if (badNotFound.ok) {
-    assert.equal(badNotFound.report.status, 'observed');
-    assert.equal(badNotFound.report.observations[0]?.outcome, 'failed');
-  }
-  const mismatchedGenNotFound = await runQuestionEvaluation({
-    ...options,
-    runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
-      const inner = await graphRuntime(context, observed);
-      return {
-        ...inner,
-        async run(request: Parameters<typeof inner.run>[0]) {
-          return {
-            result: {
-              schemaVersion: 'repository-question/1',
-              identity: request.identity,
-              usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
-              kind: 'not-found',
-              message: 'không tìm thấy trong repo',
-              explanation: 'absent',
-              receipt: { ...validReceipt, binding: request.identity.binding, generationId: 'gen-receipt' },
-            },
-            retrieval: {
-              schemaVersion: 'question-retrieval/1',
-              status: 'empty',
-              binding: request.identity.binding,
-              generationId: 'gen-retrieval',
-              manifestDigest: validReceipt.manifestDigest,
-              configDigest: request.identity.configDigest,
-              embeddingDigest: digest('embedding'),
-              ranked: [],
-            },
-          };
-        },
-      };
-    },
-  });
-  assert.equal(mismatchedGenNotFound.ok, true);
-  if (mismatchedGenNotFound.ok) {
-    assert.equal(mismatchedGenNotFound.report.status, 'observed');
-    assert.equal(mismatchedGenNotFound.report.observations[0]?.outcome, 'failed');
+  const turn = options.publicCase.turns[0];
+  assert.ok(turn && turn.text !== null);
+  const queryDigest = computeFileDigest(turn.text.trim().replace(/\s+/gu, ' '));
+  for (const scenario of ['matching', 'unavailable', 'wrong-generation', 'wrong-query', 'wrong-query-without-retrieval'] as const) {
+    const run = await runQuestionEvaluation({
+      ...options,
+      runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
+        const inner = await graphRuntime(context, observed);
+        return {
+          ...inner,
+          async run(request: Parameters<typeof inner.run>[0]) {
+            const retrieval: QuestionRetrievalResultV1 | null =
+              scenario === 'unavailable'
+                ? { schemaVersion: 'question-retrieval/1', status: 'unavailable', reasonCode: 'store-unavailable' }
+                : scenario === 'wrong-query-without-retrieval'
+                  ? null
+                  : {
+                      schemaVersion: 'question-retrieval/1',
+                      status: 'empty',
+                      binding: request.identity.binding,
+                      generationId: validReceipt.generationId,
+                      manifestDigest: validReceipt.manifestDigest,
+                      configDigest: request.identity.configDigest,
+                      embeddingDigest: digest('embedding'),
+                      ranked: [],
+                    };
+            return {
+              result: {
+                schemaVersion: 'repository-question/1',
+                identity: request.identity,
+                usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+                kind: 'not-found',
+                message: 'không tìm thấy trong repo',
+                explanation: 'absent',
+                receipt: {
+                  ...validReceipt,
+                  binding: request.identity.binding,
+                  generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
+                  normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
+                },
+              },
+              retrieval,
+            };
+          },
+        };
+      },
+    });
+    assert.ok(run.ok, scenario);
+    assert.equal(run.report.status, 'observed', scenario);
+    const observation = run.report.observations[0];
+    assert.ok(observation, scenario);
+    assert.equal(observation.outcome, scenario === 'matching' ? 'not-found' : 'failed', scenario);
+    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario === 'matching' ? queryDigest : undefined, scenario);
   }
 });

@@ -254,6 +254,11 @@ export function validateRetrievalBenchmarkInventory(
     const embeddingDimension = validatePositiveInt(record['embeddingDimension']);
     const embeddingMaxTokens = validatePositiveInt(record['embeddingMaxTokens']);
     requireCheck(Array.isArray(record['cases']) && record['cases'].length > 0 && record['cases'].length <= 512);
+    if (corpusByRevision) {
+      for (const corpus of corpusByRevision.values()) {
+        for (const file of corpus.files.values()) requireCheck(computeFileDigest(file.content) === file.originalByteDigest);
+      }
+    }
     const cases = record['cases'].map(item => validateBenchmarkCase(item, embeddingMaxTokens, corpusByRevision, countTokens, inventoryId));
     requireCheck(new Set(cases.map(item => item.caseId)).size === cases.length);
     for (const family of QUESTION_RETRIEVAL_SCENARIO_FAMILIES) {

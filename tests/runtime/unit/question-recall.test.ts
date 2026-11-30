@@ -474,6 +474,25 @@ test('scoring rejects stale hits, oversized token counts, source mismatches, bud
   assert.equal(overBudgetScore.reasonCode, 'budget-or-safety-failed');
 });
 
+test('inventory and benchmark reject tampered corpus bytes even in an unused revision', () => {
+  const { reports, refreshByCaseId } = makePassingReports([1, 2, 3]);
+  const pinned = corpusByRevision.get(corpus.v1.revisionDigest);
+  assert.ok(pinned);
+  const path = 'src/orders/api.py';
+  const original = pinned.files.get(path);
+  assert.ok(original);
+  const files = new Map(pinned.files).set(path, { ...original, content: original.content + '\n# changed' });
+  const unusedRevision = computeFileDigest('unused revision');
+  for (const revision of [corpus.v1.revisionDigest, unusedRevision]) {
+    const tampered = new Map(corpusByRevision).set(revision, { ...pinned, files });
+    assert.equal(validateRetrievalBenchmarkInventory(inventory, tampered).ok, false, revision);
+    assert.deepEqual(evaluateRetrievalBenchmark({ inventory, profile, embeddingProfile, reports, corpusByRevision: tampered, refreshByCaseId }), {
+      ok: false,
+      reasonCode: 'invalid-evaluation-input',
+    });
+  }
+});
+
 test('benchmark evaluation enforces 3 repetitions, >=0.8 macro Recall@5, absence exclusion and all 5 mandatory family gates', () => {
   const { reports, refreshByCaseId } = makePassingReports([1, 2, 3]);
   const passed = evaluateRetrievalBenchmark({
