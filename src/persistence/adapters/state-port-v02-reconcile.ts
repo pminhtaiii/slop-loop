@@ -138,7 +138,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       predecessor.outcome !== 'observed' ||
       predecessor.receiptDigest !== snapshot.predecessorReceiptDigest ||
       !claim ||
-      claim.status !== 'observed-unsettled' ||
+      (claim.status !== 'observed-unsettled' && !(claim.status === 'attempting' && attempt?.status === 'observed-unsettled' && attempt.outcomeReceiptId === predecessor.receiptId)) ||
       claim.attemptId !== snapshot.attemptId ||
       !attempt ||
       attempt.outcomeReceiptId !== predecessor.receiptId ||
@@ -220,7 +220,7 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
       predecessor.outcome !== 'uncertain' ||
       predecessor.receiptDigest !== snapshot.predecessorReceiptDigest ||
       !claim ||
-      claim.status !== 'uncertain' ||
+      (claim.status !== 'uncertain' && !(claim.status === 'attempting' && attempt?.status === 'uncertain' && attempt.outcomeReceiptId === predecessor.receiptId)) ||
       claim.attemptId !== snapshot.attemptId ||
       !attempt ||
       attempt.outcomeReceiptId !== predecessor.receiptId ||

@@ -207,7 +207,7 @@ export async function executeAdmittedCommand(options: {
     }
     throw error;
   } finally {
-    if (!keepLease && (!claimed || !options.claimLifecycle.hasPending(claimed.claimId)) && (!current || !options.outcomeRecovery.hasPending(current.attempt.attemptId))) await lease.release();
+    if (!keepLease && (!claimed || !options.claimLifecycle.hasPending(claimed.claimId)) && (!current || !options.outcomeRecovery.hasPendingLease(current.attempt.attemptId))) await lease.release();
   }
 }
 

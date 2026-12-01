@@ -168,7 +168,7 @@ export class RepositoryPatchReceiver {
       if (isRecoveryRequired) throw error;
       return recorded;
     } finally {
-      if (!keepLease && (!claimed || !this.claimLifecycle.hasPending(claimed.claimId)) && (!current || !this.outcomeRecovery.hasPending(current.attempt.attemptId))) await lease.release();
+      if (!keepLease && (!claimed || !this.claimLifecycle.hasPending(claimed.claimId)) && (!current || !this.outcomeRecovery.hasPendingLease(current.attempt.attemptId))) await lease.release();
     }
   }
 

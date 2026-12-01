@@ -26,9 +26,11 @@ import {
   createTestAction,
   createTestAdmissionTaskStateV02,
   createTestExecutorIdentityV02,
+  createTestObservedReconciliationReceiptV02,
   createTestProviderAdmissionContextV02,
   createTestProviderOutcomeReceiptV02,
   createTestProviderRequest,
+  createTestRepositoryAdmissionContextV02,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
 } from '../support/uc03/state-fixtures.ts';
@@ -293,7 +295,8 @@ test('parity: fenceAttemptRecipient fences an uncertain attempt with the same pr
 
 test('parity: both ports reload the same open claim, attempt and stored outcome', async () => {
   await withBoth(async pair => {
-    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), await pair.memory.readOpenOutcome(context.taskId), 'an idle task reports the same absence on both ports');
+    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), { outcome: 'absent' }, 'an idle task reports absence on the durable port');
+    assert.deepEqual(await pair.memory.readOpenOutcome(context.taskId), { outcome: 'absent' }, 'an idle task reports absence on the memory port');
 
     const memoryClaim = await pair.memory.claim(context);
     const durableClaim = await pair.durable.claim(context);
@@ -301,7 +304,8 @@ test('parity: both ports reload the same open claim, attempt and stored outcome'
     const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
     const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
     const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
-    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), await pair.memory.readOpenOutcome(context.taskId), 'an unattempted outcome reports the same absence on both ports');
+    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), { outcome: 'absent' }, 'an unattempted outcome reports absence on the durable port');
+    assert.deepEqual(await pair.memory.readOpenOutcome(context.taskId), { outcome: 'absent' }, 'an unattempted outcome reports absence on the memory port');
 
     const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
     const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
@@ -312,7 +316,7 @@ test('parity: both ports reload the same open claim, attempt and stored outcome'
     assert.equal(found.outcome, 'committed', 'an open uncertain claim is recoverable on the durable port');
     if (found.outcome !== 'committed') return;
     // The durable journal drops absent optional keys on write; the memory journal does not.
-    const persisted = (value: unknown) => JSON.parse(JSON.stringify(value));
+    const persisted = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
     assert.deepEqual(
       found,
       { outcome: 'committed', admission: persisted(context), claim: durableClaim, attempt: durableAttempt, outcomeReceipt: durableOutcome },
@@ -326,7 +330,75 @@ test('parity: both ports reload the same open claim, attempt and stored outcome'
       persisted({ outcome: 'committed', admission: context, claim: memoryClaim, attempt: memoryAttempt, outcomeReceipt: memoryOutcome }),
       'both ports report the same open-outcome shape',
     );
+    assert.deepEqual(persisted(memoryFound), persisted(found), 'both ports return the identical persisted open outcome');
   });
+});
+
+test('parity: observed-unsettled repair patch at observedResultRevisionDigest is recoverable and settles on both ports', async () => {
+  const patchContext = createTestRepositoryAdmissionContextV02();
+  const patchSeed = createTestAdmissionTaskStateV02(patchContext);
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-parity-observed-patch-'));
+  try {
+    const memory = new MemoryStatePortV02({
+      initialTaskState: patchSeed,
+      initialControlVersion: patchContext.expectedControlVersion,
+      initialEpoch: patchContext.expectedEpoch,
+      initialAuthorityRef: patchContext.policyAuthorityRef,
+    });
+    const store = new DurableStore(baseDir);
+    await store.init();
+    const durable = new DurableStatePortV02({
+      store,
+      initialControl: { controlVersion: patchContext.expectedControlVersion, epoch: patchContext.expectedEpoch, activeAuthorityRef: patchContext.policyAuthorityRef },
+    });
+    await durable.transition(patchSeed, 0);
+
+    const memoryClaim = await memory.claim(patchContext);
+    const durableClaim = await durable.claim(patchContext);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: patchContext.actionDigest });
+    const memoryAttempt = await memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await durable.beginAttempt(durableClaim.claimId, executor);
+    const memoryAtAttempt = await memory.loadTask(patchContext.taskId);
+    const durableAtAttempt = await durable.loadTask(patchContext.taskId);
+    assert.ok(memoryAtAttempt && durableAtAttempt);
+
+    const durableStore = new StatePortStore(store);
+    memory.getUnderlying().internalSetTask({ ...memoryAtAttempt, node: 'Verify' });
+    await durableStore.writeTask(patchContext.taskId, { ...durableAtAttempt, node: 'Verify' });
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, patchContext);
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, patchContext);
+    assert.deepEqual(await memory.recordOutcome(memoryOutcome), { outcome: 'recorded-unsettled', receiptId: memoryOutcome.receiptId });
+    assert.deepEqual(await durable.recordOutcome(durableOutcome), { outcome: 'recorded-unsettled', receiptId: durableOutcome.receiptId });
+    assert.ok(durableOutcome.observedResultRevisionDigest && memoryOutcome.observedResultRevisionDigest);
+
+    // The task already sits at observedResultRevisionDigest (before Patch -> Verify settlement).
+    memory.getUnderlying().internalSetTask({ ...memoryAtAttempt, repositoryRevisionDigest: memoryOutcome.observedResultRevisionDigest });
+    await durableStore.writeTask(patchContext.taskId, { ...durableAtAttempt, repositoryRevisionDigest: durableOutcome.observedResultRevisionDigest });
+
+    const durableFound = await durable.readOpenOutcome(patchContext.taskId);
+    const memoryFound = await memory.readOpenOutcome(patchContext.taskId);
+    assert.equal(durableFound.outcome, 'committed', 'durable readOpenOutcome must recover an observed-unsettled repair patch at observedResultRevisionDigest');
+    assert.equal(memoryFound.outcome, 'committed', 'memory readOpenOutcome must recover an observed-unsettled repair patch at observedResultRevisionDigest');
+    const persisted = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(persisted(memoryFound), persisted(durableFound), 'both ports return the identical open outcome for an observed-unsettled repair patch');
+
+    const memoryRecon = createTestObservedReconciliationReceiptV02(memoryOutcome, memoryClaim, memoryAttempt, patchContext, {
+      expectedCurrentTaskStateVersion: memoryAtAttempt.stateVersion,
+      expectedCurrentControlVersion: memory.getJournalSnapshot().controlVersion,
+    });
+    const durableControl = durable.getJournalSnapshot(patchContext.taskId) as { controlVersion: number };
+    const durableRecon = createTestObservedReconciliationReceiptV02(durableOutcome, durableClaim, durableAttempt, patchContext, {
+      expectedCurrentTaskStateVersion: durableAtAttempt.stateVersion,
+      expectedCurrentControlVersion: durableControl.controlVersion,
+    });
+    assert.deepEqual(await memory.reconcileObservedOutcome(memoryRecon), { outcome: 'settled', receiptId: memoryRecon.reconciliationId });
+    assert.deepEqual(await durable.reconcileObservedOutcome(durableRecon), { outcome: 'settled', receiptId: durableRecon.reconciliationId });
+    assert.equal((await memory.loadTask(patchContext.taskId))?.node, 'Verify');
+    assert.equal((await durable.loadTask(patchContext.taskId))?.node, 'Verify');
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 });
 
 test('parity: a malformed task record rejects the open-outcome lookup on both ports', async () => {
