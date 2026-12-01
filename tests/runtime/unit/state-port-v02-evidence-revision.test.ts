@@ -9,7 +9,7 @@
  * one invalidation and one charge happen, a replay settles identically, and both ports agree.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -178,6 +178,45 @@ test('decision 3: without the evidence stores injected, settlement removes nothi
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
     assert.deepEqual(await port.recordOutcome(createTestRepositoryOutcomeReceiptV02(claim, attempt, context)), { outcome: 'settled', receiptId: 'repo-out-001' });
     assert.deepEqual((await port.loadTask(context.taskId))?.evidenceRefs, seeded.task.evidenceRefs, 'an un-injected port keeps every stored reference');
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('decision 3: malformed, null, and non-object review records are skipped without aborting settlement', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-evidence-revision-malformed-'));
+  try {
+    const seeded = await seed(baseDir);
+    await seedReviewObservation(seeded.review, createTestReviewObservationV02(seeded.task, STALE_REVIEW_ID, OLD_REVISION));
+    await seedReviewObservation(seeded.review, createTestReviewObservationV02(seeded.task, CURRENT_REVIEW_ID, NEW_REVISION));
+
+    const recordsDir = join(seeded.review.baseDir, 'records');
+    writeFileSync(join(recordsDir, 'aaa-corrupt.json'), '{corrupt');
+    writeFileSync(join(recordsDir, 'bbb-null.json'), 'null');
+    writeFileSync(join(recordsDir, 'ccc-array.json'), '[]');
+
+    const durable = new DurableStatePortV02({
+      store: new DurableStore(baseDir),
+      initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
+      evidenceStores: seeded.stores,
+    });
+    await durable.transition(seeded.task, 0);
+    const memory = new MemoryStatePortV02({
+      initialTaskState: seeded.task,
+      initialControlVersion: context.expectedControlVersion,
+      initialEpoch: context.expectedEpoch,
+      initialAuthorityRef: context.policyAuthorityRef,
+      evidenceStores: seeded.stores,
+    });
+
+    for (const port of [durable, memory]) {
+      const claim = await port.claim(context);
+      const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      const settled = await port.recordOutcome(outcome);
+      assert.equal(settled.outcome, 'settled');
+      assert.deepEqual((await port.loadTask(context.taskId))?.evidenceRefs, [CURRENT_REVIEW_ID, UNBOUND_REF]);
+    }
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }

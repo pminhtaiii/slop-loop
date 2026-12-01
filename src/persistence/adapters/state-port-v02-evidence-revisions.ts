@@ -27,6 +27,18 @@ async function baselineRevision(store: Pick<BaselineEvidenceStore, 'load'>, task
   return outcome.outcome === 'found' ? outcome.content.repositorySnapshotDigest : undefined;
 }
 
+function parseJsonUnknown(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** The observation record whose `reviewId` is this reference, as stored by the review owner. */
 async function reviewRevision(store: Pick<DurableReviewEvidenceStore, 'baseDir'>, task: TaskIdentity, reference: string): Promise<string | undefined> {
   const recordsDir = join(store.baseDir, 'records');
@@ -35,10 +47,13 @@ async function reviewRevision(store: Pick<DurableReviewEvidenceStore, 'baseDir'>
     if (!entry.endsWith('.json')) continue;
     const text = await readFile(join(recordsDir, entry), 'utf8').catch(() => null);
     if (text === null) continue;
-    const record = JSON.parse(text) as { observation?: { reviewId?: unknown; binding?: Partial<Record<'taskId' | 'workspaceId' | 'repositoryId' | 'headRevisionDigest', unknown>> } };
+    const record = parseJsonUnknown(text);
+    if (!isPlainRecord(record)) continue;
     const observation = record.observation;
-    const binding = observation?.binding;
-    if (observation?.reviewId !== reference || binding?.taskId !== task.taskId || binding.workspaceId !== task.workspaceId || binding.repositoryId !== task.repositoryId) continue;
+    if (!isPlainRecord(observation)) continue;
+    const binding = observation.binding;
+    if (!isPlainRecord(binding)) continue;
+    if (observation.reviewId !== reference || binding.taskId !== task.taskId || binding.workspaceId !== task.workspaceId || binding.repositoryId !== task.repositoryId) continue;
     return typeof binding.headRevisionDigest === 'string' ? binding.headRevisionDigest : undefined;
   }
   return undefined;

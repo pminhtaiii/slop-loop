@@ -493,6 +493,49 @@ async function buildObservedUnsettled(port: DurableStatePortV02, store: StatePor
   return { claim, attempt, outcome, taskStateVersion: afterRecord.stateVersion, controlVersion: snapshot.controlVersion };
 }
 
+type GapSetupWriter = (writerStore: StatePortStore) => Promise<unknown>;
+
+async function setupReconcileObservedOutcome(port: DurableStatePortV02, store: StatePortStore): Promise<GapSetupWriter> {
+  const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
+  const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
+    expectedCurrentTaskStateVersion: taskStateVersion,
+    expectedCurrentControlVersion: controlVersion,
+  });
+  return writerStore => reconcileObservedOutcome(writerStore, recon);
+}
+
+async function setupReconcileUncertain(port: DurableStatePortV02, pauseReason: string): Promise<GapSetupWriter> {
+  const { claim, attempt } = await buildAttempted(port);
+  const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+  assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+  assert.equal(await port.setTaskControl(context.taskId, 'paused', pauseReason), true);
+  const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
+  assert.ok(fence);
+  const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+  const task = await port.loadTask(context.taskId);
+  assert.ok(snapshot && task);
+  const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+    disposition: 'proven-not-dispatched',
+    fencedRecipientIdentity: fence.recipientIdentity,
+    fencingGeneration: fence.fencingGeneration,
+    fencingProof: fence.proofRef,
+    adapterEvidenceRefs: fence.adapterEvidenceRefs,
+    evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+    expectedCurrentTaskStateVersion: task.stateVersion,
+    expectedCurrentControlVersion: snapshot.controlVersion,
+  });
+  return writerStore => reconcileUncertain(writerStore, recon);
+}
+
+async function setupCloseUnattemptedClaim(port: DurableStatePortV02, pauseReason: string): Promise<GapSetupWriter> {
+  const claim = await buildClaimed(port);
+  assert.equal(await port.setTaskControl(context.taskId, 'paused', pauseReason), true);
+  const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
+  assert.ok(fence);
+  const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
+  return writerStore => closeUnattemptedClaim(writerStore, closure);
+}
+
 const WRITER_GAP_CASES: readonly GapCase[] = [
   {
     name: 'claim: gap task -> claim',
@@ -682,196 +725,70 @@ const WRITER_GAP_CASES: readonly GapCase[] = [
     parkAt: 'attempt',
     mid: 'committed-at-rest',
     after: 'absent',
-    setup: async (port, store) => {
-      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
-      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
-        expectedCurrentTaskStateVersion: taskStateVersion,
-        expectedCurrentControlVersion: controlVersion,
-      });
-      return writerStore => reconcileObservedOutcome(writerStore, recon);
-    },
+    setup: setupReconcileObservedOutcome,
   },
   {
     name: 'reconcileObservedOutcome: gap attempt -> claim (F-PR341-04)',
     parkAt: 'claim',
     mid: 'retry',
     after: 'absent',
-    setup: async (port, store) => {
-      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
-      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
-        expectedCurrentTaskStateVersion: taskStateVersion,
-        expectedCurrentControlVersion: controlVersion,
-      });
-      return writerStore => reconcileObservedOutcome(writerStore, recon);
-    },
+    setup: setupReconcileObservedOutcome,
   },
   {
     name: 'reconcileObservedOutcome: gap claim -> control',
     parkAt: 'control',
     mid: 'absent',
     after: 'absent',
-    setup: async (port, store) => {
-      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
-      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
-        expectedCurrentTaskStateVersion: taskStateVersion,
-        expectedCurrentControlVersion: controlVersion,
-      });
-      return writerStore => reconcileObservedOutcome(writerStore, recon);
-    },
+    setup: setupReconcileObservedOutcome,
   },
   {
     name: 'reconcileUncertain: gap task -> recon',
     parkAt: 'recon',
     mid: 'committed-at-rest',
     after: 'absent',
-    setup: async port => {
-      const { claim, attempt } = await buildAttempted(port);
-      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
-      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-000'), true);
-      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
-      const task = await port.loadTask(context.taskId);
-      assert.ok(snapshot && task);
-      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
-        disposition: 'proven-not-dispatched',
-        fencedRecipientIdentity: fence.recipientIdentity,
-        fencingGeneration: fence.fencingGeneration,
-        fencingProof: fence.proofRef,
-        adapterEvidenceRefs: fence.adapterEvidenceRefs,
-        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
-        expectedCurrentTaskStateVersion: task.stateVersion,
-        expectedCurrentControlVersion: snapshot.controlVersion,
-      });
-      return writerStore => reconcileUncertain(writerStore, recon);
-    },
+    setup: port => setupReconcileUncertain(port, 'pause-gap-uncertain-000'),
   },
   {
     name: 'reconcileUncertain: gap recon -> attempt',
     parkAt: 'attempt',
     mid: 'committed-at-rest',
     after: 'absent',
-    setup: async port => {
-      const { claim, attempt } = await buildAttempted(port);
-      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
-      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-003'), true);
-      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
-      const task = await port.loadTask(context.taskId);
-      assert.ok(snapshot && task);
-      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
-        disposition: 'proven-not-dispatched',
-        fencedRecipientIdentity: fence.recipientIdentity,
-        fencingGeneration: fence.fencingGeneration,
-        fencingProof: fence.proofRef,
-        adapterEvidenceRefs: fence.adapterEvidenceRefs,
-        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
-        expectedCurrentTaskStateVersion: task.stateVersion,
-        expectedCurrentControlVersion: snapshot.controlVersion,
-      });
-      return writerStore => reconcileUncertain(writerStore, recon);
-    },
+    setup: port => setupReconcileUncertain(port, 'pause-gap-uncertain-003'),
   },
   {
     name: 'reconcileUncertain: gap attempt -> claim (F-PR341-04)',
     parkAt: 'claim',
     mid: 'retry',
     after: 'absent',
-    setup: async port => {
-      const { claim, attempt } = await buildAttempted(port);
-      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
-      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-001'), true);
-      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
-      const task = await port.loadTask(context.taskId);
-      assert.ok(snapshot && task);
-      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
-        disposition: 'proven-not-dispatched',
-        fencedRecipientIdentity: fence.recipientIdentity,
-        fencingGeneration: fence.fencingGeneration,
-        fencingProof: fence.proofRef,
-        adapterEvidenceRefs: fence.adapterEvidenceRefs,
-        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
-        expectedCurrentTaskStateVersion: task.stateVersion,
-        expectedCurrentControlVersion: snapshot.controlVersion,
-      });
-      return writerStore => reconcileUncertain(writerStore, recon);
-    },
+    setup: port => setupReconcileUncertain(port, 'pause-gap-uncertain-001'),
   },
   {
     name: 'reconcileUncertain: gap claim -> control',
     parkAt: 'control',
     mid: 'absent',
     after: 'absent',
-    setup: async port => {
-      const { claim, attempt } = await buildAttempted(port);
-      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
-      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-002'), true);
-      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
-      const task = await port.loadTask(context.taskId);
-      assert.ok(snapshot && task);
-      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
-        disposition: 'proven-not-dispatched',
-        fencedRecipientIdentity: fence.recipientIdentity,
-        fencingGeneration: fence.fencingGeneration,
-        fencingProof: fence.proofRef,
-        adapterEvidenceRefs: fence.adapterEvidenceRefs,
-        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
-        expectedCurrentTaskStateVersion: task.stateVersion,
-        expectedCurrentControlVersion: snapshot.controlVersion,
-      });
-      return writerStore => reconcileUncertain(writerStore, recon);
-    },
+    setup: port => setupReconcileUncertain(port, 'pause-gap-uncertain-002'),
   },
   {
     name: 'closeUnattemptedClaim: gap task -> closure',
     parkAt: 'closure',
     mid: 'absent',
     after: 'absent',
-    setup: async port => {
-      const claim = await buildClaimed(port);
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-001'), true);
-      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
-      return writerStore => closeUnattemptedClaim(writerStore, closure);
-    },
+    setup: port => setupCloseUnattemptedClaim(port, 'pause-gap-close-001'),
   },
   {
     name: 'closeUnattemptedClaim: gap closure -> claim',
     parkAt: 'claim',
     mid: 'absent',
     after: 'absent',
-    setup: async port => {
-      const claim = await buildClaimed(port);
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-002'), true);
-      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
-      return writerStore => closeUnattemptedClaim(writerStore, closure);
-    },
+    setup: port => setupCloseUnattemptedClaim(port, 'pause-gap-close-002'),
   },
   {
     name: 'closeUnattemptedClaim: gap claim -> control',
     parkAt: 'control',
     mid: 'absent',
     after: 'absent',
-    setup: async port => {
-      const claim = await buildClaimed(port);
-      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-003'), true);
-      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
-      assert.ok(fence);
-      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
-      return writerStore => closeUnattemptedClaim(writerStore, closure);
-    },
+    setup: port => setupCloseUnattemptedClaim(port, 'pause-gap-close-003'),
   },
 ];
 

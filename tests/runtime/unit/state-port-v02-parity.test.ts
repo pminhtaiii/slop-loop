@@ -401,7 +401,7 @@ test('parity: observed-unsettled repair patch at observedResultRevisionDigest is
   }
 });
 
-test('parity: a malformed task record rejects the open-outcome lookup on both ports', async () => {
+test('parity: a malformed task record rejects only the durable open-outcome lookup', async () => {
   await withBoth(async pair => {
     const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
     const memoryClaim = await pair.memory.claim(context);
@@ -411,14 +411,12 @@ test('parity: a malformed task record rejects the open-outcome lookup on both po
     const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
     await pair.durable.recordOutcome(createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' }));
 
+    assert.equal((await pair.durable.readOpenOutcome(context.taskId)).outcome, 'committed');
+    assert.equal((await pair.memory.readOpenOutcome(context.taskId)).outcome, 'committed');
+
     // The durable store's task file is now malformed; the twin has no such file to damage.
     writeFileSync(join(dirname(pair.durable.store.getClaimPath(context.taskId, 'task')), 'v02', 'task.json'), '{"taskId":');
-    const status = (port: { readOpenOutcome(taskId: string): Promise<{ outcome: string }> }) =>
-      port.readOpenOutcome(context.taskId).then(
-        value => value.outcome,
-        () => 'rejected',
-      );
-    assert.equal(await status(pair.durable), 'rejected', 'A corrupt task record rejects rather than reporting absence');
-    assert.equal(await status(pair.memory), 'committed', 'The twin keeps its valid journal');
+    await assert.rejects(pair.durable.readOpenOutcome(context.taskId), SyntaxError, 'A corrupt task record rejects rather than reporting absence');
+    assert.equal((await pair.memory.readOpenOutcome(context.taskId)).outcome, 'committed', 'The twin keeps its valid journal');
   });
 });
