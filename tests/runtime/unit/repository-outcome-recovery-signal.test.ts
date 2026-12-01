@@ -19,7 +19,16 @@ import type {
   RepositoryActionOutcomeReceiptV02,
   OpenOutcomeLookupV02,
 } from '../../../src/contracts/foundation/uc03/v02/ports.ts';
-import { createTestUncertainReconciliationReceiptV02, createTestReconciliationValidationContextV02 } from '../support/uc03/state-fixtures.ts';
+import {
+  createTestExecutorIdentityV02,
+  createTestProviderAdmissionContextV02,
+  createTestProviderOutcomeReceiptV02,
+  createTestRepositoryOutcomeReceiptV02,
+  createTestUncertainReconciliationReceiptV02,
+  createTestReconciliationValidationContextV02,
+} from '../support/uc03/state-fixtures.ts';
+import { RepositoryOutcomeRecoveryV02 } from '../../../src/foundation/repository-command-outcome.ts';
+import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/uc03/v02/attempt.ts';
 import {
   DockerWorkspaceManager,
   type DockerLifecycleController,
@@ -96,6 +105,9 @@ class FakeStatePortV02 implements StatePortV02 {
   attemptReceipts: AttemptReceiptV02[] = [];
   outcomeReceipts: AttemptOutcomeReceiptV02[] = [];
   recordOutcomeHandler?: ((receipt: AttemptOutcomeReceiptV02) => Promise<OutcomeRecordResultV02>) | undefined;
+  openOutcomeLookups: string[] = [];
+  openOutcome?: OpenOutcomeLookupV02 | undefined;
+  reconcileUncertainHandler?: ((receipt: AttemptReconciliationReceiptV02) => Promise<ReconciliationResultV02>) | undefined;
 
   async beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02> {
     this.beginAttemptCalls.push({ claimId, executor });
@@ -163,6 +175,7 @@ class FakeStatePortV02 implements StatePortV02 {
   }
 
   async reconcileUncertain(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+    if (this.reconcileUncertainHandler) return await this.reconcileUncertainHandler(receipt);
     void receipt;
     throw new Error('not implemented');
   }
@@ -181,9 +194,9 @@ class FakeStatePortV02 implements StatePortV02 {
     throw new Error('not implemented');
   }
   async readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
-    // This fake keeps no journal: recovery stays limited to the receiver's own local hold.
-    void taskId;
-    return { outcome: 'absent' };
+    // The default fake keeps no journal: recovery stays limited to the receiver's own local hold.
+    this.openOutcomeLookups.push(taskId);
+    return this.openOutcome ?? { outcome: 'absent' };
   }
 }
 
@@ -443,4 +456,122 @@ test("PR222 C2: executor throws an ordinary error -> today's behavior (resolves 
   const attempt = statePort.attemptReceipts.at(-1);
   assert.ok(attempt);
   assert.equal(statePort.outcomeReceipts.at(-1)?.outcome, 'uncertain');
+});
+
+test("Decision 2: a fresh receiver adopts only its own attempt's journal outcome, and never overwrites a stored hold", async () => {
+  const guard = new FakeGuardCapability();
+  const options = { guardCapability: guard, fsPort: new FakeHostFilesystemPort(canonicalRev), limits: defaultLimits, patchRecoveryHandoff: createTestPatchRecoveryHandoff() };
+  const patch: ApplyPatchAction = {
+    actionId: 'act-journal-1',
+    kind: 'apply_patch',
+    patchContent: '--- a/src/a.py\n+++ b/src/a.py\n+mod\n',
+    targetPaths: ['src/a.py'],
+    baseRevisionDigest: canonicalRev,
+  };
+  const context = createTestAdmissionContext(patch);
+  const claim: ClaimReceiptV02 = {
+    claimId: 'claim-journal-1',
+    claimDigest: 'sha256:claim',
+    taskId: guard.taskId,
+    runId: 'run-1',
+    subjectKind: 'repository-action',
+    planApplicability: 'approved-plan',
+    preClaimTaskStateVersion: 1,
+    preClaimControlVersion: 1,
+    postClaimControlVersion: 2,
+    epoch: 1,
+    status: 'claimed',
+    reservationRefs: [...context.reservationRefs],
+  };
+  const attempt: AttemptReceiptV02 = {
+    attemptId: 'att-journal-1',
+    claimId: claim.claimId,
+    taskId: guard.taskId,
+    executorIdentity: createTestExecutorIdentityV02(),
+    preAttemptTaskStateVersion: 1,
+    postBeginTaskStateVersion: 2,
+    preAttemptControlVersion: 2,
+    postBeginControlVersion: 3,
+    epoch: 1,
+    status: 'attempting',
+  };
+  const outcomeReceipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain', receiptId: 'repo-out-journal-1' });
+  const lookup = (attemptId: string): OpenOutcomeLookupV02 => {
+    const stored = { ...attempt, attemptId };
+    // The fixtures do not re-digest an edited receipt, so the lookup hands out a re-digested copy.
+    const predecessor = { ...outcomeReceipt, attemptId };
+    return {
+      outcome: 'committed',
+      admission: context,
+      claim,
+      attempt: stored,
+      outcomeReceipt: { ...predecessor, receiptDigest: computeAttemptOutcomeDigest(predecessor) },
+    };
+  };
+
+  // A journal outcome for another attempt never authorizes this attempt's recovery.
+  const otherAttempt = new FakeStatePortV02();
+  otherAttempt.openOutcome = lookup('att-journal-other');
+  assert.equal(await new RepositoryOutcomeRecoveryV02({ ...options, statePort: otherAttempt }).hasRecoverable(attempt.attemptId), false);
+
+  // A provider-request receipt under an identical attempt id is another subject, not a predecessor.
+  const foreignSubject = createTestProviderAdmissionContextV02();
+  const providerAttempt: AttemptReceiptV02 = { ...attempt, taskId: foreignSubject.taskId };
+  const providerClaim: ClaimReceiptV02 = { ...claim, taskId: foreignSubject.taskId };
+  const providerLookup = {
+    outcome: 'committed' as const,
+    admission: foreignSubject,
+    claim: providerClaim,
+    attempt: providerAttempt,
+    outcomeReceipt: createTestProviderOutcomeReceiptV02(providerClaim, providerAttempt, foreignSubject, { outcome: 'uncertain' }),
+  };
+  const providerPort = new FakeStatePortV02();
+  providerPort.openOutcome = providerLookup;
+  assert.equal(await new RepositoryOutcomeRecoveryV02({ ...options, statePort: providerPort }).hasRecoverable(attempt.attemptId), false);
+
+  // Without a state port there is no journal to reload from.
+  assert.equal(await new RepositoryOutcomeRecoveryV02(options).hasRecoverable(attempt.attemptId), false);
+
+  // The exact journal outcome is adopted once; a second check reuses the stored hold.
+  const statePort = new FakeStatePortV02();
+  statePort.openOutcome = lookup(attempt.attemptId);
+  const receiver = new RepositoryOutcomeRecoveryV02({ ...options, statePort });
+  assert.equal(await receiver.hasRecoverable(attempt.attemptId), true);
+  assert.equal(await receiver.hasRecoverable(attempt.attemptId), true);
+  assert.equal(statePort.openOutcomeLookups.length, 1, 'The stored hold is reused, not reloaded again');
+
+  // Two checks for the same attempt overlap their reload. The second observes a different stored
+  // predecessor, so a receiver that lets it overwrite the first hold settles against the wrong one.
+  const overlapping = new FakeStatePortV02();
+  overlapping.openOutcome = lookup(attempt.attemptId);
+  overlapping.reconcileUncertainHandler = async receipt => ({ outcome: 'blocked', receiptId: receipt.reconciliationId });
+  let preparedOutcome: AttemptOutcomeReceiptV02 | undefined;
+  const preparation = createTestPatchRecoveryHandoff();
+  const overlapped = new RepositoryOutcomeRecoveryV02({
+    ...options,
+    statePort: overlapping,
+    patchRecoveryHandoff: {
+      async prepare(input) {
+        preparedOutcome = input.outcome;
+        return preparation.prepare(input);
+      },
+    },
+  });
+  const overlappingLookup = overlapping.readOpenOutcome.bind(overlapping);
+  let overlappingCalls = 0;
+  overlapping.readOpenOutcome = async taskId => {
+    const started = ++overlappingCalls;
+    await Promise.resolve();
+    const committed = await overlappingLookup(taskId);
+    if (started === 1 || committed.outcome !== 'committed') return committed;
+    // The second reload observes another immutable outcome for the same attempt and claim.
+    const other = { ...committed.outcomeReceipt, receiptId: 'repo-out-overlapping', receiptDigest: 'sha256:overlapping' };
+    return { ...committed, outcomeReceipt: { ...other, receiptDigest: computeAttemptOutcomeDigest(other) } };
+  };
+  assert.deepEqual(await Promise.all([overlapped.hasRecoverable(attempt.attemptId), overlapped.hasRecoverable(attempt.attemptId)]), [true, true]);
+  assert.equal(overlapping.openOutcomeLookups.length, 2, 'Both checks reloaded before either stored a hold');
+
+  // The surviving hold owns the attempt: recovery prepares from the record it stored.
+  await overlapped.recover(attempt.attemptId);
+  assert.equal(preparedOutcome?.receiptId, outcomeReceipt.receiptId, 'The stored hold names the predecessor recovery used');
 });

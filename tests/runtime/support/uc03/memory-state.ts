@@ -58,6 +58,7 @@ import {
 import type { AdmissionTrustedContextV02, PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02, ClaimClosureValidationContextV02 } from '../../../../src/contracts/foundation/uc03/v02/attempt.ts';
 import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
+import { isAtRestChainPair, isOpenClaimStatus } from '../../../../src/persistence/adapters/state-port-v02-types.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {
   return (
@@ -2000,9 +2001,13 @@ export class MemoryStatePortV02 implements StatePortV02 {
   async readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
     return this.exclusive(async () => {
       const claim = this.activeClaimId ? this.claims.get(this.activeClaimId) : undefined;
-      if (!claim || claim.receipt.taskId !== taskId || claim.status === 'closed' || claim.attemptId === undefined) return { outcome: 'absent' };
-      const attempt = this.attempts.get(claim.attemptId);
-      if (!attempt || attempt.outcomeReceiptId === undefined) return { outcome: 'absent' };
+      if (!claim || claim.receipt.taskId !== taskId) return { outcome: 'absent' };
+      const attempt = claim.attemptId !== undefined ? this.attempts.get(claim.attemptId) : undefined;
+      const hasOutcome = attempt !== undefined && attempt.outcomeReceiptId !== undefined;
+      // Amendment §5: only an open at-rest chain is recoverable; `settled`/`closed` are terminal.
+      if (!isAtRestChainPair(claim.status, attempt?.status ?? null, hasOutcome) || !isOpenClaimStatus(claim.status) || !attempt || !attempt.outcomeReceiptId) {
+        return { outcome: 'absent' };
+      }
       const outcomeReceipt = this.outcomeReceipts.get(attempt.outcomeReceiptId);
       const task = await this.underlying.loadTask(taskId);
       if (!outcomeReceipt || !task || !this.taskMatchesAttempt(claim, task, this.isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return { outcome: 'absent' };

@@ -67,7 +67,6 @@ import type {
   CommandViewV02,
   CommandFiniteBoundsV02,
   PatchFiniteBoundsV02,
-  OpenOutcomeLookupV02,
 } from '../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { TaskState } from '../../../src/contracts/foundation/uc03/v01/types.ts';
 import type { JournalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
@@ -1105,10 +1104,10 @@ class FakeStatePortV02 implements StatePortV02 {
     void taskId;
     throw new Error('not implemented');
   }
-  async readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
+  async readOpenOutcome(taskId: string) {
     // This fake keeps no journal: recovery stays limited to the receiver's own local hold.
     void taskId;
-    return { outcome: 'absent' };
+    return { outcome: 'absent' } as const;
   }
 }
 

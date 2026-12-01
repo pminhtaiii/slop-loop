@@ -175,8 +175,10 @@ export class RepositoryOutcomeRecoveryV02 {
    * owner journal (decision 2). A reloaded record takes the local hold from then on.
    */
   async hasRecoverable(attemptId: string): Promise<boolean> {
-    const reloaded = this.pending.has(attemptId) ? undefined : await this.reload(attemptId);
-    if (reloaded) this.pending.set(attemptId, reloaded);
+    if (this.pending.has(attemptId)) return true;
+    const reloaded = await this.reload(attemptId);
+    // Another call may have stored a hold while the reload was pending; never replace it.
+    if (reloaded && !this.pending.has(attemptId)) this.pending.set(attemptId, reloaded);
     return this.pending.has(attemptId);
   }
 
@@ -270,8 +272,13 @@ export class RepositoryOutcomeRecoveryV02 {
   }
 
   private async finishSettlement(attemptId: string, pending: PendingRepositoryOutcomeV02): Promise<void> {
-    if (pending.reconciledPatchRevision || (pending.outcome.outcome === 'observed' && pending.outcome.repositoryOperation === 'apply-patch')) {
-      await this.mirrorSettledPatch(pending.reconciledPatchRevision ?? pending.outcome.observedResultRevisionDigest);
+    // `mirrorSettledPatch` may only run under this receiver's held writer lease. A reloaded record
+    // holds none: mirroring its possibly stale revision over a canonical one another receiver moved
+    // would overwrite that receiver's work. Recovery of such a record waits for the decision-4 lease.
+    if (pending.lease) {
+      if (pending.reconciledPatchRevision || (pending.outcome.outcome === 'observed' && pending.outcome.repositoryOperation === 'apply-patch')) {
+        await this.mirrorSettledPatch(pending.reconciledPatchRevision ?? pending.outcome.observedResultRevisionDigest);
+      }
     }
     await pending.lease?.release();
     this.pending.delete(attemptId);

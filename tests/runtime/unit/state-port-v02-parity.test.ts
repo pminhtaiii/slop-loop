@@ -8,9 +8,9 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/uc03/v02/attempt.ts';
@@ -326,5 +326,27 @@ test('parity: both ports reload the same open claim, attempt and stored outcome'
       persisted({ outcome: 'committed', admission: context, claim: memoryClaim, attempt: memoryAttempt, outcomeReceipt: memoryOutcome }),
       'both ports report the same open-outcome shape',
     );
+  });
+});
+
+test('parity: a malformed task record rejects the open-outcome lookup on both ports', async () => {
+  await withBoth(async pair => {
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryClaim = await pair.memory.claim(context);
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    await pair.memory.recordOutcome(createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' }));
+    const durableClaim = await pair.durable.claim(context);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+    await pair.durable.recordOutcome(createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' }));
+
+    // The durable store's task file is now malformed; the twin has no such file to damage.
+    writeFileSync(join(dirname(pair.durable.store.getClaimPath(context.taskId, 'task')), 'v02', 'task.json'), '{"taskId":');
+    const status = (port: { readOpenOutcome(taskId: string): Promise<{ outcome: string }> }) =>
+      port.readOpenOutcome(context.taskId).then(
+        value => value.outcome,
+        () => 'rejected',
+      );
+    assert.equal(await status(pair.durable), 'rejected', 'A corrupt task record rejects rather than reporting absence');
+    assert.equal(await status(pair.memory), 'committed', 'The twin keeps its valid journal');
   });
 });
