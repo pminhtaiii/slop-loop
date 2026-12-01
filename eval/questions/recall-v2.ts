@@ -76,7 +76,15 @@ export function evaluateRetrievalBenchmarkV2(
   try {
     const rawCorpus = input.corpusByRevision;
     const corpusSnapshot: ReadonlyMap<string, RetrievalCorpusRevision> | undefined = rawCorpus
-      ? new Map(Array.from(rawCorpus.entries(), ([revisionDigest, corpus]) => [revisionDigest, { manifestDigest: corpus.manifestDigest, files: new Map(corpus.files.entries()) }]))
+      ? new Map(
+          Array.from(rawCorpus.entries(), ([revisionDigest, corpus]) => [
+            revisionDigest,
+            {
+              manifestDigest: corpus.manifestDigest,
+              files: new Map(Array.from(corpus.files.entries(), ([path, file]) => [path, { originalByteDigest: file.originalByteDigest, content: file.content }])),
+            },
+          ]),
+        )
       : undefined;
     const inventoryChecked = validateRetrievalBenchmarkInventoryV2(input.inventory, corpusSnapshot, input.countTokens);
     const profileChecked = validateQuestionEvaluationProfile(input.profile);

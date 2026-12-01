@@ -256,6 +256,40 @@ test('validateRetrievalBenchmarkInventoryV2 verifies 36-case V2 inventory and re
   assert.equal(validateRetrievalBenchmarkInventoryV2(wrongReqInv, corpusByRevision, countTokens).ok, false);
 });
 
+test('evaluateRetrievalBenchmarkV2 scores against file records captured before admission', () => {
+  const inventory = createQuestionRetrievalBenchmarkV2Inventory(embeddingProfile);
+  const caseDef = inventory.cases.find(item => item.caseId === 'v2-sm-exact-02');
+  assert.ok(caseDef);
+  const gold = caseDef.goldSpans[0];
+  assert.ok(gold);
+  const corpus = corpusByRevision.get(caseDef.revisionDigest);
+  assert.ok(corpus);
+  const file = corpus.files.get(gold.path);
+  assert.ok(file);
+  const mutableFile = { ...file };
+  const files = new Map(corpus.files).set(gold.path, mutableFile);
+  const mutableCorpus = new Map(corpusByRevision).set(caseDef.revisionDigest, { ...corpus, files });
+  const report = makeReport(caseDef, BENCHMARK_V2_INVENTORY_ID, 1);
+
+  const result = evaluateRetrievalBenchmarkV2({
+    inventory,
+    profile,
+    embeddingProfile,
+    corpusByRevision: mutableCorpus,
+    repetitions: [1],
+    countTokens,
+    get reports() {
+      mutableFile.content = 'changed after admission';
+      mutableFile.originalByteDigest = computeFileDigest(mutableFile.content);
+      return [report];
+    },
+  });
+
+  assert.equal(result.ok, true);
+  const score = result.evaluation.repetitions[0]?.caseScores.find(item => item.caseId === caseDef.caseId);
+  assert.equal(score?.recallAt5, 1);
+});
+
 test('evaluateRetrievalBenchmarkV2 enforces Option B per-band gate, full repetitions, and corpus verification', () => {
   const inventory = createQuestionRetrievalBenchmarkV2Inventory(embeddingProfile);
   const refreshByCaseId = makeRefreshMap(inventory);
