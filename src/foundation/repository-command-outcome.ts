@@ -146,7 +146,8 @@ export function createCommandOutcomeReceipt(
 }
 
 interface PendingRepositoryOutcomeV02 {
-  readonly lease: WorkspaceLease;
+  /** Absent for a record the fresh receiver reloaded: it holds no lease of its own to release. */
+  readonly lease?: WorkspaceLease | undefined;
   readonly context: RepositoryAdmissionContextV02;
   readonly claim: ClaimReceiptV02;
   readonly attempt: AttemptReceiptV02;
@@ -167,6 +168,26 @@ export class RepositoryOutcomeRecoveryV02 {
 
   hasPending(attemptId: string): boolean {
     return this.pending.has(attemptId);
+  }
+
+  /**
+   * A local hold, or the open claim, attempt and stored outcome a fresh receiver reloads from the
+   * owner journal (decision 2). A reloaded record takes the local hold from then on.
+   */
+  async hasRecoverable(attemptId: string): Promise<boolean> {
+    const reloaded = this.pending.has(attemptId) ? undefined : await this.reload(attemptId);
+    if (reloaded) this.pending.set(attemptId, reloaded);
+    return this.pending.has(attemptId);
+  }
+
+  /** Read-only: returns undefined unless the journal holds exactly this attempt's open outcome. */
+  private async reload(attemptId: string): Promise<PendingRepositoryOutcomeV02 | undefined> {
+    const statePort = this.options.statePort;
+    if (!statePort) return undefined;
+    const lookup = await statePort.readOpenOutcome(this.options.guardCapability.taskId);
+    if (lookup.outcome !== 'committed' || lookup.attempt.attemptId !== attemptId) return undefined;
+    if (lookup.admission.subjectKind !== 'repository-action' || lookup.outcomeReceipt.subjectKind !== 'repository-action') return undefined;
+    return { context: lookup.admission, claim: lookup.claim, attempt: lookup.attempt, outcome: lookup.outcomeReceipt, recovering: false };
   }
 
   async record(
@@ -252,7 +273,7 @@ export class RepositoryOutcomeRecoveryV02 {
     if (pending.reconciledPatchRevision || (pending.outcome.outcome === 'observed' && pending.outcome.repositoryOperation === 'apply-patch')) {
       await this.mirrorSettledPatch(pending.reconciledPatchRevision ?? pending.outcome.observedResultRevisionDigest);
     }
-    await pending.lease.release();
+    await pending.lease?.release();
     this.pending.delete(attemptId);
   }
 

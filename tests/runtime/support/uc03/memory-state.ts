@@ -7,6 +7,7 @@ import {
   type AttemptOutcomeReceiptV02,
   type AttemptReconciliationReceiptV02,
   type ClaimClosureReceiptV02,
+  type OpenOutcomeLookupV02,
   type OutcomeRecordResultV02,
   type ReconciliationResultV02,
   type ClaimClosureResultV02,
@@ -1988,6 +1989,27 @@ export class MemoryStatePortV02 implements StatePortV02 {
 
   async recover(taskId: string): Promise<TaskState> {
     return this.underlying.recover(taskId);
+  }
+
+  /** Decision 2: the same read-only reload the durable port serves, over the in-memory journal. */
+  async readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
+    return this.exclusive(async () => {
+      const claim = this.activeClaimId ? this.claims.get(this.activeClaimId) : undefined;
+      if (!claim || claim.receipt.taskId !== taskId || claim.status === 'closed' || claim.attemptId === undefined) return { outcome: 'absent' };
+      const attempt = this.attempts.get(claim.attemptId);
+      if (!attempt || attempt.outcomeReceiptId === undefined) return { outcome: 'absent' };
+      const outcomeReceipt = this.outcomeReceipts.get(attempt.outcomeReceiptId);
+      const task = await this.underlying.loadTask(taskId);
+      if (!outcomeReceipt || !task || !this.taskMatchesAttempt(claim, task, this.isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return { outcome: 'absent' };
+      if (!validateAttemptOutcomeReceiptV02(outcomeReceipt, this.outcomeContext(claim, attempt, task)).ok) return { outcome: 'absent' };
+      return {
+        outcome: 'committed',
+        admission: structuredClone(claim.context),
+        claim: structuredClone(claim.receipt),
+        attempt: structuredClone(attempt.receipt),
+        outcomeReceipt: structuredClone(outcomeReceipt),
+      };
+    });
   }
 
   async claim(context: AdmissionContextV02): Promise<ClaimReceiptV02> {

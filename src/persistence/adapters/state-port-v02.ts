@@ -14,6 +14,7 @@ import type {
   ClaimClosureResultV02,
   ClaimReceiptV02,
   ExecutorIdentityV02,
+  OpenOutcomeLookupV02,
   OutcomeRecordResultV02,
   PortProvenance,
   ReconciliationResultV02,
@@ -155,6 +156,10 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   recover(taskId: string): Promise<TaskState> {
     return tasks.recover(this.taskOptions, taskId);
+  }
+
+  readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
+    return journal.readOpenOutcome(this.statePort, taskId);
   }
 
   claim(context: AdmissionContextV02): Promise<ClaimReceiptV02> {

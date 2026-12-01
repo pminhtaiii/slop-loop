@@ -274,3 +274,49 @@ test('durable v0.2 state port: caller-supplied trustedTransitions retains subseq
     rmSync(baseDir, { recursive: true, force: true });
   }
 });
+
+// Decision 2 (2026-11-30): a fresh receiver reloads the open claim, attempt and stored outcome.
+// The lookup is read-only: it writes nothing and its absence is a typed result, never an error.
+test('durable v0.2 state port: a fresh receiver reloads the open claim, its attempt and stored outcome', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-outcome-'));
+  try {
+    await (await openPort(baseDir)).transition(seedTask(), 0);
+    assert.deepEqual(await (await openPort(baseDir)).readOpenOutcome(context.taskId), { outcome: 'absent' }, 'an idle task has no open outcome');
+
+    const first = await openPort(baseDir);
+    const claim = await first.claim(context);
+    assert.notDeepEqual(claim, NEUTRAL_CLAIM_RECEIPT_V02, 'the fixture must open a claim');
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const attempt = await first.beginAttempt(claim.claimId, executor);
+    assert.notEqual(attempt.attemptId, '', 'the fixture must begin a real attempt');
+
+    // A begun attempt with no recorded outcome reveals nothing recoverable.
+    assert.deepEqual(await (await openPort(baseDir)).readOpenOutcome(context.taskId), { outcome: 'absent' });
+
+    // An uncertain predecessor keeps the claim open and is recoverable from a fresh port.
+    const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await first.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+    const found = await (await openPort(baseDir)).readOpenOutcome(context.taskId);
+    assert.equal(found.outcome, 'committed');
+    if (found.outcome !== 'committed') return;
+    // The durable write drops absent optional keys, so the expected admission is its persisted form.
+    assert.deepEqual(found, { outcome: 'committed', admission: JSON.parse(JSON.stringify(context)), claim, attempt, outcomeReceipt: uncertain }, 'the lookup returns the exact stored records');
+    assert.deepEqual(await (await openPort(baseDir)).readOpenOutcome(context.taskId), found, 'the lookup is read-only and replays identically');
+
+    // A settled claim is no longer open, so there is nothing to recover.
+    const settledDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-settled-'));
+    try {
+      await (await openPort(settledDir)).transition(seedTask(), 0);
+      const port = await openPort(settledDir);
+      const settledClaim = await port.claim(context);
+      const settledAttempt = await port.beginAttempt(settledClaim.claimId, executor);
+      const settledOutcome = createTestRepositoryOutcomeReceiptV02(settledClaim, settledAttempt, context);
+      assert.deepEqual(await port.recordOutcome(settledOutcome), { outcome: 'settled', receiptId: settledOutcome.receiptId });
+      assert.deepEqual(await (await openPort(settledDir)).readOpenOutcome(context.taskId), { outcome: 'absent' }, 'a settled claim is no longer open');
+    } finally {
+      rmSync(settledDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});

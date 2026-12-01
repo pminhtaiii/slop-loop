@@ -23,6 +23,7 @@ import type {
   AdmittedFile,
 } from '../v01/types.ts';
 import type { RepositoryActionOutcomeReceiptV02, AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02 } from './attempt-receipts.ts';
+import type { OpenOutcomeLookupV02 } from './open-outcome-lookup.ts';
 import type {
   RecordVerificationApprovalRequestV02,
   RecordVerificationApprovalResultV02,
@@ -393,6 +394,8 @@ export interface OutcomeRecordResultV02 {
   readonly receiptId: string;
 }
 
+export type { OpenOutcomeLookupV02 } from './open-outcome-lookup.ts';
+
 export interface ReconciliationResultV02 {
   /** Returned on request for a settled, observed-and-accounted patch only. */
   readonly observedRevisionDigest?: string;
@@ -420,6 +423,7 @@ export interface StatePortV02 extends PortIdentity {
   closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02>;
   checkpoint(state: TaskState): Promise<void>;
   recover(taskId: string): Promise<TaskState>;
+  readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02>;
   /** Optional verification-only authority operations. Missing methods fail closed. */
   readVerificationAuthoritySnapshot?(taskId: string): Promise<VerificationAuthoritySnapshotV02 | null>;
   recordVerificationApproval?(request: RecordVerificationApprovalRequestV02): Promise<RecordVerificationApprovalResultV02>;

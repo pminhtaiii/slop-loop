@@ -813,6 +813,7 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
     closeUnattemptedClaim: async receipt => stateForTask(receipt.taskId).statePort.closeUnattemptedClaim(receipt),
     checkpoint: async state => stateForTask(state.taskId).statePort.checkpoint(state),
     recover: async taskId => stateForTask(taskId).statePort.recover(taskId),
+    readOpenOutcome: async taskId => stateForTask(taskId).statePort.readOpenOutcome(taskId),
     readVerificationAuthoritySnapshot: async taskId => {
       const target = sessionsByTaskId.get(taskId);
       return target ? target.statePort.readVerificationAuthoritySnapshot(taskId) : null;

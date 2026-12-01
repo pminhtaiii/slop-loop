@@ -28,6 +28,7 @@ import {
   type AttemptReceiptV02,
   type AttemptOutcomeReceiptV02,
   type AttemptReconciliationReceiptV02,
+  type OpenOutcomeLookupV02,
   type ClaimClosureReceiptV02,
   type ExecutorIdentityV02,
   type OutcomeRecordResultV02,
@@ -141,6 +142,9 @@ class RecordingStatePortV02 implements StatePortV02 {
   }
   async recover(taskId: string): Promise<TaskState> {
     throw new Error(`unused recovery operation: ${taskId}`);
+  }
+  async readOpenOutcome(): Promise<OpenOutcomeLookupV02> {
+    return { outcome: 'absent' };
   }
 }
 

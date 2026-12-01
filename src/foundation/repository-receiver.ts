@@ -330,7 +330,7 @@ export class RepositoryCommandReceiver {
   }
 
   async recoverCommandOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    if (!this.outcomeRecovery.hasPending(attemptId)) throw new Error('COMMAND_RECOVERY_NOT_FOUND: No locally held command outcome matches this attempt');
+    if (!(await this.outcomeRecovery.hasRecoverable(attemptId))) throw new Error('COMMAND_RECOVERY_NOT_FOUND: No locally held command outcome matches this attempt');
     return await this.outcomeRecovery.recover(attemptId);
   }
 

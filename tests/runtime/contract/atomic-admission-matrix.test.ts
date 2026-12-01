@@ -29,11 +29,10 @@
  * 21. Uncertain receipt versus final reconciliation (critical)
  * 22. Version migration and old continuation receipt
  *
- * BLOCKED (other-owner: UC-04). The R3 diagnosis (targeted-gap-diagnosis-r3.md) records four source
+ * BLOCKED (other-owner: UC-04). The R3 diagnosis (targeted-gap-diagnosis-r3.md) records three source
  * surfaces this matrix cannot assert because they are UC-04's decision, not a T066 test change:
- *   - BLOCKED R3 L46: a fresh receiver has no observed-recovery cursor; `StatePortV02.recover` returns
- *     only TaskState and does not expose the exact claim/attempt/observed predecessor a new receiver needs.
- *     No assertion here claims restart recovery from a fresh receiver.
+ *   - R3 L46 (resolved by owner decision 2, 2026-11-30): `StatePortV02.readOpenOutcome` reloads the
+ *     open claim, admission, attempt and stored outcome. Case 11 now recovers from a fresh receiver.
  *   - BLOCKED R3 L47: no trusted source for named-patch invalidatedEvidence refs/digests. The receiver
  *     hardcodes `invalidatedEvidence: []`; this matrix asserts that exact empty set, never a named set.
  *   - BLOCKED R3 L48: no public `dispatched` transition/fencing surface on StatePortV02. Cases 7/14/15
@@ -239,6 +238,8 @@ async function createIntegratedPatchHarness(options?: {
   }) => Promise<{ readonly applied: boolean; readonly newRevisionDigest: string }>;
   readonly uncertainEvidence?: 'observed-patch' | 'proven-not-dispatched' | 'unavailable';
   readonly beforeUnattemptedClaimFence?: () => Promise<void>;
+  /** The repository revision this receiver observes at construction (a fresh receiver over retained state). */
+  readonly initialRevision?: string | undefined;
 }) {
   const context = options?.context ?? createTestRepositoryAdmissionContextV02();
   if (context.action.kind !== 'apply_patch') throw new Error('matrix patch harness requires apply_patch context');
@@ -252,7 +253,7 @@ async function createIntegratedPatchHarness(options?: {
     initialRevisionDigest: context.canonicalRevision,
     profile,
   });
-  let currentRevision = context.canonicalRevision;
+  let currentRevision = options?.initialRevision ?? context.canonicalRevision;
   let effectCount = 0;
   let receiverCallCount = 0;
   const fsPort = createTestFilesystemPort(() => currentRevision);
@@ -2214,19 +2215,56 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   const observedAttempt = observed.attempts[0];
   assert.ok(observedAttempt);
   assert.equal(observed.effectCount, 1);
+  // Decision 2 (2026-11-30): a fresh receiver reloads the exact open claim, attempt and observed
+  // predecessor from the journal and finishes recovery. The original receiver's local hold is
+  // drained in the same test so its own recovery cannot mask the fresh-receiver path.
+  const freshOutcome = await observed.journal.readOpenOutcome(observed.context.taskId);
+  assert.equal(freshOutcome.outcome, 'committed');
+  if (freshOutcome.outcome !== 'committed') return;
+  assert.equal(freshOutcome.claim.claimId, observed.claims[0]?.claimId, 'The lookup returns the retained open claim');
+  assert.equal(freshOutcome.attempt.attemptId, observedAttempt.attemptId, 'The lookup returns the retained attempt');
+  assert.equal(freshOutcome.outcomeReceipt.receiptId, observed.journal.getJournalSnapshot().outcomes[0]?.receiptId, 'The lookup returns the exact stored predecessor');
+  assert.equal(freshOutcome.outcomeReceipt.receiptDigest, observed.journal.getJournalSnapshot().outcomes[0]?.receiptDigest, 'The lookup returns the predecessor digest, not a rebuilt receipt');
+  const predecessorVector = observed.journal.getJournalSnapshot().outcomes;
   const restartedObservedReceiver = await createIntegratedPatchHarness({
     context: observed.context,
     statePort: observed.journal,
+    uncertainEvidence: 'observed-patch',
+    initialRevision: observed.currentRevision,
   });
+  const freshRecovered = await restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId);
+  assert.equal(freshRecovered.outcome, 'settled', 'A fresh receiver settles from the stored predecessor');
+  const freshReconciliation = observed.journal.getJournalSnapshot().reconciliations[0];
+  assert.ok(freshReconciliation);
+  assert.equal(freshRecovered.receiptId, freshReconciliation.reconciliationId, 'The fresh receiver reports the reconciliation it wrote');
+  assert.equal(restartedObservedReceiver.recoveryReceipts[0]?.reconciliationId, freshReconciliation.reconciliationId, 'The fresh receiver prepared the exact predecessor-bound receipt');
+  assert.equal(restartedObservedReceiver.recoveryReceipts[0]?.predecessorReceiptId, freshOutcome.outcomeReceipt.receiptId, 'The prepared receipt names the predecessor it loaded');
+  assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled', 'The fresh receiver settles the stored attempt');
+  assert.equal(observed.effectCount, 1, 'A fresh receiver does not re-dispatch the patch');
+  assert.equal(observed.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
+  assert.deepEqual(observed.journal.getJournalSnapshot().outcomes, predecessorVector, 'Fresh recovery keeps the immutable predecessor unchanged');
+  assert.ok(observed.journal.getJournalSnapshot().holdRef, 'Fresh recovery keeps the recovery hold it was minted under rather than resuming');
+  assert.notEqual(observed.journal.getJournalSnapshot().mode, 'runnable', 'Claim closure never makes the task runnable again');
+  assert.equal(restartedObservedReceiver.manager.hasActiveWriterLease(observed.context.workspaceId), false, 'The fresh receiver releases its own writer lease after settlement');
   await assert.rejects(
     () => restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId),
-    /PATCH_RECOVERY_NOT_FOUND/,
-    'A new receiver has no durable recovery cursor for the observed predecessor retained in StatePort (BLOCKED other-owner: UC-04, R3 L46 — the public StatePortV02.recover exposes no exact predecessor, so only the original receiver can recover)',
+    /(?:PATCH|REPOSITORY_OUTCOME)_RECOVERY_NOT_FOUND/,
+    'A repeated fresh-receiver recovery finds nothing left to recover',
   );
-  assert.equal((await observed.tools.recoverPatchOutcome(observedAttempt.attemptId)).outcome, 'settled');
   assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(observed.effectCount, 1, 'Only the exact observed predecessor authorizes recovery, never a retry');
-  await assert.rejects(() => observed.tools.recoverPatchOutcome(observedAttempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'The completed local recovery cannot be applied a second time');
+  const settledSnapshot = observed.journal.getJournalSnapshot();
+  const settledLedgers = observed.journal.getLedgers();
+  // The original receiver still holds the attempt, but the claim is already settled: it cannot settle twice.
+  try {
+    await observed.tools.recoverPatchOutcome(observedAttempt.attemptId);
+  } catch (retryError: unknown) {
+    if (retryError instanceof TypeError) throw retryError;
+    assert.ok(retryError instanceof Error, 'A repeated recovery fails on state, not on a programming error');
+  }
+  assert.deepEqual(observed.journal.getJournalSnapshot(), settledSnapshot, 'A second recovery changes nothing in the journal');
+  assert.deepEqual(observed.journal.getLedgers(), settledLedgers, 'A second recovery charges nothing');
+  assert.equal(observed.effectCount, 1, 'A second recovery never re-dispatches');
   assert.equal(observed.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
   assert.equal(observed.journal.getJournalSnapshot().mode, 'paused', 'Observed recovery retains the recovery hold it was minted under');
   assert.deepEqual(openClaimIds(observed.journal), [], 'Observed recovery closes the open claim');

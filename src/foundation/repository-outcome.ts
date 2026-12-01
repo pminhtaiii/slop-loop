@@ -177,7 +177,7 @@ export class RepositoryPatchReceiver {
   }
 
   async recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    if (!this.outcomeRecovery.hasPending(attemptId)) throw new Error('PATCH_RECOVERY_NOT_FOUND: No locally held patch outcome matches this attempt');
+    if (!(await this.outcomeRecovery.hasRecoverable(attemptId))) throw new Error('PATCH_RECOVERY_NOT_FOUND: No locally held patch outcome matches this attempt');
     return await this.outcomeRecovery.recover(attemptId);
   }
 

@@ -215,3 +215,41 @@ test('parity: fenceAttemptRecipient fences an uncertain attempt with the same pr
     assertParity(pair);
   });
 });
+
+test('parity: both ports reload the same open claim, attempt and stored outcome', async () => {
+  await withBoth(async pair => {
+    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), await pair.memory.readOpenOutcome(context.taskId), 'an idle task reports the same absence on both ports');
+
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    assert.notDeepEqual(memoryClaim, NEUTRAL_CLAIM_RECEIPT_V02, 'the fixture must open a claim');
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+    assert.deepEqual(await pair.durable.readOpenOutcome(context.taskId), await pair.memory.readOpenOutcome(context.taskId), 'an unattempted outcome reports the same absence on both ports');
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await pair.memory.recordOutcome(memoryOutcome), { outcome: 'uncertain', receiptId: memoryOutcome.receiptId });
+    assert.deepEqual(await pair.durable.recordOutcome(durableOutcome), { outcome: 'uncertain', receiptId: durableOutcome.receiptId });
+
+    const found = await pair.durable.readOpenOutcome(context.taskId);
+    assert.equal(found.outcome, 'committed', 'an open uncertain claim is recoverable on the durable port');
+    if (found.outcome !== 'committed') return;
+    // The durable journal drops absent optional keys on write; the memory journal does not.
+    const persisted = (value: unknown) => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(
+      found,
+      { outcome: 'committed', admission: persisted(context), claim: durableClaim, attempt: durableAttempt, outcomeReceipt: durableOutcome },
+      'the durable port returns its own exact records',
+    );
+    const memoryFound = await pair.memory.readOpenOutcome(context.taskId);
+    assert.equal(memoryFound.outcome, 'committed', 'an open uncertain claim is recoverable on the memory port');
+    if (memoryFound.outcome !== 'committed') return;
+    assert.deepEqual(
+      persisted(memoryFound),
+      persisted({ outcome: 'committed', admission: context, claim: memoryClaim, attempt: memoryAttempt, outcomeReceipt: memoryOutcome }),
+      'both ports report the same open-outcome shape',
+    );
+  });
+});

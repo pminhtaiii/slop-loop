@@ -303,6 +303,7 @@ function forwardPublicStatePort(statePort: StatePort | StatePortV02): StatePort 
       closeUnattemptedClaim: receipt => v02Port.closeUnattemptedClaim(receipt),
       checkpoint: state => v02Port.checkpoint(state),
       recover: taskId => v02Port.recover(taskId),
+      readOpenOutcome: taskId => v02Port.readOpenOutcome(taskId),
     };
     if (underlying) {
       return Object.assign(forwardedV02, {

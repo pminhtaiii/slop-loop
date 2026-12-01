@@ -234,6 +234,7 @@ function forwardStatePortV02(port: StatePortV02, calls: V02PortCalls, loadTask: 
     closeUnattemptedClaim: receipt => port.closeUnattemptedClaim(receipt),
     checkpoint: state => port.checkpoint(state),
     recover: taskId => port.recover(taskId),
+    readOpenOutcome: taskId => port.readOpenOutcome(taskId),
   };
 }
 

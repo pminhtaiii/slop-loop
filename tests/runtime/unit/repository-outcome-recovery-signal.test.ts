@@ -17,6 +17,7 @@ import type {
   ClaimClosureReceiptV02,
   ClaimClosureResultV02,
   RepositoryActionOutcomeReceiptV02,
+  OpenOutcomeLookupV02,
 } from '../../../src/contracts/foundation/uc03/v02/ports.ts';
 import { createTestUncertainReconciliationReceiptV02, createTestReconciliationValidationContextV02 } from '../support/uc03/state-fixtures.ts';
 import {
@@ -178,6 +179,11 @@ class FakeStatePortV02 implements StatePortV02 {
   async recover(taskId: string): Promise<TaskState> {
     void taskId;
     throw new Error('not implemented');
+  }
+  async readOpenOutcome(taskId: string): Promise<OpenOutcomeLookupV02> {
+    // This fake keeps no journal: recovery stays limited to the receiver's own local hold.
+    void taskId;
+    return { outcome: 'absent' };
   }
 }
 

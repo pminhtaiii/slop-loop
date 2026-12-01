@@ -5,21 +5,24 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
+import { validateAttemptOutcomeReceiptV02, validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
 import type {
   AttemptOutcomeReceiptV02,
+  AttemptOutcomeValidationContextV02,
   AttemptReceiptV02,
   AttemptReconciliationReceiptV02,
   ClaimClosureReceiptV02,
   ClaimReceiptV02,
+  OpenOutcomeLookupV02,
   RepositoryExecutionReceiptV02,
   SettledPatchAncestryRequestV02,
   SettledPatchAncestryV02,
 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
+import { isRepairPatch, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
-import { SHA256 } from './state-port-v02-types.ts';
+import { DEFAULT_CONTROL, SHA256 } from './state-port-v02-types.ts';
 
 export interface JournalOptions {
   readonly store: StatePortStore;
@@ -215,5 +218,46 @@ export function getJournalSnapshot(options: JournalOptions, taskId: string): unk
       .map(proof => `${proof.recipientIdentity.adapterIdentity}\u0000${proof.recipientIdentity.processIncarnation}`)
       .filter((key, index, all) => all.indexOf(key) === index)
       .sort(),
+  };
+}
+
+/**
+ * Decision 2 (2026-11-30): the read-only lookup a fresh receiver uses to finish observed-outcome
+ * recovery. It returns the task's open claim, its attempt and the exact stored outcome receipt, all
+ * re-validated against the journal. A missing, closed, unattempted or corrupt chain is `absent`
+ * (nothing to recover) rather than an error; nothing is written or re-executed.
+ */
+export async function readOpenOutcome(store: StatePortStore, taskId: string): Promise<OpenOutcomeLookupV02> {
+  if (!isSafeStorageId(taskId)) return { outcome: 'absent' };
+  const task = await store.readTask(taskId);
+  if (!task) return { outcome: 'absent' };
+  const control = await store.readControl(taskId, DEFAULT_CONTROL);
+  const claimId = control.activeClaimId;
+  if (!claimId) return { outcome: 'absent' };
+  const claim = await store.readClaim(taskId, claimId);
+  if (!claim || claim.status === 'closed' || claim.attemptId === undefined) return { outcome: 'absent' };
+  const attempt = await store.readAttempt(taskId, claim.attemptId);
+  if (!attempt || attempt.outcomeReceiptId === undefined || attempt.outcomeReceiptId === null) return { outcome: 'absent' };
+  const outcomeReceipt = await store.readOutcome(taskId, attempt.outcomeReceiptId);
+  if (!outcomeReceipt) return { outcome: 'absent' };
+  const context: AttemptOutcomeValidationContextV02 = {
+    trustedAdmission: claim.context,
+    trustedClaim: claim.receipt,
+    trustedAttempt: attempt.receipt,
+    currentClaimStatus: 'attempting',
+    currentTaskStateVersion: attempt.receipt.postBeginTaskStateVersion,
+    currentControlVersion: attempt.receipt.postBeginControlVersion,
+    currentEpoch: claim.receipt.epoch,
+  };
+  // A stored receipt that no longer validates is not a recoverable predecessor.
+  if (!validateAttemptOutcomeReceiptV02(outcomeReceipt, context).ok) return { outcome: 'absent' };
+  // The begun attempt already advanced the task, so the binding is the attempt-semantic one.
+  if (!taskMatchesAttempt(claim, task, isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return { outcome: 'absent' };
+  return {
+    outcome: 'committed',
+    admission: structuredClone(claim.context),
+    claim: structuredClone(claim.receipt),
+    attempt: structuredClone(attempt.receipt),
+    outcomeReceipt: structuredClone(outcomeReceipt),
   };
 }
