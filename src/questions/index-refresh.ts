@@ -154,6 +154,7 @@ export function createIndexRefresh(
             if (built.file.omissionReasons.includes('stale-binding')) return failure('stale', 'binding-mismatch');
             nextFiles.set(source.file.path, built.file);
             const rows: QuestionIndexRow[] = [];
+            const lexicalTokens: { readonly chunkId: string; readonly tokens: string }[] = [];
             for (const chunk of built.chunks) {
               const check = await guard(snapshot, bounded);
               if (check) return check;
@@ -168,11 +169,21 @@ export function createIndexRefresh(
                 );
               if (!Array.isArray(vector.vector) || vector.vector.length !== options.embedding.profile.dimension) return failure('invalid', 'invalid-request');
               rows.push({ metadata: chunk.metadata, embeddingInputTokens: vector.tokens, vector: [...vector.vector] });
+              lexicalTokens.push({ chunkId: chunk.metadata.chunkId, tokens: chunk.lexicalTokens });
               if ((writes + reused + rows.length) * (options.embedding.profile.dimension * 8 + 2048) > limits.maxWorkerMemoryBytes / 2) return failure('exhausted', 'scan-limit');
             }
             if (!validView({ status: 'ok', generation: null, files: [built.file], chunks: rows, diskBytes: 0 }, options)) return failure('invalid', 'invalid-request');
             for (let offset = 0; offset < Math.max(1, rows.length); offset += limits.maxBatchSize) {
-              const stage = await rpc({ kind: 'stage', attempt, file: built.file, rows: rows.slice(offset, offset + limits.maxBatchSize) }, bounded);
+              const stage = await rpc(
+                {
+                  kind: 'stage',
+                  attempt,
+                  file: built.file,
+                  rows: rows.slice(offset, offset + limits.maxBatchSize),
+                  lexicalTokens: lexicalTokens.slice(offset, offset + limits.maxBatchSize),
+                },
+                bounded,
+              );
               if (stage.status !== 'ok') return stage;
               work = { ...work, indexDiskBytes: stage.diskBytes };
             }

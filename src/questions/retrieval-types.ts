@@ -22,7 +22,7 @@ export interface QuestionRetrievalOptions {
   readonly embeddingDigest: string;
   readonly limits: RetrievalResourceLimitsV1;
   readonly repositoryLimits: RepositoryOperationLimitsV1;
-  readonly index: Pick<QuestionIndex, 'read' | 'validateCurrent'>;
+  readonly index: Pick<QuestionIndex, 'read' | 'validateCurrent' | 'searchLexical'>;
   readonly embedding: QuestionEmbeddingPort;
   readonly budget: QuestionBudgetLedger;
   readonly repository: QuestionRepositoryPort;

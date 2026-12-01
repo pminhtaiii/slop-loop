@@ -32,12 +32,20 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
   database.exec(
     'CREATE TABLE IF NOT EXISTS head (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, path TEXT NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS staged_files (attempt TEXT NOT NULL, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(attempt,path)); CREATE TABLE IF NOT EXISTS staged_chunks (attempt TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(attempt,id));',
   );
+  database.exec(
+    "CREATE TABLE IF NOT EXISTS chunk_fts_ids (chunk_id TEXT PRIMARY KEY, fts_rowid INTEGER UNIQUE NOT NULL, path TEXT NOT NULL); CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(tokens, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2'); CREATE TABLE IF NOT EXISTS staged_lexical (attempt TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, tokens TEXT NOT NULL, PRIMARY KEY(attempt,id));",
+  );
   database.exec('CREATE TABLE IF NOT EXISTS writer (id INTEGER PRIMARY KEY CHECK(id=1), attempt TEXT NOT NULL, expires INTEGER NOT NULL)');
   database.exec('CREATE TABLE IF NOT EXISTS integrity (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL)');
   database.exec('CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)');
   const contentDigest = () => {
     const hash = createHash('sha256');
-    for (const query of ['SELECT id,data FROM head ORDER BY id', 'SELECT path,data FROM files ORDER BY path', 'SELECT id,path,data FROM chunks ORDER BY id']) {
+    for (const query of [
+      'SELECT id,data FROM head ORDER BY id',
+      'SELECT path,data FROM files ORDER BY path',
+      'SELECT id,path,data FROM chunks ORDER BY id',
+      'SELECT chunk_id,fts_rowid,path FROM chunk_fts_ids ORDER BY chunk_id',
+    ]) {
       hash.update(query);
       for (const row of database.prepare(query).iterate()) hash.update(JSON.stringify(row)).update('\n');
     }
@@ -77,7 +85,7 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
         try {
           const lease = database.prepare('SELECT expires FROM writer WHERE id=1').get();
           if (lease && typeof lease['expires'] === 'number' && lease['expires'] > Date.now()) return { status: 'busy', reasonCode: 'busy' };
-          database.exec('DELETE FROM staged_chunks; DELETE FROM staged_files; DELETE FROM writer;');
+          database.exec('DELETE FROM staged_lexical; DELETE FROM staged_chunks; DELETE FROM staged_files; DELETE FROM writer;');
           database.prepare('INSERT INTO writer VALUES(1,?,?)').run(command.attempt, command.leaseUntil);
           database.exec('COMMIT');
           return empty();
@@ -108,9 +116,31 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
           database.exec('ROLLBACK');
         }
       }
+      if (command.kind === 'search-lexical') {
+        database.exec('BEGIN');
+        try {
+          const generation = head();
+          if (!generation || generation.generationId !== command.generationId) return { status: 'stale', reasonCode: 'binding-mismatch' };
+          if (database.prepare('SELECT digest FROM integrity WHERE id=1').get()?.['digest'] !== contentDigest()) return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          const safeTokens = command.queryTokens.filter((token): token is string => typeof token === 'string' && /^[\p{L}\p{N}_]{2,64}$/u.test(token)).slice(0, 24);
+          const maxLimit = Math.max(0, Math.min(command.limit, limits.maxChunks, 500));
+          if (safeTokens.length === 0 || maxLimit === 0) return { ...empty(), lexicalMatches: [] };
+          const matchQuery = safeTokens.map(token => `"${token}"`).join(' OR ');
+          const lexicalMatches = database
+            .prepare(
+              'SELECT m.chunk_id AS chunkId, bm25(chunks_fts) AS bm25 FROM chunks_fts JOIN chunk_fts_ids m ON m.fts_rowid = chunks_fts.rowid WHERE chunks_fts MATCH ? ORDER BY bm25 ASC, m.chunk_id ASC LIMIT ?',
+            )
+            .all(matchQuery, maxLimit)
+            .map(row => ({ chunkId: String(row['chunkId']), bm25: Number(row['bm25']) }));
+          return { ...empty(), lexicalMatches };
+        } finally {
+          database.exec('ROLLBACK');
+        }
+      }
       if (command.kind === 'stage') {
         if (command.rows.length > limits.maxBatchSize) return { status: 'exhausted', reasonCode: 'scan-limit' };
-        if (Buffer.byteLength(JSON.stringify(command.rows)) > limits.maxWorkerMemoryBytes / 8) return { status: 'exhausted', reasonCode: 'scan-limit' };
+        if (Buffer.byteLength(JSON.stringify(command.rows)) + Buffer.byteLength(JSON.stringify(command.lexicalTokens ?? [])) > limits.maxWorkerMemoryBytes / 8)
+          return { status: 'exhausted', reasonCode: 'scan-limit' };
         database.exec('BEGIN IMMEDIATE');
         try {
           const lease = database.prepare('SELECT attempt,expires FROM writer WHERE id=1').get();
@@ -118,6 +148,12 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
           database.prepare('INSERT OR REPLACE INTO staged_files VALUES (?,?,?)').run(command.attempt, command.file.path, JSON.stringify(command.file));
           const insert = database.prepare('INSERT INTO staged_chunks VALUES (?,?,?,?)');
           for (const row of command.rows) insert.run(command.attempt, row.metadata.chunkId, row.metadata.path, JSON.stringify(row));
+          if (command.lexicalTokens?.length) {
+            const insertLex = database.prepare('INSERT OR REPLACE INTO staged_lexical VALUES (?,?,?,?)');
+            for (const entry of command.lexicalTokens) {
+              if (entry.tokens.length > 0) insertLex.run(command.attempt, entry.chunkId, command.file.path, entry.tokens);
+            }
+          }
           const count = database.prepare('SELECT count(*) AS count FROM staged_chunks').get()?.['count'];
           if (typeof count !== 'number' || count > limits.maxChunks) throw new Error('Index stage quota');
           database.exec('COMMIT');
@@ -138,15 +174,28 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
               .all(command.attempt)
               .map(row => String(row['path']));
             const retained = new Set(command.paths);
+            const deleteFts = database.prepare('DELETE FROM chunks_fts WHERE rowid=?');
+            const selectFtsIds = database.prepare('SELECT fts_rowid FROM chunk_fts_ids WHERE path=?');
+            const deleteFtsIds = database.prepare('DELETE FROM chunk_fts_ids WHERE path=?');
             for (const row of database.prepare('SELECT path FROM files').all()) {
               const path = String(row['path']);
               if (!retained.has(path) || changed.includes(path)) {
+                for (const ftsRow of selectFtsIds.all(path)) deleteFts.run(Number(ftsRow['fts_rowid']));
+                deleteFtsIds.run(path);
                 database.prepare('DELETE FROM chunks WHERE path=?').run(path);
                 database.prepare('DELETE FROM files WHERE path=?').run(path);
               }
             }
             database.prepare('INSERT INTO files SELECT path,data FROM staged_files WHERE attempt=?').run(command.attempt);
             database.prepare('INSERT INTO chunks SELECT id,path,data FROM staged_chunks WHERE attempt=?').run(command.attempt);
+            let nextRowid = Number(database.prepare('SELECT COALESCE(MAX(fts_rowid), 0) AS maxId FROM chunk_fts_ids').get()?.['maxId'] ?? 0) + 1;
+            const insertMap = database.prepare('INSERT INTO chunk_fts_ids VALUES (?,?,?)');
+            const insertFts = database.prepare('INSERT INTO chunks_fts(rowid, tokens) VALUES (?,?)');
+            for (const lexRow of database.prepare('SELECT id,path,tokens FROM staged_lexical WHERE attempt=? ORDER BY id').all(command.attempt)) {
+              const rowid = nextRowid++;
+              insertMap.run(String(lexRow['id']), rowid, String(lexRow['path']));
+              insertFts.run(rowid, String(lexRow['tokens']));
+            }
           }
           if (!fitsMemory()) return { status: 'exhausted', reasonCode: 'scan-limit' };
           database.prepare('INSERT OR REPLACE INTO head VALUES(1,?)').run(JSON.stringify(command.generation));
@@ -154,6 +203,7 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
             .prepare('INSERT OR REPLACE INTO publication VALUES(1,?)')
             .run(JSON.stringify({ operationId: command.operationId, expectedGenerationId: command.expected, generation: command.generation }));
           database.prepare('INSERT OR REPLACE INTO integrity VALUES(1,?)').run(contentDigest());
+          database.prepare('DELETE FROM staged_lexical WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM staged_files WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM staged_chunks WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM writer WHERE attempt=?').run(command.attempt);
@@ -167,10 +217,11 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
       try {
         if (command.revoke)
           database.exec(
-            'DELETE FROM head; DELETE FROM chunks; DELETE FROM files; DELETE FROM staged_chunks; DELETE FROM staged_files; DELETE FROM writer; DELETE FROM integrity; DELETE FROM publication;',
+            'DELETE FROM head; DELETE FROM chunks_fts; DELETE FROM chunk_fts_ids; DELETE FROM chunks; DELETE FROM files; DELETE FROM staged_lexical; DELETE FROM staged_chunks; DELETE FROM staged_files; DELETE FROM writer; DELETE FROM integrity; DELETE FROM publication;',
           );
-        else if (command.attempt === null) database.exec('DELETE FROM staged_chunks; DELETE FROM staged_files;');
+        else if (command.attempt === null) database.exec('DELETE FROM staged_lexical; DELETE FROM staged_chunks; DELETE FROM staged_files;');
         else {
+          database.prepare('DELETE FROM staged_lexical WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM staged_chunks WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM staged_files WHERE attempt=?').run(command.attempt);
           database.prepare('DELETE FROM writer WHERE attempt=?').run(command.attempt);

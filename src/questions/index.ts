@@ -5,7 +5,16 @@ import type { SourceSnapshotV1 } from '../contracts/questions/contracts.ts';
 import { validateQuestionIndexGeneration } from '../contracts/questions/validation.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { admittedSnapshot, indexOptions, matches, validView } from './index-admission.ts';
-import type { IndexCommand, IndexReply, QuestionIndex, QuestionIndexFailure, QuestionIndexOptions, QuestionIndexReadResult, QuestionIndexReference } from './index-types.ts';
+import type {
+  IndexCommand,
+  IndexReply,
+  QuestionIndex,
+  QuestionIndexFailure,
+  QuestionIndexLexicalResult,
+  QuestionIndexOptions,
+  QuestionIndexReadResult,
+  QuestionIndexReference,
+} from './index-types.ts';
 export type {
   QuestionIndex,
   QuestionIndexOptions,
@@ -13,6 +22,8 @@ export type {
   QuestionIndexRow,
   QuestionIndexView,
   QuestionIndexReadResult,
+  QuestionIndexLexicalMatch,
+  QuestionIndexLexicalResult,
   QuestionIndexSyncResult,
   QuestionIndexFailure,
 } from './index-types.ts';
@@ -77,6 +88,28 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
       readers--;
     }
   }
+  async function searchLexical(
+    request: QuestionIndexReference & { readonly queryTokens: readonly string[]; readonly limit: number },
+    control: QuestionRepositoryOperationControl,
+  ): Promise<QuestionIndexLexicalResult> {
+    const snapshot = admittedSnapshot(request?.snapshot);
+    if (!snapshot || !Array.isArray(request.queryTokens) || !Number.isSafeInteger(request.limit) || request.limit < 1) return failure('invalid', 'invalid-request');
+    const denied = await guard(snapshot, control);
+    if (denied) return denied;
+    if (admitted !== request.generationId) return failure('stale', 'generation-incompatible');
+    if (readers >= limits.maxConcurrentRetrievalWorkers) return failure('busy', 'busy');
+    readers++;
+    try {
+      const result = await rpc({ kind: 'search-lexical', generationId: request.generationId, queryTokens: request.queryTokens, limit: Math.min(request.limit, limits.maxChunks) }, control);
+      if (result.status !== 'ok') return result;
+      if (!result.generation || result.generation.generationId !== request.generationId || !matches(result.generation, snapshot, options)) return failure('stale', 'binding-mismatch');
+      const current = await confirmCurrent(snapshot, result.generation.generationId, control);
+      if (current.status !== 'ok') return current;
+      return { status: 'ok', matches: Object.freeze((result.lexicalMatches ?? []).map(match => Object.freeze({ ...match }))) };
+    } finally {
+      readers--;
+    }
+  }
   async function validateCurrent(request: QuestionIndexReference, control: QuestionRepositoryOperationControl): Promise<{ readonly status: 'ok' } | QuestionIndexFailure> {
     const snapshot = admittedSnapshot(request?.snapshot);
     if (!snapshot) return failure('invalid', 'invalid-request');
@@ -119,6 +152,7 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
   return Object.freeze({
     synchronize,
     read,
+    searchLexical,
     validateCurrent,
     async revoke() {
       if (closed) return;
