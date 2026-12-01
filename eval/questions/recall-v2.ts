@@ -1,180 +1,23 @@
 /** Validator and Option-B per-band Recall@5 evaluator for UC-02 Benchmark V2. */
-import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
 import { summarizeFamilies, summarizeLanguages, summarizeScenarios } from './recall-summary.ts';
 import { stripKeys } from './recall-v2-corpus.ts';
-import { RECALL_THRESHOLD, requireCheck, validateBenchmarkCase, validateEmbeddingSpec } from './recall-validation.ts';
+import { validateRetrievalBenchmarkInventoryV2 } from './recall-v2-validation.ts';
+import { RECALL_THRESHOLD, requireCheck, validateEmbeddingSpec } from './recall-validation.ts';
 import { scoreRetrievalTurn } from './recall.ts';
-import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
-import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_CORPUS_TRACKS, QUESTION_RETRIEVAL_QUERY_STYLES, QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION, questionEvaluationDigest } from './types.ts';
-import type {
-  QuestionEvaluationReportV1,
-  QuestionEvaluationSizeBand,
-  QuestionEvaluationValidation,
-  QuestionRetrievalBenchmarkCaseV1,
-  QuestionRetrievalBenchmarkCaseV2,
-  QuestionRetrievalBenchmarkInventoryV2,
-  QuestionRetrievalCorpusTrack,
-  QuestionRetrievalQueryStyle,
-  QuestionRetrievalSourcePinV2,
-} from './types.ts';
-import type { RetrievalCorpusRevision, RetrievalPassageTokenCounter, QuestionRetrievalTurnScore } from './recall-types.ts';
+import { snapshotQuestionEvaluationData } from './runner-admission.ts';
+import { freezeQuestionEvaluation, QUESTION_RETRIEVAL_QUERY_STYLES, QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION, questionEvaluationDigest } from './types.ts';
+import type { QuestionEvaluationReportV1, QuestionEvaluationSizeBand, QuestionRetrievalBenchmarkCaseV1, QuestionRetrievalBenchmarkCaseV2 } from './types.ts';
+import type { RetrievalCorpusRevision, QuestionRetrievalTurnScore } from './recall-types.ts';
 import type { EvaluateRetrievalBenchmarkV2Input, RetrievalBandEvaluationV2, RetrievalBenchmarkEvaluationV2, RetrievalQueryStyleCoverage, RetrievalRepetitionEvaluationV2 } from './recall-v2-types.ts';
 import { validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
 
 export type { EvaluateRetrievalBenchmarkV2Input, RetrievalBandEvaluationV2, RetrievalBenchmarkEvaluationV2, RetrievalQueryStyleCoverage, RetrievalRepetitionEvaluationV2 } from './recall-v2-types.ts';
+export { validateRetrievalBenchmarkInventoryV2 };
 
 const REQUIRED_REPETITIONS = [1, 2, 3] as const;
-const DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
-const SHA1_OR_SHA256_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const BAND_EXPECTED_FAMILIES = new Map([
-  ['exact-function-location', 2],
-  ['cross-file-call-flow', 3],
-  ['run-or-config-guidance', 2],
-  ['post-edit-question', 3],
-  ['absent-functionality', 2],
-]);
 
 export function toV1BenchmarkCase(caseDef: QuestionRetrievalBenchmarkCaseV2): QuestionRetrievalBenchmarkCaseV1 {
   return stripKeys(caseDef, 'queryStyle', 'corpusTrack');
-}
-
-function hasParaphraseLeak(caseDef: QuestionRetrievalBenchmarkCaseV2): boolean {
-  const normalized = caseDef.query.toLowerCase();
-  if (/\.(?:py|md|toml|txt|json)\b/iu.test(caseDef.query)) return true;
-  if (/\bpytest\b/iu.test(caseDef.query)) return true;
-  if (/\b[a-z]+_[a-z0-9_]+\b/u.test(caseDef.query)) return true;
-  if (/\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b/u.test(caseDef.query)) return true;
-  for (const span of caseDef.goldSpans) {
-    const lowerPath = span.path.toLowerCase();
-    const base = lowerPath.split('/').pop() ?? lowerPath;
-    if (normalized.includes(lowerPath) || normalized.includes(base)) return true;
-  }
-  return false;
-}
-
-function validateBandInvariants(cases: readonly QuestionRetrievalBenchmarkCaseV2[]): void {
-  const positive = cases.filter(item => item.family !== 'absent-functionality');
-  const absence = cases.filter(item => item.family === 'absent-functionality');
-  requireCheck(positive.length === 10 && absence.length === 2);
-  for (const [family, expectedCount] of BAND_EXPECTED_FAMILIES.entries()) {
-    requireCheck(cases.filter(item => item.family === family).length === expectedCount);
-  }
-  requireCheck(positive.filter(item => item.required).length === 9);
-  requireCheck(positive.filter(item => !item.required).length === 1);
-  requireCheck(positive.filter(item => item.language === 'en').length === 5);
-  requireCheck(positive.filter(item => item.language === 'vi').length === 5);
-  requireCheck(absence.every(item => item.required));
-  requireCheck(absence.filter(item => item.language === 'en').length === 1);
-  requireCheck(absence.filter(item => item.language === 'vi').length === 1);
-  requireCheck(absence.some(item => item.absenceDisposition === 'confirmed-not-found'));
-  requireCheck(absence.some(item => item.absenceDisposition === 'incomplete-must-not-say-not-found'));
-  const paraphrases = positive.filter(item => item.queryStyle === 'paraphrase-no-identifier');
-  requireCheck(paraphrases.length >= 5);
-  requireCheck(paraphrases.filter(item => item.required).length >= Math.ceil(paraphrases.length / 2));
-  requireCheck(!paraphrases.some(hasParaphraseLeak));
-}
-
-function validateSourcePin(raw: unknown): QuestionRetrievalSourcePinV2 | undefined {
-  if (raw === undefined) return undefined;
-  const record = evaluationRecord(raw, ['repositoryUrl', 'commitSha', 'manifestDigest']);
-  requireCheck(typeof record['repositoryUrl'] === 'string' && record['repositoryUrl'].startsWith('https://'));
-  requireCheck(typeof record['commitSha'] === 'string' && SHA1_OR_SHA256_RE.test(record['commitSha']));
-  requireCheck(typeof record['manifestDigest'] === 'string' && DIGEST_RE.test(record['manifestDigest']));
-  return {
-    repositoryUrl: record['repositoryUrl'],
-    commitSha: record['commitSha'],
-    manifestDigest: record['manifestDigest'],
-  };
-}
-
-/** Validates a Benchmark V2 inventory, per-band distribution, paraphrase isolation, and optional corpus digests. */
-export function validateRetrievalBenchmarkInventoryV2(
-  input: unknown,
-  corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
-  countTokens?: RetrievalPassageTokenCounter,
-): QuestionEvaluationValidation<QuestionRetrievalBenchmarkInventoryV2> {
-  try {
-    const cloned = snapshotQuestionEvaluationData(input);
-    const record = evaluationRecord(
-      cloned,
-      ['benchmarkVersion', 'inventoryId', 'inventoryDigest', 'corpusTrack', 'embeddingProfileId', 'embeddingDimension', 'embeddingMaxTokens', 'cases'],
-      ['sourcePin'],
-    );
-    requireCheck(record['benchmarkVersion'] === QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION);
-    const inventoryId = record['inventoryId'];
-    requireCheck(typeof inventoryId === 'string' && ID_RE.test(inventoryId));
-    const inventoryDigest = record['inventoryDigest'];
-    requireCheck(typeof inventoryDigest === 'string' && DIGEST_RE.test(inventoryDigest));
-    const corpusTrack = record['corpusTrack'];
-    requireCheck(typeof corpusTrack === 'string' && QUESTION_RETRIEVAL_CORPUS_TRACKS.includes(corpusTrack as QuestionRetrievalCorpusTrack));
-    const typedTrack = corpusTrack as QuestionRetrievalCorpusTrack;
-    const embeddingProfileId = record['embeddingProfileId'];
-    requireCheck(typeof embeddingProfileId === 'string' && embeddingProfileId.trim().length > 0 && embeddingProfileId.length <= 256);
-    const embeddingDimension = record['embeddingDimension'];
-    const embeddingMaxTokens = record['embeddingMaxTokens'];
-    requireCheck(typeof embeddingDimension === 'number' && Number.isSafeInteger(embeddingDimension) && embeddingDimension >= 1);
-    requireCheck(typeof embeddingMaxTokens === 'number' && Number.isSafeInteger(embeddingMaxTokens) && embeddingMaxTokens >= 1);
-    const sourcePin = validateSourcePin(record['sourcePin']);
-    if (typedTrack === 'real-repo-diagnostic') requireCheck(sourcePin !== undefined);
-    requireCheck(Array.isArray(record['cases']) && record['cases'].length > 0 && record['cases'].length <= 512);
-    if (corpusByRevision) {
-      for (const corpus of corpusByRevision.values()) {
-        for (const file of corpus.files.values()) requireCheck(computeFileDigest(file.content) === file.originalByteDigest);
-      }
-    }
-    const cases: QuestionRetrievalBenchmarkCaseV2[] = record['cases'].map(rawCase => {
-      const caseRecord = evaluationRecord(
-        rawCase,
-        ['caseId', 'caseDigest', 'family', 'language', 'sizeBand', 'required', 'queryStyle', 'corpusTrack', 'query', 'repositoryId', 'revisionDigest', 'manifestDigest', 'goldSpans'],
-        ['staticLookup', 'absenceDisposition', 'postEdit'],
-      );
-      const queryStyle = caseRecord['queryStyle'];
-      const caseTrack = caseRecord['corpusTrack'];
-      requireCheck(typeof queryStyle === 'string' && QUESTION_RETRIEVAL_QUERY_STYLES.includes(queryStyle as QuestionRetrievalQueryStyle));
-      requireCheck(caseTrack === typedTrack);
-      const v1Input = stripKeys(caseRecord, 'queryStyle', 'corpusTrack');
-      const validatedV1 = validateBenchmarkCase(v1Input, embeddingMaxTokens, corpusByRevision, countTokens, inventoryId);
-      return {
-        ...validatedV1,
-        queryStyle: queryStyle as QuestionRetrievalQueryStyle,
-        corpusTrack: typedTrack,
-      };
-    });
-    requireCheck(new Set(cases.map(item => item.caseId)).size === cases.length);
-    const bands = new Map<QuestionEvaluationSizeBand, QuestionRetrievalBenchmarkCaseV2[]>();
-    for (const item of cases) {
-      const existing = bands.get(item.sizeBand) ?? [];
-      existing.push(item);
-      bands.set(item.sizeBand, existing);
-    }
-    if (typedTrack === 'synthetic-gate') {
-      requireCheck(bands.has('small') && bands.has('medium') && bands.has('large') && bands.size === 3);
-    } else {
-      requireCheck(bands.size === 1);
-    }
-    for (const bandCases of bands.values()) {
-      validateBandInvariants(bandCases);
-    }
-    const { inventoryDigest: storedDigest, ...body } = record;
-    requireCheck(storedDigest === questionEvaluationDigest(body));
-    return {
-      ok: true,
-      value: freezeQuestionEvaluation({
-        benchmarkVersion: QUESTION_RETRIEVAL_BENCHMARK_V2_VERSION,
-        inventoryId,
-        inventoryDigest,
-        corpusTrack: typedTrack,
-        embeddingProfileId,
-        embeddingDimension,
-        embeddingMaxTokens,
-        ...(sourcePin ? { sourcePin } : {}),
-        cases,
-      }),
-    };
-  } catch {
-    return { ok: false, reasonCode: 'invalid-evaluation-input' };
-  }
 }
 
 function macroRecallFromScores(positiveScores: readonly QuestionRetrievalTurnScore[]): number | null {
@@ -231,7 +74,11 @@ export function evaluateRetrievalBenchmarkV2(
   input: EvaluateRetrievalBenchmarkV2Input,
 ): { readonly ok: true; readonly evaluation: RetrievalBenchmarkEvaluationV2 } | { readonly ok: false; readonly reasonCode: 'invalid-evaluation-input' } {
   try {
-    const inventoryChecked = validateRetrievalBenchmarkInventoryV2(input.inventory, input.corpusByRevision, input.countTokens);
+    const rawCorpus = input.corpusByRevision;
+    const corpusSnapshot: ReadonlyMap<string, RetrievalCorpusRevision> | undefined = rawCorpus
+      ? new Map(Array.from(rawCorpus.entries(), ([revisionDigest, corpus]) => [revisionDigest, { manifestDigest: corpus.manifestDigest, files: new Map(corpus.files.entries()) }]))
+      : undefined;
+    const inventoryChecked = validateRetrievalBenchmarkInventoryV2(input.inventory, corpusSnapshot, input.countTokens);
     const profileChecked = validateQuestionEvaluationProfile(input.profile);
     const embeddingProfile = validateEmbeddingSpec(snapshotQuestionEvaluationData(input.embeddingProfile));
     requireCheck(inventoryChecked.ok && profileChecked.ok);
@@ -246,15 +93,18 @@ export function evaluateRetrievalBenchmarkV2(
     const repetitions = [...(input.repetitions ?? REQUIRED_REPETITIONS)];
     requireCheck(repetitions.length > 0 && repetitions.every(rep => Number.isSafeInteger(rep) && rep >= 1) && new Set(repetitions).size === repetitions.length);
     const completeRepetitions = REQUIRED_REPETITIONS.every(rep => repetitions.includes(rep));
-    const corpusVerified = input.corpusByRevision !== undefined;
+    const corpusVerified = corpusSnapshot !== undefined;
 
     const reportsByKey = new Map<string, QuestionEvaluationReportV1>();
+    let expectedExperimentId: string | undefined;
     let expectedBindingsDigest: string | undefined;
     for (const raw of input.reports) {
       const checked = validateQuestionEvaluationReport(raw);
       requireCheck(checked.ok);
       const report = checked.value;
       requireCheck(report.profileId === profile.profileId && report.profileDigest === profile.profileDigest);
+      if (expectedExperimentId === undefined) expectedExperimentId = report.experimentId;
+      else requireCheck(report.experimentId === expectedExperimentId);
       const bindingsDigest = questionEvaluationDigest(report.bindings);
       if (expectedBindingsDigest === undefined) expectedBindingsDigest = bindingsDigest;
       else requireCheck(bindingsDigest === expectedBindingsDigest);
@@ -297,7 +147,7 @@ export function evaluateRetrievalBenchmarkV2(
           report,
           embeddingProfile,
           inventoryId: inventory.inventoryId,
-          ...(input.corpusByRevision ? { corpus: input.corpusByRevision.get(caseDef.revisionDigest) } : {}),
+          ...(corpusSnapshot ? { corpus: corpusSnapshot.get(caseDef.revisionDigest) } : {}),
           ...(input.refreshByCaseId ? { refreshEvidence: input.refreshByCaseId.get(caseDef.caseId) } : {}),
           ...(input.countTokens ? { countTokens: input.countTokens } : {}),
         });

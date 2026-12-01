@@ -15,11 +15,11 @@ import {
   createFlightAgentBenchmarkInventory,
   createQuestionRetrievalBenchmarkV2Corpora,
   createQuestionRetrievalBenchmarkV2Inventory,
-  loadFlightAgentBenchmarkCorpus,
   projectRetrievalBenchmarkPublicCase,
   QUESTION_FIXTURE_PROFILES,
   type RetrievalBenchmarkCorpusSnapshot,
 } from '../../../eval/questions/cases.ts';
+import { loadFlightAgentCorpusFixture } from '../../../eval/questions/recall-v2-real-repo.ts';
 import { evaluateRetrievalBenchmarkV2, toV1BenchmarkCase, validateRetrievalBenchmarkInventoryV2 } from '../../../eval/questions/recall-v2.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import type {
@@ -221,6 +221,23 @@ test('synthetic Benchmark V2 corpora match ~1k/~10k/~30k LOC bands within contra
   }
 });
 
+function rebuildInventoryWithCasePatch(
+  inv: QuestionRetrievalBenchmarkInventoryV2,
+  caseId: string,
+  patch: Partial<Omit<QuestionRetrievalBenchmarkCaseV2, 'caseDigest'>>,
+): QuestionRetrievalBenchmarkInventoryV2 {
+  const cases = inv.cases.map(item => {
+    if (item.caseId !== caseId) return item;
+    const updatedBase: QuestionRetrievalBenchmarkCaseV2 = { ...item, ...patch };
+    return {
+      ...updatedBase,
+      caseDigest: projectRetrievalBenchmarkPublicCase(toV1BenchmarkCase(updatedBase), inv.inventoryId).caseDigest,
+    };
+  });
+  const body = Object.fromEntries(Object.entries({ ...inv, cases }).filter(([key]) => key !== 'inventoryDigest'));
+  return { ...body, inventoryDigest: questionEvaluationDigest(body) } as unknown as QuestionRetrievalBenchmarkInventoryV2;
+}
+
 test('validateRetrievalBenchmarkInventoryV2 verifies 36-case V2 inventory and rejects invariant violations', () => {
   const inventory = createQuestionRetrievalBenchmarkV2Inventory(embeddingProfile);
   assert.equal(inventory.cases.length, 36);
@@ -230,14 +247,13 @@ test('validateRetrievalBenchmarkInventoryV2 verifies 36-case V2 inventory and re
   const tamperedDigest = { ...inventory, inventoryDigest: computeFileDigest('tampered') };
   assert.equal(validateRetrievalBenchmarkInventoryV2(tamperedDigest, corpusByRevision, countTokens).ok, false);
 
-  const leaked = inventory.cases.map(item => (item.caseId === 'v2-sm-exact-02' ? { ...item, query: 'Quy định hàm verify_formulary nằm ở đâu?' } : item));
-  const leakedBody = Object.fromEntries(Object.entries({ ...inventory, cases: leaked }).filter(([k]) => k !== 'inventoryDigest'));
-  const leakedInv = { ...leakedBody, inventoryDigest: questionEvaluationDigest(leakedBody) };
+  const leakedInv = rebuildInventoryWithCasePatch(inventory, 'v2-sm-exact-02', {
+    query: 'Quy định hàm verify_formulary nằm ở đâu?',
+  });
   assert.equal(validateRetrievalBenchmarkInventoryV2(leakedInv, corpusByRevision, countTokens).ok, false);
 
-  const wrongRequired = inventory.cases.map(item => (item.caseId === 'v2-md-exact-01' ? { ...item, required: false } : item));
-  const wrongReqBody = Object.fromEntries(Object.entries({ ...inventory, cases: wrongRequired }).filter(([k]) => k !== 'inventoryDigest'));
-  assert.equal(validateRetrievalBenchmarkInventoryV2({ ...wrongReqBody, inventoryDigest: questionEvaluationDigest(wrongReqBody) }).ok, false);
+  const wrongReqInv = rebuildInventoryWithCasePatch(inventory, 'v2-md-exact-01', { required: false });
+  assert.equal(validateRetrievalBenchmarkInventoryV2(wrongReqInv, corpusByRevision, countTokens).ok, false);
 });
 
 test('evaluateRetrievalBenchmarkV2 enforces Option B per-band gate, full repetitions, and corpus verification', () => {
@@ -351,7 +367,7 @@ test('real-repo diagnostic loader excludes protected/empty files and marks evalu
       Array.from({ length: 70 }, (_, i) => (i === 57 ? 'class PlanThenExecuteFlightAgent:\n    pass' : `# p ${i + 1}`)).join('\n') + '\n',
       'utf8',
     );
-    const pair = loadFlightAgentBenchmarkCorpus(dir);
+    const pair = loadFlightAgentCorpusFixture(dir);
     assert.equal(pair.v1.files.has('.env.example'), false);
     assert.equal(pair.v1.files.has('flight_agent/__init__.py'), false);
     assert.equal(pair.v1.files.has('evaluation/results.json'), false);

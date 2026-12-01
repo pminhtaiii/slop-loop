@@ -115,18 +115,39 @@ function buildUpdatedConfig(raw: string): string {
   );
 }
 
-/** Loads the pinned SE373-Flight-Agent checkout into deterministic v1 and non-destructive in-memory v2 snapshots. */
-export function loadFlightAgentBenchmarkCorpus(repoDir: string): FlightAgentCorpusPair {
+function collectPinnedCommitEntries(repoDir: string, commitSha: string): readonly CorpusEntry[] {
   const stats = statSync(repoDir, { throwIfNoEntry: false });
   if (!stats?.isDirectory()) throw new Error('Missing SE373-Flight-Agent directory: ' + repoDir);
   const gitDir = statSync(join(repoDir, '.git'), { throwIfNoEntry: false });
-  if (gitDir) {
-    const head = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    if (head !== REAL_REPO_SOURCE_PIN.commitSha) {
-      throw new Error(`SE373-Flight-Agent commit mismatch: expected ${REAL_REPO_SOURCE_PIN.commitSha}, got ${head}`);
-    }
+  if (!gitDir) throw new Error('Missing .git metadata for pinned repository checkout: ' + repoDir);
+  const head = execFileSync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+  if (head !== commitSha) {
+    throw new Error(`SE373-Flight-Agent commit mismatch: expected ${commitSha}, got ${head}`);
   }
-  const v1Entries = collectRepoEntries(repoDir);
+  const treeRaw = execFileSync('git', ['-C', repoDir, 'ls-tree', '-r', '-z', '--name-only', commitSha], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  const entries: CorpusEntry[] = [];
+  for (const relPath of treeRaw.split('\0')) {
+    if (!relPath) continue;
+    if (relPath.split('/').some(segment => SKIP_DIRS.has(segment)) || isProtectedPath(relPath)) continue;
+    const fileType = classifyRepoFile(relPath);
+    if (!fileType) continue;
+    const blob = execFileSync('git', ['-C', repoDir, 'cat-file', 'blob', `${commitSha}:${relPath}`], {
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    });
+    if (blob.length === 0 || blob.includes(0)) continue;
+    const content = blob.toString('utf8');
+    if (containsProtectedContent(content)) continue;
+    entries.push([relPath, content, fileType]);
+  }
+  return entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+}
+
+function buildFlightAgentCorpusPair(v1Entries: readonly CorpusEntry[]): FlightAgentCorpusPair {
   const deletedPath = 'tests/test_models.py';
   const modifiedPath = 'flight_agent/config.py';
   const addedPath = 'flight_agent/refund.py';
@@ -171,6 +192,23 @@ export function loadFlightAgentBenchmarkCorpus(repoDir: string): FlightAgentCorp
       v2Lines: countLines(v2),
     },
   });
+}
+
+/** Loads tracked blobs from a specific git commit into deterministic v1 and non-destructive in-memory v2 snapshots. */
+export function loadPinnedFlightAgentCorpus(repoDir: string, commitSha: string): FlightAgentCorpusPair {
+  return buildFlightAgentCorpusPair(collectPinnedCommitEntries(repoDir, commitSha));
+}
+
+/** Loads the pinned SE373-Flight-Agent checkout commit into deterministic v1 and in-memory v2 snapshots. */
+export function loadFlightAgentBenchmarkCorpus(repoDir: string): FlightAgentCorpusPair {
+  return loadPinnedFlightAgentCorpus(repoDir, REAL_REPO_SOURCE_PIN.commitSha);
+}
+
+/** Loads an unpinned source directory fixture for controlled unit tests only (never use for pinned benchmark runs). */
+export function loadFlightAgentCorpusFixture(repoDir: string): FlightAgentCorpusPair {
+  const stats = statSync(repoDir, { throwIfNoEntry: false });
+  if (!stats?.isDirectory()) throw new Error('Missing SE373-Flight-Agent directory: ' + repoDir);
+  return buildFlightAgentCorpusPair(collectRepoEntries(repoDir));
 }
 
 /** Creates the 12-case diagnostic retrieval inventory over the pinned SE373-Flight-Agent corpus. */
