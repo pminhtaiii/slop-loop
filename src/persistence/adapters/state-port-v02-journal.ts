@@ -22,7 +22,7 @@ import { isSafeStorageId } from '../store.ts';
 import { isRepairPatch, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
-import { DEFAULT_CONTROL, SHA256 } from './state-port-v02-types.ts';
+import { DEFAULT_CONTROL, isAtRestChainPair, isOpenClaimStatus, SHA256 } from './state-port-v02-types.ts';
 
 export interface JournalOptions {
   readonly store: StatePortStore;
@@ -224,22 +224,49 @@ export function getJournalSnapshot(options: JournalOptions, taskId: string): unk
 /**
  * Decision 2 (2026-11-30): the read-only lookup a fresh receiver uses to finish observed-outcome
  * recovery. It returns the task's open claim, its attempt and the exact stored outcome receipt, all
- * re-validated against the journal. A missing, closed, unattempted or corrupt chain is `absent`
- * (nothing to recover) rather than an error; nothing is written or re-executed.
+ * re-validated against the journal. A missing, closed or unattempted chain, or a stored outcome
+ * receipt that fails validation, is `absent` (nothing to recover). A malformed task, control, claim or
+ * attempt record rejects with the storage corruption error. Nothing is written or re-executed.
+ *
+ * Never takes the task lock: a reader holding it made a concurrent settlement of the same task fail
+ * as busy. Instead the chain is read optimistically and accepted only when the control head did not
+ * move and `(claim.status, attempt.status, hasOutcome)` is an at-rest pair — every multi-record
+ * writer commits outcome, attempt and claim in order before control, so any mid-write mismatch
+ * retries under the bounded retry. When the bound runs out only this lookup throws, never a writer.
  */
+const LOOKUP_RETRIES = 50;
+const LOOKUP_DELAY_MS = 20;
+
 export async function readOpenOutcome(store: StatePortStore, taskId: string): Promise<OpenOutcomeLookupV02> {
   if (!isSafeStorageId(taskId)) return { outcome: 'absent' };
+  for (let attempt = 0; ; attempt++) {
+    const before = await store.readControl(taskId, DEFAULT_CONTROL);
+    const read = await readOpenChain(store, taskId, before);
+    const after = await store.readControl(taskId, DEFAULT_CONTROL);
+    if (read.consistent && before.controlVersion === after.controlVersion) return read.value;
+    if (attempt >= LOOKUP_RETRIES) throw new Error(`UC-03 open-outcome lookup gave up after ${LOOKUP_RETRIES} retries: task ${taskId} kept changing`);
+    await new Promise<void>(resolve => setTimeout(resolve, LOOKUP_DELAY_MS));
+  }
+}
+
+/** One optimistic chain read. `consistent` is false when a multi-file write is observable in flight. */
+async function readOpenChain(store: StatePortStore, taskId: string, control: ControlRecordV02): Promise<{ readonly value: OpenOutcomeLookupV02; readonly consistent: boolean }> {
+  const value = <T>(value: T): { readonly value: T; readonly consistent: boolean } => ({ value, consistent: true });
   const task = await store.readTask(taskId);
-  if (!task) return { outcome: 'absent' };
-  const control = await store.readControl(taskId, DEFAULT_CONTROL);
+  if (!task) return value({ outcome: 'absent' });
   const claimId = control.activeClaimId;
-  if (!claimId) return { outcome: 'absent' };
+  if (!claimId) return value({ outcome: 'absent' });
   const claim = await store.readClaim(taskId, claimId);
-  if (!claim || claim.status === 'closed' || claim.attemptId === undefined) return { outcome: 'absent' };
-  const attempt = await store.readAttempt(taskId, claim.attemptId);
-  if (!attempt || attempt.outcomeReceiptId === undefined || attempt.outcomeReceiptId === null) return { outcome: 'absent' };
+  if (!claim) return value({ outcome: 'absent' });
+  const attempt = claim.attemptId !== undefined ? await store.readAttempt(taskId, claim.attemptId) : null;
+  const hasOutcome = attempt !== null && attempt.outcomeReceiptId !== undefined && attempt.outcomeReceiptId !== null;
+  // Reject any non-at-rest tuple (for example attempt re-marked ahead of its claim in recordOutcome
+  // or reconcilers) as in-flight so the bounded retry re-reads after the writer finishes.
+  if (!isAtRestChainPair(claim.status, attempt?.status ?? null, hasOutcome)) return { value: { outcome: 'absent' }, consistent: false };
+  // Amendment §5: only an open at-rest claim is recoverable; `settled` and `closed` yield `absent`.
+  if (!isOpenClaimStatus(claim.status) || !attempt || !attempt.outcomeReceiptId) return value({ outcome: 'absent' });
   const outcomeReceipt = await store.readOutcome(taskId, attempt.outcomeReceiptId);
-  if (!outcomeReceipt) return { outcome: 'absent' };
+  if (!outcomeReceipt) return value({ outcome: 'absent' });
   const context: AttemptOutcomeValidationContextV02 = {
     trustedAdmission: claim.context,
     trustedClaim: claim.receipt,
@@ -250,14 +277,14 @@ export async function readOpenOutcome(store: StatePortStore, taskId: string): Pr
     currentEpoch: claim.receipt.epoch,
   };
   // A stored receipt that no longer validates is not a recoverable predecessor.
-  if (!validateAttemptOutcomeReceiptV02(outcomeReceipt, context).ok) return { outcome: 'absent' };
+  if (!validateAttemptOutcomeReceiptV02(outcomeReceipt, context).ok) return value({ outcome: 'absent' });
   // The begun attempt already advanced the task, so the binding is the attempt-semantic one.
-  if (!taskMatchesAttempt(claim, task, isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return { outcome: 'absent' };
-  return {
+  if (!taskMatchesAttempt(claim, task, isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return value({ outcome: 'absent' });
+  return value({
     outcome: 'committed',
     admission: structuredClone(claim.context),
     claim: structuredClone(claim.receipt),
     attempt: structuredClone(attempt.receipt),
     outcomeReceipt: structuredClone(outcomeReceipt),
-  };
+  });
 }

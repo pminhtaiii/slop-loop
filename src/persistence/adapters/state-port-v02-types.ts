@@ -8,6 +8,7 @@ import type {
   AttemptReceiptV02,
   ClaimClosureResultV02,
   ClaimReceiptV02,
+  ClaimStatusV02,
   ExecutorIdentityV02,
   OutcomeRecordResultV02,
   PolicyAuthorityRefV02,
@@ -115,6 +116,37 @@ export interface ReservationSpecV02 {
 
 export const SHA256 = /^sha256:[0-9a-f]{64}$/u;
 export const CONTROL_MODES: readonly TaskControlModeV02[] = ['runnable', 'paused', 'rejected', 'ended', 'recovery'];
+/**
+ * Amendment §5: every claim in one of these statuses is open and blocks all further task activity.
+ * Anything else (`settled`, `closed`) is terminal, so it is never a recoverable open outcome.
+ */
+const OPEN_CLAIM_STATUSES: readonly (ClaimStatusV02 | 'closed')[] = ['claimed', 'attempting', 'dispatched', 'uncertain', 'observed-unsettled'];
+export function isOpenClaimStatus(status: ClaimStatusV02 | 'closed'): boolean {
+  return OPEN_CLAIM_STATUSES.includes(status);
+}
+/**
+ * Valid at-rest `(claim.status, attempt?.status ?? null, hasOutcome)` tuples across every durable
+ * writer. Any other tuple (for example an attempt already re-marked before its claim, an attempt
+ * missing when `attemptId` is set, or an outcome-bearing status missing `outcomeReceiptId`) is in
+ * flight between writes and must be retried by `readOpenOutcome`.
+ */
+export function isAtRestChainPair(claimStatus: ClaimStatusV02 | 'closed', attemptStatus: ClaimStatusV02 | null, hasOutcome: boolean): boolean {
+  switch (claimStatus) {
+    case 'claimed':
+    case 'closed':
+      return attemptStatus === null && !hasOutcome;
+    case 'attempting':
+      return attemptStatus === 'attempting' && !hasOutcome;
+    case 'uncertain':
+      return attemptStatus === 'uncertain' && hasOutcome;
+    case 'observed-unsettled':
+      return attemptStatus === 'observed-unsettled' && hasOutcome;
+    case 'settled':
+      return attemptStatus === 'settled' && hasOutcome;
+    default:
+      return false;
+  }
+}
 export const DEFAULT_CONTROL: ControlRecordV02 = Object.freeze({
   controlVersion: 0,
   epoch: 0,

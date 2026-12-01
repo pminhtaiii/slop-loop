@@ -15,11 +15,16 @@ import { computeCanonicalSha256, type RepositoryAdmissionContextV02, type TaskSt
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02, NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { fenceClaimRecipient } from '../../../src/persistence/adapters/state-port-v02-control.ts';
+import { fenceAttemptRecipient, fenceClaimRecipient } from '../../../src/persistence/adapters/state-port-v02-control.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { readOpenOutcome } from '../../../src/persistence/adapters/state-port-v02-journal.ts';
+import { beginAttempt, claim as writeClaimOp, recordOutcome as writeOutcome } from '../../../src/persistence/adapters/state-port-v02-claims.ts';
+import { closeUnattemptedClaim, reconcileObservedOutcome, reconcileUncertain } from '../../../src/persistence/adapters/state-port-v02-reconcile.ts';
 import {
   createTestAdmissionTaskStateV02,
+  createTestClaimClosureReceiptV02,
   createTestExecutorIdentityV02,
+  createTestObservedReconciliationReceiptV02,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
   createTestUncertainReconciliationReceiptV02,
@@ -320,3 +325,598 @@ test('durable v0.2 state port: a fresh receiver reloads the open claim, its atte
     rmSync(baseDir, { recursive: true, force: true });
   }
 });
+
+test('durable v0.2 state port: the open-outcome lookup retries when the control head moves between its reads', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-retry-'));
+  try {
+    await (await openPort(baseDir)).transition(seedTask(), 0);
+    const port = await openPort(baseDir);
+    const claim = await port.claim(context);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+    await port.recordOutcome(outcome);
+
+    // The second control read reports a newer head than the first, exactly as a concurrent writer's
+    // version bump between the lookup's reads would: the first pass must be discarded and retried.
+    const store = new StatePortStore(port.store);
+    const readControl = store.readControl.bind(store);
+    let controlReads = 0;
+    store.readControl = async (taskId, fallback) => {
+      controlReads += 1;
+      const control = await readControl(taskId, fallback);
+      return controlReads === 2 ? { ...control, controlVersion: control.controlVersion + 1 } : control;
+    };
+    const found = await readOpenOutcome(store, context.taskId);
+    assert.equal(controlReads, 4, 'A moved head costs exactly one retry: two reads per attempt');
+    assert.equal(found.outcome, 'committed', 'The retried read returns the consistent chain');
+    if (found.outcome !== 'committed') return;
+    assert.equal(found.outcomeReceipt.receiptId, outcome.receiptId, 'The retried read returns the stored outcome, not a rebuilt one');
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('durable v0.2 state port: a writer never fails as busy while the open-outcome lookup reads', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-concurrent-writer-'));
+  try {
+    await (await openPort(baseDir)).transition(seedTask(), 0);
+    const port = await openPort(baseDir);
+    const claim = await port.claim(context);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+
+    // Park the lookup mid-chain, run a real settlement for the same task, then let the lookup go on.
+    const store = new StatePortStore(port.store);
+    const readClaim = store.readClaim.bind(store);
+    let lookupStarted!: () => void;
+    const started = new Promise<void>(resolve => (lookupStarted = resolve));
+    let releaseLookup!: () => void;
+    const parked = new Promise<void>(resolve => (releaseLookup = resolve));
+    store.readClaim = async (taskId, claimId) => {
+      lookupStarted();
+      await parked;
+      return readClaim(taskId, claimId);
+    };
+    const lookup = readOpenOutcome(store, context.taskId);
+    await started;
+    // The old locked lookup held the per-task lock here and made this write throw busy.
+    const recorded = await port.recordOutcome(outcome);
+    assert.deepEqual(recorded, { outcome: 'uncertain', receiptId: outcome.receiptId }, 'A concurrent lookup never makes the writer fail as busy');
+    releaseLookup();
+    const found = await lookup;
+    assert.equal(found.outcome, 'committed', 'The lookup retries past the settlement and reports the committed chain');
+    if (found.outcome !== 'committed') return;
+    assert.equal(found.outcomeReceipt.receiptId, outcome.receiptId, "The lookup returns the writer's exact stored outcome");
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('durable v0.2 state port: a claim settled between the claim and control writes is not reported open', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-settle-window-'));
+  try {
+    await (await openPort(baseDir)).transition(seedTask(), 0);
+    const port = await openPort(baseDir);
+    const claim = await port.claim(context);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+
+    // recordOutcome writes the attempt `settled`, then the claim `settled`, and only then bumps the
+    // control head. Park its control write so the lookup runs entirely inside that window: both of
+    // its control reads see the same old version while the claim it points at is already settled.
+    const store = new StatePortStore(port.store);
+    const writeControl = store.writeControl.bind(store);
+    let writerParked!: () => void;
+    const parkedAtControl = new Promise<void>(resolve => (writerParked = resolve));
+    let releaseWriter!: () => void;
+    const settledWindow = new Promise<void>(resolve => (releaseWriter = resolve));
+    store.writeControl = async (taskId, control) => {
+      writerParked();
+      await settledWindow;
+      return writeControl(taskId, control);
+    };
+
+    const settlement = writeOutcome(store, outcome);
+    await parkedAtControl;
+    assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'settled', 'the claim is settled before the control head moves');
+    assert.deepEqual(await readOpenOutcome(store, context.taskId), { outcome: 'absent' }, 'a claim whose own status is settled is never reported as a recoverable open outcome');
+    releaseWriter();
+    assert.deepEqual(await settlement, { outcome: 'settled', receiptId: outcome.receiptId }, 'the parked settlement still lands');
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+type GapTarget = 'outcome' | 'attempt' | 'closure' | 'recon' | 'claim' | 'control';
+type MidExpectation = 'absent' | 'retry' | 'committed-at-rest';
+
+interface GapCase {
+  readonly name: string;
+  readonly parkAt: GapTarget;
+  readonly mid: MidExpectation;
+  readonly after: 'absent' | 'committed';
+  readonly setup: (port: DurableStatePortV02, store: StatePortStore) => Promise<(writerStore: StatePortStore) => Promise<unknown>>;
+}
+
+const executorIdentity = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+
+async function buildClaimed(port: DurableStatePortV02) {
+  await port.transition(seedTask(), 0);
+  return port.claim(context);
+}
+
+async function buildAttempted(port: DurableStatePortV02) {
+  const claim = await buildClaimed(port);
+  const attempt = await port.beginAttempt(claim.claimId, executorIdentity);
+  return { claim, attempt };
+}
+
+async function buildObservedUnsettled(port: DurableStatePortV02, store: StatePortStore) {
+  const { claim, attempt } = await buildAttempted(port);
+  const task = await store.readTask(context.taskId);
+  assert.ok(task);
+  await store.writeTask(context.taskId, { ...task, node: 'Verify' });
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+  assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'recorded-unsettled', receiptId: outcome.receiptId });
+  const afterRecord = await store.readTask(context.taskId);
+  assert.ok(afterRecord);
+  await store.writeTask(context.taskId, { ...afterRecord, node: task.node });
+  const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+  assert.ok(snapshot);
+  return { claim, attempt, outcome, taskStateVersion: afterRecord.stateVersion, controlVersion: snapshot.controlVersion };
+}
+
+const WRITER_GAP_CASES: readonly GapCase[] = [
+  {
+    name: 'claim: gap task -> claim',
+    parkAt: 'claim',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      await port.transition(seedTask(), 0);
+      return writerStore => writeClaimOp({ store: writerStore, initialControl: port.controlSeed }, context);
+    },
+  },
+  {
+    name: 'claim: gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      await port.transition(seedTask(), 0);
+      return writerStore => writeClaimOp({ store: writerStore, initialControl: port.controlSeed }, context);
+    },
+  },
+  {
+    name: 'beginAttempt: gap task -> attempt',
+    parkAt: 'attempt',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      return writerStore => beginAttempt(writerStore, claim.claimId, executorIdentity);
+    },
+  },
+  {
+    name: 'beginAttempt: gap attempt -> claim',
+    parkAt: 'claim',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      return writerStore => beginAttempt(writerStore, claim.claimId, executorIdentity);
+    },
+  },
+  {
+    name: 'beginAttempt: gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      return writerStore => beginAttempt(writerStore, claim.claimId, executorIdentity);
+    },
+  },
+  {
+    name: 'recordOutcome (settled): gap task -> outcome',
+    parkAt: 'outcome',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (settled): gap outcome -> attempt',
+    parkAt: 'attempt',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (settled): gap attempt -> claim',
+    parkAt: 'claim',
+    mid: 'retry',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (settled): gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (uncertain): gap outcome -> attempt',
+    parkAt: 'attempt',
+    mid: 'absent',
+    after: 'committed',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (uncertain): gap attempt -> claim',
+    parkAt: 'claim',
+    mid: 'retry',
+    after: 'committed',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (uncertain): gap claim -> control',
+    parkAt: 'control',
+    mid: 'committed-at-rest',
+    after: 'committed',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (observed-unsettled): gap task -> outcome',
+    parkAt: 'outcome',
+    mid: 'absent',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt } = await buildAttempted(port);
+      const task = await store.readTask(context.taskId);
+      assert.ok(task);
+      await store.writeTask(context.taskId, { ...task, node: 'Verify' });
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (observed-unsettled): gap outcome -> attempt',
+    parkAt: 'attempt',
+    mid: 'absent',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt } = await buildAttempted(port);
+      const task = await store.readTask(context.taskId);
+      assert.ok(task);
+      await store.writeTask(context.taskId, { ...task, node: 'Verify' });
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (observed-unsettled): gap attempt -> claim',
+    parkAt: 'claim',
+    mid: 'retry',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt } = await buildAttempted(port);
+      const task = await store.readTask(context.taskId);
+      assert.ok(task);
+      await store.writeTask(context.taskId, { ...task, node: 'Verify' });
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'recordOutcome (observed-unsettled): gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt } = await buildAttempted(port);
+      const task = await store.readTask(context.taskId);
+      assert.ok(task);
+      await store.writeTask(context.taskId, { ...task, node: 'Verify' });
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+      return writerStore => writeOutcome(writerStore, outcome);
+    },
+  },
+  {
+    name: 'reconcileObservedOutcome: gap recon -> attempt',
+    parkAt: 'attempt',
+    mid: 'committed-at-rest',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
+      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
+        expectedCurrentTaskStateVersion: taskStateVersion,
+        expectedCurrentControlVersion: controlVersion,
+      });
+      return writerStore => reconcileObservedOutcome(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileObservedOutcome: gap attempt -> claim (F-PR341-04)',
+    parkAt: 'claim',
+    mid: 'retry',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
+      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
+        expectedCurrentTaskStateVersion: taskStateVersion,
+        expectedCurrentControlVersion: controlVersion,
+      });
+      return writerStore => reconcileObservedOutcome(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileObservedOutcome: gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async (port, store) => {
+      const { claim, attempt, outcome, taskStateVersion, controlVersion } = await buildObservedUnsettled(port, store);
+      const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
+        expectedCurrentTaskStateVersion: taskStateVersion,
+        expectedCurrentControlVersion: controlVersion,
+      });
+      return writerStore => reconcileObservedOutcome(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileUncertain: gap task -> recon',
+    parkAt: 'recon',
+    mid: 'committed-at-rest',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-000'), true);
+      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+      const task = await port.loadTask(context.taskId);
+      assert.ok(snapshot && task);
+      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: fence.recipientIdentity,
+        fencingGeneration: fence.fencingGeneration,
+        fencingProof: fence.proofRef,
+        adapterEvidenceRefs: fence.adapterEvidenceRefs,
+        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: snapshot.controlVersion,
+      });
+      return writerStore => reconcileUncertain(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileUncertain: gap recon -> attempt',
+    parkAt: 'attempt',
+    mid: 'committed-at-rest',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-003'), true);
+      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+      const task = await port.loadTask(context.taskId);
+      assert.ok(snapshot && task);
+      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: fence.recipientIdentity,
+        fencingGeneration: fence.fencingGeneration,
+        fencingProof: fence.proofRef,
+        adapterEvidenceRefs: fence.adapterEvidenceRefs,
+        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: snapshot.controlVersion,
+      });
+      return writerStore => reconcileUncertain(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileUncertain: gap attempt -> claim (F-PR341-04)',
+    parkAt: 'claim',
+    mid: 'retry',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-001'), true);
+      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+      const task = await port.loadTask(context.taskId);
+      assert.ok(snapshot && task);
+      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: fence.recipientIdentity,
+        fencingGeneration: fence.fencingGeneration,
+        fencingProof: fence.proofRef,
+        adapterEvidenceRefs: fence.adapterEvidenceRefs,
+        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: snapshot.controlVersion,
+      });
+      return writerStore => reconcileUncertain(writerStore, recon);
+    },
+  },
+  {
+    name: 'reconcileUncertain: gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const { claim, attempt } = await buildAttempted(port);
+      const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-uncertain-002'), true);
+      const fence = await fenceAttemptRecipient(new StatePortStore(port.store), claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const snapshot = journalSnapshotV02(port.getJournalSnapshot(context.taskId));
+      const task = await port.loadTask(context.taskId);
+      assert.ok(snapshot && task);
+      const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: fence.recipientIdentity,
+        fencingGeneration: fence.fencingGeneration,
+        fencingProof: fence.proofRef,
+        adapterEvidenceRefs: fence.adapterEvidenceRefs,
+        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: snapshot.controlVersion,
+      });
+      return writerStore => reconcileUncertain(writerStore, recon);
+    },
+  },
+  {
+    name: 'closeUnattemptedClaim: gap task -> closure',
+    parkAt: 'closure',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-001'), true);
+      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
+      return writerStore => closeUnattemptedClaim(writerStore, closure);
+    },
+  },
+  {
+    name: 'closeUnattemptedClaim: gap closure -> claim',
+    parkAt: 'claim',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-002'), true);
+      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
+      return writerStore => closeUnattemptedClaim(writerStore, closure);
+    },
+  },
+  {
+    name: 'closeUnattemptedClaim: gap claim -> control',
+    parkAt: 'control',
+    mid: 'absent',
+    after: 'absent',
+    setup: async port => {
+      const claim = await buildClaimed(port);
+      assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-gap-close-003'), true);
+      const fence = await port.fenceClaimRecipient(claim.claimId, executorIdentity);
+      assert.ok(fence);
+      const closure = createTestClaimClosureReceiptV02(claim, fence.fencedExecutorIdentity, { reason: fence.holdRef });
+      return writerStore => closeUnattemptedClaim(writerStore, closure);
+    },
+  },
+];
+
+for (const gap of WRITER_GAP_CASES) {
+  test(`durable v0.2 state port: ${gap.name}`, async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-gap-'));
+    try {
+      const port = await openPort(baseDir);
+      const setupStore = new StatePortStore(port.store);
+      const runWriter = await gap.setup(port, setupStore);
+
+      const writerStore = new StatePortStore(port.store);
+      let writerParked!: () => void;
+      const parked = new Promise<void>(resolve => (writerParked = resolve));
+      let releaseWriter!: () => void;
+      const gate = new Promise<void>(resolve => (releaseWriter = resolve));
+      const park = async <T>(fn: () => Promise<T>): Promise<T> => {
+        writerParked();
+        await gate;
+        return fn();
+      };
+
+      if (gap.parkAt === 'claim') {
+        const orig = writerStore.writeClaim.bind(writerStore);
+        writerStore.writeClaim = (taskId, claim) => park(() => orig(taskId, claim));
+      } else if (gap.parkAt === 'control') {
+        const orig = writerStore.writeControl.bind(writerStore);
+        writerStore.writeControl = (taskId, control) => park(() => orig(taskId, control));
+      } else {
+        const orig = writerStore.writeJson.bind(writerStore);
+        const marker = `${gap.parkAt}-`;
+        writerStore.writeJson = (path, value) => (path.includes(marker) ? park(() => orig(path, value)) : orig(path, value));
+      }
+
+      const writerPromise = runWriter(writerStore);
+      await parked;
+
+      if (gap.mid === 'retry') {
+        const readerStore = new StatePortStore(port.store);
+        const readControl = readerStore.readControl.bind(readerStore);
+        let controlReads = 0;
+        let firstPassDone!: () => void;
+        const pass1Observed = new Promise<void>(resolve => (firstPassDone = resolve));
+        readerStore.readControl = async (taskId, fallback) => {
+          controlReads += 1;
+          const head = await readControl(taskId, fallback);
+          if (controlReads === 2) firstPassDone();
+          return head;
+        };
+        let earlyResult: Awaited<ReturnType<typeof readOpenOutcome>> | undefined;
+        const lookup = readOpenOutcome(readerStore, context.taskId).then(result => {
+          earlyResult = result;
+          return result;
+        });
+        await pass1Observed;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(earlyResult, undefined, `${gap.name}: lookup must retry instead of returning mid-write`);
+        releaseWriter();
+        await writerPromise;
+        const finalResult = await lookup;
+        assert.ok(controlReads >= 4, `${gap.name}: lookup must retry after the in-flight pass`);
+        assert.equal(finalResult.outcome, gap.after, `${gap.name}: retried lookup must return the at-rest answer`);
+      } else {
+        const midResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
+        assert.equal(midResult.outcome, gap.mid === 'committed-at-rest' ? 'committed' : 'absent', `${gap.name}: unexpected mid-write outcome`);
+        releaseWriter();
+        await writerPromise;
+        const afterResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
+        assert.equal(afterResult.outcome, gap.after, `${gap.name}: unexpected post-write outcome`);
+      }
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+}

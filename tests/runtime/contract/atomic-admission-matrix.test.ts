@@ -2289,14 +2289,21 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   assert.equal(freshOutcome.outcomeReceipt.receiptId, observed.journal.getJournalSnapshot().outcomes[0]?.receiptId, 'The lookup returns the exact stored predecessor');
   assert.equal(freshOutcome.outcomeReceipt.receiptDigest, observed.journal.getJournalSnapshot().outcomes[0]?.receiptDigest, 'The lookup returns the predecessor digest, not a rebuilt receipt');
   const predecessorVector = observed.journal.getJournalSnapshot().outcomes;
+  // The fresh receiver holds no writer lease. Mirroring a reloaded predecessor's revision without
+  // one could overwrite a canonical revision another receiver moved; that path waits for decision 4.
+  let freshMirrors = 0;
   const restartedObservedReceiver = await createIntegratedPatchHarness({
     context: observed.context,
     statePort: observed.journal,
     uncertainEvidence: 'observed-patch',
     initialRevision: observed.currentRevision,
+    onSettledPatch: async () => {
+      freshMirrors += 1;
+    },
   });
   const freshRecovered = await restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId);
   assert.equal(freshRecovered.outcome, 'settled', 'A fresh receiver settles from the stored predecessor');
+  assert.equal(freshMirrors, 0, 'A lease-less fresh receiver never mirrors a reloaded settlement');
   const freshReconciliation = observed.journal.getJournalSnapshot().reconciliations[0];
   assert.ok(freshReconciliation);
   assert.equal(freshRecovered.receiptId, freshReconciliation.reconciliationId, 'The fresh receiver reports the reconciliation it wrote');
@@ -2304,6 +2311,8 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   assert.equal(restartedObservedReceiver.recoveryReceipts[0]?.predecessorReceiptId, freshOutcome.outcomeReceipt.receiptId, 'The prepared receipt names the predecessor it loaded');
   assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled', 'The fresh receiver settles the stored attempt');
   assert.equal(observed.effectCount, 1, 'A fresh receiver does not re-dispatch the patch');
+  assert.equal(restartedObservedReceiver.receiverCallCount, 0, 'The fresh receiver never invokes its patch receiver');
+  assert.equal(restartedObservedReceiver.effectCount, 0, 'The fresh receiver applies no patch of its own');
   assert.equal(observed.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
   assert.deepEqual(observed.journal.getJournalSnapshot().outcomes, predecessorVector, 'Fresh recovery keeps the immutable predecessor unchanged');
   assert.ok(observed.journal.getJournalSnapshot().holdRef, 'Fresh recovery keeps the recovery hold it was minted under rather than resuming');
@@ -2316,6 +2325,8 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   );
   assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(observed.effectCount, 1, 'Only the exact observed predecessor authorizes recovery, never a retry');
+  assert.equal(restartedObservedReceiver.receiverCallCount, 0, 'A repeated fresh-receiver recovery dispatches nothing');
+  assert.equal(restartedObservedReceiver.effectCount, 0, 'A repeated fresh-receiver recovery applies nothing');
   const settledSnapshot = observed.journal.getJournalSnapshot();
   const settledLedgers = observed.journal.getLedgers();
   // The original receiver still holds the attempt, but the claim is already settled: it cannot settle twice.
