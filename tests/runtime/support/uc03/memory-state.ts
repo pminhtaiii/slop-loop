@@ -2016,7 +2016,17 @@ export class MemoryStatePortV02 implements StatePortV02 {
       }
       const outcomeReceipt = this.outcomeReceipts.get(attempt.outcomeReceiptId);
       const task = await this.underlying.loadTask(taskId);
-      if (!outcomeReceipt || !task || !this.taskMatchesAttempt(claim, task, this.isRepairPatch(claim.context), claim.taskSnapshot.repositoryRevisionDigest)) return { outcome: 'absent' };
+      if (!outcomeReceipt || outcomeReceipt.receiptId !== attempt.outcomeReceiptId || !task) return { outcome: 'absent' };
+      const repairPatch = this.isRepairPatch(claim.context);
+      const expectedRevision =
+        (claim.status === 'observed-unsettled' || attempt.status === 'observed-unsettled') &&
+        (repairPatch || this.isDiagnosticPatch(claim.context)) &&
+        outcomeReceipt.outcome === 'observed' &&
+        outcomeReceipt.subjectKind === 'repository-action' &&
+        outcomeReceipt.observedResultRevisionDigest
+          ? outcomeReceipt.observedResultRevisionDigest
+          : claim.taskSnapshot.repositoryRevisionDigest;
+      if (!this.taskMatchesAttempt(claim, task, repairPatch, expectedRevision)) return { outcome: 'absent' };
       if (!validateAttemptOutcomeReceiptV02(outcomeReceipt, this.outcomeContext(claim, attempt, task)).ok) return { outcome: 'absent' };
       return {
         outcome: 'committed',

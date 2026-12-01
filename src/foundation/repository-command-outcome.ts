@@ -147,7 +147,8 @@ export function createCommandOutcomeReceipt(
 
 interface PendingRepositoryOutcomeV02 {
   /** Absent for a record the fresh receiver reloaded: it holds no lease of its own to release. */
-  readonly lease?: WorkspaceLease | undefined;
+  lease?: WorkspaceLease | undefined;
+  leaseReleased?: boolean | undefined;
   readonly context: RepositoryAdmissionContextV02;
   readonly claim: ClaimReceiptV02;
   readonly attempt: AttemptReceiptV02;
@@ -168,6 +169,10 @@ export class RepositoryOutcomeRecoveryV02 {
 
   hasPending(attemptId: string): boolean {
     return this.pending.has(attemptId);
+  }
+
+  hasPendingLease(attemptId: string): boolean {
+    return this.pending.get(attemptId)?.lease !== undefined;
   }
 
   /**
@@ -203,17 +208,22 @@ export class RepositoryOutcomeRecoveryV02 {
     if (!statePort) throw new Error('STATE_PORT_REQUIRED: StatePortV02 is required for repository receiver execution');
     try {
       const recorded = validateOutcomeRecordResult(await statePort.recordOutcome(outcome), outcome.receiptId);
-      if (outcome.outcome === 'observed' && recorded.outcome === 'settled' && outcome.repositoryOperation === 'apply-patch') {
-        try {
-          await this.mirrorSettledPatch(outcome.observedResultRevisionDigest);
-        } catch (error) {
-          this.hold(lease, context, claim, attempt, outcome);
-          const pending = this.pending.get(attempt.attemptId);
-          if (pending) pending.settledReceiptId = recorded.receiptId;
-          throw error;
+      if (outcome.outcome === 'observed' && recorded.outcome === 'settled') {
+        if (outcome.repositoryOperation === 'apply-patch') {
+          try {
+            await this.mirrorSettledPatch(outcome.observedResultRevisionDigest);
+          } catch (error) {
+            this.hold(lease, context, claim, attempt, outcome);
+            const pending = this.pending.get(attempt.attemptId);
+            if (pending) pending.settledReceiptId = recorded.receiptId;
+            throw error;
+          }
         }
+        const pending = this.pending.get(attempt.attemptId);
+        if (pending && !pending.lease && !pending.recovering) this.pending.delete(attempt.attemptId);
+      } else {
+        this.hold(lease, context, claim, attempt, outcome);
       }
-      if (outcome.outcome !== 'observed' || recorded.outcome !== 'settled') this.hold(lease, context, claim, attempt, outcome);
       return recorded;
     } catch (error: unknown) {
       this.hold(lease, context, claim, attempt, outcome);
@@ -280,6 +290,7 @@ export class RepositoryOutcomeRecoveryV02 {
         await this.mirrorSettledPatch(pending.reconciledPatchRevision ?? pending.outcome.observedResultRevisionDigest);
       }
     }
+    pending.leaseReleased = true;
     await pending.lease?.release();
     this.pending.delete(attemptId);
   }
@@ -289,15 +300,18 @@ export class RepositoryOutcomeRecoveryV02 {
     if (prior && prior.outcome.receiptDigest !== outcome.receiptDigest) {
       throw new Error('REPOSITORY_OUTCOME_IDENTITY_CONFLICT: A different immutable outcome already owns this attempt');
     }
-    if (!prior)
-      this.pending.set(attempt.attemptId, {
-        lease,
-        context,
-        claim,
-        attempt,
-        outcome,
-        recovering: false,
-      });
+    if (prior) {
+      if (!prior.lease && !prior.leaseReleased) prior.lease = lease;
+      return;
+    }
+    this.pending.set(attempt.attemptId, {
+      lease,
+      context,
+      claim,
+      attempt,
+      outcome,
+      recovering: false,
+    });
   }
 
   private async mirrorSettledPatch(revision: string | undefined): Promise<void> {

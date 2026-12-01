@@ -356,6 +356,23 @@ test('durable v0.2 state port: the open-outcome lookup retries when the control 
   }
 });
 
+async function raceHook(scenario: string, hook: Promise<void>, operation: Promise<unknown>): Promise<void> {
+  let hookFired = false;
+  const hooked = hook.then(() => {
+    hookFired = true;
+    return 'hooked' as const;
+  });
+  const settled = operation.then(
+    result => ({ settled: 'resolved' as const, result }),
+    (error: unknown) => ({ settled: 'rejected' as const, error }),
+  );
+  const winner = await Promise.race([hooked, settled]);
+  if (winner !== 'hooked' && !hookFired) {
+    const detail = winner.settled === 'resolved' ? `resolved with ${JSON.stringify(winner.result)}` : `rejected with ${winner.error instanceof Error ? winner.error.message : String(winner.error)}`;
+    assert.fail(`${scenario}: operation settled before expected hook fired (${detail})`);
+  }
+}
+
 test('durable v0.2 state port: a writer never fails as busy while the open-outcome lookup reads', async () => {
   const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-read-open-concurrent-writer-'));
   try {
@@ -378,15 +395,20 @@ test('durable v0.2 state port: a writer never fails as busy while the open-outco
       return readClaim(taskId, claimId);
     };
     const lookup = readOpenOutcome(store, context.taskId);
-    await started;
-    // The old locked lookup held the per-task lock here and made this write throw busy.
-    const recorded = await port.recordOutcome(outcome);
-    assert.deepEqual(recorded, { outcome: 'uncertain', receiptId: outcome.receiptId }, 'A concurrent lookup never makes the writer fail as busy');
-    releaseLookup();
-    const found = await lookup;
-    assert.equal(found.outcome, 'committed', 'The lookup retries past the settlement and reports the committed chain');
-    if (found.outcome !== 'committed') return;
-    assert.equal(found.outcomeReceipt.receiptId, outcome.receiptId, "The lookup returns the writer's exact stored outcome");
+    try {
+      await raceHook('concurrent-writer: started', started, lookup);
+      // The old locked lookup held the per-task lock here and made this write throw busy.
+      const recorded = await port.recordOutcome(outcome);
+      assert.deepEqual(recorded, { outcome: 'uncertain', receiptId: outcome.receiptId }, 'A concurrent lookup never makes the writer fail as busy');
+      releaseLookup();
+      const found = await lookup;
+      assert.equal(found.outcome, 'committed', 'The lookup retries past the settlement and reports the committed chain');
+      if (found.outcome !== 'committed') return;
+      assert.equal(found.outcomeReceipt.receiptId, outcome.receiptId, "The lookup returns the writer's exact stored outcome");
+    } finally {
+      releaseLookup();
+      await Promise.allSettled([lookup]);
+    }
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
@@ -417,11 +439,16 @@ test('durable v0.2 state port: a claim settled between the claim and control wri
     };
 
     const settlement = writeOutcome(store, outcome);
-    await parkedAtControl;
-    assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'settled', 'the claim is settled before the control head moves');
-    assert.deepEqual(await readOpenOutcome(store, context.taskId), { outcome: 'absent' }, 'a claim whose own status is settled is never reported as a recoverable open outcome');
-    releaseWriter();
-    assert.deepEqual(await settlement, { outcome: 'settled', receiptId: outcome.receiptId }, 'the parked settlement still lands');
+    try {
+      await raceHook('settle-window: parkedAtControl', parkedAtControl, settlement);
+      assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'settled', 'the claim is settled before the control head moves');
+      assert.deepEqual(await readOpenOutcome(store, context.taskId), { outcome: 'absent' }, 'a claim whose own status is settled is never reported as a recoverable open outcome');
+      releaseWriter();
+      assert.deepEqual(await settlement, { outcome: 'settled', receiptId: outcome.receiptId }, 'the parked settlement still lands');
+    } finally {
+      releaseWriter();
+      await Promise.allSettled([settlement]);
+    }
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
@@ -880,43 +907,195 @@ for (const gap of WRITER_GAP_CASES) {
       }
 
       const writerPromise = runWriter(writerStore);
-      await parked;
+      const startedOps: Promise<unknown>[] = [writerPromise];
+      try {
+        await raceHook(`${gap.name}: parked`, parked, writerPromise);
 
-      if (gap.mid === 'retry') {
-        const readerStore = new StatePortStore(port.store);
-        const readControl = readerStore.readControl.bind(readerStore);
-        let controlReads = 0;
-        let firstPassDone!: () => void;
-        const pass1Observed = new Promise<void>(resolve => (firstPassDone = resolve));
-        readerStore.readControl = async (taskId, fallback) => {
-          controlReads += 1;
-          const head = await readControl(taskId, fallback);
-          if (controlReads === 2) firstPassDone();
-          return head;
-        };
-        let earlyResult: Awaited<ReturnType<typeof readOpenOutcome>> | undefined;
-        const lookup = readOpenOutcome(readerStore, context.taskId).then(result => {
-          earlyResult = result;
-          return result;
-        });
-        await pass1Observed;
-        await new Promise<void>(resolve => setImmediate(resolve));
-        assert.equal(earlyResult, undefined, `${gap.name}: lookup must retry instead of returning mid-write`);
+        if (gap.mid === 'retry') {
+          const readerStore = new StatePortStore(port.store);
+          const readControl = readerStore.readControl.bind(readerStore);
+          let controlReads = 0;
+          let firstPassDone!: () => void;
+          const pass1Observed = new Promise<void>(resolve => (firstPassDone = resolve));
+          readerStore.readControl = async (taskId, fallback) => {
+            controlReads += 1;
+            const head = await readControl(taskId, fallback);
+            if (controlReads === 2) firstPassDone();
+            return head;
+          };
+          let earlyResult: Awaited<ReturnType<typeof readOpenOutcome>> | undefined;
+          const lookup = readOpenOutcome(readerStore, context.taskId).then(result => {
+            earlyResult = result;
+            return result;
+          });
+          startedOps.push(lookup);
+          await raceHook(`${gap.name}: pass1Observed`, pass1Observed, lookup);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          assert.equal(earlyResult, undefined, `${gap.name}: lookup must retry instead of returning mid-write`);
+          releaseWriter();
+          await writerPromise;
+          const finalResult = await lookup;
+          assert.ok(controlReads >= 4, `${gap.name}: lookup must retry after the in-flight pass`);
+          assert.equal(finalResult.outcome, gap.after, `${gap.name}: retried lookup must return the at-rest answer`);
+        } else {
+          const midResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
+          assert.equal(midResult.outcome, gap.mid === 'committed-at-rest' ? 'committed' : 'absent', `${gap.name}: unexpected mid-write outcome`);
+          releaseWriter();
+          await writerPromise;
+          const afterResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
+          assert.equal(afterResult.outcome, gap.after, `${gap.name}: unexpected post-write outcome`);
+        }
+      } finally {
         releaseWriter();
-        await writerPromise;
-        const finalResult = await lookup;
-        assert.ok(controlReads >= 4, `${gap.name}: lookup must retry after the in-flight pass`);
-        assert.equal(finalResult.outcome, gap.after, `${gap.name}: retried lookup must return the at-rest answer`);
-      } else {
-        const midResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
-        assert.equal(midResult.outcome, gap.mid === 'committed-at-rest' ? 'committed' : 'absent', `${gap.name}: unexpected mid-write outcome`);
-        releaseWriter();
-        await writerPromise;
-        const afterResult = await readOpenOutcome(new StatePortStore(port.store), context.taskId);
-        assert.equal(afterResult.outcome, gap.after, `${gap.name}: unexpected post-write outcome`);
+        await Promise.allSettled(startedOps);
       }
     } finally {
       rmSync(baseDir, { recursive: true, force: true });
     }
   });
 }
+
+test('durable v0.2 state port: interrupted recordOutcome (uncertain) recovers on fresh readOpenOutcome and reconcileUncertain', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-crash-uncertain-'));
+  try {
+    const port = await openPort(baseDir);
+    const { claim, attempt } = await buildAttempted(port);
+    const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+
+    const crashingStore = new StatePortStore(port.store);
+    crashingStore.writeClaim = async () => {
+      throw new Error('simulated crash before claim update');
+    };
+    await assert.rejects(() => writeOutcome(crashingStore, uncertain), /simulated crash before claim update/);
+
+    const store = new StatePortStore(port.store);
+    assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'attempting');
+    assert.equal((await store.readAttempt(context.taskId, attempt.attemptId))?.status, 'uncertain');
+
+    const freshPort = await openPort(baseDir);
+    const found = await freshPort.readOpenOutcome(context.taskId);
+    assert.equal(found.outcome, 'committed', 'interrupted uncertain outcome write must be recoverable from a fresh port');
+    if (found.outcome !== 'committed') return;
+    assert.equal(found.outcomeReceipt.receiptId, uncertain.receiptId);
+
+    const holdRef = 'pause-interrupted-uncertain-001';
+    assert.equal(await freshPort.setTaskControl(context.taskId, 'paused', holdRef), true);
+    const control = await store.readControl(context.taskId, freshPort.controlSeed);
+    const generation = executorIdentity.fencingGeneration + 1;
+    await store.writeJson(store.statePath(context.taskId, `fence-${claim.claimId}.json`), {
+      claimId: claim.claimId,
+      claimDigest: claim.claimDigest,
+      taskId: claim.taskId,
+      recipientIdentity: executorIdentity,
+      fencedExecutorIdentity: { ...executorIdentity, fencingGeneration: generation },
+      fencingGeneration: generation,
+      proofRef: { reference: `fence-${claim.claimId}`, digest: computeCanonicalSha256({ claimId: claim.claimId, executorIdentity, generation, holdRef }) },
+      adapterEvidenceRefs: [{ reference: `adapter-fence-${claim.claimId}`, digest: computeCanonicalSha256({ executorIdentity, generation, holdRef }) }],
+      holdRef,
+      controlVersion: control.controlVersion,
+      epoch: control.epoch,
+    });
+    const fence = await store.readFence(context.taskId, claim.claimId);
+    const task = await freshPort.loadTask(context.taskId);
+    assert.ok(fence && task);
+
+    const recon = createTestUncertainReconciliationReceiptV02(uncertain, claim, attempt, context, {
+      disposition: 'proven-not-dispatched',
+      fencedRecipientIdentity: fence.recipientIdentity,
+      fencingGeneration: fence.fencingGeneration,
+      fencingProof: fence.proofRef,
+      adapterEvidenceRefs: fence.adapterEvidenceRefs,
+      evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+      expectedCurrentTaskStateVersion: task.stateVersion,
+      expectedCurrentControlVersion: control.controlVersion,
+    });
+    assert.deepEqual(await freshPort.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assert.deepEqual(await freshPort.readOpenOutcome(context.taskId), { outcome: 'absent' });
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('durable v0.2 state port: interrupted recordOutcome (observed-unsettled) recovers on fresh readOpenOutcome and reconcileObservedOutcome', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-crash-observed-unsettled-'));
+  try {
+    const port = await openPort(baseDir);
+    const { claim, attempt } = await buildAttempted(port);
+    const store = new StatePortStore(port.store);
+    const beforeTask = await store.readTask(context.taskId);
+    assert.ok(beforeTask);
+    await store.writeTask(context.taskId, { ...beforeTask, node: 'Verify' });
+    const observed = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+
+    const crashingStore = new StatePortStore(port.store);
+    crashingStore.writeClaim = async () => {
+      throw new Error('simulated crash before claim update');
+    };
+    await assert.rejects(() => writeOutcome(crashingStore, observed), /simulated crash before claim update/);
+
+    assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'attempting');
+    assert.equal((await store.readAttempt(context.taskId, attempt.attemptId))?.status, 'observed-unsettled');
+    // Restore node to match claim.taskSnapshot while preserving the settled ledgers writeOutcome already wrote.
+    const afterRecord = await store.readTask(context.taskId);
+    assert.ok(afterRecord);
+    await store.writeTask(context.taskId, { ...afterRecord, node: beforeTask.node });
+
+    const freshPort = await openPort(baseDir);
+    const found = await freshPort.readOpenOutcome(context.taskId);
+    assert.equal(found.outcome, 'committed', 'interrupted observed-unsettled outcome write must be recoverable from a fresh port');
+    if (found.outcome !== 'committed') return;
+    assert.equal(found.outcomeReceipt.receiptId, observed.receiptId);
+
+    const snapshot = journalSnapshotV02(freshPort.getJournalSnapshot(context.taskId));
+    assert.ok(snapshot);
+    const recon = createTestObservedReconciliationReceiptV02(observed, claim, attempt, context, {
+      expectedCurrentTaskStateVersion: afterRecord.stateVersion,
+      expectedCurrentControlVersion: snapshot.controlVersion,
+    });
+    assert.deepEqual(await freshPort.reconcileObservedOutcome(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assert.deepEqual(await freshPort.readOpenOutcome(context.taskId), { outcome: 'absent' });
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('durable v0.2 state port: interrupted recordOutcome (settled) reports absent instead of throwing', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-crash-settled-'));
+  try {
+    const port = await openPort(baseDir);
+    const { claim, attempt } = await buildAttempted(port);
+    const settledOutcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+
+    const crashingStore = new StatePortStore(port.store);
+    crashingStore.writeClaim = async () => {
+      throw new Error('simulated crash before claim update');
+    };
+    await assert.rejects(() => writeOutcome(crashingStore, settledOutcome), /simulated crash before claim update/);
+
+    const store = new StatePortStore(port.store);
+    assert.equal((await store.readClaim(context.taskId, claim.claimId))?.status, 'attempting');
+    assert.equal((await store.readAttempt(context.taskId, attempt.attemptId))?.status, 'settled');
+    assert.deepEqual(await (await openPort(baseDir)).readOpenOutcome(context.taskId), { outcome: 'absent' });
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('durable v0.2 state port: readOpenOutcome returns absent when stored outcome receiptId mismatches attempt.outcomeReceiptId', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-durable-mismatched-receipt-id-'));
+  try {
+    const port = await openPort(baseDir);
+    const { claim, attempt } = await buildAttempted(port);
+    const uncertain = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await port.recordOutcome(uncertain), { outcome: 'uncertain', receiptId: uncertain.receiptId });
+
+    // Overwrite outcome-${uncertain.receiptId}.json with a valid receipt carrying a different receiptId.
+    const store = new StatePortStore(port.store);
+    const otherReceipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain', receiptId: 'repo-out-other-001' });
+    await store.writeJson(store.statePath(context.taskId, `outcome-${uncertain.receiptId}.json`), otherReceipt);
+
+    assert.deepEqual(await (await openPort(baseDir)).readOpenOutcome(context.taskId), { outcome: 'absent' });
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
