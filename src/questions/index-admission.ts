@@ -83,7 +83,7 @@ export function validView(result: Extract<IndexReply, { status: 'ok' }>, options
       (requireProfile && row.embeddingInputTokens > options.embedding.profile.maxTokens) ||
       (requireProfile && row.vector.length !== options.embedding.profile.dimension) ||
       row.vector.length < 1 ||
-      row.vector.length > 384 ||
+      row.vector.length > 768 ||
       row.vector.some(value => !Number.isFinite(value)) ||
       Math.abs(row.vector.reduce((sum, value) => sum + value * value, 0) - 1) > 1e-5
     )

@@ -197,7 +197,7 @@ export function validateRetrievalResourceLimits(input: unknown): QuestionValidat
   const ceilings = [
     ['maxFiles', 2_000],
     ['maxChunks', 20_000],
-    ['maxVectorDimensions', 384],
+    ['maxVectorDimensions', 768],
     ['maxBatchSize', 32],
     ['maxConcurrentIndexWriters', 1],
     ['maxConcurrentRetrievalWorkers', 1],
@@ -205,7 +205,7 @@ export function validateRetrievalResourceLimits(input: unknown): QuestionValidat
     ['maxSqliteCacheBytes', 32 * 1024 * 1024],
     ['maxWorkerMemoryBytes', 1024 * 1024 * 1024],
     ['maxExactScanVectors', 20_000],
-    ['maxIndexDeadlineMs', 120_000],
+    ['maxIndexDeadlineMs', 1_200_000],
     ['maxRetrievalDeadlineMs', 10_000],
   ] as const;
   for (const [key, ceiling] of ceilings) {

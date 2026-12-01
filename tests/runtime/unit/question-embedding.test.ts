@@ -35,6 +35,7 @@ test('local loader rejects substituted tokenizer or model bytes before opening O
     await writeFile(join(directory, 'tokenizer_config.json'), '{}');
     await writeFile(join(directory, 'onnx', 'model_quantized.onnx'), 'substituted bytes');
     await assert.rejects(loadLocalQuestionEmbedding(directory, '0'.repeat(64)), /artifact pin mismatch/);
+    await assert.rejects(loadLocalQuestionEmbedding(directory, '0'.repeat(64), 'multilingual-e5-base'), /artifact pin mismatch/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

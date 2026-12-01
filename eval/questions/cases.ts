@@ -13,6 +13,16 @@ import type {
 } from './types.ts';
 import { validateQuestionEvaluationCase } from './validation.ts';
 export { createQuestionRetrievalBenchmarkCorpus, createQuestionRetrievalBenchmarkInventory, type RetrievalBenchmarkCorpusSnapshot } from './recall-cases.ts';
+export { createQuestionRetrievalBenchmarkV2Corpora, type BenchmarkBandCorpusPair } from './recall-v2-corpus.ts';
+export { BENCHMARK_V2_INVENTORY_ID, createQuestionRetrievalBenchmarkV2Inventory } from './recall-v2-cases.ts';
+export {
+  createFlightAgentBenchmarkInventory,
+  loadFlightAgentBenchmarkCorpus,
+  REAL_REPO_INVENTORY_ID,
+  REAL_REPO_REPOSITORY_ID,
+  REAL_REPO_SOURCE_PIN,
+  type FlightAgentCorpusPair,
+} from './recall-v2-real-repo.ts';
 export { projectRetrievalBenchmarkPublicCase } from './recall-validation.ts';
 
 function fixtureProfile(profileId: string, limits: readonly number[]): QuestionEvaluationProfileV1 {

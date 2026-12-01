@@ -105,18 +105,26 @@ async function readArtifact(path: string, maxBytes: number): Promise<Buffer> {
   }
 }
 
+export type LocalQuestionEmbeddingVariant = 'multilingual-e5-small' | 'multilingual-e5-base';
+
+const LOCAL_EMBEDDING_VARIANTS: Readonly<Record<LocalQuestionEmbeddingVariant, { readonly dimension: number; readonly maxModelBytes: number }>> = {
+  'multilingual-e5-small': { dimension: 384, maxModelBytes: 256 * 1024 * 1024 },
+  'multilingual-e5-base': { dimension: 768, maxModelBytes: 512 * 1024 * 1024 },
+};
+
 /**
  * The host provisions the XLM-R tokenizer and self-contained E5 q8 model outside target roots.
  * The pin is SHA-256 over the concatenated binary SHA-256 digests of tokenizer.json,
  * tokenizer_config.json and onnx/model_quantized.onnx, in that order.
  */
-export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string): Promise<QuestionEmbeddingPort> {
-  if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest)) {
+export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string, variant: LocalQuestionEmbeddingVariant = 'multilingual-e5-small'): Promise<QuestionEmbeddingPort> {
+  const spec = LOCAL_EMBEDDING_VARIANTS[variant];
+  if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !spec) {
     throw new TypeError('Local embedding requires a host artifact directory and digest');
   }
   const tokenizerJson = await readArtifact(join(directory, 'tokenizer.json'), 32 * 1024 * 1024);
   const tokenizerConfig = await readArtifact(join(directory, 'tokenizer_config.json'), 1024 * 1024);
-  const weights = await readArtifact(join(directory, 'onnx', 'model_quantized.onnx'), 256 * 1024 * 1024);
+  const weights = await readArtifact(join(directory, 'onnx', 'model_quantized.onnx'), spec.maxModelBytes);
   const digest = createHash('sha256');
   for (const bytes of [tokenizerJson, tokenizerConfig, weights]) {
     digest.update(createHash('sha256').update(bytes).digest());
@@ -128,7 +136,7 @@ export async function loadLocalQuestionEmbedding(directory: string, artifactDige
   const model = await InferenceSession.create(weights, { executionProviders: ['cpu'] });
   const needsTokenTypeIds = model.inputNames.includes('token_type_ids');
   return createAdapter(
-    { id: `multilingual-e5-small/q8/mean-pooling/1:${artifactDigest}`, maxTokens: 512, dimension: 384 },
+    { id: `${variant}/q8/mean-pooling/1:${artifactDigest}`, maxTokens: 512, dimension: spec.dimension },
     text => {
       const encoded = tokenizer(text, { add_special_tokens: true, truncation: false, padding: false });
       return { tokens: encoded.input_ids.size, encoded };
@@ -143,7 +151,7 @@ export async function loadLocalQuestionEmbedding(directory: string, artifactDige
       }
       const output = await model.run(feeds);
       const hidden = output['last_hidden_state'];
-      if (hidden?.type !== 'float32' || hidden.dims.length !== 3 || hidden.dims[0] !== 1 || hidden.dims[1] !== encoded.input_ids.size || hidden.dims[2] !== 384) return [];
+      if (hidden?.type !== 'float32' || hidden.dims.length !== 3 || hidden.dims[0] !== 1 || hidden.dims[1] !== encoded.input_ids.size || hidden.dims[2] !== spec.dimension) return [];
       const pooled = mean_pooling(new Tensor(hidden), encoded.attention_mask);
       return Array.from(pooled.data as Float32Array);
     },
