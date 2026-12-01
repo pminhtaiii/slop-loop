@@ -26,11 +26,14 @@ import {
   createTestAction,
   createTestAdmissionTaskStateV02,
   createTestExecutorIdentityV02,
+  createTestObservedReconciliationReceiptV02,
   createTestProviderAdmissionContextV02,
   createTestProviderOutcomeReceiptV02,
   createTestProviderRequest,
+  createTestRepositoryAdmissionContextV02,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
+  createTestUncertainReconciliationReceiptV02,
 } from '../support/uc03/state-fixtures.ts';
 
 const context: RepositoryAdmissionContextV02 = createTestRepositoryCommandAdmissionContextV02();
@@ -289,4 +292,135 @@ test('parity: fenceAttemptRecipient fences an uncertain attempt with the same pr
     assertFenceParity(memoryFence, durableFence);
     assertParity(pair);
   });
+});
+
+test('parity: readOpenOutcome matches across attempting, uncertain, settled, absent, and unsafe states', async () => {
+  await withBoth(async pair => {
+    assert.equal(await pair.memory.readOpenOutcome('missing-attempt'), null);
+    assert.equal(await pair.durable.readOpenOutcome('missing-attempt'), null);
+    assert.equal(await pair.memory.readOpenOutcome('../bad'), null);
+    assert.equal(await pair.durable.readOpenOutcome('../bad'), null);
+
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+
+    assert.equal(await pair.memory.readOpenOutcome(memoryAttempt.attemptId), null);
+    assert.equal(await pair.durable.readOpenOutcome(durableAttempt.attemptId), null);
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
+    assert.equal((await pair.memory.recordOutcome(memoryOutcome)).outcome, 'uncertain');
+    assert.equal((await pair.durable.recordOutcome(durableOutcome)).outcome, 'uncertain');
+
+    const memoryLookup = await pair.memory.readOpenOutcome(memoryAttempt.attemptId);
+    const durableLookup = await pair.durable.readOpenOutcome(durableAttempt.attemptId);
+    assert.ok(memoryLookup && durableLookup, 'both ports must return the uncertain open outcome lookup');
+    assert.deepEqual(durableLookup, memoryLookup, 'both ports must return identical uncertain open outcome lookups');
+
+    assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-open-001'), true);
+    assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-open-001'), true);
+    const memoryFence = await pair.memory.fenceAttemptRecipient(memoryClaim.claimId, executor);
+    const durableFence = await pair.durable.fenceAttemptRecipient(durableClaim.claimId, executor);
+    assertFenceParity(memoryFence, durableFence);
+
+    const task = await pair.durable.loadTask(context.taskId);
+    assert.ok(task && memoryFence && durableFence);
+    const snap = snapshotOf(pair);
+    const makeRecon = (outcome: typeof memoryOutcome, claim: typeof memoryClaim, attempt: typeof memoryAttempt, fence: typeof memoryFence) =>
+      createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, context, {
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: fence.recipientIdentity,
+        fencingGeneration: fence.fencingGeneration,
+        fencingProof: fence.proofRef,
+        adapterEvidenceRefs: fence.adapterEvidenceRefs,
+        evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: snap.controlVersion,
+      });
+    assert.equal((await pair.memory.reconcileUncertain(makeRecon(memoryOutcome, memoryClaim, memoryAttempt, memoryFence))).outcome, 'settled');
+    assert.equal((await pair.durable.reconcileUncertain(makeRecon(durableOutcome, durableClaim, durableAttempt, durableFence))).outcome, 'settled');
+    assert.equal(await pair.memory.readOpenOutcome(memoryAttempt.attemptId), null);
+    assert.equal(await pair.durable.readOpenOutcome(durableAttempt.attemptId), null);
+    assertParity(pair);
+  });
+});
+
+test('parity: readOpenOutcome returns identical observed-unsettled lookups until reconciled to settled', async () => {
+  const patchCtx = createTestRepositoryAdmissionContextV02();
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-parity-open-unsettled-'));
+  try {
+    const seed = createTestAdmissionTaskStateV02(patchCtx);
+    const memory = new MemoryStatePortV02({
+      initialTaskState: seed,
+      initialControlVersion: patchCtx.expectedControlVersion,
+      initialEpoch: patchCtx.expectedEpoch,
+      initialAuthorityRef: patchCtx.policyAuthorityRef,
+    });
+    const store = new DurableStore(baseDir);
+    await store.init();
+    const durable = new DurableStatePortV02({
+      store,
+      taskId: patchCtx.taskId,
+      initialControl: { controlVersion: patchCtx.expectedControlVersion, epoch: patchCtx.expectedEpoch, activeAuthorityRef: patchCtx.policyAuthorityRef },
+    });
+    await durable.transition(seed, 0);
+
+    const executor = createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest });
+    const memoryClaim = await memory.claim(patchCtx);
+    const durableClaim = await durable.claim(patchCtx);
+    const memoryAttempt = await memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await durable.beginAttempt(durableClaim.claimId, executor);
+
+    const rawStore = new StatePortStore(store, patchCtx.taskId);
+    const postBeginTask = await rawStore.readTask(patchCtx.taskId);
+    assert.ok(postBeginTask);
+    memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Repair' });
+    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Repair' });
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, patchCtx, { outcome: 'observed' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, patchCtx, { outcome: 'observed' });
+    const observedRev = memoryOutcome.observedResultRevisionDigest;
+    assert.ok(observedRev);
+    assert.deepEqual(await memory.recordOutcome(memoryOutcome), { outcome: 'recorded-unsettled', receiptId: memoryOutcome.receiptId });
+    assert.deepEqual(await durable.recordOutcome(durableOutcome), { outcome: 'recorded-unsettled', receiptId: durableOutcome.receiptId });
+
+    const memoryLookup = await memory.readOpenOutcome(memoryAttempt.attemptId);
+    const durableLookup = await durable.readOpenOutcome(durableAttempt.attemptId);
+    assert.ok(memoryLookup && durableLookup);
+    assert.equal(memoryLookup.status, 'observed-unsettled');
+    assert.deepEqual(durableLookup, memoryLookup, 'both ports must return identical observed-unsettled lookups');
+
+    memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
+    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
+    const controlVersion = memory.getJournalSnapshot().controlVersion;
+    assert.equal(
+      (
+        await memory.reconcileObservedOutcome(
+          createTestObservedReconciliationReceiptV02(memoryOutcome, memoryClaim, memoryAttempt, patchCtx, {
+            expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
+            expectedCurrentControlVersion: controlVersion,
+          }),
+        )
+      ).outcome,
+      'settled',
+    );
+    assert.equal(
+      (
+        await durable.reconcileObservedOutcome(
+          createTestObservedReconciliationReceiptV02(durableOutcome, durableClaim, durableAttempt, patchCtx, {
+            expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
+            expectedCurrentControlVersion: controlVersion,
+          }),
+        )
+      ).outcome,
+      'settled',
+    );
+    assert.equal(await memory.readOpenOutcome(memoryAttempt.attemptId), null);
+    assert.equal(await durable.readOpenOutcome(durableAttempt.attemptId), null);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 });

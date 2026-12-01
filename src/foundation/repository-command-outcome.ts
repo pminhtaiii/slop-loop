@@ -1,4 +1,4 @@
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, validateOpenOutcomeLookupV02 } from '../contracts/foundation/uc03.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, validateAttemptReconciliationReceiptV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type {
@@ -9,10 +9,11 @@ import type {
   ReconciliationResultV02,
   RepositoryActionOutcomeReceiptV02,
   RepositoryAdmissionContextV02,
+  StatePortV02,
 } from '../contracts/foundation/uc03/v02/ports.ts';
 import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type { StructuredExecutionResult, WorkspaceLease } from './docker-workspace.ts';
-import type { ControlledRepositoryToolsOptions, PatchRecoveryPreparationV02 } from './repository-types.ts';
+import type { ControlledRepositoryToolsOptions, PatchRecoveryPreparationV02, PatchRecoveryHandoffV02 } from './repository-types.ts';
 
 export interface NormalizedCommandResultV02 {
   readonly exitCode: number | null;
@@ -145,21 +146,25 @@ export function createCommandOutcomeReceipt(
   return validation.value;
 }
 
-interface PendingRepositoryOutcomeV02 {
-  readonly lease: WorkspaceLease;
+interface RecoveryTargetV02 {
   readonly context: RepositoryAdmissionContextV02;
   readonly claim: ClaimReceiptV02;
   readonly attempt: AttemptReceiptV02;
   readonly outcome: RepositoryActionOutcomeReceiptV02;
-  recovering: boolean;
   reconciliationReceipt?: AttemptReconciliationReceiptV02 | undefined;
   reconciledPatchRevision?: string;
   settledReceiptId?: string | undefined;
 }
 
+interface PendingRepositoryOutcomeV02 extends RecoveryTargetV02 {
+  readonly lease: WorkspaceLease;
+  recovering: boolean;
+}
+
 export class RepositoryOutcomeRecoveryV02 {
   private readonly options: ControlledRepositoryToolsOptions;
   private readonly pending = new Map<string, PendingRepositoryOutcomeV02>();
+  private readonly recoveringIds = new Set<string>();
 
   constructor(options: ControlledRepositoryToolsOptions) {
     this.options = options;
@@ -198,12 +203,13 @@ export class RepositoryOutcomeRecoveryV02 {
     }
   }
 
-  async recover(attemptId: string): Promise<ReconciliationResultV02> {
+  async recover(attemptId: string, operation?: 'apply-patch' | 'run-command'): Promise<ReconciliationResultV02> {
     const pending = this.pending.get(attemptId);
-    if (!pending) throw new Error('REPOSITORY_OUTCOME_RECOVERY_NOT_FOUND: No locally held repository outcome matches this attempt');
-    if (pending.recovering) throw new Error('REPOSITORY_OUTCOME_RECOVERY_IN_PROGRESS: Recovery is already running');
     const statePort = this.options.statePort;
     const handoff = this.options.patchRecoveryHandoff;
+    if (!pending) return await this.recoverFromOpenOutcome(attemptId, operation, statePort, handoff);
+    if (operation !== undefined && pending.outcome.repositoryOperation !== operation) throw notFoundRecoveryError(operation);
+    if (pending.recovering) throw new Error('REPOSITORY_OUTCOME_RECOVERY_IN_PROGRESS: Recovery is already running');
     if (!statePort || !handoff) throw new Error('REPOSITORY_OUTCOME_RECOVERY_REQUIRED: StatePortV02 and its UC-04 recovery handoff are required');
     pending.recovering = true;
     try {
@@ -211,47 +217,90 @@ export class RepositoryOutcomeRecoveryV02 {
         await this.finishSettlement(attemptId, pending);
         return { outcome: 'settled', receiptId: pending.settledReceiptId };
       }
-      let receipt = pending.reconciliationReceipt;
-      if (!receipt) {
-        const prepared = await handoff.prepare({
-          admission: pending.context,
-          claim: pending.claim,
-          attempt: pending.attempt,
-          outcome: pending.outcome,
-        });
-        validateRecoveryPreparation(prepared, pending);
-        receipt = prepared.receipt;
-        // A thrown owner reply is ambiguous: its journal may already have committed this exact receipt.
-        if (receipt.reconciliationKind === 'observed-unsettled') pending.reconciliationReceipt = receipt;
-      }
-      const needsRevision =
-        !!this.options.onSettledPatch &&
-        pending.outcome.repositoryOperation === 'apply-patch' &&
-        receipt.reconciliationKind === 'uncertain-attempt' &&
-        receipt.disposition === 'observed-and-accounted';
-      if (needsRevision) pending.reconciliationReceipt = receipt;
-      const result = validateReconciliationResult(
-        receipt.reconciliationKind === 'observed-unsettled' ? await statePort.reconcileObservedOutcome(receipt) : await statePort.reconcileUncertain(receipt, needsRevision),
-        receipt.reconciliationId,
-        needsRevision,
-      );
-      if (result.outcome === 'settled') {
-        if (result.observedRevisionDigest) pending.reconciledPatchRevision = result.observedRevisionDigest;
-        pending.settledReceiptId = result.receiptId;
-        await this.finishSettlement(attemptId, pending);
-      } else {
-        pending.reconciliationReceipt = undefined;
-      }
-      return result;
+      return await this.reconcileTarget(pending, statePort, handoff, async () => {
+        await pending.lease.release();
+        this.pending.delete(attemptId);
+      });
     } finally {
       pending.recovering = false;
     }
   }
 
-  private async finishSettlement(attemptId: string, pending: PendingRepositoryOutcomeV02): Promise<void> {
-    if (pending.reconciledPatchRevision || (pending.outcome.outcome === 'observed' && pending.outcome.repositoryOperation === 'apply-patch')) {
-      await this.mirrorSettledPatch(pending.reconciledPatchRevision ?? pending.outcome.observedResultRevisionDigest);
+  private async reconcileTarget(target: RecoveryTargetV02, statePort: StatePortV02, handoff: PatchRecoveryHandoffV02, onSettled?: () => Promise<void>): Promise<ReconciliationResultV02> {
+    let receipt = target.reconciliationReceipt;
+    if (!receipt) {
+      const prepared = await handoff.prepare({ admission: target.context, claim: target.claim, attempt: target.attempt, outcome: target.outcome });
+      validateRecoveryPreparation(prepared, target);
+      receipt = prepared.receipt;
+      // A thrown owner reply is ambiguous: its journal may already have committed this exact receipt.
+      if (receipt.reconciliationKind === 'observed-unsettled') target.reconciliationReceipt = receipt;
     }
+    const needsRevision =
+      !!this.options.onSettledPatch && target.outcome.repositoryOperation === 'apply-patch' && receipt.reconciliationKind === 'uncertain-attempt' && receipt.disposition === 'observed-and-accounted';
+    if (needsRevision) target.reconciliationReceipt = receipt;
+    const result = validateReconciliationResult(
+      receipt.reconciliationKind === 'observed-unsettled' ? await statePort.reconcileObservedOutcome(receipt) : await statePort.reconcileUncertain(receipt, needsRevision),
+      receipt.reconciliationId,
+      needsRevision,
+    );
+    if (result.outcome === 'settled') {
+      if (result.observedRevisionDigest) target.reconciledPatchRevision = result.observedRevisionDigest;
+      target.settledReceiptId = result.receiptId;
+      await this.mirrorTargetPatch(target);
+      if (onSettled) await onSettled();
+    } else {
+      target.reconciliationReceipt = undefined;
+    }
+    return result;
+  }
+
+  private async recoverFromOpenOutcome(
+    attemptId: string,
+    operation: 'apply-patch' | 'run-command' | undefined,
+    statePort: StatePortV02 | undefined,
+    handoff: PatchRecoveryHandoffV02 | undefined,
+  ): Promise<ReconciliationResultV02> {
+    if (this.recoveringIds.has(attemptId)) throw new Error('REPOSITORY_OUTCOME_RECOVERY_IN_PROGRESS: Recovery is already running');
+    if (!statePort?.readOpenOutcome) throw notFoundRecoveryError(operation);
+    if (!handoff) throw new Error('REPOSITORY_OUTCOME_RECOVERY_REQUIRED: StatePortV02 and its UC-04 recovery handoff are required');
+    this.recoveringIds.add(attemptId);
+    try {
+      const raw = await statePort.readOpenOutcome(attemptId);
+      const validated = raw
+        ? validateOpenOutcomeLookupV02(raw, {
+            expectedAttemptId: attemptId,
+            expectedSubjectKind: 'repository-action',
+            ...(operation !== undefined ? { expectedRepositoryOperation: operation } : {}),
+          })
+        : undefined;
+      if (!validated?.ok) throw notFoundRecoveryError(operation);
+      const target: RecoveryTargetV02 = {
+        context: validated.value.admission as RepositoryAdmissionContextV02,
+        claim: validated.value.claim,
+        attempt: validated.value.attempt,
+        outcome: validated.value.outcome as RepositoryActionOutcomeReceiptV02,
+      };
+      const manager = this.options.workspaceManager;
+      if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for repository recovery');
+      const lease = target.outcome.repositoryOperation === 'apply-patch' ? await manager.acquireWriteLease(target.context.workspaceId) : await manager.acquireReadLease(target.context.workspaceId);
+      try {
+        return await this.reconcileTarget(target, statePort, handoff);
+      } finally {
+        await lease.release();
+      }
+    } finally {
+      this.recoveringIds.delete(attemptId);
+    }
+  }
+
+  private async mirrorTargetPatch(target: RecoveryTargetV02): Promise<void> {
+    if (target.reconciledPatchRevision || (target.outcome.outcome === 'observed' && target.outcome.repositoryOperation === 'apply-patch')) {
+      await this.mirrorSettledPatch(target.reconciledPatchRevision ?? target.outcome.observedResultRevisionDigest);
+    }
+  }
+
+  private async finishSettlement(attemptId: string, pending: PendingRepositoryOutcomeV02): Promise<void> {
+    await this.mirrorTargetPatch(pending);
     await pending.lease.release();
     this.pending.delete(attemptId);
   }
@@ -305,39 +354,42 @@ export function validateReconciliationResult(input: unknown, receiptId: string, 
   return input as unknown as ReconciliationResultV02;
 }
 
-function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV02, pending: PendingRepositoryOutcomeV02): void {
+function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV02, target: RecoveryTargetV02): void {
   if (!prepared || typeof prepared !== 'object' || !prepared.receipt || !prepared.validationContext) {
     throw new Error('REPOSITORY_RECOVERY_EVIDENCE_INVALID: UC-04 recovery handoff returned incomplete evidence');
   }
-  const { receipt, validationContext } = prepared;
-  const expectedKind = pending.outcome.outcome === 'uncertain' ? 'uncertain-attempt' : 'observed-unsettled';
-  const trustedAttempt = validationContext?.trustedAttempt;
-  const trustedClaim = validationContext?.trustedClaim;
-  const trustedPredecessor = validationContext?.trustedPredecessor;
+  const { receipt, validationContext: vc } = prepared;
+  const { context, claim, attempt, outcome } = target;
+  const expectedKind = outcome.outcome === 'uncertain' ? 'uncertain-attempt' : 'observed-unsettled';
   if (
     receipt.reconciliationKind !== expectedKind ||
-    receipt.claimId !== pending.claim.claimId ||
-    receipt.attemptId !== pending.attempt.attemptId ||
-    receipt.predecessorReceiptId !== pending.outcome.receiptId ||
-    receipt.predecessorReceiptDigest !== pending.outcome.receiptDigest ||
+    receipt.claimId !== claim.claimId ||
+    receipt.attemptId !== attempt.attemptId ||
+    receipt.predecessorReceiptId !== outcome.receiptId ||
+    receipt.predecessorReceiptDigest !== outcome.receiptDigest ||
     receipt.subjectKind !== 'repository-action' ||
-    receipt.actionDigest !== pending.context.actionDigest ||
-    receipt.admissionDigest !== computeAdmissionDigest(pending.context) ||
-    computeCanonicalSha256(validationContext.trustedAdmission) !== computeCanonicalSha256(pending.context) ||
-    computeCanonicalSha256(validationContext.trustedClaim) !== computeCanonicalSha256(pending.claim) ||
-    computeCanonicalSha256(validationContext.trustedAttempt) !== computeCanonicalSha256(pending.attempt) ||
-    computeCanonicalSha256(validationContext.trustedPredecessor) !== computeCanonicalSha256(pending.outcome) ||
-    trustedClaim?.claimId !== pending.claim.claimId ||
-    trustedClaim.claimDigest !== pending.claim.claimDigest ||
-    trustedAttempt?.attemptId !== pending.attempt.attemptId ||
-    trustedAttempt.claimId !== pending.claim.claimId ||
-    trustedPredecessor?.receiptId !== pending.outcome.receiptId ||
-    trustedPredecessor.receiptDigest !== pending.outcome.receiptDigest
+    receipt.actionDigest !== context.actionDigest ||
+    receipt.admissionDigest !== computeAdmissionDigest(context) ||
+    computeCanonicalSha256(vc.trustedAdmission) !== computeCanonicalSha256(context) ||
+    computeCanonicalSha256(vc.trustedClaim) !== computeCanonicalSha256(claim) ||
+    computeCanonicalSha256(vc.trustedAttempt) !== computeCanonicalSha256(attempt) ||
+    computeCanonicalSha256(vc.trustedPredecessor) !== computeCanonicalSha256(outcome) ||
+    vc.trustedClaim?.claimId !== claim.claimId ||
+    vc.trustedClaim.claimDigest !== claim.claimDigest ||
+    vc.trustedAttempt?.attemptId !== attempt.attemptId ||
+    vc.trustedAttempt.claimId !== claim.claimId ||
+    vc.trustedPredecessor?.receiptId !== outcome.receiptId ||
+    vc.trustedPredecessor.receiptDigest !== outcome.receiptDigest
   ) {
     throw new Error('REPOSITORY_RECOVERY_BINDING_MISMATCH: UC-04 recovery facts do not match the held repository attempt');
   }
-  const validation = validateAttemptReconciliationReceiptV02(receipt, validationContext as AttemptReconciliationValidationContextV02);
+  const validation = validateAttemptReconciliationReceiptV02(receipt, vc as AttemptReconciliationValidationContextV02);
   if (!validation.ok) throw new Error(`INVALID_REPOSITORY_RECOVERY_RECEIPT: ${validation.errors.map(item => item.code).join(',')}`);
+}
+
+function notFoundRecoveryError(operation?: 'apply-patch' | 'run-command'): Error {
+  const code = operation === 'apply-patch' ? 'PATCH_RECOVERY_NOT_FOUND' : operation === 'run-command' ? 'COMMAND_RECOVERY_NOT_FOUND' : 'REPOSITORY_OUTCOME_RECOVERY_NOT_FOUND';
+  return new Error(`${code}: No open or locally held repository outcome matches this attempt`);
 }
 
 function isPlainRecord(input: unknown): input is Record<string, unknown> {

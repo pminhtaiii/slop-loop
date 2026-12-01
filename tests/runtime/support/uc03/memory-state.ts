@@ -26,6 +26,7 @@ import {
   type RecordVerificationApprovalResultV02,
   type SettledPatchAncestryRequestV02,
   type SettledPatchAncestryV02,
+  type OpenOutcomeLookupV02,
   type ProviderUsage,
   type ReservationBundle,
   type ReservationBundleItem,
@@ -47,6 +48,7 @@ import {
   validateAttemptReconciliationReceiptV02,
   validateClaimClosureReceiptV02,
   validateApprovalBinding,
+  validateOpenOutcomeLookupV02,
   validateRepositoryAdmissionV02,
   validateRepositoryExecutionReceiptV02,
   isVerificationApprovalContextV02,
@@ -1791,6 +1793,40 @@ export class MemoryStatePortV02 implements StatePortV02 {
       }
       return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
     });
+  }
+
+  async readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    if (this.neutral || typeof attemptId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(attemptId) || attemptId.includes('..')) {
+      return null;
+    }
+    const attempt = this.attempts.get(attemptId);
+    const claim = attempt ? this.claims.get(attempt.claimId) : undefined;
+    const outcome = attempt?.outcomeReceiptId ? this.outcomeReceipts.get(attempt.outcomeReceiptId) : undefined;
+    if (
+      !attempt ||
+      !claim ||
+      !outcome ||
+      (attempt.status !== 'observed-unsettled' && attempt.status !== 'uncertain') ||
+      claim.status !== attempt.status ||
+      claim.attemptId !== attemptId ||
+      attempt.outcomeReceiptId !== outcome.receiptId
+    ) {
+      return null;
+    }
+    const validated = validateOpenOutcomeLookupV02(
+      {
+        status: attempt.status,
+        admission: claim.context,
+        claim: claim.receipt,
+        attempt: attempt.receipt,
+        outcome,
+      },
+      {
+        expectedAttemptId: attemptId,
+        currentControlVersion: this.currentControlVersion,
+      },
+    );
+    return validated.ok ? (JSON.parse(JSON.stringify(validated.value)) as OpenOutcomeLookupV02) : null;
   }
 
   private async recordVerificationApprovalCore(request: RecordVerificationApprovalRequestV02): Promise<RecordVerificationApprovalResultV02> {

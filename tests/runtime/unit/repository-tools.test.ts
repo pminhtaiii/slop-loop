@@ -3148,6 +3148,261 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
     });
   });
 
+  describe('Fresh-receiver open-outcome lookup recovery (T066 D2)', () => {
+    it('recovers uncertain and observed-unsettled patch attempts from a fresh receiver with mirror sync, cross-op rejection, and idempotency', async () => {
+      const patch = await createJournalBackedPatchHarness('act-fresh-patch-uncertain');
+      const observedRev = computeCanonicalSha256('fresh-patch-observed-rev');
+      const uncertainTools = new ControlledRepositoryTools({
+        guardCapability: guard,
+        fsPort,
+        limits: defaultLimits,
+        statePort: patch.journal,
+        workspaceManager: patch.manager,
+        adapterIdentity: 'fresh-patch-orig',
+        processIncarnation: 'inc-fresh-orig',
+        fencingGeneration: 1,
+        patchRecoveryHandoff: createJournalBackedRecoveryHandoff(patch.journal),
+        attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+        unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+        patchReceiver: async () => {
+          throw new Error('receiver crashed during uncertain patch');
+        },
+      });
+      await assert.rejects(() => uncertainTools.applyPatch(patch.patch, patch.context), /PATCH_OUTCOME_PENDING/);
+      const attemptId = patch.attempts[0]?.attemptId;
+      assert.ok(attemptId);
+
+      // Fresh workspace manager + fresh receiver sharing only the journal
+      const { manager: freshManager } = await createWorkspaceManager();
+      let freshReadAcquire = 0;
+      let freshWriteAcquire = 0;
+      let freshWriteRelease = 0;
+      const origRead = freshManager.acquireReadLease.bind(freshManager);
+      const origWrite = freshManager.acquireWriteLease.bind(freshManager);
+      freshManager.acquireReadLease = async (wsId, rev) => {
+        freshReadAcquire += 1;
+        return origRead(wsId, rev);
+      };
+      freshManager.acquireWriteLease = async (wsId, rev) => {
+        freshWriteAcquire += 1;
+        const lease = await origWrite(wsId, rev);
+        const rel = lease.release.bind(lease);
+        lease.release = async () => {
+          freshWriteRelease += 1;
+          await rel();
+        };
+        return lease;
+      };
+
+      const mirrored: string[] = [];
+      const freshTools = new ControlledRepositoryTools({
+        guardCapability: guard,
+        fsPort,
+        limits: defaultLimits,
+        statePort: patch.journal,
+        workspaceManager: freshManager,
+        onSettledPatch: async revision => {
+          mirrored.push(revision);
+        },
+        adapterIdentity: 'fresh-patch-restarted',
+        processIncarnation: 'inc-fresh-restarted',
+        fencingGeneration: 2,
+        patchRecoveryHandoff: {
+          async prepare(input) {
+            if (input.outcome.outcome === 'observed') {
+              const task = await patch.journal.loadTask(input.admission.taskId);
+              assert.ok(task);
+              const rec = createTestObservedReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+                expectedCurrentTaskStateVersion: task.stateVersion,
+                expectedCurrentControlVersion: patch.journal.getJournalSnapshot().controlVersion,
+              });
+              return { receipt: rec, validationContext: createTestReconciliationValidationContextV02(rec, input.outcome, input.claim, input.attempt, input.admission) };
+            }
+            assert.equal(await patch.journal.setTaskControl(input.admission.taskId, 'paused', `pause-fresh-${input.attempt.attemptId}`), true);
+            const fence = await patch.journal.fenceAttemptRecipient(input.claim.claimId, input.attempt.executorIdentity);
+            assert.ok(fence);
+            const accountingEvidenceRefs = [{ reference: `acc-${input.attempt.attemptId}`, digest: computeCanonicalSha256(`acc-${input.attempt.attemptId}`) }];
+            const effectEvidenceRef = {
+              reference: `eff-${input.attempt.attemptId}`,
+              digest: computeCanonicalSha256({
+                schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+                predecessorReceiptId: input.outcome.receiptId,
+                observedRevisionDigest: observedRev,
+                invalidatedEvidence: [],
+                accountingEvidenceRefs,
+              }),
+            };
+            assert.equal(
+              await patch.journal.publishRecoveryEvidence({
+                predecessorReceiptId: input.outcome.receiptId,
+                effectEvidenceRef,
+                accountingEvidenceRefs,
+                observedRevisionDigest: observedRev,
+                invalidatedEvidence: [],
+              }),
+              true,
+            );
+            const task = await patch.journal.loadTask(input.admission.taskId);
+            assert.ok(task);
+            const rec = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+              disposition: 'observed-and-accounted',
+              effectEvidenceRef,
+              accountingEvidenceRefs,
+              evidenceRefs: [effectEvidenceRef, ...accountingEvidenceRefs],
+              expectedCurrentTaskStateVersion: task.stateVersion,
+              expectedCurrentControlVersion: patch.journal.getJournalSnapshot().controlVersion,
+            });
+            return { receipt: rec, validationContext: createTestReconciliationValidationContextV02(rec, input.outcome, input.claim, input.attempt, input.admission) };
+          },
+        },
+        attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+        unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+      });
+
+      // Cross-operation lookup must fail before acquiring any lease.
+      await assert.rejects(() => freshTools.recoverCommandOutcome(attemptId), /COMMAND_RECOVERY_NOT_FOUND/);
+      assert.equal(freshReadAcquire, 0);
+      assert.equal(freshWriteAcquire, 0);
+
+      const res = await freshTools.recoverPatchOutcome(attemptId);
+      assert.equal(res.outcome, 'settled');
+      assert.deepEqual(mirrored, [observedRev], 'Fresh uncertain observed-and-accounted recovery must mirror settled revision');
+      assert.equal(freshWriteAcquire, 1);
+      assert.equal(freshWriteRelease, 1);
+      assert.equal(freshManager.hasActiveWriterLease('ws-test-1'), false);
+      assert.equal(patch.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+      assert.equal((await patch.journal.loadTask(patch.context.taskId))?.repositoryRevisionDigest, observedRev);
+      await assert.rejects(() => freshTools.recoverPatchOutcome(attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'Settled lookup is rejected on replay');
+
+      // Observed-unsettled patch recovery from a second fresh receiver.
+      const patch2 = await createJournalBackedPatchHarness('act-fresh-patch-unsettled');
+      const unsettledTools = new ControlledRepositoryTools({
+        guardCapability: guard,
+        fsPort,
+        limits: defaultLimits,
+        statePort: patch2.journal,
+        workspaceManager: patch2.manager,
+        adapterIdentity: 'fresh-patch-obs-orig',
+        processIncarnation: 'inc-fresh-obs-orig',
+        fencingGeneration: 1,
+        patchRecoveryHandoff: createJournalBackedRecoveryHandoff(patch2.journal),
+        attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+        unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+        patchReceiver: async () => {
+          fsPort.setRevision(observedRev);
+          patch2.manager.setCanonicalRevision('ws-test-1', observedRev);
+          const curTask = await patch2.journal.loadTask(patch2.context.taskId);
+          assert.ok(curTask);
+          patch2.journal.getUnderlying().internalSetTask({ ...curTask, node: 'Repair' });
+          return { applied: true, newRevisionDigest: observedRev };
+        },
+      });
+      await assert.rejects(() => unsettledTools.applyPatch(patch2.patch, patch2.context), /PATCH_OUTCOME_PENDING/);
+      const obsAttemptId = patch2.attempts[0]?.attemptId;
+      assert.ok(obsAttemptId);
+      assert.equal(patch2.journal.getJournalSnapshot().attempts[0]?.status, 'observed-unsettled');
+
+      const { manager: freshManager2 } = await createWorkspaceManager();
+      const heldTask = await patch2.journal.loadTask(patch2.context.taskId);
+      assert.ok(heldTask);
+      patch2.journal.getUnderlying().internalSetTask({ ...heldTask, node: 'Patch', repositoryRevisionDigest: observedRev });
+      const mirrored2: string[] = [];
+      const freshTools2 = new ControlledRepositoryTools({
+        guardCapability: guard,
+        fsPort,
+        limits: defaultLimits,
+        statePort: patch2.journal,
+        workspaceManager: freshManager2,
+        onSettledPatch: async rev => {
+          mirrored2.push(rev);
+        },
+        adapterIdentity: 'fresh-patch-obs-restarted',
+        processIncarnation: 'inc-fresh-obs-restarted',
+        fencingGeneration: 2,
+        patchRecoveryHandoff: {
+          async prepare(input) {
+            const task = await patch2.journal.loadTask(input.admission.taskId);
+            assert.ok(task);
+            const rec = createTestObservedReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+              expectedCurrentTaskStateVersion: task.stateVersion,
+              expectedCurrentControlVersion: patch2.journal.getJournalSnapshot().controlVersion,
+            });
+            return { receipt: rec, validationContext: createTestReconciliationValidationContextV02(rec, input.outcome, input.claim, input.attempt, input.admission) };
+          },
+        },
+        attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+        unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+      });
+      const settled2 = await freshTools2.recoverPatchOutcome(obsAttemptId);
+      assert.equal(settled2.outcome, 'settled');
+      assert.deepEqual(mirrored2, [observedRev]);
+      assert.equal(freshManager2.hasActiveWriterLease('ws-test-1'), false);
+      assert.equal(patch2.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+      await assert.rejects(() => freshTools2.recoverPatchOutcome(obsAttemptId), /PATCH_RECOVERY_NOT_FOUND/);
+    });
+
+    it('recovers an uncertain command attempt from a fresh receiver with read lease cleanup, cross-op rejection, and idempotency', async () => {
+      const command = await createJournalBackedCommandHarness('act-fresh-command-uncertain', true);
+      command.controller.executionFailure = new Error('command runner crashed mid-reply');
+      await assert.rejects(() => command.tools.runCommand(command.action, command.context), /COMMAND_OUTCOME_PENDING/);
+      const attemptId = command.attempts[0]?.attemptId;
+      assert.ok(attemptId);
+      assert.equal(command.journal.getJournalSnapshot().attempts[0]?.status, 'uncertain');
+
+      const { manager: freshManager } = await createWorkspaceManager();
+      let readAcquires = 0;
+      let readReleases = 0;
+      let writeAcquires = 0;
+      const origRead = freshManager.acquireReadLease.bind(freshManager);
+      const origWrite = freshManager.acquireWriteLease.bind(freshManager);
+      freshManager.acquireReadLease = async (wsId, rev) => {
+        readAcquires += 1;
+        const lease = await origRead(wsId, rev);
+        const rel = lease.release.bind(lease);
+        lease.release = async () => {
+          readReleases += 1;
+          await rel();
+        };
+        return lease;
+      };
+      freshManager.acquireWriteLease = async (wsId, rev) => {
+        writeAcquires += 1;
+        return origWrite(wsId, rev);
+      };
+
+      const freshTools = new ControlledRepositoryTools({
+        guardCapability: guard,
+        fsPort,
+        limits: defaultLimits,
+        statePort: command.journal,
+        workspaceManager: freshManager,
+        adapterIdentity: 'fresh-cmd-restarted',
+        processIncarnation: 'inc-fresh-cmd-restarted',
+        fencingGeneration: 2,
+        patchRecoveryHandoff: createJournalBackedRecoveryHandoff(command.journal),
+        attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+        unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+      });
+
+      // Cross-operation rejection before any lease acquisition.
+      await assert.rejects(() => freshTools.recoverPatchOutcome(attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+      assert.equal(readAcquires, 0);
+      assert.equal(writeAcquires, 0);
+
+      const settled = await freshTools.recoverCommandOutcome(attemptId);
+      assert.equal(settled.outcome, 'settled');
+      assert.equal(readAcquires, 1);
+      assert.equal(readReleases, 1);
+      assert.equal(writeAcquires, 0);
+      assert.equal(command.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+      assert.equal(command.journal.getJournalSnapshot().activeClaimId, null);
+      await assert.rejects(() => freshTools.recoverCommandOutcome(attemptId), /COMMAND_RECOVERY_NOT_FOUND/);
+      // Subsequent write lease succeeds immediately because the transient read lease was released.
+      const writer = await freshManager.acquireWriteLease('ws-test-1', canonicalRev);
+      await writer.release();
+    });
+  });
+
   describe('Positive execution through controller boundary & exact attempt identity forwarding', () => {
     it('runCommand: acquires workspace read lease, calls beginAttempt once, and dispatches to controller spy', async () => {
       const controller = new RepositoryTestDockerController();

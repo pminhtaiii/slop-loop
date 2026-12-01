@@ -329,9 +329,8 @@ export class RepositoryCommandReceiver {
     };
   }
 
-  async recoverCommandOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    if (!this.outcomeRecovery.hasPending(attemptId)) throw new Error('COMMAND_RECOVERY_NOT_FOUND: No locally held command outcome matches this attempt');
-    return await this.outcomeRecovery.recover(attemptId);
+  recoverCommandOutcome(attemptId: string): Promise<ReconciliationResultV02> {
+    return this.outcomeRecovery.recover(attemptId, 'run-command');
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {

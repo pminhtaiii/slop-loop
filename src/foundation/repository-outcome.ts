@@ -176,9 +176,8 @@ export class RepositoryPatchReceiver {
     return this.claimLifecycle.recoverUnattemptedClaim(claimId);
   }
 
-  async recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    if (!this.outcomeRecovery.hasPending(attemptId)) throw new Error('PATCH_RECOVERY_NOT_FOUND: No locally held patch outcome matches this attempt');
-    return await this.outcomeRecovery.recover(attemptId);
+  recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
+    return this.outcomeRecovery.recover(attemptId, 'apply-patch');
   }
 
   hasPendingAttemptStart(recoveryId: string): boolean {
