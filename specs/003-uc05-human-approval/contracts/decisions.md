@@ -2,6 +2,8 @@
 
 ## Authorization history
 
+- On 2026-12-01 (Asia/Saigon), the UC-05 owner explicitly instructed "tôi toàn quyền cho bạn chạy, bạn hãy hoàn thành hết các gate của uc05". This authorizes work and execution toward the existing T020–T022 acceptance criteria, including verified prerequisite repairs and contributor publication. It does not itself provide a runnable host, select an unrecorded production profile, attest to another owner's delivery, or establish passing real/restart evidence. Existing canonical contracts and mandatory isolation remain applicable. Current source must be rechecked rather than treating the 2026-11-12 blocker inventory as current.
+
 - On 2026-10-19 (Asia/Saigon), the current user stated they own UC-05 and asked for its specs. They selected `spec.md` and checklist first; the initial draft was written on `feat/023-uc05-human-approval-spec`.
 - The user then said "ok rồi viết full specs đi", authorizing this complete planning package. This accepts moving on from the requirements draft; it does not establish approval of newly proposed shared APIs, production configuration, runtime implementation, commits, remote publication or merge.
 - On 2026-10-19 (Asia/Saigon), the user instructed "bạn hãy code phase 1 cho UC05 đi". This explicitly authorizes Phase 1 / T001 setup and agreement work. Phase 1 contains no runtime implementation task. It does not release Phase 2 T002–T004, later phases, or real execution, and it does not attest that Tai or Thanh Tan accepted the proposed companion contract.
@@ -169,7 +171,25 @@ Both findings belong to the UC-04 adapter handoff. The reproduction uses the act
 
 The achievable local regression checks pass. No additional real/profile/restart gate can be closed from this evidence: T020–T022 stay unchecked, all 104 required real/restart vectors remain not-run, and full UC-05 acceptance remains unverified. Runtime source, canonical contracts and external owner task statuses are unchanged.
 
+## Gate completion preflight (2026-12-01)
+
+The user separately authorized completing all UC-05 gates. The private development revision `dc081b985c3b8c3db2bb20608529b3d3aebe08c3` and public development revision `0e85a4c5f8d2c69fd1d0806cedb0c0edc69c003c` have the same source tree (`52cc2f4a1ea6d5707d8b34af187829bcbdd9deb1`). Work continues on `feat/uc05-real-acceptance` from the public base, preserving private history and the previous UC-06 branch.
+
+The 2026-11-12 receipt/mapping blockers are resolved in this source: missing requests return `invalid/unknown-decision`, committed pending creation carries `pending` and its event ID, and initial control reads the durable task mapping. The focused UC-03 approval integration, durable approval adapter and real-provenance tests pass 46/46. Real journal acceptance also exists; the historical mock-only inventory must not be reused as a current blocker.
+
+Independent merger `/root/uc05_gate_merger` verified **UC05-MERGE-C06-001** through the actual approval service and the production `createStateReadFence` over the same durable store. After pending creation, approval control is `waiting` at version/epoch 2, while the read owner still observes `runnable` at version/epoch 1 and returns a non-null fence receipt. A separate coordinator assertion against the public pending-store/read-fence APIs also fails behaviorally. These checks invoke no repository effect and establish the read-admission defect; they do not claim an unexecuted provider/claim exploit. The approval adapter and v0.2 journal currently write/read separate control heads. Repair must preserve the agreed shared pause/claim serialization, immutable decisions and restart accounting; patching an output label does not satisfy C06.
+
+The current host has no Docker executable in Windows or its installed WSL Ubuntu, and no `UC03_REAL_TIER_PROFILE` is configured. The existing real approval probe therefore lacks a runnable approved host/profile. T020 remains failed/incomplete, T021 retains its T020 dependency, and T022 has no complete two-run real/restart catalog. All 104 required real/restart vectors remain not-run. Authorization does not replace these execution prerequisites.
+
+Reproducers, exact command output and the merger's prerequisite verdict are retained under the ignored `.agent-work/2026-12-01/uc05-final-gates/` session. This preflight is not acceptance of a repair or completion of any unchecked task.
+
 ## Agreed design register
+
+### T020 local prerequisite repair scope (2026-12-01)
+
+The user's renewed instruction to perform remaining local UC-05 work releases the verified C06 prerequisite repair within T020. Approved repair paths additionally include `src/persistence/adapters/approval-store-adapter.ts`, `src/persistence/adapters/approval-types.ts`, and `src/persistence/adapters/approval-journal-control.ts`; `tests/runtime/approvals/integration.test.ts` owns the behavioral regressions. This is coordinator implementation under the user's delegated authority, not an independent UC-04 owner attestation. Canonical wire schemas, ApprovalPort signatures and acceptance criteria remain unchanged.
+
+For a real adapter bound to a persisted v0.2 task, approval mutations must serialize against the same `uc03v02-<taskId>` lock as journal claims. The synchronous approval adapter may attempt that existing file lock once and refuse if busy; it must not block the event loop waiting for an asynchronous holder or steal a live lock. Persist a shared non-runnable head before acknowledging a pending request. Partial or uncertain persistence retains the shared hold. Decision/direction release must match the exact approval-owned hold, preserve unrelated holds and outstanding claims, and never derive new consent from recovery. Mock and unbound legacy behavior retain their existing contract. Independent verification must exercise actual store/service and read-owner boundaries, refusal without forbidden effects, contention and release ownership. These focused checks do not close full T020, the real executor gate or T021/T022.
 
 | ID | Proposal | Scope / approval state |
 |---|---|---|
