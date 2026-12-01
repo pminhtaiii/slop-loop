@@ -9,6 +9,7 @@ import type { StatePortStore } from './state-port-v02-storage.ts';
 import { equal } from './state-port-v02-admission.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from './state-port-v02-types.ts';
+import { authorityRefV02 } from '../../approvals/control-v02.ts';
 
 export interface StagedCompletionBinding {
   readonly candidateDigest?: string | undefined;
@@ -58,6 +59,14 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   const prior = await store.readTask(state.taskId);
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
+    const controlPath = store.statePath(state.taskId, 'control.json');
+    const persistedControl = await store.readText(controlPath);
+    if (persistedControl !== null) await store.readControl(state.taskId, DEFAULT_CONTROL);
+    else if (options.controlSeed?.activeAuthorityRef !== null && options.controlSeed?.activeAuthorityRef !== undefined) {
+      if (!authorityRefV02(options.controlSeed.activeAuthorityRef)) throw new Error('Invalid initial control authority');
+      // Persist the host's explicit authority before task visibility; default seeds grant no authority.
+      await store.writeControl(state.taskId, options.controlSeed);
+    }
     const ledgers = structuredClone(state.budgetLedgers ?? []);
     const saved: TaskState = { ...state, budgetLedgers: ledgers };
     await store.writeTask(state.taskId, saved);

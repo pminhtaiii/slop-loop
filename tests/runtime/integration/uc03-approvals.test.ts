@@ -40,6 +40,7 @@ import { createAwaitPlanNode } from '../../../src/uc03/graph.ts';
 import type { UC03GraphPorts } from '../../../src/uc03/graph-types.ts';
 import type { UC03GraphNode, UC03GraphState } from '../../../src/uc03/graph-state.ts';
 import { FakeRepositoryPort } from '../support/uc03/fake-repository.ts';
+import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 
 const TASK_ID = 'task-t052';
 const RUN_ID = 'run-t052';
@@ -533,6 +534,8 @@ function admissionContextFor(
   action: ApplyPatchAction | RunCommandAction,
   plan: { readonly decisionId: string; readonly bindingDigest: string },
 ): Record<string, unknown> {
+  const owner = journalSnapshotV02(d.statePort.getJournalSnapshot(TASK_ID));
+  assert.ok(owner);
   const common = {
     schemaVersion: '0.2.0',
     subjectKind: 'repository-action',
@@ -540,8 +543,8 @@ function admissionContextFor(
     taskStateSchemaVersion: '0.2.0',
     expectedTaskStateVersion: state.stateVersion,
     controlSchemaVersion: '0.2.0',
-    expectedControlVersion: 1,
-    expectedEpoch: 1,
+    expectedControlVersion: owner.controlVersion,
+    expectedEpoch: owner.epoch,
     taskId: TASK_ID,
     runId: RUN_ID,
     workspaceId: WORKSPACE_ID,
