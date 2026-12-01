@@ -135,8 +135,10 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
   // fixed identity (the host default when none is given); no decision is ever fabricated.
   const operator = options.operator ?? HOST_OPERATOR;
   const store = new DurableStore(join(stateRoot, 'store'));
-  const statePort = new DurableStatePortV02({ store });
   const baselineStore = createBaselineEvidenceStore({ store });
+  // Decision 3: the settlement reads the baseline store's repositorySnapshotDigest. No review store
+  // is built in this composition, so review-bound refs have no store here and are retained.
+  const statePort = new DurableStatePortV02({ store, evidenceStores: { baseline: baselineStore } });
   const baselineEvidence = createBaselineEvidenceAdapter(baselineStore);
   const journal = createJournalOperationLookup(statePort);
   const recoveryGate = createRecoveryGate({ lookupOperation: ref => journal.lookupOperation(ref), lookupWrite: ref => baselineStore.lookupWrite(ref) });
@@ -176,6 +178,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
     const taskStatePort = new DurableStatePortV02({
       store,
       taskId: binding.taskId,
+      evidenceStores: { baseline: baselineStore },
       approvalStorageDir: join(stateRoot, 'approvals'),
       trustedOperator: operator,
       ...(binding.authorityRef === undefined ? {} : { initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable' as const, activeAuthorityRef: binding.authorityRef } }),

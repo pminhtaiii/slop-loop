@@ -43,6 +43,7 @@ import { CONTROL_MODES, DEFAULT_CONTROL } from './state-port-v02-types.ts';
 import * as claims from './state-port-v02-claims.ts';
 import * as reconcile from './state-port-v02-reconcile.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
+import type { EvidenceRevisionStoresV02 } from './state-port-v02-evidence-revisions.ts';
 import * as control from './state-port-v02-control.ts';
 import * as journal from './state-port-v02-journal.ts';
 import * as tasks from './state-port-v02-task.ts';
@@ -83,6 +84,11 @@ export interface DurableStatePortV02Options {
    * no persisted resolution is ever treated as a human approval.
    */
   readonly trustedOperator?: TrustedOperatorIdentity | undefined;
+  /**
+   * Decision 3: the existing owner evidence stores, read-only. Absent, settlement removes nothing
+   * and the recorded empty named set is unchanged.
+   */
+  readonly evidenceStores?: EvidenceRevisionStoresV02 | undefined;
 }
 
 /** Durable UC-03 v0.2 state port. Missing optional methods fail closed by absence. */
@@ -97,11 +103,13 @@ export class DurableStatePortV02 implements StatePortV02 {
   private readonly taskOptions: tasks.TaskOperationOptions;
   private readonly executionProfile: ExecutionProfileSourceV02 | undefined;
   private readonly verificationAuthority: DurableVerificationAuthority;
+  private readonly evidenceStores: EvidenceRevisionStoresV02 | undefined;
 
   constructor(options: DurableStatePortV02Options) {
     this.provenance = options.provenance ?? 'real';
     if (this.provenance !== 'real' && this.provenance !== 'mock') throw new Error('Invalid state port provenance');
     this.store = options.store;
+    this.evidenceStores = options.evidenceStores;
     this.statePort = new StatePortStore(options.store, options.taskId);
     this.boundTaskId = options.taskId;
     this.executionProfile = options.executionProfile;
@@ -171,15 +179,15 @@ export class DurableStatePortV02 implements StatePortV02 {
   }
 
   recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
-    return claims.recordOutcome(this.statePort, receipt);
+    return claims.recordOutcome(this.statePort, receipt, this.evidenceStores);
   }
 
   reconcileObservedOutcome(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
-    return reconcile.reconcileObservedOutcome(this.statePort, receipt);
+    return reconcile.reconcileObservedOutcome(this.statePort, receipt, this.evidenceStores);
   }
 
   reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
-    return reconcile.reconcileUncertain(this.statePort, receipt, includePatchRevision);
+    return reconcile.reconcileUncertain(this.statePort, receipt, includePatchRevision, this.evidenceStores);
   }
 
   closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02> {

@@ -43,6 +43,8 @@ import {
   validExecutorIdentity,
 } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
+import { derivedInvalidatedEvidence } from './state-port-v02-evidence-revisions.ts';
+import type { EvidenceRevisionStoresV02 } from './state-port-v02-evidence-revisions.ts';
 import { providerSpecs, replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
 
 export interface ClaimOperationOptions {
@@ -236,7 +238,7 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
   });
 }
 
-export async function recordOutcome(store: StatePortStore, receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
+export async function recordOutcome(store: StatePortStore, receipt: AttemptOutcomeReceiptV02, evidenceStores?: EvidenceRevisionStoresV02): Promise<OutcomeRecordResultV02> {
   let snapshot: AttemptOutcomeReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -301,7 +303,11 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       } else if (isRepositoryPatch(claimRecord.context)) {
         if (!snapshot.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         const settledTask = replaceLedgers(task, stagedLedgers);
-        nextTask = observedPatchTaskState(settledTask, snapshot.proposedEffects.invalidatedEvidence, snapshot.observedResultRevisionDigest, repairPatch, settledTask.budgetLedgers ?? []);
+        // Decision 3: the claim snapshot is the revision this attempt was admitted against, so it is
+        // the superseded one even after a staged conflict.
+        const derived = await derivedInvalidatedEvidence(evidenceStores, settledTask, claimRecord.taskSnapshot.repositoryRevisionDigest, snapshot.observedResultRevisionDigest);
+        const invalidated = [...snapshot.proposedEffects.invalidatedEvidence, ...derived];
+        nextTask = observedPatchTaskState(settledTask, invalidated, snapshot.observedResultRevisionDigest, repairPatch, settledTask.budgetLedgers ?? []);
         if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       }
     }

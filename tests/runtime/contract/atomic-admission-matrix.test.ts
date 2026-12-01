@@ -33,8 +33,9 @@
  * surfaces this matrix cannot assert because they are UC-04's decision, not a T066 test change:
  *   - R3 L46 (resolved by owner decision 2, 2026-11-30): `StatePortV02.readOpenOutcome` reloads the
  *     open claim, admission, attempt and stored outcome. Case 11 now recovers from a fresh receiver.
- *   - BLOCKED R3 L47: no trusted source for named-patch invalidatedEvidence refs/digests. The receiver
- *     hardcodes `invalidatedEvidence: []`; this matrix asserts that exact empty set, never a named set.
+ *   - R3 L47 (specified by owner decision 3, revised 2026-12-01): the receiver still sends an empty
+ *     `invalidatedEvidence`; the state port derives invalidation at settlement from the baseline and
+ *     review evidence stores. Cases 10/18 seed those stores and assert the stored set that changes.
  *   - BLOCKED R3 L48: no public `dispatched` transition/fencing surface on StatePortV02. Cases 7/14/15
  *     observe `attempting` (the exposed status) and never assert a `dispatched` state.
  *   - BLOCKED R3 L49 (Cases 10, 18): no public boundary can produce the same-version semantic conflict
@@ -86,6 +87,13 @@ import { runApprovalCliV02 } from '../../../src/approvals/cli.ts';
 import { UC05_APPROVAL_SCHEMA_VERSION_V02, computeDispatchClaimDigestV02, validateDispatchClaimV02, type DispatchClaimV02 } from '../../../src/contracts/approvals/contracts.ts';
 import type { AttemptReconciliationReceiptV02, PolicyAuthorityRefV02 } from '../../../src/contracts/foundation/uc03/v02/ports.ts';
 import { MemoryStatePortV02, isNeutralClaimReceiptV02, isNeutralAttemptReceiptV02, isNeutralOutcomeRecordResultV02 } from '../support/uc03/memory-state.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import { createBaselineEvidenceStore, type BaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
+import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
+import type { EvidenceRevisionStoresV02 } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
 import {
   createTestAdmissionTaskStateV02,
   createTestAdmissionTransitionContextsV02,
@@ -103,6 +111,8 @@ import {
   createTestAction,
   createTestDiagnosticPatchAdmissionContextV02,
   createTestClaimClosureReceiptV02,
+  createTestBaselineEvidenceCandidateV02,
+  createTestReviewObservationV02,
 } from '../support/uc03/state-fixtures.ts';
 import { FakeRepositoryPort } from '../support/uc03/fake-repository.ts';
 import { createRecoveryScenario, recoveryProfile } from '../support/uc05/mock-recovery.ts';
@@ -160,8 +170,54 @@ function publicationAfter(context: RepositoryAdmissionContextV02): PolicyAuthori
   };
 }
 
-function createJournal(context: RepositoryAdmissionContextV02, options?: { readonly neutral?: boolean }): MemoryStatePortV02 {
-  const initialTaskState = createTestAdmissionTaskStateV02(context);
+interface SeededEvidenceStores {
+  readonly dir: string;
+  readonly stores: EvidenceRevisionStoresV02;
+  /** Every seeded reference, the refs bound to the superseded revision, and the set after settlement. */
+  readonly seededRefs: readonly string[];
+  readonly staleRefs: readonly string[];
+  readonly settledRefs: readonly string[];
+}
+
+/**
+ * Decision 3 seeding: one baseline record and one review observation at the superseded revision, one
+ * review observation at the resulting revision, and a reference neither store binds. The references
+ * are the stores' own ids, so the port reads a real binding rather than parsing a digest from text.
+ */
+async function seedEvidenceStores(context: RepositoryAdmissionContextV02): Promise<SeededEvidenceStores> {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-matrix-evidence-'));
+  const store = new DurableStore(dir);
+  await store.init();
+  const baseline: BaselineEvidenceStore = createBaselineEvidenceStore({ store });
+  const review = new DurableReviewEvidenceStore(dir);
+  const task = createTestAdmissionTaskStateV02(context);
+  const outcome = await baseline.persist({
+    content: createTestBaselineEvidenceCandidateV02(task, context.canonicalRevision),
+    contentDigest: computeCanonicalSha256(createTestBaselineEvidenceCandidateV02(task, context.canonicalRevision)),
+  });
+  assert.equal(outcome.outcome, 'durable', 'the seeded baseline must be committed');
+  if (outcome.outcome !== 'durable') throw new Error('unreachable');
+  const resultRevision = computeCanonicalSha256({ baseRevision: context.canonicalRevision, actionDigest: context.actionDigest });
+  for (const observation of [
+    createTestReviewObservationV02(task, 'review-receipt-stale-010', context.canonicalRevision),
+    createTestReviewObservationV02(task, 'review-receipt-current-010', resultRevision),
+  ]) {
+    const acked = await review.persistObservation({
+      observation,
+      observationDigest: computeCanonicalSha256(observation),
+      expectedAuthority: observation.authority,
+      idempotencyKey: `review-${observation.reviewId}`,
+    });
+    assert.equal(acked.outcome, 'acknowledged', 'the seeded review observation must be committed');
+  }
+  // The plan's own default reference is bound by neither store, so it is retained like the rest.
+  const staleRefs = [outcome.acknowledgement.evidenceId, 'review-receipt-stale-010'];
+  const seededRefs = [...task.evidenceRefs, ...staleRefs, 'review-receipt-current-010', 'plan-evidence-unbound-010'];
+  return { dir, stores: { baseline, review }, seededRefs, staleRefs, settledRefs: seededRefs.filter(ref => !staleRefs.includes(ref)) };
+}
+
+function createJournal(context: RepositoryAdmissionContextV02, options?: { readonly neutral?: boolean; readonly evidence?: SeededEvidenceStores | undefined }): MemoryStatePortV02 {
+  const initialTaskState = { ...createTestAdmissionTaskStateV02(context), ...(options?.evidence === undefined ? {} : { evidenceRefs: options.evidence.seededRefs }) };
   return new MemoryStatePortV02({
     initialTaskState,
     transitionContexts: createTestAdmissionTransitionContextsV02(context, initialTaskState),
@@ -169,6 +225,7 @@ function createJournal(context: RepositoryAdmissionContextV02, options?: { reado
     initialEpoch: context.expectedEpoch,
     initialAuthorityRef: context.policyAuthorityRef,
     neutral: options?.neutral,
+    ...(options?.evidence === undefined ? {} : { evidenceStores: options.evidence.stores }),
   });
 }
 
@@ -1997,9 +2054,13 @@ test('Section 10 Case 9: Crash or lost response rereads journal state; replaying
 // Section 10 Case 10: Settlement/checkpoint failure after patch
 // ---------------------------------------------------------------------------
 
-test('Section 10 Case 10: Settlement failure after patch records observed-unsettled and reconciles once without second patch', async () => {
+test('Section 10 Case 10: Settlement failure after patch records observed-unsettled and reconciles once without second patch', async t => {
+  // Decision 3 (revised 2026-12-01): settlement derives the stale set from the evidence stores.
+  const evidence = await seedEvidenceStores(createTestRepositoryAdmissionContextV02());
+  t.after(() => rmSync(evidence.dir, { recursive: true, force: true }));
   let stateAtAttempt: TaskState | undefined;
   const harness: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
+    statePort: createJournal(createTestRepositoryAdmissionContextV02(), { evidence }),
     beforePatch: async ({ apply }) => {
       const effect = apply();
       stateAtAttempt = (await harness.journal.loadTask(harness.context.taskId)) ?? undefined;
@@ -2034,13 +2095,10 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.equal(repositoryObservedOutcome.versions.postAttemptControlVersion, attempt.postBeginControlVersion);
   assert.equal(repositoryObservedOutcome.observedResultRevisionDigest, harness.currentRevision);
   assert.deepEqual(repositoryObservedOutcome.proposedEffects.accounting.reservationRefs, claim.reservationRefs);
-  assert.deepEqual(
-    repositoryObservedOutcome.proposedEffects.invalidatedEvidence,
-    [],
-    'The current patch receiver records an exact empty invalidation set; named invalidations are not produced by this path (BLOCKED other-owner: UC-04, R3 L47 — no trusted ref/digest source exists yet, so no named set is fabricated)',
-  );
+  assert.deepEqual(repositoryObservedOutcome.proposedEffects.invalidatedEvidence, [], 'The receiver still sends the empty named set; the state port derives invalidation itself');
   const unsettledTask = await harness.journal.loadTask(harness.context.taskId);
   assert.ok(unsettledTask);
+  assert.deepEqual(unsettledTask.evidenceRefs, evidence.seededRefs, 'An observed-unsettled settlement leaves the stored evidence set unchanged');
   const unsettledSnapshot = harness.journal.getJournalSnapshot();
   const unsettledLedgers = harness.journal.getLedgers();
   const competingAdmission = createTestRepositoryAdmissionContextV02({
@@ -2076,6 +2134,11 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.ok(finalTask);
   assert.equal(finalTask.node, 'Verify', 'The receiver reconciliation transitions to Verify once');
   assert.equal(finalTask.repositoryRevisionDigest, harness.currentRevision);
+  assert.deepEqual(finalTask.evidenceRefs, evidence.settledRefs, 'R3 L47: reconciliation invalidates exactly the references the evidence stores bind to the superseded revision');
+  assert.deepEqual(
+    finalTask.evidenceRefs,
+    evidence.seededRefs.filter(ref => !evidence.staleRefs.includes(ref)),
+  );
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().claims[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().mode, 'paused');
@@ -3155,7 +3218,7 @@ test('Section 10 Case 17: Cross-branch and fabricated fields are rejected fail-c
 // Section 10 Case 18: Observed patch plus task-state conflict
 // ---------------------------------------------------------------------------
 
-test('Section 10 Case 18: Observed patch plus task-state conflict reconciles from stored receipt with monotone versions', async () => {
+test('Section 10 Case 18: Observed patch plus task-state conflict reconciles from stored receipt with monotone versions', async t => {
   let taskAtAttempt: TaskState | undefined;
   const integrated: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
     beforePatch: async ({ apply }) => {
@@ -3193,7 +3256,10 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.equal(integrated.effectCount, 1);
 
   const context = createTestRepositoryAdmissionContextV02();
-  const journal = createJournal(context);
+  // Decision 3 (revised 2026-12-01): the state port derives invalidation from the evidence stores.
+  const evidence = await seedEvidenceStores(context);
+  t.after(() => rmSync(evidence.dir, { recursive: true, force: true }));
+  const journal = createJournal(context, { evidence });
   const claim = await journal.claim(context);
   const actor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
   const attempt = await journal.beginAttempt(claim.claimId, actor);
@@ -3207,6 +3273,7 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   const outcomeReceipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
   const recorded = await journal.recordOutcome(outcomeReceipt);
   assert.equal(recorded.outcome, 'recorded-unsettled');
+  assert.deepEqual((await journal.loadTask(context.taskId))?.evidenceRefs, evidence.seededRefs, 'A recorded-unsettled outcome invalidates nothing yet');
 
   // Reconcile from stored receipt
   assert.ok(outcomeReceipt.observedResultRevisionDigest);
@@ -3229,6 +3296,7 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.ok(finalTask);
   assert.equal(finalTask.node, 'Verify');
   assert.equal(finalTask.repositoryRevisionDigest, outcomeReceipt.observedResultRevisionDigest);
+  assert.deepEqual(finalTask.evidenceRefs, evidence.settledRefs, 'R3 L47: observed reconciliation invalidates exactly the references the evidence stores bind to the superseded revision');
   assert.deepEqual(openClaimIds(journal), [], 'Observed reconciliation closes the conflicted claim');
   assert.deepEqual(journal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, [], 'Observed reconciliation releases the held repair reservation');
   assert.deepEqual(await journal.reconcileObservedOutcome(reconciliation), { outcome: 'settled', receiptId: reconciliation.reconciliationId }, 'Exact observed reconciliation replay is idempotent');
@@ -3248,6 +3316,7 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   const incompatibleOutcome = incompatible.outcomes.find(outcome => outcome.outcome === 'observed');
   assert.ok(incompatibleAttempt);
   assert.ok(incompatibleOutcome);
+  const incompatibleRefsBeforeRecovery = (await incompatible.journal.loadTask(incompatible.context.taskId))?.evidenceRefs;
   const incompatiblePause = 'pause-incompatible-observed-recovery-018';
   assert.equal(await incompatible.journal.setTaskControl(incompatible.context.taskId, 'paused', incompatiblePause), true);
   const incompatibleBeforeRecovery = incompatible.journal.getJournalSnapshot();
@@ -3262,10 +3331,11 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   );
   assert.equal(incompatible.effectCount, 1);
   assert.equal(incompatible.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
-  assert.equal(
-    incompatibleOutcome.proposedEffects.invalidatedEvidence.length,
-    0,
-    'The integrated patch receiver supplies no named evidence invalidation refs for this conflict path (BLOCKED other-owner: UC-04, R3 L47 — the trusted invalidation ref/digest source is not yet defined)',
+  assert.deepEqual(incompatibleOutcome.proposedEffects.invalidatedEvidence, [], 'R3 L47: the receiver still supplies no named invalidation refs; the state port derives the stale set at settlement');
+  assert.deepEqual(
+    (await incompatible.journal.loadTask(incompatible.context.taskId))?.evidenceRefs,
+    incompatibleRefsBeforeRecovery,
+    'An incompatible recovery leaves the stored evidence set unchanged',
   );
 });
 

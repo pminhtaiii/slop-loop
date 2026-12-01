@@ -58,6 +58,8 @@ import {
 import type { AdmissionTrustedContextV02, PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02, ClaimClosureValidationContextV02 } from '../../../../src/contracts/foundation/uc03/v02/attempt.ts';
 import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
+import { derivedInvalidatedEvidence } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import type { EvidenceRevisionStoresV02 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {
   return (
@@ -844,6 +846,8 @@ export interface MemoryStatePortV02Options extends MemoryStatePortOptions {
   readonly initialMode?: MemoryTaskControlModeV02 | undefined;
   readonly initialAuthorityRef?: PolicyAuthorityRefV02 | undefined;
   readonly verificationApprovalVerifier?: ContextualApprovalVerifierV02 | undefined;
+  /** Decision 3: the existing owner evidence stores, read-only, as the durable adapter takes them. */
+  readonly evidenceStores?: EvidenceRevisionStoresV02 | undefined;
 }
 
 export class MemoryStatePortV02 implements StatePortV02 {
@@ -884,6 +888,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
   private readonly fenceAfterAttempt = new Map<string, boolean>();
   private readonly fencedActors = new Map<string, number>();
   private readonly fencedIncarnationKeys = new Set<string>();
+  private readonly evidenceStores: EvidenceRevisionStoresV02 | undefined;
   private lockTail: Promise<void> = Promise.resolve();
 
   constructor(options?: MemoryStatePortV02Options) {
@@ -895,6 +900,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
     this.holdRef = this.mode === 'runnable' ? null : 'initial-hold';
     this.activeAuthorityRef = options?.initialAuthorityRef ? structuredClone(options.initialAuthorityRef) : null;
     this.verificationApprovalVerifier = options?.verificationApprovalVerifier;
+    this.evidenceStores = options?.evidenceStores;
     if (this.holdRef) {
       const initialTask = options?.initialTaskState;
       this.controlEvents.set(
@@ -2241,7 +2247,8 @@ export class MemoryStatePortV02 implements StatePortV02 {
           isUnsettled = true;
         } else if (this.isRepositoryPatch(claim.context)) {
           if (!receipt.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-          nextTask = this.observedPatchTaskState(task, receipt.proposedEffects.invalidatedEvidence, receipt.observedResultRevisionDigest, repairPatch);
+          const derived = await derivedInvalidatedEvidence(this.evidenceStores, task, claim.taskSnapshot.repositoryRevisionDigest, receipt.observedResultRevisionDigest);
+          nextTask = this.observedPatchTaskState(task, [...receipt.proposedEffects.invalidatedEvidence, ...derived], receipt.observedResultRevisionDigest, repairPatch);
           if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         }
       }
@@ -2316,7 +2323,8 @@ export class MemoryStatePortV02 implements StatePortV02 {
         const resultRevision = predecessor.observedResultRevisionDigest;
         const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
         if (!resultRevision || !transitionMatches || !this.taskMatchesAttempt(claim, task, repairPatch, resultRevision)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        nextTask = this.observedPatchTaskState(task, predecessor.proposedEffects.invalidatedEvidence, resultRevision, repairPatch);
+        const derived = await derivedInvalidatedEvidence(this.evidenceStores, task, claim.taskSnapshot.repositoryRevisionDigest, resultRevision);
+        nextTask = this.observedPatchTaskState(task, [...predecessor.proposedEffects.invalidatedEvidence, ...derived], resultRevision, repairPatch);
         if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
         return { outcome: 'conflict', receiptId: receipt.reconciliationId };
@@ -2398,7 +2406,8 @@ export class MemoryStatePortV02 implements StatePortV02 {
           if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence || !this.taskMatchesAttempt(claim, task, repairPatch, claim.taskSnapshot.repositoryRevisionDigest)) {
             return { outcome: 'blocked', receiptId: receipt.reconciliationId };
           }
-          nextTask = this.observedPatchTaskState(task, evidence.invalidatedEvidence, evidence.observedRevisionDigest, repairPatch);
+          const derived = await derivedInvalidatedEvidence(this.evidenceStores, task, claim.taskSnapshot.repositoryRevisionDigest, evidence.observedRevisionDigest);
+          nextTask = this.observedPatchTaskState(task, [...evidence.invalidatedEvidence, ...derived], evidence.observedRevisionDigest, repairPatch);
           if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
         } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
           return { outcome: 'blocked', receiptId: receipt.reconciliationId };

@@ -34,6 +34,8 @@ import {
   taskMatchesAttempt,
 } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
+import { derivedInvalidatedEvidence } from './state-port-v02-evidence-revisions.ts';
+import type { EvidenceRevisionStoresV02 } from './state-port-v02-evidence-revisions.ts';
 import { observedCommandAccountingMatches, replaceLedgers, stageClaimReservations } from './state-port-v02-ledgers.ts';
 
 function reconciliationContext(
@@ -114,7 +116,7 @@ async function reconciliationReplay(store: StatePortStore, taskId: string, recei
   return equal(prior, receipt) ? { outcome: 'settled', receiptId: receipt.reconciliationId } : { outcome: 'conflict', receiptId: receipt.reconciliationId };
 }
 
-export async function reconcileObservedOutcome(store: StatePortStore, receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+export async function reconcileObservedOutcome(store: StatePortStore, receipt: AttemptReconciliationReceiptV02, evidenceStores?: EvidenceRevisionStoresV02): Promise<ReconciliationResultV02> {
   let snapshot: AttemptReconciliationReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -160,7 +162,8 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       const resultRevision = predecessor.observedResultRevisionDigest;
       const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
       if (!resultRevision || !transitionMatches || !taskMatchesAttempt(claim, task, repairPatch, resultRevision)) return conflict;
-      nextTask = observedPatchTaskState(task, predecessor.proposedEffects.invalidatedEvidence, resultRevision, repairPatch, ledgers);
+      const derived = await derivedInvalidatedEvidence(evidenceStores, task, claim.taskSnapshot.repositoryRevisionDigest, resultRevision);
+      nextTask = observedPatchTaskState(task, [...predecessor.proposedEffects.invalidatedEvidence, ...derived], resultRevision, repairPatch, ledgers);
       if (!validateTaskState(nextTask).ok) return conflict;
     } else if (!taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
       return conflict;
@@ -186,7 +189,12 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
   });
 }
 
-export async function reconcileUncertain(store: StatePortStore, receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
+export async function reconcileUncertain(
+  store: StatePortStore,
+  receipt: AttemptReconciliationReceiptV02,
+  includePatchRevision?: boolean,
+  evidenceStores?: EvidenceRevisionStoresV02,
+): Promise<ReconciliationResultV02> {
   let snapshot: AttemptReconciliationReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -259,7 +267,8 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
         if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence || !taskMatchesAttempt(claim, task, repairPatch, claim.taskSnapshot.repositoryRevisionDigest)) {
           return { outcome: 'blocked', receiptId: snapshot.reconciliationId };
         }
-        nextTask = observedPatchTaskState(task, evidence.invalidatedEvidence, evidence.observedRevisionDigest, repairPatch, ledgers);
+        const derived = await derivedInvalidatedEvidence(evidenceStores, task, claim.taskSnapshot.repositoryRevisionDigest, evidence.observedRevisionDigest);
+        nextTask = observedPatchTaskState(task, [...evidence.invalidatedEvidence, ...derived], evidence.observedRevisionDigest, repairPatch, ledgers);
         if (!validateTaskState(nextTask).ok) return conflict;
       } else if (!taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
         return { outcome: 'blocked', receiptId: snapshot.reconciliationId };

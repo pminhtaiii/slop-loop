@@ -36,6 +36,9 @@ import {
   computeAdmissionDigest,
 } from '../../../../src/contracts/foundation/uc03.ts';
 import { computeRequestContentDigest } from '../../../../src/contracts/foundation/uc03/v02/admission.ts';
+import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
+import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
+import { computeCheckSetDigest } from '../../../../src/contracts/foundation/uc03.ts';
 export function createTestBugTask(overrides?: Partial<BugTask>): BugTask {
   return {
     taskId: 'task-uc03-test-001',
@@ -1098,5 +1101,74 @@ export function createTestReconciliationValidationContextV02(
           },
         }
       : {}),
+  };
+}
+
+/**
+ * Decision 3 seeding: a baseline record whose `repositorySnapshotDigest` is the revision the
+ * reference is bound to. It is a canonical candidate, so the real store accepts it unchanged.
+ */
+export function createTestBaselineEvidenceCandidateV02(
+  task: Pick<TaskState, 'taskId' | 'workspaceId' | 'repositoryId' | 'acceptanceCriteria' | 'taskContext'>,
+  repositorySnapshotDigest: string,
+): BaselineEvidenceCandidate {
+  const checks = task.taskContext?.requiredChecks ?? createTestBugTask().requiredChecks;
+  return {
+    taskId: task.taskId,
+    workspaceId: task.workspaceId,
+    repositoryId: task.repositoryId,
+    acceptanceCriteria: [...task.acceptanceCriteria],
+    criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+    requiredChecks: [...checks],
+    expectedPassingCheckIds: checks.filter(check => check.purpose !== 'reproduction').map(check => check.checkId),
+    reproductionCheckId: checks.find(check => check.purpose === 'reproduction')?.checkId ?? checks[0]?.checkId ?? 'check-repro',
+    expectedTestFiles: ['tests/test_calculator.py'],
+    repositorySnapshotDigest,
+    checkSetDigest: computeCheckSetDigest(checks),
+    reproductionFailureSignature: 'AssertionError: expected 1 got 2',
+    checkResults: checks.map(check => ({ checkId: check.checkId, outcome: check.purpose === 'reproduction' ? ('fail' as const) : ('pass' as const) })),
+    testProtectionDigest: computeCanonicalSha256('test-protection-001'),
+  };
+}
+
+/** Decision 3 seeding: a review observation whose `headRevisionDigest` is this reference's binding. */
+export function createTestReviewObservationV02(task: Pick<TaskState, 'taskId' | 'workspaceId' | 'repositoryId'>, reviewId: string, headRevisionDigest: string): ReviewObservationV1 {
+  const sha = (value: string): string => computeCanonicalSha256(value);
+  const binding = {
+    taskId: task.taskId,
+    runId: 'run-001',
+    repositoryId: task.repositoryId,
+    workspaceId: task.workspaceId,
+    baseRevisionDigest: headRevisionDigest,
+    headRevisionDigest,
+    diffDigest: sha('diff'),
+    criteriaDigest: sha('criteria'),
+    checkSetDigest: sha('check-set'),
+    verificationDigest: sha('verification'),
+    conventionsDigest: sha('conventions'),
+    evidenceDigest: sha('evidence'),
+    profileDigest: sha('profile'),
+  };
+  return {
+    schemaVersion: 'uc06-review-observation/1',
+    contextDigest: sha(`context:${reviewId}:${headRevisionDigest}`),
+    binding,
+    authority: { taskStateVersion: 1, controlVersion: 2, epoch: 1, decisionAuthorityGeneration: 1, planDecisionRef: 'dec-plan-001', planBindingDigest: sha('plan') },
+    reviewId,
+    providerRequestId: `req-${reviewId}`,
+    status: 'accepted',
+    reasonCode: 'OK',
+    result: {
+      reviewId,
+      reviewerRoleConfigId: 'reviewer-001',
+      repoDigest: headRevisionDigest,
+      diffDigest: binding.diffDigest,
+      checkSetDigest: binding.checkSetDigest,
+      status: 'accepted',
+      findings: [],
+      iterationReservationRef: `res-${reviewId}`,
+    },
+    accountingRefs: [`res-${reviewId}`],
+    evidenceTier: 'controlled',
   };
 }
