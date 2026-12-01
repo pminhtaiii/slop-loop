@@ -1450,7 +1450,7 @@ for (const mode of ['recorded-unsettled', 'already-recorded', 'uncertain', 'wron
   });
 }
 
-for (const mode of ['malformed-proposal', 'invalid-usage', 'overcap', 'denied', 'unknown'] as const) {
+for (const mode of ['malformed-proposal', 'invalid-usage', 'denied', 'unknown'] as const) {
   test(`HostModelPortV02 post-network ${mode} accounts exactly once in canonical state`, async () => {
     const s = createValidV02Setup();
     const usage = { inputTokens: 150, outputTokens: 75, billableTokens: 225, costUsd: 0.005 };
@@ -1459,11 +1459,9 @@ for (const mode of ['malformed-proposal', 'invalid-usage', 'overcap', 'denied', 
         ? { proposal: {}, observedUsage: usage }
         : mode === 'invalid-usage'
           ? { proposal: {}, observedUsage: { ...usage, costUsd: -1 } }
-          : mode === 'overcap'
-            ? { proposal: {}, observedUsage: { ...usage, billableTokens: 9999999 } }
-            : mode === 'denied'
-              ? { outcome: 'denied', reason: 'post-network refusal' }
-              : {};
+          : mode === 'denied'
+            ? { outcome: 'denied', reason: 'post-network refusal' }
+            : {};
     const first = await s.port.propose(s.state, s.evidence, s.request, s.context);
     assert.equal(first.outcome, mode === 'malformed-proposal' ? 'invalid' : 'uncertain');
     const journal = s.statePort.getJournalSnapshot();
@@ -1489,6 +1487,54 @@ for (const mode of ['malformed-proposal', 'invalid-usage', 'overcap', 'denied', 
     assert.equal(s.transport.callCount, 1);
   });
 }
+
+test('HostModelPortV02 post-network overcap settles observed usage, capped at the ledger limit', async () => {
+  const s = createValidV02Setup({ requestId: 'req-overcap-settle-v02' });
+  const usage = { inputTokens: 150, outputTokens: 75, billableTokens: 9999999, costUsd: 0.005 };
+  s.transport.response = { proposal: {}, observedUsage: usage };
+  const first = await s.port.propose(s.state, s.evidence, s.request, s.context);
+  // The content is still invalid; only the accounting classification changes from hold to settle.
+  assert.equal(first.outcome, 'invalid');
+  assert.equal(first.observedUsage?.billableTokens, usage.billableTokens);
+  const journal = s.statePort.getJournalSnapshot();
+  const persisted = await s.statePort.loadTask(s.state.taskId);
+  assert.equal(journal.outcomes.length, 1);
+  assert.equal(journal.outcomes[0]?.outcome, 'observed');
+  assert.equal(journal.activeClaimId, null);
+  assert.equal(journal.claims[0]?.status, 'settled');
+  assert.equal(journal.attempts[0]?.status, 'settled');
+  for (const scope of ['task', 'run'] as const) {
+    const limit = scope === 'task' ? 100_000 : 50_000;
+    const tokens = persisted?.budgetLedgers?.find(item => item.scope === scope && item.kind === 'tokens');
+    const cost = persisted?.budgetLedgers?.find(item => item.scope === scope && item.kind === 'cost');
+    assert.equal(tokens?.consumed, limit, `${scope} token consumption caps at the ledger limit`);
+    assert.equal(tokens?.reservations.length, 0);
+    assert.equal(cost?.consumed, 0.005);
+    assert.equal(cost?.reservations.length, 0);
+  }
+  // The exhausted ledger refuses the next reservation: same task, new request, valid admission otherwise.
+  const followUpRequest = createTestProviderRequest({
+    providerRequestId: 'req-overcap-settle-followup',
+    taskId: s.state.taskId,
+    runId: s.state.runId,
+    role: 'coder',
+    contextDigest: s.contextDigest,
+  });
+  const followUpContext = createTestProviderAdmissionContextV02({
+    taskId: s.state.taskId,
+    runId: s.state.runId,
+    planApplicability: 'approved-plan',
+    expectedControlVersion: journal.controlVersion,
+    providerRequest: followUpRequest,
+  });
+  const followUpTransport = new StubTransport();
+  const followUpPort = new HostModelPortV02({ ...s.port.options, transport: followUpTransport });
+  const followUp = await followUpPort.propose(s.state, s.evidence, followUpRequest, followUpContext);
+  assert.equal(followUp.outcome, 'denied');
+  assert.match(followUp.reason ?? '', /^CLAIM_DENIED/);
+  assert.equal(followUpTransport.callCount, 0);
+  assert.equal(s.statePort.getJournalSnapshot().claims.length, 1);
+});
 
 for (const field of [
   'taskId',
