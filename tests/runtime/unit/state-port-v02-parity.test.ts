@@ -13,8 +13,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
-import type { RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/uc03/v02/attempt.ts';
+import type { AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { FenceProofV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import type { MemoryFenceProofV02, MemoryJournalSnapshotV02 } from '../support/uc03/memory-state.ts';
@@ -23,6 +26,9 @@ import {
   createTestAction,
   createTestAdmissionTaskStateV02,
   createTestExecutorIdentityV02,
+  createTestProviderAdmissionContextV02,
+  createTestProviderOutcomeReceiptV02,
+  createTestProviderRequest,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
 } from '../support/uc03/state-fixtures.ts';
@@ -166,6 +172,75 @@ test('parity: attempt then a settled outcome leave the same authoritative record
     assert.deepEqual(await pair.durable.recordOutcome(durableOutcome), replayed);
     assertParity(pair);
   });
+});
+
+test('parity: an over-cap observed provider outcome settles to the same capped ledgers, keeps the full receipt, and exhausts the task', async () => {
+  const providerContext = createTestProviderAdmissionContextV02({});
+  const overCap = { inputTokens: 100, outputTokens: 20, billableTokens: 9_999_999, costUsd: 0.003 };
+  const outcomeFor = (claim: ClaimReceiptV02, attempt: AttemptReceiptV02) => {
+    const base = createTestProviderOutcomeReceiptV02(claim, attempt, providerContext);
+    const raw = {
+      ...base,
+      observedUsage: overCap,
+      proposedEffects: { ...base.proposedEffects, accounting: { ...base.proposedEffects.accounting, observedUsage: overCap } },
+      receiptDigest: 'sha256:placeholder',
+    };
+    return { ...raw, receiptDigest: computeAttemptOutcomeDigest(raw) } as typeof base;
+  };
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-parity-overcap-'));
+  try {
+    const seed = createTestAdmissionTaskStateV02(providerContext);
+    const initialControl = { controlVersion: providerContext.expectedControlVersion, epoch: providerContext.expectedEpoch, activeAuthorityRef: authorityFor(providerContext) };
+    const memory = new MemoryStatePortV02({
+      initialTaskState: seed,
+      initialControlVersion: providerContext.expectedControlVersion,
+      initialEpoch: providerContext.expectedEpoch,
+      initialAuthorityRef: authorityFor(providerContext),
+    });
+    const store = new DurableStore(baseDir);
+    await store.init();
+    const durable = new DurableStatePortV02({ store, initialControl });
+    await durable.transition(seed, 0);
+    await new StatePortStore(store).writeControl(providerContext.taskId, durable.controlSeed);
+
+    const executor = createTestExecutorIdentityV02({ payloadDigest: actorPayloadDigest(providerContext) });
+    const memoryClaim = await memory.claim(providerContext);
+    const durableClaim = await durable.claim(providerContext);
+    assert.deepEqual(durableClaim, memoryClaim, 'both ports must open the same provider claim');
+    const memoryOutcome = outcomeFor(memoryClaim, await memory.beginAttempt(memoryClaim.claimId, executor));
+    const durableOutcome = outcomeFor(durableClaim, await durable.beginAttempt(durableClaim.claimId, executor));
+    assert.equal(durableOutcome.receiptDigest, memoryOutcome.receiptDigest, 'both ports must be handed the same receipt');
+    assert.equal(memoryOutcome.subjectKind === 'provider-request' ? memoryOutcome.observedUsage?.billableTokens : undefined, overCap.billableTokens, 'the receipt keeps the full observed usage');
+
+    const settled = { outcome: 'settled', receiptId: memoryOutcome.receiptId };
+    assert.deepEqual(await memory.recordOutcome(memoryOutcome), settled);
+    assert.deepEqual(await durable.recordOutcome(durableOutcome), settled);
+
+    const memoryTask = await memory.loadTask(providerContext.taskId);
+    const durableTask = await durable.loadTask(providerContext.taskId);
+    assert.deepEqual(durableTask, memoryTask, 'both ports must persist the same capped ledgers');
+    for (const scope of ['task', 'run'] as const) {
+      const limit = scope === 'task' ? 100_000 : 50_000;
+      const tokens = durableTask?.budgetLedgers?.find(ledger => ledger.scope === scope && ledger.kind === 'tokens');
+      assert.equal(tokens?.consumed, limit, `${scope} tokens settle at the ledger limit, never above it`);
+      assert.equal(tokens?.reservations.length, 0);
+    }
+    const stored = await new StatePortStore(store).readOutcome(providerContext.taskId, memoryOutcome.receiptId);
+    assert.deepEqual(stored?.subjectKind === 'provider-request' ? stored.observedUsage : undefined, overCap, 'the durable journal keeps the full observed usage');
+
+    // The exhausted ledger refuses the next reservation identically on both ports.
+    const next = createTestProviderAdmissionContextV02({
+      taskId: providerContext.taskId,
+      runId: providerContext.runId,
+      providerRequest: createTestProviderRequest({ providerRequestId: 'req-prov-overcap-next', taskId: providerContext.taskId, runId: providerContext.runId }),
+      expectedControlVersion: memory.getJournalSnapshot().controlVersion,
+    });
+    assert.deepEqual(await memory.claim(next), NEUTRAL_CLAIM_RECEIPT_V02, 'the memory port must refuse the next reservation');
+    assert.deepEqual(await durable.claim(next), NEUTRAL_CLAIM_RECEIPT_V02, 'the durable port must refuse the next reservation');
+    assert.equal(memory.getLedgers().find(ledger => ledger.scope === 'task' && ledger.kind === 'tokens')?.consumed, 100_000);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 });
 
 test('parity: fenceClaimRecipient proves the same unattempted fence on both ports', async () => {

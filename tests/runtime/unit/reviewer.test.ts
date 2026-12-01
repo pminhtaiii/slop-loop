@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computeCanonicalSha256,
   computeCheckSetDigest,
+  type AttemptOutcomeReceiptV02,
   type BugTask,
   type ProviderAdmissionContextV02,
   type ProviderRequest,
@@ -363,6 +364,87 @@ test('write/execute rejection: exposes no write/execute API, rejects write/execu
     assert.equal(actionHarness.dispatches.length, 1);
     assert.equal(actionHarness.statePort.getJournalSnapshot().claims[0]?.status, 'settled');
   }
+});
+
+test('a reviewer over-cap response settles observed usage as observed, capped at the ledger limit', async () => {
+  const setup = buildAdmission();
+  const overCap: ProviderUsage = { inputTokens: 100, outputTokens: 20, billableTokens: 9999999, costUsd: 0.001 };
+  const responder = () => verdictPayload('accepted', [], overCap);
+  const actor = nextActor('reviewer');
+  const statePort = new MemoryStatePortV02({
+    initialTaskState: createTestAdmissionTaskStateV02(setup.admission),
+    initialControlVersion: setup.admission.expectedControlVersion,
+    initialEpoch: setup.admission.expectedEpoch,
+    initialAuthorityRef: authorityFor(setup.admission),
+  });
+  const receipts: AttemptOutcomeReceiptV02[] = [];
+  const recordOutcome = statePort.recordOutcome.bind(statePort);
+  statePort.recordOutcome = async receipt => {
+    receipts.push(structuredClone(receipt));
+    return recordOutcome(receipt);
+  };
+  const dispatches: string[] = [];
+  const model = new HostModelPortV02({
+    statePort,
+    executorIdentity: actor,
+    currentExecutorIdentity: () => actor,
+    transport: {
+      async execute(payload) {
+        dispatches.push(payload.request.providerRequestId);
+        return responder();
+      },
+    },
+  });
+  const reviewer = createRuntimeReviewer({ model, resolveRepoDigest: () => REPO_DIGEST });
+  const result = await reviewer.review(setup.task, setup.diff, setup.evidence, setup.request, setup.admission);
+
+  // The reviewer still rejects the content; only the accounting is observed, not uncertain.
+  assert.equal(result.status, 'invalid');
+  assert.match(reviewer.lastFailureReason ?? '', /^PROVIDER_INVALID/);
+  assert.deepEqual({ ...reviewer.lastObservedUsage }, overCap);
+  assert.equal(dispatches.length, 1);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0]?.outcome, 'observed');
+  // The receipt is the accounting record: full observed usage, uncapped.
+  const receipt = receipts[0];
+  assert.equal(receipt?.subjectKind, 'provider-request');
+  assert.deepEqual(receipt?.subjectKind === 'provider-request' ? { ...receipt.observedUsage } : null, overCap);
+
+  const journal = statePort.getJournalSnapshot();
+  assert.equal(journal.outcomes[0]?.outcome, 'observed');
+  assert.equal(journal.claims[0]?.status, 'settled');
+  assert.equal(journal.attempts[0]?.status, 'settled');
+  assert.equal(journal.activeClaimId, null);
+
+  const ledgers = statePort.getLedgers();
+  const taskTokens = ledgers.find(l => l.scope === 'task' && l.kind === 'tokens');
+  assert.equal(taskTokens?.consumed, taskTokens?.limit, 'task token consumption caps at the ledger limit');
+  assert.equal(taskTokens?.reservations.length, 0);
+  const runTokens = ledgers.find(l => l.scope === 'run' && l.kind === 'tokens');
+  assert.equal(runTokens?.consumed, runTokens?.limit, 'run token consumption caps at the ledger limit');
+  assert.equal(ledgers.find(l => l.scope === 'task' && l.kind === 'cost')?.consumed, 0.001);
+  assert.equal(ledgers.find(l => l.scope === 'task' && l.kind === 'iteration')?.consumed, 1);
+
+  // The exhausted task token ledger refuses a fresh reservation from a new admission.
+  const followUp = buildAdmission({ controlVersion: journal.controlVersion, epoch: journal.epoch });
+  const followUpDispatches: string[] = [];
+  const followUpActor = nextActor('reviewer');
+  const followUpModel = new HostModelPortV02({
+    statePort,
+    executorIdentity: followUpActor,
+    currentExecutorIdentity: () => followUpActor,
+    transport: {
+      async execute(payload) {
+        followUpDispatches.push(payload.request.providerRequestId);
+        return responder();
+      },
+    },
+  });
+  const followUpReviewer = createRuntimeReviewer({ model: followUpModel, resolveRepoDigest: () => REPO_DIGEST });
+  const followUpResult = await followUpReviewer.review(followUp.task, followUp.diff, followUp.evidence, followUp.request, followUp.admission);
+  assert.equal(followUpResult.status, 'invalid');
+  assert.match(followUpReviewer.lastFailureReason ?? '', /^PROVIDER_DENIED:CLAIM_DENIED/, 'the refusal is the exhausted ledger, not a fence');
+  assert.equal(followUpDispatches.length, 0, 'the exhausted ledger admits no provider call');
 });
 
 test('budgeted ModelPort protocol: reserves iterations and token/cost ceilings before dispatch, settles actual usage, and retains unknown charges on interruption', async () => {
