@@ -319,6 +319,38 @@ test('rejection stays fenced until an exact explicit direction releases its own 
   assert.equal(d.approvals.readHistory(d.task.taskId).value?.resolutions[0]?.decision, 'rejected', 'direction never rewrites the rejected consent');
 });
 
+test('explicit end of a waiting approval retains its exact shared hold and accounting', async t => {
+  const d = await domain();
+  t.after(() => rmSync(d.root, { recursive: true, force: true }));
+  assert.equal(d.approvals.createPendingAndPause({ request: d.request, event: d.event }).safe.outcome, 'pending');
+  const before = snapshot(d.port, d.task.taskId);
+  const task = await d.port.loadTask(d.task.taskId);
+  const direction = {
+    schemaVersion: 'uc05-approval/0.1-draft',
+    directionId: 'end-waiting-uc05-gate',
+    taskId: d.task.taskId,
+    expectedVersion: 2,
+    expectedEpoch: 2,
+    direction: 'end',
+    safeScopeRef: 'scope-end-waiting',
+    responseKey: 'response-end-waiting',
+    createdAt: d.request.createdAt,
+  };
+  const receipt = d.approvals.recordDirection({
+    expectedControlVersion: 2,
+    trustedOperator: operator,
+    direction,
+    event: { ...d.event, decisionId: null, directionId: direction.directionId, eventId: 'event-end-waiting', type: 'developer-direction-recorded', outcome: 'paused' },
+  });
+  assert.equal(receipt.safe.outcome, 'ok');
+  const after = snapshot(d.port, d.task.taskId);
+  assert.equal(after.mode, 'ended');
+  assert.equal(after.holdRef, before.holdRef);
+  assert.equal(after.holdEventDigest, before.holdEventDigest);
+  assert.deepEqual(await d.port.loadTask(d.task.taskId), task);
+  assert.equal((await d.fence.observeReadControl()).readAllowed, false);
+});
+
 test('stale pending replacement keeps one continuous owned pause and refuses the previous decision', async t => {
   const d = await domain();
   t.after(() => rmSync(d.root, { recursive: true, force: true }));

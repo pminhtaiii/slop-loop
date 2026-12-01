@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ApprovalStore, StoreResponse } from '../../approvals/service-data.ts';
 import type { PortProvenance } from '../../contracts/foundation/uc03.ts';
@@ -31,7 +31,6 @@ import {
   initialControlMapping,
   initialControl,
   makeInitialControl,
-  makeResponse,
   readStoredTaskControl,
   readStoredRequest,
   readStoredHistory,

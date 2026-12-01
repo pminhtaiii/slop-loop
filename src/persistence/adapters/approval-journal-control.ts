@@ -105,6 +105,10 @@ export class ApprovalJournalControl {
   }
 
   direction(control: ApprovalTaskControl, direction: DeveloperDirection): () => void {
+    if (control.mode === 'waiting' && control.pendingDecisionId && direction.direction === 'end') {
+      this.assertOwned(this.request(control.pendingDecisionId));
+      return () => this.write({ mode: 'ended', holdRef: this.head.holdRef, holdEventDigest: this.head.holdEventDigest });
+    }
     if (control.mode !== 'rejected' || this.head.mode !== 'rejected') throw new Error('shared-direction-ineligible');
     const events = readEvents(this.storageDir, this.taskId);
     const decisionId = events.value?.filter(event => event.type === 'human-resolution-recorded').at(-1)?.decisionId;
