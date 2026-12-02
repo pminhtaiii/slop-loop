@@ -1,10 +1,12 @@
-import { computeCanonicalSha256 } from '../identity.ts';
+import { computeCanonicalSha256, isCanonicalRelativePath, isProtectedPath } from '../identity.ts';
 import type { ValidationError, ValidationResult } from '../v01/types.ts';
 import { isPlainObject, rejectUnknownKeys, validateNonEmptyString, validateNonNegativeInteger } from '../v01/validation/common.ts';
-import { validateNormalizedAction } from '../v01/validation/intake/actions.ts';
+import { computeAdmissionDigest } from './admission.ts';
+import { validateProviderAdmissionV02 as validateProviderAdmissionBodyV02 } from './admission/provider.ts';
+import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionBodyV02 } from './admission/repository.ts';
 import { protectValidator } from './admission/snapshot.ts';
 import { isApprovedPlanPatchV02, validateAttemptOutcomeReceiptV02, validateAttemptReceiptV02 } from './attempt.ts';
-import type { AdmissionContextV02, AttemptOutcomeReceiptV02, AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, SubjectKindV02 } from './ports.ts';
+import type { AdmissionContextV02, AttemptOutcomeReceiptV02, AttemptReceiptV02, ClaimReceiptV02, ProviderAdmissionTrustedContextV02, SubjectKindV02 } from './ports.ts';
 
 export type OpenOutcomeStatusV02 = 'observed-unsettled' | 'uncertain';
 
@@ -39,14 +41,95 @@ const CLAIM_KEYS = [
   'reservationRefs',
 ] as const;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const CHECK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const SHA256 = /^sha256:[0-9a-f]{64}$/u;
 
 function isSafeLookupId(value: unknown): value is string {
   return typeof value === 'string' && SAFE_ID.test(value) && !value.includes('..');
 }
 
+function isNonEmptyText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function addError(errors: ValidationError[], path: string, message: string, code: string): void {
   errors.push({ path, message, code });
+}
+
+function pushPrefixedErrors(errors: ValidationError[], prefix: string, nested: readonly ValidationError[]): void {
+  for (const item of nested) {
+    errors.push({
+      path: item.path ? `${prefix}.${item.path}` : prefix,
+      message: item.message,
+      code: item.code,
+    });
+  }
+}
+
+function validateOptionalAdmissionFields(input: Record<string, unknown>, subject: SubjectKindV02, errors: ValidationError[]): void {
+  const fields = subject === 'repository-action' ? ['diagnosticPurpose', 'taskCriteriaDigest', 'checkSetDigest', 'testPath', 'checkId'] : ['diagnosticPurpose', 'taskCriteriaDigest'];
+  for (const field of fields) {
+    if (Object.hasOwn(input, field) && !isNonEmptyText(input[field])) {
+      addError(errors, `admission.${field}`, `Invalid optional admission field '${field}'`, 'INVALID_OPTIONAL_FIELD');
+    }
+  }
+  if (Object.hasOwn(input, 'testPath') && typeof input['testPath'] === 'string' && (!isCanonicalRelativePath(input['testPath']) || isProtectedPath(input['testPath']))) {
+    addError(errors, 'admission.testPath', 'Admission testPath must be canonical and non-protected', 'INVALID_TEST_PATH');
+  }
+  if (Object.hasOwn(input, 'checkId') && typeof input['checkId'] === 'string' && !CHECK_ID.test(input['checkId'])) {
+    addError(errors, 'admission.checkId', 'Admission checkId format is invalid', 'INVALID_CHECK_ID');
+  }
+  if (Object.hasOwn(input, 'admissionDigest') && (!isNonEmptyText(input['admissionDigest']) || input['admissionDigest'] !== computeAdmissionDigest(input))) {
+    addError(errors, 'admission.admissionDigest', 'Admission digest does not match admission contents', 'ADMISSION_DIGEST_MISMATCH');
+  }
+}
+
+// ponytail: derive structural identity expectations from the persisted record itself so historical
+// admissions validate against the provider boundary schema without enforcing live version/authority state.
+function buildStructuralProviderTrustedContext(adm: Record<string, unknown>): ProviderAdmissionTrustedContextV02 {
+  const provId = isPlainObject(adm['providerIdentity']) ? adm['providerIdentity'] : {};
+  const bounds = isPlainObject(adm['finiteBounds']) ? adm['finiteBounds'] : {};
+  const req = isPlainObject(adm['providerRequest']) ? adm['providerRequest'] : {};
+  const str = (value: unknown, fallback: string): string => (isNonEmptyText(value) ? value : fallback);
+  const nonNegInt = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback);
+  const posInt = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback);
+  const posNum = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback);
+  return {
+    subjectKind: 'provider-request',
+    taskStateSchemaVersion: str(adm['taskStateSchemaVersion'], '0.2.0'),
+    expectedTaskStateVersion: nonNegInt(adm['expectedTaskStateVersion'], 0),
+    controlSchemaVersion: str(adm['controlSchemaVersion'], '0.2.0'),
+    expectedControlVersion: nonNegInt(adm['expectedControlVersion'], 0),
+    expectedEpoch: nonNegInt(adm['expectedEpoch'], 0),
+    taskId: str(adm['taskId'], '__invalid_task_id__'),
+    runId: str(adm['runId'], '__invalid_run_id__'),
+    runnableNode: str(adm['runnableNode'], 'Repair'),
+    planApplicability: adm['planApplicability'] === 'pre-plan-diagnostic' ? 'pre-plan-diagnostic' : 'approved-plan',
+    role: adm['role'] === 'reviewer' ? 'reviewer' : 'coder',
+    providerRequestId: str(adm['providerRequestId'], '__invalid_provider_request_id__'),
+    requestContentDigest: str(adm['requestContentDigest'], '__invalid_request_content_digest__'),
+    providerAdmissionReceiptRef: '__structural__',
+    providerAdmissionReceiptDigest: '__structural__',
+    requestReservationReceipt: str(adm['requestReservationReceipt'], '__invalid_reservation_ref__'),
+    budgetRefs: [],
+    providerIdentity: {
+      providerId: str(provId['providerId'], '__invalid_provider_id__'),
+      modelId: str(provId['modelId'], '__invalid_model_id__'),
+      configId: str(provId['configId'], '__invalid_config_id__'),
+      configVersion: str(provId['configVersion'], '1.0.0'),
+      pricingPolicyId: str(provId['pricingPolicyId'], '__invalid_pricing_policy_id__'),
+      pricingPolicyVersion: str(provId['pricingPolicyVersion'], '1.0.0'),
+      issuerKeyRef: str(provId['issuerKeyRef'], '__invalid_issuer_key_ref__'),
+      decisionAuthorityGeneration: posInt(provId['decisionAuthorityGeneration'], 1),
+    },
+    requestLimits: {
+      timeoutMs: posInt(req['timeoutMs'], 1),
+      maxInputTokens: posInt(bounds['maxInputTokens'], 1),
+      maxOutputTokens: posInt(bounds['maxOutputTokens'], 1),
+      maxBillableTokens: posInt(bounds['maxBillableTokens'], 1),
+      maxCostUsd: posNum(bounds['maxCostUsd'], 1),
+    },
+  };
 }
 
 function validateOpenOutcomeLookupImpl(input: unknown, context?: OpenOutcomeLookupValidationContextV02): ValidationResult<OpenOutcomeLookupV02> {
@@ -87,23 +170,38 @@ function validateOpenOutcomeLookupImpl(input: unknown, context?: OpenOutcomeLook
   if (context?.expectedSubjectKind !== undefined && subjectKind !== context.expectedSubjectKind) {
     addError(errors, 'admission.subjectKind', 'Admission subjectKind does not match caller expectation', 'SUBJECT_KIND_MISMATCH');
   }
+
+  // ponytail: validate the full persisted admission boundary (including policyAuthorityRef and receipts)
+  // before deriving trustedAdmission or checking approved-plan patch status.
+  let validatedAdmission: AdmissionContextV02 | undefined;
   if (subjectKind === 'repository-action') {
-    validateNonEmptyString(adm['workspaceId'], 'admission.workspaceId', errors);
-    validateNonEmptyString(adm['repositoryId'], 'admission.repositoryId', errors);
-    if (!isPlainObject(adm['action'])) {
-      addError(errors, 'admission.action', 'Repository admission action must be an object', 'INVALID_TYPE');
+    validateOptionalAdmissionFields(adm, 'repository-action', errors);
+    const repoAdmission = validateRepositoryAdmissionBodyV02(adm);
+    if (!repoAdmission.ok) {
+      pushPrefixedErrors(errors, 'admission', repoAdmission.errors);
     } else {
-      const actionResult = validateNormalizedAction(adm['action']);
-      const kind = adm['action']['kind'];
-      if (!actionResult.ok || (kind !== 'apply_patch' && kind !== 'run_command')) {
+      const repoContext = repoAdmission.value;
+      const kind = repoContext.action.kind;
+      if (kind !== 'apply_patch' && kind !== 'run_command') {
         addError(errors, 'admission.action', 'Repository admission action must be apply_patch or run_command', 'INVALID_REPOSITORY_ACTION');
-      }
-      if (context?.expectedRepositoryOperation !== undefined) {
+      } else if (context?.expectedRepositoryOperation !== undefined) {
         const expectedKind = context.expectedRepositoryOperation === 'apply-patch' ? 'apply_patch' : 'run_command';
         if (kind !== expectedKind) {
           addError(errors, 'admission.action.kind', 'Repository action does not match caller operation', 'REPOSITORY_OPERATION_MISMATCH');
         }
       }
+      if (repoContext.actionDecisionReceipt && repoContext.actionDecisionReceipt.evaluationReceiptRef !== repoContext.policyEvaluationReceipt.receiptId) {
+        addError(errors, 'admission.actionDecisionReceipt.evaluationReceiptRef', 'Action decision receipt does not reference admission policy evaluation receipt', 'EVALUATION_RECEIPT_MISMATCH');
+      }
+      validatedAdmission = repoContext;
+    }
+  } else if (subjectKind === 'provider-request') {
+    validateOptionalAdmissionFields(adm, 'provider-request', errors);
+    const providerAdmission = validateProviderAdmissionBodyV02(adm, buildStructuralProviderTrustedContext(adm));
+    if (!providerAdmission.ok) {
+      pushPrefixedErrors(errors, 'admission', providerAdmission.errors);
+    } else {
+      validatedAdmission = providerAdmission.value;
     }
   }
 
@@ -140,7 +238,7 @@ function validateOpenOutcomeLookupImpl(input: unknown, context?: OpenOutcomeLook
     addError(errors, 'attempt.attemptId', 'Attempt id does not match requested attempt', 'ATTEMPT_ID_MISMATCH');
   }
 
-  const isRepairPatch = subjectKind === 'repository-action' && isPlainObject(adm['action']) && isApprovedPlanPatchV02(adm as unknown as RepositoryAdmissionContextV02);
+  const isRepairPatch = validatedAdmission?.subjectKind === 'repository-action' && isApprovedPlanPatchV02(validatedAdmission);
   if (typeof clm['taskId'] === 'string' && typeof clm['claimId'] === 'string' && typeof att['attemptId'] === 'string' && typeof clm['epoch'] === 'number') {
     const attemptValidation = validateAttemptReceiptV02(att, {
       expectedTaskId: clm['taskId'],
@@ -163,10 +261,10 @@ function validateOpenOutcomeLookupImpl(input: unknown, context?: OpenOutcomeLook
     addError(errors, 'outcome.repositoryOperation', 'Outcome repository operation does not match caller operation', 'REPOSITORY_OPERATION_MISMATCH');
   }
 
-  if (errors.length === 0) {
+  if (errors.length === 0 && validatedAdmission !== undefined) {
     const postBeginControlVersion = att['postBeginControlVersion'] as number;
     const outcomeValidation = validateAttemptOutcomeReceiptV02(out, {
-      trustedAdmission: adm as unknown as AdmissionContextV02,
+      trustedAdmission: validatedAdmission,
       trustedClaim: clm as unknown as ClaimReceiptV02,
       trustedAttempt: att as unknown as AttemptReceiptV02,
       currentClaimStatus: 'attempting',

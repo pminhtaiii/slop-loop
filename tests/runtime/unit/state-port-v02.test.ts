@@ -297,22 +297,37 @@ test('durable v0.2 state port: readOpenOutcome recovers uncertain and observed-u
 
     // Lock-free guarantee: holding the per-task writer lock must not block readOpenOutcome on a fresh port.
     const restarted = await openPort(uncertainDir);
-    let releaseLock!: () => void;
+    let releaseLock: () => void = (): void => undefined;
     let resolveLockHeld!: () => void;
     const lockHeld = new Promise<undefined>(resolve => {
       resolveLockHeld = () => resolve(undefined);
     });
     const blocker = new StatePortStore(restarted.store, context.taskId).locked(context.taskId, async () => {
-      resolveLockHeld();
-      await new Promise<undefined>(resolve => {
+      const released = new Promise<undefined>(resolve => {
         releaseLock = () => resolve(undefined);
       });
+      resolveLockHeld();
+      await released;
     });
     await lockHeld;
-    const lookup: OpenOutcomeLookupV02 | null = await restarted.readOpenOutcome(attempt.attemptId);
+    let lookup: OpenOutcomeLookupV02 | null = null;
+    try {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        lookup = await Promise.race([
+          restarted.readOpenOutcome(attempt.attemptId),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => reject(new Error('readOpenOutcome blocked on writer lock')), 2000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } finally {
+      releaseLock();
+      await blocker;
+    }
     assert.ok(lookup, 'fresh port readOpenOutcome must resolve while the writer lock is held');
-    releaseLock();
-    await blocker;
 
     assert.equal(lookup.status, 'uncertain');
     assert.deepEqual(lookup.admission, JSON.parse(JSON.stringify(context)));
@@ -408,26 +423,66 @@ test('durable v0.2 state port: readOpenOutcome retries optimistically across tor
     const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
     assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
 
-    // Simulate a torn mid-write window on read #1 (claim still 'attempting' while attempt is 'uncertain' and control bumps), followed by consistent read #2.
-    let claimReads = 0;
-    let controlReads = 0;
+    // Inject 'attempting' only at readOpenOutcome's explicit readClaim call (not readAttempt's internal readClaim) while keeping control reads stable.
+    let inReadAttempt = 0;
+    let attemptReads = 0;
+    let explicitClaimReads = 0;
+    let mismatchInjected = 0;
+    let outcomeReads = 0;
     const rawStore = new StatePortStore(port.store, context.taskId);
     const tearingStore = new (class extends StatePortStore {
-      override async readControl(taskId: string, fallback: typeof port.controlSeed) {
-        const ctrl = await super.readControl(taskId, fallback);
-        return ++controlReads === 1 ? { ...ctrl, controlVersion: ctrl.controlVersion - 1 } : ctrl;
+      override async readAttempt(taskId: string, attemptId: string) {
+        inReadAttempt += 1;
+        attemptReads += 1;
+        try {
+          return await super.readAttempt(taskId, attemptId);
+        } finally {
+          inReadAttempt -= 1;
+        }
       }
       override async readClaim(taskId: string, claimId: string) {
         const loaded = await super.readClaim(taskId, claimId);
-        if (loaded && ++claimReads === 1) return { ...loaded, status: 'attempting' as const };
+        if (inReadAttempt === 0 && loaded) {
+          explicitClaimReads += 1;
+          if (attemptReads === 1) {
+            mismatchInjected += 1;
+            return { ...loaded, status: 'attempting' as const };
+          }
+        }
         return loaded;
+      }
+      override async readOutcome(taskId: string, receiptId: string) {
+        outcomeReads += 1;
+        return await super.readOutcome(taskId, receiptId);
       }
     })(port.store, context.taskId);
 
     const lookup = await readOpenOutcome(tearingStore, port.controlSeed, attempt.attemptId);
     assert.ok(lookup, 'optimistic retry must recover once the mid-write torn window stabilizes');
     assert.equal(lookup.status, 'uncertain');
-    assert.ok(claimReads >= 2);
+    assert.equal(mismatchInjected, 1, 'readOpenOutcome must observe the injected mismatch on pass 1 claimBefore');
+    assert.equal(attemptReads, 3, 'pass 1 mismatch must retry before stability verification, yielding 3 total attempt reads');
+    assert.equal(explicitClaimReads, 3, 'pass 1 reads claimBefore once, pass 2 reads claimBefore and claimAfter');
+    assert.equal(outcomeReads, 1, 'pass 1 mismatch retry must not read the outcome prematurely');
+
+    // Persistent claim/attempt status mismatch (explicit claimBefore stays 'attempting' while readAttempt sees 'uncertain' and control stays stable) must fail closed.
+    let persistentInReadAttempt = 0;
+    const persistentMismatchStore = new (class extends StatePortStore {
+      override async readAttempt(taskId: string, attemptId: string) {
+        persistentInReadAttempt += 1;
+        try {
+          return await super.readAttempt(taskId, attemptId);
+        } finally {
+          persistentInReadAttempt -= 1;
+        }
+      }
+      override async readClaim(taskId: string, claimId: string) {
+        const loaded = await super.readClaim(taskId, claimId);
+        if (persistentInReadAttempt === 0 && loaded) return { ...loaded, status: 'attempting' as const };
+        return loaded;
+      }
+    })(port.store, context.taskId);
+    await assert.rejects(() => readOpenOutcome(persistentMismatchStore, port.controlSeed, attempt.attemptId), CorruptRecordError);
 
     // Durable corruption: overwrite the referenced outcome file while control/claim/attempt remain stable.
     writeFileSync(rawStore.statePath(context.taskId, `outcome-${outcome.receiptId}.json`), '{"corrupt":true}');

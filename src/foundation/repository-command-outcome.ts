@@ -283,10 +283,23 @@ export class RepositoryOutcomeRecoveryV02 {
       const manager = this.options.workspaceManager;
       if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for repository recovery');
       const lease = target.outcome.repositoryOperation === 'apply-patch' ? await manager.acquireWriteLease(target.context.workspaceId) : await manager.acquireReadLease(target.context.workspaceId);
+      let keepLease = false;
       try {
         return await this.reconcileTarget(target, statePort, handoff);
+      } catch (error: unknown) {
+        // ponytail: once StatePortV02 settles an open patch attempt, readOpenOutcome stops returning it;
+        // retain the writer lease and local target with settledReceiptId so retries only rerun mirroring.
+        if (target.settledReceiptId !== undefined) {
+          keepLease = true;
+          this.pending.set(target.attempt.attemptId, {
+            ...target,
+            lease,
+            recovering: false,
+          });
+        }
+        throw error;
       } finally {
-        await lease.release();
+        if (!keepLease) await lease.release();
       }
     } finally {
       this.recoveringIds.delete(attemptId);
