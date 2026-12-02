@@ -77,6 +77,35 @@ test('extractSafeLexicalTokens scrubs credentials, sensitive assignments, and hi
   }
 });
 
+test('lexical tokens retain auth prose where separators are the only credential signal', () => {
+  assert.deepEqual(extractLexicalQueryTokens('Basic client/server'), ['basic', 'client', 'server']);
+  assert.deepEqual(extractLexicalQueryTokens('Basic architectureoverview/setup'), ['basic', 'architectureoverview', 'setup']);
+  assert.deepEqual(extractLexicalQueryTokens('Basic fixture12345 setup'), ['setup']);
+  const unpaddedBasic = Buffer.from('k:' + 'j'.repeat(13)).toString('base64');
+  assert.deepEqual(extractLexicalQueryTokens('Basic ' + unpaddedBasic + ' setup'), ['setup']);
+  assert.equal(scrubSensitiveValues('bearer token-based'), 'bearer token-based');
+
+  // Protection is checked per source field before the fields are joined for tokenization.
+  assert.equal(extractSafeLexicalTokens('token-based', ['bearer']), 'bearer token based');
+  assert.deepEqual(extractLexicalQueryTokens('bearer token-based'), []);
+});
+
+test('lexical tokens omit complete modular crypt hashes and retain surrounding words', () => {
+  const bcryptPayload = 'saltsalt'.repeat(6) + 'check';
+  const hashes = [
+    '$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$bG9uZ2VyZml4dHVyZWRpZ2VzdA',
+    '$argon2i$m=4096,t=3,p=1$c29tZXNhbHQ$bG9uZ2VyZml4dHVyZWRpZ2VzdA',
+    ...['2a', '2b', '2y'].map(id => `$${id}$12$${bcryptPayload}`),
+    '$6$rounds=5000$fixture_salt$' + 'hash'.repeat(21) + 'ok',
+    '$sha1$48000$fixturesalt$' + 'hash'.repeat(7),
+  ];
+  for (const hash of hashes) {
+    const text = `before ${hash}. after`;
+    assert.deepEqual(extractLexicalQueryTokens(text), ['before', 'after']);
+    assert.equal(extractSafeLexicalTokens(text), 'before after');
+  }
+});
+
 test('SQLite index stores tokens in contentless FTS5 (no raw source text), cleans up on refresh/revoke, and survives reopen with 0 writes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lexical-fts-'));
   const target = join(dir, 'target');

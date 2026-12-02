@@ -4,7 +4,9 @@ import { containsProtectedContent } from '../foundation/docker-workspace-policy.
 const PEM_BLOCK_RE = /-----BEGIN[ A-Z0-9_-]+-----[\s\S]*?(?:-----END[ A-Z0-9_-]+-----|$)/gu;
 const URL_CREDENTIAL_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/giu;
 const AUTH_SCHEME_RE =
-  /\b(?:(?:[Bb]earer|BEARER|bearer)\s+(?:[A-Za-z0-9\-._~+/=]{20,}|(?=[A-Za-z0-9\-._~+/=]*[0-9._~+/=-])[A-Za-z0-9\-._~+/=]{8,}|(?=[A-Za-z0-9\-._~+/=]*[a-z][A-Z])[A-Za-z0-9\-._~+/=]{8,})|(?:[Bb]asic|BASIC|basic)\s+(?:[A-Za-z0-9+/]{6,}={1,2}|[A-Za-z0-9+/=]{20,}|(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{12,}|(?=[A-Za-z0-9+/=]*[a-z][A-Z])[A-Za-z0-9+/=]{12,}))(?=$|[\s,;()[\]{}'"])/gu;
+  /\b(?:(?:[Bb]earer|BEARER)\s+(?:[A-Za-z0-9\-._~+/]{6,}=+|(?=[A-Za-z0-9\-._~+/]*(?:[0-9]|[a-z][A-Z]))[A-Za-z0-9\-._~+/]{8,}=*)|(?:[Bb]asic|BASIC)\s+(?:[A-Za-z0-9+/]{6,}={1,2}|(?=[A-Za-z0-9+/]*(?:[0-9]|[a-z][A-Z]))[A-Za-z0-9+/]{12,}|([A-Za-z0-9+/]{20,})))(?=$|[\s,;()[\]{}'"])/gu;
+const MODULAR_CRYPT_RE =
+  /\$(?:argon2(?:id|i|d)(?:\$v=\d+)?\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+|2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}|1\$[^$:\\\r\n]{0,8}\$[./A-Za-z0-9]{22}|(?:5|6|sm3)\$(?:rounds=\d+\$)?[^$:\\\r\n]{1,16}\$[./A-Za-z0-9]{43,86}|sha1\$\d+\$[./A-Za-z0-9]{1,64}\$[./A-Za-z0-9]{28}|md5(?:,rounds=\d+)?\$[./A-Za-z0-9]{8}\${1,2}[./A-Za-z0-9]{22}|(?:y|gy|sm3y)\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{0,86}\$[./A-Za-z0-9]{43}|7\$[./A-Za-z0-9]{11,97}\$[./A-Za-z0-9]{43})(?![/A-Za-z0-9])/gu;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu;
 const PREFIXED_SECRET_RE =
   /\b(?:sk-[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat)_[A-Za-z0-9_]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|MARKER_SECRET[A-Za-z0-9_-]*)\b/gu;
@@ -43,7 +45,19 @@ function isOpaqueSecretToken(raw: string): boolean {
 
 /** Replaces credential-like literals and auth headers with non-sensitive placeholders before indexing or querying. */
 export function scrubSensitiveValues(text: string): string {
-  return text.replace(PEM_BLOCK_RE, ' ').replace(URL_CREDENTIAL_RE, '$1').replace(AUTH_SCHEME_RE, ' ').replace(JWT_RE, ' ').replace(PREFIXED_SECRET_RE, ' ').replace(SENSITIVE_ASSIGNMENT_RE, ' $1 ');
+  return text
+    .replace(PEM_BLOCK_RE, ' ')
+    .replace(MODULAR_CRYPT_RE, ' ')
+    .replace(URL_CREDENTIAL_RE, '$1')
+    .replace(AUTH_SCHEME_RE, (match: string, unpaddedBasic: string | undefined) => {
+      if (!unpaddedBasic) return ' ';
+      // Some valid Basic values are entirely letters and have no padding.
+      const decoded = Buffer.from(unpaddedBasic, 'base64');
+      return decoded.toString('base64') === unpaddedBasic && /^[^:\p{C}\uFFFD]+:[^\p{C}\uFFFD]*$/u.test(decoded.toString('utf8')) ? ' ' : match;
+    })
+    .replace(JWT_RE, ' ')
+    .replace(PREFIXED_SECRET_RE, ' ')
+    .replace(SENSITIVE_ASSIGNMENT_RE, ' $1 ');
 }
 
 function expandIdentifierParts(raw: string): readonly string[] {
