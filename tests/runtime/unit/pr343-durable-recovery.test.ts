@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1063,18 +1063,56 @@ test('R3-NOTFOUND: unknown patch/command attempts return operation-specific not-
   }
 });
 
-test('R3-ASSERTION: lease-held test regexes in repository-receiver-recovery.test.ts enforce exact error-code prefix and grouped alternatives', () => {
-  const source = readFileSync(join(process.cwd(), 'tests/runtime/unit/repository-receiver-recovery.test.ts'), 'utf8');
-  const lines = source.split(/\r?\n/);
-  for (const lineNumber of [725, 727, 746]) {
-    const line = lines[lineNumber - 1] ?? '';
-    assert.match(line, /\^REPOSITORY_OUTCOME_LEASE_HELD:/, `line ${lineNumber} must require start-anchored REPOSITORY_OUTCOME_LEASE_HELD: prefix`);
-    assert.match(line, /\(\?:original\|pending\)/, `line ${lineNumber} must group (?:original|pending) alternatives`);
-    assert.doesNotMatch(line, /\/REPOSITORY_OUTCOME_LEASE_HELD\.\*original\|pending\//, `line ${lineNumber} must not keep ungrouped alternation`);
-  }
+test('R3-ASSERTION: held writer lease rejects recovery with anchored REPOSITORY_OUTCOME_LEASE_HELD prefix without source-layout coupling', async () => {
   const expectedRegex = /^REPOSITORY_OUTCOME_LEASE_HELD:.*(?:original|pending)/;
   assert.equal(expectedRegex.test("REPOSITORY_OUTCOME_LEASE_HELD: Workspace 'ws-test-1' lease is held; retry via original or pending receiver"), true);
   assert.equal(expectedRegex.test('unexpected pending state'), false);
   assert.equal(expectedRegex.test('some unrelated original error'), false);
   assert.equal(expectedRegex.test('WRAPPED REPOSITORY_OUTCOME_LEASE_HELD: pending'), false);
+
+  const baseDir = mkdtempSync(join(tmpdir(), 'pr343-lease-held-behavior-'));
+  try {
+    const ctx = createTestRepositoryAdmissionContextV02();
+    const store = new DurableStore(baseDir);
+    await store.init();
+    const port = new DurableStatePortV02({
+      store,
+      taskId: ctx.taskId,
+      initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
+    });
+    await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+    const claim = await port.claim(ctx);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+    await port.recordOutcome(outcome);
+
+    const { manager } = await createManager(ctx.taskId, ctx.workspaceId);
+    let leaseAcq = 0;
+    const origAcq = manager.acquireWriteLease.bind(manager);
+    manager.acquireWriteLease = async (wsId, rev) => {
+      leaseAcq += 1;
+      return await origAcq(wsId, rev);
+    };
+    const heldLease = await manager.acquireWriteLease(ctx.workspaceId);
+    try {
+      const freshTools = new ControlledRepositoryTools({
+        guardCapability: new MinimalGuard(ctx.taskId, ctx.workspaceId),
+        fsPort: new MinimalFsPort(),
+        limits: defaultLimits,
+        statePort: port,
+        workspaceManager: manager,
+        patchRecoveryHandoff: {
+          async prepare() {
+            throw new Error('handoff should not run while workspace writer lease is held');
+          },
+        },
+      });
+      await assert.rejects(() => raceTimeout(freshTools.recoverPatchOutcome(attempt.attemptId), 'held-writer-patch-recovery'), { message: expectedRegex });
+      assert.equal(leaseAcq, 1, 'refused recovery must not acquire an additional write lease while original lease is held');
+    } finally {
+      await heldLease.release();
+    }
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 });

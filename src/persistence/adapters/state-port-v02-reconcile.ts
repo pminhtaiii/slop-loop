@@ -22,7 +22,15 @@ import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATI
 import { contextMatchesTask, equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, ownerExecutionProfile, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import { observedCommandAccountingMatches, replaceLedgers, stageClaimReservations } from './state-port-v02-ledgers.ts';
-import { isValidRecoveryEvidence, reconciliationContext, replayObservedOutcome, replayUncertainOutcome, settlementBinding } from './state-port-v02-reconcile-replay.ts';
+import {
+  clearPendingSettlement,
+  isValidRecoveryEvidence,
+  pendingBindingConflicts,
+  reconciliationContext,
+  replayObservedOutcome,
+  replayUncertainOutcome,
+  settlementBinding,
+} from './state-port-v02-reconcile-replay.ts';
 import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, verifyPatchTaskState } from './state-port-v02-reconcile-predecessor.ts';
 
 export { isValidRecoveryEvidence, settlementBinding };
@@ -46,7 +54,9 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
     const claim = await store.readClaim(taskId, snapshot.claimId);
     const attempt = claim?.attemptId ? await store.readAttempt(taskId, claim.attemptId) : null;
     const conflict: ReconciliationResultV02 = { outcome: 'conflict', receiptId: snapshot.reconciliationId };
+    const binding = settlementBinding(snapshot);
     if (
+      !isSafeStorageId(snapshot.reconciliationId) ||
       !predecessor ||
       predecessor.outcome !== 'observed' ||
       predecessor.receiptDigest !== snapshot.predecessorReceiptDigest ||
@@ -54,6 +64,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       claim.status !== 'observed-unsettled' ||
       claim.settlement !== undefined ||
       claim.settlementResult !== undefined ||
+      pendingBindingConflicts(claim, binding) ||
       claim.attemptId !== snapshot.attemptId ||
       !attempt ||
       attempt.status !== 'observed-unsettled' ||
@@ -101,16 +112,19 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       if (!taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) return conflict;
     }
 
+    if (claim.pendingSettlement === undefined) {
+      await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
+    }
     if (nextTask) await store.writeTask(taskId, nextTask);
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
     await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
     // settlementResult is the observed outcome this recovery settled; readSettledPatchAncestry
     // requires it to hand the verifier a validated execution receipt.
     await store.writeClaim(taskId, {
-      ...claim,
+      ...clearPendingSettlement(claim),
       status: 'settled',
       settlementResult: { outcome: 'settled', receiptId: predecessor.receiptId },
-      settlement: settlementBinding(snapshot),
+      settlement: binding,
     });
     await store.writeControl(taskId, {
       ...control,
@@ -137,16 +151,19 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
     const replay = await replayUncertainOutcome(store, taskId, snapshot, control, includePatchRevision);
     if (replay) return replay;
     const conflict: ReconciliationResultV02 = { outcome: 'conflict', receiptId: snapshot.reconciliationId };
+    const binding = settlementBinding(snapshot);
     const predecessor = await store.readOutcome(taskId, snapshot.predecessorReceiptId);
     const claim = await store.readClaim(taskId, snapshot.claimId);
     const attempt = claim?.attemptId ? await store.readAttempt(taskId, claim.attemptId) : null;
     if (
+      !isSafeStorageId(snapshot.reconciliationId) ||
       !predecessor ||
       predecessor.outcome !== 'uncertain' ||
       predecessor.receiptDigest !== snapshot.predecessorReceiptDigest ||
       !claim ||
       claim.status !== 'uncertain' ||
       claim.settlement !== undefined ||
+      pendingBindingConflicts(claim, binding) ||
       claim.attemptId !== snapshot.attemptId ||
       !attempt ||
       attempt.status !== 'uncertain' ||
@@ -210,8 +227,8 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
       const checked = stageOrCheckExpectedLedgers(claim, ledgers, postBeginLedgers, postReconcileLedgers, ledgerOp, usage);
       if (checked.status === 'conflict') return conflict;
       if (checked.status === 'stage') {
-        if (claim.context.subjectKind === 'repository-action' && disposition === 'observed-and-accounted' && !taskMatchesAttempt(claim, task, false, baseRevision)) {
-          return { outcome: 'blocked', receiptId: snapshot.reconciliationId };
+        if (!taskMatchesAttempt(claim, task, false, baseRevision)) {
+          return claim.context.subjectKind === 'repository-action' && disposition === 'observed-and-accounted' ? { outcome: 'blocked', receiptId: snapshot.reconciliationId } : conflict;
         }
         staged = checked.staged;
       } else if (!taskMatchesAttempt(claim, task, false, baseRevision)) {
@@ -221,11 +238,14 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
       return conflict;
     }
 
+    if (claim.pendingSettlement === undefined) {
+      await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
+    }
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (staged.size) await store.writeTask(taskId, replaceLedgers(task, staged));
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
     await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
-    await store.writeClaim(taskId, { ...claim, status: 'settled', settlement: settlementBinding(snapshot) });
+    await store.writeClaim(taskId, { ...clearPendingSettlement(claim), status: 'settled', settlement: binding });
     await store.writeControl(taskId, {
       ...control,
       controlVersion: control.controlVersion + 1,

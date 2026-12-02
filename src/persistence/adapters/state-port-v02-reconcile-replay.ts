@@ -15,8 +15,9 @@ import type {
   SafeReferenceV02,
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
+import { isSafeStorageId } from '../store.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
-import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
+import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, SettlementBindingV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import { observedCommandAccountingMatches, replaceLedgers } from './state-port-v02-ledgers.ts';
@@ -90,8 +91,26 @@ export function isValidRecoveryEvidence(evidence: RecoveryEvidenceV02, claim: St
 }
 
 /** The binding written with the settled claim: names the exact receipt, which the writer alone wrote. */
-export function settlementBinding(receipt: AttemptReconciliationReceiptV02): NonNullable<StoredClaimV02['settlement']> {
+export function settlementBinding(receipt: AttemptReconciliationReceiptV02): SettlementBindingV02 {
   return { reconciliationId: receipt.reconciliationId, receiptDigest: receipt.reconciliationDigest };
+}
+
+export function isValidSettlementBinding(value: unknown): value is SettlementBindingV02 {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('reconciliationId') || !keys.includes('receiptDigest')) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record['reconciliationId'] === 'string' && isSafeStorageId(record['reconciliationId']) && typeof record['receiptDigest'] === 'string' && SHA256.test(record['receiptDigest']);
+}
+
+export function pendingBindingConflicts(claim: StoredClaimV02, expected: SettlementBindingV02): boolean {
+  return claim.pendingSettlement !== undefined && (!isValidSettlementBinding(claim.pendingSettlement) || !equal(claim.pendingSettlement, expected));
+}
+
+export function clearPendingSettlement(claim: StoredClaimV02): StoredClaimV02 {
+  const next = { ...claim };
+  delete (next as { pendingSettlement?: SettlementBindingV02 }).pendingSettlement;
+  return next;
 }
 
 interface LoadedReplayState {
@@ -99,7 +118,7 @@ interface LoadedReplayState {
   readonly claim: StoredClaimV02;
   readonly attempt: StoredAttemptV02;
   readonly task: TaskState;
-  readonly expectedSettlement: NonNullable<StoredClaimV02['settlement']>;
+  readonly expectedSettlement: SettlementBindingV02;
 }
 
 async function loadReplayState(
@@ -134,6 +153,7 @@ async function loadReplayState(
     return conflict;
 
   const expectedSettlement = settlementBinding(snapshot);
+  if (pendingBindingConflicts(claim, expectedSettlement)) return conflict;
   if (claim.settlement !== undefined && !equal(claim.settlement, expectedSettlement)) return conflict;
   return { predecessor, claim, attempt, task, expectedSettlement };
 }
@@ -177,16 +197,16 @@ async function finishPartialReplay(
   attempt: StoredAttemptV02,
   control: ControlRecordV02,
   snapshot: AttemptReconciliationReceiptV02,
-  expectedSettlement: NonNullable<StoredClaimV02['settlement']>,
+  expectedSettlement: SettlementBindingV02,
   settlementResult?: { readonly outcome: 'settled'; readonly receiptId: string },
 ): Promise<void> {
   if (nextTask) await store.writeTask(taskId, nextTask);
   if (attempt.status !== 'settled') {
     await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
   }
-  if (claim.status !== 'settled' || !claim.settlement || (settlementResult && !claim.settlementResult)) {
+  if (claim.status !== 'settled' || !claim.settlement || claim.pendingSettlement !== undefined || (settlementResult && !claim.settlementResult)) {
     await store.writeClaim(taskId, {
-      ...claim,
+      ...clearPendingSettlement(claim),
       status: 'settled',
       ...(settlementResult ? { settlementResult } : {}),
       settlement: expectedSettlement,

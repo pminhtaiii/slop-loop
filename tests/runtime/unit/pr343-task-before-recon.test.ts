@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   computeCanonicalSha256,
   computeReconciliationDigest,
+  validateAttemptReconciliationReceiptV02,
   type AttemptReconciliationReceiptV02,
   type RepositoryAdmissionContextV02,
   type TaskState,
@@ -163,7 +164,7 @@ function makeRecoveryEvidence(predecessorReceiptId: string, observedRevisionDige
   };
 }
 
-type FaultKind = 'none' | 'before-task' | 'before-recon' | 'before-control';
+type FaultKind = 'none' | 'before-binding' | 'before-task' | 'before-recon' | 'before-control';
 
 async function seededUncertainPatchScenario(prefix = 'fr3001-tbr-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -190,6 +191,10 @@ async function seededUncertainPatchScenario(prefix = 'fr3001-tbr-') {
       await super.writeJson(path, value);
     }
     override async writeClaim(taskId: string, claim: StoredClaimV02): Promise<void> {
+      if (armed === 'before-binding' && claim.pendingSettlement !== undefined) {
+        armed = 'none';
+        throw new Error('INJECTED_BEFORE_BINDING');
+      }
       writesSinceReset += 1;
       await super.writeClaim(taskId, claim);
     }
@@ -261,6 +266,8 @@ async function seededUncertainPatchScenario(prefix = 'fr3001-tbr-') {
     port,
     claim,
     attempt,
+    outcome,
+    evidence,
     beforeTask,
     beforeControl,
     manager,
@@ -771,7 +778,11 @@ test('F-R3-001 negative: post-writeTask / pre-recon refusal cases fail closed wi
 
       let submitReceipt: AttemptReconciliationReceiptV02 = base;
       if (vector === 'modified-receipt-bad-digest') {
-        submitReceipt = { ...base, expectedCurrentControlVersion: base.expectedCurrentControlVersion + 1 };
+        const wrongDigest = computeCanonicalSha256({ badReconciliationDigestFor: base.reconciliationDigest });
+        assert.notEqual(wrongDigest, base.reconciliationDigest);
+        assert.match(wrongDigest, /^sha256:[0-9a-f]{64}$/);
+        submitReceipt = { ...base, reconciliationDigest: wrongDigest };
+        assert.equal(submitReceipt.expectedCurrentControlVersion, base.expectedCurrentControlVersion);
       } else if (vector === 'wrong-expected-task-version') {
         submitReceipt = resign(base, { expectedCurrentTaskStateVersion: base.expectedCurrentTaskStateVersion + 1 });
       } else if (vector === 'wrong-expected-control-version') {
@@ -854,5 +865,49 @@ test('F-R3-001 controls: before-task fault refusal control and preserved after-r
     assert.equal((await readEffects(afterReconFault)).control.activeClaimId, null);
   } finally {
     rmSync(afterReconFault.dir, { recursive: true, force: true });
+  }
+});
+
+test('F-R3-001 digest guard: digest-only mutation preserves control version, triggers RECONCILIATION_DIGEST_MISMATCH alone, and fails closed pre-binding with zero writes', async () => {
+  const f = await seededUncertainPatchScenario('fr3001-digest-probe-');
+  try {
+    // Inject fault on pending-binding persistence so claim remains unbound before reaching contract validator.
+    f.arm('before-binding');
+    await assert.rejects(f.tools.recoverPatchOutcome(f.attempt.attemptId), { message: /^INJECTED_BEFORE_BINDING$/ });
+    const base = f.receipt();
+    const mid = await readEffects(f);
+    assert.equal(mid.claim?.pendingSettlement, undefined, 'failed binding write must leave pendingSettlement absent');
+
+    const badDigestOnlyDigest = computeCanonicalSha256({ tamperedDigestOnlyFor: base.reconciliationDigest });
+    assert.notEqual(badDigestOnlyDigest, base.reconciliationDigest);
+    assert.match(badDigestOnlyDigest, /^sha256:[0-9a-f]{64}$/);
+    const badDigestOnly: AttemptReconciliationReceiptV02 = { ...base, reconciliationDigest: badDigestOnlyDigest };
+    assert.equal(badDigestOnly.expectedCurrentControlVersion, base.expectedCurrentControlVersion);
+
+    const vCtx = {
+      ...createTestReconciliationValidationContextV02(base, f.outcome, f.claim, f.attempt, f.ctx),
+      currentTaskStateVersion: f.beforeTask.stateVersion,
+      currentControlVersion: f.beforeControl.controlVersion,
+    };
+    const contractCheck = validateAttemptReconciliationReceiptV02(badDigestOnly, vCtx);
+    assert.equal(contractCheck.ok, false);
+    assert.deepEqual(
+      contractCheck.errors.map(err => err.code),
+      ['RECONCILIATION_DIGEST_MISMATCH'],
+      'digest-only mutation must isolate RECONCILIATION_DIGEST_MISMATCH without CURRENT_SNAPSHOT_MISMATCH',
+    );
+
+    f.resetWriteCount();
+    const portRefused = await f.port.reconcileUncertain(badDigestOnly, true);
+    assert.deepEqual(portRefused, { outcome: 'conflict', receiptId: base.reconciliationId });
+    assert.equal(f.writeCount(), 0, 'digest guard rejection must perform zero writes');
+    assert.deepEqual(await readEffects(f), mid);
+
+    // Valid original receipt still settles once.
+    const settled = await f.tools.recoverPatchOutcome(f.attempt.attemptId);
+    assert.deepEqual(settled, { outcome: 'settled', receiptId: base.reconciliationId, observedRevisionDigest: settledRev });
+    assert.deepEqual(f.mirrors, [settledRev]);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });
