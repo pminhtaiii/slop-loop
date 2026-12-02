@@ -7,8 +7,18 @@
  */
 import { validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type { BudgetLedger, ProviderUsage, SafeReferenceV02, TaskState } from '../../contracts/foundation/uc03.ts';
+import type { StatePortStore } from './state-port-v02-storage.ts';
 import type { StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
-import { equal, isRepairPatch, observedPatchTaskState, taskMatchesAttempt } from './state-port-v02-admission.ts';
+import { equal, isRepairPatch, taskMatchesAttempt } from './state-port-v02-admission.ts';
+import {
+  buildInvalidatedTaskState,
+  mergeInvalidatedReferences,
+  rawBaselineIdsFromInvalidated,
+  readMatchingSettlementInvalidation,
+  stageSettlementPatchInvalidation,
+  type EvidenceRevisionStoresV02,
+  type PatchInvalidationPlan,
+} from './state-port-v02-evidence-revisions.ts';
 import { replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
 
 export function expectedPostBeginLedgers(claim: StoredClaimV02): readonly BudgetLedger[] | null {
@@ -51,23 +61,30 @@ export function expectedPostReconcileLedgers(claim: StoredClaimV02, op: 'settle'
 export type PatchTaskVerification =
   { readonly status: 'stage'; readonly nextTask: TaskState } | { readonly status: 'already-written' } | { readonly status: 'blocked' } | { readonly status: 'conflict' };
 
+export type PatchSettlementResolution =
+  | { readonly status: 'stage'; readonly nextTask: TaskState; readonly plan?: PatchInvalidationPlan | undefined }
+  | { readonly status: 'already-written' }
+  | { readonly status: 'blocked' }
+  | { readonly status: 'conflict' };
+
 export function verifyPatchTaskState(options: {
   readonly claim: StoredClaimV02;
   readonly attempt: StoredAttemptV02;
   readonly task: TaskState;
   readonly invalidated: readonly SafeReferenceV02[];
+  readonly rawRemovedIds?: ReadonlySet<string> | undefined;
   readonly revision: string;
   readonly repairPatch: boolean;
   readonly expectedBaseRevision: string;
-  readonly preTaskRevision?: string;
+  readonly preTaskRevision?: string | undefined;
   readonly semanticDriftOutcome: 'blocked' | 'conflict';
   readonly postBeginLedgers: readonly BudgetLedger[];
 }): PatchTaskVerification {
-  const { claim, attempt, task, invalidated, revision, repairPatch, expectedBaseRevision, preTaskRevision, semanticDriftOutcome, postBeginLedgers } = options;
+  const { claim, attempt, task, invalidated, rawRemovedIds = new Set<string>(), revision, repairPatch, expectedBaseRevision, preTaskRevision, semanticDriftOutcome, postBeginLedgers } = options;
   if (task.stateVersion === attempt.receipt.postBeginTaskStateVersion) {
     if (!taskMatchesAttempt(claim, task, repairPatch, expectedBaseRevision)) return { status: semanticDriftOutcome };
     if (!equal(task.budgetLedgers ?? [], postBeginLedgers)) return { status: 'conflict' };
-    const nextTask = observedPatchTaskState(task, invalidated, revision, repairPatch, postBeginLedgers);
+    const nextTask = buildInvalidatedTaskState(task, invalidated, rawRemovedIds, revision, repairPatch, postBeginLedgers);
     return validateTaskState(nextTask).ok ? { status: 'stage', nextTask } : { status: 'conflict' };
   }
   if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion + 1) return { status: 'conflict' };
@@ -78,8 +95,55 @@ export function verifyPatchTaskState(options: {
     stateVersion: attempt.receipt.postBeginTaskStateVersion,
     budgetLedgers: [...postBeginLedgers],
   };
-  const projected = observedPatchTaskState(preTask, invalidated, revision, repairPatch, postBeginLedgers);
+  const projected = buildInvalidatedTaskState(preTask, invalidated, rawRemovedIds, revision, repairPatch, postBeginLedgers);
   return validateTaskState(projected).ok && equal(task, projected) ? { status: 'already-written' } : { status: 'conflict' };
+}
+
+export async function resolvePatchSettlement(options: {
+  readonly store: StatePortStore;
+  readonly claim: StoredClaimV02;
+  readonly attempt: StoredAttemptV02;
+  readonly task: TaskState;
+  readonly invalidated: readonly SafeReferenceV02[];
+  readonly revision: string;
+  readonly repairPatch: boolean;
+  readonly expectedBaseRevision: string;
+  readonly preTaskRevision?: string | undefined;
+  readonly semanticDriftOutcome: 'blocked' | 'conflict';
+  readonly postBeginLedgers: readonly BudgetLedger[];
+  readonly evidenceStores?: EvidenceRevisionStoresV02 | undefined;
+}): Promise<PatchSettlementResolution> {
+  const { store, claim, attempt, task, invalidated, revision, repairPatch, expectedBaseRevision, preTaskRevision, semanticDriftOutcome, postBeginLedgers, evidenceStores } = options;
+  const existing = await readMatchingSettlementInvalidation(store, task.taskId, claim.receipt.claimId, claim.taskSnapshot.repositoryRevisionDigest, revision);
+  if (existing.status === 'conflict') return { status: 'conflict' };
+
+  if (task.stateVersion === attempt.receipt.postBeginTaskStateVersion) {
+    if (!taskMatchesAttempt(claim, task, repairPatch, expectedBaseRevision)) return { status: semanticDriftOutcome };
+    if (!equal(task.budgetLedgers ?? [], postBeginLedgers)) return { status: 'conflict' };
+    if (existing.status === 'valid') {
+      const combined = mergeInvalidatedReferences(invalidated, existing.record.invalidatedEvidence);
+      const nextTask = buildInvalidatedTaskState(task, combined, rawBaselineIdsFromInvalidated(existing.record.invalidatedEvidence), revision, repairPatch, postBeginLedgers);
+      return validateTaskState(nextTask).ok ? { status: 'stage', nextTask } : { status: 'conflict' };
+    }
+    const plan = await stageSettlementPatchInvalidation(store, task, claim, revision, invalidated, repairPatch, postBeginLedgers, evidenceStores);
+    return plan ? { status: 'stage', nextTask: plan.nextTask, plan } : { status: 'conflict' };
+  }
+
+  const combined = existing.status === 'valid' ? mergeInvalidatedReferences(invalidated, existing.record.invalidatedEvidence) : invalidated;
+  const rawRemovedIds = existing.status === 'valid' ? rawBaselineIdsFromInvalidated(existing.record.invalidatedEvidence) : undefined;
+  return verifyPatchTaskState({
+    claim,
+    attempt,
+    task,
+    invalidated: combined,
+    rawRemovedIds,
+    revision,
+    repairPatch,
+    expectedBaseRevision,
+    preTaskRevision,
+    semanticDriftOutcome,
+    postBeginLedgers,
+  });
 }
 
 export type LedgerStageCheck = { readonly status: 'stage'; readonly staged: Map<string, BudgetLedger> } | { readonly status: 'already-written' } | { readonly status: 'conflict' };

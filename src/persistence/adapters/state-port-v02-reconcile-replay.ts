@@ -15,13 +15,14 @@ import type {
   SafeReferenceV02,
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
+import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { isSafeStorageId } from '../store.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, SettlementBindingV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import { observedCommandAccountingMatches, replaceLedgers } from './state-port-v02-ledgers.ts';
-import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, verifyPatchTaskState } from './state-port-v02-reconcile-predecessor.ts';
+import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, resolvePatchSettlement } from './state-port-v02-reconcile-predecessor.ts';
 
 export function reconciliationContext(
   claim: StoredClaimV02,
@@ -199,7 +200,9 @@ async function finishPartialReplay(
   snapshot: AttemptReconciliationReceiptV02,
   expectedSettlement: SettlementBindingV02,
   settlementResult?: { readonly outcome: 'settled'; readonly receiptId: string },
+  plan?: PatchInvalidationPlan,
 ): Promise<void> {
+  if (plan) await plan.commit();
   if (nextTask) await store.writeTask(taskId, nextTask);
   if (attempt.status !== 'settled') {
     await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
@@ -219,7 +222,13 @@ async function finishPartialReplay(
   });
 }
 
-export async function replayObservedOutcome(store: StatePortStore, taskId: string, snapshot: AttemptReconciliationReceiptV02, control: ControlRecordV02): Promise<ReconciliationResultV02 | null> {
+export async function replayObservedOutcome(
+  store: StatePortStore,
+  taskId: string,
+  snapshot: AttemptReconciliationReceiptV02,
+  control: ControlRecordV02,
+  evidenceStores?: EvidenceRevisionStoresV02,
+): Promise<ReconciliationResultV02 | null> {
   const loaded = await loadReplayState(store, taskId, snapshot, 'observed');
   if (!isReplayState(loaded)) return loaded;
   const { predecessor, claim, attempt, task, expectedSettlement } = loaded;
@@ -239,13 +248,16 @@ export async function replayObservedOutcome(store: StatePortStore, taskId: strin
   const repairPatch = isRepairPatch(claim.context);
   const diagnosticPatch = isDiagnosticPatch(claim.context);
   let nextTask: TaskState | undefined;
+  let plan: PatchInvalidationPlan | undefined;
   if (repairPatch || diagnosticPatch) {
     if (claim.context.subjectKind !== 'repository-action' || predecessor.subjectKind !== 'repository-action') return conflict;
     const transition = predecessor.proposedEffects.taskTransition;
     const resultRevision = predecessor.observedResultRevisionDigest;
     const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
     if (!resultRevision || !transitionMatches) return conflict;
-    const checked = verifyPatchTaskState({
+    const checked = await resolvePatchSettlement({
+      store,
+      evidenceStores,
       claim,
       attempt,
       task,
@@ -258,12 +270,15 @@ export async function replayObservedOutcome(store: StatePortStore, taskId: strin
       postBeginLedgers,
     });
     if (checked.status === 'conflict' || checked.status === 'blocked') return conflict;
-    if (checked.status === 'stage') nextTask = checked.nextTask;
+    if (checked.status === 'stage') {
+      nextTask = checked.nextTask;
+      plan = checked.plan;
+    }
   } else if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion || !taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
     return conflict;
   }
 
-  await finishPartialReplay(store, taskId, nextTask, claim, attempt, control, snapshot, expectedSettlement, expectedResult);
+  await finishPartialReplay(store, taskId, nextTask, claim, attempt, control, snapshot, expectedSettlement, expectedResult, plan);
   return { outcome: 'settled', receiptId: snapshot.reconciliationId };
 }
 
@@ -273,6 +288,7 @@ export async function replayUncertainOutcome(
   snapshot: AttemptReconciliationReceiptV02,
   control: ControlRecordV02,
   includePatchRevision?: boolean,
+  evidenceStores?: EvidenceRevisionStoresV02,
 ): Promise<ReconciliationResultV02 | null> {
   const loaded = await loadReplayState(store, taskId, snapshot, 'uncertain');
   if (!isReplayState(loaded)) return loaded;
@@ -315,13 +331,16 @@ export async function replayUncertainOutcome(
   const ledgerOp = disposition === 'observed-and-accounted' ? 'settle' : disposition === 'proven-not-dispatched' ? 'release' : undefined;
   let staged = new Map<string, BudgetLedger>();
   let nextTask: TaskState | undefined;
+  let plan: PatchInvalidationPlan | undefined;
   let settledRevision: string | undefined;
 
   if (ledgerOp) {
     if (disposition === 'observed-and-accounted' && isRepositoryPatch(claim.context)) {
       if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence) return conflict;
       settledRevision = evidence.observedRevisionDigest;
-      const checked = verifyPatchTaskState({
+      const checked = await resolvePatchSettlement({
+        store,
+        evidenceStores,
         claim,
         attempt,
         task,
@@ -333,7 +352,10 @@ export async function replayUncertainOutcome(
         postBeginLedgers,
       });
       if (checked.status === 'conflict' || checked.status === 'blocked') return conflict;
-      if (checked.status === 'stage') nextTask = checked.nextTask;
+      if (checked.status === 'stage') {
+        nextTask = checked.nextTask;
+        plan = checked.plan;
+      }
     } else if (!postBeginMatch) {
       return conflict;
     }
@@ -351,6 +373,6 @@ export async function replayUncertainOutcome(
   }
 
   const taskWrite = nextTask ?? (staged.size ? replaceLedgers(task, staged) : undefined);
-  await finishPartialReplay(store, taskId, taskWrite, claim, attempt, control, snapshot, expectedSettlement);
+  await finishPartialReplay(store, taskId, taskWrite, claim, attempt, control, snapshot, expectedSettlement, undefined, plan);
   return { outcome: 'settled', receiptId: snapshot.reconciliationId, ...(returnRevision && settledRevision ? { observedRevisionDigest: settledRevision } : {}) };
 }

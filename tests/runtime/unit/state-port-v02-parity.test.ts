@@ -294,6 +294,250 @@ test('parity: fenceAttemptRecipient fences an uncertain attempt with the same pr
   });
 });
 
+test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcome, and reconcileUncertain invalidates identical evidence sets', async () => {
+  const { computeCanonicalSha256 } = await import('../../../src/contracts/foundation/uc03.ts');
+  const { createBaselineEvidenceStore } = await import('../../../src/persistence/adapters/baseline-evidence-store.ts');
+  const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const {
+    createTestBaselineEvidenceCandidateV02,
+    createTestObservedReconciliationReceiptV02,
+    createTestRepositoryAdmissionContextV02,
+    createTestReviewObservationFixtureV02,
+    createTestUncertainReconciliationReceiptV02,
+  } = await import('../support/uc03/state-fixtures.ts');
+
+  const patchCtx = createTestRepositoryAdmissionContextV02();
+  const baseCandidate = createTestBaselineEvidenceCandidateV02({
+    taskId: patchCtx.taskId,
+    workspaceId: patchCtx.workspaceId,
+    repositoryId: patchCtx.repositoryId,
+    repositorySnapshotDigest: patchCtx.canonicalRevision,
+  });
+  const reviewR0 = createTestReviewObservationFixtureV02({
+    taskId: patchCtx.taskId,
+    runId: patchCtx.runId,
+    workspaceId: patchCtx.workspaceId,
+    repositoryId: patchCtx.repositoryId,
+    headRevisionDigest: patchCtx.canonicalRevision,
+  });
+
+  // 1. Direct recordOutcome patch settlement parity
+  const baseDir1 = mkdtempSync(join(tmpdir(), 'uc03-parity-ev-1-'));
+  try {
+    const store = new DurableStore(baseDir1);
+    await store.init();
+    const baselineStore = createBaselineEvidenceStore({ store });
+    const reviewStore = new DurableReviewEvidenceStore(baseDir1);
+    await baselineStore.persist({ content: baseCandidate, contentDigest: computeCanonicalSha256(baseCandidate) });
+    await reviewStore.persistObservation(reviewR0);
+
+    const memory = new MemoryStatePortV02({
+      initialTaskState: createTestAdmissionTaskStateV02(patchCtx),
+      initialControlVersion: patchCtx.expectedControlVersion,
+      initialEpoch: patchCtx.expectedEpoch,
+      initialAuthorityRef: patchCtx.policyAuthorityRef,
+      initialBaselineEvidence: [baseCandidate],
+      initialReviewObservations: [reviewR0],
+    });
+    const durable = new DurableStatePortV02({
+      store,
+      initialControl: { controlVersion: patchCtx.expectedControlVersion, epoch: patchCtx.expectedEpoch, activeAuthorityRef: patchCtx.policyAuthorityRef },
+      evidenceStores: { baselineBaseDir: baseDir1, reviewBaseDir: baseDir1 },
+    });
+    await durable.transition(createTestAdmissionTaskStateV02(patchCtx), 0);
+
+    const mClaim = await memory.claim(patchCtx);
+    const dClaim = await durable.claim(patchCtx);
+    const exec = createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest });
+    const mOut = createTestRepositoryOutcomeReceiptV02(mClaim, await memory.beginAttempt(mClaim.claimId, exec), patchCtx);
+    const dOut = createTestRepositoryOutcomeReceiptV02(dClaim, await durable.beginAttempt(dClaim.claimId, exec), patchCtx);
+
+    assert.deepEqual(await memory.recordOutcome(mOut), await durable.recordOutcome(dOut));
+    assert.deepEqual(await durable.loadTask(patchCtx.taskId), await memory.loadTask(patchCtx.taskId));
+    assert.deepEqual(await durable.readInvalidatedEvidence(dClaim.claimId), await memory.readInvalidatedEvidence(mClaim.claimId));
+    assert.deepEqual(await durable.readSettlementInvalidation(dClaim.claimId), await memory.readSettlementInvalidation(mClaim.claimId));
+    assert.deepEqual(await memory.readInvalidatedEvidence(mClaim.claimId), await durable.readInvalidatedEvidence(dClaim.claimId));
+    assert.ok((await durable.readInvalidatedEvidence(dClaim.claimId)).length === 2);
+
+    // Replay yields zero changes on both ports.
+    assert.deepEqual(await memory.recordOutcome(mOut), await durable.recordOutcome(dOut));
+    assert.deepEqual(await durable.readInvalidatedEvidence(dClaim.claimId), await memory.readInvalidatedEvidence(mClaim.claimId));
+  } finally {
+    rmSync(baseDir1, { recursive: true, force: true });
+  }
+
+  // 2. reconcileObservedOutcome & reconcileUncertain parity
+  const baseDir2 = mkdtempSync(join(tmpdir(), 'uc03-parity-ev-2-'));
+  try {
+    const store = new DurableStore(baseDir2);
+    await store.init();
+    const reviewStore = new DurableReviewEvidenceStore(baseDir2);
+    await reviewStore.persistObservation(reviewR0);
+    const r0Ref = reviewSafeReference(reviewR0.observationDigest);
+    assert.ok(r0Ref);
+
+    const initial = createTestAdmissionTaskStateV02(patchCtx);
+    const seeded: TaskState = { ...initial, evidenceRefs: [...initial.evidenceRefs, r0Ref.reference] };
+    const memory = new MemoryStatePortV02({
+      initialTaskState: seeded,
+      initialControlVersion: patchCtx.expectedControlVersion,
+      initialEpoch: patchCtx.expectedEpoch,
+      initialAuthorityRef: patchCtx.policyAuthorityRef,
+      initialReviewObservations: [reviewR0],
+    });
+    const durable = new DurableStatePortV02({
+      store,
+      initialControl: { controlVersion: patchCtx.expectedControlVersion, epoch: patchCtx.expectedEpoch, activeAuthorityRef: patchCtx.policyAuthorityRef },
+      evidenceStores: { baselineBaseDir: baseDir2, reviewBaseDir: baseDir2 },
+    });
+    await durable.transition(seeded, 0);
+
+    const mClaim = await memory.claim(patchCtx);
+    const dClaim = await durable.claim(patchCtx);
+    const exec = createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest });
+    const mAtt = await memory.beginAttempt(mClaim.claimId, exec);
+    const dAtt = await durable.beginAttempt(dClaim.claimId, exec);
+    const mUnc = createTestRepositoryOutcomeReceiptV02(mClaim, mAtt, patchCtx, { outcome: 'uncertain' });
+    const dUnc = createTestRepositoryOutcomeReceiptV02(dClaim, dAtt, patchCtx, { outcome: 'uncertain' });
+    assert.deepEqual(await memory.recordOutcome(mUnc), await durable.recordOutcome(dUnc));
+    assert.deepEqual(await memory.readInvalidatedEvidence(mClaim.claimId), []);
+    assert.deepEqual(await durable.readInvalidatedEvidence(dClaim.claimId), []);
+
+    assert.equal(await memory.setTaskControl(patchCtx.taskId, 'paused', 'hold-parity-ev'), true);
+    assert.equal(await durable.setTaskControl(patchCtx.taskId, 'paused', 'hold-parity-ev'), true);
+    await memory.fenceAttemptRecipient(mClaim.claimId, exec);
+    await durable.fenceAttemptRecipient(dClaim.claimId, exec);
+
+    const targetRev = 'sha256:4444444444444444444444444444444444444444444444444444444444444444';
+    const acct = [{ reference: 'acct-parity-ev', digest: computeCanonicalSha256('acct-parity-ev') }];
+    const mEv = {
+      predecessorReceiptId: mUnc.receiptId,
+      effectEvidenceRef: {
+        reference: 'eff-parity-ev',
+        digest: computeCanonicalSha256({
+          schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+          predecessorReceiptId: mUnc.receiptId,
+          observedRevisionDigest: targetRev,
+          invalidatedEvidence: [],
+          accountingEvidenceRefs: acct,
+        }),
+      },
+      accountingEvidenceRefs: acct,
+      observedRevisionDigest: targetRev,
+      invalidatedEvidence: [],
+    };
+    const dEv = {
+      predecessorReceiptId: dUnc.receiptId,
+      effectEvidenceRef: {
+        reference: 'eff-parity-ev',
+        digest: computeCanonicalSha256({
+          schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+          predecessorReceiptId: dUnc.receiptId,
+          effectConfirmation: true,
+          observedRevisionDigest: targetRev,
+          invalidatedEvidence: [],
+          accountingEvidenceRefs: acct,
+        }),
+      },
+      accountingEvidenceRefs: acct,
+      observedRevisionDigest: targetRev,
+      invalidatedEvidence: [],
+    };
+    assert.equal(await memory.publishRecoveryEvidence(mEv), true);
+    assert.equal(await durable.publishRecoveryEvidence(patchCtx.taskId, dEv), true);
+    const mTask = await memory.loadTask(patchCtx.taskId);
+    const dTask = await durable.loadTask(patchCtx.taskId);
+    assert.ok(mTask && dTask);
+    const mRec = createTestUncertainReconciliationReceiptV02(mUnc, mClaim, mAtt, patchCtx, {
+      disposition: 'observed-and-accounted',
+      effectEvidenceRef: mEv.effectEvidenceRef,
+      accountingEvidenceRefs: mEv.accountingEvidenceRefs,
+      evidenceRefs: [mEv.effectEvidenceRef, ...mEv.accountingEvidenceRefs],
+      expectedCurrentTaskStateVersion: mTask.stateVersion,
+      expectedCurrentControlVersion: memory.getJournalSnapshot().controlVersion,
+    });
+    const dRec = createTestUncertainReconciliationReceiptV02(dUnc, dClaim, dAtt, patchCtx, {
+      disposition: 'observed-and-accounted',
+      effectEvidenceRef: dEv.effectEvidenceRef,
+      accountingEvidenceRefs: dEv.accountingEvidenceRefs,
+      evidenceRefs: [dEv.effectEvidenceRef, ...dEv.accountingEvidenceRefs],
+      expectedCurrentTaskStateVersion: dTask.stateVersion,
+      expectedCurrentControlVersion: durable.readControlHead(patchCtx.taskId)?.controlVersion ?? 0,
+    });
+    assert.deepEqual(await memory.reconcileUncertain(mRec, true), await durable.reconcileUncertain(dRec, true));
+    assert.deepEqual(await durable.loadTask(patchCtx.taskId), await memory.loadTask(patchCtx.taskId));
+    assert.deepEqual(await durable.readInvalidatedEvidence(dClaim.claimId), await memory.readInvalidatedEvidence(mClaim.claimId));
+    assert.deepEqual(await memory.readInvalidatedEvidence(mClaim.claimId), [r0Ref]);
+  } finally {
+    rmSync(baseDir2, { recursive: true, force: true });
+  }
+
+  // 3. reconcileObservedOutcome parity
+  const baseDir3 = mkdtempSync(join(tmpdir(), 'uc03-parity-ev-3-'));
+  try {
+    const store = new DurableStore(baseDir3);
+    await store.init();
+    const reviewStore = new DurableReviewEvidenceStore(baseDir3);
+    await reviewStore.persistObservation(reviewR0);
+    const r0Ref = reviewSafeReference(reviewR0.observationDigest);
+    assert.ok(r0Ref);
+
+    const initial = createTestAdmissionTaskStateV02(patchCtx);
+    const seeded: TaskState = { ...initial, evidenceRefs: [...initial.evidenceRefs, r0Ref.reference] };
+    const memory = new MemoryStatePortV02({
+      initialTaskState: seeded,
+      initialControlVersion: patchCtx.expectedControlVersion,
+      initialEpoch: patchCtx.expectedEpoch,
+      initialAuthorityRef: patchCtx.policyAuthorityRef,
+      initialReviewObservations: [reviewR0],
+    });
+    const durable = new DurableStatePortV02({
+      store,
+      initialControl: { controlVersion: patchCtx.expectedControlVersion, epoch: patchCtx.expectedEpoch, activeAuthorityRef: patchCtx.policyAuthorityRef },
+      evidenceStores: { baselineBaseDir: baseDir3, reviewBaseDir: baseDir3 },
+    });
+    await durable.transition(seeded, 0);
+
+    const mClaim = await memory.claim(patchCtx);
+    const dClaim = await durable.claim(patchCtx);
+    const exec = createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest });
+    const mAtt = await memory.beginAttempt(mClaim.claimId, exec);
+    const dAtt = await durable.beginAttempt(dClaim.claimId, exec);
+
+    const mPrior = await memory.loadTask(patchCtx.taskId);
+    const dPrior = await durable.loadTask(patchCtx.taskId);
+    assert.ok(mPrior && dPrior);
+    memory.getUnderlying().internalSetTask({ ...mPrior, node: 'Repair' });
+    await new StatePortStore(store).writeTask(patchCtx.taskId, { ...dPrior, node: 'Repair' });
+
+    const mOut = createTestRepositoryOutcomeReceiptV02(mClaim, mAtt, patchCtx);
+    const dOut = createTestRepositoryOutcomeReceiptV02(dClaim, dAtt, patchCtx);
+    assert.deepEqual(await memory.recordOutcome(mOut), { outcome: 'recorded-unsettled', receiptId: mOut.receiptId });
+    assert.deepEqual(await durable.recordOutcome(dOut), { outcome: 'recorded-unsettled', receiptId: dOut.receiptId });
+
+    const observedRev = mOut.observedResultRevisionDigest;
+    assert.ok(observedRev);
+    memory.getUnderlying().internalSetTask({ ...mPrior, repositoryRevisionDigest: observedRev });
+    await new StatePortStore(store).writeTask(patchCtx.taskId, { ...dPrior, repositoryRevisionDigest: observedRev });
+
+    const mRecon = createTestObservedReconciliationReceiptV02(mOut, mClaim, mAtt, patchCtx, {
+      expectedCurrentTaskStateVersion: mPrior.stateVersion,
+      expectedCurrentControlVersion: memory.getJournalSnapshot().controlVersion,
+    });
+    const dRecon = createTestObservedReconciliationReceiptV02(dOut, dClaim, dAtt, patchCtx, {
+      expectedCurrentTaskStateVersion: dPrior.stateVersion,
+      expectedCurrentControlVersion: durable.readControlHead(patchCtx.taskId)?.controlVersion ?? 0,
+    });
+    assert.deepEqual(await memory.reconcileObservedOutcome(mRecon), await durable.reconcileObservedOutcome(dRecon));
+    assert.deepEqual(await durable.loadTask(patchCtx.taskId), await memory.loadTask(patchCtx.taskId));
+    assert.deepEqual(await durable.readInvalidatedEvidence(dClaim.claimId), await memory.readInvalidatedEvidence(mClaim.claimId));
+    assert.deepEqual(await memory.readInvalidatedEvidence(mClaim.claimId), [r0Ref]);
+  } finally {
+    rmSync(baseDir3, { recursive: true, force: true });
+  }
+});
+
 test('parity: readOpenOutcome matches across attempting, uncertain, settled, absent, and unsafe states', async () => {
   await withBoth(async pair => {
     assert.equal(await pair.memory.readOpenOutcome('missing-attempt'), null);

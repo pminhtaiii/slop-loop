@@ -21,6 +21,7 @@ import type { StoredAttemptV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATION_RESULT_V02 } from './state-port-v02-types.ts';
 import { contextMatchesTask, equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, ownerExecutionProfile, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
+import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { observedCommandAccountingMatches, replaceLedgers, stageClaimReservations } from './state-port-v02-ledgers.ts';
 import {
   clearPendingSettlement,
@@ -31,11 +32,11 @@ import {
   replayUncertainOutcome,
   settlementBinding,
 } from './state-port-v02-reconcile-replay.ts';
-import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, verifyPatchTaskState } from './state-port-v02-reconcile-predecessor.ts';
+import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, resolvePatchSettlement } from './state-port-v02-reconcile-predecessor.ts';
 
 export { isValidRecoveryEvidence, settlementBinding };
 
-export async function reconcileObservedOutcome(store: StatePortStore, receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+export async function reconcileObservedOutcome(store: StatePortStore, receipt: AttemptReconciliationReceiptV02, evidenceStores?: EvidenceRevisionStoresV02): Promise<ReconciliationResultV02> {
   let snapshot: AttemptReconciliationReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -48,7 +49,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
   const taskId = located.taskId;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
-    const replay = await replayObservedOutcome(store, taskId, snapshot, control);
+    const replay = await replayObservedOutcome(store, taskId, snapshot, control, evidenceStores);
     if (replay) return replay;
     const predecessor = await store.readOutcome(taskId, snapshot.predecessorReceiptId);
     const claim = await store.readClaim(taskId, snapshot.claimId);
@@ -83,6 +84,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
     const repairPatch = isRepairPatch(claim.context);
     const diagnosticPatch = isDiagnosticPatch(claim.context);
     let nextTask: TaskState | undefined;
+    let plan: PatchInvalidationPlan | undefined;
     if (repairPatch || diagnosticPatch) {
       if (claim.context.subjectKind !== 'repository-action' || predecessor.subjectKind !== 'repository-action') return conflict;
       const transition = predecessor.proposedEffects.taskTransition;
@@ -92,7 +94,9 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       const validationTask: TaskState = { ...task, stateVersion: attempt.receipt.postBeginTaskStateVersion };
       const validation = validateAttemptReconciliationReceiptV02(snapshot, reconciliationContext(claim, attempt, predecessor, snapshot, validationTask, control, predecessor.evidenceRefs));
       if (!validation.ok || !observedCommandAccountingMatches(claim, predecessor, ledgers)) return conflict;
-      const checked = verifyPatchTaskState({
+      const checked = await resolvePatchSettlement({
+        store,
+        evidenceStores,
         claim,
         attempt,
         task,
@@ -105,7 +109,10 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
         postBeginLedgers,
       });
       if (checked.status === 'conflict' || checked.status === 'blocked') return conflict;
-      if (checked.status === 'stage') nextTask = checked.nextTask;
+      if (checked.status === 'stage') {
+        nextTask = checked.nextTask;
+        plan = checked.plan;
+      }
     } else {
       const validation = validateAttemptReconciliationReceiptV02(snapshot, reconciliationContext(claim, attempt, predecessor, snapshot, task, control, predecessor.evidenceRefs));
       if (!validation.ok || !observedCommandAccountingMatches(claim, predecessor, ledgers)) return conflict;
@@ -115,6 +122,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
     if (claim.pendingSettlement === undefined) {
       await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
     }
+    if (plan) await plan.commit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
     await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
@@ -135,7 +143,12 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
   });
 }
 
-export async function reconcileUncertain(store: StatePortStore, receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
+export async function reconcileUncertain(
+  store: StatePortStore,
+  receipt: AttemptReconciliationReceiptV02,
+  includePatchRevision?: boolean,
+  evidenceStores?: EvidenceRevisionStoresV02,
+): Promise<ReconciliationResultV02> {
   let snapshot: AttemptReconciliationReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -148,7 +161,7 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
   const taskId = located.taskId;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
-    const replay = await replayUncertainOutcome(store, taskId, snapshot, control, includePatchRevision);
+    const replay = await replayUncertainOutcome(store, taskId, snapshot, control, includePatchRevision, evidenceStores);
     if (replay) return replay;
     const conflict: ReconciliationResultV02 = { outcome: 'conflict', receiptId: snapshot.reconciliationId };
     const binding = settlementBinding(snapshot);
@@ -198,12 +211,15 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
     const repairPatch = isRepairPatch(claim.context);
     let staged = new Map<string, BudgetLedger>();
     let nextTask: TaskState | undefined;
+    let plan: PatchInvalidationPlan | undefined;
     let settledRevision: string | undefined;
 
     if (isObservedPatch) {
       if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence) return { outcome: 'blocked', receiptId: snapshot.reconciliationId };
       settledRevision = evidence.observedRevisionDigest;
-      const checked = verifyPatchTaskState({
+      const checked = await resolvePatchSettlement({
+        store,
+        evidenceStores,
         claim,
         attempt,
         task,
@@ -216,7 +232,10 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
       });
       if (checked.status === 'conflict') return conflict;
       if (checked.status === 'blocked') return { outcome: 'blocked', receiptId: snapshot.reconciliationId };
-      if (checked.status === 'stage') nextTask = checked.nextTask;
+      if (checked.status === 'stage') {
+        nextTask = checked.nextTask;
+        plan = checked.plan;
+      }
     } else if (claim.context.subjectKind === 'provider-request' || claim.context.action.kind === 'run_command') {
       const ledgerOp = disposition === 'observed-and-accounted' ? 'settle' : disposition === 'proven-not-dispatched' ? 'release' : null;
       if (!ledgerOp) return conflict;
@@ -241,6 +260,7 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
     if (claim.pendingSettlement === undefined) {
       await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
     }
+    if (plan) await plan.commit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (staged.size) await store.writeTask(taskId, replaceLedgers(task, staged));
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
