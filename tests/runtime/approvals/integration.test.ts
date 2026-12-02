@@ -1,6 +1,6 @@
 /** T020 C06: a committed approval pause must fence the production read owner. */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -104,6 +104,22 @@ async function domain() {
     throw error;
   }
 }
+
+for (const initialControl of [{ controlVersion: NaN }, { epoch: Infinity }, { controlVersion: Number.MAX_SAFE_INTEGER + 1 }, { holdRef: 'invalid-runnable-hold' }])
+  test(`malformed initial control ${Object.keys(initialControl)[0]} is refused before task or control visibility`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'uc05-invalid-seed-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const store = new DurableStore(root);
+    const context = createTestRepositoryAdmissionContextV02();
+    const port = new DurableStatePortV02({
+      store,
+      taskId: context.taskId,
+      initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: context.policyAuthorityRef, ...initialControl },
+    });
+    await assert.rejects(port.transition(createTestAdmissionTaskStateV02(context), 0));
+    assert.equal(await port.loadTask(context.taskId), null);
+    assert.equal(existsSync(new StatePortStore(store).statePath(context.taskId, 'control.json')), false);
+  });
 
 test('T020 C06: pending approval fences the real journal read path before further investigation', async t => {
   const d = await domain();
@@ -375,6 +391,48 @@ test('rejection stays fenced until an exact explicit direction releases its own 
   assert.equal((await d.fence.observeReadControl()).readAllowed, true);
   assert.equal(d.approvals.readHistory(d.task.taskId).value?.resolutions[0]?.decision, 'rejected', 'direction never rewrites the rejected consent');
 });
+
+for (const mode of ['runnable', 'paused', 'recovery'] as const)
+  test(`explicit end stops a ${mode} owner without releasing its hold or active claim`, async t => {
+    const d = await domain();
+    t.after(() => rmSync(d.root, { recursive: true, force: true }));
+    if (mode !== 'runnable') {
+      await d.port.setTaskControl(d.task.taskId, mode, 'foreign-operator-hold');
+      const path = new StatePortStore(d.store).statePath(d.task.taskId, 'control.json');
+      const head: unknown = JSON.parse(readFileSync(path, 'utf8'));
+      assert.ok(head && typeof head === 'object');
+      writeFileSync(path, JSON.stringify({ ...head, activeClaimId: 'claim-retained-on-end' }));
+    }
+    const before = snapshot(d.port, d.task.taskId);
+    const task = await d.port.loadTask(d.task.taskId);
+    const control = d.approvals.loadTaskControl(d.task.taskId).value;
+    assert.ok(control);
+    const direction = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      directionId: 'end-owner-uc05-gate',
+      taskId: d.task.taskId,
+      expectedVersion: control.version,
+      expectedEpoch: control.epoch,
+      direction: 'end',
+      safeScopeRef: 'scope-end-owner',
+      responseKey: 'response-end-owner',
+      createdAt: d.request.createdAt,
+    };
+    const receipt = d.approvals.recordDirection({
+      expectedControlVersion: control.version,
+      trustedOperator: operator,
+      direction,
+      event: { ...d.event, decisionId: null, directionId: direction.directionId, eventId: 'event-end-owner', type: 'developer-direction-recorded', outcome: 'paused' },
+    });
+    assert.equal(receipt.safe.outcome, 'ok');
+    const after = snapshot(d.port, d.task.taskId);
+    assert.equal(after.mode, 'ended');
+    assert.equal(after.holdRef, before.holdRef);
+    assert.equal(after.holdEventDigest, before.holdEventDigest);
+    assert.equal(after.activeClaimId, before.activeClaimId);
+    assert.deepEqual(await d.port.loadTask(d.task.taskId), task);
+    assert.equal((await d.fence.observeReadControl()).readAllowed, false);
+  });
 
 test('explicit end of a waiting approval retains its exact shared hold and accounting', async t => {
   const d = await domain();

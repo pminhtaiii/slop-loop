@@ -106,8 +106,7 @@ export class ApprovalJournalControl {
   }
 
   direction(control: ApprovalTaskControl, direction: DeveloperDirection): () => void {
-    if (control.mode === 'waiting' && control.pendingDecisionId && direction.direction === 'end') {
-      this.assertOwned(this.request(control.pendingDecisionId));
+    if (direction.direction === 'end') {
       return () => this.write({ mode: 'ended', holdRef: this.head.holdRef, holdEventDigest: this.head.holdEventDigest });
     }
     if (control.mode !== 'rejected' || this.head.mode !== 'rejected') throw new Error('shared-direction-ineligible');
@@ -115,11 +114,8 @@ export class ApprovalJournalControl {
     const decisionId = events.value?.filter(event => event.type === 'human-resolution-recorded').at(-1)?.decisionId;
     if (!decisionId || events.safe.outcome !== 'ok') throw new Error('shared-resolution-unavailable');
     this.assertOwned(this.request(decisionId));
-    if (direction.direction !== 'end' && this.head.activeClaimId !== null) throw new Error('shared-claim-outstanding');
-    return () =>
-      this.write(
-        direction.direction === 'end' ? { mode: 'ended', holdRef: this.head.holdRef, holdEventDigest: this.head.holdEventDigest } : { mode: 'runnable', holdRef: null, holdEventDigest: null },
-      );
+    if (this.head.activeClaimId !== null) throw new Error('shared-claim-outstanding');
+    return () => this.write({ mode: 'runnable', holdRef: null, holdEventDigest: null });
   }
 }
 

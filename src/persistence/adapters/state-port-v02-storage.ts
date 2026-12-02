@@ -24,7 +24,7 @@ function corrupt(kind: string, messages: readonly string[]): never {
 }
 
 /** A present control head is authoritative: a bad shape must fail closed, not silently widen authority. */
-function validateControlRecord(value: unknown): ControlRecordV02 {
+export function validateControlRecord(value: unknown): ControlRecordV02 {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new CorruptRecordError('Corrupted UC-03 control record: expected an object');
   const record = value as Record<string, unknown>;
   if (!CONTROL_MODES.includes(record['mode'] as TaskControlModeV02)) throw new CorruptRecordError('Corrupted UC-03 control record: invalid mode');
