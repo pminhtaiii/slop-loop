@@ -40,6 +40,67 @@ const REV_R0 = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef012345678
 const REV_R1 = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
 const REV_OTHER = 'sha256:9999999999999999999999999999999999999999999999999999999999999999';
 
+test('integrated settlement retries preserve derived invalidations before and after reconciliation persistence', async t => {
+  for (const boundary of ['recon-', 'attempt-']) {
+    const baseDir = mkdtempSync(join(tmpdir(), 'uc03-invalidation-replay-'));
+    t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+    const store = new DurableStore(baseDir);
+    await store.init();
+    const ctx = createTestRepositoryAdmissionContextV02();
+    const reviewStore = new DurableReviewEvidenceStore(baseDir);
+    const oldReview = createTestReviewObservationFixtureV02({ taskId: ctx.taskId, workspaceId: ctx.workspaceId, repositoryId: ctx.repositoryId, headRevisionDigest: REV_R0 });
+    assert.equal((await reviewStore.persistObservation(oldReview)).outcome, 'acknowledged');
+    const oldRef = reviewSafeReference(oldReview.observationDigest);
+    assert.ok(oldRef);
+    const port = new DurableStatePortV02({
+      store,
+      initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
+      evidenceStores: { reviewBaseDir: baseDir },
+    });
+    const seeded = createTestAdmissionTaskStateV02(ctx);
+    await port.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, oldRef.reference, 'evidence-keep'] }, 0);
+    const claim = await port.claim(ctx);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+    const attempt = await port.beginAttempt(claim.claimId, executor);
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+    assert.equal((await port.recordOutcome(outcome)).outcome, 'uncertain');
+    assert.equal(await port.setTaskControl(ctx.taskId, 'paused', 'hold-replay'), true);
+    assert.ok(await port.fenceAttemptRecipient(claim.claimId, executor));
+    const evidence = makeRecoveryEvidence(outcome.receiptId, REV_R1, true);
+    assert.equal(await port.publishRecoveryEvidence(ctx.taskId, evidence), true);
+    const task = await port.loadTask(ctx.taskId);
+    assert.ok(task);
+    const receipt = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+      reconciliationId: 'recon-invalidation-replay',
+      disposition: 'observed-and-accounted',
+      effectEvidenceRef: evidence.effectEvidenceRef,
+      accountingEvidenceRefs: evidence.accountingEvidenceRefs,
+      evidenceRefs: [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs],
+      expectedCurrentTaskStateVersion: task.stateVersion,
+      expectedCurrentControlVersion: port.readControlHead(ctx.taskId)?.controlVersion ?? 0,
+    });
+    const disk = (port as unknown as { statePort: StatePortStore }).statePort;
+    const write = disk.writeJson.bind(disk);
+    let armed = true;
+    disk.writeJson = async (path, value) => {
+      if (armed && path.includes(`${boundary}${boundary === 'attempt-' ? attempt.attemptId : receipt.reconciliationId}.json`)) {
+        armed = false;
+        throw new Error('INTEGRATION_WRITE_FAULT');
+      }
+      await write(path, value);
+    };
+    await assert.rejects(port.reconcileUncertain(receipt, true), { message: 'INTEGRATION_WRITE_FAULT' });
+    const committedTask = await port.loadTask(ctx.taskId);
+    assert.equal((await reviewStore.loadObservation(loadReviewReq(oldReview))).outcome, 'missing');
+    assert.deepEqual(await port.readInvalidatedEvidence(claim.claimId), [oldRef]);
+    assert.equal((await port.reconcileUncertain(receipt, true)).outcome, 'settled');
+    assert.deepEqual(await port.loadTask(ctx.taskId), committedTask, 'retry must not advance or alter the committed task again');
+    assert.deepEqual(await port.readInvalidatedEvidence(claim.claimId), [oldRef], 'retry must retain the original derived set after its files were removed');
+    assert.equal((await port.loadTask(ctx.taskId))?.evidenceRefs.includes('evidence-keep'), true);
+    assert.equal(port.readControlHead(ctx.taskId)?.activeClaimId, null);
+  }
+});
+
 function sortRefs(refs: readonly SafeReferenceV02[]): SafeReferenceV02[] {
   return [...refs].sort((a, b) => a.reference.localeCompare(b.reference));
 }

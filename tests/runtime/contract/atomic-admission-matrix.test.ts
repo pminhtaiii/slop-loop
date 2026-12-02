@@ -29,12 +29,12 @@
  * 21. Uncertain receipt versus final reconciliation (critical)
  * 22. Version migration and old continuation receipt
  *
- * BLOCKED (other-owner: UC-04). The R3 diagnosis (targeted-gap-diagnosis-r3.md) records four source
- * surfaces this matrix cannot assert because they are UC-04's decision, not a T066 test change:
- *   - BLOCKED R3 L46: a fresh receiver has no observed-recovery cursor; `StatePortV02.recover` returns
- *     only TaskState and does not expose the exact claim/attempt/observed predecessor a new receiver needs.
- *     No assertion here claims restart recovery from a fresh receiver.
- *   - RESOLVED (Decision 3, R3 L47): receivers continue sending `proposedEffects.invalidatedEvidence: []`
+ * BLOCKED (other-owner: UC-04). The R3 diagnosis (targeted-gap-diagnosis-r3.md) recorded four source
+ * surfaces; R3 L46 is resolved by T066 Decision 2 (`StatePortV02.readOpenOutcome`) and R3 L47 is
+ * resolved by Decision 3 (derived patch-settlement invalidation via `readInvalidatedEvidence`), while
+ * two remain gated:
+ *   - RESOLVED R3 L46 (T066 Decision 2): Case 11 now asserts fresh-receiver recovery through `StatePortV02.readOpenOutcome`.
+ *   - RESOLVED R3 L47 (Decision 3): receivers continue sending `proposedEffects.invalidatedEvidence: []`
  *     without naming references. When a patch settles and advances from `supersededRevisionDigest` to a
  *     different revision, the state port derives and prunes superseded-revision evidence references and
  *     exposes the exact removed `SafeReferenceV02[]` set via `readInvalidatedEvidence(claimId)`.
@@ -46,8 +46,8 @@
  *     task-state advance can only be staged by the private `internalSetTask`. The state port belongs to
  *     UC-04; until it exposes a public same-version conflict boundary, Cases 10/18 keep the private write
  *     and record it here rather than faking a boundary fault.
- * Each row is a convergence input for the UC-04 owner; it is not approximated here with test-only
- * internal mutation and no field is invented.
+ * Each remaining blocked row is a convergence input for the UC-04 owner; it is not approximated here with
+ * test-only internal mutation and no field is invented.
  */
 
 import test from 'node:test';
@@ -2245,16 +2245,18 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   const restartedObservedReceiver = await createIntegratedPatchHarness({
     context: observed.context,
     statePort: observed.journal,
+    uncertainEvidence: 'observed-patch',
   });
-  await assert.rejects(
-    () => restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId),
-    /PATCH_RECOVERY_NOT_FOUND/,
-    'A new receiver has no durable recovery cursor for the observed predecessor retained in StatePort (BLOCKED other-owner: UC-04, R3 L46 — the public StatePortV02.recover exposes no exact predecessor, so only the original receiver can recover)',
+  restartedObservedReceiver.setFilesystemRevision(observed.currentRevision);
+  assert.equal(
+    (await restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId)).outcome,
+    'settled',
+    'A fresh receiver recovers the open predecessor through StatePortV02.readOpenOutcome and settles cleanly',
   );
-  assert.equal((await observed.tools.recoverPatchOutcome(observedAttempt.attemptId)).outcome, 'settled');
   assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(observed.effectCount, 1, 'Only the exact observed predecessor authorizes recovery, never a retry');
-  await assert.rejects(() => observed.tools.recoverPatchOutcome(observedAttempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'The completed local recovery cannot be applied a second time');
+  assert.equal(restartedObservedReceiver.manager.hasActiveWriterLease(observed.context.workspaceId), false, 'Fresh receiver recovery releases its transient lease after settlement');
+  await assert.rejects(() => restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'The completed recovery cannot be applied a second time');
   assert.equal(observed.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
   assert.equal(observed.journal.getJournalSnapshot().mode, 'paused', 'Observed recovery retains the recovery hold it was minted under');
   assert.deepEqual(openClaimIds(observed.journal), [], 'Observed recovery closes the open claim');

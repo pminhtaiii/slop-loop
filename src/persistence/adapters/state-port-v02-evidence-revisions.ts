@@ -313,3 +313,57 @@ export async function readInvalidatedEvidence(store: StatePortStore, claimId: st
   const record = await readSettlementInvalidation(store, claimId);
   return record ? structuredClone(record.invalidatedEvidence) : [];
 }
+
+export function rawBaselineIdsFromInvalidated(invalidatedEvidence: readonly SafeReferenceV02[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const ref of invalidatedEvidence) {
+    if (ref.reference.startsWith('uc04-baseline:')) {
+      ids.add(`${BASELINE_ID_PREFIX}${ref.reference.slice('uc04-baseline:'.length)}`);
+    }
+  }
+  return ids;
+}
+
+export type StoredSettlementInvalidationCheck = { readonly status: 'absent' } | { readonly status: 'valid'; readonly record: SettlementInvalidationV02 } | { readonly status: 'conflict' };
+
+export async function readMatchingSettlementInvalidation(
+  store: StatePortStore,
+  taskId: string,
+  claimId: string,
+  supersededRevisionDigest: string,
+  newRevisionDigest: string,
+): Promise<StoredSettlementInvalidationCheck> {
+  if (!isSafeStorageId(claimId)) return { status: 'conflict' };
+  const record = await store.readJson<unknown>(store.statePath(taskId, `invalidation-${claimId}.json`));
+  if (record === null) return { status: 'absent' };
+  if (
+    !isRecord(record) ||
+    record['claimId'] !== claimId ||
+    record['taskId'] !== taskId ||
+    record['supersededRevisionDigest'] !== supersededRevisionDigest ||
+    record['newRevisionDigest'] !== newRevisionDigest ||
+    !Array.isArray(record['invalidatedEvidence'])
+  ) {
+    return { status: 'conflict' };
+  }
+  const refs = record['invalidatedEvidence'] as readonly unknown[];
+  const validRefs: SafeReferenceV02[] = [];
+  const seen = new Set<string>();
+  for (const item of refs) {
+    if (!isRecord(item) || typeof item['reference'] !== 'string' || typeof item['digest'] !== 'string') return { status: 'conflict' };
+    const ref: SafeReferenceV02 = { reference: item['reference'], digest: item['digest'] };
+    if (!safeRef(ref) || seen.has(ref.reference)) return { status: 'conflict' };
+    seen.add(ref.reference);
+    validRefs.push(ref);
+  }
+  return {
+    status: 'valid',
+    record: {
+      claimId,
+      taskId,
+      supersededRevisionDigest,
+      newRevisionDigest,
+      invalidatedEvidence: validRefs,
+    },
+  };
+}

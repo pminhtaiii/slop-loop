@@ -2,22 +2,24 @@
  * Read-side of the durable UC-03 v0.2 journal: one claim's durable facts, settled patch ancestry,
  * and the read-only journal snapshot the approval control validates against.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
+import { validateOpenOutcomeLookupV02, validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
 import type {
   AttemptOutcomeReceiptV02,
   AttemptReceiptV02,
   AttemptReconciliationReceiptV02,
   ClaimClosureReceiptV02,
   ClaimReceiptV02,
+  OpenOutcomeLookupV02,
   RepositoryExecutionReceiptV02,
   SettledPatchAncestryRequestV02,
   SettledPatchAncestryV02,
 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
-import type { StatePortStore } from './state-port-v02-storage.ts';
+import { equal } from './state-port-v02-admission.ts';
+import { CorruptRecordError, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 
@@ -121,6 +123,121 @@ export async function readSettledPatchAncestry(store: StatePortStore, request: S
     }
     return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
   });
+}
+
+const MAX_OPEN_OUTCOME_READ_PASSES = 16;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+function isStableNonOpen(claim: StoredClaimV02, attempt: StoredAttemptV02, attemptId: string): boolean {
+  if (claim.status === 'closed') return attempt.claimId === claim.receipt.claimId;
+  if (attempt.status === 'settled' && claim.status === 'settled' && claim.attemptId === attemptId) return true;
+  if (attempt.status === 'attempting' && claim.status === 'attempting' && attempt.outcomeReceiptId === undefined && claim.attemptId === attemptId) return true;
+  return false;
+}
+
+async function resolveAttemptTaskId(store: StatePortStore, attemptId: string): Promise<string | null> {
+  if (!isSafeStorageId(attemptId)) return null;
+  const attemptFile = `attempt-${attemptId}.json`;
+  if (store.taskId !== undefined) {
+    if (!isSafeStorageId(store.taskId)) return null;
+    return existsSync(store.statePath(store.taskId, attemptFile)) ? store.taskId : null;
+  }
+  let taskIds: string[];
+  try {
+    taskIds = await readdir(store.store.claimDir);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  const matches = taskIds.filter(id => isSafeStorageId(id) && existsSync(store.statePath(id, attemptFile)));
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
+/**
+ * Lock-free optimistic lookup of an open (`observed-unsettled` or `uncertain`) attempt outcome.
+ * Never acquires `store.locked(taskId)`; bounds torn-window retries and validates the snapshot.
+ */
+export async function readOpenOutcome(store: StatePortStore, initialControl: ControlRecordV02, attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+  const taskId = await resolveAttemptTaskId(store, attemptId);
+  if (!taskId) return null;
+  for (let pass = 0; pass < MAX_OPEN_OUTCOME_READ_PASSES; pass += 1) {
+    const controlBefore = await store.readControl(taskId, initialControl);
+    const attemptBefore = await store.readAttempt(taskId, attemptId);
+    if (!attemptBefore) return null;
+    const claimBefore = await store.readClaim(taskId, attemptBefore.claimId);
+    if (!claimBefore) {
+      if (pass < MAX_OPEN_OUTCOME_READ_PASSES - 1) {
+        await yieldToEventLoop();
+        continue;
+      }
+      return null;
+    }
+    if (isStableNonOpen(claimBefore, attemptBefore, attemptId)) {
+      const controlAfter = await store.readControl(taskId, initialControl);
+      const attemptAfter = await store.readAttempt(taskId, attemptId);
+      const claimAfter = await store.readClaim(taskId, attemptBefore.claimId);
+      if (
+        equal(controlBefore, controlAfter) &&
+        attemptAfter?.status === attemptBefore.status &&
+        attemptAfter.outcomeReceiptId === attemptBefore.outcomeReceiptId &&
+        claimAfter?.status === claimBefore.status &&
+        claimAfter.attemptId === claimBefore.attemptId
+      ) {
+        return null;
+      }
+      await yieldToEventLoop();
+      continue;
+    }
+    const outcomeReceiptId = attemptBefore.outcomeReceiptId;
+    const openCandidate =
+      (attemptBefore.status === 'observed-unsettled' || attemptBefore.status === 'uncertain') &&
+      claimBefore.status === attemptBefore.status &&
+      claimBefore.attemptId === attemptId &&
+      outcomeReceiptId !== undefined;
+    if (!openCandidate || outcomeReceiptId === undefined) {
+      if (pass < MAX_OPEN_OUTCOME_READ_PASSES - 1) {
+        await yieldToEventLoop();
+        continue;
+      }
+      throw new CorruptRecordError('Corrupted UC-03 open outcome state: mismatched claim and attempt status');
+    }
+    const outcome = await store.readOutcome(taskId, outcomeReceiptId);
+    const claimAfter = await store.readClaim(taskId, attemptBefore.claimId);
+    const attemptAfter = await store.readAttempt(taskId, attemptId);
+    const controlAfter = await store.readControl(taskId, initialControl);
+    const stable =
+      equal(controlBefore, controlAfter) &&
+      claimAfter?.status === claimBefore.status &&
+      claimAfter.attemptId === claimBefore.attemptId &&
+      attemptAfter?.status === attemptBefore.status &&
+      attemptAfter.outcomeReceiptId === attemptBefore.outcomeReceiptId;
+    if (!stable) {
+      if (pass < MAX_OPEN_OUTCOME_READ_PASSES - 1) {
+        await yieldToEventLoop();
+        continue;
+      }
+      return null;
+    }
+    if (!outcome) throw new CorruptRecordError('Corrupted UC-03 outcome record: missing referenced outcome receipt');
+    const validated = validateOpenOutcomeLookupV02(
+      {
+        status: attemptBefore.status,
+        admission: claimBefore.context,
+        claim: claimBefore.receipt,
+        attempt: attemptBefore.receipt,
+        outcome,
+      },
+      { expectedAttemptId: attemptId, currentControlVersion: controlBefore.controlVersion },
+    );
+    if (!validated.ok || validated.value.outcome.receiptId !== attemptBefore.outcomeReceiptId) {
+      throw new CorruptRecordError(`Corrupted UC-03 open outcome lookup: ${validated.ok ? 'outcome receiptId mismatch' : validated.errors.map(error => error.message).join(', ')}`);
+    }
+    return structuredClone(validated.value);
+  }
+  return null;
 }
 
 /**
