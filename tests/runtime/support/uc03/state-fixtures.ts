@@ -31,10 +31,14 @@ import {
   type RunCommandAction,
   type PolicyAuthorityRefV02,
   type ProviderUsage,
+  type CheckDefinition,
   CONTRACT_VERSION,
   computeCanonicalSha256,
+  computeCheckSetDigest,
   computeAdmissionDigest,
 } from '../../../../src/contracts/foundation/uc03.ts';
+import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
+import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { computeRequestContentDigest } from '../../../../src/contracts/foundation/uc03/v02/admission.ts';
 export function createTestBugTask(overrides?: Partial<BugTask>): BugTask {
   return {
@@ -1098,5 +1102,141 @@ export function createTestReconciliationValidationContextV02(
           },
         }
       : {}),
+  };
+}
+
+export function createTestBaselineEvidenceCandidateV02(overrides?: Partial<BaselineEvidenceCandidate>): BaselineEvidenceCandidate {
+  const acceptanceCriteria = overrides?.acceptanceCriteria ?? ['Trailing operator emits syntax error'];
+  const requiredChecks: readonly CheckDefinition[] = overrides?.requiredChecks ?? [
+    { checkId: 'check-repro', executable: 'pytest', argv: ['-q', 'tests/test_calculator.py'], purpose: 'reproduction' },
+    { checkId: 'check-reg', executable: 'pytest', argv: ['-q', 'tests/test_ok.py'], purpose: 'regression' },
+  ];
+  return {
+    taskId: 'task-calc-001',
+    workspaceId: 'workspace-001',
+    repositoryId: 'repo-001',
+    acceptanceCriteria,
+    criteriaDigest: computeCanonicalSha256(acceptanceCriteria),
+    requiredChecks,
+    expectedPassingCheckIds: ['check-reg'],
+    reproductionCheckId: 'check-repro',
+    expectedTestFiles: ['tests/test_calculator.py', 'tests/test_ok.py'],
+    repositorySnapshotDigest: TEST_REPOSITORY_REVISION,
+    checkSetDigest: computeCheckSetDigest(requiredChecks),
+    reproductionFailureSignature: 'IndexError: list index out of range',
+    checkResults: [
+      { checkId: 'check-repro', outcome: 'fail' },
+      { checkId: 'check-reg', outcome: 'pass' },
+    ],
+    testProtectionDigest: computeCanonicalSha256('test-protection-v1'),
+    ...overrides,
+  };
+}
+
+export interface TestReviewObservationFixtureV02 {
+  readonly observation: ReviewObservationV1;
+  readonly observationDigest: string;
+  readonly expectedAuthority: ReviewObservationV1['authority'];
+  readonly idempotencyKey: string;
+}
+
+export function createTestReviewObservationFixtureV02(overrides?: {
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly workspaceId?: string;
+  readonly repositoryId?: string;
+  readonly baseRevisionDigest?: string;
+  readonly headRevisionDigest?: string;
+  readonly diff?: string;
+  readonly reviewId?: string;
+  readonly idempotencyKey?: string;
+  readonly planDecisionRef?: string;
+  readonly planBindingDigest?: string;
+  readonly decisionAuthorityGeneration?: number;
+  readonly taskStateVersion?: number;
+  readonly controlVersion?: number;
+  readonly epoch?: number;
+}): TestReviewObservationFixtureV02 {
+  const headRevisionDigest = overrides?.headRevisionDigest ?? TEST_REPOSITORY_REVISION;
+  const baseRevisionDigest = overrides?.baseRevisionDigest ?? headRevisionDigest;
+  const diff = overrides?.diff ?? '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1 @@\n-old\n+new\n';
+  const diffDigest = computeCanonicalSha256(diff);
+  const shaOne = computeCanonicalSha256('review-fixture-seed');
+  const profile = {
+    profileId: 'profile-v1',
+    profileVersion: '1',
+    promptVersion: '1',
+    promptDigest: shaOne,
+    requiredConventionPaths: [],
+    optionalEvidenceRefs: [],
+    maxDiffBytes: 49152,
+    maxContextBytes: 65536,
+    maxEvidenceItems: 32,
+    maxEvidenceBytes: 32768,
+    maxFindings: 16,
+    maxMessageBytes: 2048,
+    maxOutputBytes: 16384,
+    maxResponseBytes: 131072,
+  };
+  const authority: ReviewObservationV1['authority'] = {
+    taskStateVersion: overrides?.taskStateVersion ?? 1,
+    controlVersion: overrides?.controlVersion ?? 2,
+    epoch: overrides?.epoch ?? 1,
+    decisionAuthorityGeneration: overrides?.decisionAuthorityGeneration ?? 3,
+    planDecisionRef: overrides?.planDecisionRef ?? 'dec-plan-001',
+    planBindingDigest: overrides?.planBindingDigest ?? shaOne,
+  };
+  const sourceEvidence = [{ path: 'src/calculator.py', revisionDigest: headRevisionDigest, boundedExcerpt: 'new', resultCount: 1, truncated: false }];
+  const evidence = [{ evidenceRef: 'source', path: 'src/calculator.py', revisionDigest: headRevisionDigest, contentDigest: computeCanonicalSha256('new'), kind: 'source' as const }];
+  const verification = {
+    baselineRef: 'baseline',
+    results: [{ evidenceId: 'check-result', checkId: 'check', phase: 'focused' as const, outcome: 'pass' as const, repoDigest: headRevisionDigest, diffDigest, contentDigest: shaOne }],
+  };
+  const binding: ReviewObservationV1['binding'] = {
+    taskId: overrides?.taskId ?? 'task-calc-001',
+    runId: overrides?.runId ?? 'run-001',
+    repositoryId: overrides?.repositoryId ?? 'repo-001',
+    workspaceId: overrides?.workspaceId ?? 'workspace-001',
+    baseRevisionDigest,
+    headRevisionDigest,
+    diffDigest,
+    criteriaDigest: shaOne,
+    checkSetDigest: shaOne,
+    verificationDigest: computeCanonicalSha256(verification),
+    conventionsDigest: computeCanonicalSha256([]),
+    evidenceDigest: computeCanonicalSha256(sourceEvidence),
+    profileDigest: computeCanonicalSha256(profile),
+  };
+  const body = { schemaVersion: 'uc06-review-context/1' as const, binding, authority, profile, verification, conventions: [], evidence };
+  const contextDigest = computeCanonicalSha256(body);
+  const reviewId = overrides?.reviewId ?? 'review-001';
+  const observation: ReviewObservationV1 = {
+    schemaVersion: 'uc06-review-observation/1',
+    contextDigest,
+    binding,
+    authority,
+    reviewId,
+    providerRequestId: `prov-${reviewId}`,
+    status: 'accepted',
+    reasonCode: 'OK',
+    result: {
+      reviewId,
+      reviewerRoleConfigId: 'reviewer',
+      repoDigest: headRevisionDigest,
+      diffDigest,
+      checkSetDigest: binding.checkSetDigest,
+      status: 'accepted',
+      findings: [],
+      iterationReservationRef: 'res-review-001',
+    },
+    accountingRefs: ['res-review-001'],
+    evidenceTier: 'controlled',
+  };
+  const observationDigest = computeCanonicalSha256(observation);
+  return {
+    observation,
+    observationDigest,
+    expectedAuthority: authority,
+    idempotencyKey: overrides?.idempotencyKey ?? `idem-${reviewId}-${headRevisionDigest.slice('sha256:'.length, 'sha256:'.length + 12)}`,
   };
 }

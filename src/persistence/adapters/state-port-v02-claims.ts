@@ -36,13 +36,14 @@ import {
   isDiagnosticPatch,
   isRepairPatch,
   isRepositoryPatch,
-  observedPatchTaskState,
   ownerExecutionProfile,
   taskMatchesAttempt,
   taskSemantic,
   validExecutorIdentity,
 } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
+import { preparePatchInvalidation } from './state-port-v02-evidence-revisions.ts';
+import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { providerSpecs, replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
 
 export interface ClaimOperationOptions {
@@ -236,7 +237,7 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
   });
 }
 
-export async function recordOutcome(store: StatePortStore, receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
+export async function recordOutcome(store: StatePortStore, receipt: AttemptOutcomeReceiptV02, evidenceStores?: EvidenceRevisionStoresV02): Promise<OutcomeRecordResultV02> {
   let snapshot: AttemptOutcomeReceiptV02;
   try {
     snapshot = structuredClone(receipt);
@@ -285,6 +286,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     }
 
     let nextTask: TaskState | undefined;
+    let invalidationPlan: PatchInvalidationPlan | undefined;
     let isUnsettled = false;
     if (snapshot.outcome === 'observed' && snapshot.subjectKind === 'repository-action') {
       const transition = snapshot.proposedEffects.taskTransition;
@@ -301,12 +303,24 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       } else if (isRepositoryPatch(claimRecord.context)) {
         if (!snapshot.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         const settledTask = replaceLedgers(task, stagedLedgers);
-        nextTask = observedPatchTaskState(settledTask, snapshot.proposedEffects.invalidatedEvidence, snapshot.observedResultRevisionDigest, repairPatch, settledTask.budgetLedgers ?? []);
+        invalidationPlan = await preparePatchInvalidation({
+          store,
+          task: settledTask,
+          claimId: snapshot.claimId,
+          supersededRevisionDigest: expectedRevision,
+          newRevisionDigest: snapshot.observedResultRevisionDigest,
+          existingInvalidated: snapshot.proposedEffects.invalidatedEvidence,
+          repairPatch,
+          ledgers: settledTask.budgetLedgers ?? [],
+          evidenceStores,
+        });
+        nextTask = invalidationPlan.nextTask;
         if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       }
     }
 
     const attemptPath = store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`);
+    if (invalidationPlan) await invalidationPlan.commit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (stagedLedgers.size) await store.writeTask(taskId, replaceLedgers(task, stagedLedgers));
     await store.writeJson(store.statePath(taskId, `outcome-${snapshot.receiptId}.json`), snapshot);

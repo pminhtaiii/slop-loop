@@ -274,3 +274,57 @@ test('durable v0.2 state port: caller-supplied trustedTransitions retains subseq
     rmSync(baseDir, { recursive: true, force: true });
   }
 });
+
+test('durable v0.2 state port: derived patch settlement invalidation persists across port restart and real-tier-owners wires store.baseDir cleanly', async () => {
+  const { existsSync } = await import('node:fs');
+  const { createRealTierOwners } = await import('../../../src/runtime/real-tier-owners.ts');
+  const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const { createTestRepositoryAdmissionContextV02, createTestReviewObservationFixtureV02 } = await import('../support/uc03/state-fixtures.ts');
+
+  const stateRoot = mkdtempSync(join(tmpdir(), 'uc03-real-tier-ev-rev-'));
+  try {
+    // 1. Constructing real-tier-owners touches nothing on disk while wiring evidenceStores cleanly.
+    const patchCtx = createTestRepositoryAdmissionContextV02();
+    const owners = createRealTierOwners({ stateRoot, revision: patchCtx.canonicalRevision, approvalProfileVersion: '1.0.0' });
+    assert.equal(existsSync(join(stateRoot, 'store')), false, 'createRealTierOwners must touch nothing on disk at construction');
+
+    await owners.store.init();
+    const reviewStore = new DurableReviewEvidenceStore(owners.store.baseDir);
+    const reviewR0 = createTestReviewObservationFixtureV02({
+      taskId: patchCtx.taskId,
+      runId: patchCtx.runId,
+      workspaceId: patchCtx.workspaceId,
+      repositoryId: patchCtx.repositoryId,
+      headRevisionDigest: patchCtx.canonicalRevision,
+    });
+    assert.equal((await reviewStore.persistObservation(reviewR0)).outcome, 'acknowledged');
+    const reviewRef = reviewSafeReference(reviewR0.observationDigest);
+    assert.ok(reviewRef);
+
+    const bound = owners.taskOwners({
+      taskId: patchCtx.taskId,
+      workspaceId: patchCtx.workspaceId,
+      repositoryId: patchCtx.repositoryId,
+      authorityRef: patchCtx.policyAuthorityRef,
+    });
+    const seeded = createTestAdmissionTaskStateV02(patchCtx);
+    await bound.statePort.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, reviewRef.reference] }, 0);
+    const snap = await bound.statePort.readVerificationAuthoritySnapshot(patchCtx.taskId);
+    assert.ok(snap);
+    const adjCtx = { ...patchCtx, expectedControlVersion: snap.controlVersion, expectedEpoch: snap.epoch };
+    const claim = await bound.statePort.claim(adjCtx);
+    const attempt = await bound.statePort.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: adjCtx.actionDigest }));
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, adjCtx);
+    assert.deepEqual(await bound.statePort.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+
+    // Reopen a fresh DurableStatePortV02 over the same store root: invalidation record survives restart.
+    const reopened = new DurableStatePortV02({ store: new DurableStore(owners.store.baseDir), taskId: patchCtx.taskId });
+    assert.deepEqual(await reopened.readInvalidatedEvidence(claim.claimId), [reviewRef]);
+    const record = await reopened.readSettlementInvalidation(claim.claimId);
+    assert.equal(record?.supersededRevisionDigest, patchCtx.canonicalRevision);
+    assert.equal(record?.newRevisionDigest, outcome.observedResultRevisionDigest);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});

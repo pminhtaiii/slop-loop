@@ -34,8 +34,10 @@
  *   - BLOCKED R3 L46: a fresh receiver has no observed-recovery cursor; `StatePortV02.recover` returns
  *     only TaskState and does not expose the exact claim/attempt/observed predecessor a new receiver needs.
  *     No assertion here claims restart recovery from a fresh receiver.
- *   - BLOCKED R3 L47: no trusted source for named-patch invalidatedEvidence refs/digests. The receiver
- *     hardcodes `invalidatedEvidence: []`; this matrix asserts that exact empty set, never a named set.
+ *   - RESOLVED (Decision 3, R3 L47): receivers continue sending `proposedEffects.invalidatedEvidence: []`
+ *     without naming references. When a patch settles and advances from `supersededRevisionDigest` to a
+ *     different revision, the state port derives and prunes superseded-revision evidence references and
+ *     exposes the exact removed `SafeReferenceV02[]` set via `readInvalidatedEvidence(claimId)`.
  *   - BLOCKED R3 L48: no public `dispatched` transition/fencing surface on StatePortV02. Cases 7/14/15
  *     observe `attempting` (the exposed status) and never assert a `dispatched` state.
  *   - BLOCKED R3 L49 (Cases 10, 18): no public boundary can produce the same-version semantic conflict
@@ -90,11 +92,13 @@ import { MemoryStatePortV02, isNeutralClaimReceiptV02, isNeutralAttemptReceiptV0
 import {
   createTestAdmissionTaskStateV02,
   createTestAdmissionTransitionContextsV02,
+  createTestBaselineEvidenceCandidateV02,
   createTestExecutorIdentityV02,
   createTestRepositoryAdmissionContextV02,
   createTestRepositoryAdmissionTrustedContextV02,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
+  createTestReviewObservationFixtureV02,
   createTestProviderAdmissionContextV02,
   createTestProviderRequest,
   createTestAttemptOutcomeValidationContextV02,
@@ -2009,6 +2013,23 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
       return effect;
     },
   });
+  const seededBaselineRef = harness.journal.seedBaselineEvidence(
+    createTestBaselineEvidenceCandidateV02({
+      taskId: harness.context.taskId,
+      workspaceId: harness.context.workspaceId,
+      repositoryId: harness.context.repositoryId,
+      repositorySnapshotDigest: harness.context.canonicalRevision,
+    }),
+  );
+  const seededReview = createTestReviewObservationFixtureV02({
+    taskId: harness.context.taskId,
+    runId: harness.context.runId,
+    workspaceId: harness.context.workspaceId,
+    repositoryId: harness.context.repositoryId,
+    headRevisionDigest: harness.context.canonicalRevision,
+    reviewId: 'review-case10-r0',
+  });
+  const seededReviewRef = harness.journal.seedReviewObservation(seededReview);
   const first = await harness.guard.validateAndExecute(harness.patch, harness.initialTaskState, harness.context);
   assert.equal(first.outcome, 'uncertain-effect', 'Settlement conflict leaves the observed patch held for reconciliation');
   assert.equal(harness.effectCount, 1);
@@ -2033,11 +2054,10 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.equal(repositoryObservedOutcome.versions.postAttemptControlVersion, attempt.postBeginControlVersion);
   assert.equal(repositoryObservedOutcome.observedResultRevisionDigest, harness.currentRevision);
   assert.deepEqual(repositoryObservedOutcome.proposedEffects.accounting.reservationRefs, claim.reservationRefs);
-  assert.deepEqual(
-    repositoryObservedOutcome.proposedEffects.invalidatedEvidence,
-    [],
-    'The current patch receiver records an exact empty invalidation set; named invalidations are not produced by this path (BLOCKED other-owner: UC-04, R3 L47 — no trusted ref/digest source exists yet, so no named set is fabricated)',
-  );
+  assert.deepEqual(repositoryObservedOutcome.proposedEffects.invalidatedEvidence, [], 'Decision 3 (R3 L47): receiver continues emitting empty invalidatedEvidence without naming references');
+  assert.equal(harness.journal.hasBaselineEvidence(harness.context.taskId, harness.context.workspaceId, harness.context.repositoryId), true, 'Unsettled outcome retains R0 baseline evidence');
+  assert.equal(harness.journal.hasReviewObservation(seededReview.observationDigest), true, 'Unsettled outcome retains R0 review evidence');
+  assert.deepEqual(await harness.journal.readInvalidatedEvidence(claim.claimId), [], 'Unsettled outcome reports no derived invalidation yet');
   const unsettledTask = await harness.journal.loadTask(harness.context.taskId);
   assert.ok(unsettledTask);
   const unsettledSnapshot = harness.journal.getJournalSnapshot();
@@ -2075,6 +2095,14 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.ok(finalTask);
   assert.equal(finalTask.node, 'Verify', 'The receiver reconciliation transitions to Verify once');
   assert.equal(finalTask.repositoryRevisionDigest, harness.currentRevision);
+  assert.equal(harness.journal.hasBaselineEvidence(harness.context.taskId, harness.context.workspaceId, harness.context.repositoryId), false, 'Settled patch prunes superseded R0 baseline evidence');
+  assert.equal(harness.journal.hasReviewObservation(seededReview.observationDigest), false, 'Settled patch prunes superseded R0 review observation');
+  assert.deepEqual(
+    await harness.journal.readInvalidatedEvidence(claim.claimId),
+    [seededBaselineRef, seededReviewRef].sort((a, b) => a.reference.localeCompare(b.reference)),
+    'State port reports exact derived invalidatedEvidence set for settled patch',
+  );
+  assert.deepEqual(repositoryObservedOutcome.proposedEffects.invalidatedEvidence, [], 'Receiver outcome receipt remains immutable with invalidatedEvidence: []');
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().claims[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().mode, 'paused');
@@ -3205,9 +3233,20 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
       return effect;
     },
   });
+  const incompatibleReview = createTestReviewObservationFixtureV02({
+    taskId: incompatible.context.taskId,
+    runId: incompatible.context.runId,
+    workspaceId: incompatible.context.workspaceId,
+    repositoryId: incompatible.context.repositoryId,
+    headRevisionDigest: incompatible.context.canonicalRevision,
+    reviewId: 'review-case18-r0',
+  });
+  incompatible.journal.seedReviewObservation(incompatibleReview);
   assert.equal((await incompatible.guard.validateAndExecute(incompatible.patch, incompatible.initialTaskState, incompatible.context)).outcome, 'uncertain-effect');
+  const incompatibleClaim = incompatible.claims[0];
   const incompatibleAttempt = incompatible.attempts[0];
   const incompatibleOutcome = incompatible.outcomes.find(outcome => outcome.outcome === 'observed');
+  assert.ok(incompatibleClaim);
   assert.ok(incompatibleAttempt);
   assert.ok(incompatibleOutcome);
   const incompatiblePause = 'pause-incompatible-observed-recovery-018';
@@ -3217,6 +3256,8 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.equal((await incompatible.tools.recoverPatchOutcome(incompatibleAttempt.attemptId)).outcome, 'conflict');
   assert.deepEqual(incompatible.journal.getJournalSnapshot(), incompatibleBeforeRecovery, 'An incompatible repository identity leaves the exact observed predecessor, open claim and hold unchanged');
   assert.deepEqual(incompatible.journal.getLedgers(), incompatibleLedgers);
+  assert.equal(incompatible.journal.hasReviewObservation(incompatibleReview.observationDigest), true, 'Conflict reconciliation performs zero evidence removals');
+  assert.deepEqual(await incompatible.journal.readInvalidatedEvidence(incompatibleClaim.claimId), []);
   assert.equal(
     incompatible.manager.hasActiveWriterLease(incompatible.context.workspaceId),
     true,
@@ -3227,7 +3268,7 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.equal(
     incompatibleOutcome.proposedEffects.invalidatedEvidence.length,
     0,
-    'The integrated patch receiver supplies no named evidence invalidation refs for this conflict path (BLOCKED other-owner: UC-04, R3 L47 — the trusted invalidation ref/digest source is not yet defined)',
+    'Decision 3 (R3 L47): receiver still supplies empty invalidatedEvidence; conflict/unsettled recovery performs zero state-port pruning',
   );
 });
 
