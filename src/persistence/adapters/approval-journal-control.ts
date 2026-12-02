@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { StoreResponse } from '../../approvals/service-data.ts';
+import { plainContextData } from '../../approvals/service-context.ts';
 import type { ApprovalRequestRecord, ApprovalTaskControl, DeveloperDirection, PolicyProfile } from '../../contracts/approvals/contracts.ts';
 import { validateApprovalRequestRecord, validateDecisionEvent } from '../../contracts/approvals/contracts.ts';
 import { computeCanonicalSha256, validateTaskState } from '../../contracts/foundation/uc03.ts';
@@ -20,7 +21,7 @@ function dataString(input: unknown, key: string): string | undefined {
 }
 
 export function mutationTaskId(input: unknown, key: 'request' | 'replacement' | 'direction' | 'trustedResponse', read: (id: string) => ApprovalRequestRecord | null): string | undefined {
-  if (input === null || typeof input !== 'object') return undefined;
+  if (!plainContextData(input) || input === null || typeof input !== 'object') return undefined;
   const field = Object.getOwnPropertyDescriptor(input, key);
   if (!field || !('value' in field)) return undefined;
   if (key !== 'trustedResponse') return dataString(field.value, 'taskId');
@@ -131,7 +132,9 @@ export function withApprovalJournal<T>(
   profile: PolicyProfile,
   operation: (journal?: ApprovalJournalControl) => StoreResponse<T>,
 ): StoreResponse<T> {
-  if (!real || !store || !taskId || !isSafeStorageId(taskId)) return operation();
+  if (!real) return operation();
+  if (!taskId || !isSafeStorageId(taskId)) return makeFailure('unknown', 1, 'invalid', 'invalid-mutation-identity');
+  if (!store) return operation();
   const state = new StatePortStore(store);
   const path = join(store.lockDir, `uc03v02-${taskId}.lock`);
   let fd: number;

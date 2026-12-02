@@ -115,6 +115,63 @@ test('T020 C06: pending approval fences the real journal read path before furthe
   assert.equal((await d.fence.observeReadControl()).readAllowed, false, 'the production owner must observe the approval hold');
 });
 
+test('T020 C06: malformed real mutation envelopes refuse before invoking getters or changing state', async t => {
+  const mutations = [
+    ['createPendingAndPause', 'request'],
+    ['replaceStalePending', 'replacement'],
+    ['recordDirection', 'direction'],
+    ['resolvePending', 'trustedResponse'],
+  ] as const;
+  for (const [method, field] of mutations) {
+    for (const form of ['accessor', 'inherited', 'proxy', 'nested-accessor', 'nested-proxy'] as const) {
+      await t.test(`${method}: ${form}`, async child => {
+        const d = await domain();
+        child.after(() => rmSync(d.root, { recursive: true, force: true }));
+        const before = snapshot(d.port, d.task.taskId);
+        const task = await d.port.loadTask(d.task.taskId);
+        let calls = 0;
+        const payload: Record<string, unknown> = { [field]: d.request, event: d.event, expectedControlVersion: 1 };
+        let input: unknown = payload;
+        const count = (): ApprovalRequestRecord => {
+          calls += 1;
+          return d.request;
+        };
+        const proxy = (value: object): object =>
+          new Proxy(value, {
+            getOwnPropertyDescriptor(target, key) {
+              calls += 1;
+              return Reflect.getOwnPropertyDescriptor(target, key);
+            },
+            get(target, key, receiver) {
+              calls += 1;
+              return Reflect.get(target, key, receiver);
+            },
+          });
+        if (form === 'accessor') Object.defineProperty(payload, field, { enumerable: true, get: count });
+        if (form === 'inherited') input = Object.assign(Object.create({ [field]: d.request }) as object, { event: d.event, expectedControlVersion: 1 });
+        if (form === 'proxy') input = proxy(payload);
+        if (form === 'nested-accessor')
+          payload[field] = {
+            ...d.request,
+            get taskId() {
+              calls += 1;
+              return d.task.taskId;
+            },
+          };
+        if (form === 'nested-proxy') payload[field] = proxy(d.request);
+        const receipt = d.approvals[method](input);
+        assert.notEqual(receipt.safe.outcome, 'pending');
+        assert.equal(calls, 0, 'untrusted getters and proxy traps must not be invoked');
+        assert.equal(receipt.value, null);
+        assert.equal(d.approvals.readRequest(d.request.decisionId).value, null);
+        assert.deepEqual(d.approvals.readEvents(d.task.taskId).value, []);
+        assert.deepEqual(snapshot(d.port, d.task.taskId), before);
+        assert.deepEqual(await d.port.loadTask(d.task.taskId), task);
+      });
+    }
+  }
+});
+
 const operator = { actorId: 'operator-uc05-gate', channelRef: 'host-uc05-gate', provenance: 'real' as const };
 type Domain = Awaited<ReturnType<typeof domain>>;
 
