@@ -10,6 +10,7 @@ import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
 import { QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { projectRetrievalBenchmarkPublicCase } from '../../../eval/questions/recall-validation.ts';
+import { validateQuestionEvaluationReport } from '../../../eval/questions/validation.ts';
 import { createRetrievalExtensionSyntheticCorpus } from '../../../eval/questions/recall-extension-corpus.ts';
 import { createRetrievalExtensionInventory, evaluateRetrievalExtensionSuite, EXTENSION_V2_1_INVENTORY_ID } from '../../../eval/questions/recall-extension-cases.ts';
 import { loadFlightAgentCorpusFixture } from '../../../eval/questions/recall-v2-real-repo.ts';
@@ -331,12 +332,16 @@ test('createRetrievalExtensionInventory covers 18 bilingual cases across 3 group
     const firstObs = firstReport.observations[0];
     assert.ok(firstObs?.retrieval && firstObs.retrieval.status === 'complete');
     const firstRet = firstObs.retrieval;
-
-    // Reject retrieval.embeddingDigest mismatch
-    const badEmbReport: QuestionEvaluationReportV1 = {
-      ...firstReport,
-      observations: [{ ...firstObs, retrieval: { ...firstRet, embeddingDigest: computeFileDigest('other-emb') } }],
+    const withRetrieval = (retrieval: QuestionRetrievalResultV1): QuestionEvaluationReportV1 => {
+      const { observationDigest: _d, ...restObs } = firstObs;
+      void _d;
+      const updatedBody = { ...restObs, retrieval };
+      return { ...firstReport, observations: [{ ...updatedBody, observationDigest: questionEvaluationDigest(updatedBody) }] };
     };
+
+    // Reject retrieval.embeddingDigest mismatch (must pass report schema validation first)
+    const badEmbReport = withRetrieval({ ...firstRet, embeddingDigest: computeFileDigest('other-emb') });
+    assert.equal(validateQuestionEvaluationReport(badEmbReport).ok, true);
     assert.throws(() =>
       evaluateRetrievalExtensionSuite({
         inventory: inv,
@@ -349,11 +354,9 @@ test('createRetrievalExtensionInventory covers 18 bilingual cases across 3 group
       }),
     );
 
-    // Reject retrieval.manifestDigest mismatch
-    const badManReport: QuestionEvaluationReportV1 = {
-      ...firstReport,
-      observations: [{ ...firstObs, retrieval: { ...firstRet, manifestDigest: computeFileDigest('other-manifest') } }],
-    };
+    // Reject retrieval.manifestDigest mismatch (must pass report schema validation first)
+    const badManReport = withRetrieval({ ...firstRet, manifestDigest: computeFileDigest('other-manifest') });
+    assert.equal(validateQuestionEvaluationReport(badManReport).ok, true);
     assert.throws(() =>
       evaluateRetrievalExtensionSuite({
         inventory: inv,
@@ -366,11 +369,8 @@ test('createRetrievalExtensionInventory covers 18 bilingual cases across 3 group
       }),
     );
 
-    // Reject retrieval.binding workspaceId/policyDigest mismatch against observation identity
-    const badWsReport: QuestionEvaluationReportV1 = {
-      ...firstReport,
-      observations: [{ ...firstObs, retrieval: { ...firstRet, binding: { ...firstRet.binding, workspaceId: 'ws-other' } } }],
-    };
+    // Reject retrieval.binding.workspaceId mismatch against observation identity (with valid observationDigest)
+    const badWsReport = withRetrieval({ ...firstRet, binding: { ...firstRet.binding, workspaceId: 'ws-other' } });
     assert.throws(() =>
       evaluateRetrievalExtensionSuite({
         inventory: inv,

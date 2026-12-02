@@ -452,7 +452,7 @@ export function evaluateRetrievalExtensionSuite(input: {
   return freezeQuestionEvaluation({
     inventoryId: input.inventory.inventoryId,
     inventoryDigest: input.inventory.inventoryDigest,
-    embeddingProfile: input.embeddingProfile,
+    embeddingProfile: checkedEmbedding,
     macroRecallAt5: avg(caseScores),
     byGroup,
     byTrack: {
