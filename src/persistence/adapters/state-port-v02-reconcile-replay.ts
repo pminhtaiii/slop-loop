@@ -5,7 +5,7 @@
  * retry finishes only the provably bound remaining writes without duplicating task-version or
  * ledger effects. Conflicting receipts, epoch/control drift, or unrelated state fail closed.
  */
-import { computeCanonicalSha256, validateAttemptReconciliationReceiptV02, validateProviderUsage, validateTaskState } from '../../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, validateAttemptReconciliationReceiptV02, validateProviderUsage } from '../../contracts/foundation/uc03.ts';
 import type {
   AttemptOutcomeReceiptV02,
   AttemptReconciliationReceiptV02,
@@ -18,8 +18,9 @@ import type {
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
-import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, observedPatchTaskState, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
-import { observedCommandAccountingMatches, replaceLedgers, repositoryResourceSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
+import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
+import { observedCommandAccountingMatches, replaceLedgers } from './state-port-v02-ledgers.ts';
+import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, verifyPatchTaskState } from './state-port-v02-reconcile-predecessor.ts';
 
 export function reconciliationContext(
   claim: StoredClaimV02,
@@ -91,53 +92,6 @@ export function isValidRecoveryEvidence(evidence: RecoveryEvidenceV02, claim: St
 /** The binding written with the settled claim: names the exact receipt, which the writer alone wrote. */
 export function settlementBinding(receipt: AttemptReconciliationReceiptV02): NonNullable<StoredClaimV02['settlement']> {
   return { reconciliationId: receipt.reconciliationId, receiptDigest: receipt.reconciliationDigest };
-}
-
-function replayPatchTask(
-  claim: StoredClaimV02,
-  attempt: StoredAttemptV02,
-  task: TaskState,
-  invalidated: readonly SafeReferenceV02[],
-  revision: string,
-  repairPatch: boolean,
-  expectedBaseRevision: string,
-  ledgers: readonly BudgetLedger[],
-): { readonly ok: true; readonly nextTask?: TaskState } | { readonly ok: false } {
-  if (task.stateVersion === attempt.receipt.postBeginTaskStateVersion && taskMatchesAttempt(claim, task, repairPatch, expectedBaseRevision)) {
-    const nextTask = observedPatchTaskState(task, invalidated, revision, repairPatch, ledgers);
-    return validateTaskState(nextTask).ok ? { ok: true, nextTask } : { ok: false };
-  }
-  const preTask: TaskState = { ...structuredClone(claim.taskSnapshot), ...(repairPatch ? { node: 'Patch' as TaskState['node'] } : {}), stateVersion: attempt.receipt.postBeginTaskStateVersion };
-  return equal(task, observedPatchTaskState(preTask, invalidated, revision, repairPatch, ledgers)) ? { ok: true } : { ok: false };
-}
-
-function commandLedgersSettled(claim: StoredClaimV02, ledgers: readonly BudgetLedger[], operation: 'settle' | 'release'): boolean {
-  if (claim.context.subjectKind !== 'repository-action' || claim.context.action.kind !== 'run_command') return false;
-  const actionId = claim.context.action.actionId;
-  const specs = repositoryResourceSpecs(claim.context, ledgers);
-  const initialLedgers = claim.taskSnapshot.budgetLedgers ?? [];
-  if (!specs) return false;
-  if (
-    ledgers.some(ledger =>
-      ledger.reservations.some(item => item.keyedId === actionId || (claim.context.subjectKind === 'repository-action' && claim.context.reservationRefs.includes(item.reservationId))),
-    )
-  ) {
-    return false;
-  }
-  return specs.every(spec => {
-    const initial = initialLedgers.find(ledger => ledger.scope === spec.scope && ledger.kind === spec.kind);
-    const reserved = initial && stageReservation(initial, spec, 'reserve');
-    const expected = reserved && stageReservation(reserved, spec, operation);
-    const current = ledgers.find(ledger => ledger.scope === spec.scope && ledger.kind === spec.kind);
-    return Boolean(expected && current && equal(current, expected));
-  });
-}
-
-function providerLedgersSettled(claim: StoredClaimV02, ledgers: readonly BudgetLedger[]): boolean {
-  if (claim.context.subjectKind !== 'provider-request') return false;
-  const requestId = claim.context.providerRequestId;
-  const refs = new Set(claim.context.budgetRefs);
-  return !ledgers.some(ledger => ledger.reservations.some(item => item.keyedId === requestId || refs.has(item.reservationId)));
 }
 
 interface LoadedReplayState {
@@ -255,6 +209,8 @@ export async function replayObservedOutcome(store: StatePortStore, taskId: strin
   if (isCompletedReplay(claim, attempt, control, snapshot, true)) return { outcome: 'settled', receiptId: snapshot.reconciliationId };
   if (!isPartialReplayReady(claim, attempt, control, snapshot, 'observed-unsettled', true)) return conflict;
 
+  const postBeginLedgers = expectedPostBeginLedgers(claim);
+  if (!postBeginLedgers) return conflict;
   const validationTask: TaskState = { ...task, stateVersion: attempt.receipt.postBeginTaskStateVersion };
   const validation = validateAttemptReconciliationReceiptV02(snapshot, reconciliationContext(claim, attempt, predecessor, snapshot, validationTask, control, predecessor.evidenceRefs));
   const ledgers = task.budgetLedgers ?? [];
@@ -269,22 +225,26 @@ export async function replayObservedOutcome(store: StatePortStore, taskId: strin
     const resultRevision = predecessor.observedResultRevisionDigest;
     const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
     if (!resultRevision || !transitionMatches) return conflict;
-    const checked = replayPatchTask(claim, attempt, task, predecessor.proposedEffects.invalidatedEvidence, resultRevision, repairPatch, resultRevision, ledgers);
-    if (!checked.ok) return conflict;
-    nextTask = checked.nextTask;
+    const checked = verifyPatchTaskState({
+      claim,
+      attempt,
+      task,
+      invalidated: predecessor.proposedEffects.invalidatedEvidence,
+      revision: resultRevision,
+      repairPatch,
+      expectedBaseRevision: resultRevision,
+      preTaskRevision: resultRevision,
+      semanticDriftOutcome: 'conflict',
+      postBeginLedgers,
+    });
+    if (checked.status === 'conflict' || checked.status === 'blocked') return conflict;
+    if (checked.status === 'stage') nextTask = checked.nextTask;
   } else if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion || !taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
     return conflict;
   }
 
   await finishPartialReplay(store, taskId, nextTask, claim, attempt, control, snapshot, expectedSettlement, expectedResult);
   return { outcome: 'settled', receiptId: snapshot.reconciliationId };
-}
-
-function stageOrCheckLedgers(claim: StoredClaimV02, ledgers: readonly BudgetLedger[], op: 'settle' | 'release', usage?: RecoveryEvidenceV02['observedUsage']): Map<string, BudgetLedger> | null {
-  const next = stageClaimReservations(claim.context, ledgers, op, usage);
-  if (next) return next;
-  const ok = claim.context.subjectKind === 'provider-request' ? providerLedgersSettled(claim, ledgers) : commandLedgersSettled(claim, ledgers, op);
-  return ok ? new Map() : null;
 }
 
 export async function replayUncertainOutcome(
@@ -317,6 +277,8 @@ export async function replayUncertainOutcome(
   if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return conflict;
   if (fence.holdRef !== control.holdRef || control.mode === 'runnable') return { outcome: 'blocked', receiptId: snapshot.reconciliationId };
   if (evidence && !isValidRecoveryEvidence(evidence, claim)) return conflict;
+  const postBeginLedgers = expectedPostBeginLedgers(claim);
+  if (!postBeginLedgers) return conflict;
 
   const trustedEvidence = evidence ? [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs] : fence.adapterEvidenceRefs;
   const validationTask: TaskState = { ...task, stateVersion: attempt.receipt.postBeginTaskStateVersion };
@@ -328,7 +290,8 @@ export async function replayUncertainOutcome(
 
   const ledgers = task.budgetLedgers ?? [];
   const baseRevision = claim.taskSnapshot.repositoryRevisionDigest;
-  const postBeginMatch = task.stateVersion === attempt.receipt.postBeginTaskStateVersion && taskMatchesAttempt(claim, task, false, baseRevision);
+  const repairPatch = isRepairPatch(claim.context);
+  const postBeginMatch = task.stateVersion === attempt.receipt.postBeginTaskStateVersion && taskMatchesAttempt(claim, task, repairPatch, baseRevision);
   const ledgerOp = disposition === 'observed-and-accounted' ? 'settle' : disposition === 'proven-not-dispatched' ? 'release' : undefined;
   let staged = new Map<string, BudgetLedger>();
   let nextTask: TaskState | undefined;
@@ -338,21 +301,32 @@ export async function replayUncertainOutcome(
     if (disposition === 'observed-and-accounted' && isRepositoryPatch(claim.context)) {
       if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence) return conflict;
       settledRevision = evidence.observedRevisionDigest;
-      const checked = replayPatchTask(claim, attempt, task, evidence.invalidatedEvidence, evidence.observedRevisionDigest, isRepairPatch(claim.context), baseRevision, ledgers);
-      if (!checked.ok) return conflict;
-      nextTask = checked.nextTask;
+      const checked = verifyPatchTaskState({
+        claim,
+        attempt,
+        task,
+        invalidated: evidence.invalidatedEvidence,
+        revision: evidence.observedRevisionDigest,
+        repairPatch,
+        expectedBaseRevision: baseRevision,
+        semanticDriftOutcome: 'conflict',
+        postBeginLedgers,
+      });
+      if (checked.status === 'conflict' || checked.status === 'blocked') return conflict;
+      if (checked.status === 'stage') nextTask = checked.nextTask;
     } else if (!postBeginMatch) {
       return conflict;
     }
-    if (claim.context.subjectKind === 'provider-request') {
-      if (ledgerOp === 'settle' && !evidence?.observedUsage) return conflict;
-      const next = stageOrCheckLedgers(claim, ledgers, ledgerOp, ledgerOp === 'settle' ? evidence?.observedUsage : undefined);
-      if (!next) return conflict;
-      staged = next;
-    } else if (claim.context.action.kind === 'run_command') {
-      const next = stageOrCheckLedgers(claim, ledgers, ledgerOp);
-      if (!next) return conflict;
-      staged = next;
+    if (claim.context.subjectKind === 'provider-request' || claim.context.action.kind === 'run_command') {
+      const usage = ledgerOp === 'settle' ? evidence?.observedUsage : undefined;
+      if (ledgerOp === 'settle' && claim.context.subjectKind === 'provider-request' && !usage) return conflict;
+      const postReconcileLedgers = expectedPostReconcileLedgers(claim, ledgerOp, usage);
+      if (!postReconcileLedgers) return conflict;
+      const checked = stageOrCheckExpectedLedgers(claim, ledgers, postBeginLedgers, postReconcileLedgers, ledgerOp, usage);
+      if (checked.status === 'conflict') return conflict;
+      if (checked.status === 'stage') staged = checked.staged;
+    } else if (disposition === 'proven-not-dispatched' && !equal(ledgers, postBeginLedgers)) {
+      return conflict;
     }
   }
 
