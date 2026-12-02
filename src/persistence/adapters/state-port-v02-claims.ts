@@ -58,7 +58,7 @@ function outcomeContext(claim: StoredClaimV02, attempt: StoredAttemptV02, task: 
     trustedAdmission: claim.context,
     trustedClaim: claim.receipt,
     trustedAttempt: attempt.receipt,
-    currentClaimStatus: 'attempting',
+    currentClaimStatus: claim.status === 'dispatched' ? 'dispatched' : 'attempting',
     currentTaskStateVersion: task.stateVersion,
     currentControlVersion: control.controlVersion,
     currentEpoch: control.epoch,
@@ -254,13 +254,14 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     if (prior) return equal(prior, snapshot) ? { outcome: 'already-recorded', receiptId: snapshot.receiptId } : NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     const claimRecord = await store.readClaim(taskId, snapshot.claimId);
     const attempt = await store.readAttempt(taskId, snapshot.attemptId);
+    const validPending =
+      (claimRecord?.status === 'attempting' && (attempt?.status === 'attempting' || attempt?.status === 'dispatched')) || (claimRecord?.status === 'dispatched' && attempt?.status === 'dispatched');
     if (
       !claimRecord ||
       !attempt ||
       attempt.claimId !== snapshot.claimId ||
-      claimRecord.status !== 'attempting' ||
       claimRecord.attemptId !== attempt.receipt.attemptId ||
-      attempt.status !== 'attempting' ||
+      !validPending ||
       attempt.outcomeReceiptId !== undefined ||
       control.epoch !== claimRecord.receipt.epoch
     )

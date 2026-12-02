@@ -13,8 +13,8 @@ import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemp
 import { CONTROL_MODES } from './state-port-v02-types.ts';
 import { isRepairPatch } from './state-port-v02-admission.ts';
 
-const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
-const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'settled', 'uncertain', 'observed-unsettled'];
+const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
+const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled'];
 
 /** A present record the canonical validators reject. Kept distinct from an I/O failure so a reader can treat it as absence where the contract says so. */
 export class CorruptRecordError extends Error {}

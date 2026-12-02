@@ -134,7 +134,8 @@ function yieldToEventLoop(): Promise<void> {
 function isStableNonOpen(claim: StoredClaimV02, attempt: StoredAttemptV02, attemptId: string): boolean {
   if (claim.status === 'closed') return attempt.claimId === claim.receipt.claimId;
   if (attempt.status === 'settled' && claim.status === 'settled' && claim.attemptId === attemptId) return true;
-  if (attempt.status === 'attempting' && claim.status === 'attempting' && attempt.outcomeReceiptId === undefined && claim.attemptId === attemptId) return true;
+  const stablePending = (claim.status === 'attempting' && (attempt.status === 'attempting' || attempt.status === 'dispatched')) || (claim.status === 'dispatched' && attempt.status === 'dispatched');
+  if (stablePending && attempt.outcomeReceiptId === undefined && claim.attemptId === attemptId) return true;
   return false;
 }
 

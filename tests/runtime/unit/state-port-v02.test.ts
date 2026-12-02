@@ -586,3 +586,85 @@ test('R2-LOCK-TEST: lock setup rejection propagates promptly inside cleanup scop
     rmSync(setupDir, { recursive: true, force: true });
   }
 });
+
+test('D4-COMPAT durable: dispatched state survives restart and preserves patch invalidation, receipt binding, and unconfirmed non-proof semantics', async () => {
+  const { createRealTierOwners } = await import('../../../src/runtime/real-tier-owners.ts');
+  const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const { validateRepositoryExecutionReceiptV02 } = await import('../../../src/contracts/foundation/uc03.ts');
+  const { createTestReviewObservationFixtureV02 } = await import('../support/uc03/state-fixtures.ts');
+
+  const stateRoot = mkdtempSync(join(tmpdir(), 'uc03-d4-durable-compat-'));
+  try {
+    const patchCtx = createTestRepositoryAdmissionContextV02();
+    const owners = createRealTierOwners({ stateRoot, revision: patchCtx.canonicalRevision, approvalProfileVersion: '1.0.0' });
+    await owners.store.init();
+    const reviewStore = new DurableReviewEvidenceStore(owners.store.baseDir);
+    const review = createTestReviewObservationFixtureV02({
+      taskId: patchCtx.taskId,
+      runId: patchCtx.runId,
+      workspaceId: patchCtx.workspaceId,
+      repositoryId: patchCtx.repositoryId,
+      headRevisionDigest: patchCtx.canonicalRevision,
+    });
+    assert.equal((await reviewStore.persistObservation(review)).outcome, 'acknowledged');
+    const reviewRef = reviewSafeReference(review.observationDigest);
+    assert.ok(reviewRef);
+
+    const bound = owners.taskOwners({
+      taskId: patchCtx.taskId,
+      workspaceId: patchCtx.workspaceId,
+      repositoryId: patchCtx.repositoryId,
+      authorityRef: patchCtx.policyAuthorityRef,
+    });
+    const seeded = createTestAdmissionTaskStateV02(patchCtx);
+    await bound.statePort.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, reviewRef.reference] }, 0);
+    const snap = await bound.statePort.readVerificationAuthoritySnapshot(patchCtx.taskId);
+    assert.ok(snap);
+    const adjCtx = { ...patchCtx, expectedControlVersion: snap.controlVersion, expectedEpoch: snap.epoch };
+    const claim = await bound.statePort.claim(adjCtx);
+    const attempt = await bound.statePort.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: adjCtx.actionDigest }));
+    const confirmed = await bound.statePort.confirmDispatch({
+      claimId: claim.claimId,
+      attemptId: attempt.attemptId,
+      payloadDigest: adjCtx.actionDigest,
+      expectedControlVersion: attempt.postBeginControlVersion,
+      expectedEpoch: attempt.epoch,
+    });
+    assert.equal(confirmed.outcome, 'dispatched');
+
+    // Reopen fresh DurableStatePortV02 over the same durable store; dispatched state and replay persist across restart.
+    const reopened = new DurableStatePortV02({
+      store: new DurableStore(owners.store.baseDir),
+      taskId: patchCtx.taskId,
+      evidenceStores: { baselineBaseDir: owners.store.baseDir, reviewBaseDir: owners.store.baseDir },
+    });
+    assert.equal(journalSnapshotV02(reopened.getJournalSnapshot(patchCtx.taskId))?.claims[0]?.status, 'dispatched');
+    assert.equal(await reopened.readOpenOutcome(attempt.attemptId), null);
+    assert.deepEqual(
+      await reopened.confirmDispatch({
+        claimId: claim.claimId,
+        attemptId: attempt.attemptId,
+        payloadDigest: adjCtx.actionDigest,
+        expectedControlVersion: attempt.postBeginControlVersion,
+        expectedEpoch: attempt.epoch,
+      }),
+      { outcome: 'already-dispatched', claimId: claim.claimId, attemptId: attempt.attemptId, controlVersion: attempt.postBeginControlVersion + 1 },
+    );
+
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, adjCtx);
+    assert.ok(outcome.observedResultRevisionDigest);
+    assert.deepEqual(await reopened.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+    assert.equal(validateRepositoryExecutionReceiptV02({ claim, attempt, outcome, settlement: { outcome: 'settled', receiptId: outcome.receiptId } }, adjCtx).ok, true);
+    assert.deepEqual(await reopened.readInvalidatedEvidence(claim.claimId), [reviewRef]);
+    const ancestry = await reopened.readSettledPatchAncestry({
+      taskId: patchCtx.taskId,
+      runId: patchCtx.runId,
+      resultingRepositoryRevisionDigest: outcome.observedResultRevisionDigest,
+    });
+    assert.ok(ancestry);
+    assert.equal(ancestry.claim.claimId, claim.claimId);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
