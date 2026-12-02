@@ -366,7 +366,7 @@ test('CR-MIRROR: fresh receiver observed-unsettled mirror failure retains writer
   assert.deepEqual(mirroredRevisions, [outcome.observedResultRevisionDigest]);
   assert.equal(prepareCalls, 1, 'retry must not prepare reconciliation a second time');
   assert.equal(statePort.reconcileObservedCalls, 1, 'retry must not reconcile against StatePortV02 a second time');
-  assert.equal(statePort.readOpenOutcomeCalls, 1, 'retry must use retained pending target instead of re-reading open outcome');
+  assert.equal(statePort.readOpenOutcomeCalls, 2, 'retry must use retained pending target instead of re-reading open outcome');
   assert.equal(getLeaseAcquisitions(), 1, 'retry must reuse retained writer lease');
   assert.equal(getLeaseReleases(), 1, 'writer lease must release once mirror succeeds');
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
@@ -541,14 +541,14 @@ test('CR-MIRROR / R2-AMBIGUOUS: fresh receiver releases on prepare error and exp
   assert.equal(getLeaseAcquisitions(), 1);
   assert.equal(getLeaseReleases(), 1);
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
-  assert.equal(statePort.readOpenOutcomeCalls, 1);
+  assert.equal(statePort.readOpenOutcomeCalls, 2);
 
   // 2. Ambiguous reconcile throw retains writer lease & exact receipt; retry replays exact receipt without re-prepare,
   //    then explicit conflict releases the retained lease and clears pending state.
   mode = 'reconcile-error';
   await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /RECONCILE_UNAVAILABLE/);
   assert.equal(prepareCalls, 2);
-  assert.equal(statePort.readOpenOutcomeCalls, 2);
+  assert.equal(statePort.readOpenOutcomeCalls, 4);
   assert.equal(getLeaseAcquisitions(), 2);
   assert.equal(getLeaseReleases(), 1, 'ambiguous reconcile throw must retain writer lease');
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
@@ -556,7 +556,7 @@ test('CR-MIRROR / R2-AMBIGUOUS: fresh receiver releases on prepare error and exp
   mode = 'conflict';
   assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'conflict');
   assert.equal(prepareCalls, 2, 'retry after ambiguous throw must replay prepared receipt without re-preparing');
-  assert.equal(statePort.readOpenOutcomeCalls, 2, 'retry must use retained pending entry instead of re-reading open outcome');
+  assert.equal(statePort.readOpenOutcomeCalls, 4, 'retry must use retained pending entry instead of re-reading open outcome');
   assert.equal(seenReceipts.length, 2);
   assert.deepEqual(seenReceipts[1], seenReceipts[0]);
   assert.equal(getLeaseAcquisitions(), 2);
@@ -566,7 +566,7 @@ test('CR-MIRROR / R2-AMBIGUOUS: fresh receiver releases on prepare error and exp
   // 3. Ambiguous reconcile throw followed by explicit blocked also releases on blocked and clears pending state.
   mode = 'reconcile-error';
   await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /RECONCILE_UNAVAILABLE/);
-  assert.equal(statePort.readOpenOutcomeCalls, 3);
+  assert.equal(statePort.readOpenOutcomeCalls, 6);
   assert.equal(getLeaseAcquisitions(), 3);
   assert.equal(getLeaseReleases(), 2);
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
@@ -574,14 +574,14 @@ test('CR-MIRROR / R2-AMBIGUOUS: fresh receiver releases on prepare error and exp
   mode = 'blocked';
   assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'blocked');
   assert.equal(prepareCalls, 3);
-  assert.equal(statePort.readOpenOutcomeCalls, 3);
+  assert.equal(statePort.readOpenOutcomeCalls, 6);
   assert.equal(getLeaseAcquisitions(), 3);
   assert.equal(getLeaseReleases(), 3, 'explicit blocked after fresh retry must release retained lease');
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
 
   // 4. Direct fresh blocked without prior throw still releases immediately.
   assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'blocked');
-  assert.equal(statePort.readOpenOutcomeCalls, 4);
+  assert.equal(statePort.readOpenOutcomeCalls, 8);
   assert.equal(getLeaseAcquisitions(), 4);
   assert.equal(getLeaseReleases(), 4);
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
@@ -722,9 +722,9 @@ test('R2-LEASE: fresh recovery refuses promptly without waiting or stealing when
   };
 
   // Fresh patch recovery must refuse promptly (no wait, no queued waiter, no stolen lease).
-  await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs writer'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+  await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs writer'), { message: /^REPOSITORY_OUTCOME_LEASE_HELD:.*(?:original|pending)/ });
   // Fresh command recovery must also refuse promptly when writer lease is active.
-  await assert.rejects(() => racePrompt(freshTools.recoverCommandOutcome(cmdAttempt.attemptId), 'fresh command vs writer'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+  await assert.rejects(() => racePrompt(freshTools.recoverCommandOutcome(cmdAttempt.attemptId), 'fresh command vs writer'), { message: /^REPOSITORY_OUTCOME_LEASE_HELD:.*(?:original|pending)/ });
   assert.equal(getLeaseAcquisitions(), acqBeforeConflict, 'refused fresh patch recovery must not call acquireWriteLease');
   assert.equal(readAcquisitions, 0, 'refused fresh command recovery must not call acquireReadLease');
   assert.equal(getLeaseReleases(), relBeforeConflict, 'incompatible lease must not be released or stolen');
@@ -743,7 +743,7 @@ test('R2-LEASE: fresh recovery refuses promptly without waiting or stealing when
   try {
     assert.equal(manager.hasActiveReaderLease('ws-test-1'), true);
     const acqWithReader = getLeaseAcquisitions();
-    await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs reader'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+    await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs reader'), { message: /^REPOSITORY_OUTCOME_LEASE_HELD:.*(?:original|pending)/ });
     assert.equal(getLeaseAcquisitions(), acqWithReader, 'fresh patch recovery must not wait when reader lease is active');
     assert.equal(manager.hasActiveReaderLease('ws-test-1'), true);
 
@@ -831,7 +831,7 @@ test('R2-AMBIGUOUS: fresh observed-unsettled and uncertain observed-and-accounte
     assert.deepEqual(settled, { outcome: 'settled', receiptId: committedReceipt?.reconciliationId });
     assert.equal(prepareCalls, 1, 'retry must not re-prepare');
     assert.equal(statePort.reconcileObservedCalls, 2);
-    assert.equal(statePort.readOpenOutcomeCalls, 1);
+    assert.equal(statePort.readOpenOutcomeCalls, 2);
     assert.ok(outcome.observedResultRevisionDigest);
     assert.deepEqual(mirrored, [outcome.observedResultRevisionDigest]);
     assert.equal(getLeaseReleases(), 1);

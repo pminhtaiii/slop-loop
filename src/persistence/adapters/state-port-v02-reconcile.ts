@@ -5,114 +5,26 @@
  * unsettled; a closure releases a claim that never dispatched. Both require a control hold and a
  * fencing proof, so neither can be driven by an unattended caller.
  */
-import { computeCanonicalSha256, validateAttemptReconciliationReceiptV02, validateClaimClosureReceiptV02, validateProviderUsage, validateTaskState } from '../../contracts/foundation/uc03.ts';
+import { validateAttemptReconciliationReceiptV02, validateClaimClosureReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type {
-  AttemptOutcomeReceiptV02,
   AttemptReconciliationReceiptV02,
-  AttemptReconciliationValidationContextV02,
   BudgetLedger,
   ClaimClosureReceiptV02,
   ClaimClosureResultV02,
   ClaimClosureValidationContextV02,
   ReconciliationResultV02,
-  SafeReferenceV02,
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
-import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
-import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATION_RESULT_V02, SHA256 } from './state-port-v02-types.ts';
-import {
-  contextMatchesTask,
-  equal,
-  isDiagnosticPatch,
-  isRepairPatch,
-  isRepositoryPatch,
-  observedPatchTaskState,
-  ownerExecutionProfile,
-  safeRef,
-  taskMatchesAttempt,
-} from './state-port-v02-admission.ts';
+import type { StoredAttemptV02 } from './state-port-v02-types.ts';
+import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATION_RESULT_V02 } from './state-port-v02-types.ts';
+import { contextMatchesTask, equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, observedPatchTaskState, ownerExecutionProfile, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import { observedCommandAccountingMatches, replaceLedgers, stageClaimReservations } from './state-port-v02-ledgers.ts';
+import { isValidRecoveryEvidence, reconciliationContext, replayObservedOutcome, replayUncertainOutcome, settlementBinding } from './state-port-v02-reconcile-replay.ts';
 
-function reconciliationContext(
-  claim: StoredClaimV02,
-  attempt: StoredAttemptV02,
-  predecessor: AttemptOutcomeReceiptV02,
-  receipt: AttemptReconciliationReceiptV02,
-  task: TaskState,
-  control: ControlRecordV02,
-  evidenceRefs: readonly SafeReferenceV02[],
-  evidence?: RecoveryEvidenceV02,
-  fence?: FenceProofV02,
-): AttemptReconciliationValidationContextV02 {
-  const status = receipt.reconciliationKind === 'uncertain-attempt' ? 'uncertain' : 'observed-unsettled';
-  return {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    currentClaimStatus: status,
-    predecessorJournalStatus: status,
-    trustedAttempt: attempt.receipt,
-    trustedPredecessor: predecessor,
-    predecessorReceiptDigest: predecessor.receiptDigest,
-    currentTaskStateVersion: task.stateVersion,
-    currentControlVersion: control.controlVersion,
-    currentEpoch: control.epoch,
-    trustedEvidenceRefs: evidenceRefs,
-    trustedAccountingIdentityDigest: computeCanonicalSha256({ predecessorReceiptDigest: predecessor.receiptDigest, reservationRefs: claim.receipt.reservationRefs }),
-    ...(evidence
-      ? {
-          trustedObservedEffectRef: evidence.effectEvidenceRef,
-          trustedAccountingEvidenceRefs: evidence.accountingEvidenceRefs,
-          ...(evidence.observedUsage ? { trustedObservedUsage: evidence.observedUsage } : {}),
-        }
-      : {}),
-    // The receipt names the pre-fence recipient; the raised generation is carried separately.
-    ...(fence ? { trustedFencingProof: { fencedRecipientIdentity: fence.recipientIdentity, fencingGeneration: fence.fencingGeneration, proofRef: fence.proofRef } } : {}),
-  };
-}
-
-export function isValidRecoveryEvidence(evidence: RecoveryEvidenceV02, claim: StoredClaimV02): boolean {
-  if (!safeRef(evidence.effectEvidenceRef) || !evidence.accountingEvidenceRefs.length || !evidence.accountingEvidenceRefs.every(ref => safeRef(ref))) return false;
-  if (claim.context.subjectKind === 'provider-request') {
-    return evidence.observedUsage !== undefined && validateProviderUsage(evidence.observedUsage).ok && evidence.observedRevisionDigest === undefined && evidence.invalidatedEvidence === undefined;
-  }
-  if (isRepositoryPatch(claim.context)) {
-    if (
-      evidence.observedUsage !== undefined ||
-      typeof evidence.observedRevisionDigest !== 'string' ||
-      !SHA256.test(evidence.observedRevisionDigest) ||
-      !Array.isArray(evidence.invalidatedEvidence) ||
-      !evidence.invalidatedEvidence.every(ref => safeRef(ref)) ||
-      new Set(evidence.invalidatedEvidence.map(ref => ref.reference)).size !== evidence.invalidatedEvidence.length
-    )
-      return false;
-    return (
-      evidence.effectEvidenceRef.digest ===
-      computeCanonicalSha256({
-        schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
-        predecessorReceiptId: evidence.predecessorReceiptId,
-        effectConfirmation: true,
-        observedRevisionDigest: evidence.observedRevisionDigest,
-        invalidatedEvidence: evidence.invalidatedEvidence,
-        accountingEvidenceRefs: evidence.accountingEvidenceRefs,
-      })
-    );
-  }
-  return evidence.observedUsage === undefined && evidence.observedRevisionDigest === undefined && evidence.invalidatedEvidence === undefined;
-}
-
-/** The binding written with the settled claim: names the exact receipt, which the writer alone wrote. */
-export function settlementBinding(receipt: AttemptReconciliationReceiptV02): NonNullable<StoredClaimV02['settlement']> {
-  return { reconciliationId: receipt.reconciliationId, receiptDigest: receipt.reconciliationDigest };
-}
-
-async function reconciliationReplay(store: StatePortStore, taskId: string, receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02 | null> {
-  const prior = await store.readReconciliation(taskId, receipt.reconciliationId);
-  if (!prior) return null;
-  return equal(prior, receipt) ? { outcome: 'settled', receiptId: receipt.reconciliationId } : { outcome: 'conflict', receiptId: receipt.reconciliationId };
-}
+export { isValidRecoveryEvidence, settlementBinding };
 
 export async function reconcileObservedOutcome(store: StatePortStore, receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
   let snapshot: AttemptReconciliationReceiptV02;
@@ -127,7 +39,7 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
   const taskId = located.taskId;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
-    const replay = await reconciliationReplay(store, taskId, snapshot);
+    const replay = await replayObservedOutcome(store, taskId, snapshot, control);
     if (replay) return replay;
     const predecessor = await store.readOutcome(taskId, snapshot.predecessorReceiptId);
     const claim = await store.readClaim(taskId, snapshot.claimId);
@@ -199,18 +111,8 @@ export async function reconcileUncertain(store: StatePortStore, receipt: Attempt
   const taskId = located.taskId;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
-    const replay = await reconciliationReplay(store, taskId, snapshot);
-    if (replay) {
-      if (!includePatchRevision || replay.outcome !== 'settled' || snapshot.reconciliationKind !== 'uncertain-attempt' || snapshot.disposition !== 'observed-and-accounted') return replay;
-      const evidence = await store.readRecovery(taskId, snapshot.predecessorReceiptId);
-      // A receipt file can precede the final claim/control writes after an interrupted settlement.
-      const claim = await store.readClaim(taskId, snapshot.claimId);
-      if (control.activeClaimId === snapshot.claimId || claim?.status !== 'settled' || !claim.settlement || !equal(claim.settlement, settlementBinding(snapshot)))
-        return { outcome: 'conflict', receiptId: snapshot.reconciliationId };
-      if (!evidence || !isValidRecoveryEvidence(evidence, claim) || evidence.effectEvidenceRef.digest !== snapshot.effectEvidenceRef.digest || !evidence.observedRevisionDigest)
-        return { outcome: 'conflict', receiptId: snapshot.reconciliationId };
-      return { ...replay, observedRevisionDigest: evidence.observedRevisionDigest };
-    }
+    const replay = await replayUncertainOutcome(store, taskId, snapshot, control, includePatchRevision);
+    if (replay) return replay;
     const conflict: ReconciliationResultV02 = { outcome: 'conflict', receiptId: snapshot.reconciliationId };
     const predecessor = await store.readOutcome(taskId, snapshot.predecessorReceiptId);
     const claim = await store.readClaim(taskId, snapshot.claimId);
