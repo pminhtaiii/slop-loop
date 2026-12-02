@@ -135,7 +135,8 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
   // fixed identity (the host default when none is given); no decision is ever fabricated.
   const operator = options.operator ?? HOST_OPERATOR;
   const store = new DurableStore(join(stateRoot, 'store'));
-  const statePort = new DurableStatePortV02({ store });
+  const evidenceStores = { baselineBaseDir: store.baseDir, reviewBaseDir: store.baseDir };
+  const statePort = new DurableStatePortV02({ store, evidenceStores });
   const baselineStore = createBaselineEvidenceStore({ store });
   const baselineEvidence = createBaselineEvidenceAdapter(baselineStore);
   const journal = createJournalOperationLookup(statePort);
@@ -178,6 +179,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       taskId: binding.taskId,
       approvalStorageDir: join(stateRoot, 'approvals'),
       trustedOperator: operator,
+      evidenceStores,
       ...(binding.authorityRef === undefined ? {} : { initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable' as const, activeAuthorityRef: binding.authorityRef } }),
       ...(binding.executionProfile === undefined ? {} : { executionProfile: binding.executionProfile }),
     });
