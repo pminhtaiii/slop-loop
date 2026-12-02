@@ -245,7 +245,31 @@ async function executeOnBound(
     }),
   };
 
-  let result = await runGraph(binding.task, binding.ports, config);
+  const owner = ownersOf(assembly, binding.ids, binding.task.repositoryId);
+  const head = await owner.statePort.readVerificationAuthoritySnapshot(binding.ids.taskId);
+  const pending = head?.controlMode === 'paused' ? await owner.approvalService.list(binding.ids.taskId) : undefined;
+  let result: UC03WorkflowResult;
+  if (pending?.control.mode === 'waiting') {
+    const retained = await binding.ports.statePort.loadTask(binding.ids.taskId);
+    const matches =
+      retained?.taskId === binding.ids.taskId &&
+      retained.runId === binding.ids.runId &&
+      retained.workspaceId === binding.ids.workspaceId &&
+      retained.repositoryId === binding.task.repositoryId &&
+      pending.control.workspaceId === binding.ids.workspaceId &&
+      pending.control.repositoryId === binding.task.repositoryId &&
+      pending.decisionId !== null;
+    // A paused graph cannot discover its own operator response by running again.
+    // Project only the owner's waiting state, then use the existing explicit decision loop.
+    result = {
+      outcome: matches ? 'pending-approval' : 'INCOMPLETE',
+      state: matches ? retained : null,
+      reasons: [matches ? 'The owner is waiting for an explicit approval decision' : 'The waiting approval task does not match the bound run'],
+      milestones: [],
+    };
+  } else {
+    result = await runGraph(binding.task, binding.ports, config);
+  }
   let approval: RealTierCaseEvidence['approval'];
   let rejected = false;
   const maxPauses = options.maxApprovalPauses ?? MAX_APPROVAL_PAUSES;
