@@ -16,9 +16,10 @@ import type {
   ReconciliationResultV02,
   ClaimClosureReceiptV02,
   ClaimClosureResultV02,
+  OpenOutcomeLookupV02,
   RepositoryActionOutcomeReceiptV02,
 } from '../../../src/contracts/foundation/uc03/v02/ports.ts';
-import { createTestUncertainReconciliationReceiptV02, createTestReconciliationValidationContextV02 } from '../support/uc03/state-fixtures.ts';
+import { createTestRepositoryOutcomeReceiptV02, createTestUncertainReconciliationReceiptV02, createTestReconciliationValidationContextV02 } from '../support/uc03/state-fixtures.ts';
 import {
   DockerWorkspaceManager,
   type DockerLifecycleController,
@@ -95,6 +96,8 @@ class FakeStatePortV02 implements StatePortV02 {
   attemptReceipts: AttemptReceiptV02[] = [];
   outcomeReceipts: AttemptOutcomeReceiptV02[] = [];
   recordOutcomeHandler?: ((receipt: AttemptOutcomeReceiptV02) => Promise<OutcomeRecordResultV02>) | undefined;
+  readOpenOutcomeHandler?: ((attemptId: string) => Promise<OpenOutcomeLookupV02 | null>) | undefined;
+  reconcileUncertainHandler?: ((receipt: AttemptReconciliationReceiptV02) => Promise<ReconciliationResultV02>) | undefined;
 
   async beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02> {
     this.beginAttemptCalls.push({ claimId, executor });
@@ -162,6 +165,7 @@ class FakeStatePortV02 implements StatePortV02 {
   }
 
   async reconcileUncertain(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+    if (this.reconcileUncertainHandler) return await this.reconcileUncertainHandler(receipt);
     void receipt;
     throw new Error('not implemented');
   }
@@ -178,6 +182,10 @@ class FakeStatePortV02 implements StatePortV02 {
   async recover(taskId: string): Promise<TaskState> {
     void taskId;
     throw new Error('not implemented');
+  }
+
+  async readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    return this.readOpenOutcomeHandler ? await this.readOpenOutcomeHandler(attemptId) : null;
   }
 }
 
@@ -437,4 +445,99 @@ test("PR222 C2: executor throws an ordinary error -> today's behavior (resolves 
   const attempt = statePort.attemptReceipts.at(-1);
   assert.ok(attempt);
   assert.equal(statePort.outcomeReceipts.at(-1)?.outcome, 'uncertain');
+});
+
+test('fresh recovery releases definite failures and retains ambiguous reconciliation for retry', async () => {
+  const { manager, controller } = await createWorkspaceManager();
+  controller.snapshotToReturn = {
+    canonicalRevisionDigest: canonicalRev,
+    entries: [{ path: 'src/a.py', kind: 'regular', content: 'test', digest: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08' }],
+  };
+  const fsPort = new FakeHostFilesystemPort(canonicalRev);
+  const patch: ApplyPatchAction = {
+    actionId: 'act-fresh-lease-cleanup',
+    kind: 'apply_patch',
+    patchContent: '--- a/src/a.py\n+++ b/src/a.py\n+mod\n',
+    targetPaths: ['src/a.py'],
+    baseRevisionDigest: canonicalRev,
+  };
+  const context = createTestAdmissionContext(patch);
+  const statePort = new FakeStatePortV02();
+  const claim = await statePort.claim(context);
+  const attempt = await statePort.beginAttempt(claim.claimId, {
+    adapterIdentity: 'fresh-signal',
+    processIncarnation: 'inc-1',
+    fencingGeneration: 1,
+    payloadDigest: context.actionDigest,
+  });
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+
+  let mode: 'tampered' | 'prepare-throws' | 'reconcile-throws' | 'conflict' = 'tampered';
+  statePort.readOpenOutcomeHandler = async () =>
+    mode === 'tampered'
+      ? { status: 'uncertain', admission: context, claim: { ...claim, claimDigest: 'sha256:tampered' }, attempt, outcome }
+      : { status: 'uncertain', admission: context, claim, attempt, outcome };
+  statePort.reconcileUncertainHandler = async receipt => {
+    if (mode === 'reconcile-throws') throw new Error('journal transport down');
+    return { outcome: 'conflict', receiptId: receipt.reconciliationId };
+  };
+
+  let leaseAcquisitions = 0;
+  let leaseReleases = 0;
+  const origAcquire = manager.acquireWriteLease.bind(manager);
+  manager.acquireWriteLease = async (workspaceId, expectedRevision) => {
+    leaseAcquisitions += 1;
+    const lease = await origAcquire(workspaceId, expectedRevision);
+    const release = lease.release.bind(lease);
+    lease.release = async () => {
+      leaseReleases += 1;
+      await release();
+    };
+    return lease;
+  };
+
+  const baseHandoff = createTestPatchRecoveryHandoff();
+  const freshTools = new ControlledRepositoryTools({
+    guardCapability: fakeGuard,
+    fsPort,
+    limits: defaultLimits,
+    statePort,
+    workspaceManager: manager,
+    adapterIdentity: 'fresh-signal-2',
+    processIncarnation: 'inc-2',
+    fencingGeneration: 2,
+    patchRecoveryHandoff: {
+      async prepare(input) {
+        if (mode === 'prepare-throws') throw new Error('NO_TRUSTED_RECOVERY_EVIDENCE');
+        return await baseHandoff.prepare(input);
+      },
+    },
+    attemptStartRecoveryHandoff: createUnknownAttemptStartRecoveryHandoff(),
+    unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
+    patchReceiver: async () => {
+      throw new Error('patchReceiver should not be called during recovery');
+    },
+  });
+
+  await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+  assert.equal(leaseAcquisitions, 0, 'invalid open lookup must fail before acquiring a lease');
+
+  mode = 'prepare-throws';
+  await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /NO_TRUSTED_RECOVERY_EVIDENCE/);
+  assert.equal(leaseAcquisitions, 1);
+  assert.equal(leaseReleases, 1, 'transient lease must release when handoff prepare throws');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+
+  mode = 'reconcile-throws';
+  await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /journal transport down/);
+  assert.equal(leaseAcquisitions, 2);
+  assert.equal(leaseReleases, 1, 'ambiguous reconciliation must retain the writer lease for exact retry');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
+
+  mode = 'conflict';
+  const conflict = await freshTools.recoverPatchOutcome(attempt.attemptId);
+  assert.equal(conflict.outcome, 'conflict');
+  assert.equal(leaseAcquisitions, 2, 'retry must reuse the retained writer lease');
+  assert.equal(leaseReleases, 2, 'explicit conflict must release the retained writer lease');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
 });

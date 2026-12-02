@@ -59,6 +59,11 @@ export interface ControlRecordV02 {
   readonly activeClaimId: string | null;
 }
 
+export interface SettlementBindingV02 {
+  readonly reconciliationId: string;
+  readonly receiptDigest: string;
+}
+
 export interface StoredClaimV02 {
   readonly receipt: ClaimReceiptV02;
   readonly context: AdmissionContextV02;
@@ -68,11 +73,13 @@ export interface StoredClaimV02 {
   readonly status: 'claimed' | 'attempting' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   readonly attemptId?: string | undefined;
   readonly settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
+  /** Durable pre-task binding written before task mutation; cleared when `settlement` commits. */
+  readonly pendingSettlement?: SettlementBindingV02 | undefined;
   /**
    * Written by the reconciler only, with the receipt it wrote: the reconcile-time control head is
    * never journaled, so this is the only durable proof of which receipt actually settled the claim.
    */
-  readonly settlement?: { readonly reconciliationId: string; readonly receiptDigest: string } | undefined;
+  readonly settlement?: SettlementBindingV02 | undefined;
 }
 
 export interface StoredAttemptV02 {

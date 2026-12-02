@@ -823,6 +823,15 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
       const target = sessionsByTaskId.get(request.taskId);
       return target ? target.statePort.readSettledPatchAncestry(request) : null;
     },
+    readOpenOutcome: async attemptId => {
+      const target = sessionsByAttemptId.get(attemptId);
+      if (target) return target.statePort.readOpenOutcome(attemptId);
+      for (const session of sessionsByTaskId.values()) {
+        const found = await session.statePort.readOpenOutcome(attemptId);
+        if (found) return found;
+      }
+      return null;
+    },
   };
 
   const routingApprovalPort: ApprovalPort & ContextualApprovalVerifierV02 = {
