@@ -14,6 +14,8 @@ import type { QuestionEmbeddingPort } from './embedding.ts';
 import type { QuestionIndex, QuestionIndexFailure } from './index.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
 import type { QuestionPresentationResultV1 } from './presentation.ts';
+import type { QuestionRerankerPort } from './reranker.ts';
+import type { QuestionFusionWeights } from './retrieval-ranking.ts';
 
 export interface QuestionRetrievalOptions {
   readonly identity: QuestionIdentityV1;
@@ -30,6 +32,12 @@ export interface QuestionRetrievalOptions {
   readonly scope?: readonly string[];
   /** Only the host may classify an explicit concrete static-definition lookup. */
   readonly staticLookup?: string;
+  /** Optional semantic/lexical fusion weights in the semantic lane; defaults to 75:25. */
+  readonly fusionWeights?: QuestionFusionWeights;
+  /** Optional Stage 2 cross-encoder reranker over validated top-N spans. */
+  readonly reranker?: QuestionRerankerPort;
+  /** Number of Stage 1 candidates sent to Stage 2 reranking (5..30, default 15). */
+  readonly rerankTopN?: number;
 }
 export type QuestionRetrievalAdmission = { readonly status: 'ok'; readonly span: AdmittedSpanV1 } | QuestionIndexFailure;
 export type QuestionAbsenceResult =

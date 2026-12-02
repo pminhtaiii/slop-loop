@@ -11,6 +11,8 @@ import {
 import { computeSourceManifestDigest } from '../foundation/question-repository-primitives.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionIndexReadResult, QuestionIndexView, QuestionIndexRow } from './index.ts';
+import { validateFusionWeights } from './retrieval-ranking.ts';
+import { MAX_RERANK_TOP_N, MIN_RERANK_TOP_N } from './retrieval-rerank.ts';
 import type { QuestionRetrievalOptions } from './retrieval-types.ts';
 
 export function sameBinding(a: RepositoryBindingV1, b: RepositoryBindingV1): boolean {
@@ -22,11 +24,20 @@ export function sameIdentity(a: QuestionIdentityV1, b: QuestionIdentityV1): bool
 export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetrievalOptions {
   const identity = validateQuestionIdentity(input?.identity),
     snapshot = validateSourceSnapshot(input?.snapshot),
-    limits = validateRetrievalResourceLimits(input?.limits);
+    limits = validateRetrievalResourceLimits(input?.limits),
+    fusionWeights = validateFusionWeights(input?.fusionWeights);
   if (
     !identity.ok ||
     !snapshot.ok ||
     !limits.ok ||
+    !fusionWeights ||
+    (input.rerankTopN !== undefined && (!Number.isSafeInteger(input.rerankTopN) || input.rerankTopN < MIN_RERANK_TOP_N || input.rerankTopN > MAX_RERANK_TOP_N)) ||
+    (input.reranker !== undefined &&
+      (typeof input.reranker?.score !== 'function' ||
+        typeof input.reranker.profile?.id !== 'string' ||
+        !input.reranker.profile.id.trim() ||
+        !Number.isSafeInteger(input.reranker.profile.maxTokens) ||
+        input.reranker.profile.maxTokens < 1)) ||
     !sameBinding(identity.value.binding, snapshot.value.binding) ||
     snapshot.value.manifestDigest !== computeSourceManifestDigest(snapshot.value.manifest) ||
     !input.generationId ||
@@ -59,6 +70,16 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
     snapshot: snapshot.value,
     limits: limits.value,
     scope: Object.freeze(scope),
+    fusionWeights,
+    ...(input.rerankTopN !== undefined ? { rerankTopN: input.rerankTopN } : {}),
+    ...(input.reranker !== undefined
+      ? {
+          reranker: Object.freeze({
+            profile: Object.freeze({ id: input.reranker.profile.id, maxTokens: input.reranker.profile.maxTokens }),
+            score: input.reranker.score.bind(input.reranker),
+          }),
+        }
+      : {}),
     repositoryLimits: Object.freeze({ ...input.repositoryLimits }),
     embedding: Object.freeze({ profile: Object.freeze({ ...input.embedding.profile }), count: input.embedding.count.bind(input.embedding), embed: input.embedding.embed.bind(input.embedding) }),
     index: Object.freeze({

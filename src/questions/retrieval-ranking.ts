@@ -3,6 +3,35 @@ import type { QuestionRankedChunkV1, QuestionRetrievalLaneV1 } from '../contract
 import type { QuestionIndexRow } from './index-types.ts';
 import type { RecognizedQuestionSymbols } from './retrieval-symbols.ts';
 
+export interface QuestionFusionWeights {
+  readonly semantic: number;
+  readonly lexical: number;
+}
+
+export const DEFAULT_FUSION_WEIGHTS: QuestionFusionWeights = Object.freeze({ semantic: 0.75, lexical: 0.25 });
+
+/** Validates caller-supplied semantic/lexical weights; defaults to 75:25 when omitted. */
+export function validateFusionWeights(input?: QuestionFusionWeights): QuestionFusionWeights | undefined {
+  if (input === undefined) return DEFAULT_FUSION_WEIGHTS;
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    typeof input.semantic !== 'number' ||
+    typeof input.lexical !== 'number' ||
+    !Number.isFinite(input.semantic) ||
+    !Number.isFinite(input.lexical) ||
+    input.semantic < 0 ||
+    input.semantic > 1 ||
+    input.lexical < 0 ||
+    input.lexical > 1 ||
+    Math.abs(input.semantic + input.lexical - 1) > 1e-9
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ semantic: input.semantic, lexical: input.lexical });
+}
+
 export interface RankQuestionChunksInput {
   readonly chunks: readonly QuestionIndexRow[];
   readonly queryVector: readonly number[];
@@ -12,6 +41,8 @@ export interface RankQuestionChunksInput {
   readonly revisionDigest: string;
   readonly staticLookup?: string;
   readonly scope?: readonly string[];
+  readonly fusionWeights?: QuestionFusionWeights;
+  readonly topK?: number;
 }
 
 export interface RankQuestionChunksResult {
@@ -26,6 +57,18 @@ const LANE_TIERS: Readonly<Record<QuestionRetrievalLaneV1, number>> = {
   'exact-path': 1,
   semantic: 0,
 };
+
+/** Deterministic comparator matching the contract ranking invariant across 5 lanes and tie-breakers. */
+export function compareRankedCandidates(a: QuestionRankedChunkV1, b: QuestionRankedChunkV1): number {
+  return (
+    LANE_TIERS[b.lane] - LANE_TIERS[a.lane] ||
+    b.score - a.score ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+    a.startLine - b.startLine ||
+    a.endLine - b.endLine ||
+    (a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0)
+  );
+}
 
 function cosineSimilarity(chunkVector: readonly number[], queryVector: readonly number[]): number {
   const dot = chunkVector.reduce((sum, value, i) => sum + value * (queryVector[i] ?? 0), 0);
@@ -44,6 +87,11 @@ function normalizedLexicalScore(rawBm25: number | undefined): number {
 
 /** Ranks candidate chunks across 5 priority lanes with weighted cosine + normalized BM25 fusion in the semantic lane. */
 export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestionChunksResult {
+  const weights = validateFusionWeights(input.fusionWeights);
+  if (!weights) throw new TypeError('Invalid fusion weights');
+  const topK = input.topK ?? 5;
+  if (!Number.isSafeInteger(topK) || topK < 1) throw new TypeError('Invalid topK');
+
   const candidates: QuestionRankedChunkV1[] = [];
   const seen = new Set<string>();
   let staticMatched = false;
@@ -68,7 +116,8 @@ export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestion
     const isPath = input.matchedPaths.has(row.metadata.path);
     const lane: QuestionRetrievalLaneV1 = (isQualified || isSimple) && isPath ? 'exact-symbol-path' : isQualified ? 'exact-qualified' : isSimple ? 'exact-simple' : isPath ? 'exact-path' : 'semantic';
 
-    const score = lane === 'semantic' && hasLexical ? Math.max(-1, Math.min(1, 0.75 * cosine + 0.25 * normalizedLexicalScore(input.lexicalMatches.get(row.metadata.chunkId)))) : cosine;
+    const score =
+      lane === 'semantic' && hasLexical ? Math.max(-1, Math.min(1, weights.semantic * cosine + weights.lexical * normalizedLexicalScore(input.lexicalMatches.get(row.metadata.chunkId)))) : cosine;
 
     candidates.push({
       chunkId: row.metadata.chunkId,
@@ -86,18 +135,10 @@ export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestion
     });
   }
 
-  candidates.sort(
-    (a, b) =>
-      LANE_TIERS[b.lane] - LANE_TIERS[a.lane] ||
-      b.score - a.score ||
-      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
-      a.startLine - b.startLine ||
-      a.endLine - b.endLine ||
-      (a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0),
-  );
+  candidates.sort(compareRankedCandidates);
 
   return {
-    ranked: Object.freeze(candidates.slice(0, 5).map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))),
+    ranked: Object.freeze(candidates.slice(0, topK).map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))),
     staticMatched,
   };
 }

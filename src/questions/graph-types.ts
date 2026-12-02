@@ -14,6 +14,8 @@ import type { QuestionEmbeddingPort } from './embedding.ts';
 import type { QuestionIndex } from './index.ts';
 import type { CreateQuestionModelPortOptionsV1 } from './model.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
+import type { QuestionRerankerPort } from './reranker.ts';
+import type { QuestionFusionWeights } from './retrieval-ranking.ts';
 
 export interface QuestionInvestigationOptions {
   readonly identity: unknown;
@@ -22,7 +24,7 @@ export interface QuestionInvestigationOptions {
   /** The host retains one ledger for the whole task; this graph never replaces or resets it. */
   readonly budget: QuestionBudgetLedger;
   readonly repository: QuestionRepositoryPort;
-  readonly index: Pick<QuestionIndex, 'read' | 'validateCurrent'>;
+  readonly index: Pick<QuestionIndex, 'read' | 'validateCurrent' | 'searchLexical'>;
   readonly embedding: QuestionEmbeddingPort;
   readonly generationId: string;
   readonly embeddingDigest: string;
@@ -33,6 +35,12 @@ export interface QuestionInvestigationOptions {
   readonly scope?: readonly string[];
   /** Host-classified concrete static-definition lookup eligible for absence verification. */
   readonly staticLookup?: string;
+  /** Optional semantic/lexical fusion weights in the semantic lane; defaults to 75:25. */
+  readonly fusionWeights?: QuestionFusionWeights;
+  /** Optional Stage 2 cross-encoder reranker over validated top-N spans. */
+  readonly reranker?: QuestionRerankerPort;
+  /** Number of Stage 1 candidates sent to Stage 2 reranking (5..30, default 15). */
+  readonly rerankTopN?: number;
 }
 
 export interface QuestionInvestigationConfiguration extends Omit<QuestionInvestigationOptions, 'identity' | 'snapshot' | 'profile'> {
