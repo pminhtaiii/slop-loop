@@ -349,17 +349,19 @@ export function evaluateRetrievalExtensionSuite(input: {
   requireCheck(
     checkedEmbedding.id === input.inventory.embeddingProfileId &&
       checkedEmbedding.dimension === input.inventory.embeddingDimension &&
-      checkedEmbedding.maxTokens === input.inventory.embeddingMaxTokens,
+      checkedEmbedding.maxTokens === input.inventory.embeddingMaxTokens &&
+      checkedEmbedding.dimension <= checkedProfile.value.profile.retrieval.maxVectorDimensions,
   );
   if (input.repetition !== undefined) {
     requireCheck(Number.isSafeInteger(input.repetition) && input.repetition >= 1);
   }
+  const validIds = new Set(input.inventory.cases.map(item => item.caseId));
   const byCaseId = new Map<string, QuestionEvaluationReportV1>();
   for (const raw of input.reports) {
     const checkedReport = validateQuestionEvaluationReport(raw);
     requireCheck(checkedReport.ok);
     if (input.repetition !== undefined && checkedReport.value.repetition !== input.repetition) continue;
-    requireCheck(!byCaseId.has(checkedReport.value.caseId));
+    requireCheck(validIds.has(checkedReport.value.caseId) && !byCaseId.has(checkedReport.value.caseId));
     byCaseId.set(checkedReport.value.caseId, checkedReport.value);
   }
   const caseScores: ExtensionCaseScore[] = input.inventory.cases.map(caseDef => {
@@ -383,12 +385,17 @@ export function evaluateRetrievalExtensionSuite(input: {
         observation.identity.configDigest === report.bindings.configDigest,
     );
     const retrieval = observation.retrieval;
+    const ob = observation.identity.binding;
     requireCheck(
       retrieval &&
         (retrieval.status === 'complete' || retrieval.status === 'empty') &&
-        retrieval.binding.repositoryId === caseDef.repositoryId &&
-        retrieval.binding.revisionDigest === caseDef.revisionDigest &&
-        retrieval.configDigest === observation.identity.configDigest,
+        retrieval.embeddingDigest === checkedEmbedding.digest &&
+        retrieval.manifestDigest === caseDef.manifestDigest &&
+        retrieval.configDigest === observation.identity.configDigest &&
+        retrieval.binding.repositoryId === ob.repositoryId &&
+        retrieval.binding.workspaceId === ob.workspaceId &&
+        retrieval.binding.revisionDigest === ob.revisionDigest &&
+        retrieval.binding.policyDigest === ob.policyDigest,
     );
     const corpus = input.corpusByRevision.get(caseDef.revisionDigest);
     requireCheck(corpus);

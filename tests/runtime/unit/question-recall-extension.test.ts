@@ -327,6 +327,92 @@ test('createRetrievalExtensionInventory covers 18 bilingual cases across 3 group
         countTokens,
       }),
     );
+
+    const firstObs = firstReport.observations[0];
+    assert.ok(firstObs?.retrieval && firstObs.retrieval.status === 'complete');
+    const firstRet = firstObs.retrieval;
+
+    // Reject retrieval.embeddingDigest mismatch
+    const badEmbReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...firstObs, retrieval: { ...firstRet, embeddingDigest: computeFileDigest('other-emb') } }],
+    };
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [badEmbReport, ...validReports.slice(1)],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject retrieval.manifestDigest mismatch
+    const badManReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...firstObs, retrieval: { ...firstRet, manifestDigest: computeFileDigest('other-manifest') } }],
+    };
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [badManReport, ...validReports.slice(1)],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject retrieval.binding workspaceId/policyDigest mismatch against observation identity
+    const badWsReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...firstObs, retrieval: { ...firstRet, binding: { ...firstRet.binding, workspaceId: 'ws-other' } } }],
+    };
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [badWsReport, ...validReports.slice(1)],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject embedding dimension exceeding profile.retrieval.maxVectorDimensions
+    const cappedProfile = QUESTION_FIXTURE_PROFILES.find(p => p.profileId === 'medium');
+    assert.ok(cappedProfile);
+    const overDimSpec = { ...embeddingSpec, dimension: 769 };
+    const overDimInv = createRetrievalExtensionInventory(realPair, overDimSpec);
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: overDimInv,
+        profile: cappedProfile,
+        embeddingProfile: overDimSpec,
+        reports: validReports,
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject unexpected report caseId not belonging to inventory
+    const extraReport: QuestionEvaluationReportV1 = { ...firstReport, caseId: 'ext-unexpected-99' };
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [...validReports, extraReport],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

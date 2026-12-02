@@ -6,7 +6,7 @@
 
 ## Locked Pre-Measurement Provenance
 
-- **Pre-Measurement Code Lock Commit**: `25b7247340f6ab1656852ee7a49b127d915cda78` (re-measured after CodeRabbit review hardening over initial lock `a08e4a31f5b02a14c5f3f999f92bf2250f6d2418`; 0 code/case edits after measurement).
+- **Pre-Measurement Code Lock Commit**: `25b7247340f6ab1656852ee7a49b127d915cda78` (re-measured after CodeRabbit review hardening over initial lock `a08e4a31f5b02a14c5f3f999f92bf2250f6d2418`; 0 edits to `src/`, benchmark cases, or corpora after measurement — only scorer admission guards in `eval/questions/recall-extension-cases.ts` were tightened after Standards R2 review).
 - **Baseline Reference**: `15ae2caa22914769b2c96a44d8210adf10383eab` recorded in [retrieval-evaluation-v2.md](./retrieval-evaluation-v2.md); `eval/questions/recall-v2*.ts` has empty diff vs `development`.
 - **Synthetic Gate Inventory (`uc02-retrieval-benchmark-v2`, 36 cases across `small`/`medium`/`large`)**:
   - Under `multilingual-e5-small`: `sha256:ffeb6b5b761e67cb63aae48029dfa9341cdaf8bd9221dc988ede0e3b38a2f599` (bit-identical to V2 baseline)
