@@ -6,6 +6,8 @@ import { MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_NORMALIZED_BYTES } from '.
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionEmbeddingInput, QuestionEmbeddingPort } from './embedding.ts';
+import { extractSafeLexicalTokens } from './lexical.ts';
+import { splitMarkdownSectionTree, type MarkdownSectionTreeNode } from './markdown-chunks.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
 
 type FileIdentity = Pick<QuestionIndexedFileV1, 'path' | 'fileType' | 'originalByteDigest'>;
@@ -31,6 +33,7 @@ export interface QuestionPreparedChunk {
   readonly metadata: QuestionIndexedChunkV1;
   readonly embeddingInput: QuestionEmbeddingInput;
   readonly tokens: number;
+  readonly lexicalTokens: string;
 }
 
 export interface QuestionChunkBuild {
@@ -226,7 +229,7 @@ export async function buildQuestionChunks(
   if (typeof read === 'string') return refuse(read);
   const lines = read;
 
-  function emit(region: Range, def: Definition | null, logical: readonly Unit[]): void {
+  function emit(region: Range, def: Definition | null, logical: readonly Unit[], headingPath: string | null = null, onlyIfWhole = false): boolean {
     let partOrder = 0;
     const definitionId = def ? computeFileDigest(JSON.stringify([path, originalByteDigest, def.qualifiedName, def.startLine, def.endLine])) : null;
     const kind = def ? 'definition' : fileType === 'documentation' || fileType === 'configuration' ? fileType : 'module-text';
@@ -235,7 +238,8 @@ export async function buildQuestionChunks(
       const excerpt = lines.slice(startLine - 1, endLine).join('\n');
       const normalizedByteLength = Buffer.byteLength(excerpt);
       if (normalizedByteLength > MAX_QUESTION_CHUNK_NORMALIZED_BYTES || normalizedByteLength === 0) return;
-      const embeddingInput = { kind: 'passage' as const, text: JSON.stringify({ path, startLine, endLine, symbol: def?.qualifiedName ?? null, excerpt }) };
+      const payload = headingPath ? { path, startLine, endLine, symbol: null, heading: headingPath, excerpt } : { path, startLine, endLine, symbol: def?.qualifiedName ?? null, excerpt };
+      const embeddingInput = { kind: 'passage' as const, text: JSON.stringify(payload) };
       const count = embedding.count(embeddingInput, control.signal);
       if (count.status !== 'ok') {
         if (count.status !== 'overflow') omissions.add(count.status === 'cancelled' ? 'budget-exhausted' : 'unavailable');
@@ -243,6 +247,7 @@ export async function buildQuestionChunks(
       }
       const excerptDigest = computeFileDigest(excerpt);
       const chunkId = computeFileDigest(JSON.stringify([path, originalByteDigest, startLine, endLine, definitionId]));
+      const lexicalTokens = extractSafeLexicalTokens(excerpt, [path, def?.qualifiedName, headingPath]);
       return {
         metadata: {
           schemaVersion: 'question-retrieval/1',
@@ -262,6 +267,7 @@ export async function buildQuestionChunks(
         },
         embeddingInput,
         tokens: count.tokens,
+        lexicalTokens,
       };
     }
     function save(chunk: QuestionPreparedChunk): void {
@@ -280,14 +286,15 @@ export async function buildQuestionChunks(
     const whole = candidate(region.startLine, region.endLine);
     if (whole) {
       save(whole);
-      return;
+      return true;
     }
+    if (onlyIfWhole) return false;
     let pending: QuestionPreparedChunk | undefined;
     const queue: Unit[] = [...(logical.length ? logical : [region])].reverse();
     while (queue.length > 0) {
       if (expired(control) || chunks.length >= source.maxChunks) {
         omissions.add('budget-exhausted');
-        return;
+        return false;
       }
       const unit = queue.pop();
       if (!unit) break;
@@ -312,7 +319,7 @@ export async function buildQuestionChunks(
       for (let line = unit.startLine; line <= unit.endLine; line++) {
         if (expired(control) || chunks.length >= source.maxChunks) {
           omissions.add('budget-exhausted');
-          return;
+          return false;
         }
         const next = candidate(pending?.metadata.startLine ?? line, line);
         if (next) {
@@ -322,13 +329,30 @@ export async function buildQuestionChunks(
         if (pending) save(pending);
         if (expired(control) || chunks.length >= source.maxChunks) {
           omissions.add('budget-exhausted');
-          return;
+          return false;
         }
         pending = candidate(line, line);
         if (!pending && lines[line - 1]) omissions.add('oversized');
       }
     }
     if (pending) save(pending);
+    return true;
+  }
+
+  function emitMarkdownNode(node: MarkdownSectionTreeNode): void {
+    if (expired(control) || chunks.length >= source.maxChunks) {
+      omissions.add('budget-exhausted');
+      return;
+    }
+    if (node.children.length === 0) {
+      emit({ startLine: node.startLine, endLine: node.endLine }, null, node.paragraphs, node.headingPath);
+      return;
+    }
+    if (emit({ startLine: node.startLine, endLine: node.endLine }, null, [], node.headingPath, true)) return;
+    if (node.introEndLine !== null && node.introEndLine >= node.startLine) {
+      emit({ startLine: node.startLine, endLine: node.introEndLine }, null, node.introParagraphs, node.headingPath);
+    }
+    for (const child of node.children) emitMarkdownNode(child);
   }
 
   const python = fileType === 'python-source' || fileType === 'python-test';
@@ -391,7 +415,11 @@ export async function buildQuestionChunks(
       parser.delete();
     }
   } else if (lineCount > 0 && !expired(control)) {
-    emit({ startLine: 1, endLine: lineCount }, null, []);
+    if (fileType === 'documentation' && path.toLowerCase().endsWith('.md')) {
+      for (const node of splitMarkdownSectionTree(lines)) emitMarkdownNode(node);
+    } else {
+      emit({ startLine: 1, endLine: lineCount }, null, []);
+    }
   }
   if (expired(control)) return refuse('budget-exhausted');
   const after = await source.repository.checkBinding(control);

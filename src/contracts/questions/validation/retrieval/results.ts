@@ -23,7 +23,7 @@ import {
 
 const FAILURE_STATUSES = ['busy', 'stale', 'unavailable', 'invalid', 'exhausted', 'cancelled'] as const;
 const FAILURE_REASONS = ['binding-mismatch', 'generation-missing', 'generation-incompatible', 'scan-limit', 'deadline', 'cancelled', 'invalid-request', 'store-unavailable', 'busy'] as const;
-const LANES = ['exact-qualified', 'exact-simple', 'semantic'] as const;
+const LANES = ['exact-symbol-path', 'exact-qualified', 'exact-simple', 'exact-path', 'semantic'] as const;
 function validateRankedChunk(input: unknown, path: string): QuestionValidationResult<QuestionRankedChunkV1> {
   const keys = ['chunkId', 'embeddingInputTokens', 'endLine', 'excerptDigest', 'lane', 'normalizedByteLength', 'originalByteDigest', 'path', 'rank', 'revisionDigest', 'score', 'startLine'];
   if (!isRecord(input) || !hasExactKeys(input, keys)) return invalid('invalid-retrieval', path);
@@ -70,9 +70,11 @@ function compareText(left: string, right: string): number {
 
 function compareRankedChunks(left: QuestionRankedChunkV1, right: QuestionRankedChunkV1): number {
   const priorities: Readonly<Record<QuestionRankedChunkV1['lane'], number>> = {
-    'exact-qualified': 0,
-    'exact-simple': 1,
-    semantic: 2,
+    'exact-symbol-path': 0,
+    'exact-qualified': 1,
+    'exact-simple': 2,
+    'exact-path': 3,
+    semantic: 4,
   };
   return (
     priorities[left.lane] - priorities[right.lane] ||

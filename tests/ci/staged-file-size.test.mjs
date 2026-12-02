@@ -97,17 +97,22 @@ test('top-level tests and specs are exempt by normalized path while implementati
   assert.doesNotMatch(result.stderr, /SPECS\/foo\/spec\.md/);
 });
 
-test('context/progress_checker.md is exempt by exact path while other context files stay checked', async t => {
+test('context/progress_checker.md and config/secret-scan-exemptions.json are exempt while sibling files stay checked', async t => {
   const { root, git, check } = await repository(t);
   await mkdir(join(root, 'context'));
+  await mkdir(join(root, 'config'));
   await writeFile(join(root, 'context/progress_checker.md'), 'x'.repeat(20_001));
   await writeFile(join(root, 'context/testing.md'), 'x'.repeat(20_001));
-  git('add', '--', 'context/progress_checker.md', 'context/testing.md');
+  await writeFile(join(root, 'config/secret-scan-exemptions.json'), 'x'.repeat(20_001));
+  await writeFile(join(root, 'config/other.json'), 'x'.repeat(20_001));
+  git('add', '--', 'context/progress_checker.md', 'context/testing.md', 'config/secret-scan-exemptions.json', 'config/other.json');
 
   const result = check();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /- "context\/testing\.md" \(20,001 bytes\)/);
+  assert.match(result.stderr, /- "config\/other\.json" \(20,001 bytes\)/);
   assert.doesNotMatch(result.stderr, /- "context\/progress_checker\.md"/);
+  assert.doesNotMatch(result.stderr, /- "config\/secret-scan-exemptions\.json"/);
 });
 
 test('during a merge only exact parent mode and blob pairs pass, including renamed paths', async t => {

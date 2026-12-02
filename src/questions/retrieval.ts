@@ -1,9 +1,12 @@
 /** One scored question turn: host-bound ranking is frozen before guarded evidence admission or absence checks. */
-import type { QuestionRankedChunkV1, QuestionRetrievalResultV1, RepositoryToolFailureV1 } from '../contracts/questions/contracts.ts';
+import type { QuestionRetrievalResultV1, RepositoryToolFailureV1 } from '../contracts/questions/contracts.ts';
 import { validateAdmittedSpan, validateQuestionRetrievalRequest } from '../contracts/questions/validation.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionIndexFailure, QuestionIndexView } from './index.ts';
 import { admittedView, retrievalOptions, sameBinding, sameIdentity } from './retrieval-admission.ts';
+import { extractLexicalQueryTokens } from './lexical.ts';
+import { recognizeQuestionPaths } from './retrieval-paths.ts';
+import { rankQuestionChunks } from './retrieval-ranking.ts';
 import { recognizeQuestionSymbols } from './retrieval-symbols.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { createQuestionEvidenceRegistry } from './evidence.ts';
@@ -169,6 +172,21 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               if (lookup.status !== 'ok') return response(lookup);
               staticEligible = lookup.identifiers.length === 1 && lookup.identifiers[0] === options.staticLookup && symbols.identifiers.includes(options.staticLookup);
             }
+            const matchedPaths = recognizeQuestionPaths(
+              checked.value.queryText,
+              admitted.files.map(file => file.path),
+            );
+            const lexicalMatches = new Map<string, number>();
+            if (options.index.searchLexical) {
+              const queryTokens = extractLexicalQueryTokens(checked.value.queryText);
+              if (queryTokens.length > 0) {
+                const lexicalResult = await options.index.searchLexical({ snapshot: options.snapshot, generationId: options.generationId, queryTokens, limit: Math.min(200, maximum) }, bounded);
+                if (lexicalResult.status !== 'ok') return response(lexicalResult);
+                for (const match of lexicalResult.matches) lexicalMatches.set(match.chunkId, match.bm25);
+              }
+            }
+            const afterLexical = stopped(bounded);
+            if (afterLexical) return response(afterLexical);
             const embedded = await options.embedding.embed({ kind: 'query', text: checked.value.queryText }, bounded.signal);
             if (embedded.status !== 'ok')
               return response(
@@ -187,59 +205,17 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               Math.abs(embedded.vector.reduce((sum, value) => sum + value * value, 0) - 1) > 1e-5
             )
               return response(failed('invalid', 'invalid-request'));
-            const ranked: QuestionRankedChunkV1[] = [];
-            const seen = new Set<string>();
-            for (const row of admitted.chunks) {
-              const stop = stopped(bounded);
-              if (stop) return response(stop);
-              if (
-                options.staticLookup &&
-                options.scope?.includes(row.metadata.path) &&
-                row.metadata.kind === 'definition' &&
-                (options.staticLookup.includes('.') ? row.metadata.qualifiedSymbolName === options.staticLookup : row.metadata.symbolName === options.staticLookup)
-              )
-                staticMatched = true;
-              if (seen.has(row.metadata.chunkId)) continue;
-              seen.add(row.metadata.chunkId);
-              const score = Math.max(
-                -1,
-                Math.min(
-                  1,
-                  row.vector.reduce((sum, value, i) => sum + value * (embedded.vector[i] ?? 0), 0) /
-                    Math.sqrt(row.vector.reduce((sum, value) => sum + value * value, 0) * embedded.vector.reduce((sum, value) => sum + value * value, 0)),
-                ),
-              );
-              const lane =
-                row.metadata.kind === 'definition' && symbols.qualified.has(row.metadata.qualifiedSymbolName ?? '')
-                  ? 'exact-qualified'
-                  : row.metadata.kind === 'definition' && symbols.simple.has(row.metadata.symbolName ?? '')
-                    ? 'exact-simple'
-                    : 'semantic';
-              ranked.push({
-                chunkId: row.metadata.chunkId,
-                lane,
-                rank: 1,
-                score,
-                path: row.metadata.path,
-                revisionDigest: options.identity.binding.revisionDigest,
-                originalByteDigest: row.metadata.originalByteDigest,
-                excerptDigest: row.metadata.excerptDigest,
-                startLine: row.metadata.startLine,
-                endLine: row.metadata.endLine,
-                normalizedByteLength: row.metadata.normalizedByteLength,
-                embeddingInputTokens: row.embeddingInputTokens,
-              });
-            }
-            const tiers = { 'exact-qualified': 2, 'exact-simple': 1, semantic: 0 };
-            ranked.sort(
-              (a, b) =>
-                tiers[b.lane] - tiers[a.lane] ||
-                b.score - a.score ||
-                (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
-                a.startLine - b.startLine ||
-                a.endLine - b.endLine ||
-                (a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0),
-            );
+            const ranking = rankQuestionChunks({
+              chunks: admitted.chunks,
+              queryVector: embedded.vector,
+              symbols,
+              matchedPaths,
+              lexicalMatches,
+              revisionDigest: options.identity.binding.revisionDigest,
+              ...(options.staticLookup ? { staticLookup: options.staticLookup } : {}),
+              ...(options.scope ? { scope: options.scope } : {}),
+            });
+            staticMatched = ranking.staticMatched;
             const current = await options.index.validateCurrent({ snapshot: options.snapshot, generationId: options.generationId }, bounded);
             if (current.status !== 'ok') return response(current);
             const after = stopped(bounded);
@@ -254,8 +230,8 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               configDigest: admitted.generation.configDigest,
               embeddingDigest: admitted.generation.embeddingDigest,
             };
-            return ranked.length
-              ? Object.freeze({ ...base, status: 'complete' as const, ranked: Object.freeze(ranked.slice(0, 5).map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))) })
+            return ranking.ranked.length
+              ? Object.freeze({ ...base, status: 'complete' as const, ranked: ranking.ranked })
               : Object.freeze({ ...base, status: 'empty' as const, ranked: Object.freeze([]) as readonly [] });
           },
           response,

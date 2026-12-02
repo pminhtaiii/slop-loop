@@ -417,9 +417,29 @@ test('retrieval results distinguish complete, empty, and failed rankings', () =>
     })),
   });
 
+  const fiveLaneOrder = validateQuestionRetrievalResult({
+    ...retrievalResult,
+    ranked: [
+      { ...rankedChunk, chunkId: 'chunk-001', lane: 'exact-symbol-path', rank: 1, score: 0.2 },
+      { ...rankedChunk, chunkId: 'chunk-002', lane: 'exact-qualified', rank: 2, score: 0.4, startLine: 21, endLine: 25 },
+      { ...rankedChunk, chunkId: 'chunk-003', lane: 'exact-simple', rank: 3, score: 0.6, startLine: 26, endLine: 30 },
+      { ...rankedChunk, chunkId: 'chunk-004', lane: 'exact-path', rank: 4, score: 0.8, startLine: 31, endLine: 35 },
+      { ...rankedChunk, chunkId: 'chunk-005', lane: 'semantic', rank: 5, score: 0.99, startLine: 36, endLine: 40 },
+    ],
+  });
+  const wrongFiveLaneOrder = validateQuestionRetrievalResult({
+    ...retrievalResult,
+    ranked: [
+      { ...rankedChunk, chunkId: 'chunk-001', lane: 'exact-simple', rank: 1, score: 0.9 },
+      { ...rankedChunk, chunkId: 'chunk-002', lane: 'exact-symbol-path', rank: 2, score: 0.5, startLine: 21, endLine: 25 },
+    ],
+  });
+
   assert.equal(complete.ok, true);
   assert.equal(empty.ok, true);
   assert.equal(exhausted.ok, true);
+  assert.equal(fiveLaneOrder.ok, true);
+  assert.equal(wrongFiveLaneOrder.ok, false);
   assert.equal(unstable.ok, false);
   assert.equal(overFive.ok, false);
 });
