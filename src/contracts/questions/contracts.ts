@@ -173,7 +173,7 @@ export interface QuestionDefinitionOriginV1 {
   readonly partOrder: number;
 }
 
-/** Persisted metadata only; source text is always re-read through the guarded repository reader. */
+/** Persisted metadata only (with contentless FTS5 lexical tokens, never raw source text); source text is always re-read through the guarded repository reader. */
 export interface QuestionIndexedChunkV1 {
   readonly schemaVersion: 'question-retrieval/1';
   readonly chunkId: string;
@@ -222,7 +222,7 @@ export interface QuestionRetrievalRequestV1 {
   readonly limits: RetrievalResourceLimitsV1;
 }
 
-export type QuestionRetrievalLaneV1 = 'exact-qualified' | 'exact-simple' | 'semantic';
+export type QuestionRetrievalLaneV1 = 'exact-symbol-path' | 'exact-qualified' | 'exact-simple' | 'exact-path' | 'semantic';
 
 export interface QuestionRankedChunkV1 {
   readonly chunkId: string;

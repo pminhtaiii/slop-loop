@@ -18,6 +18,11 @@ export interface QuestionIndexRow {
   readonly embeddingInputTokens: number;
   readonly vector: readonly number[];
 }
+export interface QuestionIndexLexicalMatch {
+  readonly chunkId: string;
+  readonly bm25: number;
+}
+export type QuestionIndexLexicalResult = { readonly status: 'ok'; readonly matches: readonly QuestionIndexLexicalMatch[] } | QuestionIndexFailure;
 export interface QuestionIndexView {
   readonly generation: QuestionIndexGenerationV1;
   readonly files: readonly QuestionIndexedFileV1[];
@@ -54,6 +59,10 @@ export interface QuestionIndex {
   ): Promise<QuestionIndexSyncResult>;
   /** Reopen does not serve until synchronize explicitly revalidates the active snapshot. */
   read(request: QuestionIndexReference & { readonly maxChunks: number }, control: QuestionRepositoryOperationControl): Promise<QuestionIndexReadResult>;
+  searchLexical?(
+    request: QuestionIndexReference & { readonly queryTokens: readonly string[]; readonly limit: number },
+    control: QuestionRepositoryOperationControl,
+  ): Promise<QuestionIndexLexicalResult>;
   validateCurrent(request: QuestionIndexReference, control: QuestionRepositoryOperationControl): Promise<{ readonly status: 'ok' } | QuestionIndexFailure>;
   /**
    * Immediately denies publication/serving, then attempts bounded persistent reclamation.
@@ -67,7 +76,13 @@ export type IndexCommand =
   | { readonly kind: 'current' }
   | { readonly kind: 'begin'; readonly attempt: string; readonly leaseUntil: number; readonly diskBytes: number }
   | { readonly kind: 'inspect'; readonly maxChunks: number }
-  | { readonly kind: 'stage'; readonly attempt: string; readonly file: QuestionIndexedFileV1; readonly rows: readonly QuestionIndexRow[] }
+  | {
+      readonly kind: 'stage';
+      readonly attempt: string;
+      readonly file: QuestionIndexedFileV1;
+      readonly rows: readonly QuestionIndexRow[];
+      readonly lexicalTokens?: readonly { readonly chunkId: string; readonly tokens: string }[];
+    }
   | {
       readonly kind: 'publish';
       readonly attempt: string;
@@ -77,6 +92,7 @@ export type IndexCommand =
       readonly paths: readonly string[];
       readonly reuse: boolean;
     }
+  | { readonly kind: 'search-lexical'; readonly generationId: string; readonly queryTokens: readonly string[]; readonly limit: number }
   | { readonly kind: 'cleanup'; readonly attempt: string | null; readonly revoke: boolean };
 export interface IndexWorkerReply {
   readonly status: 'ok';
@@ -85,6 +101,8 @@ export interface IndexWorkerReply {
   readonly chunks: readonly QuestionIndexRow[];
   readonly diskBytes: number;
   readonly publication?: QuestionIndexPublication | undefined;
+  readonly lexicalReady?: boolean | undefined;
+  readonly lexicalMatches?: readonly QuestionIndexLexicalMatch[] | undefined;
 }
 /** Metadata-only receipt, replaced atomically whenever its committed head is superseded. */
 export interface QuestionIndexPublication {

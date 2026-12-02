@@ -61,7 +61,11 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
     scope: Object.freeze(scope),
     repositoryLimits: Object.freeze({ ...input.repositoryLimits }),
     embedding: Object.freeze({ profile: Object.freeze({ ...input.embedding.profile }), count: input.embedding.count.bind(input.embedding), embed: input.embedding.embed.bind(input.embedding) }),
-    index: Object.freeze({ read: input.index.read.bind(input.index), validateCurrent: input.index.validateCurrent.bind(input.index) }),
+    index: Object.freeze({
+      read: input.index.read.bind(input.index),
+      validateCurrent: input.index.validateCurrent.bind(input.index),
+      ...(typeof input.index.searchLexical === 'function' ? { searchLexical: input.index.searchLexical.bind(input.index) } : {}),
+    }),
     repository: Object.freeze({
       checkBinding: input.repository.checkBinding.bind(input.repository),
       readSpan: input.repository.readSpan.bind(input.repository),
