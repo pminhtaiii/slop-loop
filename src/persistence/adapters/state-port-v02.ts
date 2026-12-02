@@ -14,6 +14,7 @@ import type {
   ClaimClosureResultV02,
   ClaimReceiptV02,
   ExecutorIdentityV02,
+  OpenOutcomeLookupV02,
   OutcomeRecordResultV02,
   PortProvenance,
   ReconciliationResultV02,
@@ -189,6 +190,10 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   readSettledPatchAncestry(request: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
     return journal.readSettledPatchAncestry(this.statePort, request);
+  }
+
+  readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    return journal.readOpenOutcome(this.statePort, this.controlSeed, attemptId);
   }
 
   /** The recorded plan decision re-issued only in the caller's exact current authority context. */

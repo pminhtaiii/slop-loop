@@ -74,6 +74,7 @@ class RecordingStatePortV02 implements StatePortV02 {
   readonly recordVerificationApproval?: NonNullable<StatePortV02['recordVerificationApproval']>;
   readonly resolvePlanDecisionInContext?: NonNullable<StatePortV02['resolvePlanDecisionInContext']>;
   readonly readSettledPatchAncestry?: NonNullable<StatePortV02['readSettledPatchAncestry']>;
+  readonly readOpenOutcome?: NonNullable<StatePortV02['readOpenOutcome']>;
 
   constructor(claimReceipt: ClaimReceiptV02, attemptReceipt: AttemptReceiptV02, forward?: StatePortV02) {
     this.claimReceipt = claimReceipt;
@@ -96,6 +97,11 @@ class RecordingStatePortV02 implements StatePortV02 {
     if (forward?.readSettledPatchAncestry) {
       Object.defineProperty(this, 'readSettledPatchAncestry', {
         value: forward.readSettledPatchAncestry.bind(forward),
+      });
+    }
+    if (forward?.readOpenOutcome) {
+      Object.defineProperty(this, 'readOpenOutcome', {
+        value: forward.readOpenOutcome.bind(forward),
       });
     }
   }
