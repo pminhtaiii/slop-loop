@@ -447,7 +447,7 @@ test("PR222 C2: executor throws an ordinary error -> today's behavior (resolves 
   assert.equal(statePort.outcomeReceipts.at(-1)?.outcome, 'uncertain');
 });
 
-test('fresh receiver recovery validates open lookup and releases transient write lease across prepare error, reconcile error, and conflict', async () => {
+test('fresh recovery releases definite failures and retains ambiguous reconciliation for retry', async () => {
   const { manager, controller } = await createWorkspaceManager();
   controller.snapshotToReturn = {
     canonicalRevisionDigest: canonicalRev,
@@ -531,13 +531,13 @@ test('fresh receiver recovery validates open lookup and releases transient write
   mode = 'reconcile-throws';
   await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /journal transport down/);
   assert.equal(leaseAcquisitions, 2);
-  assert.equal(leaseReleases, 2, 'transient lease must release when statePort reconcile throws');
-  assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+  assert.equal(leaseReleases, 1, 'ambiguous reconciliation must retain the writer lease for exact retry');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
 
   mode = 'conflict';
   const conflict = await freshTools.recoverPatchOutcome(attempt.attemptId);
   assert.equal(conflict.outcome, 'conflict');
-  assert.equal(leaseAcquisitions, 3);
-  assert.equal(leaseReleases, 3, 'transient lease must release when fresh recovery gets conflict');
+  assert.equal(leaseAcquisitions, 2, 'retry must reuse the retained writer lease');
+  assert.equal(leaseReleases, 2, 'explicit conflict must release the retained writer lease');
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
 });

@@ -34,8 +34,11 @@ import {
   type UnattemptedClaimClosureHandoffV02,
 } from '../../../src/foundation/repository-tools.ts';
 import {
+  createTestAttemptReceiptV02,
+  createTestClaimReceiptV02,
   createTestObservedReconciliationReceiptV02,
   createTestReconciliationValidationContextV02,
+  createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
   createTestUncertainReconciliationReceiptV02,
 } from '../support/uc03/state-fixtures.ts';
@@ -464,7 +467,10 @@ test('CR-MIRROR: fresh receiver uncertain observed-and-accounted mirror failure 
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
 });
 
-test('CR-MIRROR: fresh receiver still releases writer lease on prepare error, reconcile error, conflict, and blocked', async () => {
+// R2-AMBIGUOUS: updated from pr343-r1's undifferentiated reconcile-error release expectation because an owner throw
+// may occur after commit; retain the lease and exact receipt across the throw so retry can replay, then release on
+// definite preparation errors and on explicit conflict/blocked outcomes (including after retry).
+test('CR-MIRROR / R2-AMBIGUOUS: fresh receiver releases on prepare error and explicit conflict/blocked while retaining across ambiguous reconcile throws until retry resolves', async () => {
   const { manager, getLeaseAcquisitions, getLeaseReleases } = await setupWorkspace();
   const patch: ApplyPatchAction = {
     actionId: 'act-mirror-cleanup',
@@ -486,7 +492,10 @@ test('CR-MIRROR: fresh receiver still releases writer lease on prepare error, re
   statePort.openLookup = { status: 'uncertain', admission: context, claim, attempt, outcome };
 
   let mode: 'prepare-error' | 'reconcile-error' | 'conflict' | 'blocked' = 'prepare-error';
+  let prepareCalls = 0;
+  const seenReceipts: AttemptReconciliationReceiptV02[] = [];
   statePort.reconcileUncertainHandler = async receipt => {
+    seenReceipts.push(structuredClone(receipt));
     if (mode === 'reconcile-error') throw new Error('RECONCILE_UNAVAILABLE');
     return { outcome: mode === 'blocked' ? 'blocked' : 'conflict', receiptId: receipt.reconciliationId };
   };
@@ -505,6 +514,7 @@ test('CR-MIRROR: fresh receiver still releases writer lease on prepare error, re
     },
     patchRecoveryHandoff: {
       async prepare(input) {
+        prepareCalls += 1;
         if (mode === 'prepare-error') throw new Error('PREPARE_FAILED');
         const receipt = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
           disposition: 'proven-not-dispatched',
@@ -526,26 +536,503 @@ test('CR-MIRROR: fresh receiver still releases writer lease on prepare error, re
     },
   });
 
+  // 1. Definite prepare failure releases immediately without retaining pending target.
   await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /PREPARE_FAILED/);
   assert.equal(getLeaseAcquisitions(), 1);
   assert.equal(getLeaseReleases(), 1);
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+  assert.equal(statePort.readOpenOutcomeCalls, 1);
 
+  // 2. Ambiguous reconcile throw retains writer lease & exact receipt; retry replays exact receipt without re-prepare,
+  //    then explicit conflict releases the retained lease and clears pending state.
   mode = 'reconcile-error';
   await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /RECONCILE_UNAVAILABLE/);
+  assert.equal(prepareCalls, 2);
+  assert.equal(statePort.readOpenOutcomeCalls, 2);
   assert.equal(getLeaseAcquisitions(), 2);
-  assert.equal(getLeaseReleases(), 2);
-  assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+  assert.equal(getLeaseReleases(), 1, 'ambiguous reconcile throw must retain writer lease');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
 
   mode = 'conflict';
   assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'conflict');
-  assert.equal(getLeaseAcquisitions(), 3);
-  assert.equal(getLeaseReleases(), 3);
+  assert.equal(prepareCalls, 2, 'retry after ambiguous throw must replay prepared receipt without re-preparing');
+  assert.equal(statePort.readOpenOutcomeCalls, 2, 'retry must use retained pending entry instead of re-reading open outcome');
+  assert.equal(seenReceipts.length, 2);
+  assert.deepEqual(seenReceipts[1], seenReceipts[0]);
+  assert.equal(getLeaseAcquisitions(), 2);
+  assert.equal(getLeaseReleases(), 2, 'explicit conflict after fresh retry must release retained lease');
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+
+  // 3. Ambiguous reconcile throw followed by explicit blocked also releases on blocked and clears pending state.
+  mode = 'reconcile-error';
+  await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /RECONCILE_UNAVAILABLE/);
+  assert.equal(statePort.readOpenOutcomeCalls, 3);
+  assert.equal(getLeaseAcquisitions(), 3);
+  assert.equal(getLeaseReleases(), 2);
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
 
   mode = 'blocked';
   assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'blocked');
+  assert.equal(prepareCalls, 3);
+  assert.equal(statePort.readOpenOutcomeCalls, 3);
+  assert.equal(getLeaseAcquisitions(), 3);
+  assert.equal(getLeaseReleases(), 3, 'explicit blocked after fresh retry must release retained lease');
+  assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+
+  // 4. Direct fresh blocked without prior throw still releases immediately.
+  assert.equal((await freshTools.recoverPatchOutcome(attempt.attemptId)).outcome, 'blocked');
+  assert.equal(statePort.readOpenOutcomeCalls, 4);
   assert.equal(getLeaseAcquisitions(), 4);
   assert.equal(getLeaseReleases(), 4);
   assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+});
+
+test('R2-LEASE: fresh recovery refuses promptly without waiting or stealing when incompatible leases are active while preserving same-receiver and compatible reader recovery', async () => {
+  const { manager, getLeaseAcquisitions, getLeaseReleases } = await setupWorkspace();
+  let readAcquisitions = 0;
+  let readReleases = 0;
+  const origAcquireRead = manager.acquireReadLease.bind(manager);
+  manager.acquireReadLease = async (wsId, rev) => {
+    readAcquisitions += 1;
+    const lease = await origAcquireRead(wsId, rev);
+    const rel = lease.release.bind(lease);
+    lease.release = async () => {
+      readReleases += 1;
+      await rel();
+    };
+    return lease;
+  };
+
+  const patch: ApplyPatchAction = {
+    actionId: 'act-r2-lease-patch',
+    kind: 'apply_patch',
+    patchContent: '--- a/src/a.py\n+++ b/src/a.py\n+lease\n',
+    targetPaths: ['src/a.py'],
+    baseRevisionDigest: canonicalRev,
+  };
+  const patchContext = createTestAdmissionContext(patch);
+  const cmdContext = createTestRepositoryCommandAdmissionContextV02({
+    taskId: 'task-test-1',
+    workspaceId: 'ws-test-1',
+    canonicalRevision: canonicalRev,
+  });
+
+  const statePort = new RecoveryMirrorFakeStatePort();
+  const patchClaim = await statePort.claim(patchContext);
+  const patchAttempt = await statePort.beginAttempt(patchClaim.claimId, {
+    adapterIdentity: 'orig-patch',
+    processIncarnation: 'inc-1',
+    fencingGeneration: 1,
+    payloadDigest: patchContext.actionDigest,
+  });
+  const patchOutcome = createTestRepositoryOutcomeReceiptV02(patchClaim, patchAttempt, patchContext, { outcome: 'uncertain' });
+
+  const cmdClaim = createTestClaimReceiptV02({
+    claimId: 'claim-r2-lease-cmd',
+    taskId: cmdContext.taskId,
+    runId: cmdContext.runId,
+    subjectKind: cmdContext.subjectKind,
+    planApplicability: cmdContext.planApplicability,
+    preClaimTaskStateVersion: cmdContext.expectedTaskStateVersion,
+    preClaimControlVersion: cmdContext.expectedControlVersion,
+    postClaimControlVersion: cmdContext.expectedControlVersion + 1,
+    epoch: cmdContext.expectedEpoch,
+    reservationRefs: cmdContext.reservationRefs,
+  });
+  const cmdAttempt = createTestAttemptReceiptV02({
+    attemptId: 'att-r2-lease-cmd',
+    claimId: cmdClaim.claimId,
+    taskId: cmdContext.taskId,
+    executorIdentity: {
+      adapterIdentity: 'orig-cmd',
+      processIncarnation: 'inc-1',
+      fencingGeneration: 1,
+      payloadDigest: cmdContext.actionDigest,
+    },
+    preAttemptTaskStateVersion: cmdContext.expectedTaskStateVersion,
+    postBeginTaskStateVersion: cmdContext.expectedTaskStateVersion,
+    preAttemptControlVersion: cmdClaim.postClaimControlVersion,
+    postBeginControlVersion: cmdClaim.postClaimControlVersion + 1,
+    epoch: cmdContext.expectedEpoch,
+  });
+  const cmdOutcome = createTestRepositoryOutcomeReceiptV02(cmdClaim, cmdAttempt, cmdContext, { outcome: 'uncertain' });
+
+  let currentOpenLookup: OpenOutcomeLookupV02 | null = null;
+  statePort.readOpenOutcome = async attemptId => {
+    statePort.readOpenOutcomeCalls += 1;
+    if (attemptId === patchAttempt.attemptId) return currentOpenLookup;
+    if (attemptId === cmdAttempt.attemptId) return { status: 'uncertain', admission: cmdContext, claim: cmdClaim, attempt: cmdAttempt, outcome: cmdOutcome };
+    return null;
+  };
+  statePort.reconcileUncertainHandler = async receipt => ({ outcome: 'settled', receiptId: receipt.reconciliationId });
+
+  const makeTools = (id: string) =>
+    new ControlledRepositoryTools({
+      guardCapability: new FakeGuardCapability(),
+      fsPort: new FakeHostFilesystemPort(),
+      limits: defaultLimits,
+      statePort,
+      workspaceManager: manager,
+      adapterIdentity: id,
+      processIncarnation: `inc-${id}`,
+      fencingGeneration: 1,
+      patchRecoveryHandoff: {
+        async prepare(input) {
+          const receipt = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+            disposition: 'proven-not-dispatched',
+          });
+          return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+        },
+      },
+      attemptStartRecoveryHandoff: {
+        async queryAttemptStart() {
+          return { outcome: 'unknown' };
+        },
+      },
+      unattemptedClaimClosureHandoff: unattemptedClosure,
+      patchReceiver: async () => {
+        throw new Error('patch interrupted');
+      },
+    });
+
+  const origTools = makeTools('orig');
+  const freshTools = makeTools('fresh');
+  statePort.recordOutcome = async receipt => ({ outcome: 'uncertain', receiptId: receipt.receiptId });
+
+  // Original receiver holds writer lease for uncertain patch.
+  await assert.rejects(() => origTools.applyPatch(patch, patchContext), /PATCH_OUTCOME_PENDING/);
+  assert.equal(manager.hasActiveWriterLease('ws-test-1'), true);
+  currentOpenLookup = { status: 'uncertain', admission: patchContext, claim: patchClaim, attempt: patchAttempt, outcome: patchOutcome };
+
+  const acqBeforeConflict = getLeaseAcquisitions();
+  const relBeforeConflict = getLeaseReleases();
+
+  const racePrompt = async <T>(p: Promise<T>, label: string): Promise<T> => {
+    let tid: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          tid = setTimeout(() => reject(new Error(`TIMED_OUT_WAITING_ON_LEASE: ${label}`)), 250);
+        }),
+      ]);
+    } finally {
+      clearTimeout(tid);
+    }
+  };
+
+  // Fresh patch recovery must refuse promptly (no wait, no queued waiter, no stolen lease).
+  await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs writer'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+  // Fresh command recovery must also refuse promptly when writer lease is active.
+  await assert.rejects(() => racePrompt(freshTools.recoverCommandOutcome(cmdAttempt.attemptId), 'fresh command vs writer'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+  assert.equal(getLeaseAcquisitions(), acqBeforeConflict, 'refused fresh patch recovery must not call acquireWriteLease');
+  assert.equal(readAcquisitions, 0, 'refused fresh command recovery must not call acquireReadLease');
+  assert.equal(getLeaseReleases(), relBeforeConflict, 'incompatible lease must not be released or stolen');
+  assert.equal(manager.hasActiveWriterLease('ws-test-1'), true);
+
+  // Original pending receiver can still recover using its own held lease.
+  const origSettled = await origTools.recoverPatchOutcome(patchAttempt.attemptId);
+  assert.equal(origSettled.outcome, 'settled');
+  assert.equal(manager.hasActiveWriterLease('ws-test-1'), false);
+  // Prove no queued write waiter remained behind: acquiring a new write lease resolves immediately.
+  const probeWriter = await racePrompt(manager.acquireWriteLease('ws-test-1'), 'probeWriter');
+  await probeWriter.release();
+
+  // With only a reader lease active: fresh patch recovery refuses promptly, while fresh command recovery succeeds concurrently!
+  const activeReader = await manager.acquireReadLease('ws-test-1');
+  try {
+    assert.equal(manager.hasActiveReaderLease('ws-test-1'), true);
+    const acqWithReader = getLeaseAcquisitions();
+    await assert.rejects(() => racePrompt(freshTools.recoverPatchOutcome(patchAttempt.attemptId), 'fresh patch vs reader'), /REPOSITORY_OUTCOME_LEASE_HELD.*original|pending/);
+    assert.equal(getLeaseAcquisitions(), acqWithReader, 'fresh patch recovery must not wait when reader lease is active');
+    assert.equal(manager.hasActiveReaderLease('ws-test-1'), true);
+
+    const cmdSettled = await racePrompt(freshTools.recoverCommandOutcome(cmdAttempt.attemptId), 'fresh command vs reader');
+    assert.equal(cmdSettled.outcome, 'settled');
+    assert.equal(readAcquisitions, 2, 'active reader + concurrent fresh command read lease');
+    assert.equal(readReleases, 1, 'fresh command read lease released while external reader lease remains intact');
+    assert.equal(manager.hasActiveReaderLease('ws-test-1'), true);
+  } finally {
+    await activeReader.release();
+  }
+  assert.equal(manager.hasActiveReaderLease('ws-test-1'), false);
+});
+
+test('R2-AMBIGUOUS: fresh observed-unsettled and uncertain observed-and-accounted throws retain lease & exact receipt, replay idempotently, and mirror once', async () => {
+  // Part A: observed-unsettled patch committed in owner before throw.
+  {
+    const { manager, getLeaseAcquisitions, getLeaseReleases } = await setupWorkspace();
+    const patch: ApplyPatchAction = {
+      actionId: 'act-r2-ambig-obs',
+      kind: 'apply_patch',
+      patchContent: '--- a/src/a.py\n+++ b/src/a.py\n+ambig-obs\n',
+      targetPaths: ['src/a.py'],
+      baseRevisionDigest: canonicalRev,
+    };
+    const context = createTestAdmissionContext(patch);
+    const statePort = new RecoveryMirrorFakeStatePort();
+    const claim = await statePort.claim(context);
+    const attempt = await statePort.beginAttempt(claim.claimId, {
+      adapterIdentity: 'fresh-ambig-obs',
+      processIncarnation: 'inc-1',
+      fencingGeneration: 1,
+      payloadDigest: context.actionDigest,
+    });
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'observed' });
+    statePort.openLookup = { status: 'observed-unsettled', admission: context, claim, attempt, outcome };
+
+    let prepareCalls = 0;
+    let committedReceipt: AttemptReconciliationReceiptV02 | undefined;
+    const mirrored: string[] = [];
+    statePort.reconcileObservedHandler = async receipt => {
+      if (!committedReceipt) {
+        committedReceipt = structuredClone(receipt);
+        statePort.openLookup = null;
+        throw new Error('OWNER_REPLY_LOST_AFTER_COMMIT');
+      }
+      assert.deepEqual(structuredClone(receipt), committedReceipt, 'retry must replay the exact committed observed receipt');
+      return { outcome: 'settled', receiptId: receipt.reconciliationId };
+    };
+
+    const freshTools = new ControlledRepositoryTools({
+      guardCapability: new FakeGuardCapability(),
+      fsPort: new FakeHostFilesystemPort(),
+      limits: defaultLimits,
+      statePort,
+      workspaceManager: manager,
+      onSettledPatch: async revision => {
+        mirrored.push(revision);
+      },
+      patchRecoveryHandoff: {
+        async prepare(input) {
+          prepareCalls += 1;
+          const receipt = createTestObservedReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission);
+          return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+        },
+      },
+      attemptStartRecoveryHandoff: {
+        async queryAttemptStart() {
+          return { outcome: 'unknown' };
+        },
+      },
+      unattemptedClaimClosureHandoff: unattemptedClosure,
+      patchReceiver: async () => {
+        throw new Error('patchReceiver must not execute');
+      },
+    });
+
+    await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /OWNER_REPLY_LOST_AFTER_COMMIT/);
+    assert.equal(getLeaseAcquisitions(), 1);
+    assert.equal(getLeaseReleases(), 0, 'writer lease stays held after ambiguous observed throw');
+    assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
+    assert.equal(mirrored.length, 0);
+
+    const settled = await freshTools.recoverPatchOutcome(attempt.attemptId);
+    assert.deepEqual(settled, { outcome: 'settled', receiptId: committedReceipt?.reconciliationId });
+    assert.equal(prepareCalls, 1, 'retry must not re-prepare');
+    assert.equal(statePort.reconcileObservedCalls, 2);
+    assert.equal(statePort.readOpenOutcomeCalls, 1);
+    assert.ok(outcome.observedResultRevisionDigest);
+    assert.deepEqual(mirrored, [outcome.observedResultRevisionDigest]);
+    assert.equal(getLeaseReleases(), 1);
+    assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+    await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+  }
+
+  // Part B: uncertain observed-and-accounted patch committed in owner before throw, plus subsequent mirror failure.
+  {
+    const { manager, getLeaseAcquisitions, getLeaseReleases } = await setupWorkspace();
+    const patch: ApplyPatchAction = {
+      actionId: 'act-r2-ambig-unc',
+      kind: 'apply_patch',
+      patchContent: '--- a/src/a.py\n+++ b/src/a.py\n+ambig-unc\n',
+      targetPaths: ['src/a.py'],
+      baseRevisionDigest: canonicalRev,
+    };
+    const context = createTestAdmissionContext(patch);
+    const statePort = new RecoveryMirrorFakeStatePort();
+    const claim = await statePort.claim(context);
+    const attempt = await statePort.beginAttempt(claim.claimId, {
+      adapterIdentity: 'fresh-ambig-unc',
+      processIncarnation: 'inc-1',
+      fencingGeneration: 1,
+      payloadDigest: context.actionDigest,
+    });
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+    statePort.openLookup = { status: 'uncertain', admission: context, claim, attempt, outcome };
+
+    let prepareCalls = 0;
+    let committedReceipt: AttemptReconciliationReceiptV02 | undefined;
+    let failMirror = true;
+    const mirrored: string[] = [];
+    statePort.reconcileUncertainHandler = async (receipt, needsRevision) => {
+      assert.equal(needsRevision, true);
+      if (!committedReceipt) {
+        committedReceipt = structuredClone(receipt);
+        statePort.openLookup = null;
+        throw new Error('UNCERTAIN_REPLY_LOST_AFTER_COMMIT');
+      }
+      assert.deepEqual(structuredClone(receipt), committedReceipt, 'retry must replay the exact uncertain receipt');
+      return { outcome: 'settled', receiptId: receipt.reconciliationId, observedRevisionDigest: settledRev };
+    };
+
+    const freshTools = new ControlledRepositoryTools({
+      guardCapability: new FakeGuardCapability(),
+      fsPort: new FakeHostFilesystemPort(),
+      limits: defaultLimits,
+      statePort,
+      workspaceManager: manager,
+      onSettledPatch: async revision => {
+        if (failMirror) throw new Error('MIRROR_TRANSIENT');
+        mirrored.push(revision);
+      },
+      patchRecoveryHandoff: {
+        async prepare(input) {
+          prepareCalls += 1;
+          const receipt = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+            disposition: 'observed-and-accounted',
+          });
+          return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+        },
+      },
+      attemptStartRecoveryHandoff: {
+        async queryAttemptStart() {
+          return { outcome: 'unknown' };
+        },
+      },
+      unattemptedClaimClosureHandoff: unattemptedClosure,
+      patchReceiver: async () => {
+        throw new Error('patchReceiver must not execute');
+      },
+    });
+
+    await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /UNCERTAIN_REPLY_LOST_AFTER_COMMIT/);
+    assert.equal(getLeaseAcquisitions(), 1);
+    assert.equal(getLeaseReleases(), 0);
+    assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
+
+    // Replay commits settlement and captures observedRevisionDigest=settledRev, then fails mirror -> lease stays held!
+    await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /MIRROR_TRANSIENT/);
+    assert.equal(prepareCalls, 1);
+    assert.equal(statePort.reconcileUncertainCalls, 2);
+    assert.equal(getLeaseReleases(), 0);
+    assert.equal(manager.hasActiveWriterLease(context.workspaceId), true);
+
+    // Third call only mirrors settledRev without re-reconciling, then releases lease.
+    failMirror = false;
+    const settled = await freshTools.recoverPatchOutcome(attempt.attemptId);
+    assert.deepEqual(settled, { outcome: 'settled', receiptId: committedReceipt?.reconciliationId });
+    assert.equal(prepareCalls, 1);
+    assert.equal(statePort.reconcileUncertainCalls, 2);
+    assert.deepEqual(mirrored, [settledRev]);
+    assert.equal(getLeaseReleases(), 1);
+    assert.equal(manager.hasActiveWriterLease(context.workspaceId), false);
+    await assert.rejects(() => freshTools.recoverPatchOutcome(attempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+  }
+
+  // Part C: fresh run-command uncertain throw retains read lease & exact receipt until replay settles.
+  {
+    const { manager } = await setupWorkspace();
+    let readAcq = 0;
+    let readRel = 0;
+    const origRead = manager.acquireReadLease.bind(manager);
+    manager.acquireReadLease = async (wsId, rev) => {
+      readAcq += 1;
+      const lease = await origRead(wsId, rev);
+      const rel = lease.release.bind(lease);
+      lease.release = async () => {
+        readRel += 1;
+        await rel();
+      };
+      return lease;
+    };
+    const cmdContext = createTestRepositoryCommandAdmissionContextV02({
+      taskId: 'task-test-1',
+      workspaceId: 'ws-test-1',
+      canonicalRevision: canonicalRev,
+    });
+    const statePort = new RecoveryMirrorFakeStatePort();
+    const cmdClaim = createTestClaimReceiptV02({
+      claimId: 'claim-r2-ambig-cmd',
+      taskId: cmdContext.taskId,
+      runId: cmdContext.runId,
+      subjectKind: cmdContext.subjectKind,
+      planApplicability: cmdContext.planApplicability,
+      preClaimTaskStateVersion: cmdContext.expectedTaskStateVersion,
+      preClaimControlVersion: cmdContext.expectedControlVersion,
+      postClaimControlVersion: cmdContext.expectedControlVersion + 1,
+      epoch: cmdContext.expectedEpoch,
+      reservationRefs: cmdContext.reservationRefs,
+    });
+    const cmdAttempt = createTestAttemptReceiptV02({
+      attemptId: 'att-r2-ambig-cmd',
+      claimId: cmdClaim.claimId,
+      taskId: cmdContext.taskId,
+      executorIdentity: {
+        adapterIdentity: 'fresh-ambig-cmd',
+        processIncarnation: 'inc-1',
+        fencingGeneration: 1,
+        payloadDigest: cmdContext.actionDigest,
+      },
+      preAttemptTaskStateVersion: cmdContext.expectedTaskStateVersion,
+      postBeginTaskStateVersion: cmdContext.expectedTaskStateVersion,
+      preAttemptControlVersion: cmdClaim.postClaimControlVersion,
+      postBeginControlVersion: cmdClaim.postClaimControlVersion + 1,
+      epoch: cmdContext.expectedEpoch,
+    });
+    const cmdOutcome = createTestRepositoryOutcomeReceiptV02(cmdClaim, cmdAttempt, cmdContext, { outcome: 'uncertain' });
+    statePort.openLookup = { status: 'uncertain', admission: cmdContext, claim: cmdClaim, attempt: cmdAttempt, outcome: cmdOutcome };
+
+    let prepareCalls = 0;
+    let committedReceipt: AttemptReconciliationReceiptV02 | undefined;
+    statePort.reconcileUncertainHandler = async (receipt, needsRevision) => {
+      assert.equal(needsRevision, false);
+      if (!committedReceipt) {
+        committedReceipt = structuredClone(receipt);
+        statePort.openLookup = null;
+        throw new Error('COMMAND_REPLY_LOST_AFTER_COMMIT');
+      }
+      assert.deepEqual(structuredClone(receipt), committedReceipt, 'retry must replay the exact command receipt');
+      return { outcome: 'settled', receiptId: receipt.reconciliationId };
+    };
+
+    const freshTools = new ControlledRepositoryTools({
+      guardCapability: new FakeGuardCapability(),
+      fsPort: new FakeHostFilesystemPort(),
+      limits: defaultLimits,
+      statePort,
+      workspaceManager: manager,
+      patchRecoveryHandoff: {
+        async prepare(input) {
+          prepareCalls += 1;
+          const receipt = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+            disposition: 'proven-not-dispatched',
+          });
+          return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+        },
+      },
+      attemptStartRecoveryHandoff: {
+        async queryAttemptStart() {
+          return { outcome: 'unknown' };
+        },
+      },
+      unattemptedClaimClosureHandoff: unattemptedClosure,
+      patchReceiver: async () => {
+        throw new Error('patchReceiver must not execute');
+      },
+    });
+
+    await assert.rejects(() => freshTools.recoverCommandOutcome(cmdAttempt.attemptId), /COMMAND_REPLY_LOST_AFTER_COMMIT/);
+    assert.equal(readAcq, 1);
+    assert.equal(readRel, 0, 'read lease stays held after ambiguous command throw');
+    assert.equal(manager.hasActiveReaderLease(cmdContext.workspaceId), true);
+
+    const settled = await freshTools.recoverCommandOutcome(cmdAttempt.attemptId);
+    assert.deepEqual(settled, { outcome: 'settled', receiptId: committedReceipt?.reconciliationId });
+    assert.equal(prepareCalls, 1);
+    assert.equal(statePort.reconcileUncertainCalls, 2);
+    assert.equal(readRel, 1);
+    assert.equal(manager.hasActiveReaderLease(cmdContext.workspaceId), false);
+    await assert.rejects(() => freshTools.recoverCommandOutcome(cmdAttempt.attemptId), /COMMAND_RECOVERY_NOT_FOUND/);
+  }
 });

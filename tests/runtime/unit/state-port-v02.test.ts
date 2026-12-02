@@ -309,9 +309,9 @@ test('durable v0.2 state port: readOpenOutcome recovers uncertain and observed-u
       resolveLockHeld();
       await released;
     });
-    await lockHeld;
     let lookup: OpenOutcomeLookupV02 | null = null;
     try {
+      await Promise.race([lockHeld, blocker]);
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
         lookup = await Promise.race([
@@ -489,5 +489,46 @@ test('durable v0.2 state port: readOpenOutcome retries optimistically across tor
     await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('R2-LOCK-TEST: lock setup rejection propagates promptly inside cleanup scope without triggering lookup timeout', async () => {
+  const setupDir = mkdtempSync(join(tmpdir(), 'uc03-r2-lock-setup-'));
+  let releaseCalled = false;
+  let releaseLock: () => void = () => {
+    releaseCalled = true;
+  };
+  let resolveLockHeld!: () => void;
+  const lockHeld = new Promise<undefined>(resolve => {
+    resolveLockHeld = () => resolve(undefined);
+  });
+  const failingStore = new (class extends StatePortStore {
+    override async locked<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+      void taskId;
+      void fn;
+      throw new Error('LOCK_SETUP_FAILED');
+    }
+  })(new DurableStore(setupDir), 'task-lock-setup');
+  let lookupAttempted = false;
+  try {
+    const blocker = failingStore.locked('task-lock-setup', async () => {
+      releaseLock = () => {
+        releaseCalled = true;
+      };
+      resolveLockHeld();
+    });
+    await assert.rejects(async () => {
+      try {
+        await Promise.race([lockHeld, blocker]);
+        lookupAttempted = true;
+      } finally {
+        releaseLock();
+        await blocker;
+      }
+    }, /LOCK_SETUP_FAILED/);
+    assert.equal(lookupAttempted, false, 'lookup race must not start if lock setup fails');
+    assert.equal(releaseCalled, true, 'cleanup finally block must always run on lock setup failure');
+  } finally {
+    rmSync(setupDir, { recursive: true, force: true });
   }
 });

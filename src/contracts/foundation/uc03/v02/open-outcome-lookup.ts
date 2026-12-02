@@ -201,7 +201,15 @@ function validateOpenOutcomeLookupImpl(input: unknown, context?: OpenOutcomeLook
     if (!providerAdmission.ok) {
       pushPrefixedErrors(errors, 'admission', providerAdmission.errors);
     } else {
-      validatedAdmission = providerAdmission.value;
+      const { providerRequest: req, finiteBounds: bounds } = providerAdmission.value;
+      let boundsValid = true;
+      for (const field of ['maxInputTokens', 'maxOutputTokens', 'maxBillableTokens', 'maxCostUsd'] as const) {
+        if (req[field] > bounds[field]) {
+          addError(errors, `admission.finiteBounds.${field}`, 'Provider request exceeds declared finiteBounds', 'PROVIDER_BOUND_EXCEEDED');
+          boundsValid = false;
+        }
+      }
+      if (boundsValid) validatedAdmission = providerAdmission.value;
     }
   }
 

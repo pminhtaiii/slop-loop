@@ -286,37 +286,37 @@ test('CR-ADMISSION: corrupted repository admissions fail closed even when outcom
 test('CR-ADMISSION: corrupted provider admissions fail closed even when outcome admissionDigest is recomputed', () => {
   const baseProv = createTestProviderAdmissionContextV02();
 
-  const makeBundle = (admissionRecord: Record<string, unknown>) => {
+  const makeBundle = (admissionRecord: Record<string, unknown>, base = baseProv) => {
     const claim = createTestClaimReceiptV02({
-      claimId: 'claim-prov-corrupt',
-      taskId: baseProv.taskId,
-      runId: baseProv.runId,
+      claimId: `claim-prov-corrupt-${base.role}`,
+      taskId: base.taskId,
+      runId: base.runId,
       subjectKind: 'provider-request',
-      planApplicability: baseProv.planApplicability,
-      preClaimTaskStateVersion: baseProv.expectedTaskStateVersion,
-      preClaimControlVersion: baseProv.expectedControlVersion,
-      postClaimControlVersion: baseProv.expectedControlVersion + 1,
-      epoch: baseProv.expectedEpoch,
-      reservationRefs: [baseProv.requestReservationReceipt, ...baseProv.budgetRefs],
+      planApplicability: base.planApplicability,
+      preClaimTaskStateVersion: base.expectedTaskStateVersion,
+      preClaimControlVersion: base.expectedControlVersion,
+      postClaimControlVersion: base.expectedControlVersion + 1,
+      epoch: base.expectedEpoch,
+      reservationRefs: [base.requestReservationReceipt, ...base.budgetRefs],
     });
     const attempt = createTestAttemptReceiptV02({
-      attemptId: 'att-prov-corrupt',
+      attemptId: `att-prov-corrupt-${base.role}`,
       claimId: claim.claimId,
-      taskId: baseProv.taskId,
+      taskId: base.taskId,
       executorIdentity: createTestExecutorIdentityV02({
         payloadDigest: computeCanonicalSha256({
-          providerRequestId: baseProv.providerRequestId,
-          requestContentDigest: baseProv.requestContentDigest,
-          role: baseProv.role,
+          providerRequestId: base.providerRequestId,
+          requestContentDigest: base.requestContentDigest,
+          role: base.role,
         }),
       }),
-      preAttemptTaskStateVersion: baseProv.expectedTaskStateVersion,
-      postBeginTaskStateVersion: baseProv.expectedTaskStateVersion,
+      preAttemptTaskStateVersion: base.expectedTaskStateVersion,
+      postBeginTaskStateVersion: base.expectedTaskStateVersion,
       preAttemptControlVersion: claim.postClaimControlVersion,
       postBeginControlVersion: claim.postClaimControlVersion + 1,
-      epoch: baseProv.expectedEpoch,
+      epoch: base.expectedEpoch,
     });
-    const outcome = withRecomputedOutcomeDigest(admissionRecord, createTestProviderOutcomeReceiptV02(claim, attempt, baseProv, { outcome: 'uncertain' }) as unknown as Record<string, unknown>);
+    const outcome = withRecomputedOutcomeDigest(admissionRecord, createTestProviderOutcomeReceiptV02(claim, attempt, base, { outcome: 'uncertain' }) as unknown as Record<string, unknown>);
     return { status: 'uncertain' as const, admission: admissionRecord, claim, attempt, outcome };
   };
 
@@ -335,13 +335,57 @@ test('CR-ADMISSION: corrupted provider admissions fail closed even when outcome 
   const emptyBudgets = { ...(baseProv as unknown as Record<string, unknown>), budgetRefs: [] };
   assert.equal(validateOpenOutcomeLookupV02(makeBundle(emptyBudgets)).ok, false, 'empty budgetRefs must fail');
 
-  const reviewerNoLimit = createTestProviderAdmissionContextV02({
+  // R2-REVIEWER-TEST: verify valid reviewer bundle passes first, then drop ONLY maxReviewerIterations.
+  const validReviewer = createTestProviderAdmissionContextV02({
     providerRequest: createTestProviderRequest({ role: 'reviewer', purpose: 'review_repair' }),
-  }) as unknown as Record<string, unknown>;
-  const { maxReviewerIterations: _dropped, ...coderShapeBounds } = reviewerNoLimit['finiteBounds'] as Record<string, unknown>;
+  });
+  assert.equal(
+    validateOpenOutcomeLookupV02(makeBundle(validReviewer as unknown as Record<string, unknown>, validReviewer)).ok,
+    true,
+    'valid reviewer bundle must pass before removing maxReviewerIterations',
+  );
+  const { maxReviewerIterations: _dropped, ...coderShapeBounds } = validReviewer.finiteBounds;
   void _dropped;
-  reviewerNoLimit['finiteBounds'] = coderShapeBounds;
-  assert.equal(validateOpenOutcomeLookupV02(makeBundle(reviewerNoLimit)).ok, false, 'reviewer without maxReviewerIterations must fail');
+  const reviewerNoLimit: Record<string, unknown> = {
+    ...(validReviewer as unknown as Record<string, unknown>),
+    finiteBounds: coderShapeBounds,
+  };
+  if (Object.hasOwn(reviewerNoLimit, 'admissionDigest')) {
+    reviewerNoLimit['admissionDigest'] = computeAdmissionDigest(reviewerNoLimit);
+  }
+  const reviewerNoLimitResult = validateOpenOutcomeLookupV02(makeBundle(reviewerNoLimit, validReviewer));
+  assert.equal(reviewerNoLimitResult.ok, false, 'reviewer without maxReviewerIterations must fail');
+  assert.equal(
+    reviewerNoLimitResult.errors.some(err => err.path === 'admission.finiteBounds.maxReviewerIterations'),
+    true,
+    'missing maxReviewerIterations must report admission.finiteBounds.maxReviewerIterations',
+  );
+
+  // R2-BOUNDS: reject providerRequest[field] > finiteBounds[field] across all four finite bounds even with recomputed digests.
+  assert.equal(validateOpenOutcomeLookupV02(makeBundle(baseProv as unknown as Record<string, unknown>, baseProv)).ok, true, 'exact request-to-bound equality must pass');
+  for (const field of ['maxInputTokens', 'maxOutputTokens', 'maxBillableTokens', 'maxCostUsd'] as const) {
+    const exceededAdm: Record<string, unknown> = {
+      ...(baseProv as unknown as Record<string, unknown>),
+      finiteBounds: {
+        ...baseProv.finiteBounds,
+        [field]: Math.max(1, baseProv.providerRequest[field] - 1),
+      },
+    };
+    if (field === 'maxCostUsd') {
+      exceededAdm['finiteBounds'] = {
+        ...baseProv.finiteBounds,
+        maxCostUsd: baseProv.providerRequest.maxCostUsd * 0.5,
+      };
+    }
+    exceededAdm['admissionDigest'] = computeAdmissionDigest(exceededAdm);
+    const result = validateOpenOutcomeLookupV02(makeBundle(exceededAdm, baseProv));
+    assert.equal(result.ok, false, `providerRequest.${field} exceeding finiteBounds.${field} must fail even with recomputed admissionDigest`);
+    assert.equal(
+      result.errors.some(err => err.path === `admission.finiteBounds.${field}` && err.code === 'PROVIDER_BOUND_EXCEEDED'),
+      true,
+      `exceeded ${field} must report PROVIDER_BOUND_EXCEEDED at admission.finiteBounds.${field}`,
+    );
+  }
 
   const throwingInput = {
     get status() {

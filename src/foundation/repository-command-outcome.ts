@@ -11,7 +11,7 @@ import type {
   RepositoryAdmissionContextV02,
   StatePortV02,
 } from '../contracts/foundation/uc03/v02/ports.ts';
-import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
+import type { AttemptReconciliationValidationContextV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type { StructuredExecutionResult, WorkspaceLease } from './docker-workspace.ts';
 import type { ControlledRepositoryToolsOptions, PatchRecoveryPreparationV02, PatchRecoveryHandoffV02 } from './repository-types.ts';
 
@@ -27,28 +27,28 @@ export interface NormalizedCommandResultV02 {
 }
 
 export function normalizeCommandResult(input: unknown): NormalizedCommandResultV02 | null {
+  if (!isPlainRecord(input) || !isPlainRecord(input['plan'])) return null;
+  const { exitCode, stdout, stderr, durationMs, timedOut, outcome, truncated } = input;
   if (
-    !isPlainRecord(input) ||
-    !isPlainRecord(input['plan']) ||
-    (input['exitCode'] !== null && (!Number.isSafeInteger(input['exitCode']) || (input['exitCode'] as number) < 0)) ||
-    typeof input['stdout'] !== 'string' ||
-    typeof input['stderr'] !== 'string' ||
-    typeof input['durationMs'] !== 'number' ||
-    !Number.isFinite(input['durationMs']) ||
-    input['durationMs'] < 0 ||
-    typeof input['timedOut'] !== 'boolean' ||
-    !['success', 'failure', 'timeout', 'error'].includes(String(input['outcome'])) ||
-    typeof input['truncated'] !== 'boolean'
+    (exitCode !== null && (!Number.isSafeInteger(exitCode) || (exitCode as number) < 0)) ||
+    typeof stdout !== 'string' ||
+    typeof stderr !== 'string' ||
+    typeof durationMs !== 'number' ||
+    !Number.isFinite(durationMs) ||
+    durationMs < 0 ||
+    typeof timedOut !== 'boolean' ||
+    !['success', 'failure', 'timeout', 'error'].includes(String(outcome)) ||
+    typeof truncated !== 'boolean'
   )
     return null;
   const fields = {
-    exitCode: input['exitCode'] as number | null,
-    stdout: input['stdout'] as string,
-    stderr: input['stderr'] as string,
-    durationMs: input['durationMs'] as number,
-    timedOut: input['timedOut'] as boolean,
-    outcome: input['outcome'] as StructuredExecutionResult['outcome'],
-    truncated: input['truncated'] as boolean,
+    exitCode: exitCode as number | null,
+    stdout,
+    stderr,
+    durationMs,
+    timedOut,
+    outcome: outcome as StructuredExecutionResult['outcome'],
+    truncated,
   };
   return { ...fields, digest: computeCanonicalSha256(fields) };
 }
@@ -85,8 +85,9 @@ export function createCommandOutcomeReceipt(
           taskCriteriaDigest: context.taskCriteriaDigest,
           checkSetDigest: context.checkSetDigest,
         };
+  const pe = context.policyEvaluationReceipt;
   const decisionFields =
-    context.policyEvaluationReceipt.result === 'APPROVAL_REQUIRED'
+    pe.result === 'APPROVAL_REQUIRED'
       ? context.actionDecisionReceipt
         ? { actionDecisionReceiptRef: context.actionDecisionReceipt.decisionId, actionDecisionReceiptDigest: context.actionDecisionReceipt.decisionDigest }
         : (() => {
@@ -125,14 +126,14 @@ export function createCommandOutcomeReceipt(
     repositoryOperation: 'run-command' as const,
     outcome,
     policyAuthorityRef: context.policyAuthorityRef,
-    policyEvaluationReceiptRef: context.policyEvaluationReceipt.receiptId,
-    policyEvaluationReceiptDigest: context.policyEvaluationReceipt.receiptDigest,
-    freshnessContextDigest: context.policyEvaluationReceipt.freshnessContextDigest,
+    policyEvaluationReceiptRef: pe.receiptId,
+    policyEvaluationReceiptDigest: pe.receiptDigest,
+    freshnessContextDigest: pe.freshnessContextDigest,
     ...planFields,
     ...decisionFields,
   };
   const receipt = { ...raw, receiptDigest: computeAttemptOutcomeDigest(raw) };
-  const validationContext: AttemptOutcomeValidationContextV02 = {
+  const validation = validateRepositoryActionOutcomeReceiptV02(receipt, {
     trustedAdmission: context,
     trustedClaim: claim,
     trustedAttempt: attempt,
@@ -140,9 +141,8 @@ export function createCommandOutcomeReceipt(
     currentTaskStateVersion: attempt.postBeginTaskStateVersion,
     currentControlVersion: attempt.postBeginControlVersion,
     currentEpoch: attempt.epoch,
-  };
-  const validation = validateRepositoryActionOutcomeReceiptV02(receipt, validationContext);
-  if (!validation.ok) throw new Error(`INVALID_COMMAND_OUTCOME_RECEIPT: ${validation.errors.map(item => item.code).join(',')}`);
+  });
+  if (!validation.ok) throw new Error(`INVALID_COMMAND_OUTCOME_RECEIPT: ${validation.errors.map(i => i.code).join(',')}`);
   return validation.value;
 }
 
@@ -158,6 +158,7 @@ interface RecoveryTargetV02 {
 
 interface PendingRepositoryOutcomeV02 extends RecoveryTargetV02 {
   readonly lease: WorkspaceLease;
+  readonly releaseOnNonSettled?: boolean | undefined;
   recovering: boolean;
 }
 
@@ -189,9 +190,7 @@ export class RepositoryOutcomeRecoveryV02 {
         try {
           await this.mirrorSettledPatch(outcome.observedResultRevisionDigest);
         } catch (error) {
-          this.hold(lease, context, claim, attempt, outcome);
-          const pending = this.pending.get(attempt.attemptId);
-          if (pending) pending.settledReceiptId = recorded.receiptId;
+          this.hold(lease, context, claim, attempt, outcome).settledReceiptId = recorded.receiptId;
           throw error;
         }
       }
@@ -217,10 +216,13 @@ export class RepositoryOutcomeRecoveryV02 {
         await this.finishSettlement(attemptId, pending);
         return { outcome: 'settled', receiptId: pending.settledReceiptId };
       }
-      return await this.reconcileTarget(pending, statePort, handoff, async () => {
+      const releasePending = async () => {
         await pending.lease.release();
         this.pending.delete(attemptId);
-      });
+      };
+      const res = await this.reconcileTarget(pending, statePort, handoff, releasePending);
+      if (res.outcome !== 'settled' && pending.releaseOnNonSettled) await releasePending();
+      return res;
     } finally {
       pending.recovering = false;
     }
@@ -232,12 +234,11 @@ export class RepositoryOutcomeRecoveryV02 {
       const prepared = await handoff.prepare({ admission: target.context, claim: target.claim, attempt: target.attempt, outcome: target.outcome });
       validateRecoveryPreparation(prepared, target);
       receipt = prepared.receipt;
-      // A thrown owner reply is ambiguous: its journal may already have committed this exact receipt.
-      if (receipt.reconciliationKind === 'observed-unsettled') target.reconciliationReceipt = receipt;
+      // ponytail: retain exact receipt across ambiguous owner throws before awaiting statePort.
+      target.reconciliationReceipt = receipt;
     }
     const needsRevision =
       !!this.options.onSettledPatch && target.outcome.repositoryOperation === 'apply-patch' && receipt.reconciliationKind === 'uncertain-attempt' && receipt.disposition === 'observed-and-accounted';
-    if (needsRevision) target.reconciliationReceipt = receipt;
     const result = validateReconciliationResult(
       receipt.reconciliationKind === 'observed-unsettled' ? await statePort.reconcileObservedOutcome(receipt) : await statePort.reconcileUncertain(receipt, needsRevision),
       receipt.reconciliationId,
@@ -282,20 +283,21 @@ export class RepositoryOutcomeRecoveryV02 {
       };
       const manager = this.options.workspaceManager;
       if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for repository recovery');
-      const lease = target.outcome.repositoryOperation === 'apply-patch' ? await manager.acquireWriteLease(target.context.workspaceId) : await manager.acquireReadLease(target.context.workspaceId);
+      const wsId = target.context.workspaceId;
+      const op = target.outcome.repositoryOperation;
+      // ponytail: single-process manager checks/sets uncontended lease synchronously; pre-check avoids queuing waiters.
+      if (manager.hasActiveWriterLease(wsId) || (op === 'apply-patch' && manager.hasActiveReaderLease(wsId))) {
+        throw new Error(`REPOSITORY_OUTCOME_LEASE_HELD: Workspace '${wsId}' lease is held; retry via original or pending receiver`);
+      }
+      const lease = op === 'apply-patch' ? await manager.acquireWriteLease(wsId) : await manager.acquireReadLease(wsId);
       let keepLease = false;
       try {
         return await this.reconcileTarget(target, statePort, handoff);
       } catch (error: unknown) {
-        // ponytail: once StatePortV02 settles an open patch attempt, readOpenOutcome stops returning it;
-        // retain the writer lease and local target with settledReceiptId so retries only rerun mirroring.
-        if (target.settledReceiptId !== undefined) {
+        // ponytail: retain lease and target across mirror failures or ambiguous owner throws after receipt prep.
+        if (target.settledReceiptId !== undefined || target.reconciliationReceipt !== undefined) {
           keepLease = true;
-          this.pending.set(target.attempt.attemptId, {
-            ...target,
-            lease,
-            recovering: false,
-          });
+          this.pending.set(attemptId, { ...target, lease, recovering: false, releaseOnNonSettled: true });
         }
         throw error;
       } finally {
@@ -318,27 +320,32 @@ export class RepositoryOutcomeRecoveryV02 {
     this.pending.delete(attemptId);
   }
 
-  private hold(lease: WorkspaceLease, context: RepositoryAdmissionContextV02, claim: ClaimReceiptV02, attempt: AttemptReceiptV02, outcome: RepositoryActionOutcomeReceiptV02): void {
+  private hold(
+    lease: WorkspaceLease,
+    context: RepositoryAdmissionContextV02,
+    claim: ClaimReceiptV02,
+    attempt: AttemptReceiptV02,
+    outcome: RepositoryActionOutcomeReceiptV02,
+  ): PendingRepositoryOutcomeV02 {
     const prior = this.pending.get(attempt.attemptId);
     if (prior && prior.outcome.receiptDigest !== outcome.receiptDigest) {
       throw new Error('REPOSITORY_OUTCOME_IDENTITY_CONFLICT: A different immutable outcome already owns this attempt');
     }
-    if (!prior)
-      this.pending.set(attempt.attemptId, {
-        lease,
-        context,
-        claim,
-        attempt,
-        outcome,
-        recovering: false,
-      });
+    if (prior) return prior;
+    const entry: PendingRepositoryOutcomeV02 = { lease, context, claim, attempt, outcome, recovering: false };
+    this.pending.set(attempt.attemptId, entry);
+    return entry;
   }
 
   private async mirrorSettledPatch(revision: string | undefined): Promise<void> {
     if (!this.options.onSettledPatch) return;
-    if (typeof revision !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(revision)) throw new Error('MIRROR_PATCH_REVISION_REQUIRED');
+    if (!isSha256(revision)) throw new Error('MIRROR_PATCH_REVISION_REQUIRED');
     await this.options.onSettledPatch(revision);
   }
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === 'string' && /^sha256:[a-f0-9]{64}$/u.test(value);
 }
 
 export function validateOutcomeRecordResult(input: unknown, receiptId: string): OutcomeRecordResultV02 {
@@ -356,15 +363,17 @@ export function validateOutcomeRecordResult(input: unknown, receiptId: string): 
 export function validateReconciliationResult(input: unknown, receiptId: string, needsRevision = false): ReconciliationResultV02 {
   if (
     !isPlainRecord(input) ||
-    (needsRevision && input['outcome'] === 'settled'
-      ? Object.keys(input).length !== 3 || typeof input['observedRevisionDigest'] !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(input['observedRevisionDigest'])
-      : Object.keys(input).length !== 2) ||
+    (needsRevision && input['outcome'] === 'settled' ? Object.keys(input).length !== 3 || !isSha256(input['observedRevisionDigest']) : Object.keys(input).length !== 2) ||
     (input['outcome'] !== 'settled' && input['outcome'] !== 'blocked' && input['outcome'] !== 'conflict') ||
     input['receiptId'] !== receiptId
   ) {
     throw new Error('INVALID_RECONCILIATION_RESULT: StatePort returned a mismatched repository recovery result');
   }
   return input as unknown as ReconciliationResultV02;
+}
+
+function sameDigest(a: unknown, b: unknown): boolean {
+  return computeCanonicalSha256(a) === computeCanonicalSha256(b);
 }
 
 function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV02, target: RecoveryTargetV02): void {
@@ -383,10 +392,10 @@ function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV02, targ
     receipt.subjectKind !== 'repository-action' ||
     receipt.actionDigest !== context.actionDigest ||
     receipt.admissionDigest !== computeAdmissionDigest(context) ||
-    computeCanonicalSha256(vc.trustedAdmission) !== computeCanonicalSha256(context) ||
-    computeCanonicalSha256(vc.trustedClaim) !== computeCanonicalSha256(claim) ||
-    computeCanonicalSha256(vc.trustedAttempt) !== computeCanonicalSha256(attempt) ||
-    computeCanonicalSha256(vc.trustedPredecessor) !== computeCanonicalSha256(outcome) ||
+    !sameDigest(vc.trustedAdmission, context) ||
+    !sameDigest(vc.trustedClaim, claim) ||
+    !sameDigest(vc.trustedAttempt, attempt) ||
+    !sameDigest(vc.trustedPredecessor, outcome) ||
     vc.trustedClaim?.claimId !== claim.claimId ||
     vc.trustedClaim.claimDigest !== claim.claimDigest ||
     vc.trustedAttempt?.attemptId !== attempt.attemptId ||
@@ -397,7 +406,7 @@ function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV02, targ
     throw new Error('REPOSITORY_RECOVERY_BINDING_MISMATCH: UC-04 recovery facts do not match the held repository attempt');
   }
   const validation = validateAttemptReconciliationReceiptV02(receipt, vc as AttemptReconciliationValidationContextV02);
-  if (!validation.ok) throw new Error(`INVALID_REPOSITORY_RECOVERY_RECEIPT: ${validation.errors.map(item => item.code).join(',')}`);
+  if (!validation.ok) throw new Error(`INVALID_REPOSITORY_RECOVERY_RECEIPT: ${validation.errors.map(i => i.code).join(',')}`);
 }
 
 function notFoundRecoveryError(operation?: 'apply-patch' | 'run-command'): Error {
