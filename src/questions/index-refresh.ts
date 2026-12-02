@@ -102,7 +102,7 @@ export function createIndexRefresh(
           const current = await rpc({ kind: 'inspect', maxChunks: limits.maxChunks }, bounded);
           if (current.status !== 'ok') return current;
           if (!validView(current, options, !current.generation || compatible(current.generation, snapshot, options))) return unavailable();
-          const replay = publicationMatches(current, operationId, expectedGenerationId, snapshot, options);
+          const replay = current.lexicalReady === false ? 'none' : publicationMatches(current, operationId, expectedGenerationId, snapshot, options);
           if (replay === 'invalid') return unavailable();
           if (replay === 'mismatch') return failure('stale', 'binding-mismatch');
           if (replay === 'match' && current.generation) {
@@ -130,7 +130,7 @@ export function createIndexRefresh(
           if (!maximum.indexedFiles) return failure('exhausted', 'scan-limit');
           const begin = await rpc({ kind: 'begin', attempt, leaseUntil: bounded.deadlineEpochMs, diskBytes: diskBound }, bounded);
           if (begin.status !== 'ok') return begin;
-          const reuse = !!current.generation && compatible(current.generation, snapshot, options);
+          const reuse = !!current.generation && current.lexicalReady !== false && compatible(current.generation, snapshot, options);
           const existing = new Map(reuse ? current.files.filter(file => file.coverage === 'complete').map(file => [file.path, file.originalByteDigest]) : []);
           const nextFiles = new Map(reuse ? current.files.map(file => [file.path, file]) : []);
           const desired = new Set(snapshot.manifest.map(file => file.path));

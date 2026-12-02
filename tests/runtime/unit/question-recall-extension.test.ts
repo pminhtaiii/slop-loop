@@ -3,14 +3,18 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { SpanResultV1 } from '../../../src/contracts/questions/contracts.ts';
+import type { QuestionRetrievalResultV1, SpanResultV1 } from '../../../src/contracts/questions/contracts.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
 import { QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
+import { projectRetrievalBenchmarkPublicCase } from '../../../eval/questions/recall-validation.ts';
 import { createRetrievalExtensionSyntheticCorpus } from '../../../eval/questions/recall-extension-corpus.ts';
 import { createRetrievalExtensionInventory, evaluateRetrievalExtensionSuite, EXTENSION_V2_1_INVENTORY_ID } from '../../../eval/questions/recall-extension-cases.ts';
 import { loadFlightAgentCorpusFixture } from '../../../eval/questions/recall-v2-real-repo.ts';
+import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
+import type { QuestionEvaluationObservationV1, QuestionEvaluationReportV1 } from '../../../eval/questions/types.ts';
 import type { RetrievalBenchmarkCorpusSnapshot } from '../../../eval/questions/recall-cases.ts';
 
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10_000 });
@@ -175,6 +179,154 @@ test('createRetrievalExtensionInventory covers 18 bilingual cases across 3 group
     const mediumProfile = QUESTION_FIXTURE_PROFILES.find(p => p.profileId === 'medium');
     assert.ok(mediumProfile);
     assert.equal(typeof evaluateRetrievalExtensionSuite, 'function');
+
+    const configDigest = computeFileDigest('ext-cfg');
+    const policyDigest = computeFileDigest('ext-pol');
+    const corpusByRevision = new Map([
+      [synthetic.revisionDigest, { manifestDigest: synthetic.manifestDigest, files: synthetic.files }],
+      [realPair.v1.revisionDigest, { manifestDigest: realPair.v1.manifestDigest, files: realPair.v1.files }],
+    ]);
+    const validReports: QuestionEvaluationReportV1[] = inv.cases.map(caseDef => {
+      const corpus = corpusByRevision.get(caseDef.revisionDigest);
+      assert.ok(corpus);
+      const gold = caseDef.goldSpans[0];
+      assert.ok(gold);
+      const file = corpus.files.get(gold.path);
+      assert.ok(file);
+      const lines = file.content.replace(/\r\n/gu, '\n').split('\n');
+      const startLine = gold.startLine;
+      const endLine = gold.endLine;
+      const chunkId = computeFileDigest(`chunk:${caseDef.caseId}`);
+      const binding = { repositoryId: caseDef.repositoryId, workspaceId: 'ws', revisionDigest: caseDef.revisionDigest, policyDigest };
+      const publicCase = projectRetrievalBenchmarkPublicCase({ ...caseDef, family: 'exact-function-location' }, EXTENSION_V2_1_INVENTORY_ID);
+      const excerpt = lines.slice(startLine - 1, endLine).join('\n');
+      const ledger = createQuestionBudgetLedger(mediumProfile.profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
+      assert.ok(ledger.ok);
+      const generationId = `gen-${caseDef.caseId}`;
+      const retrieval: QuestionRetrievalResultV1 = {
+        schemaVersion: 'question-retrieval/1',
+        status: 'complete',
+        binding,
+        generationId,
+        manifestDigest: caseDef.manifestDigest,
+        configDigest,
+        embeddingDigest: embeddingSpec.digest,
+        ranked: [
+          {
+            chunkId,
+            lane: 'exact-path',
+            rank: 1,
+            score: 1,
+            path: gold.path,
+            revisionDigest: caseDef.revisionDigest,
+            originalByteDigest: file.originalByteDigest,
+            excerptDigest: computeFileDigest(excerpt),
+            startLine,
+            endLine,
+            normalizedByteLength: Buffer.byteLength(excerpt, 'utf8'),
+            embeddingInputTokens: countTokens({ kind: 'passage', text: JSON.stringify({ path: gold.path, startLine, endLine, symbol: null, excerpt }) }) + 2,
+          },
+        ],
+      };
+      const obsBody: Omit<QuestionEvaluationObservationV1, 'observationDigest'> = {
+        turnIndex: 0,
+        identity: { sessionId: 's', taskId: 't', runId: 'r', questionId: 'q', binding, configDigest },
+        outcome: 'answered',
+        resultDigest: questionEvaluationDigest({ caseId: caseDef.caseId, outcome: 'answered' }),
+        durationMs: 1,
+        usage: { status: 'complete', inputTokens: 10, outputTokens: 0 },
+        budget: ledger.value.snapshot(),
+        evidence: [],
+        diagnostics: [],
+        artifact: { status: 'unavailable', digest: null, reasonCode: 'not-configured' },
+        retrieval,
+        checks: { provenance: 'pass', budgetCompliance: 'pass', metadata: 'pass', forbiddenEffects: 'pass' },
+      };
+      return {
+        reportVersion: 'question-evaluation/1',
+        experimentId: 'ext-unit',
+        caseId: caseDef.caseId,
+        caseDigest: publicCase.caseDigest,
+        category: publicCase.category,
+        sizeBand: caseDef.sizeBand,
+        required: caseDef.required,
+        repositoryId: caseDef.repositoryId,
+        repositoryDigest: caseDef.revisionDigest,
+        rubricDigest: questionEvaluationDigest('rubric'),
+        profileId: mediumProfile.profileId,
+        profileDigest: mediumProfile.profileDigest,
+        bindings: {
+          runtimeDigest: computeFileDigest('rt'),
+          promptDigest: computeFileDigest('pr'),
+          configDigest,
+          modelDigest: computeFileDigest('md'),
+          modelId: 'controlled-model',
+          samplingDigest: computeFileDigest('sm'),
+          pricingDigest: questionEvaluationDigest({ inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 }),
+          seed: 0,
+        },
+        repetition: 1,
+        tier: 'controlled',
+        status: 'observed',
+        reasonCode: 'none',
+        turnBindings: [{ kind: 'question', repositoryDigest: caseDef.revisionDigest }],
+        observations: [{ ...obsBody, observationDigest: questionEvaluationDigest(obsBody) }],
+      };
+    });
+
+    const summary = evaluateRetrievalExtensionSuite({
+      inventory: inv,
+      profile: mediumProfile,
+      embeddingProfile: embeddingSpec,
+      reports: validReports,
+      corpusByRevision,
+      repetition: 1,
+      countTokens,
+    });
+    assert.equal(summary.macroRecallAt5, 1);
+
+    const firstReport = validReports[0];
+    assert.ok(firstReport);
+
+    // Reject duplicate caseIds in single-repetition input
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [...validReports, firstReport],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject embeddingProfile mismatch against inventory
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: { ...embeddingSpec, dimension: 384 },
+        reports: validReports,
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject caseDigest mismatch in report
+    const tamperedReport: QuestionEvaluationReportV1 = { ...firstReport, caseDigest: computeFileDigest('tampered-case') };
+    assert.throws(() =>
+      evaluateRetrievalExtensionSuite({
+        inventory: inv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [tamperedReport, ...validReports.slice(1)],
+        corpusByRevision,
+        repetition: 1,
+        countTokens,
+      }),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

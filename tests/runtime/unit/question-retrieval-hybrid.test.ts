@@ -207,7 +207,7 @@ test('createQuestionRetrieval resolves file-purpose and symbol+path disambiguati
   const bm25Rows = [makeRow('semantic_a.py', [0.85, Math.sqrt(1 - 0.85 * 0.85)], null, null), makeRow('lexical_b.py', [0.8, 0.6], null, null)];
   const lexHitRow = bm25Rows[1];
   assert.ok(lexHitRow);
-  const bm25Harness = makeRetrievalHarness(bm25Rows, { lexical: { status: 'ok', matches: [{ chunkId: lexHitRow.metadata.chunkId, bm25: -4.0 }] } });
+  const bm25Harness = makeRetrievalHarness(bm25Rows, { lexical: { status: 'ok', matches: [{ chunkId: lexHitRow.metadata.chunkId, bm25: -1.0 }] } });
   const resBm25 = await bm25Harness.retrieval.rank(
     { schemaVersion: 'question-retrieval/1', identity: bm25Harness.identity, generationId: 'gen-1', queryText: 'Where is LeaseConflict raised?', limits },
     control(),
@@ -218,8 +218,8 @@ test('createQuestionRetrieval resolves file-purpose and symbol+path disambiguati
     const second = resBm25.ranked[1];
     assert.ok(first && second);
     assert.equal(first.path, 'lexical_b.py');
-    assert.ok(Math.abs(first.score - (0.75 * 0.8 + 0.25 * 0.8)) < 1e-6);
-    assert.ok(Math.abs(second.score - 0.75 * 0.85) < 1e-6);
+    assert.ok(Math.abs(first.score - 0.725) < 1e-6);
+    assert.ok(Math.abs(second.score - 0.6375) < 1e-6);
   }
 
   // 4. Empty lexical matches preserves pure cosine order

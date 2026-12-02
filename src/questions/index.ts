@@ -66,6 +66,7 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
     try {
       const result = await rpc({ kind: 'inspect', maxChunks: Math.min(request.maxChunks, limits.maxExactScanVectors) }, control);
       if (result.status !== 'ok') return result;
+      if (result.lexicalReady === false) return failure('stale', 'generation-incompatible');
       if (!validView(result, options)) return unavailable();
       if (!result.generation || result.generation.generationId !== request.generationId || !matches(result.generation, snapshot, options)) return failure('stale', 'binding-mismatch');
       const current = await confirmCurrent(snapshot, result.generation.generationId, control);
@@ -105,7 +106,7 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
       if (!result.generation || result.generation.generationId !== request.generationId || !matches(result.generation, snapshot, options)) return failure('stale', 'binding-mismatch');
       const current = await confirmCurrent(snapshot, result.generation.generationId, control);
       if (current.status !== 'ok') return current;
-      return { status: 'ok', matches: Object.freeze((result.lexicalMatches ?? []).map(match => Object.freeze({ ...match }))) };
+      return Object.freeze({ status: 'ok', matches: Object.freeze((result.lexicalMatches ?? []).map(match => Object.freeze({ ...match }))) });
     } finally {
       readers--;
     }

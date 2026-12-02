@@ -2,7 +2,7 @@
 import type { RetrievalBenchmarkCorpusSnapshot } from './recall-cases.ts';
 import { createRetrievalExtensionSyntheticCorpus } from './recall-extension-corpus.ts';
 import type { FlightAgentCorpusPair } from './recall-v2-real-repo.ts';
-import { projectRetrievalBenchmarkPublicCase, RECALL_THRESHOLD, requireCheck, verifyRankedChunks } from './recall-validation.ts';
+import { projectRetrievalBenchmarkPublicCase, RECALL_THRESHOLD, requireCheck, validateEmbeddingSpec, verifyRankedChunks } from './recall-validation.ts';
 import type { RetrievalCorpusRevision, RetrievalEmbeddingProfileSpec, RetrievalGoldMatchDetail, RetrievalPassageTokenCounter } from './recall-types.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
 import type { QuestionEvaluationProfileV1, QuestionEvaluationReportV1, QuestionRetrievalBenchmarkCaseV1, QuestionRetrievalLanguage } from './types.ts';
@@ -340,23 +340,59 @@ export function evaluateRetrievalExtensionSuite(input: {
   readonly embeddingProfile: RetrievalEmbeddingProfileSpec;
   readonly reports: readonly QuestionEvaluationReportV1[];
   readonly corpusByRevision: ReadonlyMap<string, RetrievalCorpusRevision>;
+  readonly repetition?: number;
   readonly countTokens?: RetrievalPassageTokenCounter;
 }): ExtensionEvaluationSummary {
   const checkedProfile = validateQuestionEvaluationProfile(input.profile);
   requireCheck(checkedProfile.ok);
+  const checkedEmbedding = validateEmbeddingSpec(input.embeddingProfile);
+  requireCheck(
+    checkedEmbedding.id === input.inventory.embeddingProfileId &&
+      checkedEmbedding.dimension === input.inventory.embeddingDimension &&
+      checkedEmbedding.maxTokens === input.inventory.embeddingMaxTokens,
+  );
+  if (input.repetition !== undefined) {
+    requireCheck(Number.isSafeInteger(input.repetition) && input.repetition >= 1);
+  }
   const byCaseId = new Map<string, QuestionEvaluationReportV1>();
   for (const raw of input.reports) {
     const checkedReport = validateQuestionEvaluationReport(raw);
     requireCheck(checkedReport.ok);
+    if (input.repetition !== undefined && checkedReport.value.repetition !== input.repetition) continue;
+    requireCheck(!byCaseId.has(checkedReport.value.caseId));
     byCaseId.set(checkedReport.value.caseId, checkedReport.value);
   }
   const caseScores: ExtensionCaseScore[] = input.inventory.cases.map(caseDef => {
     const report = byCaseId.get(caseDef.caseId);
-    const retrieval = report?.observations[0]?.retrieval;
-    requireCheck(report && retrieval && (retrieval.status === 'complete' || retrieval.status === 'empty'));
+    requireCheck(report && report.status !== 'not-run');
+    requireCheck(
+      report.caseId === caseDef.caseId &&
+        report.caseDigest === caseDef.caseDigest &&
+        report.repositoryId === caseDef.repositoryId &&
+        report.repositoryDigest === caseDef.revisionDigest &&
+        report.sizeBand === caseDef.sizeBand &&
+        report.required === caseDef.required &&
+        report.profileId === checkedProfile.value.profileId &&
+        report.profileDigest === checkedProfile.value.profileDigest,
+    );
+    const observation = report.observations.find(obs => obs.turnIndex === 0);
+    requireCheck(
+      observation &&
+        observation.identity.binding.repositoryId === caseDef.repositoryId &&
+        observation.identity.binding.revisionDigest === caseDef.revisionDigest &&
+        observation.identity.configDigest === report.bindings.configDigest,
+    );
+    const retrieval = observation.retrieval;
+    requireCheck(
+      retrieval &&
+        (retrieval.status === 'complete' || retrieval.status === 'empty') &&
+        retrieval.binding.repositoryId === caseDef.repositoryId &&
+        retrieval.binding.revisionDigest === caseDef.revisionDigest &&
+        retrieval.configDigest === observation.identity.configDigest,
+    );
     const corpus = input.corpusByRevision.get(caseDef.revisionDigest);
     requireCheck(corpus);
-    const err = verifyRankedChunks(retrieval.ranked, { ...caseDef, family: 'exact-function-location' }, checkedProfile.value, input.embeddingProfile, corpus, input.countTokens);
+    const err = verifyRankedChunks(retrieval.ranked, { ...caseDef, family: 'exact-function-location' }, checkedProfile.value, checkedEmbedding, corpus, input.countTokens);
     requireCheck(err === undefined);
     const goldMatches: RetrievalGoldMatchDetail[] = caseDef.goldSpans.map((gold, goldIndex) => {
       const hit = retrieval.ranked.find(

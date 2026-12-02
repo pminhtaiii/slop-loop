@@ -101,6 +101,7 @@ export interface IndexWorkerReply {
   readonly chunks: readonly QuestionIndexRow[];
   readonly diskBytes: number;
   readonly publication?: QuestionIndexPublication | undefined;
+  readonly lexicalReady?: boolean | undefined;
   readonly lexicalMatches?: readonly QuestionIndexLexicalMatch[] | undefined;
 }
 /** Metadata-only receipt, replaced atomically whenever its committed head is superseded. */

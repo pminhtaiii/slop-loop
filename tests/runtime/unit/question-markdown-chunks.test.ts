@@ -161,3 +161,22 @@ test('buildQuestionChunks keeps compact H2+H3 sections whole while recursively s
   const subB = built.chunks.find(c => (JSON.parse(c.embeddingInput.text) as { heading?: string }).heading === '# Root > ## Huge Section > ### Deep Sub B');
   assert.ok(subA && subB);
 });
+
+test('splitMarkdownSections drops oldest ancestor headings before the leaf when breadcrumb exceeds 256 characters', () => {
+  const top = 'TopSection '.repeat(12).trim();
+  const mid = 'MiddleSection '.repeat(10).trim();
+  const leaf = 'SpecificLeafHeading';
+  const deepMd = [`# ${top}`, `## ${mid}`, `### ${leaf}`, 'Body under deep heading.'].join('\n');
+  const sections = splitMarkdownSections(deepMd.split('\n'));
+  const leafSection = sections[2];
+  assert.ok(leafSection?.headingPath);
+  assert.ok(leafSection.headingPath.length <= 256);
+  assert.ok(leafSection.headingPath.endsWith(`### ${leaf}`));
+  assert.ok(!leafSection.headingPath.startsWith('# TopSection'));
+
+  const hugeLeaf = 'VeryLongLeafTitle '.repeat(20).trim();
+  const singleLeaf = splitMarkdownSections([`# ${hugeLeaf}`, 'Body.'])[0];
+  assert.ok(singleLeaf?.headingPath);
+  assert.equal(singleLeaf.headingPath.length <= 256, true);
+  assert.ok(singleLeaf.headingPath.startsWith('# VeryLongLeafTitle'));
+});

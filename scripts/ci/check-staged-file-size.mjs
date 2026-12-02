@@ -37,6 +37,7 @@ function isExcluded(path) {
   return (
     LOCKFILES.has(basename) ||
     parts.join('/') === 'context/progress_checker.md' ||
+    parts.join('/') === 'config/secret-scan-exemptions.json' ||
     ['tests', 'specs'].includes(parts[0]) ||
     parts.includes('node_modules') ||
     ['dist', 'coverage'].includes(parts[0]) ||

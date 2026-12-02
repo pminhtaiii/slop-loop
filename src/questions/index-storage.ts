@@ -38,14 +38,15 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
   database.exec('CREATE TABLE IF NOT EXISTS writer (id INTEGER PRIMARY KEY CHECK(id=1), attempt TEXT NOT NULL, expires INTEGER NOT NULL)');
   database.exec('CREATE TABLE IF NOT EXISTS integrity (id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL)');
   database.exec('CREATE TABLE IF NOT EXISTS publication (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)');
-  const contentDigest = () => {
+  const computeDigest = (includeFts: boolean) => {
     const hash = createHash('sha256');
-    for (const query of [
+    const queries = [
       'SELECT id,data FROM head ORDER BY id',
       'SELECT path,data FROM files ORDER BY path',
       'SELECT id,path,data FROM chunks ORDER BY id',
-      'SELECT chunk_id,fts_rowid,path FROM chunk_fts_ids ORDER BY chunk_id',
-    ]) {
+      ...(includeFts ? ['SELECT chunk_id,fts_rowid,path FROM chunk_fts_ids ORDER BY chunk_id'] : []),
+    ];
+    for (const query of queries) {
       hash.update(query);
       for (const row of database.prepare(query).iterate()) hash.update(JSON.stringify(row)).update('\n');
     }
@@ -53,6 +54,8 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
     if (receipt) hash.update('publication').update(String(receipt['data']));
     return hash.digest('hex');
   };
+  const contentDigest = () => computeDigest(true);
+  const isLegacyPreLexical = (storedDigest: unknown) => database.prepare('SELECT count(*) AS count FROM chunk_fts_ids').get()?.['count'] === 0 && storedDigest === computeDigest(false);
   const decode = <T>(value: unknown): T => {
     if (typeof value !== 'string') throw new Error('Corrupt index');
     return JSON.parse(value) as T;
@@ -109,9 +112,17 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
             .prepare('SELECT data FROM chunks ORDER BY id')
             .all()
             .map(row => decode<QuestionIndexRow>(row['data']));
-          if (generation ? database.prepare('SELECT digest FROM integrity WHERE id=1').get()?.['digest'] !== contentDigest() : files.length !== 0 || chunks.length !== 0)
+          const storedDigest = generation ? database.prepare('SELECT digest FROM integrity WHERE id=1').get()?.['digest'] : undefined;
+          let lexicalReady = true;
+          if (generation) {
+            if (storedDigest !== contentDigest()) {
+              if (!isLegacyPreLexical(storedDigest)) return { status: 'unavailable', reasonCode: 'store-unavailable' };
+              lexicalReady = false;
+            }
+          } else if (files.length !== 0 || chunks.length !== 0) {
             return { status: 'unavailable', reasonCode: 'store-unavailable' };
-          return { status: 'ok', generation, files, chunks, diskBytes: diskBytes(), publication: publication() };
+          }
+          return { status: 'ok', generation, files, chunks, diskBytes: diskBytes(), publication: publication(), ...(lexicalReady ? {} : { lexicalReady: false }) };
         } finally {
           database.exec('ROLLBACK');
         }
@@ -121,7 +132,10 @@ export function openIndexStorage(path: string, roots: readonly string[], limits:
         try {
           const generation = head();
           if (!generation || generation.generationId !== command.generationId) return { status: 'stale', reasonCode: 'binding-mismatch' };
-          if (database.prepare('SELECT digest FROM integrity WHERE id=1').get()?.['digest'] !== contentDigest()) return { status: 'unavailable', reasonCode: 'store-unavailable' };
+          const storedDigest = database.prepare('SELECT digest FROM integrity WHERE id=1').get()?.['digest'];
+          if (storedDigest !== contentDigest()) {
+            return isLegacyPreLexical(storedDigest) ? { status: 'stale', reasonCode: 'generation-incompatible' } : { status: 'unavailable', reasonCode: 'store-unavailable' };
+          }
           const safeTokens = command.queryTokens.filter((token): token is string => typeof token === 'string' && /^[\p{L}\p{N}_]{2,64}$/u.test(token)).slice(0, 24);
           const maxLimit = Math.max(0, Math.min(command.limit, limits.maxChunks, 500));
           if (safeTokens.length === 0 || maxLimit === 0) return { ...empty(), lexicalMatches: [] };

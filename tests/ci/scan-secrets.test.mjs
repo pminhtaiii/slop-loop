@@ -447,6 +447,7 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'tests/runtime/integration/real-tier-console-serve.test.ts', 723, '0d6ea9f848cf1590f7a6d6d21a51144176e6e9ab'],
     ['generic-api-key', 'config/secret-scan-exemptions.json', 441, 'bca79ecc76e020cd87ee183db6efe75dc0497584'],
     ['generic-api-key', 'config/secret-scan-exemptions.json', 448, 'bca79ecc76e020cd87ee183db6efe75dc0497584'],
+    ['jwt', 'tests/runtime/unit/question-lexical-fts.test.ts', 35, 'a08e4a31f5b02a14c5f3f999f92bf2250f6d2418'],
   ];
   const findings = reviewed.map(([ruleId, path, line, commit]) => ({ ruleId, path, line, commit }));
   // applyExemptions validates every entry (exact path, reason, commit) and rejects duplicates.

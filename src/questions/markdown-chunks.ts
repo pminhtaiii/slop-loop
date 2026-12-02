@@ -53,7 +53,12 @@ function cleanHeadingTitle(raw: string | undefined): string {
 
 function formatHeadingPath(stack: readonly HeadingFrame[]): string | null {
   if (stack.length === 0) return null;
-  const joined = stack.map(frame => `${'#'.repeat(frame.level)} ${frame.title}`.trim()).join(' > ');
+  const parts = stack.map(frame => `${'#'.repeat(frame.level)} ${frame.title}`.trim());
+  let start = 0;
+  while (start < parts.length - 1 && parts.slice(start).join(' > ').length > MAX_HEADING_PATH_CHARS) {
+    start++;
+  }
+  const joined = parts.slice(start).join(' > ');
   return joined.length <= MAX_HEADING_PATH_CHARS ? joined : joined.slice(0, MAX_HEADING_PATH_CHARS).trimEnd();
 }
 
