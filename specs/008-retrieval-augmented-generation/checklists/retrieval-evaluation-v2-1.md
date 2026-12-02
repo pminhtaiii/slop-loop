@@ -6,7 +6,7 @@
 
 ## Locked Pre-Measurement Provenance
 
-- **Pre-Measurement Code Lock Commit**: `a08e4a31f5b02a14c5f3f999f92bf2250f6d2418` (0 code/case edits in `src/`, `eval/`, or `tests/` after measurement began).
+- **Pre-Measurement Code Lock Commit**: `25b7247340f6ab1656852ee7a49b127d915cda78` (re-measured after CodeRabbit review hardening over initial lock `a08e4a31f5b02a14c5f3f999f92bf2250f6d2418`; 0 code/case edits after measurement).
 - **Baseline Reference**: `15ae2caa22914769b2c96a44d8210adf10383eab` recorded in [retrieval-evaluation-v2.md](./retrieval-evaluation-v2.md); `eval/questions/recall-v2*.ts` has empty diff vs `development`.
 - **Synthetic Gate Inventory (`uc02-retrieval-benchmark-v2`, 36 cases across `small`/`medium`/`large`)**:
   - Under `multilingual-e5-small`: `sha256:ffeb6b5b761e67cb63aae48029dfa9341cdaf8bd9221dc988ede0e3b38a2f599` (bit-identical to V2 baseline)
@@ -32,11 +32,11 @@ All metrics were identical across repetitions `1`, `2`, and `3` (`198` tracked q
 
 | Track / Band | Chunks (`Before -> After`) | `e5-small` Before | `e5-small` After (`Hits/Gold`) | `e5-base` Before | `e5-base` After (`Hits/Gold`) | After Sync v1 / Refresh v2 (`small` / `base`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`small` (synthetic)** | `48` -> `48` | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `2,928 / 1,256 ms` \| `3,002 / 760 ms` |
-| **`medium` (synthetic)** | `285` -> `285` | `0.70` (`12/16`, `FAIL`) | `0.70` (`12/16`, `FAIL`) | `0.80` (`13/16`, `FAIL`) | `0.80` (`13/16`, `FAIL`) | `15,842 / 1,323 ms` \| `21,148 / 825 ms` |
-| **`large` (synthetic)** | `886` -> `886` | `0.85` (`14/16`, `FAIL`) | `0.85` (`14/16`, `FAIL`) | `0.90` (`15/16`, `FAIL`) | **`1.00` (`16/16`, `PASS`)** | `42,827 / 1,459 ms` \| `69,033 / 857 ms` |
+| **`small` (synthetic)** | `48` -> `48` | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `0.95` (`15/16`, `PASS`) | `2,982 / 1,250 ms` \| `2,882 / 728 ms` |
+| **`medium` (synthetic)** | `285` -> `285` | `0.70` (`12/16`, `FAIL`) | `0.70` (`12/16`, `FAIL`) | `0.80` (`13/16`, `FAIL`) | `0.80` (`13/16`, `FAIL`) | `15,584 / 1,321 ms` \| `24,177 / 826 ms` |
+| **`large` (synthetic)** | `886` -> `886` | `0.85` (`14/16`, `FAIL`) | `0.85` (`14/16`, `FAIL`) | `0.90` (`15/16`, `FAIL`) | **`1.00` (`16/16`, `PASS`)** | `41,996 / 1,463 ms` \| `120,738 / 9,892 ms` |
 | **Synthetic Aggregate (30+6)** | `1,219` -> `1,219` | `0.8333` (`41/48`, `false`) | `0.8333` (`41/48`, `false`) | `0.8833` (`43/48`, `false`) | **`0.9167` (`44/48`, `false`)** | — |
-| **`SE373-Flight-Agent`** *(diagnostic)* | `380` -> `426` | `0.55` (`9/18`) | **`0.60` (`10/18`, `+0.05`)** | `0.8667` (`14/18`) | `0.7667` (`13/18`, `-0.10`) | `11,692 / 213 ms` \| `17,219 / 297 ms` |
+| **`SE373-Flight-Agent`** *(diagnostic)* | `380` -> `426` | `0.55` (`9/18`) | **`0.60` (`10/18`, `+0.05`)** | `0.8667` (`14/18`) | `0.7667` (`13/18`, `-0.10`) | `11,378 / 227 ms` \| `18,846 / 3,680 ms` |
 
 ### Key Benchmark V2 Case Movements (`Before -> After`)
 
@@ -51,7 +51,7 @@ All metrics were identical across repetitions `1`, `2`, and `3` (`198` tracked q
 
 ## Locked Extension V2.1 Results (`uc02-retrieval-extension-v2-1`, 18 Positive Cases)
 
-All metrics are identical across repetitions `1`, `2`, and `3` (`extSyntheticStats`: `25` files, `89` chunks, sync `1,750 ms` on `e5-small` and `2,714 ms` on `e5-base`).
+All metrics are identical across repetitions `1`, `2`, and `3` (`extSyntheticStats`: `25` files, `89` chunks, sync `1,784 ms` on `e5-small` and `40,537 ms` on `e5-base`).
 
 | Group / Track | Cases | `e5-small` Recall@5 (`Hits/Gold`) | `e5-base` Recall@5 (`Hits/Gold`) |
 | --- | --- | --- | --- |
@@ -90,8 +90,8 @@ All metrics are identical across repetitions `1`, `2`, and `3` (`extSyntheticSta
 
 ## Persistence, Restart & Contentless FTS5 Verification
 
-- **Restart & Incremental Refresh**: `v1RestartVectorWrites: 0` across all `5` tracks (`small`, `medium`, `large`, `SE373-Flight-Agent`, `synthetic-extension`) on both models. Incremental `v1 -> v2` refresh reused `40/48` (`small`), `276/285` (`medium`), `878/886` (`large`), and `414/426` (`SE373-Flight-Agent`) chunks in `213 ms – 1,459 ms`.
-- **Zero-Raw-Text & Secret Scrubbing**: `tests/runtime/unit/question-lexical-fts.test.ts` verifies `chunks_fts` returns `NULL` for content reads (`content=''`), `staged_lexical` contains `0` rows after commit/cleanup/revocation, and `containsProtectedContent`, PEM blocks, JWTs, Bearer headers, URL credentials, secret prefixes, credential literal assignments, and high-entropy opaque tokens are scrubbed before SQLite indexing.
+- **Restart & Incremental Refresh**: `v1RestartVectorWrites: 0` across all `5` tracks (`small`, `medium`, `large`, `SE373-Flight-Agent`, `synthetic-extension`) on both models. Incremental `v1 -> v2` refresh reused `40/48` (`small`), `276/285` (`medium`), `878/886` (`large`), and `414/426` (`SE373-Flight-Agent`) chunks in `227 ms – 9,892 ms`.
+- **Zero-Raw-Text, Upgrade Path & Secret Scrubbing**: `tests/runtime/unit/question-lexical-fts.test.ts` verifies `chunks_fts` returns `NULL` for content reads (`content=''`), `staged_lexical` contains `0` rows after commit/close and post-`revoke()`, pre-FTS5 legacy SQLite generations recover cleanly via `synchronize` backfill while tampered integrity digests remain `store-unavailable`, plain prose such as `"Basic setup"` retains both lexical tokens, `extras` metadata survive `> 256`-token chunks ahead of body text, and `containsProtectedContent`, PEM blocks, JWTs, Bearer/Basic credentials, URL credentials, secret prefixes, credential literal assignments, and high-entropy opaque tokens are scrubbed before SQLite indexing.
 
 ## Experimental Analysis & Remaining Gated Scope
 
@@ -99,5 +99,5 @@ All metrics are identical across repetitions `1`, `2`, and `3` (`extSyntheticSta
 2. **Observed remaining gaps**:
    - `v2-md-config-02`: pure Vietnamese paraphrase targeting a short 5-line English Markdown file (`docs/operations.md`) remains missed on both models.
    - `v2-real-config-02` (`e5-base`): a single multi-topic query combining install (`## 6`) and run (`## 8`) splits signal after hierarchical Markdown chunking (`r4 -> miss`).
-   - `ext-syn-bm25-03` & `ext-real-bm25-03`: `2/6` `lexical-bm25` misses where `0.75` semantic weight outweighs `0.25` normalized BM25 on short configuration/entry spans.
+   - `ext-syn-bm25-03` & `ext-real-bm25-03`: recorded `2/6` `lexical-bm25` misses (`0 / semantic / miss` across both models). Because this locked run retains only top-5 ranked outputs without full candidate-pool score decompositions, it does not establish the exact root cause; one hypothesis is that the `0.75` cosine weight in `0.75 * cosine + 0.25 * lex` still allows semantic distractors to outrank the gold chunk on short configuration/entry spans.
 3. **Gated Scope**: Controlled retrieval Recall@5 only. `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production numeric defaults (`384`d, `120,000 ms`), durable sessions, `T017`–`T018`, and protected-branch merges remain gated and unverified.
