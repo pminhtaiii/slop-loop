@@ -108,10 +108,11 @@ export class DurableReviewEvidenceStore implements ReviewEvidencePortV1 {
       return { outcome: 'denied', reasonCode: 'MODEL_OUTPUT_INVALID' };
     }
 
-    const { observation, observationDigest, idempotencyKey } = request;
+    const { observation, observationDigest, idempotencyKey } = valid.value;
     const b = observation.binding;
     const persistedKeyId = safeId(idempotencyKey);
-    const keyLockId = `uc06-review-idem-${createHash('sha256').update(persistedKeyId, 'utf8').digest('hex')}`;
+    // Canonicalize lock identity across case variants so case-insensitive filesystems serialize aliases without altering Linux key filenames.
+    const keyLockId = `uc06-review-idem-${createHash('sha256').update(persistedKeyId.toLowerCase(), 'utf8').digest('hex')}`;
     const keyFile = join(this.baseDir, KEYS_DIR, `${persistedKeyId}.json`);
 
     return await this.lockStore.withLockRetry(keyLockId, async () => {

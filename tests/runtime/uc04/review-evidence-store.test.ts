@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -307,6 +307,236 @@ test('PR348-REVIEW-4781809460: overlapping identical and differing persistObserv
     });
     assert.equal(winnerRecover.outcome, 'found');
     assert.equal(loserRecover.outcome, 'missing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('STD-001: persistObservation persists detached validated snapshot even if caller mutates nested input while lock acquisition yields', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc04-review-std001-'));
+  try {
+    const store = createDurableReviewEvidenceStore(dir);
+    const { obs } = makeFixture();
+    const originalDiffDigest = obs.binding.diffDigest;
+    const originalDigest = hash(obs);
+    const mutatedDiffDigest = 'sha256:' + 'f'.repeat(64);
+    const mutableFindings = obs.result ? [...obs.result.findings] : [];
+    const mutableBinding = { ...obs.binding };
+    const mutableResult = obs.result ? { ...obs.result, findings: mutableFindings } : null;
+    const mutableObs = {
+      ...obs,
+      binding: mutableBinding,
+      result: mutableResult,
+    };
+    const request = {
+      observation: mutableObs,
+      observationDigest: originalDigest,
+      expectedAuthority: { ...authority },
+      idempotencyKey: 'std001-idem-key',
+    };
+
+    const persistPromise = store.persistObservation(request);
+
+    // Mutate caller input immediately after invocation while lock acquisition yields.
+    mutableBinding.diffDigest = mutatedDiffDigest;
+    mutableObs.status = 'findings';
+    mutableFindings.push({
+      file: 'src/a.py',
+      line: 1,
+      side: 'new',
+      severity: 'error',
+      message: 'injected after invocation',
+      evidenceRef: 'source',
+    });
+
+    const res = await persistPromise;
+    assert.equal(res.outcome, 'acknowledged');
+    if (res.outcome !== 'acknowledged') throw new Error('Expected acknowledged');
+    assert.equal(res.ack.observationDigest, originalDigest);
+    assert.equal(res.ack.diffDigest, originalDiffDigest);
+
+    // Caller's own object was neither frozen nor mutated by the implementation.
+    assert.equal(Object.isFrozen(request), false);
+    assert.equal(Object.isFrozen(mutableObs), false);
+    assert.equal(Object.isFrozen(mutableBinding), false);
+    assert.equal(Object.isFrozen(mutableFindings), false);
+    assert.equal(mutableBinding.diffDigest, mutatedDiffDigest);
+    assert.equal(mutableFindings.length, 1);
+
+    // Stored record and discovery index reflect the original validated snapshot, not the post-invocation mutation.
+    const loaded = await store.loadObservation({
+      taskId: obs.binding.taskId,
+      runId: obs.binding.runId,
+      providerRequestId: obs.providerRequestId,
+      contextDigest: obs.contextDigest,
+      observationDigest: originalDigest,
+      expectedAuthority: authority,
+    });
+    assert.equal(loaded.outcome, 'found');
+    if (loaded.outcome === 'found') {
+      assert.deepEqual(loaded.observation, obs);
+      assert.equal(loaded.observation.binding.diffDigest, originalDiffDigest);
+      assert.equal(loaded.observation.status, 'accepted');
+      assert.deepEqual(loaded.observation.result?.findings, []);
+      assert.equal(loaded.ack.diffDigest, originalDiffDigest);
+    }
+
+    const originalRecovered = await store.recoverObservation({
+      taskId: obs.binding.taskId,
+      workspaceId: obs.binding.workspaceId,
+      repositoryId: obs.binding.repositoryId,
+      headRevisionDigest: obs.binding.headRevisionDigest,
+      diffDigest: originalDiffDigest,
+      expectedAuthority: authority,
+    });
+    assert.equal(originalRecovered.outcome, 'found');
+
+    const mutatedRecovered = await store.recoverObservation({
+      taskId: obs.binding.taskId,
+      workspaceId: obs.binding.workspaceId,
+      repositoryId: obs.binding.repositoryId,
+      headRevisionDigest: obs.binding.headRevisionDigest,
+      diffDigest: mutatedDiffDigest,
+      expectedAuthority: authority,
+    });
+    assert.equal(mutatedRecovered.outcome, 'missing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('STD-002: case-variant idempotency keys serialize on case-insensitive storage while preserving case-distinct storage semantics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc04-review-std002-'));
+  try {
+    const probePath = join(dir, 'CaseSensitivityProbe.tmp');
+    writeFileSync(probePath, 'probe', 'utf8');
+    const isCaseInsensitive = existsSync(join(dir, 'casesensitivityprobe.tmp'));
+    unlinkSync(probePath);
+
+    const storeA = createDurableReviewEvidenceStore(dir);
+    const storeB = createDurableReviewEvidenceStore(dir);
+
+    const { obs: obsUpper } = makeFixture();
+    if (!obsUpper.result) throw new Error('expected obsUpper.result');
+    const diff2 = '--- a/src/c.py\n+++ b/src/c.py\n@@ -1 +1 @@\n-old3\n+new3\n';
+    const verification2 = {
+      baselineRef: 'baseline',
+      results: [{ evidenceId: 'check-result', checkId: 'check', phase: 'focused' as const, outcome: 'pass' as const, repoDigest: sha, diffDigest: hash(diff2), contentDigest: sha }],
+    };
+    const binding2 = { ...obsUpper.binding, diffDigest: hash(diff2), verificationDigest: hash(verification2) };
+    const ctx2Body = {
+      schemaVersion: 'uc06-review-context/1' as const,
+      binding: binding2,
+      authority,
+      profile,
+      verification: verification2,
+      conventions: [],
+      evidence: [{ evidenceRef: 'source', path: 'src/a.py', revisionDigest: sha, contentDigest: hash('new'), kind: 'source' as const }],
+    };
+    const obsLower: ReviewObservationV1 = {
+      ...obsUpper,
+      contextDigest: hash(ctx2Body),
+      binding: binding2,
+      reviewId: 'review-lower-alias',
+      providerRequestId: 'provider-lower-alias',
+      result: {
+        ...obsUpper.result,
+        reviewId: 'review-lower-alias',
+        diffDigest: binding2.diffDigest,
+      },
+    };
+
+    const upperDigest = hash(obsUpper);
+    const lowerDigest = hash(obsLower);
+    const [resUpper, resLower] = await Promise.all([
+      storeA.persistObservation({
+        observation: obsUpper,
+        observationDigest: upperDigest,
+        expectedAuthority: authority,
+        idempotencyKey: 'Shared-Idem-Alias',
+      }),
+      storeB.persistObservation({
+        observation: obsLower,
+        observationDigest: lowerDigest,
+        expectedAuthority: authority,
+        idempotencyKey: 'shared-idem-alias',
+      }),
+    ]);
+
+    if (isCaseInsensitive) {
+      const outcomes = [resUpper.outcome, resLower.outcome].sort();
+      assert.deepEqual(outcomes, ['acknowledged', 'conflict']);
+
+      const winnerIsUpper = resUpper.outcome === 'acknowledged';
+      const winnerAck = winnerIsUpper ? resUpper : resLower;
+      if (winnerAck.outcome !== 'acknowledged') throw new Error('Expected acknowledged winner');
+      const winnerObs = winnerIsUpper ? obsUpper : obsLower;
+      const loserObs = winnerIsUpper ? obsLower : obsUpper;
+      const winnerDigest = winnerIsUpper ? upperDigest : lowerDigest;
+      const loserDigest = winnerIsUpper ? lowerDigest : upperDigest;
+      const oppositeCaseKey = winnerIsUpper ? 'shared-idem-alias' : 'Shared-Idem-Alias';
+
+      const winnerRecover = await storeA.recoverObservation({
+        taskId: winnerObs.binding.taskId,
+        workspaceId: winnerObs.binding.workspaceId,
+        repositoryId: winnerObs.binding.repositoryId,
+        headRevisionDigest: winnerObs.binding.headRevisionDigest,
+        diffDigest: winnerObs.binding.diffDigest,
+        expectedAuthority: authority,
+      });
+      const loserRecover = await storeA.recoverObservation({
+        taskId: loserObs.binding.taskId,
+        workspaceId: loserObs.binding.workspaceId,
+        repositoryId: loserObs.binding.repositoryId,
+        headRevisionDigest: loserObs.binding.headRevisionDigest,
+        diffDigest: loserObs.binding.diffDigest,
+        expectedAuthority: authority,
+      });
+      assert.equal(winnerRecover.outcome, 'found');
+      assert.equal(loserRecover.outcome, 'missing');
+
+      const aliasRetry = await storeB.persistObservation({
+        observation: winnerObs,
+        observationDigest: winnerDigest,
+        expectedAuthority: authority,
+        idempotencyKey: oppositeCaseKey,
+      });
+      assert.equal(aliasRetry.outcome, 'acknowledged');
+      if (aliasRetry.outcome === 'acknowledged') {
+        assert.equal(aliasRetry.ack.receiptId, winnerAck.ack.receiptId);
+        assert.equal(aliasRetry.ack.storeRecordVersion, winnerAck.ack.storeRecordVersion);
+      }
+
+      const aliasConflict = await storeB.persistObservation({
+        observation: loserObs,
+        observationDigest: loserDigest,
+        expectedAuthority: authority,
+        idempotencyKey: oppositeCaseKey,
+      });
+      assert.equal(aliasConflict.outcome, 'conflict');
+    } else {
+      assert.equal(resUpper.outcome, 'acknowledged');
+      assert.equal(resLower.outcome, 'acknowledged');
+
+      const recoverUpper = await storeA.recoverObservation({
+        taskId: obsUpper.binding.taskId,
+        workspaceId: obsUpper.binding.workspaceId,
+        repositoryId: obsUpper.binding.repositoryId,
+        headRevisionDigest: obsUpper.binding.headRevisionDigest,
+        diffDigest: obsUpper.binding.diffDigest,
+        expectedAuthority: authority,
+      });
+      const recoverLower = await storeA.recoverObservation({
+        taskId: obsLower.binding.taskId,
+        workspaceId: obsLower.binding.workspaceId,
+        repositoryId: obsLower.binding.repositoryId,
+        headRevisionDigest: obsLower.binding.headRevisionDigest,
+        diffDigest: obsLower.binding.diffDigest,
+        expectedAuthority: authority,
+      });
+      assert.equal(recoverUpper.outcome, 'found');
+      assert.equal(recoverLower.outcome, 'found');
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
