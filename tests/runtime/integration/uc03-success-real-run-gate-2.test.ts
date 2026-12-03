@@ -1,7 +1,7 @@
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
- * T059 round-3 gate: the findings the first gate file does not cover (real-tier contract §(f) T028
- * row; host contract §7).
+ * T059 round-3 gate: the findings the first gate file does not cover (real-tier contract Â§(f) T028
+ * row; host contract Â§7).
  *
  * Every row uses doubles and temp roots: `fetch` is a counting fake, the clock is injected and no
  * Docker, network or live endpoint is reached. Sentinels are RFC 5737 / `.invalid` values and a
@@ -25,7 +25,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { HostModelTransport } from '../../../src/foundation/model.ts';
 import { runCaseStage } from './uc03-success-real-run-cases.ts';
 import { PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
-import { runC10Witness, allowedProviderResponse, judgeC10, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
+import { createBudgetWitnessInput, type C10WitnessInput, runC10Witness, allowedProviderResponse, judgeC10, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
 import { createOperatorDecisionSource, type OperatorIo } from './uc03-success-real-operator.ts';
 import { resolvePinnedGrader, type GraderCapability } from './uc03-success-real-grader.ts';
 import { judgeC16Report } from './uc03-success-real-c16.ts';
@@ -145,7 +145,10 @@ function pinsOf(assembly: RealTierAssembly): { pins: { contractVersion: string; 
 /* ------------------------------------- SPEC-W5-104/203/204: the C10 witness */
 
 /** The C10 witness over a freshly bound production port, with `fetch` supplied by the row. */
-async function runBoundWitness(fetchImpl: () => Promise<Response>): Promise<{ body: C10WitnessBody; fetches: () => number; transport: HostModelTransport; original: HostModelTransport['execute'] }> {
+async function runBoundWitness(
+  fetchImpl: () => Promise<Response>,
+  budgetRead?: (state: TaskState, kind: 'absent' | 'exhausted', read: number) => TaskState,
+): Promise<{ body: C10WitnessBody; fetches: () => number; transport: HostModelTransport; original: HostModelTransport['execute'] }> {
   // The task ledger is generous; the run limit is what the witness must trip.
   const catalog = catalogWith(taskOf({ budgetLimits: { maxReplanCount: 3, maxTokens: 2_000_000, maxCostUsd: 5, maxRepairAttempts: 2, maxReviewIterations: 2 } }), undefined);
   let fetches = 0;
@@ -165,7 +168,7 @@ async function runBoundWitness(fetchImpl: () => Promise<Response>): Promise<{ bo
   await owner.transition({ ...seeded, node: 'Investigate', nextAction: 'propose-fix-plan', stateVersion: seeded.stateVersion + 1 }, seeded.stateVersion);
   assert.equal(await publishRunAuthority(owner as unknown as { publishAuthority(input: unknown): Promise<unknown> }, binding.task, 2), true);
   const original = port.options.transport.execute;
-  const body = await runC10Witness({
+  const witnessInput: C10WitnessInput = {
     port,
     transport: port.options.transport,
     fetches: () => fetches,
@@ -186,6 +189,17 @@ async function runBoundWitness(fetchImpl: () => Promise<Response>): Promise<{ bo
     },
     generation: 2,
     commandViewDigest: null,
+  };
+  const body = await runC10Witness(witnessInput, async kind => {
+    const budget = await createBudgetWitnessInput(assembly, witnessInput, kind);
+    let reads = 0;
+    return {
+      ...budget,
+      state: async () => {
+        const state = await budget.state();
+        return budgetRead?.(state, kind, ++reads) ?? state;
+      },
+    };
   });
   return { body, fetches: () => fetches, transport: port.options.transport, original };
 }
@@ -200,6 +214,18 @@ test('C10 witness: the limiter refuses the over-limit call, that call adds no fe
   assert.equal(refused.fetchesAfter - refused.fetchesBefore, 0, 'the refused call dispatched nothing');
   assert.equal(allowed.fetchesAfter - allowed.fetchesBefore, 1, 'the allowed call dispatched once');
   assert.equal(fetches(), 1);
+  assert.deepEqual(body.budgets.absent.ledger, { before: null, after: null });
+  const { before, after } = body.budgets.exhausted.ledger;
+  assert.ok(before);
+  assert.equal(before.consumed, before.limit);
+  assert.deepEqual(after, before);
+  assert.ok(body.budgets.exhausted.requestedBillable < before.limit);
+  for (const row of Object.values(body.budgets)) {
+    assert.equal(row.portOutcome, 'denied');
+    assert.deepEqual(row.claims, { before: 0, after: 0 });
+    assert.deepEqual(row.outcomes, { before: 0, after: 0, recorded: [] });
+    assert.equal(row.transport, null);
+  }
   // Reservation before the network, and observed-usage settlement for the allowed call only.
   assert.equal(allowed.transport?.claimsAtTransport, allowed.claims.after);
   assert.deepEqual(allowed.observedUsage, { inputTokens: 12, outputTokens: 4 });
@@ -812,4 +838,41 @@ test('SPEC-W5-303: judgeC10 requires absent and exhausted task-budget refusal ro
   const base = structuredClone(c10Of(passingArtifacts())) as Record<string, unknown>;
   delete base['budgets'];
   assert.equal(judgeC10(base as unknown as C10WitnessBody), 'c10-budgets-missing');
+});
+
+test('T028 C10 rejects funded ledgers mislabeled as absent or exhausted', () => {
+  const body = structuredClone(c10Of(passingArtifacts()));
+  const ledger = body.budgets.exhausted.ledger.before;
+  assert.ok(ledger);
+  const funded = { ...ledger, consumed: 0 };
+  const forged = { ...body, budgets: { ...body.budgets, absent: { ...body.budgets.absent, ledger: { before: funded, after: funded } } } };
+  assert.notEqual(judgeC10(forged), undefined, 'oversized requests on funded ledgers do not establish missing or exhausted budgets');
+});
+
+test('T028 C10 rejects incomplete exhaustion, hidden accounting changes and fabricated refusal rows', () => {
+  const positive = c10Of(passingArtifacts());
+  assert.equal(judgeC10(positive), undefined);
+  const ledger = positive.budgets.exhausted.ledger.before;
+  assert.ok(ledger);
+  const funded = { ...ledger, consumed: 808 };
+  assert.equal(judgeC10({ ...positive, budgets: { ...positive.budgets, exhausted: { ...positive.budgets.exhausted, ledger: { before: funded, after: funded } } } }), 'c10-budget-not-exhausted');
+  assert.equal(
+    judgeC10({ ...positive, budgets: { ...positive.budgets, exhausted: { ...positive.budgets.exhausted, ledger: { before: ledger, after: { ...ledger, version: ledger.version + 1 } } } } }),
+    'c10-budget-accounting-changed',
+  );
+  assert.equal(judgeC10({ ...positive, budgets: { ...positive.budgets, absent: { ...positive.budgets.absent, claims: { before: 0, after: 1 } } } }), 'c10-budget-effects');
+});
+
+test('T028 C10 records the owner state re-read after each budget call', async () => {
+  const { body } = await runBoundWitness(
+    async () => allowedProviderResponse(PINNED_RETURNED_MODEL),
+    (state, kind, read) =>
+      kind === 'exhausted' && read === 2
+        ? { ...state, budgetLedgers: (state.budgetLedgers ?? []).map(ledger => (ledger.scope === 'task' && ledger.kind === 'tokens' ? { ...ledger, version: ledger.version + 1 } : ledger)) }
+        : state,
+  );
+  const { before, after } = body.budgets.exhausted.ledger;
+  assert.ok(before && after);
+  assert.equal(after.version, before.version + 1, 'the artifact must contain the post-call read, not a copy of the pre-call ledger');
+  assert.equal(judgeC10(body), 'c10-budget-accounting-changed');
 });

@@ -10,6 +10,7 @@
  * later run replaces an earlier observation (SPEC-W5-207). Nothing here echoes a needle: values are
  * validated as bounded identifiers or digests before use.
  */
+import type { BudgetLedger } from '../../../src/contracts/foundation/uc03.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ export const RECORD_SCHEMA = 'uc03-campaign-record/2';
 export const CASE_EVIDENCE_SCHEMA = 'uc03-case-evidence/2';
 export const C16_REPORT_SCHEMA = 'uc03-c16-report/2';
 /** Version 3 adds the task-budget refusal rows and the explicit not-applicable command view. */
-export const C10_WITNESS_SCHEMA = 'uc03-c10-witness/3';
+export const C10_WITNESS_SCHEMA = 'uc03-c10-witness/4';
 export const RECEIPT_SCHEMA = 'uc03-conformance-receipt/1';
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -148,25 +149,24 @@ export interface C10CallFacts {
 }
 
 /**
- * One task-token-budget refusal (UC-03 T028): a provider request whose durable reservation the
- * owner refuses before the transport. `absent` is issued before the allowed call against a budget
- * the whole request exceeds; `exhausted` follows the allowed settlement and asks for more than the
- * remaining capacity. Neither may reach `fetch`.
+ * One independently seeded task-token-budget refusal. Snapshots come from owner reads before and
+ * after admission; an absent ledger is represented explicitly as null.
  */
 export interface C10BudgetCallFacts {
   readonly requestId: string;
   readonly kind: 'absent' | 'exhausted';
+  readonly identity: AttemptIdentity;
   readonly declared: Readonly<{ maxInputTokens: number; maxOutputTokens: number; maxBillableTokens: number }>;
   readonly budgetRefs: readonly string[];
   readonly reservationRef: string;
-  readonly ledger: Readonly<{ limit: number; consumedBefore: number; reservedBefore: number; consumedAfter: number; reservedAfter: number }>;
+  readonly configuredTokenLimit: number;
+  readonly ledger: Readonly<{ before: BudgetLedger | null; after: BudgetLedger | null }>;
   readonly requestedBillable: number;
   readonly fetchesBefore: number;
   readonly fetchesAfter: number;
   readonly portOutcome: string;
-  /** The port's leading bounded refusal code; a budget claim refuses as `CLAIM_DENIED`. */
   readonly refusal: string;
-  readonly transport: null;
+  readonly transport: C10CallFacts['transport'];
   readonly claims: Readonly<{ before: number; after: number }>;
   readonly outcomes: Readonly<{ before: number; after: number; recorded: readonly string[] }>;
 }
