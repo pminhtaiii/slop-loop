@@ -4,14 +4,7 @@
  * Every operation re-reads the journal under the task lock, re-validates the receipt against the
  * facts it finds, and only then writes. A refusal returns the neutral result, never a partial write.
  */
-import {
-  computeCanonicalSha256,
-  validateAttemptOutcomeReceiptV02,
-  validateAttemptReceiptV02,
-  validateProtocolVersionProgressionV02,
-  validateProviderUsage,
-  validateTaskState,
-} from '../../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, validateAttemptOutcomeReceiptV02, validateAttemptReceiptV02, validateProtocolVersionProgressionV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type {
   AdmissionContextV02,
   AttemptOutcomeReceiptV02,
@@ -45,7 +38,9 @@ import {
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import { preparePatchInvalidation } from './state-port-v02-evidence-revisions.ts';
 import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
-import { providerSpecs, replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
+import { replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
+import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, nextOutcomeControlVersion, resolveObservedOutcomeLedgers, writeOutcomeLink } from './state-port-v02-outcome-replay.ts';
+import { checkPriorSettledPatchBeforeOutcome } from './state-port-v02-reconcile-predecessor.ts';
 
 export interface ClaimOperationOptions {
   readonly store: StatePortStore;
@@ -252,7 +247,9 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
     const prior = await store.readOutcome(taskId, snapshot.receiptId);
-    if (prior) return equal(prior, snapshot) ? { outcome: 'already-recorded', receiptId: snapshot.receiptId } : NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    if (prior) return finishOrReplayOutcome({ store, taskId, snapshot, prior, control, evidenceStores });
+    const existingOutcomes = await inspectAttemptOutcomeFiles(store, taskId, snapshot.claimId, snapshot.attemptId, snapshot.receiptId);
+    if (existingOutcomes.status !== 'absent') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     const claimRecord = await store.readClaim(taskId, snapshot.claimId);
     const attempt = await store.readAttempt(taskId, snapshot.attemptId);
     const validPending =
@@ -263,34 +260,28 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       attempt.claimId !== snapshot.claimId ||
       claimRecord.attemptId !== attempt.receipt.attemptId ||
       !validPending ||
+      claimRecord.pendingSettlement !== undefined ||
       attempt.outcomeReceiptId !== undefined ||
       control.epoch !== claimRecord.receipt.epoch
     )
       return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     const task = await store.readTask(taskId);
-    if (!task || !validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claimRecord, attempt, task, control)).ok || snapshot.outcome === 'proven-not-dispatched')
+    if (!task) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    const priorPatch = await checkPriorSettledPatchBeforeOutcome({ store, claim: claimRecord, attempt, task, snapshot, evidenceStores });
+    if (priorPatch.status === 'conflict') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    const validationTask: TaskState = priorPatch.status === 'already-written' ? { ...task, stateVersion: attempt.receipt.postBeginTaskStateVersion } : task;
+    if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claimRecord, attempt, validationTask, control)).ok || snapshot.outcome === 'proven-not-dispatched')
       return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     const launchVerdict = inspectPossibleLaunchEvidence(claimRecord.context, claimRecord.receipt, attempt.receipt, snapshot);
     if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
 
-    const ledgers = task.budgetLedgers ?? [];
-    let stagedLedgers = new Map<string, BudgetLedger>();
-    if (snapshot.outcome === 'observed' && snapshot.subjectKind === 'provider-request') {
-      if (!snapshot.observedUsage || !validateProviderUsage(snapshot.observedUsage).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const budgetRefs = claimRecord.context.subjectKind === 'provider-request' ? claimRecord.context.budgetRefs : [];
-      const specs = providerSpecs(claimRecord.context, ledgers);
-      if (!specs || specs.some(spec => !budgetRefs.includes(spec.reservationId))) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const settled = stageClaimReservations(claimRecord.context, ledgers, 'settle', snapshot.observedUsage);
-      if (!settled) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      stagedLedgers = settled;
-    } else if (snapshot.outcome === 'observed' && snapshot.subjectKind === 'repository-action' && snapshot.repositoryOperation === 'run-command') {
-      const settled = stageClaimReservations(claimRecord.context, ledgers, 'settle');
-      if (!settled) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      stagedLedgers = settled;
-    }
+    const ledgerCheck = resolveObservedOutcomeLedgers(claimRecord, task.budgetLedgers ?? [], snapshot);
+    if (ledgerCheck.status === 'conflict') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    const stagedLedgers = ledgerCheck.status === 'stage' ? ledgerCheck.staged : new Map<string, BudgetLedger>();
 
     let nextTask: TaskState | undefined;
     let invalidationPlan: PatchInvalidationPlan | undefined;
+    let pendingCommit: (() => Promise<void>) | undefined;
     let isUnsettled = false;
     if (snapshot.outcome === 'observed' && snapshot.subjectKind === 'repository-action') {
       const transition = snapshot.proposedEffects.taskTransition;
@@ -302,12 +293,14 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       if (diagnosticPatch && transition.kind !== 'none') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       if (!repairPatch && transition.kind === 'transition') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const expectedRevision = claimRecord.taskSnapshot.repositoryRevisionDigest;
-      if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion || !taskMatchesAttempt(claimRecord, task, repairPatch, expectedRevision)) {
+      if (priorPatch.status === 'already-written') {
+        pendingCommit = priorPatch.pendingCommit;
+      } else if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion || !taskMatchesAttempt(claimRecord, task, repairPatch, expectedRevision)) {
         isUnsettled = true;
       } else if (isRepositoryPatch(claimRecord.context)) {
         if (!snapshot.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         const settledTask = replaceLedgers(task, stagedLedgers);
-        invalidationPlan = await preparePatchInvalidation({
+        const prepared = await preparePatchInvalidation({
           store,
           task: settledTask,
           claimId: snapshot.claimId,
@@ -318,31 +311,35 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
           ledgers: settledTask.budgetLedgers ?? [],
           evidenceStores,
         });
-        nextTask = invalidationPlan.nextTask;
-        if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+        if (!prepared || !validateTaskState(prepared.nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+        invalidationPlan = prepared;
+        nextTask = prepared.nextTask;
       }
     }
 
     const attemptPath = store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`);
     if (invalidationPlan) await invalidationPlan.commit();
+    if (pendingCommit) await pendingCommit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (stagedLedgers.size) await store.writeTask(taskId, replaceLedgers(task, stagedLedgers));
+    await writeOutcomeLink(store, taskId, snapshot.claimId, attempt.receipt.attemptId, snapshot.receiptId);
     await store.writeJson(store.statePath(taskId, `outcome-${snapshot.receiptId}.json`), snapshot);
     const dispatchFact = {
       ...(isConfirmedDispatch(claimRecord, attempt) ? { dispatchConfirmed: true as const } : {}),
       ...(launchVerdict === 'present-valid' ? { possibleLaunch: true as const } : {}),
     };
     const nextAttempt: StoredAttemptV02 = { ...attempt, ...dispatchFact, outcomeReceiptId: snapshot.receiptId };
+    const nextControlVersion = nextOutcomeControlVersion(claimRecord, attempt, control);
     if (snapshot.outcome === 'uncertain') {
       await store.writeJson(attemptPath, { ...nextAttempt, status: 'uncertain' } satisfies StoredAttemptV02);
       await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'uncertain' });
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
       return { outcome: 'uncertain', receiptId: snapshot.receiptId };
     }
     if (isUnsettled) {
       await store.writeJson(attemptPath, { ...nextAttempt, status: 'observed-unsettled' } satisfies StoredAttemptV02);
       await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'observed-unsettled' });
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
       return { outcome: 'recorded-unsettled', receiptId: snapshot.receiptId };
     }
     const settlement: OutcomeRecordResultV02 & { readonly outcome: 'settled' } = { outcome: 'settled', receiptId: snapshot.receiptId };
@@ -350,7 +347,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'settled', settlementResult: settlement });
     await store.writeControl(taskId, {
       ...control,
-      controlVersion: control.controlVersion + 1,
+      controlVersion: nextControlVersion,
       activeClaimId: control.activeClaimId === snapshot.claimId ? null : control.activeClaimId,
     });
     return settlement;
