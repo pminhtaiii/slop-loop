@@ -685,7 +685,11 @@ test('parity: confirmDispatch transitions attempting -> dispatched identically, 
       expectedControlVersion: durableAttempt.postBeginControlVersion,
       expectedEpoch: durableAttempt.epoch,
     } as const;
-    assert.deepEqual(await pair.durable.confirmDispatch(request), await pair.memory.confirmDispatch(request));
+    const durableFirst = await pair.durable.confirmDispatch(request);
+    const memoryFirst = await pair.memory.confirmDispatch(request);
+    assert.equal(durableFirst.outcome, 'dispatched');
+    assert.equal(memoryFirst.outcome, 'dispatched');
+    assert.deepEqual(durableFirst, memoryFirst);
     assertParity(pair);
 
     // Concurrent admission is blocked by dispatched state on both ports.
@@ -700,7 +704,11 @@ test('parity: confirmDispatch transitions attempting -> dispatched identically, 
     // Post-dispatch pause preserves hold on idempotent replay.
     assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-001'), true);
     assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-001'), true);
-    assert.deepEqual(await pair.durable.confirmDispatch(request), await pair.memory.confirmDispatch(request));
+    const durableReplay = await pair.durable.confirmDispatch(request);
+    const memoryReplay = await pair.memory.confirmDispatch(request);
+    assert.equal(durableReplay.outcome, 'already-dispatched');
+    assert.equal(memoryReplay.outcome, 'already-dispatched');
+    assert.deepEqual(durableReplay, memoryReplay);
     assertParity(pair);
   });
 });

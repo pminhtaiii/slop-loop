@@ -587,7 +587,7 @@ test('R2-LOCK-TEST: lock setup rejection propagates promptly inside cleanup scop
   }
 });
 
-test('D4-COMPAT durable: dispatched state survives restart and preserves patch invalidation, receipt binding, and unconfirmed non-proof semantics', async () => {
+test('D4-COMPAT durable: adapter reopen preserves confirmation, replay, patch settlement, receipt binding, and unconfirmed non-proof semantics', async () => {
   const { createRealTierOwners } = await import('../../../src/runtime/real-tier-owners.ts');
   const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
   const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
@@ -633,7 +633,7 @@ test('D4-COMPAT durable: dispatched state survives restart and preserves patch i
     });
     assert.equal(confirmed.outcome, 'dispatched');
 
-    // Reopen fresh DurableStatePortV02 over the same durable store; dispatched state and replay persist across restart.
+    // Reopen fresh DurableStatePortV02 over the same durable store; dispatched state and replay persist across adapter reopen.
     const reopened = new DurableStatePortV02({
       store: new DurableStore(owners.store.baseDir),
       taskId: patchCtx.taskId,

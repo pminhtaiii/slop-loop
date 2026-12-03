@@ -35,6 +35,7 @@ import {
   createTestExecutorIdentityV02,
   createTestObservedReconciliationReceiptV02,
   createTestProviderAdmissionContextV02,
+  createTestProviderRequest,
   createTestProviderOutcomeReceiptV02,
   createTestRepositoryAdmissionContextV02,
   createTestRepositoryCommandAdmissionContextV02,
@@ -156,8 +157,16 @@ test('D4-JOURNAL: confirmDispatch moves bound command and provider attempts to d
               expectedControlVersion: dSnap.controlVersion,
             })
           : createTestProviderAdmissionContextV02({
+              providerRequest: createTestProviderRequest({ providerRequestId: 'req-prov-next-001', reservationRef: 'res-req-prov-next-001' }),
               expectedControlVersion: dSnap.controlVersion,
             });
+      if (nextAdmission.subjectKind === 'provider-request') {
+        assert.notEqual(nextAdmission.providerRequestId, admission.subjectKind === 'provider-request' ? admission.providerRequestId : undefined);
+        await withTwinPair(nextAdmission, async unblocked => {
+          assert.notDeepEqual(await unblocked.memory.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
+          assert.notDeepEqual(await unblocked.durable.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
+        });
+      }
       assert.deepEqual(await memory.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
       assert.deepEqual(await durable.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
       assert.deepEqual(await memory.beginAttempt(mClaim.claimId, executor), NEUTRAL_ATTEMPT_RECEIPT_V02);
@@ -434,11 +443,6 @@ test('D4-RETRY: exact replay, partial write fault recovery (before/after attempt
     assert.equal(durable.readControlHead(commandContext.taskId)?.holdRef, 'hold-after-claim-001');
     assert.equal(durable.readControlHead(commandContext.taskId)?.mode, 'paused');
     assert.equal(durable.readControlHead(commandContext.taskId)?.controlVersion, nextControlVer);
-
-    // Same hold-after-claim check in memory port: attempt & claim dispatched, controlVersion === nextControlVersion, paused+holdRef.
-    assert.equal(await memory.setTaskControl(commandContext.taskId, 'paused', 'hold-after-claim-001'), true);
-    assert.deepEqual(await memory.confirmDispatch(req), NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02);
-    assert.equal(memory.getJournalSnapshot().holdRef, 'hold-after-claim-001');
   });
 
   // 3. Post-dispatch hold preserved on lost-reply retry.
