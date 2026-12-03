@@ -130,18 +130,23 @@ async function createDomain(assembly: RealTierAssembly, root: string, vectorId: 
     0,
   );
   await bindRealTierWorkspace(assembly, ids, filesystem, revision, task.limits.maxOutputBytes);
-  const bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, owners.contextSource, {
-    authorityRef,
-    currentRevision: revision,
-    repositoryRoot,
-    policyDigest: stateReadPolicyDigest(taskId, authorityRef),
-    maxReadPathLength: 512,
-    maxQueryLength: 256,
-    maxFileBytes: task.limits.maxOutputBytes,
-    retainedRoot: join(root, 'retained'),
-  });
-  await bound.diff.prepare();
-  return { task, ids, filesystem, revision, repositoryRoot, owners, bound, plan };
+  try {
+    const bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, owners.contextSource, {
+      authorityRef,
+      currentRevision: revision,
+      repositoryRoot,
+      policyDigest: stateReadPolicyDigest(taskId, authorityRef),
+      maxReadPathLength: 512,
+      maxQueryLength: 256,
+      maxFileBytes: task.limits.maxOutputBytes,
+      retainedRoot: join(root, 'retained'),
+    });
+    await bound.diff.prepare();
+    return { task, ids, filesystem, revision, repositoryRoot, owners, bound, plan };
+  } catch (error) {
+    await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+    throw error;
+  }
 }
 
 async function approvePlan(d: Awaited<ReturnType<typeof createDomain>>) {
