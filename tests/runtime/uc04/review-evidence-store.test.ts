@@ -196,3 +196,118 @@ test('DurableReviewEvidenceStore: persist, load, and recover across fresh store 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PR348-REVIEW-4781809460: overlapping identical and differing persistObservation calls serialize by persisted idempotency identity across discovery slots', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc04-review-idem-lock-'));
+  try {
+    const storeA = createDurableReviewEvidenceStore(dir);
+    const storeB = createDurableReviewEvidenceStore(dir);
+
+    // 1. Overlapping identical calls (including long 120-char key) yield the exact same ack and retry.
+    const { obs } = makeFixture();
+    const oDigest = hash(obs);
+    const longIdemKey = `idem-${'k'.repeat(115)}`;
+    const [r1, r2] = await Promise.all([
+      storeA.persistObservation({
+        observation: obs,
+        observationDigest: oDigest,
+        expectedAuthority: authority,
+        idempotencyKey: longIdemKey,
+      }),
+      storeA.persistObservation({
+        observation: obs,
+        observationDigest: oDigest,
+        expectedAuthority: authority,
+        idempotencyKey: longIdemKey,
+      }),
+    ]);
+    assert.equal(r1.outcome, 'acknowledged');
+    assert.equal(r2.outcome, 'acknowledged');
+    if (r1.outcome === 'acknowledged' && r2.outcome === 'acknowledged') {
+      assert.equal(r1.ack.receiptId, r2.ack.receiptId);
+      assert.equal(r1.ack.storeRecordVersion, r2.ack.storeRecordVersion);
+      const retry = await storeB.persistObservation({
+        observation: obs,
+        observationDigest: oDigest,
+        expectedAuthority: authority,
+        idempotencyKey: longIdemKey,
+      });
+      assert.equal(retry.outcome, 'acknowledged');
+      if (retry.outcome === 'acknowledged') {
+        assert.equal(retry.ack.receiptId, r1.ack.receiptId);
+        assert.equal(retry.ack.storeRecordVersion, r1.ack.storeRecordVersion);
+      }
+    }
+
+    // 2. Overlapping differing observations sharing the same idempotencyKey across distinct discovery slots must conflict.
+    const { obs: obsSlot1 } = makeFixture();
+    if (!obsSlot1.result) throw new Error('expected obsSlot1.result');
+    const diff2 = '--- a/src/b.py\n+++ b/src/b.py\n@@ -1 +1 @@\n-old2\n+new2\n';
+    const verification2 = {
+      baselineRef: 'baseline',
+      results: [{ evidenceId: 'check-result', checkId: 'check', phase: 'focused' as const, outcome: 'pass' as const, repoDigest: sha, diffDigest: hash(diff2), contentDigest: sha }],
+    };
+    const binding2 = { ...obsSlot1.binding, diffDigest: hash(diff2), verificationDigest: hash(verification2) };
+    const ctx2Body = {
+      schemaVersion: 'uc06-review-context/1' as const,
+      binding: binding2,
+      authority,
+      profile,
+      verification: verification2,
+      conventions: [],
+      evidence: [{ evidenceRef: 'source', path: 'src/a.py', revisionDigest: sha, contentDigest: hash('new'), kind: 'source' as const }],
+    };
+    const obsSlot2: ReviewObservationV1 = {
+      ...obsSlot1,
+      contextDigest: hash(ctx2Body),
+      binding: binding2,
+      reviewId: 'review-slot-2',
+      providerRequestId: 'provider-slot-2',
+      result: {
+        ...obsSlot1.result,
+        reviewId: 'review-slot-2',
+        diffDigest: binding2.diffDigest,
+      },
+    };
+    const [c1, c2] = await Promise.all([
+      storeA.persistObservation({
+        observation: obsSlot1,
+        observationDigest: hash(obsSlot1),
+        expectedAuthority: authority,
+        idempotencyKey: 'shared-idem-diff-slot',
+      }),
+      storeB.persistObservation({
+        observation: obsSlot2,
+        observationDigest: hash(obsSlot2),
+        expectedAuthority: authority,
+        idempotencyKey: 'shared-idem-diff-slot',
+      }),
+    ]);
+
+    const outcomes = [c1.outcome, c2.outcome].sort();
+    assert.deepEqual(outcomes, ['acknowledged', 'conflict']);
+
+    const winnerObs = c1.outcome === 'acknowledged' ? obsSlot1 : obsSlot2;
+    const loserObs = c1.outcome === 'acknowledged' ? obsSlot2 : obsSlot1;
+    const winnerRecover = await storeA.recoverObservation({
+      taskId: winnerObs.binding.taskId,
+      workspaceId: winnerObs.binding.workspaceId,
+      repositoryId: winnerObs.binding.repositoryId,
+      headRevisionDigest: winnerObs.binding.headRevisionDigest,
+      diffDigest: winnerObs.binding.diffDigest,
+      expectedAuthority: authority,
+    });
+    const loserRecover = await storeA.recoverObservation({
+      taskId: loserObs.binding.taskId,
+      workspaceId: loserObs.binding.workspaceId,
+      repositoryId: loserObs.binding.repositoryId,
+      headRevisionDigest: loserObs.binding.headRevisionDigest,
+      diffDigest: loserObs.binding.diffDigest,
+      expectedAuthority: authority,
+    });
+    assert.equal(winnerRecover.outcome, 'found');
+    assert.equal(loserRecover.outcome, 'missing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

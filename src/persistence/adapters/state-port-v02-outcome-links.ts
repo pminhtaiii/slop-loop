@@ -37,6 +37,7 @@ export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: 
   if (!isSafeStorageId(taskId) || !isSafeStorageId(claimId) || !isSafeStorageId(attemptId)) {
     return { status: 'absent' };
   }
+  let linkedReceiptId: string | undefined;
   const linkText = await store.readText(store.statePath(taskId, `link-outcome-${attemptId}.json`));
   if (linkText !== null) {
     const link = parseJsonOrNull(linkText);
@@ -51,13 +52,14 @@ export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: 
     ) {
       return { status: 'corrupt', reason: 'malformed attempt outcome link' };
     }
-    if (expectedReceiptId !== undefined && link['receiptId'] !== expectedReceiptId) {
+    linkedReceiptId = link['receiptId'];
+    if (expectedReceiptId !== undefined && linkedReceiptId !== expectedReceiptId) {
       return { status: 'corrupt', reason: 'attempt outcome link already bound to another receipt' };
     }
-    const linkedText = await store.readText(store.statePath(taskId, `outcome-${link['receiptId']}.json`));
+    const linkedText = await store.readText(store.statePath(taskId, `outcome-${linkedReceiptId}.json`));
     if (linkedText !== null) {
       const linkedRaw = parseJsonOrNull(linkedText);
-      if (!isRecord(linkedRaw) || linkedRaw['claimId'] !== claimId || linkedRaw['attemptId'] !== attemptId || linkedRaw['receiptId'] !== link['receiptId']) {
+      if (!isRecord(linkedRaw) || linkedRaw['claimId'] !== claimId || linkedRaw['attemptId'] !== attemptId || linkedRaw['receiptId'] !== linkedReceiptId) {
         return { status: 'corrupt', reason: 'linked outcome receipt is unreadable or mismatched' };
       }
     }
@@ -88,6 +90,9 @@ export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: 
   if (!match) return { status: 'absent' };
   if (match.raw['receiptId'] !== match.fileReceiptId) {
     return { status: 'corrupt', reason: 'outcome receiptId mismatches filename' };
+  }
+  if (linkedReceiptId !== undefined && match.fileReceiptId !== linkedReceiptId) {
+    return { status: 'corrupt', reason: 'outcome receipt mismatches attempt outcome link' };
   }
   return { status: 'single', receiptId: match.fileReceiptId };
 }

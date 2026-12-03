@@ -697,8 +697,8 @@ test('PR348-REVIEW-4781234389: review discovery verify-and-remove serializes wit
     repositoryId: env.ctx.repositoryId,
     headRevisionDigest: REV_R0,
     reviewId: 'review-r0-replacement-same-binding',
-    idempotencyKey: 'idem-r0-replacement',
   });
+  assert.notEqual(replacement.idempotencyKey, env.oldReview.idempotencyKey);
 
   const targetDiscoveryKey = reviewCandidateKey(env.ctx.taskId, env.ctx.workspaceId, env.ctx.repositoryId, REV_R0, replacement.observation.binding.diffDigest);
   let resolveEnteredVerify!: () => void;

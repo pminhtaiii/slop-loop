@@ -1082,3 +1082,213 @@ test('PR348-REVIEW-4781234422: missing or non-array accountingEvidenceRefs in re
     assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId });
   }
 });
+
+test('PR348-REVIEW-4781809469: stored link A + missing A + matching B refuses as corrupt while preserving link-only retry and unlinked single recovery', async t => {
+  // 1. Link A + missing outcome-A + matching outcome-B must fail closed as corrupt even when expectedReceiptId is omitted.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'uc03-link-a-found-b-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const { ctx, task, profile } = await setupWorkspaceAndCommandContext('task-link-a-b', 'ws-link-a-b');
+    const port = makeFreshPort(store, ctx, profile);
+    const faultStore = new (class extends LinkFaultStore {
+      failOutcomeWrite = false;
+      override async writeJson(path: string, value: unknown): Promise<void> {
+        if (this.failOutcomeWrite && basename(path).startsWith('outcome-')) {
+          this.failOutcomeWrite = false;
+          throw new Error('INJECTED_OUTCOME_WRITE_FAULT');
+        }
+        await super.writeJson(path, value);
+      }
+    })(store, ctx.taskId);
+    attachFaultStore(port, faultStore);
+    await port.transition(task, 0);
+
+    const claim = await port.claim(ctx);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+    const outA = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+    const outBUnsigned = { ...outA, receiptId: 'repo-out-mismatch-b' };
+    const outB = { ...outBUnsigned, receiptDigest: computeAttemptOutcomeDigest(outBUnsigned) };
+
+    faultStore.failOutcomeWrite = true;
+    await assert.rejects(port.recordOutcome(outA), /INJECTED_OUTCOME_WRITE_FAULT/);
+
+    // Replace missing A with a valid-looking outcome-B for the same claimId and attemptId.
+    const raw = new StatePortStore(store);
+    await raw.writeJson(raw.statePath(ctx.taskId, `outcome-${outB.receiptId}.json`), outB);
+
+    const freshPort = makeFreshPort(store, ctx, profile);
+    await assert.rejects(() => freshPort.readOpenOutcome(attempt.attemptId), CorruptRecordError);
+    assert.equal((await freshPort.recordOutcome(outB)).receiptId, '');
+    const reconB = createTestObservedReconciliationReceiptV02(outB, claim, attempt, ctx, {
+      reconciliationId: 'recon-mismatch-b',
+      expectedCurrentTaskStateVersion: attempt.postBeginTaskStateVersion,
+      expectedCurrentControlVersion: attempt.postBeginControlVersion,
+    });
+    assert.deepEqual(await freshPort.reconcileObservedOutcome(reconB), { outcome: 'conflict', receiptId: reconB.reconciliationId });
+  }
+
+  // 2. Link-only retry (link A persisted, outcome-A missing, no other outcome) recovers cleanly for A and rejects B.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'uc03-link-only-retry-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const { ctx, task, profile } = await setupWorkspaceAndCommandContext('task-link-retry', 'ws-link-retry');
+    const port = makeFreshPort(store, ctx, profile);
+    const faultStore = new (class extends LinkFaultStore {
+      failOutcomeWrite = false;
+      override async writeJson(path: string, value: unknown): Promise<void> {
+        if (this.failOutcomeWrite && basename(path).startsWith('outcome-')) {
+          this.failOutcomeWrite = false;
+          throw new Error('INJECTED_OUTCOME_WRITE_FAULT');
+        }
+        await super.writeJson(path, value);
+      }
+    })(store, ctx.taskId);
+    attachFaultStore(port, faultStore);
+    await port.transition(task, 0);
+
+    const claim = await port.claim(ctx);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+    const outA = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+    const outBUnsigned = { ...outA, receiptId: 'repo-out-wrong-b' };
+    const outB = { ...outBUnsigned, receiptDigest: computeAttemptOutcomeDigest(outBUnsigned) };
+
+    faultStore.failOutcomeWrite = true;
+    await assert.rejects(port.recordOutcome(outA), /INJECTED_OUTCOME_WRITE_FAULT/);
+
+    const freshPort = makeFreshPort(store, ctx, profile);
+    assert.equal(await freshPort.readOpenOutcome(attempt.attemptId), null);
+    assert.equal((await freshPort.recordOutcome(outB)).receiptId, '');
+    assert.deepEqual(await freshPort.recordOutcome(outA), { outcome: 'settled', receiptId: outA.receiptId });
+  }
+
+  // 3. Unlinked single outcome recovery (no link-outcome file, e.g. legacy store) remains intact.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'uc03-unlinked-single-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const { ctx, task, profile } = await setupWorkspaceAndCommandContext('task-unlinked-single', 'ws-unlinked-single');
+    const port = makeFreshPort(store, ctx, profile);
+    const faultStore = new LinkFaultStore(store, ctx.taskId);
+    attachFaultStore(port, faultStore);
+    await port.transition(task, 0);
+
+    const claim = await port.claim(ctx);
+    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+    const outA = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+
+    faultStore.armed = 'attempt';
+    await assert.rejects(port.recordOutcome(outA), /INJECTED_LINK_ATTEMPT_FAULT/);
+    rmSync(new StatePortStore(store).statePath(ctx.taskId, `link-outcome-${attempt.attemptId}.json`));
+
+    const freshPort = makeFreshPort(store, ctx, profile);
+    const open = await freshPort.readOpenOutcome(attempt.attemptId);
+    assert.equal(open?.outcome.receiptId, outA.receiptId);
+    assert.deepEqual(await freshPort.recordOutcome(outA), { outcome: 'settled', receiptId: outA.receiptId });
+  }
+});
+
+test('PR348-REVIEW-4781809479: safeRef rejects non-string reference and digest without coercion or TypeError while preserving valid recovery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-recovery-nonstring-saferef-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const { ctx, task, profile } = await setupWorkspaceAndCommandContext('task-nonstring-saferef', 'ws-nonstring-saferef');
+  const port = makeFreshPort(store, ctx, profile);
+  await port.transition(task, 0);
+
+  const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+  const claim = await port.claim(ctx);
+  assert.notEqual(claim.claimId, '');
+  const attempt = await port.beginAttempt(claim.claimId, executor);
+  assert.notEqual(attempt.attemptId, '');
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+  assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
+
+  assert.equal(await port.setTaskControl(ctx.taskId, 'paused', 'hold-nonstring-saferef'), true);
+  const ctrl = port.readControlHead(ctx.taskId);
+  assert.ok(ctrl);
+  const raw = new StatePortStore(store);
+  const fence = makeFence(claim, executor, 'hold-nonstring-saferef', ctrl.controlVersion, ctrl.epoch);
+  await raw.writeJson(raw.statePath(ctx.taskId, `fence-${claim.claimId}.json`), fence);
+  const currentTask = await port.loadTask(ctx.taskId);
+  assert.ok(currentTask);
+
+  const effRef = { reference: 'eff-nonstring-saferef', digest: computeCanonicalSha256('eff-nonstring-saferef') };
+  const acctRef = { reference: 'acct-nonstring-saferef', digest: computeCanonicalSha256('acct-nonstring-saferef') };
+  const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+    disposition: 'observed-and-accounted',
+    effectEvidenceRef: effRef,
+    accountingEvidenceRefs: [acctRef],
+    evidenceRefs: [effRef, acctRef],
+    expectedCurrentTaskStateVersion: currentTask.stateVersion,
+    expectedCurrentControlVersion: ctrl.controlVersion,
+  });
+
+  // 1. publishRecoveryEvidence must return false with no write (and never throw TypeError) for non-string safeRef fields.
+  const badEvidenceInputs: RecoveryEvidenceV02[] = [
+    {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: { reference: 123 as unknown as string, digest: effRef.digest },
+      accountingEvidenceRefs: [acctRef],
+    },
+    {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: { reference: undefined as unknown as string, digest: effRef.digest },
+      accountingEvidenceRefs: [acctRef],
+    },
+    {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: { reference: { toString: null } as unknown as string, digest: effRef.digest },
+      accountingEvidenceRefs: [acctRef],
+    },
+    {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: effRef,
+      accountingEvidenceRefs: [{ reference: true as unknown as string, digest: acctRef.digest }],
+    },
+    {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: effRef,
+      accountingEvidenceRefs: [{ reference: acctRef.reference, digest: { toString: () => acctRef.digest } as unknown as string }],
+    },
+  ];
+
+  for (const badEvidence of badEvidenceInputs) {
+    assert.equal(await port.publishRecoveryEvidence(ctx.taskId, badEvidence), false);
+    assert.equal(await raw.readText(raw.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`)), null);
+  }
+
+  // 2. Malformed persisted recovery-<id>.json on disk returns typed conflict with zero side effects.
+  const persistedMalformedCases: unknown[] = [
+    { predecessorReceiptId: outcome.receiptId, effectEvidenceRef: { reference: 123, digest: effRef.digest }, accountingEvidenceRefs: [acctRef] },
+    { predecessorReceiptId: outcome.receiptId, effectEvidenceRef: { reference: null, digest: effRef.digest }, accountingEvidenceRefs: [acctRef] },
+    { predecessorReceiptId: outcome.receiptId, effectEvidenceRef: effRef, accountingEvidenceRefs: [{ reference: ['acct'], digest: acctRef.digest }] },
+    { predecessorReceiptId: outcome.receiptId, effectEvidenceRef: { reference: effRef.reference, digest: 999 }, accountingEvidenceRefs: [acctRef] },
+  ];
+
+  for (const malformed of persistedMalformedCases) {
+    await raw.writeJson(raw.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`), malformed);
+    assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId });
+    assert.equal(await raw.readText(raw.statePath(ctx.taskId, `recon-${recon.reconciliationId}.json`)), null);
+    assert.equal((await raw.readClaim(ctx.taskId, claim.claimId))?.status, 'uncertain');
+    assert.equal(port.readControlHead(ctx.taskId)?.controlVersion, ctrl.controlVersion);
+    assert.equal((await port.loadTask(ctx.taskId))?.stateVersion, currentTask.stateVersion);
+  }
+
+  // 3. Valid string recovery evidence continues to publish and reconcile cleanly.
+  rmSync(raw.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`));
+  assert.equal(
+    await port.publishRecoveryEvidence(ctx.taskId, {
+      predecessorReceiptId: outcome.receiptId,
+      effectEvidenceRef: effRef,
+      accountingEvidenceRefs: [acctRef],
+    }),
+    true,
+  );
+  assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+});
