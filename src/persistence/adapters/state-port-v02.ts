@@ -13,6 +13,8 @@ import type {
   ClaimClosureReceiptV02,
   ClaimClosureResultV02,
   ClaimReceiptV02,
+  DispatchConfirmationRequestV02,
+  DispatchConfirmationResultV02,
   ExecutorIdentityV02,
   OpenOutcomeLookupV02,
   OutcomeRecordResultV02,
@@ -42,6 +44,7 @@ import { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES, DEFAULT_CONTROL } from './state-port-v02-types.ts';
 import * as claims from './state-port-v02-claims.ts';
+import * as dispatch from './state-port-v02-dispatch.ts';
 import * as reconcile from './state-port-v02-reconcile.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import * as control from './state-port-v02-control.ts';
@@ -58,6 +61,7 @@ import {
 export {
   NEUTRAL_CLAIM_RECEIPT_V02,
   NEUTRAL_ATTEMPT_RECEIPT_V02,
+  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
   NEUTRAL_OUTCOME_RECORD_RESULT_V02,
   NEUTRAL_RECONCILIATION_RESULT_V02,
   NEUTRAL_CLAIM_CLOSURE_RESULT_V02,
@@ -176,6 +180,10 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02> {
     return claims.beginAttempt(this.statePort, claimId, executor, this.executionProfile);
+  }
+
+  confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
+    return dispatch.confirmDispatch(this.statePort, request, this.controlSeed);
   }
 
   recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {

@@ -30,7 +30,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import { deepClone, deepFreeze, validateBaseModelInputs, buildTransportPayload, executeTransport, type HostModelTransport, type HostProviderConfig } from './model.ts';
 import { isDeepSeekTransport } from './deepseek-transport.ts';
-import { buildProviderOutcomeReceipt } from './model-v02-dispatch.ts';
+import { buildProviderOutcomeReceipt, computeProviderRequestIdentity, createDispatchConfirmationTracker, isNeutralClaimReceipt } from './model-v02-dispatch.ts';
 
 export { buildProviderOutcomeReceipt } from './model-v02-dispatch.ts';
 
@@ -247,9 +247,24 @@ export class HostModelPortV02 implements ModelPortV02 {
     consumedAttempts.add(consumeKey);
 
     // Dispatched transport execution
-    const transportRes = await executeTransport(this.options.transport, payload, snapshotRequest);
+    const tracker =
+      typeof this.options.statePort.confirmDispatch === 'function' ? createDispatchConfirmationTracker(this.options.statePort, claim, attempt, executorIdentity.payloadDigest) : undefined;
+    const transportRes = await executeTransport(this.options.transport, payload, snapshotRequest, tracker ? { confirmLaunch: () => tracker.confirmLaunch() } : undefined);
+    await tracker?.closeAndSettle();
 
     const usage = 'observedUsage' in transportRes ? transportRes.observedUsage : undefined;
+    if (tracker?.failed) {
+      // Confirmation refused, malformed, or lost after launch: account validated usage once without a proposal,
+      // or retain conservative uncertain + possible-launch protection without retry or fabricated success.
+      const receipt =
+        usage !== undefined
+          ? buildProviderOutcomeReceipt(snapshotContext, claim, attempt, 'observed', { outcome: 'uncertain', reason: 'DISPATCH_CONFIRMATION_FAILED', observedUsage: usage }, usage)
+          : buildProviderOutcomeReceipt(snapshotContext, claim, attempt, 'uncertain', { outcome: 'uncertain', reason: 'DISPATCH_CONFIRMATION_FAILED' }, undefined, true);
+      const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt, 'attempting', attempt.postBeginControlVersion);
+      if (pending.result) return usage !== undefined ? { ...pending.result, observedUsage: usage } : pending.result;
+      return { outcome: 'uncertain', reason: 'PROVIDER_OUTCOME_PENDING', ...(usage !== undefined ? { observedUsage: usage } : {}) };
+    }
+
     // A response that reports usage is observed usage even past the admitted ceilings: the ledger
     // settles it (capped at its limit) and the receipt keeps the full amount. Uncertain holds stay
     // limited to timeout, crash or missing usage.
@@ -261,8 +276,11 @@ export class HostModelPortV02 implements ModelPortV02 {
       observed ? 'observed' : 'uncertain',
       transportRes.outcome === 'observed' ? transportRes.result : { outcome: transportRes.outcome },
       usage,
+      !observed && !tracker?.confirmed,
     );
-    const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt);
+    const currentClaimStatus = tracker?.confirmed ? 'dispatched' : 'attempting';
+    const currentControlVersion = tracker?.confirmed ? tracker.controlVersion : attempt.postBeginControlVersion;
+    const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt, currentClaimStatus, currentControlVersion);
     if (pending.result) return pending.result;
     if (transportRes.outcome === 'observed') {
       return { outcome: 'observed', result: transportRes.result, observedUsage: transportRes.observedUsage };
@@ -296,14 +314,16 @@ export class HostModelPortV02 implements ModelPortV02 {
     claim: ClaimReceiptV02,
     attempt: AttemptReceiptV02,
     receipt: ProviderRequestOutcomeReceiptV02,
+    currentClaimStatus: 'attempting' | 'dispatched' = 'attempting',
+    currentControlVersion: number = attempt.postBeginControlVersion,
   ): Promise<{ readonly durable: boolean; readonly result: ModelPortV02Result | null }> {
     const validation = validateProviderRequestOutcomeReceiptV02(receipt, {
       trustedAdmission: admission,
       trustedClaim: claim,
       trustedAttempt: attempt,
-      currentClaimStatus: 'attempting',
+      currentClaimStatus,
       currentTaskStateVersion: attempt.postBeginTaskStateVersion,
-      currentControlVersion: attempt.postBeginControlVersion,
+      currentControlVersion,
       currentEpoch: attempt.epoch,
     });
     if (!validation.ok) throw new Error('INVALID_PROVIDER_OUTCOME_RECEIPT');
@@ -325,48 +345,4 @@ export class HostModelPortV02 implements ModelPortV02 {
     }
     return { durable: false, result: pending };
   }
-}
-
-function computeProviderRequestIdentity(request: ProviderRequest, context: ProviderAdmissionContextV02): string {
-  const immutableAdmission = { ...context };
-  Reflect.deleteProperty(immutableAdmission, 'expectedControlVersion');
-  Reflect.deleteProperty(immutableAdmission, 'admissionDigest');
-  return computeCanonicalSha256({ request, admission: immutableAdmission });
-}
-
-function isNeutralClaimReceipt(input: unknown): boolean {
-  const snapshot = safeSnapshot(input);
-  const claimKeys = [
-    'claimId',
-    'claimDigest',
-    'taskId',
-    'runId',
-    'subjectKind',
-    'planApplicability',
-    'preClaimTaskStateVersion',
-    'preClaimControlVersion',
-    'postClaimControlVersion',
-    'epoch',
-    'status',
-    'reservationRefs',
-  ];
-  if (!snapshot.ok || !snapshot.value || typeof snapshot.value !== 'object' || Array.isArray(snapshot.value)) return false;
-  const copy = snapshot.value as Record<string, unknown>;
-  return (
-    Object.keys(copy).length === claimKeys.length &&
-    claimKeys.every(key => Object.hasOwn(copy, key)) &&
-    copy['claimId'] === '' &&
-    copy['claimDigest'] === '' &&
-    copy['taskId'] === '' &&
-    copy['runId'] === '' &&
-    copy['subjectKind'] === 'repository-action' &&
-    copy['planApplicability'] === 'pre-plan-diagnostic' &&
-    copy['preClaimTaskStateVersion'] === 0 &&
-    copy['preClaimControlVersion'] === 0 &&
-    copy['postClaimControlVersion'] === 0 &&
-    copy['epoch'] === 0 &&
-    copy['status'] === 'claimed' &&
-    Array.isArray(copy['reservationRefs']) &&
-    copy['reservationRefs'].length === 0
-  );
 }

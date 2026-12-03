@@ -6,6 +6,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { authorityRefV02, fenceProofV02, isDigestV02, journalClaimV02 } from '../../approvals/control-v02.ts';
+import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { validateAdmissionV02, validateAttemptReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type { AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02, TaskState } from '../../contracts/foundation/uc03.ts';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../store.ts';
@@ -13,14 +14,28 @@ import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemp
 import { CONTROL_MODES } from './state-port-v02-types.ts';
 import { isRepairPatch } from './state-port-v02-admission.ts';
 
-const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
-const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'settled', 'uncertain', 'observed-unsettled'];
+const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
+const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled'];
 
 /** A present record the canonical validators reject. Kept distinct from an I/O failure so a reader can treat it as absence where the contract says so. */
 export class CorruptRecordError extends Error {}
 
 function corrupt(kind: string, messages: readonly string[]): never {
   throw new CorruptRecordError(`Corrupted UC-03 ${kind}: ${messages.join(', ')}`);
+}
+
+/** True whenever persisted records prove dispatch launch confirmation occurred (private fact or active `'dispatched'` status). */
+export function isConfirmedDispatch(claim: StoredClaimV02, attempt?: StoredAttemptV02 | null): boolean {
+  return claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt?.dispatchConfirmed === true || attempt?.status === 'dispatched';
+}
+
+/** True whenever persisted records prove launch was confirmed or possibly attempted; throws CorruptRecordError if launch evidence is malformed. */
+export function hasLaunchProof(claim: StoredClaimV02, attempt?: StoredAttemptV02 | null, outcome?: AttemptOutcomeReceiptV02 | null): boolean {
+  const verdict = attempt && outcome ? inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, outcome) : 'absent';
+  if (verdict === 'malformed') corrupt('outcome record', ['malformed possible-launch evidence']);
+  const possible = claim.possibleLaunch === true || attempt?.possibleLaunch === true;
+  if (possible && outcome && verdict !== 'present-valid') corrupt('outcome record', ['missing or mismatched possible-launch evidence']);
+  return isConfirmedDispatch(claim, attempt) || possible || verdict === 'present-valid';
 }
 
 /** A present control head is authoritative: a bad shape must fail closed, not silently widen authority. */
@@ -138,6 +153,26 @@ export class StatePortStore {
       );
     if (!CLAIM_STATUSES.includes(claim.status)) corrupt('claim record', ['invalid claim status']);
     if (claim.attemptId !== undefined && !isSafeStorageId(claim.attemptId)) corrupt('claim record', ['invalid attemptId']);
+    if (Object.prototype.hasOwnProperty.call(claim, 'dispatchConfirmed')) {
+      const marker = (claim as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || claim.status === 'claimed' || claim.status === 'attempting' || claim.status === 'closed' || claim.attemptId === undefined) {
+        corrupt('claim record', ['invalid dispatchConfirmed marker']);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(claim, 'possibleLaunch')) {
+      const marker = (claim as unknown as Record<string, unknown>)['possibleLaunch'];
+      if (
+        marker !== true ||
+        claim.context.subjectKind !== 'provider-request' ||
+        claim.status === 'claimed' ||
+        claim.status === 'attempting' ||
+        claim.status === 'dispatched' ||
+        claim.status === 'closed' ||
+        claim.attemptId === undefined
+      ) {
+        corrupt('claim record', ['invalid possibleLaunch marker']);
+      }
+    }
     if (claim.settlementResult !== undefined && (claim.settlementResult.outcome !== 'settled' || !isSafeStorageId(claim.settlementResult.receiptId))) {
       corrupt('claim record', ['invalid settlement result']);
     }
@@ -168,6 +203,18 @@ export class StatePortStore {
         validated.errors.map(error => error.message),
       );
     if (attempt.claimId !== receipt.claimId || !ATTEMPT_STATUSES.includes(attempt.status)) corrupt('attempt record', ['claim or status mismatch']);
+    if (Object.prototype.hasOwnProperty.call(attempt, 'dispatchConfirmed')) {
+      const marker = (attempt as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || attempt.status === 'attempting') {
+        corrupt('attempt record', ['invalid dispatchConfirmed marker']);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(attempt, 'possibleLaunch')) {
+      const marker = (attempt as unknown as Record<string, unknown>)['possibleLaunch'];
+      if (marker !== true || claim.context.subjectKind !== 'provider-request' || attempt.status === 'attempting' || attempt.status === 'dispatched') {
+        corrupt('attempt record', ['invalid possibleLaunch marker']);
+      }
+    }
     if (attempt.outcomeReceiptId !== undefined && !isSafeStorageId(attempt.outcomeReceiptId)) corrupt('attempt record', ['invalid outcomeReceiptId']);
     return attempt;
   }
