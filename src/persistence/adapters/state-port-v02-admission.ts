@@ -233,8 +233,12 @@ export function validExecutorIdentity(value: unknown): value is ExecutorIdentity
   );
 }
 
-export function safeRef(ref: SafeReferenceV02): boolean {
-  return Boolean(ref && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(ref.reference) && SHA256.test(ref.digest));
+export function safeRef(ref: unknown): ref is SafeReferenceV02 {
+  if (typeof ref !== 'object' || ref === null || Array.isArray(ref)) return false;
+  const candidate = ref as Record<string, unknown>;
+  return (
+    typeof candidate['reference'] === 'string' && typeof candidate['digest'] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(candidate['reference']) && SHA256.test(candidate['digest'])
+  );
 }
 
 /** Re-checks a stored task against the admission it claims to serve. */

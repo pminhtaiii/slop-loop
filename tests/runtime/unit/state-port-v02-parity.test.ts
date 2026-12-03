@@ -668,3 +668,151 @@ test('parity: readOpenOutcome returns identical observed-unsettled lookups until
     rmSync(baseDir, { recursive: true, force: true });
   }
 });
+
+test('parity: confirmDispatch transitions attempting -> dispatched identically, blocks concurrent admission, and replays cleanly under hold', async () => {
+  await withBoth(async pair => {
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+    assert.deepEqual(durableAttempt, memoryAttempt);
+
+    const request = {
+      claimId: durableClaim.claimId,
+      attemptId: durableAttempt.attemptId,
+      payloadDigest: context.actionDigest,
+      expectedControlVersion: durableAttempt.postBeginControlVersion,
+      expectedEpoch: durableAttempt.epoch,
+    } as const;
+    const durableFirst = await pair.durable.confirmDispatch(request);
+    const memoryFirst = await pair.memory.confirmDispatch(request);
+    assert.equal(durableFirst.outcome, 'dispatched');
+    assert.equal(memoryFirst.outcome, 'dispatched');
+    assert.deepEqual(durableFirst, memoryFirst);
+    assertParity(pair);
+
+    // Concurrent admission is blocked by dispatched state on both ports.
+    const next = createTestRepositoryCommandAdmissionContextV02({
+      action: createTestAction({ actionId: 'act-parity-dispatched-next' }),
+      reservationRefs: ['res-parity-dispatched-next'],
+      expectedControlVersion: snapshotOf(pair).controlVersion,
+    });
+    assert.deepEqual(await pair.memory.claim(next), NEUTRAL_CLAIM_RECEIPT_V02);
+    assert.deepEqual(await pair.durable.claim(next), NEUTRAL_CLAIM_RECEIPT_V02);
+
+    // Post-dispatch pause preserves hold on idempotent replay.
+    assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-001'), true);
+    assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-001'), true);
+    const durableReplay = await pair.durable.confirmDispatch(request);
+    const memoryReplay = await pair.memory.confirmDispatch(request);
+    assert.equal(durableReplay.outcome, 'already-dispatched');
+    assert.equal(memoryReplay.outcome, 'already-dispatched');
+    assert.deepEqual(durableReplay, memoryReplay);
+    assertParity(pair);
+  });
+});
+
+test('parity: dispatched attempt supports uncertain recordOutcome, readOpenOutcome, fenceAttemptRecipient, and reconcileUncertain identically', async () => {
+  await withBoth(async pair => {
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+
+    const request = {
+      claimId: durableClaim.claimId,
+      attemptId: durableAttempt.attemptId,
+      payloadDigest: context.actionDigest,
+      expectedControlVersion: durableAttempt.postBeginControlVersion,
+      expectedEpoch: durableAttempt.epoch,
+    } as const;
+    assert.equal((await pair.memory.confirmDispatch(request)).outcome, 'dispatched');
+    assert.equal((await pair.durable.confirmDispatch(request)).outcome, 'dispatched');
+    assert.equal(await pair.memory.readOpenOutcome(memoryAttempt.attemptId), null);
+    assert.equal(await pair.durable.readOpenOutcome(durableAttempt.attemptId), null);
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await pair.durable.recordOutcome(durableOutcome), await pair.memory.recordOutcome(memoryOutcome));
+    assert.deepEqual(await pair.durable.readOpenOutcome(durableAttempt.attemptId), await pair.memory.readOpenOutcome(memoryAttempt.attemptId));
+
+    assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-recon-001'), true);
+    assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-dispatch-recon-001'), true);
+    const memoryFence = await pair.memory.fenceAttemptRecipient(memoryClaim.claimId, executor);
+    const durableFence = await pair.durable.fenceAttemptRecipient(durableClaim.claimId, executor);
+    assertFenceParity(memoryFence, durableFence);
+
+    const task = await pair.durable.loadTask(context.taskId);
+    assert.ok(task && memoryFence && durableFence);
+    const snap = snapshotOf(pair);
+    const recon = createTestUncertainReconciliationReceiptV02(durableOutcome, durableClaim, durableAttempt, context, {
+      disposition: 'proven-not-dispatched',
+      fencedRecipientIdentity: durableFence.recipientIdentity,
+      fencingGeneration: durableFence.fencingGeneration,
+      fencingProof: durableFence.proofRef,
+      adapterEvidenceRefs: durableFence.adapterEvidenceRefs,
+      evidenceRefs: [...durableFence.adapterEvidenceRefs, durableFence.proofRef],
+      expectedCurrentTaskStateVersion: task.stateVersion,
+      expectedCurrentControlVersion: snap.controlVersion,
+    });
+    assert.deepEqual(await pair.durable.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId }, 'confirmed dispatch must refuse proven-not-dispatched');
+    assert.deepEqual(await pair.memory.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId }, 'memory oracle must refuse proven-not-dispatched');
+    assertParity(pair);
+
+    // Reservations, active claim, hold, and open outcome remain intact on both ports.
+    const durableTimeout = (await pair.durable.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    const memoryTimeout = (await pair.memory.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    assert.equal(durableTimeout?.consumed, 0);
+    assert.equal(durableTimeout?.reservations.length, 1);
+    assert.deepEqual(durableTimeout, memoryTimeout);
+    assert.equal(snapshotOf(pair).activeClaimId, durableClaim.claimId);
+    assert.equal(snapshotOf(pair).holdRef, 'pause-parity-dispatch-recon-001');
+    assert.ok(await pair.durable.readOpenOutcome(durableAttempt.attemptId));
+    assert.ok(await pair.memory.readOpenOutcome(memoryAttempt.attemptId));
+  });
+
+  // Never-confirmed control: beginAttempt without confirmDispatch still releases valid proven-not-dispatched.
+  await withBoth(async pair => {
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await pair.durable.recordOutcome(durableOutcome), await pair.memory.recordOutcome(memoryOutcome));
+
+    assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-never-confirmed-001'), true);
+    assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-never-confirmed-001'), true);
+    const memoryFence = await pair.memory.fenceAttemptRecipient(memoryClaim.claimId, executor);
+    const durableFence = await pair.durable.fenceAttemptRecipient(durableClaim.claimId, executor);
+    assertFenceParity(memoryFence, durableFence);
+
+    const task = await pair.durable.loadTask(context.taskId);
+    assert.ok(task && memoryFence && durableFence);
+    const snap = snapshotOf(pair);
+    const recon = createTestUncertainReconciliationReceiptV02(durableOutcome, durableClaim, durableAttempt, context, {
+      disposition: 'proven-not-dispatched',
+      fencedRecipientIdentity: durableFence.recipientIdentity,
+      fencingGeneration: durableFence.fencingGeneration,
+      fencingProof: durableFence.proofRef,
+      adapterEvidenceRefs: durableFence.adapterEvidenceRefs,
+      evidenceRefs: [...durableFence.adapterEvidenceRefs, durableFence.proofRef],
+      expectedCurrentTaskStateVersion: task.stateVersion,
+      expectedCurrentControlVersion: snap.controlVersion,
+    });
+    assert.deepEqual(await pair.durable.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assert.deepEqual(await pair.memory.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assertParity(pair);
+
+    const durableTimeout = (await pair.durable.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    const memoryTimeout = (await pair.memory.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    assert.equal(durableTimeout?.consumed, 0);
+    assert.equal(durableTimeout?.reservations.length, 0);
+    assert.deepEqual(durableTimeout, memoryTimeout);
+    assert.equal(snapshotOf(pair).activeClaimId, null);
+  });
+});

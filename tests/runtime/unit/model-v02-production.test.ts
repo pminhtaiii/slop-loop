@@ -481,3 +481,79 @@ test('a fenced denial after beginAttempt leaves the claim settled, and a fresh a
   assert.equal(journal.claims[1]?.status, 'settled', 'new claim is settled');
   assert.notEqual(journal.attempts[1]?.attemptId, journal.attempts[0]?.attemptId, 'distinct new attempt');
 });
+
+test('production transport confirms launch only after synchronous final authority check with no extra await gap', async () => {
+  const { state, evidence, request, admission, statePort } = admitted();
+  let syncTick = 0;
+  let authorityTick = -1;
+  let fetchTick = -1;
+  let releaseResponse!: (res: Response) => void;
+  let confirmDoneResolve!: () => void;
+  const confirmDone = new Promise<void>(resolve => {
+    confirmDoneResolve = resolve;
+  });
+  const pendingResponse = new Promise<Response>(resolve => {
+    releaseResponse = resolve;
+  });
+
+  const confirmCalls: string[] = [];
+  const originalConfirm = statePort.confirmDispatch.bind(statePort);
+  statePort.confirmDispatch = async req => {
+    confirmCalls.push(`${req.claimId}:${req.attemptId}:${req.expectedControlVersion}:${req.expectedEpoch}`);
+    const out = await originalConfirm(req);
+    confirmDoneResolve();
+    return out;
+  };
+
+  const transport = createDeepSeekTransport({
+    endpoint: 'https://api.deepseek.com/anthropic/v1/messages',
+    apiKey: 'sk-host-only-ref-0123456789',
+    pricing: { inputRate: 1, outputRate: 1, cacheRate: 1, overheadRate: 0, denominator: 1 },
+    fetch: async () => {
+      fetchTick = syncTick;
+      return pendingResponse;
+    },
+  });
+  const port = new HostModelPortV02({
+    statePort,
+    transport,
+    executorIdentity: ACTOR,
+    currentExecutorIdentity: () => ACTOR,
+    currentDispatchAuthority: () => {
+      authorityTick = syncTick;
+      queueMicrotask(() => {
+        syncTick += 1;
+      });
+      return true;
+    },
+  });
+  assert.equal(port.provenance, 'real');
+
+  const inFlight = port.propose(state, evidence, request, admission);
+  await confirmDone;
+
+  // currentDispatchAuthority and fetch must run within the same synchronous turn (zero await gap).
+  assert.equal(authorityTick, 0);
+  assert.equal(fetchTick, 0);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(statePort.getJournalSnapshot().claims[0]?.status, 'dispatched');
+  assert.equal(statePort.getJournalSnapshot().attempts[0]?.status, 'dispatched');
+
+  releaseResponse(
+    new Response(
+      JSON.stringify({
+        id: 'msg-prod-launch',
+        type: 'message',
+        role: 'assistant',
+        model: 'deepseek-v4.1',
+        content: [{ type: 'text', text: '{"kind":"propose-plan","proposalId":"p1","diagnosis":"ok","strategy":"ok","suspectedLocations":[],"scopedPaths":[],"evidenceRefs":[]}' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 20, output_tokens: 10 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ),
+  );
+  const res = await inFlight;
+  assert.equal(res.outcome, 'observed');
+  assert.equal(statePort.getJournalSnapshot().claims[0]?.status, 'settled');
+});

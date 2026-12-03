@@ -55,6 +55,10 @@ import {
   isVerificationApprovalResolutionV02,
   isRecordVerificationApprovalRequestV02,
   isVerificationAuthoritySnapshotV02,
+  type DispatchConfirmationRequestV02,
+  type DispatchConfirmationResultV02,
+  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
+  parseDispatchConfirmationRequestV02,
 } from '../../../../src/contracts/foundation/uc03.ts';
 import type { AdmissionTrustedContextV02, PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02, ClaimClosureValidationContextV02 } from '../../../../src/contracts/foundation/uc03/v02/attempt.ts';
@@ -71,6 +75,8 @@ import {
   type BaselineEvidenceRefCandidate,
   type SettlementInvalidationV02,
 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { inspectPossibleLaunchEvidence } from '../../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
+import { CorruptRecordError } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
 
@@ -754,6 +760,8 @@ interface StoredClaimRecordV02 {
   readonly trustedAdmissionContext: AdmissionTrustedContextV02;
   status: 'claimed' | 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   attemptId?: string | undefined;
+  dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
 }
 
@@ -761,6 +769,8 @@ interface StoredAttemptRecordV02 {
   readonly receipt: AttemptReceiptV02;
   readonly claimId: string;
   status: 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled';
+  dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   outcomeReceiptId?: string | undefined;
 }
 
@@ -1704,7 +1714,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       trustedAdmission: claim.context,
       trustedClaim: claim.receipt,
       trustedAttempt: attempt.receipt,
-      currentClaimStatus: 'attempting',
+      currentClaimStatus: claim.status === 'dispatched' ? 'dispatched' : 'attempting',
       currentTaskStateVersion: task.stateVersion,
       currentControlVersion: this.currentControlVersion,
       currentEpoch: this.currentEpoch,
@@ -2333,6 +2343,73 @@ export class MemoryStatePortV02 implements StatePortV02 {
     });
   }
 
+  async confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
+    const snapshot = parseDispatchConfirmationRequestV02(request);
+    if (!snapshot) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+    return this.exclusive(async () => {
+      if (this.neutral) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      const claim = this.claims.get(snapshot.claimId);
+      const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
+      const task = claim ? await this.underlying.loadTask(claim.receipt.taskId) : null;
+      const fence = this.fenceProofs.get(snapshot.claimId);
+      if (
+        !claim ||
+        !attempt ||
+        !task ||
+        fence !== undefined ||
+        attempt.claimId !== snapshot.claimId ||
+        claim.attemptId !== snapshot.attemptId ||
+        attempt.receipt.attemptId !== snapshot.attemptId ||
+        attempt.outcomeReceiptId !== undefined ||
+        this.activeClaimId !== snapshot.claimId ||
+        this.currentEpoch !== snapshot.expectedEpoch ||
+        claim.receipt.epoch !== snapshot.expectedEpoch ||
+        attempt.receipt.epoch !== snapshot.expectedEpoch ||
+        !this.activeAuthorityRef ||
+        !this.equal(this.activeAuthorityRef, claim.authorityRef) ||
+        task.stateVersion !== attempt.receipt.postBeginTaskStateVersion ||
+        snapshot.payloadDigest !== attempt.receipt.executorIdentity.payloadDigest ||
+        snapshot.payloadDigest !== this.actorPayloadDigest(claim.context) ||
+        snapshot.expectedControlVersion !== attempt.receipt.postBeginControlVersion
+      ) {
+        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      }
+
+      const nextControlVersion = attempt.receipt.postBeginControlVersion + 1;
+      const alreadyCommittedControl = this.currentControlVersion > nextControlVersion || (this.currentControlVersion === nextControlVersion && this.mode === 'runnable' && this.holdRef === null);
+      if (claim.status === 'dispatched' && attempt.status === 'dispatched' && alreadyCommittedControl) {
+        return {
+          outcome: 'already-dispatched',
+          claimId: snapshot.claimId,
+          attemptId: snapshot.attemptId,
+          controlVersion: nextControlVersion,
+        };
+      }
+
+      if (
+        claim.status !== 'attempting' ||
+        attempt.status !== 'attempting' ||
+        this.mode !== 'runnable' ||
+        this.holdRef !== null ||
+        this.currentControlVersion !== attempt.receipt.postBeginControlVersion
+      ) {
+        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      }
+
+      attempt.dispatchConfirmed = true;
+      attempt.status = 'dispatched';
+      claim.dispatchConfirmed = true;
+      claim.status = 'dispatched';
+      this.currentControlVersion = nextControlVersion;
+      return {
+        outcome: 'dispatched',
+        claimId: snapshot.claimId,
+        attemptId: snapshot.attemptId,
+        controlVersion: nextControlVersion,
+      };
+    });
+  }
+
   async recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
     let snapshot: AttemptOutcomeReceiptV02;
     try {
@@ -2348,19 +2425,22 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (priorReceipt) return this.equal(priorReceipt, receipt) ? { outcome: 'already-recorded', receiptId: receipt.receiptId } : NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const attempt = this.attempts.get(receipt.attemptId);
       const claim = this.claims.get(receipt.claimId);
+      const validPending =
+        (claim?.status === 'attempting' && (attempt?.status === 'attempting' || attempt?.status === 'dispatched')) || (claim?.status === 'dispatched' && attempt?.status === 'dispatched');
       if (
         !attempt ||
         attempt.claimId !== receipt.claimId ||
         !claim ||
-        claim.status !== 'attempting' ||
         claim.attemptId !== attempt.receipt.attemptId ||
-        attempt.status !== 'attempting' ||
+        !validPending ||
         attempt.outcomeReceiptId !== undefined ||
         this.currentEpoch !== claim.receipt.epoch
       )
         return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const task = await this.underlying.loadTask(claim.receipt.taskId);
       if (!task || !validateAttemptOutcomeReceiptV02(receipt, this.outcomeContext(claim, attempt, task)).ok || receipt.outcome === 'proven-not-dispatched') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, receipt);
+      if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
 
       let stagedLedgers = new Map<string, BudgetLedger>();
       if (receipt.outcome === 'observed' && receipt.subjectKind === 'provider-request') {
@@ -2403,6 +2483,14 @@ export class MemoryStatePortV02 implements StatePortV02 {
       this.commitLedgers(stagedLedgers);
       if (invalidationPlan) invalidationPlan.commit();
       if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
+      if (claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt.dispatchConfirmed === true || attempt.status === 'dispatched') {
+        claim.dispatchConfirmed = true;
+        attempt.dispatchConfirmed = true;
+      }
+      if (launchVerdict === 'present-valid') {
+        claim.possibleLaunch = true;
+        attempt.possibleLaunch = true;
+      }
       this.outcomeReceipts.set(receipt.receiptId, structuredClone(receipt));
       attempt.outcomeReceiptId = receipt.receiptId;
       if (receipt.outcome === 'uncertain') {
@@ -2536,6 +2624,16 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       const data = receipt as unknown as Record<string, unknown>;
       const disposition = data['disposition'];
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, predecessor);
+      if (launchVerdict === 'malformed') throw new CorruptRecordError('Corrupted UC-03 outcome record: malformed possible-launch evidence');
+      const possible = claim.possibleLaunch === true || attempt.possibleLaunch === true;
+      if (possible && launchVerdict !== 'present-valid') throw new CorruptRecordError('Corrupted UC-03 outcome record: missing or mismatched possible-launch evidence');
+      if (
+        disposition === 'proven-not-dispatched' &&
+        (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched' || possible || launchVerdict === 'present-valid')
+      ) {
+        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
+      }
       const evidence = disposition === 'observed-and-accounted' ? this.recoveryEvidence.get(predecessor.receiptId) : undefined;
       const fence = this.fenceProofs.get(claim.receipt.claimId);
       if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };

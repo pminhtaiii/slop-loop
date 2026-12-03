@@ -798,6 +798,12 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
       sessionsByAttemptId.set(receipt.attemptId, target);
       return receipt;
     },
+    confirmDispatch: async request => {
+      const attemptId = typeof request?.attemptId === 'string' ? request.attemptId : '';
+      const claimId = typeof request?.claimId === 'string' ? request.claimId : '';
+      const target = sessionsByAttemptId.get(attemptId) ?? stateForClaim(claimId);
+      return target.statePort.confirmDispatch(request);
+    },
     recordOutcome: async receipt => {
       const target = sessionsByAttemptId.get(receipt.attemptId) ?? stateForClaim(receipt.claimId);
       return target.statePort.recordOutcome(receipt);
