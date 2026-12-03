@@ -17,7 +17,7 @@ import type {
 } from '../../contracts/foundation/uc03.ts';
 import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { isSafeStorageId } from '../store.ts';
-import type { StatePortStore } from './state-port-v02-storage.ts';
+import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, SettlementBindingV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
@@ -295,6 +295,7 @@ export async function replayUncertainOutcome(
   const { predecessor, claim, attempt, task, expectedSettlement } = loaded;
   const conflict: ReconciliationResultV02 = { outcome: 'conflict', receiptId: snapshot.reconciliationId };
   const disposition = (snapshot as unknown as Record<string, unknown>)['disposition'];
+  if (disposition === 'proven-not-dispatched' && isConfirmedDispatch(claim, attempt)) return conflict;
   const returnRevision = Boolean(includePatchRevision && disposition === 'observed-and-accounted' && isRepositoryPatch(claim.context));
 
   if (isCompletedReplay(claim, attempt, control, snapshot, false)) {

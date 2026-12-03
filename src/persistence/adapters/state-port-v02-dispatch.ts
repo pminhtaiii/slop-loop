@@ -65,14 +65,15 @@ export async function confirmDispatch(store: StatePortStore, request: DispatchCo
       return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
     }
 
-    if (attempt.status !== 'dispatched') {
+    if (attempt.status !== 'dispatched' || attempt.dispatchConfirmed !== true) {
       await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), {
         ...attempt,
         status: 'dispatched',
+        dispatchConfirmed: true,
       } satisfies StoredAttemptV02);
     }
-    if (claimRecord.status !== 'dispatched') {
-      await store.writeClaim(taskId, { ...claimRecord, status: 'dispatched' });
+    if (claimRecord.status !== 'dispatched' || claimRecord.dispatchConfirmed !== true) {
+      await store.writeClaim(taskId, { ...claimRecord, status: 'dispatched', dispatchConfirmed: true });
     }
     await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
 

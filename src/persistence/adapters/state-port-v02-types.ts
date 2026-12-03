@@ -73,6 +73,8 @@ export interface StoredClaimV02 {
   readonly trustedAdmissionContext: AdmissionTrustedContextV02;
   readonly status: 'claimed' | 'attempting' | 'dispatched' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   readonly attemptId?: string | undefined;
+  /** Durable private launch-confirmation fact retained across uncertain/recovery transitions; never emitted in public receipts. */
+  readonly dispatchConfirmed?: true | undefined;
   readonly settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
   /** Durable pre-task binding written before task mutation; cleared when `settlement` commits. */
   readonly pendingSettlement?: SettlementBindingV02 | undefined;
@@ -87,6 +89,7 @@ export interface StoredAttemptV02 {
   readonly receipt: AttemptReceiptV02;
   readonly claimId: string;
   readonly status: 'attempting' | 'dispatched' | 'settled' | 'uncertain' | 'observed-unsettled';
+  readonly dispatchConfirmed?: true | undefined;
   readonly outcomeReceiptId?: string | undefined;
 }
 

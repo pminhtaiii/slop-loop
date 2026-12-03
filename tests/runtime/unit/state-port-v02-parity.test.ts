@@ -757,7 +757,62 @@ test('parity: dispatched attempt supports uncertain recordOutcome, readOpenOutco
       expectedCurrentTaskStateVersion: task.stateVersion,
       expectedCurrentControlVersion: snap.controlVersion,
     });
-    assert.deepEqual(await pair.durable.reconcileUncertain(recon), await pair.memory.reconcileUncertain(recon));
+    assert.deepEqual(await pair.durable.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId }, 'confirmed dispatch must refuse proven-not-dispatched');
+    assert.deepEqual(await pair.memory.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId }, 'memory oracle must refuse proven-not-dispatched');
     assertParity(pair);
+
+    // Reservations, active claim, hold, and open outcome remain intact on both ports.
+    const durableTimeout = (await pair.durable.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    const memoryTimeout = (await pair.memory.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    assert.equal(durableTimeout?.consumed, 0);
+    assert.equal(durableTimeout?.reservations.length, 1);
+    assert.deepEqual(durableTimeout, memoryTimeout);
+    assert.equal(snapshotOf(pair).activeClaimId, durableClaim.claimId);
+    assert.equal(snapshotOf(pair).holdRef, 'pause-parity-dispatch-recon-001');
+    assert.ok(await pair.durable.readOpenOutcome(durableAttempt.attemptId));
+    assert.ok(await pair.memory.readOpenOutcome(memoryAttempt.attemptId));
+  });
+
+  // Never-confirmed control: beginAttempt without confirmDispatch still releases valid proven-not-dispatched.
+  await withBoth(async pair => {
+    const memoryClaim = await pair.memory.claim(context);
+    const durableClaim = await pair.durable.claim(context);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const memoryAttempt = await pair.memory.beginAttempt(memoryClaim.claimId, executor);
+    const durableAttempt = await pair.durable.beginAttempt(durableClaim.claimId, executor);
+
+    const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, context, { outcome: 'uncertain' });
+    const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, context, { outcome: 'uncertain' });
+    assert.deepEqual(await pair.durable.recordOutcome(durableOutcome), await pair.memory.recordOutcome(memoryOutcome));
+
+    assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'pause-parity-never-confirmed-001'), true);
+    assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'pause-parity-never-confirmed-001'), true);
+    const memoryFence = await pair.memory.fenceAttemptRecipient(memoryClaim.claimId, executor);
+    const durableFence = await pair.durable.fenceAttemptRecipient(durableClaim.claimId, executor);
+    assertFenceParity(memoryFence, durableFence);
+
+    const task = await pair.durable.loadTask(context.taskId);
+    assert.ok(task && memoryFence && durableFence);
+    const snap = snapshotOf(pair);
+    const recon = createTestUncertainReconciliationReceiptV02(durableOutcome, durableClaim, durableAttempt, context, {
+      disposition: 'proven-not-dispatched',
+      fencedRecipientIdentity: durableFence.recipientIdentity,
+      fencingGeneration: durableFence.fencingGeneration,
+      fencingProof: durableFence.proofRef,
+      adapterEvidenceRefs: durableFence.adapterEvidenceRefs,
+      evidenceRefs: [...durableFence.adapterEvidenceRefs, durableFence.proofRef],
+      expectedCurrentTaskStateVersion: task.stateVersion,
+      expectedCurrentControlVersion: snap.controlVersion,
+    });
+    assert.deepEqual(await pair.durable.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assert.deepEqual(await pair.memory.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+    assertParity(pair);
+
+    const durableTimeout = (await pair.durable.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    const memoryTimeout = (await pair.memory.loadTask(context.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
+    assert.equal(durableTimeout?.consumed, 0);
+    assert.equal(durableTimeout?.reservations.length, 0);
+    assert.deepEqual(durableTimeout, memoryTimeout);
+    assert.equal(snapshotOf(pair).activeClaimId, null);
   });
 });

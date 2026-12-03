@@ -758,6 +758,7 @@ interface StoredClaimRecordV02 {
   readonly trustedAdmissionContext: AdmissionTrustedContextV02;
   status: 'claimed' | 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   attemptId?: string | undefined;
+  dispatchConfirmed?: true | undefined;
   settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
 }
 
@@ -765,6 +766,7 @@ interface StoredAttemptRecordV02 {
   readonly receipt: AttemptReceiptV02;
   readonly claimId: string;
   status: 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled';
+  dispatchConfirmed?: true | undefined;
   outcomeReceiptId?: string | undefined;
 }
 
@@ -2390,7 +2392,9 @@ export class MemoryStatePortV02 implements StatePortV02 {
         return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
       }
 
+      attempt.dispatchConfirmed = true;
       attempt.status = 'dispatched';
+      claim.dispatchConfirmed = true;
       claim.status = 'dispatched';
       this.currentControlVersion = nextControlVersion;
       return {
@@ -2473,6 +2477,10 @@ export class MemoryStatePortV02 implements StatePortV02 {
       this.commitLedgers(stagedLedgers);
       if (invalidationPlan) invalidationPlan.commit();
       if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
+      if (claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt.dispatchConfirmed === true || attempt.status === 'dispatched') {
+        claim.dispatchConfirmed = true;
+        attempt.dispatchConfirmed = true;
+      }
       this.outcomeReceipts.set(receipt.receiptId, structuredClone(receipt));
       attempt.outcomeReceiptId = receipt.receiptId;
       if (receipt.outcome === 'uncertain') {
@@ -2606,6 +2614,9 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       const data = receipt as unknown as Record<string, unknown>;
       const disposition = data['disposition'];
+      if (disposition === 'proven-not-dispatched' && (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched')) {
+        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
+      }
       const evidence = disposition === 'observed-and-accounted' ? this.recoveryEvidence.get(predecessor.receiptId) : undefined;
       const fence = this.fenceProofs.get(claim.receipt.claimId);
       if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };

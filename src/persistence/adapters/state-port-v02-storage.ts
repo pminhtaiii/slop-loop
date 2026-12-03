@@ -23,6 +23,11 @@ function corrupt(kind: string, messages: readonly string[]): never {
   throw new CorruptRecordError(`Corrupted UC-03 ${kind}: ${messages.join(', ')}`);
 }
 
+/** True whenever persisted records prove dispatch launch confirmation occurred (private fact or active `'dispatched'` status). */
+export function isConfirmedDispatch(claim: StoredClaimV02, attempt?: StoredAttemptV02 | null): boolean {
+  return claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt?.dispatchConfirmed === true || attempt?.status === 'dispatched';
+}
+
 /** A present control head is authoritative: a bad shape must fail closed, not silently widen authority. */
 function validateControlRecord(value: unknown): ControlRecordV02 {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new CorruptRecordError('Corrupted UC-03 control record: expected an object');
@@ -138,6 +143,12 @@ export class StatePortStore {
       );
     if (!CLAIM_STATUSES.includes(claim.status)) corrupt('claim record', ['invalid claim status']);
     if (claim.attemptId !== undefined && !isSafeStorageId(claim.attemptId)) corrupt('claim record', ['invalid attemptId']);
+    if (Object.prototype.hasOwnProperty.call(claim, 'dispatchConfirmed')) {
+      const marker = (claim as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || claim.status === 'claimed' || claim.status === 'attempting' || claim.status === 'closed' || claim.attemptId === undefined) {
+        corrupt('claim record', ['invalid dispatchConfirmed marker']);
+      }
+    }
     if (claim.settlementResult !== undefined && (claim.settlementResult.outcome !== 'settled' || !isSafeStorageId(claim.settlementResult.receiptId))) {
       corrupt('claim record', ['invalid settlement result']);
     }
@@ -168,6 +179,12 @@ export class StatePortStore {
         validated.errors.map(error => error.message),
       );
     if (attempt.claimId !== receipt.claimId || !ATTEMPT_STATUSES.includes(attempt.status)) corrupt('attempt record', ['claim or status mismatch']);
+    if (Object.prototype.hasOwnProperty.call(attempt, 'dispatchConfirmed')) {
+      const marker = (attempt as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || attempt.status === 'attempting') {
+        corrupt('attempt record', ['invalid dispatchConfirmed marker']);
+      }
+    }
     if (attempt.outcomeReceiptId !== undefined && !isSafeStorageId(attempt.outcomeReceiptId)) corrupt('attempt record', ['invalid outcomeReceiptId']);
     return attempt;
   }

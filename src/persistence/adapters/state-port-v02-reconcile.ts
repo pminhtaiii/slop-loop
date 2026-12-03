@@ -16,7 +16,7 @@ import type {
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
-import type { StatePortStore } from './state-port-v02-storage.ts';
+import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { StoredAttemptV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATION_RESULT_V02 } from './state-port-v02-types.ts';
 import { contextMatchesTask, equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, ownerExecutionProfile, taskMatchesAttempt } from './state-port-v02-admission.ts';
@@ -119,17 +119,19 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
       if (!taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) return conflict;
     }
 
+    const dispatchFact = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
     if (claim.pendingSettlement === undefined) {
-      await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
+      await store.writeClaim(taskId, { ...claim, ...dispatchFact, pendingSettlement: binding });
     }
     if (plan) await plan.commit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
-    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
+    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, ...dispatchFact, status: 'settled' } satisfies StoredAttemptV02);
     // settlementResult is the observed outcome this recovery settled; readSettledPatchAncestry
     // requires it to hand the verifier a validated execution receipt.
     await store.writeClaim(taskId, {
       ...clearPendingSettlement(claim),
+      ...dispatchFact,
       status: 'settled',
       settlementResult: { outcome: 'settled', receiptId: predecessor.receiptId },
       settlement: binding,
@@ -189,6 +191,7 @@ export async function reconcileUncertain(
     const task = await store.readTask(taskId);
     if (!task) return conflict;
     const disposition = (snapshot as unknown as Record<string, unknown>)['disposition'];
+    if (disposition === 'proven-not-dispatched' && isConfirmedDispatch(claim, attempt)) return conflict;
     const evidence = disposition === 'observed-and-accounted' ? await store.readRecovery(taskId, predecessor.receiptId) : null;
     const fence = await store.readFence(taskId, claim.receipt.claimId);
     if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return conflict;
@@ -257,15 +260,16 @@ export async function reconcileUncertain(
       return conflict;
     }
 
+    const dispatchFact = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
     if (claim.pendingSettlement === undefined) {
-      await store.writeClaim(taskId, { ...claim, pendingSettlement: binding });
+      await store.writeClaim(taskId, { ...claim, ...dispatchFact, pendingSettlement: binding });
     }
     if (plan) await plan.commit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (staged.size) await store.writeTask(taskId, replaceLedgers(task, staged));
     await store.writeJson(store.statePath(taskId, `recon-${snapshot.reconciliationId}.json`), snapshot);
-    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
-    await store.writeClaim(taskId, { ...clearPendingSettlement(claim), status: 'settled', settlement: binding });
+    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, ...dispatchFact, status: 'settled' } satisfies StoredAttemptV02);
+    await store.writeClaim(taskId, { ...clearPendingSettlement(claim), ...dispatchFact, status: 'settled', settlement: binding });
     await store.writeControl(taskId, {
       ...control,
       controlVersion: control.controlVersion + 1,
