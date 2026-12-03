@@ -258,6 +258,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
           }
         }
         if (!confirmed) {
+          void responsePromise.then(response => response.body?.cancel()).catch(() => undefined);
           runLimiter?.settle(call);
           return { outcome: 'uncertain', reason: 'PROVIDER_DISPATCH_CONFIRMATION_FAILED: Dispatch confirmation failed after launch' };
         }

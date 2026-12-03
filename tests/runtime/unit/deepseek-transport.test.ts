@@ -462,3 +462,25 @@ test('confirmLaunch failure returns uncertain without retries or limiter refund 
     }
   }
 });
+
+test('confirmation refusal or rejection cancels a fulfilled response body without retry', async () => {
+  for (const throws of [false, true]) {
+    let cancelled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled++;
+      },
+    });
+    const { fetchImpl, calls } = fakeFetch(() => new Response(body));
+    const result = await transport(fetchImpl).execute(payloadFor(), {
+      confirmLaunch: async () => {
+        if (throws) throw new Error('confirmation lost');
+        return false;
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(result.outcome, 'uncertain');
+    assert.equal(calls.length, 1);
+    assert.equal(cancelled, 1);
+  }
+});

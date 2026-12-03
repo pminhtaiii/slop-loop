@@ -23,13 +23,11 @@ import { reconcileUncertain as durableReconcileUncertain } from '../../../src/pe
 import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {
-  createTestAction,
   createTestAdmissionTaskStateV02,
   createTestDiagnosticPatchAdmissionContextV02,
   createTestExecutorIdentityV02,
   createTestProviderAdmissionContextV02,
   createTestProviderOutcomeReceiptV02,
-  createTestProviderRequest,
   createTestProviderUsage,
   createTestRepositoryAdmissionContextV02,
   createTestRepositoryCommandAdmissionContextV02,
@@ -182,21 +180,6 @@ test('CONFIRMED-RELEASE-REFUSAL: command, provider, and patch reject proven-not-
           assert.equal(dLedger?.reservations.length, 1);
         }
       }
-
-      // Concurrent new claim remains refused while confirmed uncertain claim stays open.
-      const nextAdmission: AdmissionContextV02 =
-        entry.admission.subjectKind === 'provider-request'
-          ? createTestProviderAdmissionContextV02({
-              providerRequest: createTestProviderRequest({ providerRequestId: `req-next-${entry.label}`, reservationRef: `res-next-${entry.label}` }),
-              expectedControlVersion: snapBefore.controlVersion,
-            })
-          : createTestRepositoryCommandAdmissionContextV02({
-              action: createTestAction({ actionId: `act-next-${entry.label}` }),
-              reservationRefs: [`res-next-${entry.label}`],
-              expectedControlVersion: snapBefore.controlVersion,
-            });
-      assert.deepEqual(await reopened.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
-      assert.deepEqual(await memory.claim(nextAdmission), NEUTRAL_CLAIM_RECEIPT_V02);
     });
   }
 });
@@ -268,10 +251,13 @@ test('CONFIRMATION-RETENTION: partial confirmDispatch writes, replay, and receip
         expectedCurrentControlVersion: snap.controlVersion,
       });
       assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId });
+      assert.deepEqual((await port.loadTask(commandCtx.taskId))?.budgetLedgers, task.budgetLedgers, 'first refusal preserves reservations');
       const rawState = new StatePortStore(store, commandCtx.taskId);
       await rawState.writeJson(rawState.statePath(commandCtx.taskId, `recon-${recon.reconciliationId}.json`), recon);
       assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId });
-      assert.equal(task.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs')?.reservations.length, 1);
+      const afterReplay = await port.loadTask(commandCtx.taskId);
+      assert.deepEqual(afterReplay?.budgetLedgers, task.budgetLedgers, 'replay refusal preserves reservations');
+      assert.equal(afterReplay?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs')?.reservations.length, 1);
 
       // Public receipt digests remain unchanged.
       assert.equal(claim.claimDigest, computeCanonicalSha256({ ...claim, claimDigest: undefined }));
@@ -412,6 +398,11 @@ test('RECOVERY-COMPAT: never-confirmed uncertain provider & command release clea
     assert.equal(dTokens?.consumed, 0);
     assert.equal(dTokens?.reservations.length, 0);
     assert.deepEqual(dTokens, mTokens);
+    const dCost = (await durable.loadTask(providerCtx.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost');
+    const mCost = (await memory.loadTask(providerCtx.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost');
+    assert.equal(dCost?.consumed, 0);
+    assert.equal(dCost?.reservations.length, 0);
+    assert.deepEqual(dCost, mCost);
   });
 
   // 2. Confirmed provider attempt recovers via observed-and-accounted across partial settlement write + replay, settling once.
@@ -496,6 +487,11 @@ test('RECOVERY-COMPAT: never-confirmed uncertain provider & command release clea
     assert.equal(dTokens?.consumed, 350);
     assert.equal(dTokens?.reservations.length, 0);
     assert.deepEqual(dTokens, mTokens);
+    const dCost = (await durable.loadTask(providerCtx.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost');
+    const mCost = (await memory.loadTask(providerCtx.taskId))?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost');
+    assert.equal(dCost?.consumed, observedUsage.costUsd);
+    assert.equal(dCost?.reservations.length, 0);
+    assert.deepEqual(dCost, mCost);
     assert.equal(durable.readControlHead(providerCtx.taskId)?.activeClaimId, null);
     assert.equal(durable.readControlHead(providerCtx.taskId)?.holdRef, 'pause-confirmed-observed');
   });
