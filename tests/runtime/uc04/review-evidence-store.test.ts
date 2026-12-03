@@ -240,6 +240,9 @@ test('PR348-REVIEW-4781809460: overlapping identical and differing persistObserv
     }
 
     // 2. Overlapping differing observations sharing the same idempotencyKey across distinct discovery slots must conflict.
+    const raceDir = join(dir, 'shared-key-race');
+    const raceStoreA = createDurableReviewEvidenceStore(raceDir);
+    const raceStoreB = createDurableReviewEvidenceStore(raceDir);
     const { obs: obsSlot1 } = makeFixture();
     if (!obsSlot1.result) throw new Error('expected obsSlot1.result');
     const diff2 = '--- a/src/b.py\n+++ b/src/b.py\n@@ -1 +1 @@\n-old2\n+new2\n';
@@ -270,13 +273,13 @@ test('PR348-REVIEW-4781809460: overlapping identical and differing persistObserv
       },
     };
     const [c1, c2] = await Promise.all([
-      storeA.persistObservation({
+      raceStoreA.persistObservation({
         observation: obsSlot1,
         observationDigest: hash(obsSlot1),
         expectedAuthority: authority,
         idempotencyKey: 'shared-idem-diff-slot',
       }),
-      storeB.persistObservation({
+      raceStoreB.persistObservation({
         observation: obsSlot2,
         observationDigest: hash(obsSlot2),
         expectedAuthority: authority,
@@ -289,7 +292,7 @@ test('PR348-REVIEW-4781809460: overlapping identical and differing persistObserv
 
     const winnerObs = c1.outcome === 'acknowledged' ? obsSlot1 : obsSlot2;
     const loserObs = c1.outcome === 'acknowledged' ? obsSlot2 : obsSlot1;
-    const winnerRecover = await storeA.recoverObservation({
+    const winnerRecover = await raceStoreA.recoverObservation({
       taskId: winnerObs.binding.taskId,
       workspaceId: winnerObs.binding.workspaceId,
       repositoryId: winnerObs.binding.repositoryId,
@@ -297,7 +300,7 @@ test('PR348-REVIEW-4781809460: overlapping identical and differing persistObserv
       diffDigest: winnerObs.binding.diffDigest,
       expectedAuthority: authority,
     });
-    const loserRecover = await storeA.recoverObservation({
+    const loserRecover = await raceStoreA.recoverObservation({
       taskId: loserObs.binding.taskId,
       workspaceId: loserObs.binding.workspaceId,
       repositoryId: loserObs.binding.repositoryId,
