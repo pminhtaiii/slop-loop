@@ -250,16 +250,21 @@ export class HostModelPortV02 implements ModelPortV02 {
     const tracker =
       typeof this.options.statePort.confirmDispatch === 'function' ? createDispatchConfirmationTracker(this.options.statePort, claim, attempt, executorIdentity.payloadDigest) : undefined;
     const transportRes = await executeTransport(this.options.transport, payload, snapshotRequest, tracker ? { confirmLaunch: () => tracker.confirmLaunch() } : undefined);
-
-    if (tracker?.failed) {
-      // Confirmation refused, malformed, or lost after launch: retain conservative uncertain accounting without retry or fabricated success.
-      const receipt = buildProviderOutcomeReceipt(snapshotContext, claim, attempt, 'uncertain', { outcome: 'uncertain', reason: 'DISPATCH_CONFIRMATION_FAILED' });
-      const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt, 'attempting', attempt.postBeginControlVersion);
-      if (pending.result) return pending.result;
-      return { outcome: 'uncertain', reason: 'PROVIDER_OUTCOME_PENDING' };
-    }
+    await tracker?.closeAndSettle();
 
     const usage = 'observedUsage' in transportRes ? transportRes.observedUsage : undefined;
+    if (tracker?.failed) {
+      // Confirmation refused, malformed, or lost after launch: account validated usage once without a proposal,
+      // or retain conservative uncertain + possible-launch protection without retry or fabricated success.
+      const receipt =
+        usage !== undefined
+          ? buildProviderOutcomeReceipt(snapshotContext, claim, attempt, 'observed', { outcome: 'uncertain', reason: 'DISPATCH_CONFIRMATION_FAILED', observedUsage: usage }, usage)
+          : buildProviderOutcomeReceipt(snapshotContext, claim, attempt, 'uncertain', { outcome: 'uncertain', reason: 'DISPATCH_CONFIRMATION_FAILED' }, undefined, true);
+      const pending = await this.recordProviderOutcome(snapshotContext, claim, attempt, receipt, 'attempting', attempt.postBeginControlVersion);
+      if (pending.result) return usage !== undefined ? { ...pending.result, observedUsage: usage } : pending.result;
+      return { outcome: 'uncertain', reason: 'PROVIDER_OUTCOME_PENDING', ...(usage !== undefined ? { observedUsage: usage } : {}) };
+    }
+
     // A response that reports usage is observed usage even past the admitted ceilings: the ledger
     // settles it (capped at its limit) and the receipt keeps the full amount. Uncertain holds stay
     // limited to timeout, crash or missing usage.
@@ -271,6 +276,7 @@ export class HostModelPortV02 implements ModelPortV02 {
       observed ? 'observed' : 'uncertain',
       transportRes.outcome === 'observed' ? transportRes.result : { outcome: transportRes.outcome },
       usage,
+      !observed && !tracker?.confirmed,
     );
     const currentClaimStatus = tracker?.confirmed ? 'dispatched' : 'attempting';
     const currentControlVersion = tracker?.confirmed ? tracker.controlVersion : attempt.postBeginControlVersion;

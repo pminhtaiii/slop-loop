@@ -3,6 +3,7 @@
  *
  * Split out of `model-v02.ts` to keep that file inside the 20 KB source bound.
  */
+import { buildPossibleLaunchEvidenceRef } from '../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { safeSnapshot } from '../contracts/foundation/uc03/v02/admission/snapshot.ts';
 import {
   type AttemptReceiptV02,
@@ -24,11 +25,15 @@ export function buildProviderOutcomeReceipt(
   outcome: 'observed' | 'uncertain',
   rawPayload: unknown,
   observedUsage?: ProviderUsage,
+  possibleLaunch = false,
 ): ProviderRequestOutcomeReceiptV02 {
   const references = [context.requestReservationReceipt, ...context.budgetRefs];
   const receiptId = `prov-out-${attempt.attemptId}`;
   const resultRef = { reference: `res-${attempt.attemptId}`, digest: computeCanonicalSha256(rawPayload) };
-  const evidenceRefs = [{ reference: `ev-${attempt.attemptId}`, digest: computeCanonicalSha256(rawPayload) }];
+  const evidenceRefs = [
+    { reference: `ev-${attempt.attemptId}`, digest: computeCanonicalSha256(rawPayload) },
+    ...(possibleLaunch && outcome === 'uncertain' ? [buildPossibleLaunchEvidenceRef(context, claim, attempt)] : []),
+  ];
 
   const raw: Record<string, unknown> = {
     receiptId,
@@ -135,6 +140,7 @@ export interface DispatchConfirmationTracker {
   readonly failed: boolean;
   readonly controlVersion: number;
   confirmLaunch(): Promise<boolean>;
+  closeAndSettle(): Promise<void>;
 }
 
 export function createDispatchConfirmationTracker(statePort: StatePortV02, claim: ClaimReceiptV02, attempt: AttemptReceiptV02, payloadDigest: string): DispatchConfirmationTracker {
@@ -142,6 +148,8 @@ export function createDispatchConfirmationTracker(statePort: StatePortV02, claim
   let failed = false;
   let controlVersion = attempt.postBeginControlVersion;
   let invoked = false;
+  let closed = false;
+  let inFlight: Promise<boolean> | null = null;
 
   return {
     get confirmed() {
@@ -154,16 +162,23 @@ export function createDispatchConfirmationTracker(statePort: StatePortV02, claim
       return controlVersion;
     },
     async confirmLaunch(): Promise<boolean> {
-      if (invoked) return false;
+      if (invoked || closed) return false;
       invoked = true;
-      const result = await confirmModelDispatch(statePort, claim, attempt, payloadDigest);
-      if (result.confirmed) {
-        confirmed = true;
-        controlVersion = result.controlVersion;
-        return true;
-      }
-      failed = true;
-      return false;
+      const pending = confirmModelDispatch(statePort, claim, attempt, payloadDigest).then(result => {
+        if (result.confirmed) {
+          confirmed = true;
+          controlVersion = result.controlVersion;
+          return true;
+        }
+        failed = true;
+        return false;
+      });
+      inFlight = pending;
+      return pending;
+    },
+    async closeAndSettle(): Promise<void> {
+      closed = true;
+      if (inFlight !== null) await inFlight;
     },
   };
 }

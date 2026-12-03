@@ -479,7 +479,7 @@ test('confirmation refusal or rejection cancels a fulfilled response body withou
       },
     });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(result.outcome, 'uncertain');
+    assert.equal((result as { outcome?: string }).outcome, 'uncertain');
     assert.equal(calls.length, 1);
     assert.equal(cancelled, 1);
   }

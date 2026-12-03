@@ -23,6 +23,7 @@ import type {
   OutcomeRecordResultV02,
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
+import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { isSafeStorageId } from '../store.ts';
 import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
@@ -269,6 +270,8 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     const task = await store.readTask(taskId);
     if (!task || !validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claimRecord, attempt, task, control)).ok || snapshot.outcome === 'proven-not-dispatched')
       return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    const launchVerdict = inspectPossibleLaunchEvidence(claimRecord.context, claimRecord.receipt, attempt.receipt, snapshot);
+    if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
 
     const ledgers = task.budgetLedgers ?? [];
     let stagedLedgers = new Map<string, BudgetLedger>();
@@ -325,7 +328,10 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (stagedLedgers.size) await store.writeTask(taskId, replaceLedgers(task, stagedLedgers));
     await store.writeJson(store.statePath(taskId, `outcome-${snapshot.receiptId}.json`), snapshot);
-    const dispatchFact = isConfirmedDispatch(claimRecord, attempt) ? { dispatchConfirmed: true as const } : {};
+    const dispatchFact = {
+      ...(isConfirmedDispatch(claimRecord, attempt) ? { dispatchConfirmed: true as const } : {}),
+      ...(launchVerdict === 'present-valid' ? { possibleLaunch: true as const } : {}),
+    };
     const nextAttempt: StoredAttemptV02 = { ...attempt, ...dispatchFact, outcomeReceiptId: snapshot.receiptId };
     if (snapshot.outcome === 'uncertain') {
       await store.writeJson(attemptPath, { ...nextAttempt, status: 'uncertain' } satisfies StoredAttemptV02);

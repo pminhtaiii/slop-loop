@@ -75,6 +75,8 @@ import {
   type BaselineEvidenceRefCandidate,
   type SettlementInvalidationV02,
 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { inspectPossibleLaunchEvidence } from '../../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
+import { CorruptRecordError } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
 
@@ -759,6 +761,7 @@ interface StoredClaimRecordV02 {
   status: 'claimed' | 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   attemptId?: string | undefined;
   dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
 }
 
@@ -767,6 +770,7 @@ interface StoredAttemptRecordV02 {
   readonly claimId: string;
   status: 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled';
   dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   outcomeReceiptId?: string | undefined;
 }
 
@@ -2435,6 +2439,8 @@ export class MemoryStatePortV02 implements StatePortV02 {
         return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const task = await this.underlying.loadTask(claim.receipt.taskId);
       if (!task || !validateAttemptOutcomeReceiptV02(receipt, this.outcomeContext(claim, attempt, task)).ok || receipt.outcome === 'proven-not-dispatched') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, receipt);
+      if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
 
       let stagedLedgers = new Map<string, BudgetLedger>();
       if (receipt.outcome === 'observed' && receipt.subjectKind === 'provider-request') {
@@ -2480,6 +2486,10 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt.dispatchConfirmed === true || attempt.status === 'dispatched') {
         claim.dispatchConfirmed = true;
         attempt.dispatchConfirmed = true;
+      }
+      if (launchVerdict === 'present-valid') {
+        claim.possibleLaunch = true;
+        attempt.possibleLaunch = true;
       }
       this.outcomeReceipts.set(receipt.receiptId, structuredClone(receipt));
       attempt.outcomeReceiptId = receipt.receiptId;
@@ -2614,7 +2624,14 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       const data = receipt as unknown as Record<string, unknown>;
       const disposition = data['disposition'];
-      if (disposition === 'proven-not-dispatched' && (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched')) {
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, predecessor);
+      if (launchVerdict === 'malformed') throw new CorruptRecordError('Corrupted UC-03 outcome record: malformed possible-launch evidence');
+      const possible = claim.possibleLaunch === true || attempt.possibleLaunch === true;
+      if (possible && launchVerdict !== 'present-valid') throw new CorruptRecordError('Corrupted UC-03 outcome record: missing or mismatched possible-launch evidence');
+      if (
+        disposition === 'proven-not-dispatched' &&
+        (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched' || possible || launchVerdict === 'present-valid')
+      ) {
         return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       }
       const evidence = disposition === 'observed-and-accounted' ? this.recoveryEvidence.get(predecessor.receiptId) : undefined;

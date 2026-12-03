@@ -16,7 +16,7 @@ import type {
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
-import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
+import { hasLaunchProof, isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { StoredAttemptV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, NEUTRAL_RECONCILIATION_RESULT_V02 } from './state-port-v02-types.ts';
 import { contextMatchesTask, equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, ownerExecutionProfile, taskMatchesAttempt } from './state-port-v02-admission.ts';
@@ -191,7 +191,8 @@ export async function reconcileUncertain(
     const task = await store.readTask(taskId);
     if (!task) return conflict;
     const disposition = (snapshot as unknown as Record<string, unknown>)['disposition'];
-    if (disposition === 'proven-not-dispatched' && isConfirmedDispatch(claim, attempt)) return conflict;
+    const launchProof = hasLaunchProof(claim, attempt, predecessor);
+    if (disposition === 'proven-not-dispatched' && launchProof) return conflict;
     const evidence = disposition === 'observed-and-accounted' ? await store.readRecovery(taskId, predecessor.receiptId) : null;
     const fence = await store.readFence(taskId, claim.receipt.claimId);
     if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return conflict;

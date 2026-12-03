@@ -342,7 +342,12 @@ export async function executeTransport(
   if (isPlainObject(rawResult)) {
     if (rawResult['outcome'] === 'uncertain') {
       const reason = typeof rawResult['reason'] === 'string' ? redactSensitiveData(rawResult['reason']) : 'PROVIDER_UNCERTAIN';
-      return { outcome: 'uncertain', reason };
+      let observedUsage: ProviderUsage | undefined;
+      if (rawResult['observedUsage'] !== undefined) {
+        const usageCheck = validateProviderUsage(rawResult['observedUsage']);
+        if (usageCheck.ok) observedUsage = usageCheck.value;
+      }
+      return { outcome: 'uncertain', reason, ...(observedUsage !== undefined ? { observedUsage } : {}) };
     }
     if (rawResult['outcome'] === 'denied') {
       const reason = typeof rawResult['reason'] === 'string' ? redactSensitiveData(rawResult['reason']) : 'PROVIDER_DENIED';
