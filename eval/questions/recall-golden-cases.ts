@@ -251,7 +251,7 @@ export function createRetrievalGoldenInventory(
       'paraphrase-no-identifier',
       'Hệ thống tích hợp cổng thanh toán Stripe và lưu lịch sử giao dịch vào cơ sở dữ liệu PostgreSQL ở module nào?',
     ),
-    unans('gold-unans-04', 'out-of-scope-unanswerable', 'en', 'paraphrase-no-identifier', 'How does the backend authenticate OAuth2 JWT bearer tokens and rotate Redis session caches?'),
+    unans('gold-unans-04', 'out-of-scope-unanswerable', 'en', 'paraphrase-no-identifier', 'How does the backend validate OAuth2 single sign-on sessions and expire Redis cache entries?'),
   ];
 
   const cases: readonly GoldenRetrievalCase[] = rawCases.map(item => {

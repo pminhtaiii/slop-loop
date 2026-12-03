@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { QuestionRetrievalResultV1, SpanResultV1 } from '../../../src/contracts/questions/contracts.ts';
-import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import { computeFileDigest, containsProtectedContent } from '../../../src/foundation/docker-workspace-policy.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
@@ -238,6 +238,9 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
       goldInv.cases.some(c => existingIds.has(c.caseId)),
       false,
     );
+    for (const c of goldInv.cases) {
+      assert.equal(containsProtectedContent(c.query), false, `Golden query ${c.caseId} triggered protected-content filter`);
+    }
 
     const chunksV1 = await emitChunksForSnapshot(realPair.v1);
     const chunksV2 = await emitChunksForSnapshot(realPair.v2);
