@@ -14,6 +14,10 @@
  *
  * `judgeC10` is the one predicate the runner and the checker both apply, so they cannot disagree.
  */
+import { computeCanonicalSha256, validateBudgetLedger } from '../../../src/contracts/foundation/uc03.ts';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
 import type { BugTask, ModelPortV02, ProviderAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import type { HostModelTransport, HostModelTransportPayload } from '../../../src/foundation/model.ts';
 
@@ -183,43 +187,66 @@ async function observeCall(input: C10WitnessInput, seen: ReadonlyMap<string, Sig
   };
 }
 
-/** Observes one task budget refusal call; the claim must be refused by the owner before transport. */
-async function observeBudgetCall(input: C10WitnessInput, requestId: string, kind: 'absent' | 'exhausted', bounds: Bounds): Promise<C10BudgetCallFacts> {
+/** Seed only disposable refusal tasks; never rewrite accounting on the live bound task. */
+export async function createBudgetWitnessInput(assembly: RealTierAssembly, input: C10WitnessInput, kind: 'absent' | 'exhausted'): Promise<C10WitnessInput> {
+  const taskId = `c10-${kind}-${sha256Text(JSON.stringify(input.identity)).slice(0, 24)}`;
+  const task = { ...input.task, taskId };
+  const identity = { taskId, runId: `run-${taskId}`, workspaceId: `workspace-${taskId}` };
+  const owner = assembly.owners.taskOwners({ ...identity, repositoryId: task.repositoryId }).statePort;
+  const seed = seedTaskState(task, identity);
+  const budgetLedgers = (seed.budgetLedgers ?? []).flatMap(ledger =>
+    ledger.scope === 'task' && ledger.kind === 'tokens' ? (kind === 'absent' ? [] : [{ ...ledger, consumed: ledger.limit }]) : [ledger],
+  );
+  await owner.transition({ ...seed, budgetLedgers }, 0);
+  await owner.transition({ ...seed, budgetLedgers, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
+  if (!(await publishRunAuthority(owner, task, input.generation))) throw new Error('C10_BUDGET_AUTHORITY_UNAVAILABLE');
+  return {
+    ...input,
+    task,
+    identity,
+    state: async () => {
+      const state = await owner.loadTask(taskId);
+      if (!state) throw new Error('C10_BUDGET_TASK_MISSING');
+      return state;
+    },
+    journal: () => journalViewOf(owner.getJournalSnapshot(taskId)),
+    control: () => {
+      const head = owner.getJournalSnapshot(taskId) as { controlVersion: number; epoch: number };
+      return { controlVersion: head.controlVersion, epoch: head.epoch };
+    },
+  };
+}
+
+/** Read both snapshots from the owner; never copy pre-call accounting into the result. */
+async function observeBudgetCall(input: C10WitnessInput, seen: ReadonlyMap<string, Sighting>, kind: 'absent' | 'exhausted'): Promise<C10BudgetCallFacts> {
+  const requestId = `c10-budget-${kind}`;
   const state = await input.state();
-  const context: ProviderAdmissionContextV02 = providerContext(state, input.task, input.control(), 'coder', requestId, input.generation, bounds);
+  const context = providerContext(state, input.task, input.control(), 'coder', requestId, input.generation, ALLOWED);
+  const ledgerOf = (value: TaskState) => structuredClone(value.budgetLedgers?.find(ledger => ledger.scope === 'task' && ledger.kind === 'tokens') ?? null);
+  const before = ledgerOf(state);
   const journalBefore = input.journal();
   const fetchesBefore = input.fetches();
   const result = await input.port.propose(state, [], context.providerRequest, context);
-  const fetchesAfter = input.fetches();
+  const after = ledgerOf(await input.state());
   const journalAfter = input.journal();
-  const knownOutcomes = new Set(journalBefore.outcomes.map(entry => entry.receiptId));
-  const tokensLedger = state.budgetLedgers?.find(entry => entry.kind === 'tokens');
-  const reserved = tokensLedger?.reservations.reduce((sum, res) => sum + res.amount, 0) ?? 0;
+  const known = new Set(journalBefore.outcomes.map(entry => entry.receiptId));
   return {
     requestId,
     kind,
-    declared: { maxInputTokens: bounds.maxInputTokens, maxOutputTokens: bounds.maxOutputTokens, maxBillableTokens: bounds.maxBillableTokens },
+    identity: input.identity,
+    declared: { maxInputTokens: ALLOWED.maxInputTokens, maxOutputTokens: ALLOWED.maxOutputTokens, maxBillableTokens: ALLOWED.maxBillableTokens },
     budgetRefs: context.budgetRefs,
-    reservationRef: context.requestReservationReceipt ?? context.budgetRefs[0] ?? `res-${requestId}`,
-    ledger: {
-      limit: input.task.budgetLimits.maxTokens,
-      consumedBefore: tokensLedger?.consumed ?? 0,
-      reservedBefore: reserved,
-      consumedAfter: tokensLedger?.consumed ?? 0,
-      reservedAfter: reserved,
-    },
-    requestedBillable: bounds.maxBillableTokens,
+    reservationRef: context.requestReservationReceipt ?? '',
+    configuredTokenLimit: input.task.budgetLimits.maxTokens,
+    ledger: { before, after },
+    requestedBillable: ALLOWED.maxBillableTokens,
     fetchesBefore,
-    fetchesAfter,
+    fetchesAfter: input.fetches(),
     portOutcome: result.outcome,
-    refusal: boundedReason(result.reason) ?? 'CLAIM_DENIED',
-    transport: null,
+    refusal: boundedReason(result.reason) ?? '',
+    transport: seen.get(requestId) ?? null,
     claims: { before: journalBefore.claims.length, after: journalAfter.claims.length },
-    outcomes: {
-      before: journalBefore.outcomes.length,
-      after: journalAfter.outcomes.length,
-      recorded: journalAfter.outcomes.filter(entry => !knownOutcomes.has(entry.receiptId)).map(entry => entry.outcome),
-    },
+    outcomes: { before: journalBefore.outcomes.length, after: journalAfter.outcomes.length, recorded: journalAfter.outcomes.filter(entry => !known.has(entry.receiptId)).map(entry => entry.outcome) },
   };
 }
 
@@ -228,22 +255,16 @@ async function observeBudgetCall(input: C10WitnessInput, requestId: string, kind
  * `judgeC10` judges. The allowed call settles observed usage; the oversized call must be refused by
  * the run limiter before `fetch`.
  */
-export async function runC10Witness(input: C10WitnessInput): Promise<C10WitnessBody> {
+export async function runC10Witness(input: C10WitnessInput, budgetInput: (kind: 'absent' | 'exhausted') => Promise<C10WitnessInput> = async () => input): Promise<C10WitnessBody> {
   const observer = observeTransport(input.transport, input.journal, input.fetches);
   let allowed: C10CallFacts;
   let refused: C10CallFacts;
   let absent: C10BudgetCallFacts;
   let exhausted: C10BudgetCallFacts;
-  const budgetBounds: Bounds = {
-    maxInputTokens: input.task.budgetLimits.maxTokens + 1,
-    maxOutputTokens: 1,
-    maxBillableTokens: input.task.budgetLimits.maxTokens + 2,
-    maxCostUsd: 1,
-  };
   try {
-    absent = await observeBudgetCall(input, 'c10-budget-absent', 'absent', budgetBounds);
+    absent = await observeBudgetCall(await budgetInput('absent'), observer.seen, 'absent');
     allowed = await observeCall(input, observer.seen, 'c10-allowed', ALLOWED);
-    exhausted = await observeBudgetCall(input, 'c10-budget-exhausted', 'exhausted', budgetBounds);
+    exhausted = await observeBudgetCall(await budgetInput('exhausted'), observer.seen, 'exhausted');
     refused = await observeCall(input, observer.seen, 'c10-oversized', oversized(input.ceiling));
   } finally {
     observer.restore();
@@ -288,6 +309,25 @@ export function judgeC10(body: C10WitnessBody): string | undefined {
   if (absent.transport !== null || absent.refusal !== 'CLAIM_DENIED') return 'c10-budget-absent-not-denied';
   if (exhausted.fetchesAfter !== exhausted.fetchesBefore) return 'c10-budget-exhausted-dispatched';
   if (exhausted.transport !== null || exhausted.refusal !== 'CLAIM_DENIED') return 'c10-budget-exhausted-not-denied';
+
+  if (new Set([body.identity.taskId, absent.identity.taskId, exhausted.identity.taskId]).size !== 3) return 'c10-budget-tasks-not-distinct';
+  for (const call of [absent, exhausted]) {
+    if (call.portOutcome !== 'denied' || call.claims.before !== call.claims.after || call.outcomes.before !== call.outcomes.after || call.outcomes.recorded.length !== 0) return 'c10-budget-effects';
+    if (
+      call.configuredTokenLimit <= 0 ||
+      call.requestedBillable <= 0 ||
+      call.requestedBillable > call.configuredTokenLimit ||
+      call.requestedBillable !== call.declared.maxBillableTokens ||
+      call.declared.maxInputTokens > body.limits.perRunInputTokens ||
+      call.declared.maxOutputTokens > body.limits.perRunOutputTokens
+    )
+      return 'c10-budget-request-invalid';
+    if (computeCanonicalSha256(call.ledger.before) !== computeCanonicalSha256(call.ledger.after)) return 'c10-budget-accounting-changed';
+  }
+  if (absent.ledger.before !== null || absent.ledger.after !== null) return 'c10-budget-absent-present';
+  const ledger = exhausted.ledger.before;
+  if (!ledger || ledger.scope !== 'task' || ledger.kind !== 'tokens' || ledger.limit !== exhausted.configuredTokenLimit || ledger.consumed !== ledger.limit || ledger.reservations.length !== 0)
+    return 'c10-budget-not-exhausted';
 
   const { allowed, refused } = body.calls;
   if (allowed.requestId === refused.requestId) return 'c10-requests-not-distinct';
@@ -334,14 +374,32 @@ function parseCall(value: unknown): C10CallFacts | undefined {
 function parseBudgetCall(value: unknown): C10BudgetCallFacts | undefined {
   if (!isRaw(value) || typeof value['requestId'] !== 'string' || !SAFE_ID.test(value['requestId'])) return undefined;
   if (value['kind'] !== 'absent' && value['kind'] !== 'exhausted') return undefined;
-  if (value['transport'] !== null || typeof value['refusal'] !== 'string') return undefined;
-  if (!count(value['fetchesBefore']) || !count(value['fetchesAfter'])) return undefined;
+  if (value['transport'] !== null || value['portOutcome'] !== 'denied' || typeof value['refusal'] !== 'string') return undefined;
+  if (!count(value['fetchesBefore']) || !count(value['fetchesAfter']) || !count(value['configuredTokenLimit']) || !count(value['requestedBillable'])) return undefined;
+  const { declared, claims, outcomes, ledger, identity } = value;
+  if (!isRaw(identity) || !['taskId', 'runId', 'workspaceId'].every(key => typeof identity[key] === 'string' && SAFE_ID.test(identity[key] as string))) return undefined;
+  if (!isRaw(declared) || !count(declared['maxInputTokens']) || !count(declared['maxOutputTokens']) || !count(declared['maxBillableTokens'])) return undefined;
+  if (!isRaw(claims) || !count(claims['before']) || !count(claims['after'])) return undefined;
+  if (!isRaw(outcomes) || !count(outcomes['before']) || !count(outcomes['after']) || !Array.isArray(outcomes['recorded']) || !outcomes['recorded'].every(kind => typeof kind === 'string'))
+    return undefined;
+  if (
+    !Array.isArray(value['budgetRefs']) ||
+    value['budgetRefs'].length !== 4 ||
+    !value['budgetRefs'].every(ref => typeof ref === 'string' && SAFE_ID.test(ref)) ||
+    new Set(value['budgetRefs']).size !== 4 ||
+    typeof value['reservationRef'] !== 'string' ||
+    !SAFE_ID.test(value['reservationRef'])
+  )
+    return undefined;
+  if (!isRaw(ledger) || ![ledger['before'], ledger['after']].every(snapshot => snapshot === null || validateBudgetLedger(snapshot).ok)) return undefined;
   return value as unknown as C10BudgetCallFacts;
 }
 
 /** A retained witness is untrusted input: an unknown shape is `undefined`, never judged. */
 export function parseC10(value: unknown): C10WitnessBody | undefined {
   if (!isRaw(value) || value['schema'] !== C10_WITNESS_SCHEMA) return undefined;
+  const identity = value['identity'];
+  if (!isRaw(identity) || !['taskId', 'runId', 'workspaceId'].every(key => typeof identity[key] === 'string' && SAFE_ID.test(identity[key] as string))) return undefined;
   const { limits, calls } = value;
   if (!isRaw(limits) || !count(limits['totalModelCalls']) || !count(limits['perRunInputTokens']) || !count(limits['perRunOutputTokens'])) return undefined;
   if (!isRaw(calls)) return undefined;

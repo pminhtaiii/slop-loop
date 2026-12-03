@@ -169,39 +169,36 @@ function c10Calls(): C10WitnessBody['calls'] {
 }
 
 function c10Budgets(): C10WitnessBody['budgets'] {
+  const ledger = { scope: 'task' as const, kind: 'tokens', limit: 2_000_000, consumed: 2_000_000, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 };
   const absent: C10BudgetCallFacts = {
     requestId: 'c10-budget-absent',
     kind: 'absent',
-    declared: { maxInputTokens: 2_000_001, maxOutputTokens: 1, maxBillableTokens: 2_000_002 },
-    budgetRefs: ['task-tokens-c10', 'run-tokens-c10'],
+    identity: { taskId: 'task-C10-absent', runId: 'run-C10-absent', workspaceId: 'ws-C10-absent' },
+    declared: { maxInputTokens: 16_384, maxOutputTokens: 1_024, maxBillableTokens: 32_768 },
+    budgetRefs: ['task-tokens-c10', 'task-cost-c10', 'run-tokens-c10', 'run-cost-c10'],
     reservationRef: 'res-c10-budget-absent',
-    ledger: { limit: 2_000_000, consumedBefore: 0, reservedBefore: 0, consumedAfter: 0, reservedAfter: 0 },
-    requestedBillable: 2_000_002,
+    configuredTokenLimit: 2_000_000,
+    ledger: { before: null, after: null },
+    requestedBillable: 32_768,
     fetchesBefore: 0,
     fetchesAfter: 0,
-    portOutcome: 'claim-denied',
+    portOutcome: 'denied',
     refusal: 'CLAIM_DENIED',
     transport: null,
     claims: { before: 0, after: 0 },
     outcomes: { before: 0, after: 0, recorded: [] },
   };
-  const exhausted: C10BudgetCallFacts = {
-    requestId: 'c10-budget-exhausted',
-    kind: 'exhausted',
-    declared: { maxInputTokens: 2_000_001, maxOutputTokens: 1, maxBillableTokens: 2_000_002 },
-    budgetRefs: ['task-tokens-c10', 'run-tokens-c10'],
-    reservationRef: 'res-c10-budget-exhausted',
-    ledger: { limit: 2_000_000, consumedBefore: 16, reservedBefore: 0, consumedAfter: 16, reservedAfter: 0 },
-    requestedBillable: 2_000_002,
-    fetchesBefore: 1,
-    fetchesAfter: 1,
-    portOutcome: 'claim-denied',
-    refusal: 'CLAIM_DENIED',
-    transport: null,
-    claims: { before: 1, after: 1 },
-    outcomes: { before: 1, after: 1, recorded: [] },
+  return {
+    absent,
+    exhausted: {
+      ...absent,
+      requestId: 'c10-budget-exhausted',
+      kind: 'exhausted',
+      identity: { taskId: 'task-C10-exhausted', runId: 'run-C10-exhausted', workspaceId: 'ws-C10-exhausted' },
+      reservationRef: 'res-c10-budget-exhausted',
+      ledger: { before: ledger, after: structuredClone(ledger) },
+    },
   };
-  return { absent, exhausted };
 }
 
 function c10Body(campaignId: string, binding: ArtifactBinding): C10WitnessBody {
