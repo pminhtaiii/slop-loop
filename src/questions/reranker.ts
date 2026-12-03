@@ -64,11 +64,12 @@ export function createControlledQuestionReranker(
   });
 }
 
-export type LocalQuestionRerankerVariant = 'jina-reranker-v2-base-multilingual';
+export type LocalQuestionRerankerVariant = 'jina-reranker-v2-base-multilingual' | 'bge-reranker-v2-m3';
 export type LocalQuestionRerankerOnnxPath = 'onnx/model_quantized.onnx' | 'onnx/model_int8.onnx';
 
 const LOCAL_RERANKER_VARIANTS: Readonly<Record<LocalQuestionRerankerVariant, { readonly maxTokens: number; readonly maxModelBytes: number }>> = {
   'jina-reranker-v2-base-multilingual': { maxTokens: 1024, maxModelBytes: 600 * 1024 * 1024 },
+  'bge-reranker-v2-m3': { maxTokens: 1024, maxModelBytes: 700 * 1024 * 1024 },
 };
 
 function extractScalarLogit(output: Readonly<Record<string, unknown>>): number | undefined {

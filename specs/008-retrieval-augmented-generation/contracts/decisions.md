@@ -1,5 +1,13 @@
 # Scope and authorization decisions
 
+## 2026-12-03 — Additive BGE-Reranker-V2-M3 comparison (Configs 9–10)
+
+After reviewing the completed 8-configuration Wave 2 results on `feat/rag-reranking-and-golden-dataset` (`94f82c7811356fca268aec6b3047a068f96b53bc`), the user approved a bounded 5-step continuation at `source/controlled-test tier` without re-running Configs 1–8 or releasing default configuration selection:
+
+- **Step 1 (8-config Jina record)**: Record the complete 3-repetition empirical results for Configs 1–8 in `specs/008-retrieval-augmented-generation/checklists/retrieval-evaluation-v2-2.md` while keeping `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/matrix-e5-{small,base}.json` unaltered.
+- **Step 2 (Additive `bge-reranker-v2-m3` support)**: Extend `LocalQuestionRerankerVariant` and `LOCAL_RERANKER_VARIANTS` in `src/questions/reranker.ts` additively for `'bge-reranker-v2-m3'` (`maxTokens: 1024`, `maxModelBytes: 700 MiB`, host-pinned single quantized ONNX file `onnx/model_quantized.onnx` outside target roots) with unit test coverage and without altering Stage 1, fusion weights, `graph.ts`, or `jina-reranker-v2-base-multilingual` behavior.
+- **Steps 3–5 (2-config BGE matrix, 10-config synthesis, gated default)**: Evaluate only Configs 9 & 10 (`multilingual-e5-small` + `75:25` + `bge-reranker-v2-m3`, and `multilingual-e5-base` + `75:25` + `bge-reranker-v2-m3`, 3 repetitions) into separate output files (`matrix-bge-e5-{small,base}.json`) against unchanged Benchmark V2, Extension V2.1, and Golden Dataset inventories. Synthesize all 10 configurations in `retrieval-evaluation-v2-2.md`, keeping `Mục 5` default configuration implementation, `T017–T018`, `G-LIVE`, `G-QUALITY`, durable sessions, and protected-branch merges separately gated pending explicit user approval.
+
 ## 2026-12-02 — Wave 2 retrieval upgrade (cross-encoder reranking, fusion weights, `graph.ts` lexical forwarding, Golden Dataset)
 
 After merging Wave 1 (`00980e19`, PR `#345`), the user explicitly authorized branch `feat/rag-reranking-and-golden-dataset` from `development` (`00980e19`) to design, implement, and benchmark the second UC-02 retrieval upgrade at `source/controlled-test tier`, keeping production default selection (`Mục 5`) gated until experimental review and separate user approval:

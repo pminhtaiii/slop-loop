@@ -206,6 +206,10 @@ test('sigmoidScore and createControlledQuestionReranker normalize logits and enf
 
   await assert.rejects(() => loadLocalQuestionReranker('relative/dir', 'a'.repeat(64)));
   await assert.rejects(() => loadLocalQuestionReranker('/tmp/missing-reranker-dir', 'bad-digest'));
+  await assert.rejects(() => loadLocalQuestionReranker('relative/bge-dir', 'a'.repeat(64), 'bge-reranker-v2-m3'));
+  await assert.rejects(() => loadLocalQuestionReranker('/tmp/missing-bge-dir', 'bad-digest', 'bge-reranker-v2-m3'));
+  await assert.rejects(() => loadLocalQuestionReranker('/tmp/missing-bge-dir', 'a'.repeat(64), 'bge-reranker-v2-m3', 'onnx/invalid.onnx' as never));
+  await assert.rejects(() => loadLocalQuestionReranker('/tmp/missing-bge-dir', 'a'.repeat(64), 'bge-reranker-v2-m3', 'onnx/model_quantized.onnx'));
 });
 
 test('validateFusionWeights and rankQuestionChunks support 75:25 vs 70:30 fusion weights', () => {
