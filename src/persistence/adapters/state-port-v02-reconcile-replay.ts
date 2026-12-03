@@ -17,12 +17,13 @@ import type {
 } from '../../contracts/foundation/uc03.ts';
 import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { isSafeStorageId } from '../store.ts';
-import { hasLaunchProof, type StatePortStore } from './state-port-v02-storage.ts';
+import { hasLaunchProof, isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, SettlementBindingV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, safeRef, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import { observedCommandAccountingMatches, replaceLedgers } from './state-port-v02-ledgers.ts';
 import { expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers, resolvePatchSettlement } from './state-port-v02-reconcile-predecessor.ts';
+import { isPartialReplayReady, replayPredecessorLinked } from './state-port-v02-outcome-replay.ts';
 
 export function reconciliationContext(
   claim: StoredClaimV02,
@@ -148,7 +149,7 @@ async function loadReplayState(
     claim.attemptId !== snapshot.attemptId ||
     !attempt ||
     attempt.receipt.attemptId !== snapshot.attemptId ||
-    attempt.outcomeReceiptId !== predecessor.receiptId ||
+    !(await replayPredecessorLinked(store, taskId, snapshot.claimId, attempt, predecessor.receiptId)) ||
     !task
   )
     return conflict;
@@ -176,20 +177,6 @@ function isCompletedReplay(claim: StoredClaimV02, attempt: StoredAttemptV02, con
   );
 }
 
-function isPartialReplayReady(
-  claim: StoredClaimV02,
-  attempt: StoredAttemptV02,
-  control: ControlRecordV02,
-  snapshot: AttemptReconciliationReceiptV02,
-  baseStatus: 'observed-unsettled' | 'uncertain',
-  requireSettlementResult: boolean,
-): boolean {
-  const partialStatusesValid =
-    (claim.status === baseStatus && claim.settlement === undefined && (attempt.status === baseStatus || attempt.status === 'settled')) ||
-    (claim.status === 'settled' && claim.settlement !== undefined && (!requireSettlementResult || claim.settlementResult !== undefined) && attempt.status === 'settled');
-  return partialStatusesValid && control.epoch === claim.receipt.epoch && control.controlVersion === snapshot.expectedCurrentControlVersion && control.activeClaimId === snapshot.claimId;
-}
-
 async function finishPartialReplay(
   store: StatePortStore,
   taskId: string,
@@ -199,17 +186,28 @@ async function finishPartialReplay(
   control: ControlRecordV02,
   snapshot: AttemptReconciliationReceiptV02,
   expectedSettlement: SettlementBindingV02,
+  predecessor: AttemptOutcomeReceiptV02,
   settlementResult?: { readonly outcome: 'settled'; readonly receiptId: string },
   plan?: PatchInvalidationPlan,
 ): Promise<void> {
   if (plan) await plan.commit();
   if (nextTask) await store.writeTask(taskId, nextTask);
-  if (attempt.status !== 'settled') {
-    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), { ...attempt, status: 'settled' } satisfies StoredAttemptV02);
+  const df = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
+  const lf = hasLaunchProof(claim, attempt, predecessor) ? { possibleLaunch: true as const } : {};
+  if (attempt.status !== 'settled' || attempt.outcomeReceiptId !== predecessor.receiptId) {
+    await store.writeJson(store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`), {
+      ...attempt,
+      ...df,
+      ...lf,
+      outcomeReceiptId: predecessor.receiptId,
+      status: 'settled',
+    } satisfies StoredAttemptV02);
   }
   if (claim.status !== 'settled' || !claim.settlement || claim.pendingSettlement !== undefined || (settlementResult && !claim.settlementResult)) {
     await store.writeClaim(taskId, {
       ...clearPendingSettlement(claim),
+      ...df,
+      ...lf,
       status: 'settled',
       ...(settlementResult ? { settlementResult } : {}),
       settlement: expectedSettlement,
@@ -236,7 +234,7 @@ export async function replayObservedOutcome(
   const expectedResult = { outcome: 'settled' as const, receiptId: predecessor.receiptId };
   if (claim.settlementResult !== undefined && !equal(claim.settlementResult, expectedResult)) return conflict;
   if (isCompletedReplay(claim, attempt, control, snapshot, true)) return { outcome: 'settled', receiptId: snapshot.reconciliationId };
-  if (!isPartialReplayReady(claim, attempt, control, snapshot, 'observed-unsettled', true)) return conflict;
+  if (!isPartialReplayReady(claim, attempt, control, snapshot.expectedCurrentControlVersion, snapshot.claimId, expectedSettlement, 'observed-unsettled', true)) return conflict;
 
   const postBeginLedgers = expectedPostBeginLedgers(claim);
   if (!postBeginLedgers) return conflict;
@@ -278,7 +276,7 @@ export async function replayObservedOutcome(
     return conflict;
   }
 
-  await finishPartialReplay(store, taskId, nextTask, claim, attempt, control, snapshot, expectedSettlement, expectedResult, plan);
+  await finishPartialReplay(store, taskId, nextTask, claim, attempt, control, snapshot, expectedSettlement, predecessor, expectedResult, plan);
   return { outcome: 'settled', receiptId: snapshot.reconciliationId };
 }
 
@@ -308,7 +306,7 @@ export async function replayUncertainOutcome(
     }
     return { outcome: 'settled', receiptId: snapshot.reconciliationId, observedRevisionDigest: evidence.observedRevisionDigest };
   }
-  if (!isPartialReplayReady(claim, attempt, control, snapshot, 'uncertain', false)) return conflict;
+  if (!isPartialReplayReady(claim, attempt, control, snapshot.expectedCurrentControlVersion, snapshot.claimId, expectedSettlement, 'uncertain', false)) return conflict;
 
   const evidence = disposition === 'observed-and-accounted' ? await store.readRecovery(taskId, predecessor.receiptId) : null;
   const fence = await store.readFence(taskId, claim.receipt.claimId);
@@ -375,6 +373,6 @@ export async function replayUncertainOutcome(
   }
 
   const taskWrite = nextTask ?? (staged.size ? replaceLedgers(task, staged) : undefined);
-  await finishPartialReplay(store, taskId, taskWrite, claim, attempt, control, snapshot, expectedSettlement, undefined, plan);
+  await finishPartialReplay(store, taskId, taskWrite, claim, attempt, control, snapshot, expectedSettlement, predecessor, undefined, plan);
   return { outcome: 'settled', receiptId: snapshot.reconciliationId, ...(returnRevision && settledRevision ? { observedRevisionDigest: settledRevision } : {}) };
 }

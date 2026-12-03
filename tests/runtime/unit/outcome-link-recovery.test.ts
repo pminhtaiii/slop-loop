@@ -1,0 +1,675 @@
+/**
+ * Regression suite for P-002 (OUTCOME-LINK, RECOVERY-COMPAT):
+ * fresh-receiver discovery/recovery and exact recordOutcome replay when outcome link writes fail.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import test from 'node:test';
+import { computeAttemptOutcomeDigest, computeCanonicalSha256, type RepositoryAdmissionContextV02, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { buildPossibleLaunchEvidenceRef } from '../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
+import {
+  DockerWorkspaceManager,
+  type CanonicalRepositorySnapshot,
+  type ContainerExecutionOutput,
+  type DockerContainerPlan,
+  type DockerLifecycleController,
+  type DockerProfile,
+  type MaterializeViewParams,
+} from '../../../src/foundation/docker-workspace.ts';
+import { admissionCommandView } from '../../../src/foundation/repository-admission.ts';
+import {
+  ControlledRepositoryTools,
+  type ExecutionGuardReadCapability,
+  type GuardedReadOperation,
+  type RepositoryReadLimits,
+  type TrustedFilesystemPort,
+} from '../../../src/foundation/repository-tools.ts';
+import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import {
+  createTestAdmissionTaskStateV02,
+  createTestDiagnosticPatchAdmissionContextV02,
+  createTestExecutorIdentityV02,
+  createTestObservedReconciliationReceiptV02,
+  createTestProviderAdmissionContextV02,
+  createTestProviderOutcomeReceiptV02,
+  createTestProviderRequest,
+  createTestReconciliationValidationContextV02,
+  createTestRepositoryAdmissionContextV02,
+  createTestRepositoryCommandAdmissionContextV02,
+  createTestRepositoryOutcomeReceiptV02,
+  createTestUncertainReconciliationReceiptV02,
+} from '../support/uc03/state-fixtures.ts';
+
+const REV_R0 = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const defaultLimits: RepositoryReadLimits = { maxExcerptBytes: 4096, maxResultCount: 50 };
+
+class MinimalGuard implements ExecutionGuardReadCapability {
+  readonly provenance = 'mock' as const;
+  readonly capabilityId = 'cap-outcome-link';
+  readonly taskId: string;
+  readonly workspaceId: string;
+  constructor(taskId: string, workspaceId: string) {
+    this.taskId = taskId;
+    this.workspaceId = workspaceId;
+  }
+  async mediateRead<T>(operation: GuardedReadOperation<T>): Promise<T> {
+    return await operation.execute();
+  }
+}
+
+class MinimalFsPort implements TrustedFilesystemPort {
+  readonly provenance = 'mock' as const;
+  async getCurrentRevisionDigest(): Promise<string> {
+    return REV_R0;
+  }
+  async stat(): Promise<never> {
+    throw new Error('not implemented');
+  }
+  async lstat(): Promise<never> {
+    throw new Error('not implemented');
+  }
+  async realpath(): Promise<never> {
+    throw new Error('not implemented');
+  }
+  async readDir(): Promise<never> {
+    throw new Error('not implemented');
+  }
+  async readTextFile(): Promise<never> {
+    throw new Error('not implemented');
+  }
+}
+
+class StubDockerController implements DockerLifecycleController {
+  readonly provenance = 'mock' as const;
+  private readonly volumes = new Set<string>();
+  async createVolume(id: string): Promise<void> {
+    this.volumes.add(id);
+  }
+  async hasVolume(id: string): Promise<boolean> {
+    return this.volumes.has(id);
+  }
+  async removeVolume(id: string): Promise<void> {
+    this.volumes.delete(id);
+  }
+  async getCanonicalSnapshot(): Promise<CanonicalRepositorySnapshot> {
+    return {
+      canonicalRevisionDigest: REV_R0,
+      entries: [{ path: 'src/app.py', kind: 'regular', content: 'x = 1\n', digest: `sha256:${createHash('sha256').update('x = 1\n', 'utf8').digest('hex')}` }],
+    };
+  }
+  async materializeView(params: MaterializeViewParams): Promise<void> {
+    void params;
+  }
+  async executeContainer(plan: DockerContainerPlan): Promise<ContainerExecutionOutput> {
+    void plan;
+    return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 5, timedOut: false };
+  }
+}
+
+const testProfile: DockerProfile = {
+  profileId: 'profile-uc03-test',
+  image: 'ghcr.io/test:0.1',
+  imageDigest: REV_R0,
+  user: '1000:1000',
+  readOnlyRootFilesystem: true,
+  network: 'none',
+  limits: { timeoutMs: 30_000, maxMemoryBytes: 2_147_483_648, maxCpuCores: 2, maxPids: 256 },
+  mounts: [],
+};
+
+type LinkFaultStage = 'none' | 'attempt' | 'claim' | 'control';
+
+class LinkFaultStore extends StatePortStore {
+  armed: LinkFaultStage = 'none';
+  writes = 0;
+  outcomeSeen = false;
+  lockedCalls = 0;
+  attemptReads = 0;
+  controlReads = 0;
+
+  override async locked<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    this.lockedCalls += 1;
+    return await super.locked(taskId, operation);
+  }
+
+  override async readAttempt(taskId: string, attemptId: string) {
+    this.attemptReads += 1;
+    return await super.readAttempt(taskId, attemptId);
+  }
+
+  override async readControl(taskId: string, fallback: ControlRecordV02) {
+    this.controlReads += 1;
+    return await super.readControl(taskId, fallback);
+  }
+
+  override async writeJson(path: string, value: unknown): Promise<void> {
+    const name = basename(path);
+    if (name.startsWith('outcome-')) {
+      this.outcomeSeen = true;
+    } else if (this.armed === 'attempt' && this.outcomeSeen && name.startsWith('attempt-')) {
+      this.armed = 'none';
+      throw new Error('INJECTED_LINK_ATTEMPT_FAULT');
+    }
+    this.writes += 1;
+    await super.writeJson(path, value);
+  }
+
+  override async writeClaim(taskId: string, claim: StoredClaimV02): Promise<void> {
+    if (this.armed === 'claim' && this.outcomeSeen && (claim.status === 'settled' || claim.status === 'uncertain' || claim.status === 'observed-unsettled')) {
+      this.armed = 'none';
+      throw new Error('INJECTED_LINK_CLAIM_FAULT');
+    }
+    this.writes += 1;
+    await super.writeClaim(taskId, claim);
+  }
+
+  override async writeControl(taskId: string, control: ControlRecordV02): Promise<void> {
+    if (this.armed === 'control' && this.outcomeSeen) {
+      this.armed = 'none';
+      throw new Error('INJECTED_LINK_CONTROL_FAULT');
+    }
+    this.writes += 1;
+    await super.writeControl(taskId, control);
+  }
+}
+
+async function setupWorkspaceAndCommandContext(taskId: string, workspaceId: string) {
+  const base = createTestRepositoryCommandAdmissionContextV02({ taskId, workspaceId });
+  const baseTask = createTestAdmissionTaskStateV02(base);
+  const task: TaskState = {
+    ...baseTask,
+    budgetLedgers: [...(baseTask.budgetLedgers ?? []), { scope: 'task', kind: 'timeoutMs', limit: 60_000, consumed: 0, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 }],
+  };
+  const manager = new DockerWorkspaceManager({ controller: new StubDockerController() });
+  await manager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: REV_R0, profile: testProfile });
+  const { view } = await manager.admitMeasuredCommandView({ workspaceId, expectedRevisionDigest: base.canonicalRevision });
+  const issued = await manager.admitMeasuredCommandView({
+    workspaceId,
+    expectedRevisionDigest: base.canonicalRevision,
+    trustedIsolationProfileRef: base.executionProfileId,
+    ownerView: {
+      canonicalRevision: view.canonicalRevisionDigest,
+      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+      scratchIdentity: view.scratchIdentity,
+      admittedFiles: view.admittedFiles,
+      mountedReadOnly: true,
+      isolationProfileRef: base.executionProfileId,
+    },
+  });
+  assert.ok(issued.measured);
+  return {
+    ctx: { ...base, commandView: admissionCommandView(issued.view, issued.measured) } as RepositoryAdmissionContextV02,
+    task,
+    manager,
+    profile: {
+      isolationProfileRef: base.executionProfileId,
+      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+      scratchIdentity: view.scratchIdentity,
+      commandBounds: { timeoutMs: 30_000, maxOutputBytes: 1_048_576, maxCpuSeconds: 120, maxMemoryBytes: 536_870_912, maxProcessCount: 64 },
+      patchBounds: { maxPatchBytes: 4096, maxChangedPaths: 5 },
+    },
+  };
+}
+
+function attachFaultStore(port: DurableStatePortV02, store: LinkFaultStore) {
+  (port as unknown as { statePort: StatePortStore }).statePort = store;
+}
+
+function makeFreshPort(
+  store: DurableStore,
+  ctx: { taskId: string; expectedControlVersion: number; expectedEpoch: number; policyAuthorityRef: ControlRecordV02['activeAuthorityRef'] },
+  executionProfile?: unknown,
+) {
+  return new DurableStatePortV02({
+    store,
+    initialControl: {
+      controlVersion: ctx.expectedControlVersion,
+      epoch: ctx.expectedEpoch,
+      activeAuthorityRef: ctx.policyAuthorityRef,
+    },
+    ...(executionProfile ? { executionProfile: executionProfile as never } : {}),
+  });
+}
+
+function makeFence(
+  claim: { claimId: string; claimDigest: string; taskId: string },
+  executor: ReturnType<typeof createTestExecutorIdentityV02>,
+  holdRef: string,
+  controlVersion: number,
+  epoch: number,
+): FenceProofV02 {
+  const generation = executor.fencingGeneration + 1;
+  return {
+    claimId: claim.claimId,
+    claimDigest: claim.claimDigest,
+    taskId: claim.taskId,
+    recipientIdentity: structuredClone(executor),
+    fencedExecutorIdentity: { ...structuredClone(executor), fencingGeneration: generation },
+    fencingGeneration: generation,
+    proofRef: { reference: `fence-${claim.claimId}`, digest: computeCanonicalSha256({ claimId: claim.claimId, recipient: executor, generation, holdRef }) },
+    adapterEvidenceRefs: [{ reference: `adapter-fence-${claim.claimId}`, digest: computeCanonicalSha256({ recipient: executor, generation, holdRef }) }],
+    holdRef,
+    controlVersion,
+    epoch,
+  };
+}
+
+test('OUTCOME-LINK: healthy attempting and dispatched attempts with no outcome return null in 1 stability check without locking', async t => {
+  for (const confirmDispatch of [false, true]) {
+    const dir = mkdtempSync(join(tmpdir(), `uc03-healthy-no-spin-${confirmDispatch}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const ctx = createTestRepositoryAdmissionContextV02();
+    const port = makeFreshPort(store, ctx);
+    await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+    const claim = await port.claim(ctx);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+    const attempt = await port.beginAttempt(claim.claimId, executor);
+    if (confirmDispatch) {
+      assert.equal(
+        (
+          await port.confirmDispatch({
+            claimId: claim.claimId,
+            attemptId: attempt.attemptId,
+            payloadDigest: executor.payloadDigest,
+            expectedControlVersion: attempt.postBeginControlVersion,
+            expectedEpoch: attempt.epoch,
+          })
+        ).outcome,
+        'dispatched',
+      );
+    }
+
+    const freshPort = makeFreshPort(store, ctx);
+    const spyStore = new LinkFaultStore(store, ctx.taskId);
+    attachFaultStore(freshPort, spyStore);
+
+    const open = await freshPort.readOpenOutcome(attempt.attemptId);
+    assert.equal(open, null);
+    assert.equal(spyStore.lockedCalls, 0, 'readOpenOutcome must remain lock-free');
+    assert.equal(spyStore.attemptReads <= 2, true, `healthy chain must not spin on 16 passes (got ${spyStore.attemptReads} reads)`);
+  }
+});
+
+test('P-002 OUTCOME-LINK: observed patch outcome failing at attempt/claim/control is discoverable & recoverable by fresh receiver and by recordOutcome replay', async t => {
+  for (const mode of ['fresh-receiver', 'replay'] as const) {
+    for (const diagnostic of [false, true]) {
+      for (const stage of ['attempt', 'claim', 'control'] as const) {
+        const dir = mkdtempSync(join(tmpdir(), `uc03-p002-obs-patch-${mode}-${diagnostic ? 'diag' : 'rep'}-${stage}-`));
+        t.after(() => rmSync(dir, { recursive: true, force: true }));
+        const store = new DurableStore(dir);
+        await store.init();
+        const ctx = diagnostic ? createTestDiagnosticPatchAdmissionContextV02() : createTestRepositoryAdmissionContextV02();
+        const faultStore = new LinkFaultStore(store, ctx.taskId);
+        const port = makeFreshPort(store, ctx);
+        attachFaultStore(port, faultStore);
+
+        await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+        const claim = await port.claim(ctx);
+        const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+        const attempt = await port.beginAttempt(claim.claimId, executor);
+        const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+
+        faultStore.armed = stage;
+        await assert.rejects(port.recordOutcome(outcome), new RegExp(`INJECTED_LINK_${stage.toUpperCase()}_FAULT`));
+        const taskAfterWrite = await port.loadTask(ctx.taskId);
+        assert.ok(taskAfterWrite);
+
+        const freshPort = makeFreshPort(store, ctx);
+        const open = await freshPort.readOpenOutcome(attempt.attemptId);
+        assert.ok(open, `${stage}: fresh receiver must discover persisted observed outcome`);
+        assert.equal(open.status, 'observed-unsettled');
+        assert.equal(open.outcome.receiptId, outcome.receiptId);
+
+        if (mode === 'replay') {
+          const replay = await freshPort.recordOutcome(outcome);
+          assert.deepEqual(replay, { outcome: 'settled', receiptId: outcome.receiptId });
+          const finalTask = await freshPort.loadTask(ctx.taskId);
+          assert.deepEqual(finalTask, taskAfterWrite, 'replay must not double-bump task');
+          assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+          assert.equal(await freshPort.readOpenOutcome(attempt.attemptId), null);
+          assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+        } else {
+          const manager = new DockerWorkspaceManager({ controller: new StubDockerController() });
+          await manager.createWorkspace({ taskId: ctx.taskId, workspaceId: ctx.workspaceId, initialRevisionDigest: REV_R0, profile: testProfile });
+          const mirrored: string[] = [];
+          const freshTools = new ControlledRepositoryTools({
+            guardCapability: new MinimalGuard(ctx.taskId, ctx.workspaceId),
+            fsPort: new MinimalFsPort(),
+            limits: defaultLimits,
+            statePort: freshPort,
+            workspaceManager: manager,
+            onSettledPatch: async rev => {
+              mirrored.push(rev);
+            },
+            patchReceiver: async () => {
+              throw new Error('patchReceiver must not re-run during recovery');
+            },
+            patchRecoveryHandoff: {
+              async prepare(input) {
+                const receipt = createTestObservedReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission);
+                return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+              },
+            },
+          });
+
+          const recovered = await freshTools.recoverPatchOutcome(attempt.attemptId);
+          assert.equal(recovered.outcome, 'settled');
+          assert.deepEqual(mirrored, [outcome.observedResultRevisionDigest]);
+          assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+          assert.deepEqual(await freshPort.loadTask(ctx.taskId), taskAfterWrite, 'recovery must not double-bump task');
+          assert.equal(await freshPort.readOpenOutcome(attempt.attemptId), null);
+          const storedAttempt = await new StatePortStore(store).readAttempt(ctx.taskId, attempt.attemptId);
+          assert.equal(storedAttempt?.status, 'settled');
+          assert.equal(storedAttempt?.outcomeReceiptId, outcome.receiptId);
+        }
+      }
+    }
+  }
+});
+
+test('P-002 OUTCOME-LINK: observed run_command and provider-request failing after outcome write recover without double charges', async t => {
+  // 1. run_command via fresh ControlledRepositoryTools.recoverCommandOutcome AND recordOutcome replay
+  for (const mode of ['fresh-receiver', 'replay'] as const) {
+    for (const stage of ['attempt', 'claim', 'control'] as const) {
+      const dir = mkdtempSync(join(tmpdir(), `uc03-p002-obs-cmd-${mode}-${stage}-`));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const store = new DurableStore(dir);
+      await store.init();
+      const { ctx, task, manager, profile } = await setupWorkspaceAndCommandContext(`task-cmd-${mode}-${stage}`, `ws-cmd-${mode}-${stage}`);
+      const faultStore = new LinkFaultStore(store, ctx.taskId);
+      const port = makeFreshPort(store, ctx, profile);
+      attachFaultStore(port, faultStore);
+
+      await port.transition(task, 0);
+      const claim = await port.claim(ctx);
+      assert.notEqual(claim.claimId, '');
+      const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+      assert.notEqual(attempt.attemptId, '');
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+
+      faultStore.armed = stage;
+      await assert.rejects(port.recordOutcome(outcome), new RegExp(`INJECTED_LINK_${stage.toUpperCase()}_FAULT`));
+      const settledLedgersTask = await port.loadTask(ctx.taskId);
+      assert.ok(settledLedgersTask);
+
+      const freshPort = makeFreshPort(store, ctx, profile);
+      const open = await freshPort.readOpenOutcome(attempt.attemptId);
+      assert.equal(open?.status, 'observed-unsettled');
+
+      if (mode === 'replay') {
+        assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+        assert.deepEqual(await freshPort.loadTask(ctx.taskId), settledLedgersTask);
+        assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+        assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+      } else {
+        const freshTools = new ControlledRepositoryTools({
+          guardCapability: new MinimalGuard(ctx.taskId, ctx.workspaceId),
+          fsPort: new MinimalFsPort(),
+          limits: defaultLimits,
+          statePort: freshPort,
+          workspaceManager: manager,
+          patchRecoveryHandoff: {
+            async prepare(input) {
+              const receipt = createTestObservedReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission);
+              return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+            },
+          },
+        });
+        assert.equal((await freshTools.recoverCommandOutcome(attempt.attemptId)).outcome, 'settled');
+        assert.deepEqual(await freshPort.loadTask(ctx.taskId), settledLedgersTask, 'no double ledger charge on recovery');
+        assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+        assert.equal(await freshPort.readOpenOutcome(attempt.attemptId), null);
+      }
+    }
+  }
+
+  // 2. provider-request observed outcome failing at attempt/claim/control
+  for (const stage of ['attempt', 'claim', 'control'] as const) {
+    const dir = mkdtempSync(join(tmpdir(), `uc03-p002-obs-prov-${stage}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const req = createTestProviderRequest({ maxInputTokens: 500, maxOutputTokens: 200, maxBillableTokens: 700, maxCostUsd: 2 });
+    const ctx = createTestProviderAdmissionContextV02({ providerRequest: req });
+    const provAuthority = {
+      policyId: ctx.providerIdentity.pricingPolicyId,
+      policyVersion: ctx.providerIdentity.pricingPolicyVersion,
+      configId: ctx.providerIdentity.configId,
+      configVersion: ctx.providerIdentity.configVersion,
+      issuerKeyRef: ctx.providerIdentity.issuerKeyRef,
+      decisionAuthorityGeneration: ctx.providerIdentity.decisionAuthorityGeneration,
+    };
+    const provPortCtx = { taskId: ctx.taskId, expectedControlVersion: ctx.expectedControlVersion, expectedEpoch: ctx.expectedEpoch, policyAuthorityRef: provAuthority };
+    const faultStore = new LinkFaultStore(store, ctx.taskId);
+    const port = makeFreshPort(store, provPortCtx);
+    attachFaultStore(port, faultStore);
+
+    await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+    const claim = await port.claim(ctx);
+    assert.notEqual(claim.claimId, '');
+    const executor = createTestExecutorIdentityV02({
+      payloadDigest: ctx.requestContentDigest,
+    });
+    const attempt = await port.beginAttempt(claim.claimId, executor);
+    assert.notEqual(attempt.attemptId, '');
+    const outcome = createTestProviderOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'observed' });
+
+    faultStore.armed = stage;
+    await assert.rejects(port.recordOutcome(outcome), new RegExp(`INJECTED_LINK_${stage.toUpperCase()}_FAULT`));
+    const settledLedgersTask = await port.loadTask(ctx.taskId);
+    assert.ok(settledLedgersTask);
+    assert.equal(settledLedgersTask.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens')?.consumed, 120);
+
+    const freshPort = makeFreshPort(store, provPortCtx);
+    const open = await freshPort.readOpenOutcome(attempt.attemptId);
+    assert.equal(open?.status, 'observed-unsettled');
+    assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+    assert.deepEqual(await freshPort.loadTask(ctx.taskId), settledLedgersTask, 'replay must not double-charge tokens or cost');
+    assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+    assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+  }
+});
+
+test('P-002 OUTCOME-LINK: uncertain outcomes failing after outcome write discover/recover cleanly and preserve possible-launch/dispatchConfirmed guards', async t => {
+  // 1. Fresh-receiver uncertain command recovery after attempt/claim write fault + recordOutcome replay
+  for (const mode of ['fresh-receiver', 'replay'] as const) {
+    for (const stage of ['attempt', 'claim'] as const) {
+      const dir = mkdtempSync(join(tmpdir(), `uc03-p002-unc-cmd-${mode}-${stage}-`));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      const store = new DurableStore(dir);
+      await store.init();
+      const { ctx, task, manager, profile } = await setupWorkspaceAndCommandContext(`task-unc-${mode}-${stage}`, `ws-unc-${mode}-${stage}`);
+      const faultStore = new LinkFaultStore(store, ctx.taskId);
+      const port = makeFreshPort(store, ctx, profile);
+      attachFaultStore(port, faultStore);
+
+      await port.transition(task, 0);
+      const claim = await port.claim(ctx);
+      assert.notEqual(claim.claimId, '');
+      const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+      const attempt = await port.beginAttempt(claim.claimId, executor);
+      assert.notEqual(attempt.attemptId, '');
+      assert.equal(
+        (
+          await port.confirmDispatch({
+            claimId: claim.claimId,
+            attemptId: attempt.attemptId,
+            payloadDigest: executor.payloadDigest,
+            expectedControlVersion: attempt.postBeginControlVersion,
+            expectedEpoch: attempt.epoch,
+          })
+        ).outcome,
+        'dispatched',
+      );
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+
+      faultStore.armed = stage;
+      await assert.rejects(port.recordOutcome(outcome), new RegExp(`INJECTED_LINK_${stage.toUpperCase()}_FAULT`));
+
+      const freshPort = makeFreshPort(store, ctx, profile);
+      const open = await freshPort.readOpenOutcome(attempt.attemptId);
+      assert.ok(open, `${stage}: fresh receiver must discover persisted uncertain outcome even while claim/attempt status is dispatched/attempting`);
+      assert.equal(open.status, 'uncertain');
+      assert.equal(open.outcome.receiptId, outcome.receiptId);
+
+      if (mode === 'replay') {
+        assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
+        const raw = new StatePortStore(store);
+        const storedAttempt = await raw.readAttempt(ctx.taskId, attempt.attemptId);
+        const storedClaim = await raw.readClaim(ctx.taskId, claim.claimId);
+        assert.equal(storedAttempt?.status, 'uncertain');
+        assert.equal(storedAttempt?.outcomeReceiptId, outcome.receiptId);
+        assert.equal(storedAttempt?.dispatchConfirmed, true);
+        assert.equal(storedClaim?.status, 'uncertain');
+        assert.equal(storedClaim?.dispatchConfirmed, true);
+        assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+      } else {
+        assert.equal(await freshPort.setTaskControl(ctx.taskId, 'paused', `hold-unc-${stage}`), true);
+        const ctrlAfterPause = freshPort.readControlHead(ctx.taskId);
+        assert.ok(ctrlAfterPause);
+        const raw = new StatePortStore(store);
+        const fence = makeFence(claim, executor, `hold-unc-${stage}`, ctrlAfterPause.controlVersion + 1, ctrlAfterPause.epoch);
+        await raw.writeJson(raw.statePath(ctx.taskId, `fence-${claim.claimId}.json`), fence);
+        await raw.writeControl(ctx.taskId, { ...ctrlAfterPause, controlVersion: fence.controlVersion });
+
+        // Launch was confirmed (dispatchConfirmed/dispatched): proven-not-dispatched MUST be refused!
+        const forbiddenProvenNotDispatched = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+          disposition: 'proven-not-dispatched',
+          fencedRecipientIdentity: fence.recipientIdentity,
+          fencingGeneration: fence.fencingGeneration,
+          fencingProof: fence.proofRef,
+          adapterEvidenceRefs: fence.adapterEvidenceRefs,
+          evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+          expectedCurrentTaskStateVersion: task.stateVersion,
+          expectedCurrentControlVersion: fence.controlVersion,
+        });
+        assert.equal((await freshPort.reconcileUncertain(forbiddenProvenNotDispatched)).outcome, 'conflict');
+
+        // observed-and-accounted recovers cleanly via ControlledRepositoryTools.recoverCommandOutcome
+        const evidence: RecoveryEvidenceV02 = {
+          predecessorReceiptId: outcome.receiptId,
+          effectEvidenceRef: { reference: 'eff-cmd-1', digest: computeCanonicalSha256('eff-cmd-1') },
+          accountingEvidenceRefs: [{ reference: 'acct-cmd-1', digest: computeCanonicalSha256('acct-cmd-1') }],
+        };
+        await raw.writeJson(raw.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`), evidence);
+
+        const freshTools = new ControlledRepositoryTools({
+          guardCapability: new MinimalGuard(ctx.taskId, ctx.workspaceId),
+          fsPort: new MinimalFsPort(),
+          limits: defaultLimits,
+          statePort: freshPort,
+          workspaceManager: manager,
+          patchRecoveryHandoff: {
+            async prepare(input) {
+              const currentTask = await freshPort.loadTask(ctx.taskId);
+              const receipt = createTestUncertainReconciliationReceiptV02(input.outcome, input.claim, input.attempt, input.admission, {
+                disposition: 'observed-and-accounted',
+                effectEvidenceRef: evidence.effectEvidenceRef,
+                accountingEvidenceRefs: evidence.accountingEvidenceRefs,
+                evidenceRefs: [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs],
+                expectedCurrentTaskStateVersion: currentTask?.stateVersion ?? input.attempt.postBeginTaskStateVersion,
+                expectedCurrentControlVersion: freshPort.readControlHead(ctx.taskId)?.controlVersion ?? fence.controlVersion,
+              });
+              return { receipt, validationContext: createTestReconciliationValidationContextV02(receipt, input.outcome, input.claim, input.attempt, input.admission) };
+            },
+          },
+        });
+        assert.equal((await freshTools.recoverCommandOutcome(attempt.attemptId)).outcome, 'settled');
+        assert.equal(freshPort.readControlHead(ctx.taskId)?.activeClaimId, null);
+        assert.equal(await freshPort.readOpenOutcome(attempt.attemptId), null);
+        const settledClaim = await raw.readClaim(ctx.taskId, claim.claimId);
+        const settledAttempt = await raw.readAttempt(ctx.taskId, attempt.attemptId);
+        assert.equal(settledClaim?.dispatchConfirmed, true);
+        assert.equal(settledAttempt?.status, 'settled');
+        assert.equal(settledAttempt?.outcomeReceiptId, outcome.receiptId);
+      }
+    }
+  }
+
+  // 2. Provider uncertain outcome with possible-launch evidence after attempt/claim link write fault preserves possibleLaunch guard
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'uc03-p002-unc-prov-launch-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new DurableStore(dir);
+    await store.init();
+    const req = createTestProviderRequest({ maxInputTokens: 400, maxOutputTokens: 200, maxBillableTokens: 600, maxCostUsd: 2 });
+    const ctx = createTestProviderAdmissionContextV02({ providerRequest: req });
+    const provAuthority = {
+      policyId: ctx.providerIdentity.pricingPolicyId,
+      policyVersion: ctx.providerIdentity.pricingPolicyVersion,
+      configId: ctx.providerIdentity.configId,
+      configVersion: ctx.providerIdentity.configVersion,
+      issuerKeyRef: ctx.providerIdentity.issuerKeyRef,
+      decisionAuthorityGeneration: ctx.providerIdentity.decisionAuthorityGeneration,
+    };
+    const provPortCtx = { taskId: ctx.taskId, expectedControlVersion: ctx.expectedControlVersion, expectedEpoch: ctx.expectedEpoch, policyAuthorityRef: provAuthority };
+    const faultStore = new LinkFaultStore(store, ctx.taskId);
+    const port = makeFreshPort(store, provPortCtx);
+    attachFaultStore(port, faultStore);
+
+    await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+    const claim = await port.claim(ctx);
+    assert.notEqual(claim.claimId, '');
+    const executor = createTestExecutorIdentityV02({
+      payloadDigest: ctx.requestContentDigest,
+    });
+    const attempt = await port.beginAttempt(claim.claimId, executor);
+    assert.notEqual(attempt.attemptId, '');
+    const rawOutcome = createTestProviderOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+    const launchRef = buildPossibleLaunchEvidenceRef(ctx, claim, attempt);
+    const launchUnsigned = {
+      ...rawOutcome,
+      evidenceRefs: [...rawOutcome.evidenceRefs, launchRef],
+    };
+    const outcome = { ...launchUnsigned, receiptDigest: computeAttemptOutcomeDigest(launchUnsigned) };
+
+    faultStore.armed = 'attempt';
+    await assert.rejects(port.recordOutcome(outcome), /INJECTED_LINK_ATTEMPT_FAULT/);
+
+    const freshPort = makeFreshPort(store, provPortCtx);
+    const open = await freshPort.readOpenOutcome(attempt.attemptId);
+    assert.equal(open?.status, 'uncertain');
+    assert.deepEqual(await freshPort.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
+    const raw = new StatePortStore(store);
+    const storedClaim = await raw.readClaim(ctx.taskId, claim.claimId);
+    const storedAttempt = await raw.readAttempt(ctx.taskId, attempt.attemptId);
+    assert.equal(storedClaim?.possibleLaunch, true);
+    assert.equal(storedAttempt?.possibleLaunch, true);
+  }
+});
+
+test('P-002 OUTCOME-LINK: ambiguous or malformed orphan outcomes fail closed without fabricating open lookup or settling', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-p002-ambiguous-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const ctx = createTestRepositoryAdmissionContextV02();
+  const port = makeFreshPort(store, ctx);
+  await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+  const claim = await port.claim(ctx);
+  const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+  const out1 = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+  const raw = new StatePortStore(store);
+
+  // Seed two distinct outcome files claiming the same (claimId, attemptId) while attempt lacks outcomeReceiptId.
+  const out2Unsigned = { ...out1, receiptId: 'repo-out-conflicting-dup' };
+  const out2 = { ...out2Unsigned, receiptDigest: computeAttemptOutcomeDigest(out2Unsigned) };
+  await raw.writeJson(raw.statePath(ctx.taskId, `outcome-${out1.receiptId}.json`), out1);
+  await raw.writeJson(raw.statePath(ctx.taskId, `outcome-${out2.receiptId}.json`), out2);
+
+  await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
+  assert.equal((await port.recordOutcome(out1)).receiptId, '');
+
+  // Single tampered outcome claiming this attempt fails closed as CorruptRecordError.
+  rmSync(raw.statePath(ctx.taskId, `outcome-${out2.receiptId}.json`));
+  writeFileSync(raw.statePath(ctx.taskId, `outcome-${out1.receiptId}.json`), JSON.stringify({ ...out1, outcome: 'observed' }));
+  await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
+});
