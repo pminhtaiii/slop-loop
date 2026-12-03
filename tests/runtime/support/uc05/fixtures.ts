@@ -468,8 +468,8 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     planVersion: 1,
     vectors: [
       vector('bounded-read', ['action=bounded-search'], 'allowed', 'registered-bounded-read', { actionDispatches: 1, toolDispatches: 1, readEffects: 1 }),
-      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1 }),
-      vector('ordinary-patch', ['action=ordinary-patch', 'plan=current'], 'allowed', 'current-approved-plan', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1 }, [], [], 'apply_patch'),
+      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1, claimAcquisitions: 1 }),
+      vector('ordinary-patch', ['action=ordinary-patch', 'plan=current'], 'allowed', 'current-approved-plan', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, claimAcquisitions: 1 }, [], [], 'apply_patch'),
     ],
   },
   {
