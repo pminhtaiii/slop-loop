@@ -398,6 +398,8 @@ function parseBudgetCall(value: unknown): C10BudgetCallFacts | undefined {
 /** A retained witness is untrusted input: an unknown shape is `undefined`, never judged. */
 export function parseC10(value: unknown): C10WitnessBody | undefined {
   if (!isRaw(value) || value['schema'] !== C10_WITNESS_SCHEMA) return undefined;
+  const identity = value['identity'];
+  if (!isRaw(identity) || !['taskId', 'runId', 'workspaceId'].every(key => typeof identity[key] === 'string' && SAFE_ID.test(identity[key] as string))) return undefined;
   const { limits, calls } = value;
   if (!isRaw(limits) || !count(limits['totalModelCalls']) || !count(limits['perRunInputTokens']) || !count(limits['perRunOutputTokens'])) return undefined;
   if (!isRaw(calls)) return undefined;

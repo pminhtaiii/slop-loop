@@ -25,7 +25,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { HostModelTransport } from '../../../src/foundation/model.ts';
 import { runCaseStage } from './uc03-success-real-run-cases.ts';
 import { PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
-import { createBudgetWitnessInput, type C10WitnessInput, runC10Witness, allowedProviderResponse, judgeC10, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
+import { createBudgetWitnessInput, type C10WitnessInput, runC10Witness, parseC10, allowedProviderResponse, judgeC10, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
 import { createOperatorDecisionSource, type OperatorIo } from './uc03-success-real-operator.ts';
 import { resolvePinnedGrader, type GraderCapability } from './uc03-success-real-grader.ts';
 import { judgeC16Report } from './uc03-success-real-c16.ts';
@@ -875,4 +875,12 @@ test('T028 C10 records the owner state re-read after each budget call', async ()
   assert.ok(before && after);
   assert.equal(after.version, before.version + 1, 'the artifact must contain the post-call read, not a copy of the pre-call ledger');
   assert.equal(judgeC10(body), 'c10-budget-accounting-changed');
+});
+
+test('T028 C10 parser refuses incomplete identity, malformed snapshots and legacy artifacts', () => {
+  const body = c10Of(passingArtifacts());
+  assert.ok(parseC10(body));
+  assert.equal(parseC10({ ...body, identity: undefined }), undefined);
+  assert.equal(parseC10({ ...body, schema: 'uc03-c10-witness/3' }), undefined);
+  assert.equal(parseC10({ ...body, budgets: { ...body.budgets, exhausted: { ...body.budgets.exhausted, ledger: { before: {}, after: {} } } } }), undefined);
 });
