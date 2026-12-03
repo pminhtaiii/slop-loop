@@ -335,3 +335,130 @@ test('keeps the full admitted maxima for every uncertain or usage-less outcome',
     );
   }
 });
+
+test('confirms launch only after synchronous fetch handoff and resolves observed outcome cleanly', async () => {
+  const order: string[] = [];
+  let releaseResponse!: (res: Response) => void;
+  const pendingResponse = new Promise<Response>(resolve => {
+    releaseResponse = resolve;
+  });
+  let confirmCount = 0;
+  const { fetchImpl, calls } = fakeFetch(() => {
+    order.push('fetch');
+    return pendingResponse;
+  });
+  const subject = transport(fetchImpl);
+
+  let confirmResolved!: () => void;
+  const confirmedWait = new Promise<void>(resolve => {
+    confirmResolved = resolve;
+  });
+  const inFlight = subject.execute(payloadFor({ providerRequestId: 'req-launch-order' }), {
+    confirmLaunch: async () => {
+      confirmCount += 1;
+      order.push('confirm');
+      confirmResolved();
+      return true;
+    },
+  });
+  await confirmedWait;
+
+  assert.deepEqual(order, ['fetch', 'confirm']);
+  assert.equal(calls.length, 1);
+  assert.equal(confirmCount, 1);
+
+  releaseResponse(messageResponse());
+  const result = await inFlight;
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  assert.equal(confirmCount, 1);
+});
+
+test('never invokes confirmLaunch on admission denial, limiter denial, or synchronous fetch failure', async () => {
+  let confirmCalls = 0;
+  const confirmLaunch = async () => {
+    confirmCalls += 1;
+    return true;
+  };
+
+  // Admission denial
+  const deniedFetch = fakeFetch(() => messageResponse());
+  const denied = await transport(deniedFetch.fetchImpl).execute(payloadFor({ maxInputTokens: 50 }), { confirmLaunch });
+  assert.equal((denied as { outcome?: string }).outcome, 'denied');
+  assert.equal(deniedFetch.calls.length, 0);
+  assert.equal(confirmCalls, 0);
+
+  // Run limiter denial (exhaust positive cap with one prior call)
+  const exhaustedLimiter = createRunUsageLimiter(runLimits({ totalModelCalls: 1 }));
+  const limitedFetch = fakeFetch(() => messageResponse());
+  const limitedTransport = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: limitedFetch.fetchImpl, runLimiter: exhaustedLimiter });
+  const firstCall = await limitedTransport.execute(payloadFor({ providerRequestId: 'req-fill-cap' }));
+  assert.equal('proposal' in firstCall, true);
+  assert.equal(limitedFetch.calls.length, 1);
+
+  const limited = await limitedTransport.execute(payloadFor({ providerRequestId: 'req-over-cap' }), {
+    confirmLaunch,
+  });
+  assert.equal((limited as { outcome?: string }).outcome, 'denied');
+  assert.equal(limitedFetch.calls.length, 1);
+  assert.equal(confirmCalls, 0);
+
+  // Synchronous fetch throw
+  const throwLimiter = createRunUsageLimiter(runLimits());
+  let syncCalls = 0;
+  const syncThrowSubject = createDeepSeekTransport({
+    endpoint: ENDPOINT,
+    apiKey: KEY,
+    pricing: PRICING,
+    runLimiter: throwLimiter,
+    fetch: () => {
+      syncCalls += 1;
+      throw new TypeError('sync network failure');
+    },
+  });
+  const thrownRes = await syncThrowSubject.execute(payloadFor({ providerRequestId: 'req-sync-throw' }), { confirmLaunch });
+  assert.equal((thrownRes as { outcome?: string }).outcome, 'uncertain');
+  assert.equal(syncCalls, 1);
+  assert.equal(confirmCalls, 0);
+  assert.equal(throwLimiter.countersFor('task-calc-001', 'run-001')?.calls, 1);
+});
+
+test('confirmLaunch failure returns uncertain without retries or limiter refund and consumes pending fetch rejections', async () => {
+  for (const mode of ['false', 'throws', 'non-boolean'] as const) {
+    const limiter = createRunUsageLimiter(runLimits());
+    const rejections: unknown[] = [];
+    const onUnhandled = (err: unknown) => rejections.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fetchImpl, calls } = fakeFetch(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            setTimeout(() => reject(new TypeError('delayed transport error')), 10);
+          }),
+      );
+      const subject = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl, runLimiter: limiter });
+      const result = await subject.execute(payloadFor({ providerRequestId: `req-confirm-${mode}` }), {
+        confirmLaunch:
+          mode === 'throws'
+            ? async () => {
+                throw new Error('confirm failed');
+              }
+            : mode === 'non-boolean'
+              ? async () => 'yes' as unknown as boolean
+              : async () => false,
+      });
+      assert.equal(calls.length, 1, `${mode}: no retry`);
+      assert.equal((result as { outcome?: string }).outcome, 'uncertain', `${mode}: conservative uncertain`);
+      assert.match((result as { reason: string }).reason, /^PROVIDER_DISPATCH_CONFIRMATION_FAILED/, mode);
+      assert.deepEqual(
+        limiter.countersFor('task-calc-001', 'run-001'),
+        { taskId: 'task-calc-001', runId: 'run-001', calls: 1, inputTokensCharged: 3000, outputTokensCharged: 1000 },
+        `${mode}: provisional charge kept without refund`,
+      );
+      await new Promise(resolve => setTimeout(resolve, 25));
+      assert.deepEqual(rejections, [], `${mode}: pending fetch rejection consumed cleanly`);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  }
+});

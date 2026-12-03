@@ -54,8 +54,12 @@ export interface HostModelTransportPayload {
   };
 }
 
+export interface ExecuteTransportOptions {
+  readonly confirmLaunch?: (() => Promise<boolean> | boolean) | undefined;
+}
+
 export interface HostModelTransport {
-  execute(payload: HostModelTransportPayload): Promise<unknown>;
+  execute(payload: HostModelTransportPayload, options?: ExecuteTransportOptions): Promise<unknown>;
 }
 
 export type AuthoritativeAdmissionLoader = (request: ProviderRequest) => Promise<DispatchAdmissionContext | null | undefined> | DispatchAdmissionContext | null | undefined;
@@ -306,10 +310,15 @@ export type ExecutedTransportResult =
   | { readonly outcome: 'denied'; readonly reason: string }
   | { readonly outcome: 'invalid'; readonly errors: readonly ValidationError[]; readonly observedUsage?: ProviderUsage | undefined };
 
-export async function executeTransport(transport: HostModelTransport, payload: HostModelTransportPayload, snapshotRequest: ProviderRequest): Promise<ExecutedTransportResult> {
+export async function executeTransport(
+  transport: HostModelTransport,
+  payload: HostModelTransportPayload,
+  snapshotRequest: ProviderRequest,
+  options?: ExecuteTransportOptions,
+): Promise<ExecutedTransportResult> {
   let rawResult: unknown;
   try {
-    rawResult = await transport.execute(payload);
+    rawResult = await (options === undefined ? transport.execute(payload) : transport.execute(payload, options));
   } catch (err: unknown) {
     let timeout = false;
     try {

@@ -8,7 +8,7 @@
 
 import type { ModelProposal, ProviderRequest, ProviderUsage, ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateProviderUsage } from '../contracts/foundation/uc03.ts';
-import type { HostModelTransport, HostModelTransportPayload } from './model.ts';
+import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPayload } from './model.ts';
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
@@ -20,7 +20,7 @@ export { DEEPSEEK_REVIEW_PROMPT } from './deepseek-review-profile.ts';
 export type DeepSeekModelIdentity = Readonly<{ requested: string; returned: string }>;
 
 export interface DeepSeekTransport extends HostModelTransport {
-  execute(payload: HostModelTransportPayload): Promise<DeepSeekTransportResult>;
+  execute(payload: HostModelTransportPayload, options?: ExecuteTransportOptions): Promise<DeepSeekTransportResult>;
   /** Requested and provider-returned identity of the last validated response. */
   readonly lastModelIdentity: DeepSeekModelIdentity | undefined;
   /** Identity is keyed by the actual task/run/request that crossed this transport. */
@@ -207,7 +207,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
     },
     identityForRequest,
     identityForRun,
-    async execute(payload: HostModelTransportPayload): Promise<DeepSeekTransportResult> {
+    async execute(payload: HostModelTransportPayload, dispatchOptions?: ExecuteTransportOptions): Promise<DeepSeekTransportResult> {
       const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt);
       if (!admission.ok) return { outcome: 'denied', reason: admission.reason };
       if (admission.target !== endpoint) return { outcome: 'denied', reason: 'ENDPOINT_DRIFT: the call target no longer matches the pinned endpoint' };
@@ -225,9 +225,9 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
         return { outcome: 'denied', reason: 'RUN_USAGE_LIMIT_REACHED: this run reached its call or token ceiling before dispatch' };
       }
 
-      let response: Response;
+      let responsePromise: Promise<Response>;
       try {
-        response = await fetchFn(admission.target, {
+        responsePromise = fetchFn(admission.target, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -238,6 +238,34 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
           redirect: 'manual',
           signal: AbortSignal.timeout(payload.caps.timeoutMs),
         });
+      } catch (caught) {
+        runLimiter?.settle(call);
+        return { outcome: 'uncertain', reason: isTimeout(caught) ? 'PROVIDER_TIMEOUT: request timed out after dispatch' : 'PROVIDER_CONNECTION_FAILED: request failed after dispatch' };
+      }
+      // Consume pending fetch rejections synchronously before awaiting launch confirmation.
+      if (responsePromise && typeof responsePromise.catch === 'function') {
+        void responsePromise.catch(() => undefined);
+      }
+
+      const confirmLaunch = dispatchOptions?.confirmLaunch;
+      if (confirmLaunch !== undefined) {
+        let confirmed = false;
+        if (typeof confirmLaunch === 'function') {
+          try {
+            confirmed = (await confirmLaunch()) === true;
+          } catch {
+            confirmed = false;
+          }
+        }
+        if (!confirmed) {
+          runLimiter?.settle(call);
+          return { outcome: 'uncertain', reason: 'PROVIDER_DISPATCH_CONFIRMATION_FAILED: Dispatch confirmation failed after launch' };
+        }
+      }
+
+      let response: Response;
+      try {
+        response = await responsePromise;
       } catch (caught) {
         runLimiter?.settle(call);
         return { outcome: 'uncertain', reason: isTimeout(caught) ? 'PROVIDER_TIMEOUT: request timed out after dispatch' : 'PROVIDER_CONNECTION_FAILED: request failed after dispatch' };
