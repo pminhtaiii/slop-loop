@@ -11,7 +11,7 @@ import { computeCanonicalSha256, type SafeReferenceV02, type TaskState } from '.
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { ControlRecordV02, RecoveryEvidenceV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
@@ -683,4 +683,86 @@ test('PR348-REVIEW-4780578939 & 4780578946: replay succeeds when replacement R1 
   assert.equal(loadedNew.outcome, 'found', 'replacement R1 baseline must remain intact');
   assert.equal(loadedNew.outcome === 'found' ? loadedNew.content.repositorySnapshotDigest : '', REV_R1);
   assert.deepEqual(await env.port.readInvalidatedEvidence(claim.claimId), sortRefs([env.baseRef, env.revRef]));
+});
+
+test('PR348-REVIEW-4781234389: review discovery verify-and-remove serializes with persistObservation so replacement index is never deleted', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-discovery-lock-race-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const env = await seedPatchWithEvidence(baseDir);
+
+  const replacement = createTestReviewObservationFixtureV02({
+    taskId: env.ctx.taskId,
+    runId: env.ctx.runId,
+    workspaceId: env.ctx.workspaceId,
+    repositoryId: env.ctx.repositoryId,
+    headRevisionDigest: REV_R0,
+    reviewId: 'review-r0-replacement-same-binding',
+    idempotencyKey: 'idem-r0-replacement',
+  });
+
+  const targetDiscoveryKey = reviewCandidateKey(env.ctx.taskId, env.ctx.workspaceId, env.ctx.repositoryId, REV_R0, replacement.observation.binding.diffDigest);
+  let resolveEnteredVerify!: () => void;
+  const enteredVerify = new Promise<void>(resolve => {
+    resolveEnteredVerify = resolve;
+  });
+  let resolveReleaseVerify!: () => void;
+  const releaseVerify = new Promise<void>(resolve => {
+    resolveReleaseVerify = resolve;
+  });
+
+  let targetDiscoveryReads = 0;
+  const racingStore = new (class extends StatePortStore {
+    override async readText(path: string): Promise<string | null> {
+      const text = await super.readText(path);
+      if (text !== null && path.includes('review-evidence') && path.includes('discovery') && path.endsWith(`${targetDiscoveryKey}.json`)) {
+        targetDiscoveryReads += 1;
+        if (targetDiscoveryReads === 2) {
+          resolveEnteredVerify();
+          await releaseVerify;
+        }
+      }
+      return text;
+    }
+  })(env.store, env.ctx.taskId);
+
+  const racingPort = new DurableStatePortV02({
+    store: env.store,
+    initialControl: { controlVersion: env.ctx.expectedControlVersion, epoch: env.ctx.expectedEpoch, activeAuthorityRef: env.ctx.policyAuthorityRef },
+    evidenceStores: { baselineBaseDir: baseDir, reviewBaseDir: baseDir },
+  });
+  Object.defineProperty(racingPort, 'statePort', { value: racingStore, configurable: true });
+
+  const claim = await racingPort.claim(env.ctx);
+  const attempt = await racingPort.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: env.ctx.actionDigest }));
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, env.ctx);
+
+  const recordPromise = racingPort.recordOutcome(outcome);
+  await enteredVerify;
+
+  // Concurrent replacement write for the same discovery key while verify-and-remove is paused after its read.
+  // Without the shared lock it lands immediately and the resumed remove deletes it.
+  const persistPromise = env.reviewStore.persistObservation({
+    observation: replacement.observation,
+    observationDigest: replacement.observationDigest,
+    expectedAuthority: replacement.expectedAuthority,
+    idempotencyKey: replacement.idempotencyKey,
+  });
+  resolveReleaseVerify();
+
+  const [recordResult, persistResult] = await Promise.all([recordPromise, persistPromise]);
+  assert.deepEqual(recordResult, { outcome: 'settled', receiptId: outcome.receiptId });
+  assert.equal(persistResult.outcome, 'acknowledged');
+
+  const recovered = await env.reviewStore.recoverObservation({
+    taskId: env.ctx.taskId,
+    workspaceId: env.ctx.workspaceId,
+    repositoryId: env.ctx.repositoryId,
+    headRevisionDigest: REV_R0,
+    diffDigest: replacement.observation.binding.diffDigest,
+    expectedAuthority: replacement.expectedAuthority,
+  });
+  assert.equal(recovered.outcome, 'found', 'replacement discovery index must survive concurrent invalidation');
+  if (recovered.outcome === 'found') {
+    assert.equal(recovered.ack.observationDigest, replacement.observationDigest);
+  }
 });

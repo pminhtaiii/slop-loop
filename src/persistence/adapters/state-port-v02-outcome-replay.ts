@@ -31,12 +31,17 @@ export function expectedPreOutcomeControlVersion(claim: StoredClaimV02, attempt:
   return attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0);
 }
 
+export function nextOutcomeControlVersion(claim: StoredClaimV02, attempt: StoredAttemptV02, control: ControlRecordV02): number {
+  return Math.max(control.controlVersion, expectedPreOutcomeControlVersion(claim, attempt)) + 1;
+}
+
 export function canRecoverUnlinkedClaimControl(claim: StoredClaimV02, attempt: StoredAttemptV02, control: ControlRecordV02): boolean {
   if (claim.attemptId !== attempt.receipt.attemptId || control.epoch !== claim.receipt.epoch || control.activeClaimId !== claim.receipt.claimId) {
     return false;
   }
   const preOutcomeControl = expectedPreOutcomeControlVersion(claim, attempt);
-  return control.mode === 'runnable' ? control.controlVersion === preOutcomeControl : control.controlVersion >= preOutcomeControl;
+  const minPreOutcomeControl = attempt.receipt.postBeginControlVersion;
+  return control.mode === 'runnable' ? control.controlVersion >= minPreOutcomeControl && control.controlVersion <= preOutcomeControl : control.controlVersion >= minPreOutcomeControl;
 }
 
 export function isFaultCUnclosedControl(claim: StoredClaimV02, attempt: StoredAttemptV02, control: ControlRecordV02, attemptId: string): boolean {
@@ -142,6 +147,9 @@ export async function finishOrReplayOutcome(options: {
   if (isOutcomeTailComplete(snapshot, claim, attempt, control)) {
     return { outcome: 'already-recorded', receiptId: snapshot.receiptId };
   }
+  if (claim.pendingSettlement !== undefined) {
+    return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+  }
   if (control.epoch !== claim.receipt.epoch) {
     return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
   }
@@ -207,7 +215,9 @@ export async function finishOrReplayOutcome(options: {
   const dispatchFact = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
   const launchFact = launchVerdict === 'present-valid' ? { possibleLaunch: true as const } : {};
   const attemptPath = store.statePath(taskId, `attempt-${attempt.receipt.attemptId}.json`);
+  const minPreOutcomeControl = attempt.receipt.postBeginControlVersion;
   const preOutcomeControl = expectedPreOutcomeControlVersion(claim, attempt);
+  const nextControlVersion = nextOutcomeControlVersion(claim, attempt, control);
 
   if (snapshot.outcome === 'uncertain') {
     if (attempt.status !== 'uncertain' || attempt.outcomeReceiptId !== snapshot.receiptId) {
@@ -216,8 +226,8 @@ export async function finishOrReplayOutcome(options: {
     if (claim.status !== 'uncertain') {
       await store.writeClaim(taskId, { ...claim, ...dispatchFact, ...launchFact, status: 'uncertain' });
     }
-    if (control.controlVersion === preOutcomeControl) {
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+    if (control.controlVersion >= minPreOutcomeControl && control.controlVersion <= preOutcomeControl) {
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
     }
     return { outcome: 'uncertain', receiptId: snapshot.receiptId };
   }
@@ -229,8 +239,8 @@ export async function finishOrReplayOutcome(options: {
     if (claim.status !== 'observed-unsettled') {
       await store.writeClaim(taskId, { ...claim, ...dispatchFact, ...launchFact, status: 'observed-unsettled' });
     }
-    if (control.controlVersion === preOutcomeControl) {
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+    if (control.controlVersion >= minPreOutcomeControl && control.controlVersion <= preOutcomeControl) {
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
     }
     return { outcome: 'recorded-unsettled', receiptId: snapshot.receiptId };
   }
@@ -242,10 +252,10 @@ export async function finishOrReplayOutcome(options: {
   if (claim.status !== 'settled' || !equal(claim.settlementResult, settlement)) {
     await store.writeClaim(taskId, { ...claim, ...dispatchFact, ...launchFact, status: 'settled', settlementResult: settlement });
   }
-  if (control.activeClaimId === snapshot.claimId || control.controlVersion === preOutcomeControl) {
+  if (control.activeClaimId === snapshot.claimId || (control.controlVersion >= minPreOutcomeControl && control.controlVersion <= preOutcomeControl)) {
     await store.writeControl(taskId, {
       ...control,
-      controlVersion: control.controlVersion + 1,
+      controlVersion: nextControlVersion,
       activeClaimId: control.activeClaimId === snapshot.claimId ? null : control.activeClaimId,
     });
   }

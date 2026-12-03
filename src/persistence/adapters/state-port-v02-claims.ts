@@ -39,7 +39,7 @@ import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import { preparePatchInvalidation } from './state-port-v02-evidence-revisions.ts';
 import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
-import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, resolveObservedOutcomeLedgers, writeOutcomeLink } from './state-port-v02-outcome-replay.ts';
+import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, nextOutcomeControlVersion, resolveObservedOutcomeLedgers, writeOutcomeLink } from './state-port-v02-outcome-replay.ts';
 import { checkPriorSettledPatchBeforeOutcome } from './state-port-v02-reconcile-predecessor.ts';
 
 export interface ClaimOperationOptions {
@@ -260,6 +260,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       attempt.claimId !== snapshot.claimId ||
       claimRecord.attemptId !== attempt.receipt.attemptId ||
       !validPending ||
+      claimRecord.pendingSettlement !== undefined ||
       attempt.outcomeReceiptId !== undefined ||
       control.epoch !== claimRecord.receipt.epoch
     )
@@ -328,16 +329,17 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
       ...(launchVerdict === 'present-valid' ? { possibleLaunch: true as const } : {}),
     };
     const nextAttempt: StoredAttemptV02 = { ...attempt, ...dispatchFact, outcomeReceiptId: snapshot.receiptId };
+    const nextControlVersion = nextOutcomeControlVersion(claimRecord, attempt, control);
     if (snapshot.outcome === 'uncertain') {
       await store.writeJson(attemptPath, { ...nextAttempt, status: 'uncertain' } satisfies StoredAttemptV02);
       await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'uncertain' });
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
       return { outcome: 'uncertain', receiptId: snapshot.receiptId };
     }
     if (isUnsettled) {
       await store.writeJson(attemptPath, { ...nextAttempt, status: 'observed-unsettled' } satisfies StoredAttemptV02);
       await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'observed-unsettled' });
-      await store.writeControl(taskId, { ...control, controlVersion: control.controlVersion + 1 });
+      await store.writeControl(taskId, { ...control, controlVersion: nextControlVersion });
       return { outcome: 'recorded-unsettled', receiptId: snapshot.receiptId };
     }
     const settlement: OutcomeRecordResultV02 & { readonly outcome: 'settled' } = { outcome: 'settled', receiptId: snapshot.receiptId };
@@ -345,7 +347,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     await store.writeClaim(taskId, { ...claimRecord, ...dispatchFact, status: 'settled', settlementResult: settlement });
     await store.writeControl(taskId, {
       ...control,
-      controlVersion: control.controlVersion + 1,
+      controlVersion: nextControlVersion,
       activeClaimId: control.activeClaimId === snapshot.claimId ? null : control.activeClaimId,
     });
     return settlement;

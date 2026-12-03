@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { DurableStore } from '../store.ts';
 import type {
   ReviewAuthorityV1,
   ReviewEvidencePortV1,
@@ -75,10 +76,12 @@ export class DurableReviewEvidenceStore implements ReviewEvidencePortV1 {
   readonly reviewEvidenceApiVersion = 'uc06-review-evidence/1' as const;
   readonly provenance = 'real' as const;
   readonly baseDir: string;
+  private readonly lockStore: DurableStore;
   private recordCounter = 0;
 
   constructor(baseDir: string) {
     this.baseDir = join(baseDir, ROOT_DIR);
+    this.lockStore = new DurableStore(baseDir);
     this.ensureDirs();
     this.initCounter();
   }
@@ -162,7 +165,9 @@ export class DurableReviewEvidenceStore implements ReviewEvidencePortV1 {
       timestamp: Date.now(),
     };
     const discoveryFile = join(this.baseDir, DISCOVERY_DIR, `${cKey}.json`);
-    writeAtomic(discoveryFile, JSON.stringify(discoveryRecord, null, 2));
+    await this.lockStore.withLockRetry(`uc06-review-discovery-${cKey}`, async () => {
+      writeAtomic(discoveryFile, JSON.stringify(discoveryRecord, null, 2));
+    });
 
     writeAtomic(keyFile, observationDigest);
 

@@ -7,13 +7,11 @@
  */
 import { readdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { AttemptOutcomeReceiptV02 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
 import { isRecord, parseJsonOrNull } from './state-port-v02-evidence-intent.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 
-export type AttemptOutcomeFilesResult =
-  { readonly status: 'absent' } | { readonly status: 'corrupt'; readonly reason: string } | { readonly status: 'single'; readonly receiptId: string; readonly outcome: AttemptOutcomeReceiptV02 };
+export type AttemptOutcomeFilesResult = { readonly status: 'absent' } | { readonly status: 'corrupt'; readonly reason: string } | { readonly status: 'single'; readonly receiptId: string };
 
 export interface OutcomeAttemptLinkV02 {
   readonly schemaVersion: 1;
@@ -91,5 +89,5 @@ export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: 
   if (match.raw['receiptId'] !== match.fileReceiptId) {
     return { status: 'corrupt', reason: 'outcome receiptId mismatches filename' };
   }
-  return { status: 'single', receiptId: match.fileReceiptId, outcome: match.raw as unknown as AttemptOutcomeReceiptV02 };
+  return { status: 'single', receiptId: match.fileReceiptId };
 }

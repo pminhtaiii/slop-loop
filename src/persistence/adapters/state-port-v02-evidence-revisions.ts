@@ -8,6 +8,7 @@
  * repository and superseded revision, records `v02/invalidation-<claimId>.json`, and updates
  * `TaskState.evidenceRefs`.
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { validateTaskState, type BudgetLedger, type SafeReferenceV02, type TaskState } from '../../contracts/foundation/uc03.ts';
@@ -195,6 +196,12 @@ export async function scanSupersededInvalidationIntent(
   };
 }
 
+function reviewDiscoveryLockId(file: string): string {
+  const stem = file.endsWith('.json') ? file.slice(0, -'.json'.length) : file;
+  if (stem.length <= 100 && isSafeStorageId(stem)) return `uc06-review-discovery-${stem}`;
+  return `uc06-review-discovery-${createHash('sha256').update(file, 'utf8').digest('hex')}`;
+}
+
 export async function commitInvalidationIntent(options: {
   readonly store: StatePortStore;
   readonly task: Pick<TaskState, 'taskId' | 'workspaceId' | 'repositoryId' | 'plan'>;
@@ -218,6 +225,16 @@ export async function commitInvalidationIntent(options: {
         const lockStore = baseDir === resolve(store.store.baseDir) ? store.store : new DurableStore(baseDir);
         if (lockStore !== store.store) await mkdir(lockStore.lockDir, { recursive: true });
         await lockStore.withLock(`uc04-baseline-${target.key}`, async () => {
+          if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
+            throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
+          }
+          await rm(filePath, { force: true });
+        });
+      } else if (target.kind === 'review-discovery') {
+        const baseDir = resolve(evidenceStores?.reviewBaseDir ?? '');
+        const lockStore = baseDir === resolve(store.store.baseDir) ? store.store : new DurableStore(baseDir);
+        if (lockStore !== store.store) await mkdir(lockStore.lockDir, { recursive: true });
+        await lockStore.withLockRetry(reviewDiscoveryLockId(target.file), async () => {
           if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
             throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
           }

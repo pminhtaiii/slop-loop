@@ -49,7 +49,8 @@ export function reconciliationContext(
 }
 
 export function isValidRecoveryEvidence(evidence: RecoveryEvidenceV02, claim: StoredClaimV02): boolean {
-  if (!safeRef(evidence.effectEvidenceRef) || !evidence.accountingEvidenceRefs.length || !evidence.accountingEvidenceRefs.every(ref => safeRef(ref))) return false;
+  if (!safeRef(evidence.effectEvidenceRef) || !Array.isArray(evidence.accountingEvidenceRefs) || !evidence.accountingEvidenceRefs.length || !evidence.accountingEvidenceRefs.every(ref => safeRef(ref)))
+    return false;
   if (claim.context.subjectKind === 'provider-request') {
     return evidence.observedUsage !== undefined && validateProviderUsage(evidence.observedUsage).ok && evidence.observedRevisionDigest === undefined && evidence.invalidatedEvidence === undefined;
   }
