@@ -673,3 +673,252 @@ test('P-002 OUTCOME-LINK: ambiguous or malformed orphan outcomes fail closed wit
   writeFileSync(raw.statePath(ctx.taskId, `outcome-${out1.receiptId}.json`), JSON.stringify({ ...out1, outcome: 'observed' }));
   await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
 });
+
+test('PR348-REVIEW-4780578919: unreadable or torn outcome written for active attempt rejects open lookup and duplicate recordOutcome', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-unreadable-linked-outcome-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const ctx = createTestRepositoryAdmissionContextV02();
+  const port = makeFreshPort(store, ctx);
+  const faultStore = new LinkFaultStore(store);
+  attachFaultStore(port, faultStore);
+  await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+  const claim = await port.claim(ctx);
+  const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+  const out1 = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+
+  faultStore.armed = 'attempt';
+  await assert.rejects(port.recordOutcome(out1), /INJECTED_LINK_ATTEMPT_FAULT/);
+
+  const outcomePath = faultStore.statePath(ctx.taskId, `outcome-${out1.receiptId}.json`);
+  const altUnsigned = { ...out1, receiptId: 'repo-out-alt-retry' };
+  const altOut = { ...altUnsigned, receiptDigest: computeAttemptOutcomeDigest(altUnsigned) };
+
+  for (const badBody of ['{ not json', 'null', JSON.stringify({ receiptId: out1.receiptId })]) {
+    writeFileSync(outcomePath, badBody, 'utf8');
+    await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
+    assert.equal((await port.recordOutcome(altOut)).receiptId, '', `different receiptId must be refused for body ${badBody}`);
+  }
+});
+
+test('PR348-REVIEW-4780578927 & 4780578950: reconciliation resumes after settled attempt link and confirmed command preserves dispatchConfirmed without possibleLaunch', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-recon-attempt-settled-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const { ctx, task, profile } = await setupWorkspaceAndCommandContext('task-recon-att-settled', 'ws-recon-att-settled');
+  const port = makeFreshPort(store, ctx, profile);
+  const faultStore = new (class extends LinkFaultStore {
+    failSettledClaim = false;
+    override async writeClaim(taskId: string, storedClaim: StoredClaimV02): Promise<void> {
+      if (this.failSettledClaim && storedClaim.status === 'settled') {
+        this.failSettledClaim = false;
+        throw new Error('INJECTED_SETTLED_CLAIM_FAULT');
+      }
+      await super.writeClaim(taskId, storedClaim);
+    }
+  })(store, ctx.taskId);
+  attachFaultStore(port, faultStore);
+  await port.transition(task, 0);
+
+  const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest });
+  const claim = await port.claim(ctx);
+  assert.notEqual(claim.claimId, '');
+  const attempt = await port.beginAttempt(claim.claimId, executor);
+  assert.notEqual(attempt.attemptId, '');
+  assert.equal(
+    (
+      await port.confirmDispatch({
+        claimId: claim.claimId,
+        attemptId: attempt.attemptId,
+        payloadDigest: ctx.actionDigest,
+        expectedControlVersion: attempt.postBeginControlVersion,
+        expectedEpoch: attempt.epoch,
+      })
+    ).outcome,
+    'dispatched',
+  );
+
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+  faultStore.armed = 'attempt';
+  await assert.rejects(port.recordOutcome(outcome), /INJECTED_LINK_ATTEMPT_FAULT/);
+
+  assert.equal(await port.setTaskControl(ctx.taskId, 'paused', 'hold-recon-att-settled'), true);
+  const postPauseCtrl = port.readControlHead(ctx.taskId);
+  assert.ok(postPauseCtrl);
+  const fence = makeFence(claim, executor, 'hold-recon-att-settled', postPauseCtrl.controlVersion, postPauseCtrl.epoch);
+  await faultStore.writeJson(faultStore.statePath(ctx.taskId, `fence-${claim.claimId}.json`), fence);
+  const currentTask = await port.loadTask(ctx.taskId);
+  assert.ok(currentTask);
+  const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+    disposition: 'proven-not-dispatched',
+    fencedRecipientIdentity: fence.recipientIdentity,
+    fencingGeneration: fence.fencingGeneration,
+    fencingProof: fence.proofRef,
+    adapterEvidenceRefs: fence.adapterEvidenceRefs,
+    evidenceRefs: [...fence.adapterEvidenceRefs, fence.proofRef],
+    expectedCurrentTaskStateVersion: currentTask.stateVersion,
+    expectedCurrentControlVersion: postPauseCtrl.controlVersion,
+  });
+  // Sanity: confirmed dispatch must refuse proven-not-dispatched; use observed-and-accounted for confirmed command.
+  assert.equal((await port.reconcileUncertain(recon)).outcome, 'conflict');
+
+  const evidence: RecoveryEvidenceV02 = {
+    predecessorReceiptId: outcome.receiptId,
+    effectEvidenceRef: { reference: 'eff-cmd-att-settled', digest: computeCanonicalSha256('eff-cmd-att-settled') },
+    accountingEvidenceRefs: [{ reference: 'acct-cmd-att-settled', digest: computeCanonicalSha256('acct-cmd-att-settled') }],
+  };
+  await faultStore.writeJson(faultStore.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`), evidence);
+  const obsRecon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+    reconciliationId: 'recon-cmd-att-settled',
+    disposition: 'observed-and-accounted',
+    effectEvidenceRef: evidence.effectEvidenceRef,
+    accountingEvidenceRefs: evidence.accountingEvidenceRefs,
+    evidenceRefs: [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs],
+    expectedCurrentTaskStateVersion: currentTask.stateVersion,
+    expectedCurrentControlVersion: postPauseCtrl.controlVersion,
+  });
+
+  faultStore.failSettledClaim = true;
+  await assert.rejects(port.reconcileUncertain(obsRecon), /INJECTED_SETTLED_CLAIM_FAULT/);
+  assert.deepEqual(await port.reconcileUncertain(obsRecon), { outcome: 'settled', receiptId: obsRecon.reconciliationId });
+  const settledClaim = await faultStore.readClaim(ctx.taskId, claim.claimId);
+  const settledAttempt = await faultStore.readAttempt(ctx.taskId, attempt.attemptId);
+  assert.equal(settledClaim?.dispatchConfirmed, true);
+  assert.equal(settledAttempt?.dispatchConfirmed, true);
+  assert.equal((settledClaim as { possibleLaunch?: unknown })?.possibleLaunch, undefined);
+  assert.equal((settledAttempt as { possibleLaunch?: unknown })?.possibleLaunch, undefined);
+});
+
+test('PR348-REVIEW-4780578933: completed outcome replay returns already-recorded even after epoch advances', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-epoch-advance-replay-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const req = createTestProviderRequest({ maxInputTokens: 500, maxOutputTokens: 200, maxBillableTokens: 700, maxCostUsd: 2 });
+  const ctx = createTestProviderAdmissionContextV02({ providerRequest: req });
+  const provPortCtx = {
+    taskId: ctx.taskId,
+    expectedControlVersion: ctx.expectedControlVersion,
+    expectedEpoch: ctx.expectedEpoch,
+    policyAuthorityRef: {
+      policyId: ctx.providerIdentity.pricingPolicyId,
+      policyVersion: ctx.providerIdentity.pricingPolicyVersion,
+      configId: ctx.providerIdentity.configId,
+      configVersion: ctx.providerIdentity.configVersion,
+      issuerKeyRef: ctx.providerIdentity.issuerKeyRef,
+      decisionAuthorityGeneration: ctx.providerIdentity.decisionAuthorityGeneration,
+    },
+  };
+  const port = makeFreshPort(store, provPortCtx);
+  await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+  const claim = await port.claim(ctx);
+  assert.notEqual(claim.claimId, '');
+  const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.requestContentDigest }));
+  assert.notEqual(attempt.attemptId, '');
+  const outcome = createTestProviderOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'observed' });
+  assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+
+  const raw = new StatePortStore(store);
+  const ctrl = await raw.readControl(ctx.taskId, port.controlSeed);
+  await raw.writeControl(ctx.taskId, { ...ctrl, epoch: ctrl.epoch + 1 });
+
+  assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+});
+
+test('PR348-REVIEW-4780578951: pending settlement on attempting claim after partial confirmDispatch stays readable and converges', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc03-pending-dispatch-attempting-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new DurableStore(dir);
+  await store.init();
+  const req = createTestProviderRequest({ maxInputTokens: 500, maxOutputTokens: 200, maxBillableTokens: 700, maxCostUsd: 2 });
+  const ctx = createTestProviderAdmissionContextV02({ providerRequest: req });
+  const provPortCtx = {
+    taskId: ctx.taskId,
+    expectedControlVersion: ctx.expectedControlVersion,
+    expectedEpoch: ctx.expectedEpoch,
+    policyAuthorityRef: {
+      policyId: ctx.providerIdentity.pricingPolicyId,
+      policyVersion: ctx.providerIdentity.pricingPolicyVersion,
+      configId: ctx.providerIdentity.configId,
+      configVersion: ctx.providerIdentity.configVersion,
+      issuerKeyRef: ctx.providerIdentity.issuerKeyRef,
+      decisionAuthorityGeneration: ctx.providerIdentity.decisionAuthorityGeneration,
+    },
+  };
+  const port = makeFreshPort(store, provPortCtx);
+  const faultStore = new (class extends LinkFaultStore {
+    failDispatchedClaim = false;
+    failReconWrite = false;
+    override async writeClaim(taskId: string, storedClaim: StoredClaimV02): Promise<void> {
+      if (this.failDispatchedClaim && storedClaim.status === 'dispatched') {
+        this.failDispatchedClaim = false;
+        throw new Error('INJECTED_PARTIAL_CONFIRM_DISPATCH');
+      }
+      await super.writeClaim(taskId, storedClaim);
+    }
+    override async writeJson(path: string, value: unknown): Promise<void> {
+      if (this.failReconWrite && basename(path).startsWith('recon-')) {
+        this.failReconWrite = false;
+        throw new Error('INJECTED_RECON_WRITE_FAULT');
+      }
+      await super.writeJson(path, value);
+    }
+  })(store, ctx.taskId);
+  attachFaultStore(port, faultStore);
+  await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
+
+  const executor = createTestExecutorIdentityV02({ payloadDigest: ctx.requestContentDigest });
+  const claim = await port.claim(ctx);
+  assert.notEqual(claim.claimId, '');
+  const attempt = await port.beginAttempt(claim.claimId, executor);
+  assert.notEqual(attempt.attemptId, '');
+
+  faultStore.failDispatchedClaim = true;
+  await assert.rejects(
+    port.confirmDispatch({
+      claimId: claim.claimId,
+      attemptId: attempt.attemptId,
+      payloadDigest: ctx.requestContentDigest,
+      expectedControlVersion: attempt.postBeginControlVersion,
+      expectedEpoch: attempt.epoch,
+    }),
+    /INJECTED_PARTIAL_CONFIRM_DISPATCH/,
+  );
+
+  // Outcome recorded with Fault A leaves claim attempting while attempt is dispatched + dispatchConfirmed.
+  const outcome = createTestProviderOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'uncertain' });
+  faultStore.armed = 'attempt';
+  await assert.rejects(port.recordOutcome(outcome), /INJECTED_LINK_ATTEMPT_FAULT/);
+
+  assert.equal(await port.setTaskControl(ctx.taskId, 'paused', 'hold-partial-dispatch-pending'), true);
+  const ctrl = port.readControlHead(ctx.taskId);
+  assert.ok(ctrl);
+  const fence = makeFence(claim, executor, 'hold-partial-dispatch-pending', ctrl.controlVersion, ctrl.epoch);
+  await faultStore.writeJson(faultStore.statePath(ctx.taskId, `fence-${claim.claimId}.json`), fence);
+  const evidence: RecoveryEvidenceV02 = {
+    predecessorReceiptId: outcome.receiptId,
+    effectEvidenceRef: { reference: 'eff-partial-dispatch', digest: computeCanonicalSha256('eff-partial-dispatch') },
+    accountingEvidenceRefs: [{ reference: 'acct-partial-dispatch', digest: computeCanonicalSha256('acct-partial-dispatch') }],
+    observedUsage: outcome.observedUsage,
+  };
+  await faultStore.writeJson(faultStore.statePath(ctx.taskId, `recovery-${outcome.receiptId}.json`), evidence);
+  const currentTask = await port.loadTask(ctx.taskId);
+  assert.ok(currentTask);
+  const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
+    disposition: 'observed-and-accounted',
+    effectEvidenceRef: evidence.effectEvidenceRef,
+    accountingEvidenceRefs: evidence.accountingEvidenceRefs,
+    observedUsage: outcome.observedUsage,
+    evidenceRefs: [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs],
+    expectedCurrentTaskStateVersion: currentTask.stateVersion,
+    expectedCurrentControlVersion: ctrl.controlVersion,
+  });
+
+  faultStore.failReconWrite = true;
+  await assert.rejects(port.reconcileUncertain(recon), /INJECTED_RECON_WRITE_FAULT/);
+  const claimMid = await faultStore.readClaim(ctx.taskId, claim.claimId);
+  assert.equal(claimMid?.status, 'attempting');
+  assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
+});

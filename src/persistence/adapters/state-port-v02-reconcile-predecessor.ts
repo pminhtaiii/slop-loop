@@ -20,7 +20,7 @@ import { isSafeStorageId } from '../store.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import { DEFAULT_CONTROL, NEUTRAL_CLAIM_CLOSURE_RESULT_V02, type StoredAttemptV02, type StoredClaimV02 } from './state-port-v02-types.ts';
 import { contextMatchesTask, equal, isRepairPatch, isRepositoryPatch, ownerExecutionProfile, taskMatchesAttempt, type ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
-import type { StoredInvalidationIntentV02 } from './state-port-v02-evidence-intent.ts';
+import { isRecord, validateSafeRefArray, type StoredInvalidationIntentV02 } from './state-port-v02-evidence-intent.ts';
 import {
   buildInvalidatedTaskState,
   commitInvalidationIntent,
@@ -129,10 +129,12 @@ export async function resolvePatchSettlement(options: {
 }): Promise<PatchSettlementResolution> {
   const { store, claim, attempt, task, invalidated, revision, repairPatch, expectedBaseRevision, preTaskRevision, semanticDriftOutcome, postBeginLedgers, evidenceStores } = options;
   const supersededRevision = claim.taskSnapshot.repositoryRevisionDigest;
-  const existingIntent = await readMatchingInvalidationIntent(store, task, claim.receipt.claimId, supersededRevision, revision, evidenceStores);
-  if (existingIntent.status === 'conflict') return { status: 'conflict' };
   const existing = await readMatchingSettlementInvalidation(store, task.taskId, claim.receipt.claimId, supersededRevision, revision);
   if (existing.status === 'conflict') return { status: 'conflict' };
+  const existingIntent = await readMatchingInvalidationIntent(store, task, claim.receipt.claimId, supersededRevision, revision, evidenceStores, {
+    verifyTargetsOnDisk: existing.status !== 'valid',
+  });
+  if (existingIntent.status === 'conflict') return { status: 'conflict' };
   if (existingIntent.status === 'valid' && existing.status === 'valid' && !storedInvalidationSetsMatch(existingIntent.intent, existing.record)) {
     return { status: 'conflict' };
   }
@@ -198,15 +200,21 @@ export async function checkPriorSettledPatchBeforeOutcome(options: {
   if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion + 1 || !snapshot.observedResultRevisionDigest) {
     return { status: 'not-settled' };
   }
+  const effects = (snapshot as { readonly proposedEffects?: unknown }).proposedEffects;
+  const proposedInvalidated = isRecord(effects) ? validateSafeRefArray(effects['invalidatedEvidence'], false) : null;
+  if (!proposedInvalidated) return { status: 'conflict' };
+
   const repairPatch = isRepairPatch(claim.context);
   const expectedRevision = claim.taskSnapshot.repositoryRevisionDigest;
   const postBeginLedgers = expectedPostBeginLedgers(claim);
   if (!postBeginLedgers) return { status: 'conflict' };
 
-  const existingIntent = await readMatchingInvalidationIntent(store, claim.taskSnapshot, snapshot.claimId, expectedRevision, snapshot.observedResultRevisionDigest, evidenceStores);
-  if (existingIntent.status === 'conflict') return { status: 'conflict' };
   const existingRecord = await readMatchingSettlementInvalidation(store, task.taskId, snapshot.claimId, expectedRevision, snapshot.observedResultRevisionDigest);
   if (existingRecord.status === 'conflict') return { status: 'conflict' };
+  const existingIntent = await readMatchingInvalidationIntent(store, claim.taskSnapshot, snapshot.claimId, expectedRevision, snapshot.observedResultRevisionDigest, evidenceStores, {
+    verifyTargetsOnDisk: existingRecord.status !== 'valid',
+  });
+  if (existingIntent.status === 'conflict') return { status: 'conflict' };
   if (existingIntent.status === 'absent' && existingRecord.status === 'absent') return { status: 'not-settled' };
   if (existingIntent.status === 'valid' && existingRecord.status === 'valid' && !storedInvalidationSetsMatch(existingIntent.intent, existingRecord.record)) {
     return { status: 'conflict' };
@@ -223,7 +231,7 @@ export async function checkPriorSettledPatchBeforeOutcome(options: {
     claim,
     attempt,
     task,
-    invalidated: mergeInvalidatedReferences(snapshot.proposedEffects.invalidatedEvidence, storedDerived),
+    invalidated: mergeInvalidatedReferences(proposedInvalidated, storedDerived),
     rawRemovedIds,
     revision: snapshot.observedResultRevisionDigest,
     repairPatch,

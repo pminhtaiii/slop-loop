@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { canonicalJsonStringify, type SafeReferenceV02, type TaskState } from '../../contracts/foundation/uc03.ts';
 import type { ReviewObservationV1 } from '../../contracts/review.ts';
 import { isSafeStorageId } from '../store.ts';
-import { safeRef } from './state-port-v02-admission.ts';
+import { equal, safeRef } from './state-port-v02-admission.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import { SHA256 } from './state-port-v02-types.ts';
 
@@ -39,10 +39,10 @@ export interface BaselineEvidenceRefCandidate {
 }
 
 export type InvalidationTargetDescriptorV02 =
-  | { readonly kind: 'baseline'; readonly key: string }
-  | { readonly kind: 'review-record'; readonly file: string }
-  | { readonly kind: 'review-discovery'; readonly file: string }
-  | { readonly kind: 'review-idempotency'; readonly file: string };
+  | { readonly kind: 'baseline'; readonly key: string; readonly evidenceRef: SafeReferenceV02; readonly rawBaselineId: string }
+  | { readonly kind: 'review-record'; readonly file: string; readonly evidenceRef: SafeReferenceV02 }
+  | { readonly kind: 'review-discovery'; readonly file: string; readonly evidenceRef?: SafeReferenceV02 | undefined }
+  | { readonly kind: 'review-idempotency'; readonly file: string; readonly evidenceRef: SafeReferenceV02 };
 
 export interface StoredInvalidationIntentV02 {
   readonly schemaVersion: 1;
@@ -182,7 +182,17 @@ export function resolveInvalidationTargetPath(
   return join(evidenceStores.reviewBaseDir, 'review-evidence', subDir, target.file);
 }
 
-function validateTargetsArray(value: unknown, task: Pick<TaskState, 'taskId' | 'workspaceId' | 'repositoryId'>, evidenceStores?: EvidenceRevisionStoresV02): InvalidationTargetDescriptorV02[] | null {
+function parseSingleSafeRef(value: unknown): SafeReferenceV02 | null {
+  if (!isRecord(value) || Object.keys(value).length !== 2 || typeof value['reference'] !== 'string' || typeof value['digest'] !== 'string') return null;
+  const ref: SafeReferenceV02 = { reference: value['reference'], digest: value['digest'] };
+  return safeRef(ref) ? ref : null;
+}
+
+function validateTargetsArray(
+  value: unknown,
+  task: Pick<TaskState, 'taskId' | 'workspaceId' | 'repositoryId' | 'plan'>,
+  evidenceStores?: EvidenceRevisionStoresV02,
+): InvalidationTargetDescriptorV02[] | null {
   if (!Array.isArray(value)) return null;
   const targets: InvalidationTargetDescriptorV02[] = [];
   const seen = new Set<string>();
@@ -190,10 +200,25 @@ function validateTargetsArray(value: unknown, task: Pick<TaskState, 'taskId' | '
     if (!isRecord(item) || typeof item['kind'] !== 'string') return null;
     const keys = Object.keys(item);
     let target: InvalidationTargetDescriptorV02 | null = null;
-    if (item['kind'] === 'baseline' && keys.length === 2 && typeof item['key'] === 'string') {
-      target = { kind: 'baseline', key: item['key'] };
-    } else if ((item['kind'] === 'review-record' || item['kind'] === 'review-discovery' || item['kind'] === 'review-idempotency') && keys.length === 2 && typeof item['file'] === 'string') {
-      target = { kind: item['kind'], file: item['file'] };
+    if (item['kind'] === 'baseline' && keys.length === 4 && typeof item['key'] === 'string' && typeof item['rawBaselineId'] === 'string') {
+      const ref = parseSingleSafeRef(item['evidenceRef']);
+      if (ref && item['rawBaselineId'] && item['rawBaselineId'] !== task.plan?.baselineRef && equal(baselineSafeReference(item['rawBaselineId'], ref.digest), ref)) {
+        target = { kind: 'baseline', key: item['key'], evidenceRef: ref, rawBaselineId: item['rawBaselineId'] };
+      }
+    } else if ((item['kind'] === 'review-record' || item['kind'] === 'review-idempotency') && keys.length === 3 && typeof item['file'] === 'string') {
+      const ref = parseSingleSafeRef(item['evidenceRef']);
+      if (ref && equal(reviewSafeReference(ref.digest), ref)) {
+        target = { kind: item['kind'], file: item['file'], evidenceRef: ref };
+      }
+    } else if (item['kind'] === 'review-discovery' && typeof item['file'] === 'string') {
+      if (keys.length === 2 && keys.includes('file')) {
+        target = { kind: 'review-discovery', file: item['file'] };
+      } else if (keys.length === 3 && keys.includes('file') && keys.includes('evidenceRef')) {
+        const ref = parseSingleSafeRef(item['evidenceRef']);
+        if (ref && equal(reviewSafeReference(ref.digest), ref)) {
+          target = { kind: 'review-discovery', file: item['file'], evidenceRef: ref };
+        }
+      }
     }
     if (!target) return null;
     const resolved = resolveInvalidationTargetPath(target, task, evidenceStores);
@@ -223,9 +248,11 @@ export async function verifyInvalidationTargetOnDisk(
   if (text === null) return true;
   if (target.kind === 'baseline') {
     const candidate = asBaselineCandidate(parseJsonOrNull(text));
-    if (!candidate || !matchesSupersededBaselineRecord(candidate, task, intent.supersededRevisionDigest)) return false;
+    if (!candidate || candidate.evidenceId !== target.rawBaselineId || !matchesSupersededBaselineRecord(candidate, task, intent.supersededRevisionDigest)) {
+      return false;
+    }
     const safe = baselineSafeReference(candidate.evidenceId, candidate.contentDigest);
-    return containsMatchingRef(intent.invalidatedEvidence, safe) && intent.rawBaselineIds.includes(candidate.evidenceId);
+    return equal(safe, target.evidenceRef) && containsMatchingRef(intent.invalidatedEvidence, safe) && intent.rawBaselineIds.includes(candidate.evidenceId);
   }
   if (target.kind === 'review-record') {
     const parsed = parseJsonOrNull(text);
@@ -233,7 +260,8 @@ export async function verifyInvalidationTargetOnDisk(
     const binding = asReviewBinding(parsed['observation']['binding']);
     const obsDigest = typeof parsed['ack']['observationDigest'] === 'string' ? parsed['ack']['observationDigest'] : null;
     if (!binding || !obsDigest || !matchesSupersededReviewBinding(binding, task, intent.supersededRevisionDigest)) return false;
-    return containsMatchingRef(intent.invalidatedEvidence, reviewSafeReference(obsDigest));
+    const safe = reviewSafeReference(obsDigest);
+    return equal(safe, target.evidenceRef) && containsMatchingRef(intent.invalidatedEvidence, safe);
   }
   if (target.kind === 'review-discovery') {
     const parsed = parseJsonOrNull(text);
@@ -241,12 +269,14 @@ export async function verifyInvalidationTargetOnDisk(
     if (!binding || !matchesSupersededReviewBinding(binding, task, intent.supersededRevisionDigest)) return false;
     if (isRecord(parsed) && parsed['observationDigest'] !== undefined) {
       if (typeof parsed['observationDigest'] !== 'string') return false;
-      return containsMatchingRef(intent.invalidatedEvidence, reviewSafeReference(parsed['observationDigest']));
+      const safe = reviewSafeReference(parsed['observationDigest']);
+      return equal(safe, target.evidenceRef) && containsMatchingRef(intent.invalidatedEvidence, safe);
     }
-    return true;
+    return target.evidenceRef === undefined;
   }
   const obsDigest = text.trim();
-  return SHA256.test(obsDigest) && containsMatchingRef(intent.invalidatedEvidence, reviewSafeReference(obsDigest));
+  const safe = SHA256.test(obsDigest) ? reviewSafeReference(obsDigest) : null;
+  return equal(safe, target.evidenceRef) && containsMatchingRef(intent.invalidatedEvidence, safe);
 }
 
 export async function readMatchingInvalidationIntent(
@@ -256,6 +286,7 @@ export async function readMatchingInvalidationIntent(
   supersededRevisionDigest: string,
   newRevisionDigest: string,
   evidenceStores?: EvidenceRevisionStoresV02,
+  options?: { readonly verifyTargetsOnDisk?: boolean | undefined },
 ): Promise<StoredInvalidationIntentCheck> {
   if (!isSafeStorageId(claimId)) return { status: 'conflict' };
   const text = await store.readText(store.statePath(task.taskId, `invalidation-intent-${claimId}.json`));
@@ -294,8 +325,27 @@ export async function readMatchingInvalidationIntent(
   }
   const targets = validateTargetsArray(raw['targets'], task, evidenceStores);
   if (!targets) return { status: 'conflict' };
-  if (rawBaselineIds.length > 0 && !targets.some(target => target.kind === 'baseline')) return { status: 'conflict' };
-  if (targets.some(target => target.kind === 'baseline') && rawBaselineIds.length === 0) return { status: 'conflict' };
+  const targetRefs = new Map<string, SafeReferenceV02>();
+  const targetBaselineIds = new Set<string>();
+  for (const target of targets) {
+    if (target.evidenceRef) {
+      const existing = targetRefs.get(target.evidenceRef.reference);
+      if (existing && !equal(existing, target.evidenceRef)) return { status: 'conflict' };
+      targetRefs.set(target.evidenceRef.reference, target.evidenceRef);
+    }
+    if (target.kind === 'baseline') targetBaselineIds.add(target.rawBaselineId);
+  }
+  const expectedInvalidated = [...targetRefs.values()].sort((a, b) => a.reference.localeCompare(b.reference));
+  const expectedRawIds = [...targetBaselineIds].sort((a, b) => a.localeCompare(b));
+  if (
+    !equal(invalidatedEvidence, expectedInvalidated) ||
+    !equal(
+      [...rawBaselineIds].sort((a, b) => a.localeCompare(b)),
+      expectedRawIds,
+    )
+  ) {
+    return { status: 'conflict' };
+  }
   if (supersededRevisionDigest === newRevisionDigest && (invalidatedEvidence.length > 0 || rawBaselineIds.length > 0 || targets.length > 0)) {
     return { status: 'conflict' };
   }
@@ -311,9 +361,11 @@ export async function readMatchingInvalidationIntent(
     rawBaselineIds,
     targets,
   };
-  for (const target of targets) {
-    if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
-      return { status: 'conflict' };
+  if (options?.verifyTargetsOnDisk !== false) {
+    for (const target of targets) {
+      if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
+        return { status: 'conflict' };
+      }
     }
   }
   return { status: 'valid', intent };

@@ -39,7 +39,7 @@ import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import { preparePatchInvalidation } from './state-port-v02-evidence-revisions.ts';
 import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-port-v02-evidence-revisions.ts';
 import { replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
-import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, resolveObservedOutcomeLedgers } from './state-port-v02-outcome-replay.ts';
+import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, resolveObservedOutcomeLedgers, writeOutcomeLink } from './state-port-v02-outcome-replay.ts';
 import { checkPriorSettledPatchBeforeOutcome } from './state-port-v02-reconcile-predecessor.ts';
 
 export interface ClaimOperationOptions {
@@ -248,7 +248,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
     const prior = await store.readOutcome(taskId, snapshot.receiptId);
     if (prior) return finishOrReplayOutcome({ store, taskId, snapshot, prior, control, evidenceStores });
-    const existingOutcomes = await inspectAttemptOutcomeFiles(store, taskId, snapshot.claimId, snapshot.attemptId);
+    const existingOutcomes = await inspectAttemptOutcomeFiles(store, taskId, snapshot.claimId, snapshot.attemptId, snapshot.receiptId);
     if (existingOutcomes.status !== 'absent') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     const claimRecord = await store.readClaim(taskId, snapshot.claimId);
     const attempt = await store.readAttempt(taskId, snapshot.attemptId);
@@ -321,6 +321,7 @@ export async function recordOutcome(store: StatePortStore, receipt: AttemptOutco
     if (pendingCommit) await pendingCommit();
     if (nextTask) await store.writeTask(taskId, nextTask);
     else if (stagedLedgers.size) await store.writeTask(taskId, replaceLedgers(task, stagedLedgers));
+    await writeOutcomeLink(store, taskId, snapshot.claimId, attempt.receipt.attemptId, snapshot.receiptId);
     await store.writeJson(store.statePath(taskId, `outcome-${snapshot.receiptId}.json`), snapshot);
     const dispatchFact = {
       ...(isConfirmedDispatch(claimRecord, attempt) ? { dispatchConfirmed: true as const } : {}),

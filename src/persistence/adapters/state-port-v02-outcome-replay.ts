@@ -5,8 +5,6 @@
  * failed mid-transaction, refuses ambiguous or corrupted outcome sets fail-closed, and finishes
  * interrupted `recordOutcome` transactions without re-running effects or double-charging ledgers.
  */
-import { readdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import {
   validateAttemptOutcomeReceiptV02,
   validateProviderUsage,
@@ -17,46 +15,17 @@ import {
   type TaskState,
 } from '../../contracts/foundation/uc03.ts';
 import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
-import { isSafeStorageId } from '../store.ts';
 import { equal, isDiagnosticPatch, isRepairPatch, isRepositoryPatch, taskMatchesAttempt } from './state-port-v02-admission.ts';
-import { isRecord, parseJsonOrNull, type EvidenceRevisionStoresV02 } from './state-port-v02-evidence-intent.ts';
+import { isRecord, type EvidenceRevisionStoresV02 } from './state-port-v02-evidence-intent.ts';
 import { observedCommandAccountingMatches, providerSpecs } from './state-port-v02-ledgers.ts';
+import { inspectAttemptOutcomeFiles, writeOutcomeLink, type AttemptOutcomeFilesResult, type OutcomeAttemptLinkV02 } from './state-port-v02-outcome-links.ts';
 import { checkPriorSettledPatchBeforeOutcome, expectedPostBeginLedgers, expectedPostReconcileLedgers, stageOrCheckExpectedLedgers } from './state-port-v02-reconcile-predecessor.ts';
 import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from './state-port-v02-types.ts';
 
-export type AttemptOutcomeFilesResult =
-  { readonly status: 'absent' } | { readonly status: 'corrupt'; readonly reason: string } | { readonly status: 'single'; readonly receiptId: string; readonly outcome: AttemptOutcomeReceiptV02 };
-
-export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: string, claimId: string, attemptId: string): Promise<AttemptOutcomeFilesResult> {
-  if (!isSafeStorageId(taskId) || !isSafeStorageId(claimId) || !isSafeStorageId(attemptId)) {
-    return { status: 'absent' };
-  }
-  const names = await readdir(dirname(store.statePath(taskId, 'x'))).catch((err: unknown) => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-    throw err;
-  });
-  const outcomeFiles = names.filter(name => name.startsWith('outcome-') && name.endsWith('.json') && isSafeStorageId(name.slice('outcome-'.length, -'.json'.length))).sort();
-  const matches: { readonly fileReceiptId: string; readonly raw: Record<string, unknown> }[] = [];
-  for (const name of outcomeFiles) {
-    const fileReceiptId = name.slice('outcome-'.length, -'.json'.length);
-    const text = await store.readText(store.statePath(taskId, name));
-    if (text === null) continue;
-    const raw = parseJsonOrNull(text);
-    if (isRecord(raw) && raw['claimId'] === claimId && raw['attemptId'] === attemptId) {
-      matches.push({ fileReceiptId, raw });
-    }
-  }
-  if (matches.length === 0) return { status: 'absent' };
-  if (matches.length > 1) return { status: 'corrupt', reason: 'multiple outcome receipts exist for attempt' };
-  const match = matches[0];
-  if (!match) return { status: 'absent' };
-  if (match.raw['receiptId'] !== match.fileReceiptId) {
-    return { status: 'corrupt', reason: 'outcome receiptId mismatches filename' };
-  }
-  return { status: 'single', receiptId: match.fileReceiptId, outcome: match.raw as unknown as AttemptOutcomeReceiptV02 };
-}
+export { inspectAttemptOutcomeFiles, writeOutcomeLink };
+export type { AttemptOutcomeFilesResult, OutcomeAttemptLinkV02 };
 
 export function expectedPreOutcomeControlVersion(claim: StoredClaimV02, attempt: StoredAttemptV02): number {
   return attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0);
@@ -97,6 +66,7 @@ export function isPartialReplayReady(
   expectedControlVersion: number,
   expectedClaimId: string,
   expectedSettlement: { readonly reconciliationId: string; readonly receiptDigest: string },
+  predecessorReceiptId: string,
   baseStatus: 'observed-unsettled' | 'uncertain',
   requireSettlementResult: boolean,
 ): boolean {
@@ -114,7 +84,16 @@ export function isPartialReplayReady(
   if (baseStatus === 'observed-unsettled' && isFaultCUnclosedControl(claim, attempt, control, attempt.receipt.attemptId)) {
     return true;
   }
-  return (claim.status === 'attempting' || claim.status === 'dispatched') && (attempt.status === 'attempting' || attempt.status === 'dispatched');
+  if ((claim.status === 'attempting' || claim.status === 'dispatched') && (attempt.status === 'attempting' || attempt.status === 'dispatched')) {
+    return true;
+  }
+  return (
+    (claim.status === 'attempting' || claim.status === 'dispatched') &&
+    claim.settlement === undefined &&
+    claim.settlementResult === undefined &&
+    attempt.status === 'settled' &&
+    attempt.outcomeReceiptId === predecessorReceiptId
+  );
 }
 
 function outcomeContextForClaim(claim: StoredClaimV02, attempt: StoredAttemptV02, task: TaskState, control: ControlRecordV02): AttemptOutcomeValidationContextV02 {
@@ -153,7 +132,7 @@ export async function finishOrReplayOutcome(options: {
   if (!equal(prior, snapshot)) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
   const claim = await store.readClaim(taskId, snapshot.claimId);
   const attempt = await store.readAttempt(taskId, snapshot.attemptId);
-  if (!claim || !attempt || attempt.claimId !== snapshot.claimId || claim.attemptId !== attempt.receipt.attemptId || control.epoch !== claim.receipt.epoch) {
+  if (!claim || !attempt || attempt.claimId !== snapshot.claimId || claim.attemptId !== attempt.receipt.attemptId) {
     return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
   }
   const files = await inspectAttemptOutcomeFiles(store, taskId, snapshot.claimId, snapshot.attemptId);
@@ -162,6 +141,9 @@ export async function finishOrReplayOutcome(options: {
 
   if (isOutcomeTailComplete(snapshot, claim, attempt, control)) {
     return { outcome: 'already-recorded', receiptId: snapshot.receiptId };
+  }
+  if (control.epoch !== claim.receipt.epoch) {
+    return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
   }
 
   const task = await store.readTask(taskId);
@@ -198,9 +180,11 @@ export async function finishOrReplayOutcome(options: {
     } else if (isRepositoryPatch(claim.context)) {
       const repairPatch = isRepairPatch(claim.context);
       const diagnosticPatch = isDiagnosticPatch(claim.context);
-      const transition = snapshot.proposedEffects.taskTransition;
-      if (repairPatch && (transition.kind !== 'transition' || transition.fromNode !== 'Patch' || transition.toNode !== 'Verify')) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      if (diagnosticPatch && transition.kind !== 'none') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      const effects = (snapshot as { readonly proposedEffects?: unknown }).proposedEffects;
+      const transition = isRecord(effects) && isRecord(effects['taskTransition']) ? effects['taskTransition'] : null;
+      if (!transition || typeof transition['kind'] !== 'string') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      if (repairPatch && (transition['kind'] !== 'transition' || transition['fromNode'] !== 'Patch' || transition['toNode'] !== 'Verify')) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      if (diagnosticPatch && transition['kind'] !== 'none') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const settledPatch = await checkPriorSettledPatchBeforeOutcome({ store, claim, attempt, task, snapshot, evidenceStores });
       if (settledPatch.status === 'conflict') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       if (settledPatch.status === 'already-written') {

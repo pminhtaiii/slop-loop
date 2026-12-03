@@ -125,10 +125,12 @@ export async function reconcileObservedOutcome(store: StatePortStore, receipt: A
     const dispatchFact = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
     const launchFact = launchVerdict === 'present-valid' || claim.possibleLaunch || attempt.possibleLaunch ? { possibleLaunch: true as const } : {};
     if (claim.pendingSettlement === undefined) {
+      const canMarkDispatch = claim.status !== 'claimed' && claim.status !== 'attempting' && claim.status !== 'closed';
+      const canMarkLaunch = canMarkDispatch && claim.status !== 'dispatched';
       await store.writeClaim(taskId, {
         ...claim,
-        ...dispatchFact,
-        ...(claim.status === 'claimed' || claim.status === 'attempting' || claim.status === 'dispatched' ? {} : launchFact),
+        ...(canMarkDispatch ? dispatchFact : {}),
+        ...(canMarkLaunch ? launchFact : {}),
         pendingSettlement: binding,
       });
     }
@@ -284,10 +286,12 @@ export async function reconcileUncertain(
     const dispatchFact = isConfirmedDispatch(claim, attempt) ? { dispatchConfirmed: true as const } : {};
     const launchFact = launchVerdict === 'present-valid' || claim.possibleLaunch || attempt.possibleLaunch ? { possibleLaunch: true as const } : {};
     if (claim.pendingSettlement === undefined) {
+      const canMarkDispatch = claim.status !== 'attempting';
+      const canMarkLaunch = claim.status === 'uncertain';
       await store.writeClaim(taskId, {
         ...claim,
-        ...dispatchFact,
-        ...(claim.status === 'attempting' || claim.status === 'dispatched' ? {} : launchFact),
+        ...(canMarkDispatch ? dispatchFact : {}),
+        ...(canMarkLaunch ? launchFact : {}),
         pendingSettlement: binding,
       });
     }

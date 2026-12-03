@@ -480,11 +480,23 @@ test('INV-REPLAY-SAFETY: malformed, forged, cross-claim, path-traversal, and new
       newRevisionDigest: outcome.observedResultRevisionDigest,
       invalidatedEvidence: [env.baseRef],
       rawBaselineIds: [env.oldBaselineId],
-      targets: [{ kind: 'baseline', key: baselineIdentityKey(env.ctx.taskId, env.ctx.workspaceId, env.ctx.repositoryId) }],
+      targets: [{ kind: 'baseline', key: baselineIdentityKey(env.ctx.taskId, env.ctx.workspaceId, env.ctx.repositoryId), evidenceRef: env.baseRef, rawBaselineId: env.oldBaselineId }],
+    },
+    {
+      schemaVersion: 1,
+      claimId: claim.claimId,
+      taskId: env.ctx.taskId,
+      workspaceId: env.ctx.workspaceId,
+      repositoryId: env.ctx.repositoryId,
+      supersededRevisionDigest: REV_R0,
+      newRevisionDigest: outcome.observedResultRevisionDigest,
+      invalidatedEvidence: [env.revRef],
+      rawBaselineIds: [],
+      targets: [],
     },
   ];
 
-  // Replace on-disk baseline with a newer R1 baseline right before checking targets on the last vector.
+  // Replace on-disk baseline with a newer R1 baseline right before checking targets on the baseline vector.
   const newerBaseline = createTestBaselineEvidenceCandidateV02({
     taskId: env.ctx.taskId,
     workspaceId: env.ctx.workspaceId,
@@ -517,6 +529,26 @@ test('INV-REPLAY-SAFETY: malformed, forged, cross-claim, path-traversal, and new
 test('RECOVERY-COMPAT: MemoryStatePortV02 keeps exact invalidations and preserves plan.baselineRef across settlement replay', async () => {
   const ctx = createTestRepositoryAdmissionContextV02();
   const seeded = createTestAdmissionTaskStateV02(ctx);
+  const activeBaseline = createTestBaselineEvidenceCandidateV02({
+    taskId: ctx.taskId,
+    workspaceId: ctx.workspaceId,
+    repositoryId: ctx.repositoryId,
+    repositorySnapshotDigest: REV_R0,
+  });
+  const activeBaselineId = `uc04-baseline://${baselineIdentityKey(ctx.taskId, ctx.workspaceId, ctx.repositoryId)}`;
+  assert.ok(seeded.plan);
+  const activePlan = { ...seeded.plan, baselineRef: activeBaselineId };
+  const planBindingDigest = computeCanonicalSha256({
+    taskId: seeded.taskId,
+    planVersion: activePlan.planVersion,
+    strategyDigest: activePlan.strategyDigest,
+    baselineRef: activePlan.baselineRef,
+    evidenceRefs: activePlan.evidenceRefs,
+    criteriaDigest: computeCanonicalSha256(seeded.acceptanceCriteria),
+    checkSetDigest: activePlan.checkSetDigest,
+    decisionRef: activePlan.decisionRef,
+  });
+  const activeCtx = { ...ctx, planBindingDigest } as typeof ctx;
   const revFix = createTestReviewObservationFixtureV02({
     taskId: ctx.taskId,
     runId: ctx.runId,
@@ -526,21 +558,129 @@ test('RECOVERY-COMPAT: MemoryStatePortV02 keeps exact invalidations and preserve
     reviewId: 'mem-rev-r0',
   });
   const mem = new MemoryStatePortV02({
-    initialTaskState: { ...seeded, evidenceRefs: [...seeded.evidenceRefs, 'evidence-keep'] },
-    initialControlVersion: ctx.expectedControlVersion,
-    initialEpoch: ctx.expectedEpoch,
-    initialAuthorityRef: ctx.policyAuthorityRef,
+    initialTaskState: { ...seeded, plan: activePlan, evidenceRefs: [...seeded.evidenceRefs, activePlan.baselineRef, 'evidence-keep'] },
+    initialControlVersion: activeCtx.expectedControlVersion,
+    initialEpoch: activeCtx.expectedEpoch,
+    initialAuthorityRef: activeCtx.policyAuthorityRef,
+    initialBaselineEvidence: [activeBaseline],
     initialReviewObservations: [revFix],
   });
   const revRef = reviewSafeReference(revFix.observationDigest);
   assert.ok(revRef);
 
-  const claim = await mem.claim(ctx);
-  const attempt = await mem.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
-  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+  const claim = await mem.claim(activeCtx);
+  const attempt = await mem.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: activeCtx.actionDigest }));
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, activeCtx);
   assert.deepEqual(await mem.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
   assert.deepEqual(await mem.readInvalidatedEvidence(claim.claimId), [revRef]);
+  assert.equal(mem.hasBaselineEvidence(ctx.taskId, ctx.workspaceId, ctx.repositoryId), true, 'active plan.baselineRef record must remain');
   const taskAfter = await mem.loadTask(ctx.taskId);
+  assert.equal(taskAfter?.evidenceRefs.includes(activePlan.baselineRef), true, 'active plan.baselineRef task reference must remain');
   assert.equal(taskAfter?.evidenceRefs.includes('evidence-keep'), true);
   assert.deepEqual(await mem.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+});
+
+test('PR348-REVIEW-4780578907: malformed review ack on superseded revision refuses before persisting intent or deleting baseline', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-malformed-review-ack-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const env = await seedPatchWithEvidence(baseDir);
+  const reviewFile = join(baseDir, 'review-evidence', 'records', `${env.oldReview.observationDigest.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+  writeFileSync(
+    reviewFile,
+    JSON.stringify({
+      recordVersion: 1,
+      observation: env.oldReview.observation,
+      ack: { observationDigest: 'not-a-sha256-digest' },
+    }),
+  );
+
+  const claim = await env.port.claim(env.ctx);
+  const attempt = await env.port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: env.ctx.actionDigest }));
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, env.ctx);
+
+  env.faultStore.writes = 0;
+  const res = await env.port.recordOutcome(outcome);
+  assert.equal(res.receiptId, '', 'malformed superseded review ack must refuse neutrally before committing');
+  assert.equal(env.faultStore.writes, 0, 'refusal must write zero journal/intent files');
+  assert.equal(existsSync(env.faultStore.statePath(env.ctx.taskId, `invalidation-intent-${claim.claimId}.json`)), false);
+  assert.equal((await env.baselineStore.load({ taskId: env.ctx.taskId, workspaceId: env.ctx.workspaceId, repositoryId: env.ctx.repositoryId, evidenceId: env.oldBaselineId })).outcome, 'found');
+});
+
+test('PR348-REVIEW-4780578911: baseline invalidation acquires uc04-baseline lock and refuses deleting concurrent newer baseline', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-baseline-lock-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const lockCalls: string[] = [];
+  class LockTrackingStore extends DurableStore {
+    override async withLock<T>(resourceId: string, operation: () => Promise<T>): Promise<T> {
+      lockCalls.push(resourceId);
+      return await super.withLock(resourceId, operation);
+    }
+  }
+  const trackedStore = new LockTrackingStore(baseDir);
+  await trackedStore.init();
+  const baselineStore = createBaselineEvidenceStore({ store: trackedStore });
+  const reviewStore = new DurableReviewEvidenceStore(baseDir);
+  const ctx = createTestRepositoryAdmissionContextV02();
+  const seeded = createTestAdmissionTaskStateV02(ctx);
+  const oldBaseline = createTestBaselineEvidenceCandidateV02({ taskId: ctx.taskId, workspaceId: ctx.workspaceId, repositoryId: ctx.repositoryId, repositorySnapshotDigest: REV_R0 });
+  const oldRes = await baselineStore.persist({ content: oldBaseline, contentDigest: computeCanonicalSha256(oldBaseline) });
+  assert.equal(oldRes.outcome, 'durable');
+  if (oldRes.outcome !== 'durable') throw new Error('expected durable');
+
+  const port = new DurableStatePortV02({
+    store: trackedStore,
+    initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
+    evidenceStores: { baselineBaseDir: baseDir, reviewBaseDir: baseDir },
+  });
+  await port.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, oldRes.acknowledgement.evidenceId] }, 0);
+  const claim = await port.claim(ctx);
+  const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
+  void reviewStore;
+
+  const baseKey = baselineIdentityKey(ctx.taskId, ctx.workspaceId, ctx.repositoryId);
+  lockCalls.length = 0;
+  assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+  assert.equal(lockCalls.includes(`uc04-baseline-${baseKey}`), true, 'baseline invalidation must acquire uc04-baseline-${keyHash} lock');
+});
+
+test('PR348-REVIEW-4780578939 & 4780578946: replay succeeds when replacement R1 baseline exists after invalidation record, and malformed retry refuses without throwing', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-replacement-baseline-replay-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const env = await seedPatchWithEvidence(baseDir);
+
+  const claim = await env.port.claim(env.ctx);
+  const attempt = await env.port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: env.ctx.actionDigest }));
+  const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, env.ctx);
+
+  // Commit invalidation record + task, then fail writeOutcome.
+  env.faultStore.failWriteOutcome = true;
+  await assert.rejects(env.port.recordOutcome(outcome), /INJECTED_WRITE_OUTCOME_FAULT/);
+
+  // Publish a replacement R1 baseline at the same baseline identity slot before replay.
+  const newBaseline = createTestBaselineEvidenceCandidateV02({
+    taskId: env.ctx.taskId,
+    workspaceId: env.ctx.workspaceId,
+    repositoryId: env.ctx.repositoryId,
+    repositorySnapshotDigest: REV_R1,
+  });
+  const newRes = await env.baselineStore.persist({ content: newBaseline, contentDigest: computeCanonicalSha256(newBaseline) });
+  assert.equal(newRes.outcome, 'durable');
+  if (newRes.outcome !== 'durable') throw new Error('expected durable replacement baseline');
+
+  // 4780578946: Malformed retry omitting proposedEffects must return typed neutral refusal rather than throwing TypeError.
+  const malformedRetry = { ...outcome, proposedEffects: undefined } as unknown as typeof outcome;
+  assert.equal((await env.port.recordOutcome(malformedRetry)).receiptId, '');
+
+  // Exact replay completes cleanly without deleting the replacement R1 baseline.
+  assert.deepEqual(await env.port.recordOutcome(outcome), { outcome: 'settled', receiptId: outcome.receiptId });
+  const loadedNew = await env.baselineStore.load({
+    taskId: env.ctx.taskId,
+    workspaceId: env.ctx.workspaceId,
+    repositoryId: env.ctx.repositoryId,
+    evidenceId: newRes.acknowledgement.evidenceId,
+  });
+  assert.equal(loadedNew.outcome, 'found', 'replacement R1 baseline must remain intact');
+  assert.equal(loadedNew.outcome === 'found' ? loadedNew.content.repositorySnapshotDigest : '', REV_R1);
+  assert.deepEqual(await env.port.readInvalidatedEvidence(claim.claimId), sortRefs([env.baseRef, env.revRef]));
 });

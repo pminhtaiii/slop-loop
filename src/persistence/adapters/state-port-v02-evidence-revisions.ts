@@ -8,10 +8,10 @@
  * repository and superseded revision, records `v02/invalidation-<claimId>.json`, and updates
  * `TaskState.evidenceRefs`.
  */
-import { readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { validateTaskState, type BudgetLedger, type SafeReferenceV02, type TaskState } from '../../contracts/foundation/uc03.ts';
-import { isSafeStorageId } from '../store.ts';
+import { DurableStore, isSafeStorageId } from '../store.ts';
 import { equal, observedPatchTaskState } from './state-port-v02-admission.ts';
 import {
   asBaselineCandidate,
@@ -38,7 +38,7 @@ import {
   type StoredSettlementInvalidationCheck,
 } from './state-port-v02-evidence-intent.ts';
 import { CorruptRecordError, type StatePortStore } from './state-port-v02-storage.ts';
-import { SHA256, type StoredClaimV02 } from './state-port-v02-types.ts';
+import { type StoredClaimV02 } from './state-port-v02-types.ts';
 
 export {
   baselineIdentityKey,
@@ -91,7 +91,7 @@ export async function scanSupersededInvalidationIntent(
   supersededRevisionDigest: string,
   newRevisionDigest: string,
   evidenceStores?: EvidenceRevisionStoresV02,
-): Promise<StoredInvalidationIntentV02> {
+): Promise<StoredInvalidationIntentV02 | null> {
   const derived: SafeReferenceV02[] = [];
   const seenRefs = new Set<string>();
   const rawBaselineIds: string[] = [];
@@ -109,12 +109,14 @@ export async function scanSupersededInvalidationIntent(
       const text = await store.readText(join(evidenceStores.baselineBaseDir, 'baseline-evidence', key, 'record.json'));
       const candidate = text !== null ? asBaselineCandidate(parseJsonOrNull(text)) : null;
       if (candidate && matchesSupersededBaselineRecord(candidate, task, supersededRevisionDigest)) {
-        addRef(baselineSafeReference(candidate.evidenceId, candidate.contentDigest));
+        const safe = baselineSafeReference(candidate.evidenceId, candidate.contentDigest);
+        if (!safe) return null;
+        addRef(safe);
         if (!seenRaw.has(candidate.evidenceId)) {
           seenRaw.add(candidate.evidenceId);
           rawBaselineIds.push(candidate.evidenceId);
         }
-        targets.push({ kind: 'baseline', key });
+        targets.push({ kind: 'baseline', key, evidenceRef: safe, rawBaselineId: candidate.evidenceId });
       }
     }
 
@@ -136,25 +138,30 @@ export async function scanSupersededInvalidationIntent(
         const binding = asReviewBinding(parsed['observation']['binding']);
         if (!binding || !matchesSupersededReviewBinding(binding, task, supersededRevisionDigest)) continue;
         const obsDigest = isRecord(parsed['ack']) && typeof parsed['ack']['observationDigest'] === 'string' ? parsed['ack']['observationDigest'] : null;
-        if (obsDigest && SHA256.test(obsDigest)) {
-          removedObsDigests.add(obsDigest);
-          addRef(reviewSafeReference(obsDigest));
-        }
-        targets.push({ kind: 'review-record', file });
+        const safe = obsDigest ? reviewSafeReference(obsDigest) : null;
+        if (!obsDigest || !safe) return null;
+        removedObsDigests.add(obsDigest);
+        addRef(safe);
+        targets.push({ kind: 'review-record', file, evidenceRef: safe });
       }
 
       for (const file of await listJson(join(reviewRoot, 'discovery'))) {
         const text = await store.readText(join(reviewRoot, 'discovery', file));
         const parsed = text !== null ? parseJsonOrNull(text) : null;
         const binding = asReviewBinding(parsed);
-        const obsDigest = isRecord(parsed) && typeof parsed['observationDigest'] === 'string' ? parsed['observationDigest'] : null;
+        const rawObsDigest = isRecord(parsed) ? parsed['observationDigest'] : undefined;
+        const obsDigest = typeof rawObsDigest === 'string' ? rawObsDigest : null;
         const matchedBinding = binding !== null && matchesSupersededReviewBinding(binding, task, supersededRevisionDigest);
         const matchedDigest = obsDigest !== null && removedObsDigests.has(obsDigest);
         if (!matchedBinding && !matchedDigest) continue;
-        targets.push({ kind: 'review-discovery', file });
-        if (obsDigest && SHA256.test(obsDigest)) {
+        if (rawObsDigest !== undefined) {
+          const safe = obsDigest ? reviewSafeReference(obsDigest) : null;
+          if (!obsDigest || !safe) return null;
           removedObsDigests.add(obsDigest);
-          addRef(reviewSafeReference(obsDigest));
+          addRef(safe);
+          targets.push({ kind: 'review-discovery', file, evidenceRef: safe });
+        } else {
+          targets.push({ kind: 'review-discovery', file });
         }
       }
 
@@ -162,7 +169,11 @@ export async function scanSupersededInvalidationIntent(
         for (const file of await listJson(join(reviewRoot, 'idempotency-keys'))) {
           const text = await store.readText(join(reviewRoot, 'idempotency-keys', file));
           const obsDigest = text !== null ? text.trim() : '';
-          if (removedObsDigests.has(obsDigest)) targets.push({ kind: 'review-idempotency', file });
+          if (removedObsDigests.has(obsDigest)) {
+            const safe = reviewSafeReference(obsDigest);
+            if (!safe) return null;
+            targets.push({ kind: 'review-idempotency', file, evidenceRef: safe });
+          }
         }
       }
     }
@@ -198,15 +209,27 @@ export async function commitInvalidationIntent(options: {
   if (!intentAlreadyPersisted) {
     await store.writeJson(store.statePath(task.taskId, `invalidation-intent-${claimId}.json`), intent);
   }
-  for (const target of intent.targets) {
-    if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
-      throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
-    }
-    const filePath = resolveInvalidationTargetPath(target, task, evidenceStores);
-    if (!filePath) throw new CorruptRecordError(`Missing store base directory for invalidation target in claim ${claimId}`);
-    await rm(filePath, { force: true });
-  }
   if (!recordAlreadyPersisted) {
+    for (const target of intent.targets) {
+      const filePath = resolveInvalidationTargetPath(target, task, evidenceStores);
+      if (!filePath) throw new CorruptRecordError(`Missing store base directory for invalidation target in claim ${claimId}`);
+      if (target.kind === 'baseline') {
+        const baseDir = resolve(evidenceStores?.baselineBaseDir ?? '');
+        const lockStore = baseDir === resolve(store.store.baseDir) ? store.store : new DurableStore(baseDir);
+        if (lockStore !== store.store) await mkdir(lockStore.lockDir, { recursive: true });
+        await lockStore.withLock(`uc04-baseline-${target.key}`, async () => {
+          if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
+            throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
+          }
+          await rm(filePath, { force: true });
+        });
+      } else {
+        if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
+          throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
+        }
+        await rm(filePath, { force: true });
+      }
+    }
     const record: SettlementInvalidationV02 = {
       claimId,
       taskId: task.taskId,
@@ -272,11 +295,13 @@ export async function preparePatchInvalidation(request: PatchInvalidationRequest
   const { store, task, claimId, supersededRevisionDigest, newRevisionDigest, existingInvalidated, repairPatch, ledgers, evidenceStores } = request;
   if (!isSafeStorageId(claimId)) return null;
 
-  const existingIntent = await readMatchingInvalidationIntent(store, task, claimId, supersededRevisionDigest, newRevisionDigest, evidenceStores);
-  if (existingIntent.status === 'conflict') return null;
-
   const existingRecord = await readMatchingSettlementInvalidation(store, task.taskId, claimId, supersededRevisionDigest, newRevisionDigest);
   if (existingRecord.status === 'conflict') return null;
+
+  const existingIntent = await readMatchingInvalidationIntent(store, task, claimId, supersededRevisionDigest, newRevisionDigest, evidenceStores, {
+    verifyTargetsOnDisk: existingRecord.status !== 'valid',
+  });
+  if (existingIntent.status === 'conflict') return null;
 
   if (existingIntent.status === 'valid' && existingRecord.status === 'valid' && !storedInvalidationSetsMatch(existingIntent.intent, existingRecord.record)) {
     return null;
@@ -305,7 +330,9 @@ export async function preparePatchInvalidation(request: PatchInvalidationRequest
     };
     intentAlreadyPersisted = true;
   } else {
-    intent = await scanSupersededInvalidationIntent(store, task, claimId, supersededRevisionDigest, newRevisionDigest, evidenceStores);
+    const scanned = await scanSupersededInvalidationIntent(store, task, claimId, supersededRevisionDigest, newRevisionDigest, evidenceStores);
+    if (!scanned) return null;
+    intent = scanned;
   }
 
   const derived = structuredClone(intent.invalidatedEvidence);
