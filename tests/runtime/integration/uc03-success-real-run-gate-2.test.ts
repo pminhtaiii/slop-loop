@@ -841,7 +841,8 @@ test('SPEC-W5-303: judgeC10 requires absent and exhausted task-budget refusal ro
 });
 
 test('T028 C10 rejects funded ledgers mislabeled as absent or exhausted', () => {
-  const body = structuredClone(c10Of(passingArtifacts()));
+  const body = parseC10(c10Of(passingArtifacts()));
+  assert.ok(body);
   const ledger = body.budgets.exhausted.ledger.before;
   assert.ok(ledger);
   const funded = { ...ledger, consumed: 0 };
@@ -850,7 +851,8 @@ test('T028 C10 rejects funded ledgers mislabeled as absent or exhausted', () => 
 });
 
 test('T028 C10 rejects incomplete exhaustion, hidden accounting changes and fabricated refusal rows', () => {
-  const positive = c10Of(passingArtifacts());
+  const positive = parseC10(c10Of(passingArtifacts()));
+  assert.ok(positive);
   assert.equal(judgeC10(positive), undefined);
   const ledger = positive.budgets.exhausted.ledger.before;
   assert.ok(ledger);
@@ -878,8 +880,8 @@ test('T028 C10 records the owner state re-read after each budget call', async ()
 });
 
 test('T028 C10 parser refuses incomplete identity, malformed snapshots and legacy artifacts', () => {
-  const body = c10Of(passingArtifacts());
-  assert.ok(parseC10(body));
+  const body = parseC10(c10Of(passingArtifacts()));
+  assert.ok(body);
   assert.equal(parseC10({ ...body, identity: undefined }), undefined);
   assert.equal(parseC10({ ...body, schema: 'uc03-c10-witness/3' }), undefined);
   assert.equal(parseC10({ ...body, budgets: { ...body.budgets, exhausted: { ...body.budgets.exhausted, ledger: { before: {}, after: {} } } } }), undefined);
