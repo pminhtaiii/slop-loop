@@ -138,6 +138,32 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
 | **P3: Preserve 5-Lane Priority + Blend Exact-Lane Scores & Soft Diversity** | Keep the 5-lane hierarchy intact; inside exact lanes (`exact-simple`, `exact-path`), blend `Stage 1` + `Stage 2 CE` (`alpha * ce + (1 - alpha) * stage1`) instead of 100% overwriting Stage 1, plus soft per-file slot penalty after the 2nd chunk from the same file. | Prevents Stage 2 regression on `ext-real-path-01` (`Stage 1 r2/r4 -> r13`) and `v2-real-flow-02` (`r2/r3 -> r7/r8`), and helps `v2-real-flow-01` (`harness.py` alongside `hybrid_agent.py`). | Adds 1–2 blending/diversity hyperparameters to validate across V2 Synthetic, V2 Real, Extension V2.1, and Dev Dataset to ensure zero single-file regression. | **Khuyến nghị (Ưu tiên 3)** |
 | **P4: Reranker Base Model During Tuning** | Run Step 4 hyperparameter tuning primarily with **`jina-reranker-v2-base-multilingual`** (plus optional verification on `bge-reranker-v2-m3` only for top candidate). | Jina is **`~1.9x` faster** (`722–876 ms` vs `1,379–1,707 ms` p50), uses **`~1.16 GB` less RSS** on `e5-base` (`2.11 GB` vs `3.27 GB`), already leads `V2 Real` (`0.7333` vs `0.7000`), and maintains clean `0.2531 > 0.1486` positive/unanswerable separation. | Slight `Ext V2.1` penalty (`0.8889` vs `0.9444`) if `ext-real-path-01` exact-lane demotion is not fixed by P3. | **Khuyến nghị chọn Jina làm trục tuning** |
 
+## Ablation Study — Stage A (+P1: Compact `embeddingInput` + Identical-Span Deduplication)
+
+- **Pre-Measurement Code Lock Commit**: `0a495f0bb033bc04235ca4c38c920ddda3f7ddd9` (`2026-12-04`, isolated **P1 only**: `src/questions/embedding-passage.ts`, `src/questions/chunks.ts`, `src/questions/retrieval-ranking.ts`, `eval/questions/recall-validation.ts`; no P2 RRF/topN or P3 blending changes active; results saved to `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/ablation-p1-e5-{small,base}.json`).
+- **Baseline Reference**: Configs 3 & 7 (`75:25` + `jina-reranker-v2-base-multilingual` at `rerankTopN = 15`, `3` deterministic repetitions).
+
+### Baseline (`75-25-on` Jina) vs `+P1` Comparison (`3` Repetitions)
+
+| Model + Variant | `SE373-Flight-Agent` Chunks (Sync / DB) | V2 Syn (`acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`met`) | Unans | Top-1 Gap (`PosMin / UnansMax`) | Lat `p50` / `p95` (`CE p50`) | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `e5-small` Baseline | `426` (`11,151 ms` / `8.14 MB`) | `0.9500` (`true`) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`722.70` / `1,034.18 ms`** (`602.61`) | `2,573.33 MB` |
+| `e5-small` **`+P1`** | **`381`** (`8,899 ms` / `7.30 MB`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.7778`) | **`0.8438`** (**`true`**) | `4/4` | **`0.5374`** (`0.2531 / 0.1017`) | `1,066.47` / `1,478.21 ms` (`905.46`) | **`1,938.00 MB`** |
+| `e5-base` Baseline | `426` (`16,018 ms` / `15.11 MB`) | `0.9500` (`true`) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`876.02` / `1,291.01 ms`** (`698.35`) | **`2,109.19 MB`** |
+| `e5-base` **`+P1`** | **`381`** (`11,118 ms` / `13.53 MB`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.7778`) | **`0.8750`** (**`true`**) | `4/4` | **`0.5371`** (`0.2531 / 0.1017`) | `1,298.24` / `1,775.11 ms` (`1,062.87`) | `2,966.69 MB` |
+
+### Key Isolated P1 Findings
+
+1. **Both models immediately cross `>= 0.80` on Development Dataset (`met: true`)**:
+   - `e5-small + P1`: `0.7813 ->` **`0.8438`** (`+0.0625`), rescuing `gold-lex-03` (`evaluation/evaluate.py:535-573`, `0 -> 1.0`, lifting `lexical-bm25-file-purpose` to `4/4 = 1.0` and `EN` to `0.9375`, `identifier` to `1.0`). Remaining misses: `gold-flow-01 = 0.5`, `gold-flow-02 = 0`, `gold-edit-02 = 0`.
+   - `e5-base + P1`: `0.7813 ->` **`0.8750`** (`+0.0938`), rescuing both `gold-lex-03` (`0 -> 1.0`) and `gold-flow-02` Span 1 (`plan_execute_agent.py:88-136`, `0 -> 0.5`, lifting `cross-file-flow` `6/9 -> 7/9` [`0.75`] and `VI` `0.75 -> 0.8125`). Remaining misses: `gold-flow-01 = 0.5`, `gold-flow-02 = 0.5`, `gold-edit-02 = 0`.
+   - Top-1 score gap improved on both models (`0.5179 -> 0.5374 / 0.5371`, lowering `unanswerableMax` from `0.1486` to `0.1017`).
+2. **Faster indexing & smaller SQLite footprint**: Compact passage formatting merged over-split code/test spans (`426 -> 381` chunks on `SE373-Flight-Agent`, `-10.6%`), cutting cold index sync by **`20.2%`** (`e5-small`: `11,151 -> 8,899 ms`) and **`30.6%`** (`e5-base`: `16,018 -> 11,118 ms`) and shrinking DB size by ~`10%`.
+3. **Observed trade-offs requiring Stage B (P2) & Stage C (P3)**:
+   - **`V2 Real` shifted `-0.0333` (`0.7333 -> 0.7000`, `v2-real-flow-02: 1.0 -> 0.6667`)**: With fewer splits, larger unsplit blocks in `flight_agent/plan_execute_agent.py` (`55-87`, `263-312`, `195-216`) occupied `3` of the top `5` `exact-simple` slots, pushing out `flight_agent/harness.py:19-37` (`__init__`). This confirms the need for **P3** (exact-lane Stage 1+2 score blending and soft per-file diversity).
+   - **Stage 2 CE latency increased `+300–365 ms` p50 (`602 -> 905 ms` / `698 -> 1,063 ms`)**: Fewer split chunks mean longer average token length per candidate fed to Jina ONNX.
+   - `gold-flow-01` Span 1 (`failure_modes.py`), `gold-edit-02` (`refund.py`), `v2-real-config-02`, and `ext-real-bm25-03` remain unaddressed until **P2 (RRF + `topN` sweep `{15, 20, 25, 30, 35, 40}`)**.
+
 ## Remaining Gated Scope
 
-- Hyperparameter tuning (Step 4), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
+- Hyperparameter tuning Stages B–C (P2 RRF+`topN`, P3 exact-lane blend+diversity), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
