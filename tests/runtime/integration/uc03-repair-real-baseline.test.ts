@@ -63,6 +63,10 @@ test('prepared T029 fixture completes baseline investigation without a provider'
   });
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
+  assert.equal(bound.task.goal, 'Normalize names to lowercase and remove surrounding whitespace');
+  assert.equal(bound.task.expectedBehavior, '`ALICE  ` becomes `alice`');
+  assert.deepEqual(bound.task.acceptanceCriteria, ['All required checks pass']);
+  assert.deepEqual(bound.task.constraints, ['Change src/names.py only; keep all existing tests unchanged.']);
   cleanup.releaseWorkspace = () => assembly.workspaceManager.releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId);
   const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
   const state = await owner.loadTask(bound.task.taskId);
