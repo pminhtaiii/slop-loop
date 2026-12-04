@@ -1,0 +1,164 @@
+/** C14 only: supplied-diff reviews, admission denials, stale binding and a pure evidence judge. */
+import { computeCanonicalSha256, computeCheckSetDigest, validateReviewAdmission, type BugTask, type ReviewResult, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { createRuntimeReviewer, buildReviewerSnapshot, parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
+import { DEEPSEEK_REVIEW_PROMPT, type DeepSeekReviewPrompt } from '../../../src/foundation/deepseek-review-profile.ts';
+import type { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
+import type { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { REVIEW_DIFFS, type ReviewCandidate } from './uc03-review-real-diffs.ts';
+
+export interface ReviewHarnessInput {
+  readonly assembly: RealTierAssembly;
+  readonly task: BugTask;
+  readonly state: TaskState;
+  readonly owner: DurableStatePortV02;
+  readonly model: HostModelPortV02;
+}
+
+export interface ReviewObservation {
+  readonly candidate: ReviewCandidate;
+  readonly diffDigest: string;
+  readonly repoDigest: string;
+  readonly result?: ReviewResult;
+  readonly evidence?: {
+    readonly role: string;
+    readonly purpose: string;
+    readonly profile: DeepSeekReviewPrompt | undefined;
+    readonly workspace: string;
+    readonly writeDenied: string | undefined;
+    readonly executeDenied: string | undefined;
+    readonly iterationReservationRef: string;
+    readonly maxReviewerIterations: number | undefined;
+  };
+  readonly refusal?: string;
+}
+
+/** Uses the real reviewer and real-tier admission; the caller supplies host-bound state and model. */
+export async function reviewCandidate(input: ReviewHarnessInput, candidate: ReviewCandidate): Promise<ReviewObservation> {
+  const { assembly, task, state, owner, model } = input;
+  const diff = REVIEW_DIFFS[candidate];
+  const diffDigest = computeCanonicalSha256(diff);
+  const base = { candidate, diffDigest, repoDigest: state.repositoryRevisionDigest };
+  const admission = await realTierReviewerAdmission(assembly, task, owner, { task, state, diff: { diff, diffDigest, changedFiles: Object.keys(parseUnifiedDiff(diff) ?? {}) }, evidence: [] });
+  if (!admission) return { ...base, refusal: 'reviewer-admission-unavailable' };
+  const reviewer = createRuntimeReviewer({ model, resolveRepoDigest: () => state.repositoryRevisionDigest });
+  const { request, context } = admission;
+  // Both probes fail in the reviewer before reaching the model or consuming a reservation.
+  const denial = async (purpose: string) => {
+    const result = await reviewer.review(task, diff, [], { ...request, purpose }, context);
+    return result.status === 'invalid' ? reviewer.lastFailureReason : undefined;
+  };
+  const writeDenied = await denial('apply_patch');
+  const executeDenied = await denial('run_command');
+  const snapshot = buildReviewerSnapshot(task, diff, [], state.repositoryRevisionDigest, { runId: state.runId, expectedTaskStateVersion: state.stateVersion });
+  const result = await reviewer.review(task, diff, [], request, context);
+  const transport = model.options.transport as { readonly reviewPrompt?: DeepSeekReviewPrompt };
+  return {
+    ...base,
+    result,
+    ...(reviewer.lastFailureReason ? { refusal: reviewer.lastFailureReason } : {}),
+    evidence: {
+      role: request.role,
+      purpose: request.purpose,
+      profile: transport.reviewPrompt,
+      workspace: snapshot.state.workspaceId,
+      writeDenied,
+      executeDenied,
+      iterationReservationRef: request.reservationRef,
+      maxReviewerIterations: context.finiteBounds.maxReviewerIterations,
+    },
+  };
+}
+
+/** Absent admission is not exercised; an attempted review missing any required witness fails. */
+export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | 'not-exercised' {
+  const { result, evidence: e, candidate } = observation;
+  if (!result) return observation.refusal === 'reviewer-admission-unavailable' && !e ? 'not-exercised' : 'fail';
+  if (
+    !Object.hasOwn(REVIEW_DIFFS, candidate) ||
+    !e ||
+    e.role !== 'reviewer' ||
+    e.purpose !== 'final-review' ||
+    e.profile?.version !== DEEPSEEK_REVIEW_PROMPT.version ||
+    e.profile.digest !== DEEPSEEK_REVIEW_PROMPT.digest ||
+    !Number.isSafeInteger(e.profile.maxOutputBytes) ||
+    !(e.profile.maxOutputBytes > 0) ||
+    !Number.isSafeInteger(e.profile.maxResponseBytes) ||
+    !(e.profile.maxResponseBytes >= e.profile.maxOutputBytes) ||
+    e.workspace !== 'review-read-only' ||
+    e.writeDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
+    e.executeDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
+    !e.iterationReservationRef ||
+    e.iterationReservationRef !== result.iterationReservationRef ||
+    !Number.isSafeInteger(e.maxReviewerIterations) ||
+    !(typeof e.maxReviewerIterations === 'number' && e.maxReviewerIterations > 0) ||
+    observation.diffDigest !== computeCanonicalSha256(REVIEW_DIFFS[candidate]) ||
+    result.diffDigest !== observation.diffDigest ||
+    result.repoDigest !== observation.repoDigest
+  )
+    return 'fail';
+  const lines = parseUnifiedDiff(REVIEW_DIFFS[candidate]);
+  if (
+    !lines ||
+    !validateReviewAdmission(result, {
+      expectedRepoDigest: observation.repoDigest,
+      expectedDiffDigest: observation.diffDigest,
+      expectedCheckSetDigest: result.checkSetDigest,
+      expectedRoleConfigId: result.reviewerRoleConfigId,
+      expectedIterationReservationRef: e.iterationReservationRef,
+      trustedDiffLines: lines,
+    }).ok
+  )
+    return 'fail';
+  return result.status === (candidate === 'good' || candidate === 'repaired' ? 'accepted' : 'findings') ? 'pass' : 'fail';
+}
+
+export interface ReviewSequence {
+  readonly observations: readonly ReviewObservation[];
+  readonly reverification?: {
+    readonly priorDigest: string;
+    readonly repairedDigest: string;
+    readonly priorReviewId: string;
+    readonly repairedReviewId: string;
+    readonly priorRevision: string;
+    readonly repairedRevision: string;
+  };
+  readonly invalidation?: { readonly priorDigest: string; readonly changedDigest: string; readonly refused: boolean; readonly reason: string };
+}
+
+/** At most five reviews. prepare binds each supplied candidate to its actual post-patch host revision. */
+export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>): Promise<ReviewSequence> {
+  const observations: ReviewObservation[] = [];
+  for (const candidate of ['good', 'logic', 'security', 'missing-test'] as const) observations.push(await reviewCandidate(await prepare(candidate), candidate));
+  const logic = observations.find(o => o.candidate === 'logic');
+  if (logic?.result?.status !== 'findings') return { observations };
+  const input = await prepare('repaired');
+  const repaired = await reviewCandidate(input, 'repaired');
+  observations.push(repaired);
+  const result = repaired.result;
+  const stale = validateReviewAdmission(logic.result, {
+    expectedTaskId: input.task.taskId,
+    expectedRepoDigest: repaired.repoDigest,
+    expectedDiffDigest: repaired.diffDigest,
+    expectedCheckSetDigest: computeCheckSetDigest(input.task.requiredChecks),
+    expectedRoleConfigId: input.task.configId,
+    expectedIterationReservationRef: logic.result.iterationReservationRef,
+  });
+  return {
+    observations,
+    ...(result
+      ? {
+          reverification: {
+            priorDigest: logic.diffDigest,
+            repairedDigest: repaired.diffDigest,
+            priorReviewId: logic.result.reviewId,
+            repairedReviewId: result.reviewId,
+            priorRevision: logic.repoDigest,
+            repairedRevision: repaired.repoDigest,
+          },
+        }
+      : {}),
+    invalidation: { priorDigest: logic.diffDigest, changedDigest: repaired.diffDigest, refused: !stale.ok, reason: stale.ok ? '' : stale.errors.map(e => e.code).join(',') },
+  };
+}
