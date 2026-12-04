@@ -32,8 +32,9 @@ export async function prepareRepairFixtures(_repositoryRoot: string, destination
       argv: ['-q', '-p', 'no:cacheprovider', `tests/test_names.py::${name}`],
       purpose,
       workingDirectory: '/workspace/repo',
-      timeoutMs: 30000,
-      maxOutputBytes: 1048576,
+      // UC-05 command rules must fit its operation deadline and action byte cap.
+      timeoutMs: 2000,
+      maxOutputBytes: 65536,
     });
     const task: BugTask = {
       taskId: `t029-${caseId}`,
