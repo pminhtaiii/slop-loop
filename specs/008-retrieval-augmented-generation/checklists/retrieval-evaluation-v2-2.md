@@ -164,6 +164,55 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
    - **Stage 2 CE latency increased `+300–365 ms` p50 (`602 -> 905 ms` / `698 -> 1,063 ms`)**: Fewer split chunks mean longer average token length per candidate fed to Jina ONNX.
    - `gold-flow-01` Span 1 (`failure_modes.py`), `gold-edit-02` (`refund.py`), `v2-real-config-02`, and `ext-real-bm25-03` remain unaddressed until **P2 (RRF + `topN` sweep `{15, 20, 25, 30, 35, 40}`)**.
 
+## Ablation Study — Stage B (+P2: RRF Fusion & `rerankTopN` Sweep `{15, 20, 25, 30, 35, 40}`)
+
+- **Pre-Measurement Code Lock Commit**: `7018da6ce442864fc6e519a83f4afb602ded6550` (`2026-12-04`):
+  - Added opt-in semantic-lane Reciprocal Rank Fusion (`fusionMode: 'rrf'`, `rrfK = 60`, weights `0.75 / 0.25` via `validateFusionMode` / `validateRrfK`) in `src/questions/retrieval-ranking.ts`, raised `MAX_RERANK_TOP_N` from `30` to `40` in `src/questions/retrieval-rerank.ts`, and plumbed `fusionMode` + `rrfK` across retrieval/graph types with defaults unchanged (`fusionMode: 'linear'`, `rerankTopN: 15`, `208/208` unit tests passing in both TS and built `dist/`).
+- **Artifacts**:
+  - 6-point 1-rep sweep per model: `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/ablation-p2-sweep-e5-{small,base}.json` (`peakRssMb = 1,984.75 MB` for `e5-small`, `2,430.63 MB` for `e5-base`). Note: in 1-rep runs `syntheticEvaluation.accepted` reports `false` solely because `completeRepetitions = false` (`--reps 1 < 3`), while `allBandsPassed = true` and `macroRecallAt5 = 0.9500` across `small`, `medium`, and `large`.
+  - 3-rep Option-B confirmation on each model's strongest Stage B point: `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/ablation-p2-best-e5-{small,base}.json` (`rrf-top20` for `e5-small`, `rrf-top15` for `e5-base`).
+
+### 1-Rep `rrf` + `rerankTopN` Sweep (`15 -> 40`) vs `+P1` (`linear`, `top15`)
+
+| Model | Variant | V2 Syn (`allBands` / `acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`met`) | Unans | Top-1 Gap (`PosMin / UnansMax`) | Lat `p50` / `p95` (`CE p50`) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `e5-small` | `+P1` (`linear`, `top15`, 3-rep) | `0.9500` (`true / true`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8438`** (`true`) | `4/4` | **`0.5374`** (`0.2531 / 0.1017`) | `1,066.47 / 1,478.21 ms` (`905.46`) |
+| `e5-small` | `rrf-top15` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.7500` (`false`) | `4/4` | `0.5294` (`0.1041 / 0.1017`) | **`1,061.13 / 1,444.77 ms`** (`872.27`) |
+| `e5-small` | `rrf-top20` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8125` (`true`) | `4/4` | `0.5310` (`0.1295 / 0.1017`) | `1,330.96 / 1,867.88 ms` (`1,161.70`) |
+| `e5-small` | `rrf-top25` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8125` (`true`) | `4/4` | `0.5284` (`0.1295 / 0.1017`) | `1,703.09 / 2,493.07 ms` (`1,494.55`) |
+| `e5-small` | `rrf-top30` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8125` (`true`) | `4/4` | `0.5284` (`0.1295 / 0.1017`) | `2,093.35 / 3,027.79 ms` (`1,907.20`) |
+| `e5-small` | `rrf-top35` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8125` (`true`) | `4/4` | `0.5325` (`0.1963 / 0.1017`) | `2,433.29 / 3,369.78 ms` (`2,263.62`) |
+| `e5-small` | `rrf-top40` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | **`0.9444`** (`1.00 / 0.89`) | `0.8125` (`true`) | `4/4` | `0.5325` (`0.1963 / 0.1017`) | `2,808.25 / 3,728.80 ms` (`2,623.89`) |
+| `e5-base` | `+P1` (`linear`, `top15`, 3-rep) | `0.9500` (`true / true`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5371` (`0.2531 / 0.1017`) | **`1,298.24 / 1,775.11 ms`** (`1,062.87`) |
+| `e5-base` | `rrf-top15` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5422` (`0.2531 / 0.1017`) | `1,326.19 / 1,814.21 ms` (`1,099.61`) |
+| `e5-base` | `rrf-top20` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | **`0.5442`** (`0.2531 / 0.1017`) | `1,563.41 / 2,098.85 ms` (`1,388.88`) |
+| `e5-base` | `rrf-top25` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5407` (`0.2531 / 0.1017`) | `1,942.28 / 2,563.40 ms` (`1,756.24`) |
+| `e5-base` | `rrf-top30` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5381` (`0.2531 / 0.1017`) | `2,256.74 / 2,928.73 ms` (`2,057.22`) |
+| `e5-base` | `rrf-top35` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5381` (`0.2531 / 0.1017`) | `2,623.99 / 3,369.14 ms` (`2,413.84`) |
+| `e5-base` | `rrf-top40` (1-rep) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5381` (`0.2531 / 0.1017`) | `2,870.45 / 3,641.41 ms` (`2,638.24`) |
+
+### Baseline → `+P1` → `+P2` Best Comparison (`3` Repetitions)
+
+| Model + Stage | V2 Syn (`acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`met`) | Unans | Top-1 Gap (`PosMin / UnansMax`) | Lat `p50` / `p95` (`CE p50`) | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `e5-small` Baseline (`94f82c7`) | `0.9500` (`true`) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.78`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`722.70 / 1,034.18 ms`** (`602.61`) | `2,573.33 MB` |
+| `e5-small` `+P1` (`0a495f0`, `linear`, `top15`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8438`** (`true`) | `4/4` | **`0.5374`** (`0.2531 / 0.1017`) | `1,066.47 / 1,478.21 ms` (`905.46`) | **`1,938.00 MB`** |
+| `e5-small` `+P2` (`7018da6`, `rrf-top20`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | `0.8125` (`true`) | `4/4` | `0.5310` (`0.1295 / 0.1017`) | `1,331.56 / 1,985.45 ms` (`1,164.84`) | `2,145.75 MB` |
+| `e5-base` Baseline (`94f82c7`) | `0.9500` (`true`) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.78`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`876.02 / 1,291.01 ms`** (`698.35`) | **`2,109.19 MB`** |
+| `e5-base` `+P1` (`0a495f0`, `linear`, `top15`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5371` (`0.2531 / 0.1017`) | `1,298.24 / 1,775.11 ms` (`1,062.87`) | `2,966.69 MB` |
+| `e5-base` `+P2` (`7018da6`, `rrf-top15`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8750`** (`true`) | `4/4` | **`0.5422`** (`0.2531 / 0.1017`) | `1,292.63 / 1,746.70 ms` (`1,066.63`) | `2,918.28 MB` |
+
+### Key Isolated P2 Findings & Why `linear + top15` Remains Preferred Over `rrf(k=60)`
+
+1. **Rank-only `RRF(k=60)` did not outperform `linear (0.75:0.25)` on top of `+P1`**:
+   - On `e5-small`, `rrf-top15` **regressed** Dev Recall@5 from `0.8438` (`+P1`) down to `0.7500` (`gold-doc-03` dropped `1.0 -> 0` and `gold-doc-04` dropped `1.0 -> 0.5`). Raising `topN` to `20..40` restored `gold-doc-04` and `gold-flow-02` (`0.5`), stabilizing at `0.8125`, which still trails `+P1` linear (`0.8438`) because `gold-doc-03` remained pushed below Top 5 by short test snippets (`tests/test_tools.py`).
+   - On `e5-base`, `rrf-top15` tied `+P1` (`0.8750`), while widening to `rrf-top20..40` slipped to `0.8438` (`gold-flow-02` rank-5 chunk `plan_execute_agent.py:138-194` was displaced by `tests/test_agents.py` / `report/report.md` distractors inside the wider pool).
+2. **Diminishing returns & latency cost of widening `rerankTopN` (`20 -> 40`)**:
+   - Raising `rerankTopN` from `15` to `40` scaled Jina ONNX CPU inference nearly linearly (`p50`: `1.06s -> 2.81s` on `e5-small`; `1.33s -> 2.87s` on `e5-base`; `p95` up to `3.73s`), without improving Dev Dataset on either model. Only `e5-small rrf-top40` rescued `ext-real-bm25-03` (`Ext V2.1: 0.8889 -> 0.9444`).
+3. **Diagnostic takeaway for Stage C (`+P3`)**:
+   - Replacing `linear` fusion scores with pure rank-based `RRF(k=60)` discards useful cosine-margin signal on multi-doc/conceptual queries while failing to fix the remaining real-repo blockers: `v2-real-flow-01` & `ext-real-path-01` (5/5 Top-5 slots saturated by `flight_agent/hybrid_agent.py`), `v2-real-flow-02` (exact-lane saturation in `plan_execute_agent.py` displacing `harness.py`), and `gold-edit-02` (cross-lingual gap on 3-line `refund.py`).
+   - **Recommendation before Stage C**: Keep `linear (0.75:0.25)` + `rerankTopN = 15` (the `+P1` baseline, already achieving `0.8438` / `0.8750` on Dev Dataset) while keeping `fusionMode: 'rrf'` available opt-in for future comparison, and proceed to **Stage C (`+P3`: exact-lane Stage 1+2 score blending + soft per-file diversity)** pending user confirmation.
+
 ## Remaining Gated Scope
 
-- Hyperparameter tuning Stages B–C (P2 RRF+`topN`, P3 exact-lane blend+diversity), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
+- Hyperparameter tuning Stage C (P3 exact-lane blend+diversity), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
