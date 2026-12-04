@@ -15,6 +15,7 @@ import type { QuestionIndex, QuestionIndexFailure } from './index.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
 import type { QuestionPresentationResultV1 } from './presentation.ts';
 import type { QuestionRerankerPort } from './reranker.ts';
+import type { QuestionRerankPolicy } from './retrieval-rerank.ts';
 import type { QuestionFusionMode, QuestionFusionWeights } from './retrieval-ranking.ts';
 
 export interface QuestionRetrievalOptions {
@@ -42,6 +43,8 @@ export interface QuestionRetrievalOptions {
   readonly reranker?: QuestionRerankerPort;
   /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
+  /** Optional Stage 2 exact-lane blend and soft per-file diversity controls. */
+  readonly rerankPolicy?: QuestionRerankPolicy;
 }
 export type QuestionRetrievalAdmission = { readonly status: 'ok'; readonly span: AdmittedSpanV1 } | QuestionIndexFailure;
 export type QuestionAbsenceResult =

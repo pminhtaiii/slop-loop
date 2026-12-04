@@ -231,6 +231,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
                 repositoryLimits: options.repositoryLimits,
                 control: bounded,
                 isClosed: () => closed,
+                ...(options.rerankPolicy ? { policy: options.rerankPolicy } : {}),
               });
               if (reranked.status !== 'ok') return response(reranked);
               finalRanked = reranked.ranked;

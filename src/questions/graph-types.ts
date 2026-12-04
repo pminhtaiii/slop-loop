@@ -15,6 +15,7 @@ import type { QuestionIndex } from './index.ts';
 import type { CreateQuestionModelPortOptionsV1 } from './model.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
 import type { QuestionRerankerPort } from './reranker.ts';
+import type { QuestionRerankPolicy } from './retrieval-rerank.ts';
 import type { QuestionFusionMode, QuestionFusionWeights } from './retrieval-ranking.ts';
 
 export interface QuestionInvestigationOptions {
@@ -45,6 +46,8 @@ export interface QuestionInvestigationOptions {
   readonly reranker?: QuestionRerankerPort;
   /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
+  /** Optional Stage 2 exact-lane blend and soft per-file diversity controls. */
+  readonly rerankPolicy?: QuestionRerankPolicy;
 }
 
 export interface QuestionInvestigationConfiguration extends Omit<QuestionInvestigationOptions, 'identity' | 'snapshot' | 'profile'> {

@@ -236,6 +236,7 @@ export function createInvestigationRetrieval(config: QuestionInvestigationConfig
       ...(config.rrfK !== undefined ? { rrfK: config.rrfK } : {}),
       ...(config.reranker !== undefined ? { reranker: config.reranker } : {}),
       ...(config.rerankTopN !== undefined ? { rerankTopN: config.rerankTopN } : {}),
+      ...(config.rerankPolicy !== undefined ? { rerankPolicy: config.rerankPolicy } : {}),
       index: {
         ...config.index,
         async read(request, control) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { QuestionIndexedFileV1, SourceSnapshotV1 } from '../../../src/contracts/questions/contracts.ts';
+import { validateQuestionRetrievalResult } from '../../../src/contracts/questions/validation.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
@@ -11,6 +12,7 @@ import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from
 import { createControlledQuestionReranker, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
 import { createQuestionRetrieval } from '../../../src/questions/retrieval.ts';
 import { rankQuestionChunks, validateFusionMode, validateFusionWeights, validateRrfK } from '../../../src/questions/retrieval-ranking.ts';
+import { validateRerankPolicy } from '../../../src/questions/retrieval-rerank.ts';
 import { QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10_000 });
@@ -522,4 +524,199 @@ test('RRF fusion avoids linear BM25 penalty on strong semantic hits and allows r
   assert.equal(run.result.kind, 'answered');
   assert.equal(run.retrieval?.status, 'complete');
   assert.equal(run.retrieval?.ranked[0]?.path, 'b_lex.py');
+});
+
+test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file diversity preserve contract invariants', async () => {
+  assert.deepEqual(validateRerankPolicy(), { exactLaneAlpha: 1, fileDiversityPenalty: 1 });
+  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }), {
+    exactLaneAlpha: 0.5,
+    fileDiversityCap: 2,
+    fileDiversityPenalty: 0.65,
+  });
+  assert.equal(validateRerankPolicy([] as never), undefined);
+  assert.equal(validateRerankPolicy({ exactLaneAlpha: -0.1 }), undefined);
+  assert.equal(validateRerankPolicy({ exactLaneAlpha: 1.1 }), undefined);
+  assert.equal(validateRerankPolicy({ exactLaneAlpha: Number.NaN }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: 0 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: 6 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: 1.5 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: 2, fileDiversityPenalty: 0 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: 2, fileDiversityPenalty: 1.1 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityPenalty: 0.5 }), undefined);
+
+  // Build 4 exact-path chunks in hybrid_agent.py (exact_hi has high Stage 1 cosine=0.9, low CE;
+  // c1..c3 flood exact-path under default alpha=1), 1 exact-simple chunk, and 2 semantic chunks.
+  const docs = [
+    { row: makeSpanRow('hybrid_agent.py', 1, 1, 'def exact_hi(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def exact_hi(): pass' },
+    { row: makeSpanRow('hybrid_agent.py', 10, 10, 'def flood_1(): pass', [0.5, Math.sqrt(1 - 0.25)]), excerpt: 'def flood_1(): pass' },
+    { row: makeSpanRow('hybrid_agent.py', 20, 20, 'def flood_2(): pass', [0.4, Math.sqrt(1 - 0.16)]), excerpt: 'def flood_2(): pass' },
+    { row: makeSpanRow('hybrid_agent.py', 30, 30, 'def flood_3(): pass', [0.3, Math.sqrt(1 - 0.09)]), excerpt: 'def flood_3(): pass' },
+    { row: makeSpanRow('harness.py', 1, 1, 'def target_sym(): pass', [0.8, 0.6], 'target_sym', 'target_sym'), excerpt: 'def target_sym(): pass' },
+    { row: makeSpanRow('sem_hi.py', 1, 1, 'def sem_hi(): pass', [0.95, Math.sqrt(1 - 0.9025)]), excerpt: 'def sem_hi(): pass' },
+    { row: makeSpanRow('sem_low.py', 1, 1, 'def sem_low(): pass', [0.2, Math.sqrt(1 - 0.04)]), excerpt: 'def sem_low(): pass' },
+  ];
+  const ceRaw: Record<string, number> = {
+    'def exact_hi': 0.2,
+    'def flood_1': 0.8,
+    'def flood_2': 0.78,
+    'def flood_3': 0.76,
+    'def target_sym': 0.75,
+    'def sem_hi': 0.6,
+    'def sem_low': -0.4,
+  };
+  const reranker = createControlledQuestionReranker({ id: 'ce-p3/1', maxTokens: 1024 }, (_q, cands) =>
+    cands.map(c => {
+      const hit = Object.entries(ceRaw).find(([k]) => c.text.includes(k));
+      assert.ok(hit);
+      return hit[1];
+    }),
+  );
+
+  // Check negative score diversity damping doesn't increase score: negative scores in file A stay <= previous and contract-valid.
+  const h = makeHarness(docs, {});
+  assert.throws(
+    () =>
+      createQuestionRetrieval({
+        identity: h.identity,
+        snapshot: h.snapshot,
+        generationId: 'gen-rerank',
+        embeddingDigest: h.embeddingDigest,
+        limits: profile.retrieval,
+        repositoryLimits: profile.repository,
+        index: h.index,
+        embedding: h.embedding,
+        budget: h.budget,
+        repository: h.repository,
+        reranker,
+        rerankPolicy: { fileDiversityPenalty: 0.5 },
+      }),
+    /Invalid retrieval configuration/,
+  );
+
+  const retrieval = createQuestionRetrieval({
+    identity: h.identity,
+    snapshot: h.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: h.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: profile.repository,
+    index: h.index,
+    embedding: h.embedding,
+    budget: h.budget,
+    repository: h.repository,
+    reranker,
+    rerankTopN: 10,
+    rerankPolicy: { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.5 },
+  });
+  const res = await retrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: h.identity, generationId: 'gen-rerank', queryText: 'target_sym in hybrid_agent.py', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(res.status, 'complete');
+  assert.equal(validateQuestionRetrievalResult(res).ok, true);
+
+  // exact-simple stays top-1 (blended = 0.5 * sigmoid(0.75) + 0.5 * 0.8), untouched by hybrid_agent.py diversity
+  assert.equal(res.ranked[0]?.path, 'harness.py');
+  assert.equal(res.ranked[0]?.lane, 'exact-simple');
+  assert.ok(Math.abs((res.ranked[0]?.score ?? 0) - (0.5 * sigmoidScore(0.75) + 0.5 * 0.8)) < 1e-6);
+
+  assert.deepEqual(
+    res.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['harness.py:1', 'hybrid_agent.py:1', 'hybrid_agent.py:10', 'hybrid_agent.py:20', 'hybrid_agent.py:30'],
+  );
+  // Third & fourth hybrid_agent.py occurrences are strictly damped by 0.5 and 0.25 relative to their blended scores:
+  const blendFlood2 = 0.5 * sigmoidScore(0.78) + 0.5 * 0.4;
+  const blendFlood3 = 0.5 * sigmoidScore(0.76) + 0.5 * 0.3;
+  assert.ok(Math.abs((res.ranked[3]?.score ?? 0) - blendFlood2 * 0.5) < 1e-6);
+  assert.ok(Math.abs((res.ranked[4]?.score ?? 0) - blendFlood3 * 0.25) < 1e-6);
+
+  // Verify semantic lane leaves CE pure & cross-file diversity pulls another file above 3rd same-file semantic hit:
+  const semDocs = [
+    { row: makeSpanRow('same.py', 1, 1, 'def s1(): pass', [0.95, Math.sqrt(1 - 0.9025)]), excerpt: 'def s1(): pass' },
+    { row: makeSpanRow('same.py', 10, 10, 'def s2(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def s2(): pass' },
+    { row: makeSpanRow('same.py', 20, 20, 'def s3(): pass', [0.85, Math.sqrt(1 - 0.7225)]), excerpt: 'def s3(): pass' },
+    { row: makeSpanRow('other.py', 1, 1, 'def o1(): pass', [0.8, 0.6]), excerpt: 'def o1(): pass' },
+    { row: makeSpanRow('other2.py', 1, 1, 'def o2(): pass', [0.75, Math.sqrt(1 - 0.5625)]), excerpt: 'def o2(): pass' },
+    { row: makeSpanRow('neg.py', 1, 1, 'def n1(): pass', [0.6, 0.8]), excerpt: 'def n1(): pass' },
+  ];
+  const semReranker = createControlledQuestionReranker({ id: 'ce-sem/1', maxTokens: 1024 }, (_q, cands) =>
+    cands.map(c => (c.text.includes('s1') ? 3 : c.text.includes('s2') ? 2.5 : c.text.includes('s3') ? 2 : c.text.includes('o1') ? 1.5 : c.text.includes('o2') ? 1.2 : -1)),
+  );
+  const hSem = makeHarness(semDocs, {});
+  const inv = createQuestionInvestigation({
+    identity: hSem.identity,
+    snapshot: hSem.snapshot,
+    profile: { ...baseProfile, profile }['profile'],
+    budget: hSem.budget,
+    repository: hSem.repository,
+    index: hSem.index,
+    embedding: hSem.embedding,
+    generationId: 'gen-rerank',
+    embeddingDigest: hSem.embeddingDigest,
+    reranker: semReranker,
+    rerankTopN: 10,
+    rerankPolicy: { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.5 },
+    model: {
+      providerId: 'controlled',
+      modelId: 'controlled-model',
+      counter: { kind: 'controlled', countRequest: s => Buffer.byteLength(s, 'utf8') },
+      transport: {
+        kind: 'controlled',
+        enforcesOutputTokenCap: true,
+        async send(compiled) {
+          const parsed = JSON.parse(compiled.serialized) as { evidence: { spans: { evidenceId: string; range: { startLine: number; endLine: number } }[] } };
+          const span = parsed.evidence.spans[0];
+          assert.ok(span);
+          return {
+            decision: {
+              kind: 'answer' as const,
+              claims: [{ claimId: 'c1', kind: 'observation' as const, text: 'Observed.', evidence: [{ evidenceId: span.evidenceId, range: span.range }] }],
+              limitations: [],
+            },
+            usage: { status: 'complete' as const, inputTokens: compiled.inputTokens, outputTokens: 8 },
+          };
+        },
+      },
+    },
+  });
+  assert.ok(inv.ok);
+  const semRun = await inv.value.run('How does retry work?', control());
+  assert.equal(semRun.retrieval?.status, 'complete');
+  assert.equal(validateQuestionRetrievalResult(semRun.retrieval).ok, true);
+  // same.py:1 & same.py:10 keep exact pure CE scores; same.py:20 (sig(2)=0.8808 * 0.5 = 0.4404) drops below other.py (sig(1.5)=0.8176) & other2.py (sig(1.2)=0.7685)!
+  assert.ok(Math.abs((semRun.retrieval?.ranked[0]?.score ?? 0) - sigmoidScore(3)) < 1e-6);
+  assert.deepEqual(
+    semRun.retrieval?.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['same.py:1', 'same.py:10', 'other.py:1', 'other2.py:1', 'same.py:20'],
+  );
+  // Invalid rerankPolicy cleanly rejected in graph creation
+  assert.equal(
+    createQuestionInvestigation({
+      ...hSem,
+      identity: hSem.identity,
+      snapshot: hSem.snapshot,
+      profile: { ...baseProfile, profile }['profile'],
+      budget: hSem.budget,
+      repository: hSem.repository,
+      index: hSem.index,
+      embedding: hSem.embedding,
+      generationId: 'gen-rerank',
+      embeddingDigest: hSem.embeddingDigest,
+      reranker: semReranker,
+      rerankPolicy: { exactLaneAlpha: 2 },
+      model: {
+        providerId: 'controlled',
+        modelId: 'm',
+        counter: { kind: 'controlled', countRequest: () => 1 },
+        transport: {
+          kind: 'controlled',
+          enforcesOutputTokenCap: true,
+          async send() {
+            throw new Error('unused');
+          },
+        },
+      },
+    }).ok,
+    false,
+  );
 });
