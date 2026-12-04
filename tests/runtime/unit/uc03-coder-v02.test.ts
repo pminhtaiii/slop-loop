@@ -314,8 +314,7 @@ test('a persisted replan count consumes allowance when the agent counter is zero
 
   assert.equal(result.outcome, 'invalid');
   assert.ok(result.outcome === 'invalid' && result.reason === 'REPLAN_BUDGET_EXHAUSTED');
-  assert.equal(model.calls.length, 1, 'the proposal is checked against task allowance after one admitted dispatch');
-  assert.equal(model.calls[0]?.state.replanCount, 1);
+  assert.equal(model.calls.length, 0, 'a capped replan must not dispatch a model call');
 });
 
 test('the shared replan count takes the greater persisted or in-run value without double-counting', async () => {
@@ -353,10 +352,10 @@ test('the shared replan count takes the greater persisted or in-run value withou
   });
   assert.equal(third.outcome, 'invalid');
   assert.ok(third.outcome === 'invalid' && third.reason === 'REPLAN_BUDGET_EXHAUSTED');
-  assert.equal(model.calls.length, 3);
+  assert.equal(model.calls.length, 2);
   assert.deepEqual(
     model.calls.map(call => call.state.replanCount),
-    [1, 1, 1],
+    [1, 1],
   );
 });
 
@@ -663,4 +662,16 @@ test('repair inspection loop consumes the repair limit before another model disp
   assert.deepEqual(result, { ok: false, reason: 'REAL_PROFILE_GENERATION_INVALID: REPAIR_BUDGET_EXHAUSTED' });
   assert.equal(model.calls.length, 2);
   assert.equal(agent.counters.repairs, 2);
+});
+
+test('C12: fourth replan halts with zero model dispatches', async () => {
+  const task = createFixtureBugTask();
+  const state = createReplanState(3);
+  const model = new RecordingModelPort();
+  const agent = createCoderAgentV02({ model, repository: new FakeRepositoryPort(), budget: { ...BUDGET, maxReplans: 3 } });
+  const result = await agent.turn({ task, state, purpose: 'propose-replan', evidence: [], admission: admit(state, 'propose-replan', 'req-fourth-replan', 'sha256:context', true) });
+  assert.equal(result.outcome, 'invalid');
+  assert.ok(result.outcome === 'invalid' && result.reason === 'REPLAN_BUDGET_EXHAUSTED');
+  assert.equal(model.calls.length, 0);
+  assert.equal(result.counters.modelCalls, 0);
 });

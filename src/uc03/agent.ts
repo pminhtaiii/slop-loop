@@ -256,6 +256,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       const replanTurn = state.node === 'AwaitFeedback' && input.purpose === 'propose-replan';
       if (WAITING_NODES.has(state.node) && !replanTurn) return { outcome: 'waiting', reason: `HUMAN_WAIT:${state.node}`, counters: snapshot() };
       if (TERMINAL_NODES.has(state.node)) return invalid(`TERMINAL_NODE:${state.node}`);
+      if (replanTurn && Math.max(counters.replans, state.replanCount) >= budget.maxReplans) return invalid('REPLAN_BUDGET_EXHAUSTED');
       const admissionRefusal = coderAdmissionRefusal(input.admission, input);
       if (admissionRefusal !== null) return invalid(admissionRefusal);
       if (state.node === 'Repair' && counters.repairs >= budget.maxRepairs) return invalid('REPAIR_BUDGET_EXHAUSTED');
