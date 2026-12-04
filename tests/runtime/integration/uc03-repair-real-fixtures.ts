@@ -6,9 +6,9 @@ import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 
 const PYTHON_FIXTURE: Readonly<Record<string, string>> = {
-  'src/names.py': 'def normalize_name(value):\n    return value.rstrip()\n',
+  'src/names.py': 'def normalize_name(value):\n    return value.rstrip()\n\n\ndef display_name(value):\n    return normalize_name(value)\n',
   'tests/test_names.py':
-    'from src.names import normalize_name\n\n\ndef test_lowercases_names():\n    assert normalize_name("ALICE") == "alice"\n\n\ndef test_strips_trailing_whitespace():\n    assert normalize_name("alice  ") == "alice"\n\n\ndef test_preserves_leading_whitespace():\n    assert normalize_name("  alice") == "  alice"\n',
+    'from src.names import display_name, normalize_name\n\n\ndef test_normalize_lowercases_names():\n    assert normalize_name("ALICE") == "alice"\n\n\ndef test_normalize_strips_trailing_whitespace():\n    assert normalize_name("alice  ") == "alice"\n\n\ndef test_display_name_keeps_case():\n    assert display_name("Alice ") == "Alice"\n',
 };
 
 export const REPAIR_CASES = ['C03', 'C04', 'C05', 'C10', 'C12'] as const;
@@ -40,16 +40,16 @@ export async function prepareRepairFixtures(_repositoryRoot: string, destination
       taskId: `t029-${caseId}`,
       repositoryId: `repair-${caseId}`,
       initialRevisionDigest: await new WorkspaceFilesystemPort({ root: repo }).getCurrentRevisionDigest(),
-      goal: 'Normalize names to lowercase and remove surrounding whitespace',
-      observedBehavior: 'Names are not lowercased.',
-      expectedBehavior: '`ALICE  ` becomes `alice`',
-      reproduction: 'pytest -q tests/test_names.py::test_lowercases_names',
-      acceptanceCriteria: ['All required checks pass'],
+      goal: '`normalize_name` should return names in lowercase.',
+      observedBehavior: '`normalize_name("ALICE")` returns `"ALICE"`.',
+      expectedBehavior: '`normalize_name("ALICE")` returns `"alice"`.',
+      reproduction: 'pytest -q tests/test_names.py::test_normalize_lowercases_names',
+      acceptanceCriteria: ['`normalize_name` lowercases names; all required checks pass.'],
       constraints: ['Change src/names.py only; keep all existing tests unchanged.'],
       requiredChecks: [
-        check('test_lowercases_names', 'test_lowercases_names', 'reproduction'),
-        check('test_strips_trailing_whitespace', 'test_strips_trailing_whitespace', 'focused'),
-        check('test_preserves_leading_whitespace', 'test_preserves_leading_whitespace', 'regression'),
+        check('test_normalize_lowercases_names', 'test_normalize_lowercases_names', 'reproduction'),
+        check('test_normalize_strips_trailing_whitespace', 'test_normalize_strips_trailing_whitespace', 'focused'),
+        check('test_display_name_keeps_case', 'test_display_name_keeps_case', 'regression'),
       ],
       limits: { timeoutMs: 30000, maxOutputBytes: 1048576, maxCpuCores: 1, maxMemoryBytes: 1073741824, maxPids: 128 },
       budgetLimits: { maxReplanCount: 3, maxTokens: 1000000, maxCostUsd: 100, maxRepairAttempts: caseId === 'C03' ? 2 : 1, maxReviewIterations: 2 },
