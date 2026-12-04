@@ -288,6 +288,8 @@ async function executeOnBound(
   });
 
   for (let pause = 0; pause < maxPauses && result.outcome === 'pending-approval' && !options.clarificationHold?.(caseId); pause++) {
+    const pauseHead = await owner.statePort.readVerificationAuthoritySnapshot(binding.ids.taskId);
+    const shownDecisionId = pauseHead?.controlMode === 'paused' ? (await owner.approvalService.list(binding.ids.taskId)).decisionId : null;
     const decision = await options.decideApproval?.(caseId, {
       taskId: binding.ids.taskId,
       console: ownersOf(assembly, binding.ids, binding.task.repositoryId).console,
@@ -295,7 +297,7 @@ async function executeOnBound(
     if (decision === undefined) {
       return pausedExecution();
     }
-    approval ??= { decisionId: result.state?.activeDecisionId ?? '', decided: decision };
+    approval ??= { decisionId: shownDecisionId ?? result.state?.activeDecisionId ?? '', decided: decision };
     if (decision === 'reject') {
       rejected = true;
       break;

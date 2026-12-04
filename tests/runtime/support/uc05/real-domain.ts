@@ -9,10 +9,10 @@ import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/stat
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
 import { createHostAssembly, type RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
-import { buildBoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
-import { seedTaskState } from '../../../../src/runtime/real-tier-task-seed.ts';
+import { buildBoundCapabilities, type BoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
+import { seedTaskState, type SeededTaskIds } from '../../../../src/runtime/real-tier-task-seed.ts';
 import { bindRealTierWorkspace } from '../../../../src/runtime/real-tier-workspace.ts';
-import { realTierApprovalProfile } from '../../../../src/runtime/real-tier-owners.ts';
+import { realTierApprovalProfile, type RealTierBoundOwners } from '../../../../src/runtime/real-tier-owners.ts';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import type { RealCounts, RealObservation } from './real-results.ts';
@@ -23,7 +23,7 @@ const PATCH = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,4 @@
 const PATCHED = 'def divide(a, b):\n    if b == 0:\n        raise ValueError("divisor")\n    return a / b\n';
 
 /** Observed counter initializers, independent of the fixture's expected counters. */
-function counters(): { -readonly [K in keyof RealCounts]: number } {
+export function counters(): { -readonly [K in keyof RealCounts]: number } {
   return {
     actionDispatches: 0,
     coderDispatches: 0,
@@ -89,17 +89,30 @@ function taskOf(assembly: RealTierAssembly, revision: string, taskId: string): B
   };
 }
 
-async function createDomain(assembly: RealTierAssembly, root: string, vectorId: string) {
+export interface RealDomain {
+  readonly task: BugTask;
+  readonly ids: SeededTaskIds;
+  readonly filesystem: WorkspaceFilesystemPort;
+  readonly revision: string;
+  readonly repositoryRoot: string;
+  readonly owners: RealTierBoundOwners;
+  readonly bound: BoundCapabilities;
+  readonly plan: FixPlan;
+}
+
+export async function createDomain(assembly: RealTierAssembly, root: string, vectorId: string, fixture?: { readonly path: string; readonly source: string }): Promise<RealDomain> {
   const repositoryRoot = join(root, vectorId);
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   mkdirSync(join(repositoryRoot, 'tests'), { recursive: true });
   writeFileSync(join(repositoryRoot, 'src/calculator.py'), SOURCE);
   writeFileSync(join(repositoryRoot, 'tests/test_calculator.py'), TEST);
+  if (fixture) writeFileSync(join(repositoryRoot, fixture.path), fixture.source);
   const filesystem = new WorkspaceFilesystemPort({ root: repositoryRoot });
   const revision = await filesystem.getCurrentRevisionDigest();
   const taskId = `uc05-c01-${vectorId}-${randomUUID().slice(0, 8)}`;
   const ids = { taskId, runId: `run-${taskId}`, workspaceId: `workspace-${taskId}` };
-  const task = taskOf(assembly, revision, taskId);
+  const originalTask = taskOf(assembly, revision, taskId);
+  const task = fixture ? { ...originalTask, goal: `Update ${fixture.path}`, acceptanceCriteria: [`Apply the inspected change to ${fixture.path}`] } : originalTask;
   const policy = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
   const authorityRef = { ...policy, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
   const owners = assembly.owners.taskOwners({
@@ -110,21 +123,22 @@ async function createDomain(assembly: RealTierAssembly, root: string, vectorId: 
     executionProfile: (taskId, workspaceId) => executionProfileOf(task, assembly.profile.image.label, { taskId, workspaceId }),
     createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity: policy, ttlMs: 600_000 }),
   });
+  const strategy = fixture ? `Apply the inspected change to ${fixture.path}` : 'Reject a zero divisor before division';
   const plan: FixPlan = {
     planVersion: 1,
-    diagnosis: 'The supplied fixture divides without a zero guard',
-    suspectedCauseLocations: ['src/calculator.py:1'],
-    evidenceRefs: [computeCanonicalSha256(SOURCE)],
-    strategy: 'Reject a zero divisor before division',
-    scopedChanges: ['src/calculator.py'],
+    diagnosis: fixture ? `Supplied fixture input: ${fixture.path} needs the proposed update` : 'The supplied fixture divides without a zero guard',
+    suspectedCauseLocations: [fixture ? `${fixture.path}:1` : 'src/calculator.py:1'],
+    evidenceRefs: [computeCanonicalSha256(fixture?.source ?? SOURCE)],
+    strategy,
+    scopedChanges: [fixture?.path ?? 'src/calculator.py'],
     checkSetDigest: computeCheckSetDigest(task.requiredChecks),
     baselineRef: revision,
-    strategyDigest: computeCanonicalSha256('Reject a zero divisor before division'),
+    strategyDigest: computeCanonicalSha256(strategy),
     decisionRef: `plan-${taskId}`,
   };
   const initial = seedTaskState(task, ids);
   await owners.statePort.transition(
-    vectorId === 'ordinary-patch'
+    vectorId === 'ordinary-patch' || fixture !== undefined
       ? { ...initial, node: 'AwaitPlan', plan, activeDecisionId: plan.decisionRef, evidenceRefs: plan.evidenceRefs, nextAction: 'await-plan-approval' }
       : { ...initial, node: 'Investigate', nextAction: 'investigate' },
     0,
@@ -149,7 +163,15 @@ async function createDomain(assembly: RealTierAssembly, root: string, vectorId: 
   }
 }
 
-async function approvePlan(d: Awaited<ReturnType<typeof createDomain>>) {
+export async function approvePlan(d: RealDomain): Promise<{
+  readonly decisionId: string;
+  readonly setupPrompts: number;
+  readonly setupOperatorDecisions: number;
+  readonly setupInput: string;
+  readonly criteriaDigest: string;
+  readonly checkSetDigest: string;
+  readonly repositoryRevision: string;
+}> {
   const state = await d.owners.statePort.loadTask(d.task.taskId);
   assert.ok(state?.plan?.decisionRef);
   const plan = state.plan;
@@ -252,7 +274,7 @@ export async function runC01(root: string): Promise<readonly RealObservation[]> 
           assert.equal(typeof resolver, 'function');
           action = { actionId: `patch-${d.task.taskId}`, kind: 'apply_patch' as const, patchContent: PATCH, targetPaths: ['src/calculator.py'], baseRevisionDigest: state.repositoryRevisionDigest };
           const admitted = typeof resolver === 'function' ? await resolver({ task: d.task, state, patchContent: PATCH, targetPaths: action.targetPaths, actionId: action.actionId }) : undefined;
-          context = admitted?.context;
+          context = admitted && !('outcome' in admitted) ? admitted.context : undefined;
         }
         assert.ok(action && context, `${vectorId} production admission unavailable`);
         const result = await d.bound.ports.executionGuard.validateAndExecute(action, state, context);

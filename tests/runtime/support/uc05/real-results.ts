@@ -105,8 +105,8 @@ export function verifyRealCatalog(observations: readonly RealObservation[]): voi
   assert.ok(first, 'a measured observation is required for scorer checks');
   const baseline = realCatalog(observations);
   assert.equal(baseline.rows.length, 104);
-  assert.equal(baseline.passed, 3);
-  assert.equal(baseline.notRun, 101);
+  assert.equal(baseline.passed, observations.length);
+  assert.equal(baseline.notRun, baseline.rows.length - observations.length);
   assert.equal(baseline.fullAcceptance, false);
   assert.ok(realCatalog(observations.slice(1)).notRun > baseline.notRun, 'missing observation cannot pass');
   assert.throws(() => realCatalog([...observations, first]), /duplicate observation/u);

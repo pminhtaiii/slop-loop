@@ -12,10 +12,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
-import { applyAdmittedPatch, countPatchEdits } from '../../../src/runtime/real-tier-patch-receiver.ts';
+import { applyAdmittedPatch, countPatchEdits, inspectAdmittedPatch } from '../../../src/runtime/real-tier-patch-receiver.ts';
 import type { ApplyPatchAction } from '../../../src/contracts/foundation/uc03.ts';
 
 const BASE = `sha256:${'a'.repeat(64)}`;
+
+test(
+  'C02 physical inspection derives risk from exact paths and refuses header/target disagreement before writing',
+  withTree({ 'requirements.txt': 'old\n', 'src/security/auth.py': 'old\n' }, async root => {
+    const fs = new WorkspaceFilesystemPort({ root });
+    const diff = '--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-old\n+new\n';
+    assert.deepEqual(await inspectAdmittedPatch(fs, patch(['requirements.txt'], diff), 1024), { fileCount: 1, addedDeletedLines: 2, dependencyChange: true, sensitiveConfiguration: true });
+    const auth = diff.replaceAll('requirements.txt', 'src/security/auth.py');
+    assert.equal((await inspectAdmittedPatch(fs, patch(['src/security/auth.py'], auth), 1024)).sensitiveConfiguration, false, 'covered auth source adds no path-only prompt');
+    await assert.rejects(() => inspectAdmittedPatch(fs, patch(['src/security/auth.py'], diff), 1024), /PATCH_PATH_REFUSED/u);
+    assert.equal(readFileSync(join(root, 'requirements.txt'), 'utf8'), 'old\n');
+  }),
+);
 
 function patch(targetPaths: readonly string[], patchContent: string): ApplyPatchAction {
   return { actionId: 'receiver-row', kind: 'apply_patch', targetPaths, baseRevisionDigest: BASE, patchContent };

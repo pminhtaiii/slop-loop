@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHostAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { runC01 } from '../support/uc05/real-domain.ts';
+import { runC02 } from '../support/uc05/real-c02.ts';
 import { realCatalog, verifyRealCatalog } from '../support/uc05/real-results.ts';
 import { isSupportedSnapshotPlatform } from '../../../src/runtime/trusted-host-snapshot.ts';
 
@@ -14,13 +15,19 @@ const outAt = args.indexOf('--out');
 const output = outAt < 0 ? undefined : args[outAt + 1];
 assert.ok(args.length === 0 || (args.length === 2 && outAt === 0 && output), 'Usage: real-integration [--out <report.json>]');
 
-function emit(catalog: ReturnType<typeof realCatalog>, status: 'passed' | 'failed' | 'not-run', reason: string | null): void {
+function emit(catalog: ReturnType<typeof realCatalog>, status: 'passed' | 'failed' | 'not-run', reason: string | null, supplemental: readonly Readonly<Record<string, unknown>>[] = []): void {
   const report = {
     ...catalog,
     status,
     reason,
+    supplemental,
     host: { platform: process.platform, arch: process.arch, node: process.version },
-    sourceInputs: ['tests/runtime/approvals/real-integration.ts', 'tests/runtime/support/uc05/real-domain.ts', 'tests/runtime/support/uc05/real-results.ts'].map(path => ({
+    sourceInputs: [
+      'tests/runtime/approvals/real-integration.ts',
+      'tests/runtime/support/uc05/real-domain.ts',
+      'tests/runtime/support/uc05/real-c02.ts',
+      'tests/runtime/support/uc05/real-results.ts',
+    ].map(path => ({
       path,
       sha256: createHash('sha256').update(readFileSync(path)).digest('hex'),
     })),
@@ -44,11 +51,13 @@ if (!isSupportedSnapshotPlatform(process.platform)) {
   } else {
     const root = mkdtempSync(join(tmpdir(), 'uc05-real-c01-'));
     try {
-      const observations = await runC01(root);
+      const c01 = await runC01(root);
+      const c02 = await runC02(root);
+      const observations = [...c01, ...c02.observations];
       const catalog = realCatalog(observations);
-      const passed = catalog.rows.filter(row => row.caseId === 'C01' && row.status === 'passed').length === 3;
+      const passed = c01.length === 3 && c02.observations.length === 3 && catalog.passed === observations.length && catalog.failed === 0;
       if (passed) verifyRealCatalog(observations);
-      emit(catalog, passed ? 'passed' : 'failed', passed ? null : 'c01-observation-mismatch');
+      emit(catalog, passed ? 'passed' : 'failed', passed ? null : 'real-observation-mismatch', c02.supplemental);
       process.exitCode = passed ? 0 : 1;
     } finally {
       rmSync(root, { recursive: true, force: true });

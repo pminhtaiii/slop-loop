@@ -8,6 +8,7 @@
  */
 import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalContext } from '../approvals/service-data.ts';
+import type { PolicyFactsV02 } from '../approvals/policy.ts';
 import type { createRealContextProvider, RealContextSource } from '../approvals/real-context-provider.ts';
 import { computeCanonicalSha256, type TaskState } from '../contracts/foundation/uc03.ts';
 import type { DurableApprovalStore } from '../persistence/adapters/approval-store-adapter.ts';
@@ -47,7 +48,29 @@ export function createRealTierPlanContext(
   const observedPlan = async (input: unknown): Promise<unknown> => {
     // The provider has admitted this context; persisted plan facts complete its approval freshness.
     const context = input as ApprovalContext;
-    if (context.action.kind !== 'approve_fix_plan') return input;
+    if (context.action.kind !== 'approve_fix_plan') {
+      if (context.action.kind !== 'apply_patch') return input;
+      const state = await statePort.loadTask(taskId);
+      const facts = context.facts as PolicyFactsV02;
+      const plan = state?.plan;
+      if (
+        !state ||
+        !plan ||
+        (state.node !== 'Patch' && state.node !== 'Repair') ||
+        facts.runId !== state.runId ||
+        facts.taskStateVersion !== state.stateVersion ||
+        facts.taskNode !== state.node ||
+        facts.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
+        facts.planDecisionRef !== plan.decisionRef ||
+        facts.plan?.binding.planVersion !== plan.planVersion ||
+        facts.plan.binding.strategyDigest !== plan.strategyDigest ||
+        facts.plan.binding.baselineRef !== plan.baselineRef ||
+        facts.plan.binding.checkSetDigest !== plan.checkSetDigest ||
+        computeCanonicalSha256(facts.plan.binding.evidenceRefs) !== computeCanonicalSha256(plan.evidenceRefs)
+      )
+        return undefined;
+      return input;
+    }
     const state = await statePort.loadTask(taskId);
     if (!state) return unbound();
     const plan = state.plan;
@@ -92,11 +115,19 @@ export function createRealTierPlanContext(
           if (!storedRequest || !state) throw error;
           // Moving off the pending AwaitPlan decision is a stale-state mismatch, not a loader fault:
           // returning undefined lets admitContext issue a non-sticky invalid refusal without closing admission.
-          if (!matchesPendingAwaitPlan(state, decisionId, storedRequest.actionRef)) return undefined;
+          const authority = await statePort.readVerificationAuthoritySnapshot(taskId);
+          const pendingPatch =
+            storedRequest.binding.actionKind === 'action' &&
+            (state.node === 'Patch' || state.node === 'Repair') &&
+            storedRequest.createdRunId === state.runId &&
+            storedRequest.workspaceId === state.workspaceId &&
+            storedRequest.binding.repositoryRevisionDigest === state.repositoryRevisionDigest &&
+            authority?.controlMode === 'paused';
+          if (!matchesPendingAwaitPlan(state, decisionId, storedRequest.actionRef) && !pendingPatch) return undefined;
           await source.renew(taskId, storedRequest.actionRef);
           const postRenewState = await statePort.loadTask(taskId);
           if (!postRenewState) throw error;
-          if (!matchesPendingAwaitPlan(postRenewState, decisionId, storedRequest.actionRef)) return undefined;
+          if (computeCanonicalSha256(postRenewState) !== computeCanonicalSha256(state)) return undefined;
           loaded = await provider.loadForDecision(decisionId);
         } else {
           throw error;

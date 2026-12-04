@@ -245,7 +245,35 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
     if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
     writes.push({ path, content, original: current ?? undefined });
   }
+  if (writes.length !== admitted.size) throw new Error('PATCH_PATH_REFUSED: target paths must exactly match parsed sections');
   return writes;
+}
+
+/** Measures supported patch semantics after the same physical preflight the receiver repeats before writing. */
+export async function inspectAdmittedPatch(
+  filesystem: WorkspaceFilesystemPort,
+  patch: ApplyPatchAction,
+  maxFileBytes: number,
+): Promise<{
+  readonly fileCount: number;
+  readonly addedDeletedLines: number;
+  readonly dependencyChange: boolean;
+  readonly sensitiveConfiguration: boolean;
+}> {
+  const writes = await planWrites(filesystem, patch, maxFileBytes);
+  // Production repair never weakens an existing test, even when its plan mentions that path.
+  if (writes.some(write => write.original !== undefined && /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|(?:^|\/)test_[^/]*\.py$/u.test(write.path))) {
+    throw new Error('PATCH_PATH_REFUSED: existing tests are protected');
+  }
+  const dependency = /(?:^|\/)(?:requirements(?:[-_.][a-z0-9_-]+)?\.txt|pyproject\.toml|setup\.(?:cfg|py)|pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$/iu;
+  const configuration =
+    /(?:^|\/)(?:\.github\/workflows|\.circleci)\/|(?:^|\/)(?:\.gitlab-ci\.ya?ml|jenkinsfile|(?:security|workflow|ci)\.(?:toml|json|ya?ml|ini|cfg)|pyproject\.toml|requirements(?:[-_.][a-z0-9_-]+)?\.txt)$/iu;
+  return {
+    fileCount: writes.length,
+    addedDeletedLines: countPatchEdits(patch.patchContent) ?? 0,
+    dependencyChange: writes.some(write => dependency.test(write.path)),
+    sensitiveConfiguration: writes.some(write => configuration.test(write.path)),
+  };
 }
 
 /** Applies every admitted target path atomically, then reports the measured host revision. */
