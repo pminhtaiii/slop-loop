@@ -1,8 +1,10 @@
 /** Stage 2 guarded-span fetch and within-lane cross-encoder reranking. */
+import { isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { QuestionRankedChunkV1, RepositoryOperationLimitsV1 } from '../contracts/questions/contracts.ts';
 import { validateAdmittedSpan } from '../contracts/questions/validation.ts';
-import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
+import { computeFileDigest, containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
+import { formatQuestionEmbeddingPassage } from './embedding-passage.ts';
 import type { QuestionIndexFailure } from './index.ts';
 import type { QuestionRerankerCandidate, QuestionRerankerPort } from './reranker.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
@@ -40,6 +42,9 @@ export const DEFAULT_RERANK_POLICY: NormalizedQuestionRerankPolicy = Object.free
 export function validateRerankPolicy(input?: QuestionRerankPolicy): NormalizedQuestionRerankPolicy | undefined {
   if (input === undefined) return DEFAULT_RERANK_POLICY;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  if (Object.keys(input).some(key => key !== 'exactLaneAlpha' && key !== 'fileDiversityCap' && key !== 'fileDiversityPenalty')) {
+    return undefined;
+  }
   const exactLaneAlpha = input.exactLaneAlpha ?? 1;
   const fileDiversityCap = input.fileDiversityCap;
   const fileDiversityPenalty = input.fileDiversityPenalty ?? 1;
@@ -107,6 +112,9 @@ export async function rerankQuestionCandidates(input: RerankQuestionCandidatesIn
     const span = checkedSpan.value;
     if (
       span.path !== candidate.path ||
+      span.identity.binding.revisionDigest !== candidate.revisionDigest ||
+      isProtectedPath(span.path) ||
+      containsProtectedContent(span.excerpt) ||
       span.range.startLine !== candidate.startLine ||
       span.range.endLine !== candidate.endLine ||
       span.originalByteDigest !== candidate.originalByteDigest ||
@@ -120,7 +128,7 @@ export async function rerankQuestionCandidates(input: RerankQuestionCandidatesIn
 
     rerankInputs.push({
       chunkId: candidate.chunkId,
-      text: `Path: ${candidate.path}\n${span.excerpt}`,
+      text: formatQuestionEmbeddingPassage({ path: candidate.path, excerpt: span.excerpt }),
     });
   }
 

@@ -111,7 +111,7 @@ function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRe
     const sliced = extractNormalizedExcerpt(file.content, startLine, endLine);
     requireCheck(sliced && sliced.bytes > 0 && sliced.bytes <= MAX_QUESTION_CHUNK_NORMALIZED_BYTES);
     if (countTokens) {
-      const tokens = countTokens({ kind: 'passage', text: JSON.stringify({ path, startLine, endLine, symbol: null, excerpt: sliced.excerpt }) });
+      const tokens = countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path, excerpt: sliced.excerpt }) });
       requireCheck(Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= embeddingMaxTokens);
     }
   }

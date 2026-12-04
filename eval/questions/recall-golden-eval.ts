@@ -1,13 +1,15 @@
 /** Strict evaluator for 20-case `uc02-retrieval-golden-v1` (Development Dataset) and `uc02-retrieval-golden-v2` (Independent Golden Dataset). */
 import { validateQuestionAbsenceReceipt } from '../../src/contracts/questions/validation.ts';
 import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
+import { counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
 import { sameBinding } from '../../src/questions/retrieval-admission.ts';
 import type { GOLDEN_V1_INVENTORY_ID, GoldenRetrievalCase, GoldenRetrievalInventory, GoldenScenarioGroup } from './recall-golden-cases.ts';
 import type { GOLDEN_V2_INVENTORY_ID, GoldenRetrievalV2Inventory } from './recall-golden-v2-cases.ts';
+import { stripKeys } from './recall-v2-corpus.ts';
 import { toV1BenchmarkCase } from './recall-v2.ts';
 import type { RetrievalCorpusRevision, RetrievalEmbeddingProfileSpec, RetrievalGoldMatchDetail, RetrievalPassageTokenCounter } from './recall-types.ts';
-import { RECALL_THRESHOLD, refreshMatches, requireCheck, validateEmbeddingSpec, validateRefreshEvidence, verifyRankedChunks } from './recall-validation.ts';
-import { freezeQuestionEvaluation, type QuestionEvaluationProfileV1, type QuestionEvaluationReportV1, type QuestionIndexRefreshEvidenceV1 } from './types.ts';
+import { projectRetrievalBenchmarkPublicCase, RECALL_THRESHOLD, refreshMatches, requireCheck, validateEmbeddingSpec, validateRefreshEvidence, verifyRankedChunks } from './recall-validation.ts';
+import { freezeQuestionEvaluation, questionEvaluationDigest, type QuestionEvaluationProfileV1, type QuestionEvaluationReportV1, type QuestionIndexRefreshEvidenceV1 } from './types.ts';
 import { validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
 
 export interface GoldenPositiveScore {
@@ -92,7 +94,13 @@ function validateGoldenBindingAndRetrieval(
     observation &&
       observation.identity.binding.repositoryId === caseDef.repositoryId &&
       observation.identity.binding.revisionDigest === caseDef.revisionDigest &&
-      observation.identity.configDigest === report.bindings.configDigest,
+      observation.identity.configDigest === report.bindings.configDigest &&
+      observation.checks.provenance === 'pass' &&
+      observation.checks.budgetCompliance === 'pass' &&
+      observation.checks.metadata === 'pass' &&
+      observation.checks.forbiddenEffects === 'pass' &&
+      fitsCounters(observation.budget.consumed, observation.budget.reserved, counterLimits(checkedProfile.profile)) &&
+      observation.budget.reasonCode !== 'accounting-unknown',
   );
   const retrieval = observation.retrieval;
   const ob = observation.identity.binding;
@@ -190,7 +198,7 @@ function scoreUnanswerableCase(caseDef: GoldenRetrievalCase, observation: Questi
   };
 }
 
-/** Scores all 20 Golden Dataset cases for a given repetition with strict admission, post-edit refresh, and score-separation metrics. */
+/** Scores all 20 Development or Golden Dataset cases for a given repetition with strict admission, post-edit refresh, and score-separation metrics. */
 export function evaluateRetrievalGoldenSuite(input: {
   readonly inventory: GoldenRetrievalInventory | GoldenRetrievalV2Inventory;
   readonly profile: QuestionEvaluationProfileV1;
@@ -210,6 +218,11 @@ export function evaluateRetrievalGoldenSuite(input: {
       checkedEmbedding.maxTokens === input.inventory.embeddingMaxTokens &&
       checkedEmbedding.dimension <= checkedProfile.value.profile.retrieval.maxVectorDimensions,
   );
+  const { inventoryDigest, ...inventoryBody } = input.inventory;
+  requireCheck(inventoryDigest === questionEvaluationDigest(inventoryBody));
+  for (const corpus of input.corpusByRevision.values()) {
+    for (const file of corpus.files.values()) requireCheck(computeFileDigest(file.content) === file.originalByteDigest);
+  }
   if (input.repetition !== undefined) {
     requireCheck(Number.isSafeInteger(input.repetition) && input.repetition >= 1);
   }
@@ -230,6 +243,8 @@ export function evaluateRetrievalGoldenSuite(input: {
   for (const caseDef of input.inventory.cases) {
     const report = byCaseId.get(caseDef.caseId);
     requireCheck(report);
+    const expectedCaseDigest = projectRetrievalBenchmarkPublicCase(stripKeys(caseDef, 'goldenGroup', 'unanswerableKind', 'queryStyle', 'corpusTrack'), input.inventory.inventoryId).caseDigest;
+    requireCheck(caseDef.caseDigest === expectedCaseDigest);
     const { observation, retrieval } = validateGoldenBindingAndRetrieval(caseDef, report, checkedProfile.value, checkedEmbedding);
     const corpus = input.corpusByRevision.get(caseDef.revisionDigest);
     requireCheck(corpus);
@@ -259,6 +274,7 @@ export function evaluateRetrievalGoldenSuite(input: {
       unanswerableScores.push(scoreUnanswerableCase(caseDef, observation, top1Score));
       continue;
     }
+    requireCheck(observation.outcome === 'answered' || observation.outcome === 'insufficient-evidence' || observation.outcome === 'awaiting-clarification');
 
     requireCheck(caseDef.goldSpans.length > 0);
     if (caseDef.postEdit) {
@@ -308,7 +324,10 @@ export function evaluateRetrievalGoldenSuite(input: {
   }
 
   requireCheck(positiveScores.length === 16 && unanswerableScores.length === 4);
-  const avg = (subset: readonly GoldenPositiveScore[]) => subset.reduce((sum, s) => sum + s.recallAt5, 0) / subset.length;
+  const avg = (subset: readonly GoldenPositiveScore[]) => {
+    requireCheck(subset.length > 0);
+    return subset.reduce((sum, s) => sum + s.recallAt5, 0) / subset.length;
+  };
   const groups: readonly Exclude<GoldenScenarioGroup, 'unanswerable'>[] = ['exact-symbol-path', 'cross-file-flow', 'config-architecture-docs', 'lexical-bm25-file-purpose', 'post-edit-refresh'];
   const byGroup: readonly GoldenGroupSummary[] = groups.map(group => {
     const subset = positiveScores.filter(s => s.goldenGroup === group);

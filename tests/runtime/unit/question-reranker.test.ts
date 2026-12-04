@@ -552,6 +552,7 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
     fileDiversityPenalty: 0.65,
   });
   assert.equal(validateRerankPolicy([] as never), undefined);
+  assert.equal(validateRerankPolicy({ exactLaneAplha: 0.5 } as never), undefined);
   assert.equal(validateRerankPolicy({ exactLaneAlpha: -0.1 }), undefined);
   assert.equal(validateRerankPolicy({ exactLaneAlpha: 1.1 }), undefined);
   assert.equal(validateRerankPolicy({ exactLaneAlpha: Number.NaN }), undefined);
@@ -563,7 +564,7 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
   assert.equal(validateRerankPolicy({ fileDiversityPenalty: 0.5 }), undefined);
 
   // Build 4 exact-path chunks in hybrid_agent.py (exact_hi has high Stage 1 cosine=0.9, low CE;
-  // c1..c3 flood exact-path under default alpha=1), 1 exact-simple chunk, and 2 semantic chunks.
+  // c1..c3 flood exact-path when exactLaneAlpha=1), 1 exact-simple chunk, and 2 semantic chunks.
   const docs = [
     { row: makeSpanRow('hybrid_agent.py', 1, 1, 'def exact_hi(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def exact_hi(): pass' },
     { row: makeSpanRow('hybrid_agent.py', 10, 10, 'def flood_1(): pass', [0.5, Math.sqrt(1 - 0.25)]), excerpt: 'def flood_1(): pass' },

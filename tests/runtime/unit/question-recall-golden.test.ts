@@ -8,6 +8,7 @@ import { computeFileDigest, containsProtectedContent } from '../../../src/founda
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { formatQuestionEmbeddingPassage } from '../../../src/questions/embedding-passage.ts';
 import { QUESTION_FIXTURE_PROFILES, createFlightAgentBenchmarkInventory } from '../../../eval/questions/cases.ts';
 import { createRetrievalExtensionInventory } from '../../../eval/questions/recall-extension-cases.ts';
 import {
@@ -320,7 +321,7 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
           startLine: gs.startLine,
           endLine: gs.endLine,
           normalizedByteLength: Buffer.byteLength(gEx, 'utf8'),
-          embeddingInputTokens: Math.max(1, countTokens({ kind: 'passage', text: JSON.stringify({ path: gs.path, startLine: gs.startLine, endLine: gs.endLine, symbol: null, excerpt: gEx }) })),
+          embeddingInputTokens: Math.max(1, countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path: gs.path, excerpt: gEx }) })),
         };
       });
 
@@ -485,6 +486,44 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
         profile: mediumProfile,
         embeddingProfile: embeddingSpec,
         reports: [badEmbReport, ...validReports.slice(1)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    const badChecksBody = { ...restObs, checks: { ...firstObs.checks, provenance: 'fail' as const } };
+    const badChecksReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...badChecksBody, observationDigest: questionEvaluationDigest(badChecksBody) }],
+    };
+    assert.equal(validateQuestionEvaluationReport(badChecksReport).ok, true);
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [badChecksReport, ...validReports.slice(1)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    const failedOutcomeBody = { ...restObs, outcome: 'failed' as const };
+    const failedOutcomeReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...failedOutcomeBody, observationDigest: questionEvaluationDigest(failedOutcomeBody) }],
+    };
+    assert.equal(validateQuestionEvaluationReport(failedOutcomeReport).ok, true);
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [failedOutcomeReport, ...validReports.slice(1)],
         corpusByRevision,
         refreshEvidenceByCaseId: refreshMap,
         repetition: 1,

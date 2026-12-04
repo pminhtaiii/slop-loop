@@ -8,6 +8,7 @@ import { computeFileDigest, containsProtectedContent } from '../../../src/founda
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { formatQuestionEmbeddingPassage } from '../../../src/questions/embedding-passage.ts';
 import { extractLexicalQueryTokens } from '../../../src/questions/lexical.ts';
 import { recognizeQuestionPaths } from '../../../src/questions/retrieval-paths.ts';
 import { recognizeQuestionSymbols } from '../../../src/questions/retrieval-symbols.ts';
@@ -359,7 +360,7 @@ test('Golden Dataset v2 locks 20 independent bilingual cases, true cross-file fl
           startLine: gs.startLine,
           endLine: gs.endLine,
           normalizedByteLength: Buffer.byteLength(gEx, 'utf8'),
-          embeddingInputTokens: Math.max(1, countTokens({ kind: 'passage', text: `Path: ${gs.path}\n${gEx}` })),
+          embeddingInputTokens: Math.max(1, countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path: gs.path, excerpt: gEx }) })),
         };
       });
       const retrieval: QuestionRetrievalResultV1 = {
@@ -459,6 +460,29 @@ test('Golden Dataset v2 locks 20 independent bilingual cases, true cross-file fl
     assert.equal(summary.macroRecallAt5, 1);
     assert.equal(summary.unanswerablePassCount, 4);
     assert.equal(summary.refreshVerified, true);
+
+    const firstReport = reports[0];
+    const firstObs = firstReport?.observations[0];
+    assert.ok(firstReport && firstObs);
+    const { observationDigest: _unusedObs, ...obsWithoutDigest } = firstObs;
+    void _unusedObs;
+    const unknownBudgetBody = { ...obsWithoutDigest, budget: { ...firstObs.budget, reasonCode: 'accounting-unknown' as const } };
+    const badBudgetReport: QuestionEvaluationReportV1 = {
+      ...firstReport,
+      observations: [{ ...unknownBudgetBody, observationDigest: questionEvaluationDigest(unknownBudgetBody) }],
+    };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldenV2,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [badBudgetReport, ...reports.slice(1)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

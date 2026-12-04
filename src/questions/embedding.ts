@@ -112,6 +112,9 @@ export async function readPinnedModelArtifacts(
   onnxRelativePath: string,
   maxModelBytes: number,
 ): Promise<{ readonly tokenizerJson: Buffer; readonly tokenizerConfig: Buffer; readonly weights: Buffer }> {
+  if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !onnxRelativePath || !Number.isSafeInteger(maxModelBytes) || maxModelBytes < 1) {
+    throw new TypeError('Pinned model artifacts require an absolute directory, digest, model path, and byte limit');
+  }
   const tokenizerJson = await readArtifact(join(directory, 'tokenizer.json'), 32 * 1024 * 1024);
   const tokenizerConfig = await readArtifact(join(directory, 'tokenizer_config.json'), 1024 * 1024);
   const weights = await readArtifact(join(directory, onnxRelativePath), maxModelBytes);
