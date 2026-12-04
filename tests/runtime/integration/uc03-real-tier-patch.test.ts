@@ -19,6 +19,7 @@ import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
 import { retainedPatchFor } from '../../../src/runtime/real-tier-patch-gate.ts';
+import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -278,6 +279,38 @@ test('C02 covered authentication source remains ordinary despite its security di
   const history = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
   const entries = JSON.parse(history.content) as { kind: string; binding?: { actionKind: string } }[];
   assert.equal(entries.filter(entry => entry.kind === 'request' && entry.binding?.actionKind === 'action').length, 0);
+});
+
+test('STD-C02-001 existing *_test.py cannot be weakened through a plan-scoped production patch', async () => {
+  const path = 'src/calculator_test.py';
+  const original = 'def test_failure():\n    assert False\n';
+  const patch = '--- a/src/calculator_test.py\n+++ b/src/calculator_test.py\n@@ -1,2 +1,2 @@\n def test_failure():\n-    assert False\n+    assert True\n';
+  const h = await setup({
+    files: { [path]: original },
+    scopedPaths: [path],
+    patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'weaken-existing-test', diff: patch, targetPaths: [path], approvedPlanRef }),
+  });
+  const paused = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config);
+  assert.equal(paused.outcome, 'pending-approval');
+  h.setPlanRef(paused.state?.plan?.decisionRef ?? 'missing-plan');
+  await decide(h, 'approve');
+  const repositoryClaims = async (): Promise<readonly string[]> => {
+    const journal = journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId));
+    assert.ok(journal);
+    const claims = await Promise.all(journal.claims.map(claim => h.owners.statePort.readClaimState(claim.claimId)));
+    assert.ok(claims.every(claim => claim !== null));
+    return claims.flatMap(claim => (claim?.claim.subjectKind === 'repository-action' ? [claim.claim.claimId] : []));
+  };
+  const before = await repositoryClaims();
+  assert.ok(before.length > 0, 'the actual configured baseline test has a repository claim');
+  const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, paused.state ?? undefined);
+  assert.equal(readFileSync(join(h.repositoryRoot, path), 'utf8'), original, 'existing test bytes must be preserved before any approval or effect');
+  assert.equal(result.state?.node, 'Patch', JSON.stringify(result.reasons));
+  assert.equal(result.executionEvidence?.patchAdmission, undefined);
+  assert.deepEqual(await repositoryClaims(), before, 'no new repository claim');
+  const history = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
+  const entries = JSON.parse(history.content) as { kind: string; binding?: { actionKind: string } }[];
+  assert.equal(entries.filter(entry => entry.kind === 'request' && entry.binding?.actionKind === 'action').length, 0, 'forbidden test edits cannot be offered for approval');
 });
 
 test('C02 configuration approval stays paused on unknown response and rejection without regenerating', async () => {

@@ -17,6 +17,7 @@ import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundatio
 import type { ApplyPatchAction } from '../contracts/foundation/uc03.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
+import { isProtectedPathOrTest } from '../uc03/repair-types.ts';
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 const NO_NEWLINE_MARKER = '\\ No newline at end of file';
@@ -262,7 +263,7 @@ export async function inspectAdmittedPatch(
 }> {
   const writes = await planWrites(filesystem, patch, maxFileBytes);
   // Production repair never weakens an existing test, even when its plan mentions that path.
-  if (writes.some(write => write.original !== undefined && /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|(?:^|\/)test_[^/]*\.py$/u.test(write.path))) {
+  if (writes.some(write => write.original !== undefined && (isProtectedPathOrTest(write.path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(write.path)))) {
     throw new Error('PATCH_PATH_REFUSED: existing tests are protected');
   }
   const dependency = /(?:^|\/)(?:requirements(?:[-_.][a-z0-9_-]+)?\.txt|pyproject\.toml|setup\.(?:cfg|py)|pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$/iu;
