@@ -1,4 +1,5 @@
 import { validateRepositoryAdmissionV02, type Baseline } from '../contracts/foundation/uc03.ts';
+import { repairFailureEvidence } from './repair-failure-evidence.ts';
 import { failureRefs } from './repair-types.ts';
 import { investigateBaseline, prepareFixPlanAndApproval, type BaselineEvidenceCandidate } from './investigation.ts';
 import { createRepairActionId, createTrustedRepairContext, executeRepair } from './repair.ts';
@@ -201,7 +202,7 @@ export function createRepairNode(ports: UC03GraphPorts, config?: UC03GraphConfig
     const failures = state.failureEvidence ?? [];
     let ownerState = current.state;
     if (config && repairPatch === undefined && generates(config)) {
-      const generated = await generate(config, state.task, current.state, 'propose-repair', []);
+      const generated = await generate(config, state.task, current.state, 'propose-repair', repairFailureEvidence(state.task, failures, current.state.repositoryRevisionDigest));
       if (!generated.ok) return { state: current.state, terminalOutcome: generated.reason.startsWith('HUMAN_WAIT') ? ('needs-info' as const) : ('INCOMPLETE' as const), reasons: [generated.reason] };
       if (generated.proposal.kind !== 'propose-patch')
         return { state: current.state, terminalOutcome: 'INCOMPLETE' as const, reasons: [`Expected a repair proposal, received ${generated.proposal.kind}`] };

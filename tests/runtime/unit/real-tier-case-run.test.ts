@@ -11,7 +11,7 @@ import test from 'node:test';
 import type { BugTask, CommandView, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly, type RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { createOperatorDecisionSource, type DecisionTarget, type OperatorIo } from '../../../src/runtime/real-tier-case-operator.ts';
+import { createOperatorDecisionSource, createOperatorFeedbackSource, type DecisionTarget, type OperatorIo } from '../../../src/runtime/real-tier-case-operator.ts';
 import { abandonRealTierWorkingCopy, executeRealTierCase, findSettledCommandAdmission } from '../../../src/runtime/real-tier-case-run.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -257,16 +257,6 @@ function assertPaused(paused: Awaited<ReturnType<typeof executeRealTierCase>>, e
   return paused.repositoryRoot;
 }
 
-function assertRejected(ctx: CopyCtx, res: Awaited<ReturnType<typeof executeRealTierCase>>, decided: 'approve' | 'reject'): void {
-  assert.equal(res.status, 'task-bound');
-  assert.equal(res.approvalRequired, undefined);
-  assert.equal(res.approval?.decided, decided);
-  assert.equal(res.result?.outcome, 'pending-approval');
-  assert.ok(res.repositoryRoot);
-  assert.equal(existsSync(res.repositoryRoot), false, 'reject must release core copy');
-  assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), false);
-}
-
 test('AC7: core-owned working copy stays alive across approvalRequired pause, resumes cleanly, and is deleted on terminal return', () =>
   withFixture('resume', async ctx => {
     let phase: 'pause' | 'complete' = 'pause';
@@ -361,14 +351,135 @@ test('finding 4690270271: clarificationHold while pending-approval pauses withou
     assert.equal(existsSync(root), false);
   }));
 
-test('finding 4690270271: reject at first or subsequent pause leaves reject behavior unchanged and releases core copy', async () => {
-  await withFixture('reject-1', async ctx => {
-    assertRejected(ctx, await runCase(ctx, { decideApproval: async () => 'reject', runGraph: makeRunGraph([pend('dec-plan')]) }), 'reject');
-  });
+for (const approveFirst of [false, true]) {
+  test(`reject without a feedback source stops at ${approveFirst ? 'verification' : 'plan'} approval`, () =>
+    withFixture(`reject-no-feedback-source-${approveFirst}`, async ctx => {
+      let calls = 0;
+      let decisions = 0;
+      const execution = await runCase(ctx, {
+        decideApproval: async () => (approveFirst && ++decisions === 1 ? 'approve' : 'reject'),
+        runGraph: async (task, ports, config) => {
+          calls++;
+          return makeRunGraph([pend('decision')])(task, ports, config);
+        },
+      });
+      assert.equal(calls, approveFirst ? 2 : 1);
+      assert.equal(execution.approvalRequired, undefined);
+      assert.deepEqual(execution.approval, { decisionId: 'decision', decided: approveFirst ? 'approve' : 'reject' });
+      assert.deepEqual(execution.evidence?.approval, execution.approval);
+    }));
+}
 
-  await withFixture('reject-2', async ctx => {
-    const decisions: ('approve' | 'reject')[] = ['approve', 'reject'];
-    let idx = 0;
-    assertRejected(ctx, await runCase(ctx, { decideApproval: async () => decisions[idx++], runGraph: makeRunGraph([pend('dec-plan'), pend('dec-verify')]) }), 'approve');
-  });
+test('C12: reject waits for explicit feedback, binds fresh owner state, and pauses on the replan', () =>
+  withFixture('c12-revise', async ctx => {
+    let calls = 0;
+    let decisions = 0;
+    let ownerState: TaskState;
+    const runGraph: NonNullable<RunCaseOpts['runGraph']> = async (task, ports, config) => {
+      calls++;
+      const current = await ports.statePort.loadTask(task.taskId);
+      assert.ok(current);
+      if (calls === 1) {
+        ownerState = {
+          ...current,
+          node: 'AwaitPlan',
+          stateVersion: 5,
+          planVersion: 1,
+          activeDecisionId: 'rejected-plan',
+          plan: {
+            planVersion: 1,
+            diagnosis: 'cause',
+            suspectedCauseLocations: ['src/calculator.py'],
+            evidenceRefs: ['baseline'],
+            strategy: 'first strategy',
+            scopedChanges: ['src/calculator.py'],
+            checkSetDigest: 'sha256:checks',
+            baselineRef: 'baseline',
+            strategyDigest: 'sha256:strategy',
+            decisionRef: 'rejected-plan',
+          },
+        };
+        ports.statePort.loadTask = async () => ownerState;
+        return { outcome: 'pending-approval', state: ownerState, reasons: [], milestones: [] };
+      }
+      if (calls === 2) {
+        assert.equal(config.trustedDirection, undefined);
+        ownerState = { ...ownerState, node: 'AwaitFeedback', stateVersion: 6 };
+        return { outcome: 'needs-info', state: ownerState, reasons: [], milestones: [] };
+      }
+      assert.equal(config.trustedDirection?.directive, 'revise');
+      assert.equal(config.trustedDirection?.stateVersion, 7, 'direction binds owner reloaded after operator input');
+      assert.equal(config.trustedDirection?.rejectedDecisionId, 'rejected-plan');
+      assert.equal(config.trustedDirection?.strategyDigest, ownerState.plan?.strategyDigest);
+      ownerState = { ...ownerState, node: 'AwaitPlan', planVersion: 2, replanCount: 1, activeDecisionId: 'replanned' };
+      return { outcome: 'pending-approval', state: ownerState, reasons: [], milestones: [] };
+    };
+    const execution = await runCase(ctx, {
+      runGraph,
+      decideApproval: async () => (++decisions === 1 ? 'reject' : undefined),
+      decideFeedback: async (_caseId, target) => {
+        assert.equal(target.taskId, ownerState.taskId);
+        ownerState = { ...ownerState, stateVersion: 7 };
+        return 'revise';
+      },
+    });
+    assert.equal(calls, 3);
+    assert.equal(execution.approvalRequired, true);
+    assert.equal(execution.result?.state?.planVersion, 2);
+    assert.equal(execution.result?.state?.replanCount, 1);
+    assert.ok(execution.repositoryRoot && existsSync(execution.repositoryRoot));
+    abandonRealTierWorkingCopy(ctx.assembly, 'C01');
+  }));
+
+for (const directive of [undefined, 'terminate'] as const) {
+  test(`C12: feedback ${directive ?? 'absent'} after rejection preserves the wait or terminates explicitly`, () =>
+    withFixture(`c12-${directive ?? 'absent'}`, async ctx => {
+      let calls = 0;
+      let ownerState: TaskState;
+      const runGraph: NonNullable<RunCaseOpts['runGraph']> = async (task, ports, config) => {
+        calls++;
+        const current = await ports.statePort.loadTask(task.taskId);
+        assert.ok(current);
+        ownerState = {
+          ...current,
+          node: calls === 1 ? 'AwaitPlan' : 'AwaitFeedback',
+          activeDecisionId: 'rejected-plan',
+          planVersion: 1,
+          plan: {
+            planVersion: 1,
+            diagnosis: 'cause',
+            suspectedCauseLocations: [],
+            evidenceRefs: [],
+            strategy: 'first',
+            scopedChanges: [],
+            checkSetDigest: 'sha256:checks',
+            baselineRef: 'baseline',
+            strategyDigest: 'sha256:strategy',
+            decisionRef: 'rejected-plan',
+          },
+        };
+        ports.statePort.loadTask = async () => ownerState;
+        if (calls === 3) {
+          assert.equal(config.trustedDirection?.directive, 'terminate');
+          return { outcome: 'INCOMPLETE', state: { ...ownerState, node: 'Incomplete' }, reasons: [], milestones: [] };
+        }
+        assert.equal(config.trustedDirection, undefined);
+        return { outcome: calls === 1 ? 'pending-approval' : 'needs-info', state: ownerState, reasons: [], milestones: [] };
+      };
+      const execution = await runCase(ctx, { runGraph, decideApproval: async () => 'reject', decideFeedback: async () => directive });
+      assert.equal(calls, directive === undefined ? 2 : 3);
+      assert.equal(execution.result?.outcome, directive === undefined ? 'needs-info' : 'INCOMPLETE');
+      assert.equal(execution.approvalRequired, directive === undefined ? true : undefined);
+      if (directive === undefined) abandonRealTierWorkingCopy(ctx.assembly, 'C01');
+    }));
+}
+
+test('C12: operator feedback accepts only revise or terminate and leaves other input undecided', async () => {
+  for (const answer of ['revise', 'terminate', '', 'resume', 'change the strategy', undefined]) {
+    const written: string[] = [];
+    const source = createOperatorFeedbackSource({ write: line => written.push(line), read: async () => answer });
+    const result = await source('C12', { taskId: 'task-1' });
+    assert.equal(result, answer === 'revise' || answer === 'terminate' ? answer : undefined);
+    assert.ok(written.includes('Type "revise" or "terminate" (anything else leaves the task paused):'));
+  }
 });

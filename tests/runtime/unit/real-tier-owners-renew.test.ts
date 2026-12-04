@@ -112,14 +112,14 @@ function makeAwaitPlanState(task: BugTask, plan: FixPlan): TaskState {
     taskContext: task,
     node: 'AwaitPlan',
     planVersion: plan.planVersion,
-    replanCount: 0,
+    replanCount: plan.planVersion - 1,
     plan,
     activeDecisionId: PLAN_DECISION_ID,
     evidenceRefs: [...plan.evidenceRefs],
     changedPaths: [],
     risks: [],
     nextAction: 'await-plan-approval',
-    budgetLedgers: seedLedgers(task),
+    budgetLedgers: seedLedgers(task).map(ledger => (ledger.kind === 'replan' ? { ...ledger, consumed: plan.planVersion - 1 } : ledger)),
   };
 }
 
@@ -151,7 +151,7 @@ function makePlanBinding(task: BugTask, plan: FixPlan, decisionId: string): Appr
   };
 }
 
-async function setupRenewRace(t: TestContext) {
+async function setupRenewRace(t: TestContext, planVersion = 1) {
   const root = mkdtempSync(join(tmpdir(), 'uc03-renew-race-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repoDir = join(root, 'repo');
@@ -165,7 +165,7 @@ async function setupRenewRace(t: TestContext) {
   const initialDigest = await filesystem.getCurrentRevisionDigest();
   const task = makeTask(initialDigest);
   const plan: FixPlan = {
-    planVersion: 1,
+    planVersion,
     diagnosis: 'Unchecked zero divisor',
     suspectedCauseLocations: ['src/calc.py:1'],
     evidenceRefs: ['evidence-1'],
@@ -379,4 +379,33 @@ test('genuine loader fault during renew such as revision drift still closes appr
   await assert.rejects(s.bound.approvalService.show(TASK_ID, PLAN_DECISION_ID), (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'unavailable');
 
   await assert.rejects(s.bound.approvalService.classify(ALLOWED_COMMAND), (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'unavailable');
+});
+
+test('C12: version-2 plan registers with matching bindings and refuses mismatches', async t => {
+  const s = await setupRenewRace(t, 2);
+  assert.equal(s.initialView.binding.planVersion, 2);
+  const binding = makePlanBinding(s.task, s.plan, PLAN_DECISION_ID);
+  for (const mismatch of [
+    { planVersion: 1 },
+    { decisionId: 'other' },
+    { strategyDigest: computeCanonicalSha256('other') },
+    { workspaceId: 'other' },
+    { repositoryRevisionDigest: computeCanonicalSha256('other') },
+    { evidenceRefs: ['other'] },
+  ]) {
+    await assert.rejects(s.planPort.requestDecision({ ...binding, ...mismatch }), /PLAN_REGISTRATION_REFUSED/);
+  }
+  const view = await s.bound.approvalService.show(TASK_ID, PLAN_DECISION_ID);
+  assert.equal(view.binding.planVersion, 2);
+  await s.bound.approvalService.decide({
+    taskId: TASK_ID,
+    decisionId: PLAN_DECISION_ID,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'approve',
+    responseKey: 'approve-after-refused-registration',
+  });
+  const approved = await s.bound.approvalService.show(TASK_ID, PLAN_DECISION_ID);
+  assert.equal(approved.binding.status, 'approved');
 });
