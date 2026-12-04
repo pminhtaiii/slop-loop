@@ -46,7 +46,7 @@ export interface QuestionInvestigationOptions {
   readonly reranker?: QuestionRerankerPort;
   /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
-  /** Optional Stage 2 exact-lane blend and soft per-file diversity controls. */
+  /** Stage 2 exact-lane blend & soft per-file diversity controls (defaults: exactLaneAlpha=0.5, fileDiversityCap=2, fileDiversityPenalty=0.65). */
   readonly rerankPolicy?: QuestionRerankPolicy;
 }
 

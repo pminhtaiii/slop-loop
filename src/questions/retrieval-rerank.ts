@@ -12,6 +12,9 @@ import { compareRankedCandidates } from './retrieval-ranking.ts';
 export const DEFAULT_RERANK_TOP_N = 15;
 export const MIN_RERANK_TOP_N = 5;
 export const MAX_RERANK_TOP_N = 40;
+export const DEFAULT_EXACT_LANE_ALPHA = 0.5;
+export const DEFAULT_FILE_DIVERSITY_CAP = 2;
+export const DEFAULT_FILE_DIVERSITY_PENALTY = 0.65;
 export const MIN_FILE_DIVERSITY_CAP = 1;
 export const MAX_FILE_DIVERSITY_CAP = 5;
 
@@ -28,11 +31,12 @@ export interface NormalizedQuestionRerankPolicy {
 }
 
 export const DEFAULT_RERANK_POLICY: NormalizedQuestionRerankPolicy = Object.freeze({
-  exactLaneAlpha: 1,
-  fileDiversityPenalty: 1,
+  exactLaneAlpha: DEFAULT_EXACT_LANE_ALPHA,
+  fileDiversityCap: DEFAULT_FILE_DIVERSITY_CAP,
+  fileDiversityPenalty: DEFAULT_FILE_DIVERSITY_PENALTY,
 });
 
-/** Validates caller-supplied Stage 2 exact-lane blend and soft per-file diversity controls. */
+/** Validates Stage 2 policy; omitted uses locked Mục 5 defaults (0.5/2/0.65), explicit objects preserve omitted-field opt-out semantics. */
 export function validateRerankPolicy(input?: QuestionRerankPolicy): NormalizedQuestionRerankPolicy | undefined {
   if (input === undefined) return DEFAULT_RERANK_POLICY;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;

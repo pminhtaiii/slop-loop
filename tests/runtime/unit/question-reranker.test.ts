@@ -5,14 +5,21 @@ import { validateQuestionRetrievalResult } from '../../../src/contracts/question
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
-import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { createControlledQuestionEmbedding, DEFAULT_LOCAL_EMBEDDING_VARIANT } from '../../../src/questions/embedding.ts';
 import { formatQuestionEmbeddingPassage } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from '../../../src/questions/index.ts';
-import { createControlledQuestionReranker, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
+import { createControlledQuestionReranker, DEFAULT_LOCAL_RERANKER_ONNX_PATH, DEFAULT_LOCAL_RERANKER_VARIANT, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
 import { createQuestionRetrieval } from '../../../src/questions/retrieval.ts';
-import { rankQuestionChunks, validateFusionMode, validateFusionWeights, validateRrfK } from '../../../src/questions/retrieval-ranking.ts';
-import { validateRerankPolicy } from '../../../src/questions/retrieval-rerank.ts';
+import { DEFAULT_FUSION_MODE, DEFAULT_FUSION_WEIGHTS, rankQuestionChunks, validateFusionMode, validateFusionWeights, validateRrfK } from '../../../src/questions/retrieval-ranking.ts';
+import {
+  DEFAULT_EXACT_LANE_ALPHA,
+  DEFAULT_FILE_DIVERSITY_CAP,
+  DEFAULT_FILE_DIVERSITY_PENALTY,
+  DEFAULT_RERANK_POLICY,
+  DEFAULT_RERANK_TOP_N,
+  validateRerankPolicy,
+} from '../../../src/questions/retrieval-rerank.ts';
 import { QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10_000 });
@@ -527,7 +534,18 @@ test('RRF fusion avoids linear BM25 penalty on strong semantic hits and allows r
 });
 
 test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file diversity preserve contract invariants', async () => {
-  assert.deepEqual(validateRerankPolicy(), { exactLaneAlpha: 1, fileDiversityPenalty: 1 });
+  assert.equal(DEFAULT_LOCAL_EMBEDDING_VARIANT, 'multilingual-e5-small');
+  assert.equal(DEFAULT_LOCAL_RERANKER_VARIANT, 'jina-reranker-v2-base-multilingual');
+  assert.equal(DEFAULT_LOCAL_RERANKER_ONNX_PATH, 'onnx/model_quantized.onnx');
+  assert.equal(DEFAULT_FUSION_MODE, 'linear');
+  assert.deepEqual(DEFAULT_FUSION_WEIGHTS, { semantic: 0.75, lexical: 0.25 });
+  assert.equal(DEFAULT_RERANK_TOP_N, 15);
+  assert.equal(DEFAULT_EXACT_LANE_ALPHA, 0.5);
+  assert.equal(DEFAULT_FILE_DIVERSITY_CAP, 2);
+  assert.equal(DEFAULT_FILE_DIVERSITY_PENALTY, 0.65);
+  assert.deepEqual(DEFAULT_RERANK_POLICY, { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy(), { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 1, fileDiversityPenalty: 1 }), { exactLaneAlpha: 1, fileDiversityPenalty: 1 });
   assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }), {
     exactLaneAlpha: 0.5,
     fileDiversityCap: 2,
@@ -718,5 +736,70 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
       },
     }).ok,
     false,
+  );
+});
+
+test('omitting rerankPolicy applies locked Mục 5 defaults (0.5 / cap 2 / penalty 0.65) while explicit opt-out disables them', async () => {
+  const docs = [
+    { row: makeSpanRow('hybrid_agent.py', 1, 1, 'def run_step(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def run_step(): pass' },
+    { row: makeSpanRow('same.py', 1, 1, 'def s1(): pass', [0.95, Math.sqrt(1 - 0.9025)]), excerpt: 'def s1(): pass' },
+    { row: makeSpanRow('same.py', 10, 10, 'def s2(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def s2(): pass' },
+    { row: makeSpanRow('same.py', 20, 20, 'def s3(): pass', [0.85, Math.sqrt(1 - 0.7225)]), excerpt: 'def s3(): pass' },
+    { row: makeSpanRow('other.py', 1, 1, 'def o1(): pass', [0.8, 0.6]), excerpt: 'def o1(): pass' },
+  ];
+  const logits: Record<string, number> = {
+    'def run_step': 0.2,
+    'def s1': 3.0,
+    'def s2': 2.5,
+    'def s3': 2.0, // sigmoid(2.0) = 0.8808; with 0.65 penalty => 0.5725 < sigmoid(1.5) = 0.8176
+    'def o1': 1.5,
+  };
+  const reranker = createControlledQuestionReranker({ id: 'ce-m5/1', maxTokens: 1024 }, (_q, cands) =>
+    cands.map(c => {
+      const hit = Object.entries(logits).find(([k]) => c.text.includes(k));
+      assert.ok(hit);
+      return hit[1];
+    }),
+  );
+
+  const defaultHarness = makeHarness(docs, { reranker, rerankTopN: 10 });
+  const defaultRes = await defaultHarness.retrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: defaultHarness.identity, generationId: 'gen-rerank', queryText: 'Check hybrid_agent.py retry flow', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(defaultRes.status, 'complete');
+  assert.equal(validateQuestionRetrievalResult(defaultRes).ok, true);
+  assert.ok(Math.abs((defaultRes.ranked[0]?.score ?? 0) - (0.5 * sigmoidScore(0.2) + 0.5 * 0.9)) < 1e-6);
+  assert.deepEqual(
+    defaultRes.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'other.py:1', 'same.py:20'],
+  );
+  assert.ok(Math.abs((defaultRes.ranked[4]?.score ?? 0) - sigmoidScore(2.0) * 0.65) < 1e-6);
+
+  const optOutHarness = makeHarness(docs, { reranker, rerankTopN: 10 });
+  const optOutRetrieval = createQuestionRetrieval({
+    identity: optOutHarness.identity,
+    snapshot: optOutHarness.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: optOutHarness.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: profile.repository,
+    index: optOutHarness.index,
+    embedding: optOutHarness.embedding,
+    budget: optOutHarness.budget,
+    repository: optOutHarness.repository,
+    reranker,
+    rerankTopN: 10,
+    rerankPolicy: { exactLaneAlpha: 1, fileDiversityPenalty: 1 },
+  });
+  const optOutRes = await optOutRetrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: optOutHarness.identity, generationId: 'gen-rerank', queryText: 'Check hybrid_agent.py retry flow', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(optOutRes.status, 'complete');
+  assert.ok(Math.abs((optOutRes.ranked[0]?.score ?? 0) - sigmoidScore(0.2)) < 1e-6);
+  assert.deepEqual(
+    optOutRes.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'same.py:20', 'other.py:1'],
   );
 });

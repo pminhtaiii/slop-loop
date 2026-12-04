@@ -66,6 +66,8 @@ export function createControlledQuestionReranker(
 
 export type LocalQuestionRerankerVariant = 'jina-reranker-v2-base-multilingual' | 'bge-reranker-v2-m3';
 export type LocalQuestionRerankerOnnxPath = 'onnx/model_quantized.onnx' | 'onnx/model_int8.onnx';
+export const DEFAULT_LOCAL_RERANKER_VARIANT: LocalQuestionRerankerVariant = 'jina-reranker-v2-base-multilingual';
+export const DEFAULT_LOCAL_RERANKER_ONNX_PATH: LocalQuestionRerankerOnnxPath = 'onnx/model_quantized.onnx';
 
 const LOCAL_RERANKER_VARIANTS: Readonly<Record<LocalQuestionRerankerVariant, { readonly maxTokens: number; readonly maxModelBytes: number }>> = {
   'jina-reranker-v2-base-multilingual': { maxTokens: 1024, maxModelBytes: 600 * 1024 * 1024 },
@@ -91,8 +93,8 @@ function extractScalarLogit(output: Readonly<Record<string, unknown>>): number |
 export async function loadLocalQuestionReranker(
   directory: string,
   artifactDigest: string,
-  variant: LocalQuestionRerankerVariant = 'jina-reranker-v2-base-multilingual',
-  onnxRelativePath: LocalQuestionRerankerOnnxPath = 'onnx/model_quantized.onnx',
+  variant: LocalQuestionRerankerVariant = DEFAULT_LOCAL_RERANKER_VARIANT,
+  onnxRelativePath: LocalQuestionRerankerOnnxPath = DEFAULT_LOCAL_RERANKER_ONNX_PATH,
 ): Promise<QuestionRerankerPort> {
   const spec = LOCAL_RERANKER_VARIANTS[variant];
   if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !spec || (onnxRelativePath !== 'onnx/model_quantized.onnx' && onnxRelativePath !== 'onnx/model_int8.onnx')) {

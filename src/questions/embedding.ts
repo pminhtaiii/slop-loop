@@ -124,6 +124,7 @@ export async function readPinnedModelArtifacts(
 }
 
 export type LocalQuestionEmbeddingVariant = 'multilingual-e5-small' | 'multilingual-e5-base';
+export const DEFAULT_LOCAL_EMBEDDING_VARIANT: LocalQuestionEmbeddingVariant = 'multilingual-e5-small';
 
 const LOCAL_EMBEDDING_VARIANTS: Readonly<Record<LocalQuestionEmbeddingVariant, { readonly dimension: number; readonly maxModelBytes: number }>> = {
   'multilingual-e5-small': { dimension: 384, maxModelBytes: 256 * 1024 * 1024 },
@@ -135,7 +136,7 @@ const LOCAL_EMBEDDING_VARIANTS: Readonly<Record<LocalQuestionEmbeddingVariant, {
  * The pin is SHA-256 over the concatenated binary SHA-256 digests of tokenizer.json,
  * tokenizer_config.json and onnx/model_quantized.onnx, in that order.
  */
-export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string, variant: LocalQuestionEmbeddingVariant = 'multilingual-e5-small'): Promise<QuestionEmbeddingPort> {
+export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string, variant: LocalQuestionEmbeddingVariant = DEFAULT_LOCAL_EMBEDDING_VARIANT): Promise<QuestionEmbeddingPort> {
   const spec = LOCAL_EMBEDDING_VARIANTS[variant];
   if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !spec) {
     throw new TypeError('Local embedding requires a host artifact directory and digest');

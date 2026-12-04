@@ -1,5 +1,18 @@
 # Scope and authorization decisions
 
+## 2026-12-04 — Locked UC-02 default retrieval configuration (Mục 5)
+
+Following the un-tuned one-shot Step 6 evaluation on the independent Golden Dataset `uc02-retrieval-golden-v2` (`0.9688` Macro Recall@5 on `multilingual-e5-small` vs `0.8750` on `multilingual-e5-base`, `4/4` unanswerable, `refreshVerified: true`), the user officially approved locking the default UC-02 retrieval pipeline (`Mục 5`) at `source/controlled-test tier` with zero further tuning on Golden Dataset v2:
+
+- **Locked default pipeline (`Mục 5`)**:
+  - **Embedding model**: `multilingual-e5-small` (`384d`, `512` max tokens; `DEFAULT_LOCAL_EMBEDDING_VARIANT` in `src/questions/embedding.ts`).
+  - **P1**: Compact `formatQuestionEmbeddingPassage` (`src/questions/embedding-passage.ts`) + identical `(path, startLine, endLine)` span deduplication (`src/questions/retrieval-ranking.ts`).
+  - **Stage 1 fusion**: `linear` (`DEFAULT_FUSION_MODE = 'linear'`), `75% Cosine + 25% BM25` (`DEFAULT_FUSION_WEIGHTS = { semantic: 0.75, lexical: 0.25 }`).
+  - **Stage 2 reranker**: `jina-reranker-v2-base-multilingual` (`DEFAULT_LOCAL_RERANKER_VARIANT` in `src/questions/reranker.ts`, `DEFAULT_LOCAL_RERANKER_ONNX_PATH = 'onnx/model_quantized.onnx'`), `rerankTopN = 15` (`DEFAULT_RERANK_TOP_N = 15`).
+  - **P3 rerank policy defaults**: `DEFAULT_RERANK_POLICY = { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }` (`src/questions/retrieval-rerank.ts`), preserving explicit caller overrides (`{ exactLaneAlpha: 1, fileDiversityPenalty: 1 }`) for opt-out/ablation parity.
+- **Additive host options & empirical preservation**: `multilingual-e5-base` (`768d`), `bge-reranker-v2-m3`, `rrf` (`fusionMode: 'rrf'`), and explicit `rerankPolicy`/`fusionWeights`/`rerankTopN` overrides remain supported as additive opt-in configurations. All recorded Config 1–10, Stage A–C, Development Dataset (`uc02-retrieval-golden-v1`), V2/V2.1, and Step 6 Golden Dataset (`uc02-retrieval-golden-v2`) empirical records remain unmodified with zero post-hoc tuning.
+- **Remaining gated scope**: `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, durable sessions, and protected-branch merges remain separately gated; contributor PR publication targets `development` under human merge decision.
+
 ## 2026-12-04 — Independent Golden Dataset (`uc02-retrieval-golden-v2`) lock and Step 6 one-shot evaluation
 
 Following user approval of Stages A–C tuning (`P1` compact passage + span dedup at `0a495f0`, `P2` opt-in RRF + `MAX_RERANK_TOP_N = 40` at `7018da6`, and `P3` exact-lane Stage 1+2 blending + soft per-file diversity at `f5ac3d3`), the user explicitly reviewed and approved all `20` cases (`16` positive + `4` unanswerable) of the independent Golden Dataset `uc02-retrieval-golden-v2` and authorized locking it for Step 6 one-shot evaluation:
