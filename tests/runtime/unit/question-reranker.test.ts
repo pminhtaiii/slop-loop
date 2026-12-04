@@ -10,7 +10,7 @@ import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from '../../../src/questions/index.ts';
 import { createControlledQuestionReranker, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
 import { createQuestionRetrieval } from '../../../src/questions/retrieval.ts';
-import { rankQuestionChunks, validateFusionWeights } from '../../../src/questions/retrieval-ranking.ts';
+import { rankQuestionChunks, validateFusionMode, validateFusionWeights, validateRrfK } from '../../../src/questions/retrieval-ranking.ts';
 import { QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10_000 });
@@ -420,4 +420,106 @@ test('createQuestionInvestigation forwards searchLexical, fusionWeights, and rer
   assert.equal(run.retrieval?.ranked[0]?.path, 'b_lex_target.py');
   // 1 retrieval query + 2 source.admit + 2 evidenceRegistry = 5 toolCalls (0 charged by Stage 2 rerank reads)
   assert.equal(h.budget.snapshot().consumed.toolCalls, 5);
+});
+
+test('RRF fusion avoids linear BM25 penalty on strong semantic hits and allows rerankTopN up to 40', async () => {
+  assert.equal(validateFusionMode(), 'linear');
+  assert.equal(validateFusionMode('rrf'), 'rrf');
+  assert.equal(validateFusionMode('unknown' as never), undefined);
+  assert.equal(validateRrfK(), 60);
+  assert.equal(validateRrfK(0), undefined);
+  assert.equal(validateRrfK(1000), 1000);
+
+  const exactHit = makeSpanRow('exact.py', 1, 1, 'def exact_fn(): pass', [0.2, Math.sqrt(1 - 0.04)], 'exact_fn', 'exact_fn');
+  const strongSemanticNoLex = makeSpanRow('sem_strong.py', 1, 1, 'def semantic_best(): pass', [0.89, Math.sqrt(1 - 0.89 * 0.89)]);
+  const bothStrong = makeSpanRow('sem_both.py', 1, 1, 'def semantic_both(): pass', [0.88, Math.sqrt(1 - 0.88 * 0.88)]);
+  const distractors = Array.from({ length: 30 }, (_, i) => {
+    const cos = 0.87 - i * 0.002;
+    return makeSpanRow(`distractor_${String(i).padStart(2, '0')}.py`, 1, 1, `# d${i}`, [cos, Math.sqrt(1 - cos * cos)]);
+  });
+  const medSemanticWithLex = makeSpanRow('sem_lex.py', 1, 1, 'def semantic_med(): pass', [0.78, Math.sqrt(1 - 0.78 * 0.78)]);
+
+  // In linear mode (75:25), sem_strong (0.75 * 0.89 = 0.6675) would drop behind sem_lex (0.75 * 0.78 + 0.25 * 0.75 = 0.7725).
+  // Under RRF(k=60), sem_strong (semRank=1) stays ahead of low-semantic/moderate-BM25 distractors.
+  const lexicalMatches = new Map<string, number>([
+    [bothStrong.metadata.chunkId, -5.0], // lexRank 1
+    ...distractors.slice(0, 8).map((d, i) => [d.metadata.chunkId, -(4.5 - i * 0.2)] as const),
+    [medSemanticWithLex.metadata.chunkId, -2.0], // lexRank 10
+  ]);
+  const linearRes = rankQuestionChunks({
+    chunks: [exactHit, strongSemanticNoLex, bothStrong, ...distractors, medSemanticWithLex],
+    queryVector: [1, 0],
+    symbols: { simple: new Set(['exact_fn']), qualified: new Set() },
+    matchedPaths: new Set(),
+    lexicalMatches,
+    revisionDigest: computeFileDigest('rev'),
+    fusionWeights: { semantic: 0.75, lexical: 0.25 },
+    fusionMode: 'linear',
+    topK: 40,
+  });
+  const rrfRes = rankQuestionChunks({
+    chunks: [exactHit, strongSemanticNoLex, bothStrong, ...distractors, medSemanticWithLex],
+    queryVector: [1, 0],
+    symbols: { simple: new Set(['exact_fn']), qualified: new Set() },
+    matchedPaths: new Set(),
+    lexicalMatches,
+    revisionDigest: computeFileDigest('rev'),
+    fusionWeights: { semantic: 0.75, lexical: 0.25 },
+    fusionMode: 'rrf',
+    rrfK: 60,
+    topK: 40,
+  });
+  assert.equal(rrfRes.ranked[0]?.path, 'exact.py');
+  assert.equal(rrfRes.ranked[1]?.path, 'sem_both.py');
+  assert.ok(linearRes.ranked.findIndex(r => r.path === 'sem_lex.py') < linearRes.ranked.findIndex(r => r.path === 'sem_strong.py'));
+  assert.ok(rrfRes.ranked.findIndex(r => r.path === 'sem_strong.py') < rrfRes.ranked.findIndex(r => r.path === 'sem_lex.py'));
+
+  // Verify MAX_RERANK_TOP_N = 40 is accepted and 41 is rejected in createQuestionInvestigation
+  const docA = { row: makeSpanRow('a_high.py', 1, 1, 'def a(): pass', [0.9, Math.sqrt(1 - 0.81)]), excerpt: 'def a(): pass' };
+  const docB = { row: makeSpanRow('b_lex.py', 1, 1, 'def b(): pass', [0.7, Math.sqrt(1 - 0.49)]), excerpt: 'def b(): pass' };
+  const reranker = createControlledQuestionReranker({ id: 'ce-rrf/1', maxTokens: 1024 }, (_q, cands) => cands.map(c => (c.text.includes('def b') ? 4 : -1)));
+  const h = makeHarness([docA, docB], { lexical: { status: 'ok', matches: [{ chunkId: docB.row.metadata.chunkId, bm25: -2.0 }] } });
+  const baseOpts = {
+    identity: h.identity,
+    snapshot: h.snapshot,
+    profile: { ...baseProfile, profile }['profile'],
+    budget: h.budget,
+    repository: h.repository,
+    index: h.index,
+    embedding: h.embedding,
+    generationId: 'gen-rerank',
+    embeddingDigest: h.embeddingDigest,
+    fusionMode: 'rrf' as const,
+    rrfK: 60,
+    reranker,
+    model: {
+      providerId: 'controlled',
+      modelId: 'controlled-model',
+      counter: { kind: 'controlled' as const, countRequest: (s: string) => Buffer.byteLength(s, 'utf8') },
+      transport: {
+        kind: 'controlled' as const,
+        enforcesOutputTokenCap: true as const,
+        async send(compiled: { readonly serialized: string; readonly inputTokens: number }) {
+          const parsed = JSON.parse(compiled.serialized) as { evidence: { spans: { evidenceId: string; range: { startLine: number; endLine: number } }[] } };
+          const span = parsed.evidence.spans[0];
+          assert.ok(span);
+          return {
+            decision: {
+              kind: 'answer' as const,
+              claims: [{ claimId: 'c1', kind: 'observation' as const, text: 'Observed.', evidence: [{ evidenceId: span.evidenceId, range: span.range }] }],
+              limitations: [],
+            },
+            usage: { status: 'complete' as const, inputTokens: compiled.inputTokens, outputTokens: 8 },
+          };
+        },
+      },
+    },
+  };
+  assert.equal(createQuestionInvestigation({ ...baseOpts, rerankTopN: 41 }).ok, false);
+  const ok40 = createQuestionInvestigation({ ...baseOpts, rerankTopN: 40 });
+  assert.ok(ok40.ok);
+  const run = await ok40.value.run('How does retry backoff work?', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.retrieval?.status, 'complete');
+  assert.equal(run.retrieval?.ranked[0]?.path, 'b_lex.py');
 });

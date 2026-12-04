@@ -214,6 +214,8 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               lexicalMatches,
               revisionDigest: options.identity.binding.revisionDigest,
               ...(options.fusionWeights ? { fusionWeights: options.fusionWeights } : {}),
+              ...(options.fusionMode ? { fusionMode: options.fusionMode } : {}),
+              ...(options.rrfK !== undefined ? { rrfK: options.rrfK } : {}),
               topK: options.reranker ? (options.rerankTopN ?? DEFAULT_RERANK_TOP_N) : 5,
               ...(options.staticLookup ? { staticLookup: options.staticLookup } : {}),
               ...(options.scope ? { scope: options.scope } : {}),

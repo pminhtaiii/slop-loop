@@ -11,7 +11,7 @@ import {
 import { computeSourceManifestDigest } from '../foundation/question-repository-primitives.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionIndexReadResult, QuestionIndexView, QuestionIndexRow } from './index.ts';
-import { validateFusionWeights } from './retrieval-ranking.ts';
+import { validateFusionMode, validateFusionWeights, validateRrfK } from './retrieval-ranking.ts';
 import { MAX_RERANK_TOP_N, MIN_RERANK_TOP_N } from './retrieval-rerank.ts';
 import type { QuestionRetrievalOptions } from './retrieval-types.ts';
 
@@ -25,12 +25,16 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
   const identity = validateQuestionIdentity(input?.identity),
     snapshot = validateSourceSnapshot(input?.snapshot),
     limits = validateRetrievalResourceLimits(input?.limits),
-    fusionWeights = validateFusionWeights(input?.fusionWeights);
+    fusionWeights = validateFusionWeights(input?.fusionWeights),
+    fusionMode = validateFusionMode(input?.fusionMode),
+    rrfK = validateRrfK(input?.rrfK);
   if (
     !identity.ok ||
     !snapshot.ok ||
     !limits.ok ||
     !fusionWeights ||
+    !fusionMode ||
+    rrfK === undefined ||
     (input.rerankTopN !== undefined && (!Number.isSafeInteger(input.rerankTopN) || input.rerankTopN < MIN_RERANK_TOP_N || input.rerankTopN > MAX_RERANK_TOP_N)) ||
     (input.reranker !== undefined &&
       (typeof input.reranker?.score !== 'function' ||
@@ -71,6 +75,8 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
     limits: limits.value,
     scope: Object.freeze(scope),
     fusionWeights,
+    fusionMode,
+    rrfK,
     ...(input.rerankTopN !== undefined ? { rerankTopN: input.rerankTopN } : {}),
     ...(input.reranker !== undefined
       ? {

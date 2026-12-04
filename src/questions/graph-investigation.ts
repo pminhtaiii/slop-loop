@@ -232,6 +232,8 @@ export function createInvestigationRetrieval(config: QuestionInvestigationConfig
       ...(config.scope !== undefined ? { scope: config.scope } : {}),
       ...(config.staticLookup !== undefined ? { staticLookup: config.staticLookup } : {}),
       ...(config.fusionWeights !== undefined ? { fusionWeights: config.fusionWeights } : {}),
+      ...(config.fusionMode !== undefined ? { fusionMode: config.fusionMode } : {}),
+      ...(config.rrfK !== undefined ? { rrfK: config.rrfK } : {}),
       ...(config.reranker !== undefined ? { reranker: config.reranker } : {}),
       ...(config.rerankTopN !== undefined ? { rerankTopN: config.rerankTopN } : {}),
       index: {

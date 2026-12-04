@@ -11,7 +11,7 @@ import { compareRankedCandidates } from './retrieval-ranking.ts';
 
 export const DEFAULT_RERANK_TOP_N = 15;
 export const MIN_RERANK_TOP_N = 5;
-export const MAX_RERANK_TOP_N = 30;
+export const MAX_RERANK_TOP_N = 40;
 
 export type Stage2RerankResult = { readonly status: 'ok'; readonly ranked: readonly QuestionRankedChunkV1[] } | QuestionIndexFailure;
 

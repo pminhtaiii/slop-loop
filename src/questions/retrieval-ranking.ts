@@ -8,7 +8,13 @@ export interface QuestionFusionWeights {
   readonly lexical: number;
 }
 
+export type QuestionFusionMode = 'linear' | 'rrf';
+
 export const DEFAULT_FUSION_WEIGHTS: QuestionFusionWeights = Object.freeze({ semantic: 0.75, lexical: 0.25 });
+export const DEFAULT_FUSION_MODE: QuestionFusionMode = 'linear';
+export const DEFAULT_RRF_K = 60;
+export const MIN_RRF_K = 1;
+export const MAX_RRF_K = 1000;
 
 /** Validates caller-supplied semantic/lexical weights; defaults to 75:25 when omitted. */
 export function validateFusionWeights(input?: QuestionFusionWeights): QuestionFusionWeights | undefined {
@@ -32,6 +38,18 @@ export function validateFusionWeights(input?: QuestionFusionWeights): QuestionFu
   return Object.freeze({ semantic: input.semantic, lexical: input.lexical });
 }
 
+/** Validates caller-supplied Stage 1 semantic-lane fusion mode; defaults to linear. */
+export function validateFusionMode(input?: QuestionFusionMode): QuestionFusionMode | undefined {
+  if (input === undefined) return DEFAULT_FUSION_MODE;
+  return input === 'linear' || input === 'rrf' ? input : undefined;
+}
+
+/** Validates Reciprocal Rank Fusion constant k; defaults to 60. */
+export function validateRrfK(input?: number): number | undefined {
+  if (input === undefined) return DEFAULT_RRF_K;
+  return Number.isSafeInteger(input) && input >= MIN_RRF_K && input <= MAX_RRF_K ? input : undefined;
+}
+
 export interface RankQuestionChunksInput {
   readonly chunks: readonly QuestionIndexRow[];
   readonly queryVector: readonly number[];
@@ -42,6 +60,8 @@ export interface RankQuestionChunksInput {
   readonly staticLookup?: string;
   readonly scope?: readonly string[];
   readonly fusionWeights?: QuestionFusionWeights;
+  readonly fusionMode?: QuestionFusionMode;
+  readonly rrfK?: number;
   readonly topK?: number;
 }
 
@@ -85,10 +105,14 @@ function normalizedLexicalScore(rawBm25: number | undefined): number {
   return magnitude > 0 ? magnitude / (1 + magnitude) : 0;
 }
 
-/** Ranks candidate chunks across 5 priority lanes with weighted cosine + normalized BM25 fusion in the semantic lane. */
+/** Ranks candidate chunks across 5 priority lanes with weighted linear or RRF fusion in the semantic lane. */
 export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestionChunksResult {
   const weights = validateFusionWeights(input.fusionWeights);
   if (!weights) throw new TypeError('Invalid fusion weights');
+  const fusionMode = validateFusionMode(input.fusionMode);
+  if (!fusionMode) throw new TypeError('Invalid fusion mode');
+  const rrfK = validateRrfK(input.rrfK);
+  if (rrfK === undefined) throw new TypeError('Invalid RRF k');
   const topK = input.topK ?? 5;
   if (!Number.isSafeInteger(topK) || topK < 1) throw new TypeError('Invalid topK');
 
@@ -117,7 +141,9 @@ export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestion
     const lane: QuestionRetrievalLaneV1 = (isQualified || isSimple) && isPath ? 'exact-symbol-path' : isQualified ? 'exact-qualified' : isSimple ? 'exact-simple' : isPath ? 'exact-path' : 'semantic';
 
     const score =
-      lane === 'semantic' && hasLexical ? Math.max(-1, Math.min(1, weights.semantic * cosine + weights.lexical * normalizedLexicalScore(input.lexicalMatches.get(row.metadata.chunkId)))) : cosine;
+      lane === 'semantic' && hasLexical && fusionMode === 'linear'
+        ? Math.max(-1, Math.min(1, weights.semantic * cosine + weights.lexical * normalizedLexicalScore(input.lexicalMatches.get(row.metadata.chunkId))))
+        : cosine;
 
     candidates.push({
       chunkId: row.metadata.chunkId,
@@ -133,6 +159,24 @@ export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestion
       normalizedByteLength: row.metadata.normalizedByteLength,
       embeddingInputTokens: row.embeddingInputTokens,
     });
+  }
+
+  if (fusionMode === 'rrf' && hasLexical) {
+    const semanticCandidates = candidates.filter(c => c.lane === 'semantic');
+    semanticCandidates.sort(compareRankedCandidates);
+    const semanticRank = new Map(semanticCandidates.map((c, i) => [c.chunkId, i + 1]));
+    const lexicalOrdered = semanticCandidates
+      .filter(c => input.lexicalMatches.has(c.chunkId))
+      .sort((a, b) => (input.lexicalMatches.get(a.chunkId) ?? 0) - (input.lexicalMatches.get(b.chunkId) ?? 0) || (a.chunkId < b.chunkId ? -1 : a.chunkId > b.chunkId ? 1 : 0));
+    const lexicalRank = new Map(lexicalOrdered.map((c, i) => [c.chunkId, i + 1]));
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      if (!candidate || candidate.lane !== 'semantic') continue;
+      const semRank = semanticRank.get(candidate.chunkId) ?? semanticCandidates.length;
+      const lexRank = lexicalRank.get(candidate.chunkId);
+      const rawRrf = weights.semantic / (rrfK + semRank) + (lexRank !== undefined ? weights.lexical / (rrfK + lexRank) : 0);
+      candidates[i] = { ...candidate, score: Math.max(0, Math.min(1, (rrfK + 1) * rawRrf)) };
+    }
   }
 
   candidates.sort(compareRankedCandidates);

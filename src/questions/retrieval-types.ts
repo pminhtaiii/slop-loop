@@ -15,7 +15,7 @@ import type { QuestionIndex, QuestionIndexFailure } from './index.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
 import type { QuestionPresentationResultV1 } from './presentation.ts';
 import type { QuestionRerankerPort } from './reranker.ts';
-import type { QuestionFusionWeights } from './retrieval-ranking.ts';
+import type { QuestionFusionMode, QuestionFusionWeights } from './retrieval-ranking.ts';
 
 export interface QuestionRetrievalOptions {
   readonly identity: QuestionIdentityV1;
@@ -34,9 +34,13 @@ export interface QuestionRetrievalOptions {
   readonly staticLookup?: string;
   /** Optional semantic/lexical fusion weights in the semantic lane; defaults to 75:25. */
   readonly fusionWeights?: QuestionFusionWeights;
+  /** Optional semantic-lane fusion mode ('linear' or 'rrf'); defaults to 'linear'. */
+  readonly fusionMode?: QuestionFusionMode;
+  /** Optional RRF smoothing constant k (1..1000, default 60). */
+  readonly rrfK?: number;
   /** Optional Stage 2 cross-encoder reranker over validated top-N spans. */
   readonly reranker?: QuestionRerankerPort;
-  /** Number of Stage 1 candidates sent to Stage 2 reranking (5..30, default 15). */
+  /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
 }
 export type QuestionRetrievalAdmission = { readonly status: 'ok'; readonly span: AdmittedSpanV1 } | QuestionIndexFailure;
