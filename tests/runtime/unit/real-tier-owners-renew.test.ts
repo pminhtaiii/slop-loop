@@ -386,6 +386,7 @@ test('C12: version-2 plan registers with matching bindings and refuses mismatche
   assert.equal(s.initialView.binding.planVersion, 2);
   const binding = makePlanBinding(s.task, s.plan, PLAN_DECISION_ID);
   for (const mismatch of [
+    { planVersion: 1 },
     { decisionId: 'other' },
     { strategyDigest: computeCanonicalSha256('other') },
     { workspaceId: 'other' },
@@ -394,4 +395,17 @@ test('C12: version-2 plan registers with matching bindings and refuses mismatche
   ]) {
     await assert.rejects(s.planPort.requestDecision({ ...binding, ...mismatch }), /PLAN_REGISTRATION_REFUSED/);
   }
+  const view = await s.bound.approvalService.show(TASK_ID, PLAN_DECISION_ID);
+  assert.equal(view.binding.planVersion, 2);
+  await s.bound.approvalService.decide({
+    taskId: TASK_ID,
+    decisionId: PLAN_DECISION_ID,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'approve',
+    responseKey: 'approve-after-refused-registration',
+  });
+  const approved = await s.bound.approvalService.show(TASK_ID, PLAN_DECISION_ID);
+  assert.equal(approved.binding.status, 'approved');
 });

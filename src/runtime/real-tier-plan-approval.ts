@@ -31,6 +31,7 @@ export function realTierPlanApproval(owners: RealTierBoundOwners): ApprovalPort 
         owner.holdRef ||
         state.node !== 'AwaitPlan' ||
         !plan ||
+        binding.planVersion !== plan.planVersion ||
         plan.decisionRef !== binding.decisionId ||
         state.activeDecisionId !== binding.decisionId ||
         plan.strategyDigest !== binding.strategyDigest ||

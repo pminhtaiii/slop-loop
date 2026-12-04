@@ -351,6 +351,25 @@ test('finding 4690270271: clarificationHold while pending-approval pauses withou
     assert.equal(existsSync(root), false);
   }));
 
+for (const approveFirst of [false, true]) {
+  test(`reject without a feedback source stops at ${approveFirst ? 'verification' : 'plan'} approval`, () =>
+    withFixture(`reject-no-feedback-source-${approveFirst}`, async ctx => {
+      let calls = 0;
+      let decisions = 0;
+      const execution = await runCase(ctx, {
+        decideApproval: async () => (approveFirst && ++decisions === 1 ? 'approve' : 'reject'),
+        runGraph: async (task, ports, config) => {
+          calls++;
+          return makeRunGraph([pend('decision')])(task, ports, config);
+        },
+      });
+      assert.equal(calls, approveFirst ? 2 : 1);
+      assert.equal(execution.approvalRequired, undefined);
+      assert.deepEqual(execution.approval, { decisionId: 'decision', decided: approveFirst ? 'approve' : 'reject' });
+      assert.deepEqual(execution.evidence?.approval, execution.approval);
+    }));
+}
+
 test('C12: reject waits for explicit feedback, binds fresh owner state, and pauses on the replan', () =>
   withFixture('c12-revise', async ctx => {
     let calls = 0;

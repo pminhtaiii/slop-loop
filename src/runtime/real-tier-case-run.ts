@@ -265,6 +265,7 @@ async function executeOnBound(
   });
 
   let pauses = 0;
+  let rejectedWithoutFeedback = false;
   while (!options.clarificationHold?.(caseId)) {
     if (result.outcome === 'needs-info' && result.state?.node === 'AwaitFeedback') {
       const directive = await options.decideFeedback?.(caseId, { taskId: binding.ids.taskId });
@@ -299,10 +300,14 @@ async function executeOnBound(
     if (decision === undefined) return pausedExecution();
     pauses++;
     approval ??= { decisionId: result.state?.activeDecisionId ?? '', decided: decision };
+    if (decision === 'reject' && options.decideFeedback === undefined) {
+      rejectedWithoutFeedback = true;
+      break;
+    }
     result = await runGraph(binding.task, binding.ports, config, result.state ?? undefined);
   }
 
-  if (result.outcome === 'pending-approval' || (result.outcome === 'needs-info' && result.state?.node === 'AwaitFeedback')) {
+  if ((result.outcome === 'pending-approval' && !rejectedWithoutFeedback) || (result.outcome === 'needs-info' && result.state?.node === 'AwaitFeedback')) {
     return pausedExecution();
   }
 
