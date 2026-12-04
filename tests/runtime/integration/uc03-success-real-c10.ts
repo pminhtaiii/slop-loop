@@ -124,7 +124,7 @@ const activeTransports = new WeakSet<HostModelTransport>();
  * count at that moment; `restore` puts the original back. Enforces exclusive observation per transport
  * (STD-W5-304), refusing concurrent witnesses before mutation.
  */
-function observeTransport(transport: HostModelTransport, journal: () => JournalView, fetches: () => number): { readonly seen: ReadonlyMap<string, Sighting>; readonly restore: () => void } {
+export function observeTransport(transport: HostModelTransport, journal: () => JournalView, fetches: () => number): { readonly seen: ReadonlyMap<string, Sighting>; readonly restore: () => void } {
   if (activeTransports.has(transport)) {
     throw new Error('C10_TRANSPORT_EXCLUSIVE: Transport is already under observation by an active C10 witness');
   }

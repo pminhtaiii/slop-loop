@@ -1,5 +1,11 @@
+import { reviewerBudgetWitness, judgeReviewerBudgets, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
+import { deriveReviewReport, judgeReviewArtifact, REVIEW_CASES, type ReviewArtifact } from './uc03-review-real-record.ts';
+import { checkReviewEvidence } from './uc03-review-real-evidence.ts';
+import { CASE_EVIDENCE_SCHEMA, RECEIPT_SCHEMA, serialize, writeCampaign, writeReceipt, receiptName, digestOf } from './uc03-success-real-record.ts';
+import { PINNED_MODEL } from './uc03-success-real-provider.ts';
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -21,9 +27,17 @@ const task = {
   acceptanceCriteria: ['Return max(0, n) for integer n', 'Never evaluate input as code', 'Preserve positive tests and add negative tests'],
 };
 
-async function prepare(candidate: ReviewCandidate, missed = false, badLine = false) {
+async function prepare(candidate: ReviewCandidate, missed = false, badLine = false, kind?: ReviewerBudgetFact['kind'], allowance?: ReviewerBudgetFact['allowance']) {
   const revision = computeCanonicalSha256({ files: REVIEW_FILES, diff: REVIEW_DIFFS[candidate] });
-  const state = { ...makeTaskState('Review', seedLedgers(task), task), repositoryRevisionDigest: revision, activeDecisionId: 'dec-plan-001' };
+  const state = {
+    ...makeTaskState(
+      'Review',
+      seedLedgers(task).flatMap(l => (l.scope === 'task' && l.kind === kind && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l])),
+      task,
+    ),
+    repositoryRevisionDigest: revision,
+    activeDecisionId: 'dec-plan-001',
+  };
   const f = await createFixture(state);
   const binding = { ...makeBinding('approved'), repositoryRevisionDigest: revision, criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria) };
   assert.ok(state.plan?.decisionRef);
@@ -157,5 +171,110 @@ test('C14 invalid line references fail at the real reviewer and absent admission
     assert.equal(input.calls(), 1);
   } finally {
     input.cleanup();
+  }
+});
+
+// Slice B gates use the same real reviewer and owner journal as the C14 controlled cases above.
+test('reviewer C10 records all six zero-dispatch refusals and observed durable settlement', async () => {
+  const inputs: Awaited<ReturnType<typeof prepare>>[] = [];
+  try {
+    const facts = await reviewerBudgetWitness(
+      async (kind, allowance) => {
+        const input = await prepare('good', false, false, kind, allowance);
+        inputs.push(input);
+        return input;
+      },
+      () => inputs.reduce((n, input) => n + input.calls(), 0),
+    );
+    assert.equal(judgeReviewerBudgets(facts), true, JSON.stringify(facts));
+    for (const field of ['fetches', 'claims', 'settlements', 'reservedBeforeTransport', 'usage'] as const) {
+      const changed = structuredClone(facts) as unknown as Record<string, unknown>[];
+      const row = changed[6];
+      assert.ok(row);
+      changed[6] = Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
+      assert.equal(judgeReviewerBudgets(changed as unknown as ReviewerBudgetFact[]), false, field);
+    }
+    for (let i = 0; i < 6; i++) {
+      const changed = facts.map((row, j) => (j === i ? { ...row, fetches: 1 } : row));
+      assert.equal(judgeReviewerBudgets(changed), false);
+    }
+  } finally {
+    for (const input of inputs) input.cleanup();
+  }
+});
+
+test('review checker rejudges complete evidence and refuses each missing/tampered item and binding', async () => {
+  const inputs: Awaited<ReturnType<typeof prepare>>[] = [];
+  const root = mkdtempSync(join(tmpdir(), 'review-checker-')),
+    dir = join(root, 'campaign');
+  try {
+    const sequence = await runReviewCases(async candidate => {
+      const input = await prepare(candidate);
+      inputs.push(input);
+      return input;
+    });
+    const budgets = await reviewerBudgetWitness(
+      async (kind, allowance) => {
+        const input = await prepare('good', false, false, kind, allowance);
+        inputs.push(input);
+        return input;
+      },
+      () => inputs.reduce((n, input) => n + input.calls(), 0),
+    );
+    const binding = { candidateSha: 'a'.repeat(40), profileDigest: computeCanonicalSha256('profile'), endpointDigest: computeCanonicalSha256('endpoint'), model: PINNED_MODEL };
+    const c14: ReviewArtifact = {
+      schema: CASE_EVIDENCE_SCHEMA,
+      caseId: 'C14',
+      campaignId: 'review-gate',
+      attempt: 1,
+      binding,
+      finalSnapshotDigest: null,
+      identity: { taskId: 'task', runId: 'run', workspaceId: 'ws' },
+      evidence: {},
+      accounting: { claims: 5, attempts: 5, outcomes: 5 },
+      usage: { tokensConsumed: 100, costUsd: 0.000005 },
+      review: sequence,
+    };
+    const bytes = serialize(c14),
+      c16 = deriveReviewReport(bytes),
+      c10: ReviewArtifact = { ...c14, caseId: 'C10', review: budgets };
+    assert.equal(judgeReviewArtifact(c16, bytes), true);
+    assert.equal(judgeReviewArtifact(c16, `${bytes}\n`), false, 'even whitespace changes source bytes');
+    const bindings = { 'candidate-sha': binding.candidateSha, 'profile-digest': binding.profileDigest, 'endpoint-digest': binding.endpointDigest, model: binding.model };
+    writeReceipt(root, { schemaVersion: RECEIPT_SCHEMA, campaignId: c14.campaignId, binding, outcome: 'conformed', finishedAt: 1 });
+    const record = writeCampaign(
+      dir,
+      {
+        campaignId: c14.campaignId,
+        candidateSha: binding.candidateSha,
+        mode: 'campaign',
+        passed: true,
+        startedAt: 1,
+        finishedAt: 2,
+        bindings,
+        records: [{ stage: 'preflight', outcome: 'pass' }, { stage: 'conformance', outcome: 'pass' }, ...REVIEW_CASES.map(caseId => ({ stage: 'case' as const, caseId, outcome: 'pass' as const }))],
+      },
+      [c14, c16, c10].map(body => [body.caseId, 1, 'evidence', body] as const),
+    );
+    assert.deepEqual(checkReviewEvidence(dir), { exitCode: 0, output: 'EVIDENCE_CLEAN 3 case(s)' });
+    for (const path of ['campaign.json', ...record.caseArtifacts.map(a => a.path), join('..', receiptName(c14.campaignId))]) {
+      const file = join(dir, path),
+        original = readFileSync(file, 'utf8');
+      rmSync(file);
+      assert.equal(checkReviewEvidence(dir).exitCode, 2, `missing ${path}`);
+      writeFileSync(file, `${original}tampered`);
+      assert.equal(checkReviewEvidence(dir).exitCode, 2, `tampered ${path}`);
+      writeFileSync(file, original);
+    }
+    for (const field of ['candidateSha', 'profileDigest', 'endpointDigest', 'model']) {
+      const changed = { ...c14, binding: { ...binding, [field]: 'foreign' } },
+        text = serialize(changed);
+      writeFileSync(join(dir, record.caseArtifacts[0]?.path ?? ''), text);
+      writeFileSync(join(dir, 'campaign.json'), JSON.stringify({ ...record, caseArtifacts: record.caseArtifacts.map((a, i) => (i ? a : { ...a, digest: digestOf(text) })) }));
+      assert.equal(checkReviewEvidence(dir).exitCode, 2, field);
+    }
+  } finally {
+    for (const input of inputs) input.cleanup();
+    rmSync(root, { recursive: true, force: true });
   }
 });
