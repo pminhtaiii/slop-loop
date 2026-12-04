@@ -213,6 +213,56 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
    - Replacing `linear` fusion scores with pure rank-based `RRF(k=60)` discards useful cosine-margin signal on multi-doc/conceptual queries while failing to fix the remaining real-repo blockers: `v2-real-flow-01` & `ext-real-path-01` (5/5 Top-5 slots saturated by `flight_agent/hybrid_agent.py`), `v2-real-flow-02` (exact-lane saturation in `plan_execute_agent.py` displacing `harness.py`), and `gold-edit-02` (cross-lingual gap on 3-line `refund.py`).
    - **Recommendation before Stage C**: Keep `linear (0.75:0.25)` + `rerankTopN = 15` (the `+P1` baseline, already achieving `0.8438` / `0.8750` on Dev Dataset) while keeping `fusionMode: 'rrf'` available opt-in for future comparison, and proceed to **Stage C (`+P3`: exact-lane Stage 1+2 score blending + soft per-file diversity)** pending user confirmation.
 
+## Ablation Study — Stage C (`+P3`: Exact-Lane Stage 1+2 Blending & Soft Per-File Diversity)
+
+- **Pre-Measurement Code Lock Commit**: `f5ac3d3403e494741fcb4376386345f367d61730` (`2026-12-04`):
+  - Added opt-in `QuestionRerankPolicy` (`exactLaneAlpha`, `fileDiversityCap`, `fileDiversityPenalty`, validated via `validateRerankPolicy` with defaults `exactLaneAlpha = 1`, `fileDiversityPenalty = 1` unchanged) in `src/questions/retrieval-rerank.ts` and plumbed `rerankPolicy` across `retrieval-types.ts`, `retrieval-admission.ts`, `retrieval.ts`, `graph-types.ts`, and `graph-investigation.ts`. Within exact lanes (`exact-symbol-path`, `exact-qualified`, `exact-simple`, `exact-path`), Stage 2 blends `exactLaneAlpha * ce + (1 - exactLaneAlpha) * stage1` while keeping `semantic` pure CE; monotonic per-file soft damping scales excess candidates beyond `fileDiversityCap` by `fileDiversityPenalty ** (count - cap)` and re-sorts so contract non-increasing within-lane invariants remain intact (`209/209` unit tests passing in both TS and built `dist/`).
+- **Selected Base Pipeline**: `linear (0.75:0.25)` + `rerankTopN = 15` + `P1` (`jina-reranker-v2-base-multilingual`), user-confirmed before execution.
+- **Artifacts**:
+  - 5-point 1-rep sweep per model: `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/ablation-p3-sweep-e5-{small,base}.json` (`peakRssMb = 2,117.01 MB` for `e5-small`, `2,666.86 MB` for `e5-base`).
+  - 3-rep Option-B confirmation on the shared winning Stage C policy (`p3-both-a050-p065`: `exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65`): `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/ablation-p3-best-e5-{small,base}.json`.
+
+### 1-Rep `P3` Blend & Diversity Sweep vs `+P1` (`linear`, `top15`)
+
+| Model | Variant (`alpha` / `cap` / `penalty`) | V2 Syn (`allBands` / `acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`met`) | Unans | Top-1 Gap (`PosMin / UnansMax`) | Lat `p50` / `p95` (`CE p50`) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `e5-small` | `+P1` (`1.0 / - / 1.0`, 3-rep) | `0.9500` (`true / true`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5374` (`0.2531 / 0.1017`) | `1,066.47 / 1,478.21 ms` (`905.46`) |
+| `e5-small` | `p3-blend-050` (`0.50 / - / 1.0`) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5377` (`0.2531 / 0.1017`) | `1,034.02 / 1,476.16 ms` (`841.65`) |
+| `e5-small` | `p3-blend-035` (`0.35 / - / 1.0`) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | **`0.5378`** (`0.2531 / 0.1017`) | `998.09 / 1,356.22 ms` (`832.91`) |
+| `e5-small` | `p3-div-c2-p065` (`1.0 / 2 / 0.65`) | `0.9500` (`true / false*`) | **`0.7667`** (`13/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5374` (`0.2531 / 0.1017`) | `999.77 / 1,358.17 ms` (`812.72`) |
+| `e5-small` | **`p3-both-a050-p065`** (`0.50 / 2 / 0.65`) | `0.9500` (`true / false*`) | **`0.7667`** (`13/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5377` (`0.2531 / 0.1017`) | **`988.55 / 1,369.78 ms`** (`835.68`) |
+| `e5-small` | `p3-both-a050-p050` (`0.50 / 2 / 0.50`) | `0.9500` (`true / false*`) | **`0.7667`** (`13/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5377` (`0.2531 / 0.1017`) | `1,022.23 / 1,416.55 ms` (`867.05`) |
+| `e5-base` | `+P1` (`1.0 / - / 1.0`, 3-rep) | `0.9500` (`true / true`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5371` (`0.2531 / 0.1017`) | `1,298.24 / 1,775.11 ms` (`1,062.87`) |
+| `e5-base` | `p3-blend-050` (`0.50 / - / 1.0`) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5322` (`0.2531 / 0.1017`) | `1,184.53 / 1,570.60 ms` (`936.55`) |
+| `e5-base` | `p3-blend-035` (`0.35 / - / 1.0`) | `0.9500` (`true / false*`) | `0.7000` (`11/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5307` (`0.2531 / 0.1017`) | `1,198.76 / 1,549.08 ms` (`955.74`) |
+| `e5-base` | `p3-div-c2-p065` (`1.0 / 2 / 0.65`) | `0.9500` (`true / false*`) | `0.7667` (`13/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5371` (`0.2531 / 0.1017`) | `1,207.17 / 1,532.60 ms` (`936.20`) |
+| `e5-base` | **`p3-both-a050-p065`** (`0.50 / 2 / 0.65`) | `0.9500` (`true / false*`) | **`0.8000`** (`14/18`) | `0.8889` (`1.00 / 0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5322` (`0.2531 / 0.1017`) | `1,206.21 / 1,542.77 ms` (`951.27`) |
+| `e5-base` | `p3-both-a050-p050` (`0.50 / 2 / 0.50`) | `0.9500` (`true / false*`) | **`0.8000`** (`14/18`) | `0.8889` (`1.00 / 0.78`) | `0.8438` (`true`) | `4/4` | `0.5322` (`0.2531 / 0.1017`) | **`1,177.62 / 1,588.31 ms`** (`921.90`) |
+
+### End-to-End Progression: Baseline → `+P1` → `+P2` → `+P3` (`3` Repetitions)
+
+| Model + Stage | V2 Syn (`acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`met`) | Unans | Top-1 Gap (`PosMin / UnansMax`) | Lat `p50` / `p95` (`CE p50`) | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `e5-small` Baseline (`94f82c7`) | `0.9500` (`true`) | `0.7333` (`12/18`) | `0.8889` (`1.00/0.78`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`722.70 / 1,034.18 ms`** (`602.61`) | `2,573.33 MB` |
+| `e5-small` `+P1` (`0a495f0`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8438`** (`true`) | `4/4` | `0.5374` (`0.2531 / 0.1017`) | `1,066.47 / 1,478.21 ms` (`905.46`) | **`1,938.00 MB`** |
+| `e5-small` `+P2` (`7018da6`, `rrf-top20`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | `0.8125` (`true`) | `4/4` | `0.5310` (`0.1295 / 0.1017`) | `1,331.56 / 1,985.45 ms` (`1,164.84`) | `2,145.75 MB` |
+| `e5-small` **`+P3`** (`f5ac3d3`, `a0.5+c2/p0.65`) | `0.9500` (`true`) | **`0.7667`** (`13/18`) | `0.8889` (`1.00/0.78`) | **`0.8438`** (`true`) | `4/4` | **`0.5377`** (`0.2531 / 0.1017`) | `1,002.62 / 1,396.34 ms` (`832.34`) | `2,063.44 MB` |
+| `e5-base` Baseline (`94f82c7`) | `0.9500` (`true`) | `0.7333` (`12/18`) | `0.8889` (`1.00/0.78`) | `0.7813` (`false`) | `4/4` | `0.5179` (`0.2531 / 0.1486`) | **`876.02 / 1,291.01 ms`** (`698.35`) | **`2,109.19 MB`** |
+| `e5-base` `+P1` (`0a495f0`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5371` (`0.2531 / 0.1017`) | `1,298.24 / 1,775.11 ms` (`1,062.87`) | `2,966.69 MB` |
+| `e5-base` `+P2` (`7018da6`, `rrf-top15`) | `0.9500` (`true`) | `0.7000` (`11/18`) | `0.8889` (`1.00/0.78`) | **`0.8750`** (`true`) | `4/4` | **`0.5422`** (`0.2531 / 0.1017`) | `1,292.63 / 1,746.70 ms` (`1,066.63`) | `2,918.28 MB` |
+| `e5-base` **`+P3`** (`f5ac3d3`, `a0.5+c2/p0.65`) | `0.9500` (`true`) | **`0.8000`** (`14/18`) | `0.8889` (`1.00/0.78`) | **`0.8750`** (`true`) | `4/4` | `0.5322` (`0.2531 / 0.1017`) | `1,181.93 / 1,581.74 ms` (`948.30`) | `2,939.27 MB` |
+
+### Key Isolated P3 Findings & Tuned Candidate Summary
+
+1. **Both P3 sub-levers are complementary on real multi-file code queries**:
+   - **Exact-lane blending alone** (`p3-blend-050`, `p3-blend-035`) could not unblock `v2-real-flow-01` because `flight_agent/hybrid_agent.py` still held 5/5 Top-5 `exact-simple` slots (`V2 Real` stayed `0.7000`).
+   - **Soft per-file diversity alone** (`p3-div-c2-p065`) broke single-file Top-5 saturation on `v2-real-flow-01` (`1/3 -> 3/3` hits!), lifting `V2 Real` from `0.7000` to `0.7667` on both models while leaving `Dev Dataset` untouched (`0.8438` / `0.8750`).
+   - **Combined (`exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65`)** on `e5-base` unlocked **synergy**: capping `plan_execute_agent.py` to 2 slots + blending Stage 1 lexical/cosine signal rescued `v2-real-flow-02` (`2/3 -> 3/3`), lifting **`V2 Real` to `0.8000` (`14/18`)** (only `v2-real-config-02` remaining) while holding **`Dev Dataset = 0.8750`** (`EN = 0.9375, VI = 0.8125, identifier = 1.0, paraphrase = 0.8182`), **`V2 Syn = 0.9500` (`accepted: true`)**, **`Ext V2.1 = 0.8889`**, and **`Unans = 4/4`**.
+   - **Calibration boundary (`0.65` vs `0.50`)**: Over-damping to `fileDiversityPenalty = 0.50` (`p3-both-a050-p050`) dropped `gold-doc-04` on `e5-base` (`0.8750 -> 0.8438`), confirming `fileDiversityCap = 2, fileDiversityPenalty = 0.65` as the sweet spot.
+2. **Candidate Recommendation Before Step 5 (New Independent Golden Dataset)**:
+   - **Strongest Quality Candidate**: `multilingual-e5-base` + `75:25 linear` + `P1` + `jina-reranker-v2-base-multilingual (top15)` + `P3 (exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65)` -> **`Dev = 0.8750`**, **`V2 Real = 0.8000`**, **`V2 Syn = 0.9500`**, **`Ext V2.1 = 0.8889`**, **`Unans = 4/4`**, **`Top-1 Gap = 0.5322`**, **`Lat p50 = 1,181.93 ms`**, `Peak RSS = 2,939.27 MB`.
+   - **Lower-RAM Companion Candidate**: `multilingual-e5-small` with the exact same `P1 + linear(75:25) + top15 + P3(a0.5, c2, p0.65)` pipeline -> **`Dev = 0.8438`**, **`V2 Real = 0.7667`**, **`V2 Syn = 0.9500`**, **`Ext V2.1 = 0.8889`**, **`Unans = 4/4`**, **`Lat p50 = 1,002.62 ms`**, `Peak RSS = 2,063.44 MB`.
+
 ## Remaining Gated Scope
 
-- Hyperparameter tuning Stage C (P3 exact-lane blend+diversity), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
+- New independent 20-case Golden Dataset construction including 3–5 unanswerable cases (Step 5), one-shot final Golden evaluation without post-hoc tuning (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
