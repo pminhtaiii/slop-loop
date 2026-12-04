@@ -59,7 +59,7 @@ function passing(caseId: RepairCase): RepairObservation {
       actionId: 'failed-check-action',
       outcome: 'fail',
       repoDigest: state.repositoryRevisionDigest,
-      testedIds: ['test_strips_trailing_whitespace_after_fix'],
+      testedIds: ['test_preserves_leading_whitespace'],
       diagnosticRefs: ['execution-guard:success'],
     };
     const evidence = [
@@ -71,7 +71,7 @@ function passing(caseId: RepairCase): RepairObservation {
       patches: 2,
       repairRequests: [{ state, evidence, contextDigest: computeContextDigest(state, evidence), dispatched: true }],
       checks: [
-        { node: 'Verify', actionId: failed.actionId, revision: failed.repoDigest, checkId: required(failed.testedIds[0]), purpose: 'focused', outcome: 'fail' },
+        { node: 'Verify', actionId: failed.actionId, revision: failed.repoDigest, checkId: required(failed.testedIds[0]), purpose: 'regression', outcome: 'fail' },
         ...required(state.taskContext).requiredChecks.map(check => ({
           node: 'Verify',
           actionId: `final-${check.checkId}`,
@@ -101,7 +101,7 @@ function passing(caseId: RepairCase): RepairObservation {
       outcome: 'IMPLEMENTED_UNVERIFIED',
       checks: [
         { node: 'Investigate', actionId: 'baseline', revision: state.repositoryRevisionDigest, checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'pass' },
-        { node: 'Verify', actionId: 'focused', revision: computeCanonicalSha256('changed'), checkId: 'test_strips_trailing_whitespace_after_fix', purpose: 'focused', outcome: 'pass' },
+        { node: 'Verify', actionId: 'focused', revision: computeCanonicalSha256('changed'), checkId: 'test_strips_trailing_whitespace', purpose: 'focused', outcome: 'pass' },
         { node: 'Verify', actionId: 'regression', revision: computeCanonicalSha256('changed'), checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'fail' },
       ],
     };
