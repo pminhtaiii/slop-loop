@@ -154,7 +154,8 @@ const positive = (caseId: RepairCase) => (caseId === 'C03' ? passingC03() : pass
 
 for (const caseId of REPAIR_CASES)
   test(`${caseId}: rejects status alone and accepts required measured observations`, () => {
-    assert.notEqual(judgeRepair(caseId, observation(caseId)), 'pass');
+    // A missed model-dependent trigger is not-exercised; C10's seeded witness is deterministic, so a missing one fails.
+    assert.equal(judgeRepair(caseId, observation(caseId)), caseId === 'C10' ? 'fail' : 'not-exercised');
     assert.equal(judgeRepair(caseId, positive(caseId)), 'pass');
     const value = positive(caseId);
     for (const state of [value.state, ...value.pauses.map(row => row.state)]) assert.equal(validateTaskState(state).ok, true, JSON.stringify(validateTaskState(state)));
