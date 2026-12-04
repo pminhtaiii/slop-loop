@@ -10,10 +10,10 @@ import { createPendingApprovalRoute } from '../support/uc03/controlled-route.ts'
 import { createGraphTaskState, seedGraphTaskState } from '../support/uc03/graph-fixtures.ts';
 import { createTestProviderRequest, createTestProviderAdmissionContextV02, createTestProviderAdmissionTrustedContextV02 } from '../support/uc03/state-fixtures.ts';
 
-async function captureRepair(options: { readonly unsafe?: boolean; readonly maxOutputBytes?: number } = {}) {
+async function captureRepair(options: { readonly unsafe?: boolean; readonly maxOutputBytes?: number; readonly exhausted?: boolean } = {}) {
   const route = createPendingApprovalRoute();
   const task = { ...route.task, limits: { ...route.task.limits, maxOutputBytes: options.maxOutputBytes ?? route.task.limits.maxOutputBytes } };
-  const state = createGraphTaskState(task, {
+  const initial = createGraphTaskState(task, {
     stateVersion: 1,
     node: 'Repair',
     plan: {
@@ -30,6 +30,9 @@ async function captureRepair(options: { readonly unsafe?: boolean; readonly maxO
     },
     activeDecisionId: 'decision-repair',
   });
+  const state = options.exhausted
+    ? { ...initial, budgetLedgers: initial.budgetLedgers?.map(ledger => (ledger.scope === 'task' && ledger.kind === 'repair' ? { ...ledger, consumed: ledger.limit } : ledger)) }
+    : initial;
   await seedGraphTaskState(route.statePort, state);
   const failure = {
     evidenceId: 'failed-check',
@@ -93,8 +96,8 @@ async function captureRepair(options: { readonly unsafe?: boolean; readonly maxO
     terminalOutcome: undefined,
     milestones: [],
   });
-  assert.match(result.reasons?.join(' ') ?? '', /CONTROLLED_STOP/);
-  return { received, admittedDigest, state, route };
+  if (!options.exhausted) assert.match(result.reasons?.join(' ') ?? '', /CONTROLLED_STOP/);
+  return { received, admittedDigest, state, route, result };
 }
 
 test('repair generation receives failed check evidence bound by its admission digest', async () => {
@@ -126,4 +129,12 @@ test('repair with empty failure evidence still halts before patch effects', asyn
   assert.equal(result.outcome, 'INCOMPLETE');
   assert.deepEqual(result.reasons, ['missing-failure-evidence']);
   assert.equal(route.repositoryPort.patches.length, 0);
+});
+
+test('exhausted persisted repair allowance refuses before a fresh coder dispatch', async () => {
+  const { received, admittedDigest, result } = await captureRepair({ exhausted: true });
+  assert.equal(received, undefined);
+  assert.equal(admittedDigest, undefined);
+  assert.equal(result.terminalOutcome, 'INCOMPLETE');
+  assert.deepEqual(result.reasons, ['repair-budget-exhausted']);
 });
