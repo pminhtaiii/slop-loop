@@ -10,8 +10,14 @@ import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
 import { QUESTION_FIXTURE_PROFILES, createFlightAgentBenchmarkInventory } from '../../../eval/questions/cases.ts';
 import { createRetrievalExtensionInventory } from '../../../eval/questions/recall-extension-cases.ts';
-import { createRetrievalGoldenInventory, GOLDEN_V1_INVENTORY_ID } from '../../../eval/questions/recall-golden-cases.ts';
-import { evaluateRetrievalGoldenSuite } from '../../../eval/questions/recall-golden-eval.ts';
+import {
+  createRetrievalDevelopmentInventory,
+  createRetrievalGoldenInventory,
+  DEVELOPMENT_V1_DATASET_ROLE,
+  DEVELOPMENT_V1_INVENTORY_ID,
+  GOLDEN_V1_INVENTORY_ID,
+} from '../../../eval/questions/recall-golden-cases.ts';
+import { evaluateRetrievalDevelopmentSuite, evaluateRetrievalGoldenSuite } from '../../../eval/questions/recall-golden-eval.ts';
 import { projectRetrievalBenchmarkPublicCase } from '../../../eval/questions/recall-validation.ts';
 import { loadFlightAgentCorpusFixture } from '../../../eval/questions/recall-v2-real-repo.ts';
 import { validateQuestionEvaluationReport } from '../../../eval/questions/validation.ts';
@@ -226,6 +232,10 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
     const extInv = createRetrievalExtensionInventory(realPair, embeddingSpec);
 
     assert.equal(goldInv.inventoryId, GOLDEN_V1_INVENTORY_ID);
+    assert.equal(DEVELOPMENT_V1_DATASET_ROLE, 'development');
+    assert.equal(DEVELOPMENT_V1_INVENTORY_ID, GOLDEN_V1_INVENTORY_ID);
+    assert.equal(createRetrievalDevelopmentInventory, createRetrievalGoldenInventory);
+    assert.equal(evaluateRetrievalDevelopmentSuite, evaluateRetrievalGoldenSuite);
     assert.equal(goldInv.cases.length, 20);
     assert.equal(goldInv.cases.filter(c => c.goldenGroup !== 'unanswerable').length, 16);
     assert.equal(goldInv.cases.filter(c => c.goldenGroup === 'unanswerable').length, 4);

@@ -1,13 +1,20 @@
-# UC-02 Reranking & Golden Dataset Evaluation Record V2.2 (`question-retrieval-benchmark/2` + `uc02-retrieval-extension-v2-1` + `uc02-retrieval-golden-v1`)
+# UC-02 Reranking & Development Dataset Evaluation Record V2.2 (`question-retrieval-benchmark/2` + `uc02-retrieval-extension-v2-1` + `uc02-retrieval-golden-v1` [Reclassified Development Dataset])
 
-- **Date**: 2026-12-03
-- **Feature**: `specs/008-retrieval-augmented-generation` (`feat/rag-reranking-and-golden-dataset` — Stage 2 cross-encoder reranking with `jina-reranker-v2-base-multilingual`, configurable `Semantic : BM25` fusion weights, `graph.ts` `searchLexical` forwarding repair, and 20-case Golden Dataset `uc02-retrieval-golden-v1`)
-- **Scope Tier**: Controlled retrieval-stage evaluation with real local quantized ONNX embeddings (`multilingual-e5-small`, `multilingual-e5-base`), local quantized ONNX cross-encoder (`jina-reranker-v2-base-multilingual`), persistent SQLite + `sqlite-vec`, Contentless SQLite FTS5 (`content=''`, `contentless_delete=1`), and external `SE373-Flight-Agent` host checkout; no live LLM calls, scripted model decisions only.
-- **Matrix Status**: Covers **Configs 1–8** (3 deterministic repetitions per config, `258` timed queries per config per embedding model). **Configs 9–10** (`bge-reranker-v2-m3` at `75:25` for `multilingual-e5-small` and `multilingual-e5-base`) are authorized as an additive follow-up and will be recorded once executed.
+- **Date**: 2026-12-04 (initial 8-config Jina/OFF record: 2026-12-03)
+- **Feature**: `specs/008-retrieval-augmented-generation` (`feat/rag-reranking-and-golden-dataset` — Stage 2 cross-encoder reranking with `jina-reranker-v2-base-multilingual` & `bge-reranker-v2-m3`, configurable `Semantic : BM25` fusion weights, `graph.ts` `searchLexical` forwarding repair, and 20-case `uc02-retrieval-golden-v1` dataset)
+- **Scope Tier**: Controlled retrieval-stage evaluation with real local quantized ONNX embeddings (`multilingual-e5-small`, `multilingual-e5-base`), local quantized ONNX cross-encoders (`jina-reranker-v2-base-multilingual`, `bge-reranker-v2-m3`), persistent SQLite + `sqlite-vec`, Contentless SQLite FTS5 (`content=''`, `contentless_delete=1`), and external `SE373-Flight-Agent` host checkout; no live LLM calls, scripted model decisions only.
+- **Matrix Status**: **All 10 configurations completed** across `3` deterministic repetitions (`258` timed queries per configuration per embedding model). Configs 1–8 (`OFF` & `jina-reranker-v2-base-multilingual`) remain locked in `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/matrix-e5-{small,base}.json`; Configs 9–10 (`75:25` + `bge-reranker-v2-m3`) are recorded in `matrix-bge-e5-{small,base}.json`.
 
-## Locked Pre-Measurement Provenance (Configs 1–8)
+## Dataset Reclassification Notice (`uc02-retrieval-golden-v1` -> Development Dataset)
 
-- **Pre-Measurement Code Lock Commit**: `94f82c7811356fca268aec6b3047a068f96b53bc` (clean working tree; no source or dataset edits after lock; results saved to `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/matrix-e5-small.json` and `matrix-e5-base.json`).
+- **Decision & Rationale (2026-12-04)**: Because none of the `10` evaluated configurations reached the `>= 0.80` `Macro Recall@5` target on `uc02-retrieval-golden-v1` (peaking at `0.7813`, `19/24` gold hits), `uc02-retrieval-golden-v1` is formally reclassified from **Golden Dataset** to **Development Dataset** (`DEVELOPMENT_V1_DATASET_ROLE = 'development'` in [eval/questions/recall-golden-cases.ts](../../../eval/questions/recall-golden-cases.ts)). Using this dataset to diagnose failure cases and tune retrieval hyperparameters without retiring its held-out Golden status would introduce evaluation leakage.
+- **Provenance Preservation**: All `20` questions (`16` positive [`24` gold spans] + `4` unanswerable), gold line ranges, strict gates (`RECALL_THRESHOLD = 0.8`, unanswerable refusal, score separation), `inventoryId = 'uc02-retrieval-golden-v1'`, and `inventoryDigest` (`sha256:7175e8f4...` on `e5-small`, `sha256:a2ab12eb...` on `e5-base`) remain **100% unchanged**. Once hyperparameter tuning locks the best configuration on the Development Dataset, a **brand-new independent 20-case Golden Dataset** (`3–5` unanswerable) will be built and measured once with zero subsequent tuning.
+
+## Locked Pre-Measurement Provenance (Configs 1–10)
+
+- **Pre-Measurement Code Lock Commits**:
+  - **Configs 1–8 (`OFF` / `Jina v2`)**: `94f82c7811356fca268aec6b3047a068f96b53bc` (artifacts untouched after measurement).
+  - **Configs 9–10 (`BGE-Reranker-V2-M3`)**: `0410f9fb83092a3fd89067198c6885ff5263063c` (strictly additive `bge-reranker-v2-m3` support in `src/questions/reranker.ts`; zero changes to Stage 1, fusion weights, `graph.ts`, or Jina code).
 - **Locked Benchmark Inventories (`86` cases total per repetition)**:
   - **Benchmark V2 Synthetic Gate (`uc02-retrieval-benchmark-v2`, `36` cases across `small` / `medium` / `large`, Option B gate `>= 0.8` per band + all `5` family gates across `3` reps)**:
     - `multilingual-e5-small`: `sha256:ffeb6b5b761e67cb63aae48029dfa9341cdaf8bd9221dc988ede0e3b38a2f599` (unchanged vs V2/V2.1)
@@ -19,84 +26,118 @@
   - **Extension V2.1 (`uc02-retrieval-extension-v2-1`, `18` positive cases: `9` synthetic + `9` `SE373-Flight-Agent`)**:
     - `multilingual-e5-small`: `sha256:8283157d5298687ee7878051e67fbfe52de112f240881ceb91ad861c0cd1c570`
     - `multilingual-e5-base`: `sha256:2460fc61bf7543d513e1f47b7cbd02d122827d8a8f8557b10006f6d3e72ba195`
-  - **Golden Dataset (`uc02-retrieval-golden-v1`, `20` non-overlapping `SE373-Flight-Agent` cases: `16` positive [`24` gold spans] + `4` unanswerable)**:
+  - **Development Dataset (`uc02-retrieval-golden-v1`, `20` non-overlapping `SE373-Flight-Agent` cases: `16` positive [`24` gold spans] + `4` unanswerable)**:
     - `multilingual-e5-small`: `sha256:7175e8f4233eb2a853b437d755dcc728a33f8ebd0af7bfc6f2d670d07cab5b07`
     - `multilingual-e5-base`: `sha256:a2ab12eb856dd6f2d86245c50e0e3a69c3cc7bfc6261abbcb74f7015fc482489`
 - **Pinned Host Model Artifacts**:
   - `multilingual-e5-small` (`384`d, `512` tokens, `118,308,185` B ONNX): `multilingual-e5-small/q8/mean-pooling/1:c62025691c12fb88be5397f8514062929f0da3451b9f57f13bf53d87f2eb1d7a` (profile digest `sha256:9e973646f40b89ae0a8b8df0e626b0de31e7b1c02e9fdbd7f0a455ff2ac58178`)
   - `multilingual-e5-base` (`768`d, `512` tokens, `278,647,662` B ONNX): `multilingual-e5-base/q8/mean-pooling/1:04ada866028c746f8a3da586eb112d265dc3459f1d0ac170d8d236cb3cf94bef` (profile digest `sha256:b24a75c207d7158ae5a43b266efd45732e0e5db5514bfbcd7241d8e988043fa9`)
   - `jina-reranker-v2-base-multilingual` (`1024` tokens, `279,577,152` B ONNX, `rerankTopN: 15`, `sigmoid(logit)` within each of the 5 lanes): `5f99a201c4da9b964ea8cb808a6fbbfd55039f80456d90c4abfa8568856fddd4`
-- **Retrieval Changes Active Across All 8 Configs**:
-  1. `src/questions/graph.ts` now forwards `index.searchLexical`, `fusionWeights`, `reranker`, and `rerankTopN` into `createQuestionRetrieval` (fixing the dropped `searchLexical` binding present during V2.1 graph turns).
-  2. Configurable `fusionWeights` (`75:25` vs `70:30` for `cosine : normalizedBm25` in the `semantic` lane when `lexicalMatches` is non-empty).
-  3. Stage 2 cross-encoder reranking via guarded `repository.readSpan()` (`0` SQLite raw-text persistence, `0` LLM `maxToolCalls` charges, strict 5-lane order preserved).
+  - `bge-reranker-v2-m3` (`1024` tokens, `570,727,094` B ONNX, `tokenizer.json`: `17,082,900` B, `tokenizer_config.json`: `1,203` B, `rerankTopN: 15`, `sigmoid(logit)` within each of the 5 lanes): `7237ee6e1e656bdf3a937259d3e60ff5e781f84e02a7c925e37e9dc47063dcdf`
 
-## 8-Configuration Quality & Latency Matrix (3 Repetitions)
+## 10-Configuration Quality & Latency Matrix (3 Repetitions)
 
-All `8` configurations were `100%` deterministic across repetitions `1`, `2`, and `3` (`det=true` across every track, case, and metric).
+All `10` configurations were `100%` deterministic across repetitions `1`, `2`, and `3` for all recall scores and `unanswerablePassCount` (`det=true`).
 
-| # | Embedding | Fusion (`Sem:BM25`) | Reranker | `effectiveConfigDigest` | V2 Syn (`sm / md / lg` \| `acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Golden Pos (`Hits/24`) | Unans | Top-1 Gap | Lat `p50` / `p95` (`CE p50`) |
+| # | Embedding | Fusion (`Sem:BM25`) | Reranker | `effectiveConfigDigest` | V2 Syn (`sm / md / lg` \| `acc`) | V2 Real (`Hits/18`) | Ext V2.1 (`Syn / Real`) | Dev Pos (`Hits/24`) | Unans | Top-1 Gap | Lat `p50` / `p95` (`CE p50`) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `e5-small` | `75:25` | OFF | `sha256:c99f46f...` | `0.8833` (`0.95/0.75/0.95` \| `false`) | `0.6000` (`10/18`) | `0.9444` (`1.00/0.8889`) | `0.6875` | `4/4` | `0.0425` | `105.59` / `189.52 ms` (`0`) |
 | 2 | `e5-small` | `70:30` | OFF | `sha256:f0f8e7f...` | `0.8833` (`0.95/0.75/0.95` \| `false`) | `0.6000` (`10/18`) | `0.9444` (`1.00/0.8889`) | `0.6563` | `4/4` | `0.0433` | `102.58` / `184.32 ms` (`0`) |
-| 3 | `e5-small` | `75:25` | **Jina v2** | `sha256:b81d4df...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | **`0.5179`** | `722.70` / `1034.18 ms` (`602.61`) |
-| 4 | `e5-small` | `70:30` | **Jina v2** | `sha256:db3c2ec...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | **`0.5179`** | `762.54` / `1178.25 ms` (`620.54`) |
+| 3 | `e5-small` | `75:25` | **Jina v2** | `sha256:b81d4df...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | `0.5179` | `722.70` / `1034.18 ms` (`602.61`) |
+| 4 | `e5-small` | `70:30` | **Jina v2** | `sha256:db3c2ec...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | `0.5179` | `762.54` / `1178.25 ms` (`620.54`) |
 | 5 | `e5-base` | `75:25` | OFF | `sha256:2908f4e...` | `0.9167` (`0.95/0.85/0.95` \| `false`) | **`0.7333`** (`12/18`) | `0.9444` (`1.00/0.8889`) | `0.7188` | `4/4` | `0.0431` | `151.18` / `284.30 ms` (`0`) |
 | 6 | `e5-base` | `70:30` | OFF | `sha256:f37ac8a...` | `0.9167` (`0.95/0.85/0.95` \| `false`) | **`0.7333`** (`12/18`) | `0.9444` (`1.00/0.8889`) | `0.6875` | `4/4` | `0.0427` | `151.47` / `276.83 ms` (`0`) |
-| 7 | `e5-base` | `75:25` | **Jina v2** | `sha256:64a5bfe...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | **`0.5179`** | `876.02` / `1291.01 ms` (`698.35`) |
-| 8 | `e5-base` | `70:30` | **Jina v2** | `sha256:42c4228...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | **`0.5179`** | `871.77` / `1282.10 ms` (`693.63`) |
+| 7 | `e5-base` | `75:25` | **Jina v2** | `sha256:64a5bfe...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | `0.5179` | `876.02` / `1291.01 ms` (`698.35`) |
+| 8 | `e5-base` | `70:30` | **Jina v2** | `sha256:42c4228...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | **`0.7333`** (`12/18`) | `0.8889` (`1.00/0.7778`) | **`0.7813`** | `4/4` | `0.5179` | `871.77` / `1282.10 ms` (`693.63`) |
+| 9 | `e5-small` | `75:25` | **BGE-M3** | `sha256:eaf77e8...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | `0.7000` (`11/18`)* | **`0.9444`** (`1.00/0.8889`) | **`0.7813`** | `4/4` | `0.5290` | `1379.67` / `2009.06 ms` (`1233.99`) |
+| 10 | `e5-base` | `75:25` | **BGE-M3** | `sha256:a637056...` | **`0.9500`** (`0.95/0.95/0.95` \| **`true`**) | `0.7000` (`11/18`) | **`0.9444`** (`1.00/0.8889`) | **`0.7813`** | `4/4` | `0.5295` | `1707.13` / `2487.03 ms` (`1501.25`) |
 
-> Note on baseline shift vs [retrieval-evaluation-v2-1.md](./retrieval-evaluation-v2-1.md): Fixing the dropped `searchLexical` forwarding in `src/questions/graph.ts` enabled active BM25 fusion during graph turns, lifting `e5-small` `75:25` OFF on V2 Synthetic from `0.8333` (`41/48`) to `0.8833` (`43/48`, rescuing `v2-lg-post-edit-03`) and both OFF models on Extension V2.1 from `0.8889` (`16/18`) to `0.9444` (`17/18`, rescuing `ext-syn-bm25-03`). Meanwhile, `e5-base` OFF scored `v2-lg-flow-03` (`required: false`) at `0.5` (`large = 0.95`) while retaining `0.9167` (`44/48`) aggregate.
+> \* **Note on Config 9 (`e5-small` + `BGE-M3`)**: In repetition `1` on `V2 Real`, absence case `v2-real-absent-01` failed with `reasonCode = 'budget-or-safety-failed'` (`rankedCount: 0`, `generationId: null`), whereas repetitions `2` and `3` passed (`verified`, `rankedCount: 5`). Under `e5-base` + `BGE-M3` (Config 10), `v2-real-absent-01` passed all `3` repetitions.
+>
+> **Summary of Jina vs BGE Trade-off at `topN = 15`**: `BGE-M3` matches Jina on `V2 Synthetic` (`0.9500 accepted`) and `Dev Pos` (`0.7813`), and recovers `ext-real-path-01` (`Ext V2.1`: `0.9444` vs `0.8889`), **but** regresses `v2-real-flow-02` (`1.0 -> 0.6667`, pushing `V2 Real` `0.7333 -> 0.7000`), costs **~`1.9x–2.0x` higher query latency** (`1,379.67 / 1,707.13 ms` p50 vs `722.70 / 876.02 ms`, `max = 2,844.08 ms`), and pushes `e5-base` process peak RSS to **`3,270.01 MB`** (vs `2,109.19 MB` for Jina).
 
-## Golden Dataset (`uc02-retrieval-golden-v1`) Detailed Breakdown
+## Development Dataset (`uc02-retrieval-golden-v1`) Detailed Breakdown
 
-- **Threshold & Refresh**: Target `recallThreshold = 0.8` was not met in any of Configs 1–8 (max **`0.7813`**, short by `0.0187`); `refreshVerified = true` across all `8` configs (`post-edit-refresh` scored `1/2` = `0.50`, with `gold-edit-02` remaining missed).
+- **Threshold & Refresh**: Target `recallThreshold = 0.8` was not met by any of Configs 1–10 (all `6` reranked configs tie at **`0.7813`**, short by `0.0187`); `refreshVerified = true` across all `10` configs (`post-edit-refresh` scored `1/2` = `0.50`, with `gold-edit-02` missed in all configs).
 - **Group, Language & Style Breakdown**:
 
-| Config | `exact-symbol-path` (`3`) | `cross-file-flow` (`4`) | `config-arch-docs` (`4`) | `lexical-bm25-purpose` (`3`) | `post-edit` (`2`) | `EN` / `VI` | `identifier` / `paraphrase` |
+| Config Group | `exact-symbol-path` (`3`) | `cross-file-flow` (`4`) | `config-arch-docs` (`4`) | `lexical-bm25-purpose` (`3`) | `post-edit` (`2`) | `EN` / `VI` | `identifier` / `paraphrase` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `e5-small` `75:25` OFF | `1.00` (`3/3`) | `0.625` (`6/9`) | `0.75` (`4/6`) | `0.50` (`2/4`) | `0.50` (`1/2`) | `0.6875` / `0.6875` | `0.80` / `0.6364` |
 | `e5-small` `70:30` OFF | `1.00` (`3/3`) | `0.625` (`6/9`) | `0.75` (`4/6`) | `0.3333` (`1/4`) | `0.50` (`1/2`) | `0.6875` / `0.6250` | `0.80` / `0.5909` |
 | `e5-base` `75:25` OFF | `1.00` (`3/3`) | `0.625` (`6/9`) | `0.875` (`5/6`) | `0.50` (`2/4`) | `0.50` (`1/2`) | `0.7500` / `0.6875` | `0.80` / `0.6818` |
 | `e5-base` `70:30` OFF | `1.00` (`3/3`) | `0.625` (`6/9`) | `0.75` (`4/6`) | `0.50` (`2/4`) | `0.50` (`1/2`) | `0.6875` / `0.6875` | `0.80` / `0.6364` |
-| **All 4 Jina ON configs** | **`1.00` (`3/3`)** | `0.625` (`6/9`) | **`1.00` (`6/6`)** | **`0.6667` (`3/4`)** | `0.50` (`1/2`) | **`0.8125` / `0.7500`** | **`0.80` / `0.7727`** |
+| **Configs 3, 4, 7, 8 (Jina ON)** | **`1.00` (`3/3`)** | `0.625` (`6/9`) | **`1.00` (`6/6`)** | **`0.6667` (`3/4`)** | `0.50` (`1/2`) | **`0.8125` / `0.7500`** | **`0.80` / `0.7727`** |
+| **Configs 9, 10 (BGE-M3 ON)** | **`1.00` (`3/3`)** | `0.625` (`6/9`) | **`1.00` (`6/6`)** | **`0.6667` (`3/4`)** | `0.50` (`1/2`) | **`0.8125` / `0.7500`** | **`0.80` / `0.7727`** |
 
-- **Positive vs Unanswerable Top-1 Score Separation (`4/4` unanswerable refusal across all `8` configs)**:
-  - **Rerank OFF (`4` configs)**: `positiveMin` (`0.8121–0.8384`) **overlaps heavily** with `unanswerableMax` (`0.8263–0.8811`), leaving only `0.0425–0.0433` mean gap (`meanGap`). For example, under `e5-small 75:25 OFF`, `gold-unans-03` scored `0.8753` (higher than `gold-flow-01` at `0.8626` and `gold-edit-02` at `0.8570`).
-  - **Jina Reranker ON (`4` configs)**: Zero overlap between positive and unanswerable top-1 scores: `positiveMean = 0.5959`, `positiveMin = 0.2531` vs `unanswerableMean = 0.0780`, **`unanswerableMax = 0.1486`** (`meanGap = 0.5179`, a `~12x` wider margin). Unanswerable top-1 scores drop cleanly to `gold-unans-01 = 0.0720`, `gold-unans-02 = 0.0499`, `gold-unans-03 = 0.1486`, `gold-unans-04 = 0.0415`.
+- **Positive vs Unanswerable Top-1 Score Separation (`4/4` unanswerable refusal across all `10` configs)**:
+  - **Rerank OFF (Configs 1, 2, 5, 6)**: `positiveMin` (`0.8121–0.8384`) **overlaps** with `unanswerableMax` (`0.8263–0.8811`), leaving `meanGap = 0.0425–0.0433`.
+  - **Jina v2 ON (Configs 3, 4, 7, 8)**: Zero overlap — `positiveMean = 0.5959`, `positiveMin = 0.2531` vs `unanswerableMean = 0.0780`, `unanswerableMax = 0.1486` (`meanGap = 0.5179`).
+  - **BGE-M3 ON (Configs 9, 10)**: Sharper logit suppression on unanswerables (`unanswerableMax = 0.0063`, `unanswerableMean = 0.0024–0.0025`, `meanGap = 0.5290–0.5295`), **but** `gold-edit-02` scored `0.0023` under Config 9 (`< 0.0063` overlap) and `0.0121` under Config 10 (both misses).
 
-## Latency, Memory & SQLite Storage Usage
+## Latency, Memory & SQLite Storage Usage (Configs 1–10)
 
-- **Query Latency (`count = 258` turns per config across 3 reps)**:
-  - **Stage 1 only (OFF)**: `e5-small` `p50 = 102.58–105.59 ms` (`p95 = 184.32–189.52 ms`, `max = 200.71–213.34 ms`); `e5-base` `p50 = 151.18–151.47 ms` (`p95 = 276.83–284.30 ms`, `max = 299.94–307.79 ms`).
-  - **Stage 1 + Stage 2 Jina (`ON`)**:
-    - `e5-small`: `p50 = 722.70 ms` (`CE p50 = 602.61 ms`), `p95 = 1,034.18 ms`, `max = 1,239.04 ms` on `75:25`; `p50 = 762.54 ms` (`CE p50 = 620.54 ms`), `p95 = 1,178.25 ms`, `max = 1,549.43 ms` on `70:30`.
-    - `e5-base`: `p50 = 876.02 ms` (`CE p50 = 698.35 ms`), `p95 = 1,291.01 ms`, `max = 1,568.07 ms` on `75:25`; `p50 = 871.77 ms` (`CE p50 = 693.63 ms`), `p95 = 1,282.10 ms`, `max = 1,541.29 ms` on `70:30`.
-- **Process Peak Memory**:
-  - `e5-small` matrix process: `peakRssMb = 2,573.33 MB`, `peakHeapUsedMb = 1,501.20 MB`.
-  - `e5-base` matrix process: `peakRssMb = 2,109.19 MB`, `peakHeapUsedMb = 538.76 MB`.
-- **Index Sync, Restart & SQLite Footprint** (persisted index reused across the 4 configs per embedding model; `v1RestartVectorWrites = 0` on all `5` tracks on both models):
+- **Process Peak Memory & Query Latency (`count = 258` turns per config across 3 reps)**:
+  - `e5-small` Jina/OFF matrix run: `peakRssMb = 2,573.33 MB`, `peakHeapUsedMb = 1,501.20 MB`.
+  - `e5-base` Jina/OFF matrix run: `peakRssMb = 2,109.19 MB`, `peakHeapUsedMb = 538.76 MB`.
+  - `e5-small` BGE-M3 run (Config 9): `peakRssMb = 2,635.03 MB`, `peakHeapUsedMb = 1,020.75 MB`; latency `mean = 1,299.53 ms`, `p50 = 1,379.67 ms` (Stage 1 `126.50 ms`, Stage 2 `1,233.99 ms`), `p95 = 2,009.06 ms`, `max = 2,373.63 ms`.
+  - `e5-base` BGE-M3 run (Config 10): **`peakRssMb = 3,270.01 MB`**, `peakHeapUsedMb = 1,375.07 MB`; latency `mean = 1,662.03 ms`, `p50 = 1,707.13 ms` (Stage 1 `187.49 ms`, Stage 2 `1,501.25 ms`), `p95 = 2,487.03 ms`, `max = 2,844.08 ms`.
+- **Index Sync, Restart & SQLite Footprint** (`v1RestartVectorWrites = 0` on all `5` tracks across all runs):
 
-| Track (`Chunks`) | `e5-small` Cold v1 / Refresh v2 (Reused) | `e5-small` DB Size | `e5-base` Cold v1 / Refresh v2 (Reused) | `e5-base` DB Size |
+| Track (`Chunks`) | `e5-small` Cold v1 / Refresh v2 (Jina run \| BGE run) | `e5-small` DB Size | `e5-base` Cold v1 / Refresh v2 (Jina run \| BGE run) | `e5-base` DB Size |
 | --- | --- | --- | --- | --- |
-| `synthetic-small` (`48`) | `2,956 ms` / `1,354 ms` (`40/48`) | `1,011,712` B (~0.96 MiB) | `3,058 ms` / `752 ms` (`40/48`) | `1,802,240` B (~1.72 MiB) |
-| `synthetic-medium` (`285`) | `18,589 ms` / `1,596 ms` (`276/285`) | `5,578,752` B (~5.32 MiB) | `21,484 ms` / `814 ms` (`276/285`) | `10,223,616` B (~9.75 MiB) |
-| `synthetic-large` (`886`) | `45,197 ms` / `1,549 ms` (`878/886`) | `17,203,200` B (~16.41 MiB) | `63,519 ms` / `872 ms` (`878/886`) | `31,625,216` B (~30.16 MiB) |
-| `SE373-Flight-Agent` (`426`) | `11,151 ms` / `240 ms` (`414/426`) | `8,138,752` B (~7.76 MiB) | `16,018 ms` / `312 ms` (`414/426`) | `15,114,240` B (~14.41 MiB) |
-| `extension-synthetic` (`89`) | `1,776 ms` / — | `1,789,952` B (~1.71 MiB) | `2,547 ms` / — | `3,248,128` B (~3.10 MiB) |
+| `synthetic-small` (`48`) | `2,956 / 1,354 ms` \| `3,499 / 1,529 ms` | `1,011,712` B (~0.96 MiB) | `3,058 / 752 ms` \| `3,082 / 733 ms` | `1,802,240` B (~1.72 MiB) |
+| `synthetic-medium` (`285`) | `18,589 / 1,596 ms` \| `17,545 / 1,360 ms` | `5,578,752` B (~5.32 MiB) | `21,484 / 814 ms` \| `22,274 / 852 ms` | `10,223,616` B (~9.75 MiB) |
+| `synthetic-large` (`886`) | `45,197 / 1,549 ms` \| `42,904 / 1,529 ms` | `17,203,200` B (~16.41 MiB) | `63,519 / 872 ms` \| `62,487 / 924 ms` | `31,625,216` B (~30.16 MiB) |
+| `SE373-Flight-Agent` (`426`) | `11,151 / 240 ms` \| `11,263 / 234 ms` | `8,138,752` B (~7.76 MiB) | `16,018 / 312 ms` \| `15,690 / 336 ms` | `15,114,240` B (~14.41 MiB) |
+| `extension-synthetic` (`89`) | `1,776 ms` \| `1,807 ms` | `1,789,952` B (~1.71 MiB) | `2,547 ms` \| `2,657 ms` | `3,248,128` B (~3.10 MiB) |
 
-## Failure Case Analysis (Configs 1–8)
+## Quantitative Failure Root-Cause Analysis (Stage 1 vs Stage 2 & 5-Lane Impact)
 
-1. **V2 Synthetic — Jina completely clears all required misses (`accepted: true`, `0` failed required cases)**:
-   - Without reranking, `e5-small` missed required cases `v2-md-config-02` (top-5 filled by `defrost_schedule.py` and `test_cold_chain.py` chunks) and `v2-md-post-edit-03` (`defrost_schedule.py` / `thermal.py` chunks), while `e5-base` OFF still missed `v2-md-config-02` (`medium = 0.85`). Enabling Jina lifted both cases into top-5 on both embedding models (`medium = 0.95`). Only optional (`required: false`) `v2-*-flow-03` multi-target cases remain at `0.5` across all configs.
-2. **Stage 1 Bottleneck Convergence Under Jina**:
-   - Under Jina ON, `e5-small` (`75:25` and `70:30`) and `e5-base` (`75:25` and `70:30`) produced **identical case-level misses and Recall@5** across V2 Synthetic (`0.9500`), V2 Real (`0.7333`), Extension V2.1 (`0.8889`), and Golden (`0.7813`, `top1ScoreSeparation` identical to 4 decimals). Once Stage 1 places the same gold chunks into the `topN = 15` candidate pool, Jina selects the identical Top-5 ordering.
-3. **Observed Misses Under Jina (`v2-real-*`, `ext-real-*`, `gold-*`) grounded in `failedDiagnostics.top5`**:
-   - **`v2-real-flow-01` (`0.3333`) & `ext-real-path-01` (`0`, regression vs `1.0` OFF)**: All top-5 results lie inside `exact-simple` (`v2-real-flow-01`, 5 `flight_agent/hybrid_agent.py` chunks scoring `0.6732–0.7584`) or `exact-path` (`ext-real-path-01`, 5 `flight_agent/hybrid_agent.py` chunks scoring `0.6406–0.6732`). In `ext-real-path-01`, Stage 2 Jina promoted non-gold line ranges (`118-160`, two `318-325` chunks both at `0.6681`, `106-116`, `1-17`) ahead of the gold chunk inside `exact-path`, dropping Extension V2.1 from `0.9444` to `0.8889`. Likewise, `gold-lex-03` (`0`) has `evaluation/evaluate.py:546-573` and `535-545` pinned at ranks 1–2 in `exact-simple` (`0.7263`, `0.3897`), ahead of `semantic` candidates. Note: locked runs record only Top-5 outputs, so Stage 1 candidate positions `6–15` (and whether gold spans entered `topN = 15` for `v2-real-config-02`, `ext-real-bm25-03`, `gold-flow-02`, `gold-edit-02`) are not logged directly.
-   - **Prose / report distraction on `SE373-Flight-Agent`**: Across `v2-real-config-02` (`README.md` / `report/report.md` slots 1–5), `ext-real-bm25-03` (`evaluation/scenarios.py:24-32` + `report/report.md` + `tests/*` in semantic `0.8288–0.8869`), `gold-flow-02` (`report/report.md` at `0.3337`, `0.3132`), and `gold-edit-02` (up to all 5 slots from `report/report.md` scoring `0.1431–0.2531`), Jina either favored architecture prose in `report/report.md` over target implementation spans or assigned low confidence (`<= 0.3337`) when Stage 1's `topN = 15` pool lacked stronger matches. One hypothesis for `e5-base 75:25 Jina` vs `e5-small 75:25 Jina` scoring identically is that for `gold-flow-02` and `gold-edit-02`, either Stage 1 (`topN = 15`) missed the gold span or Jina's cross-encoder still ranked `report/report.md` sections higher — discriminating those hypotheses requires either logging `topN = 15` or testing a stronger Stage 2 cross-encoder (`bge-reranker-v2-m3`).
-   - **Fusion sensitivity (`75:25` vs `70:30`)**: With reranking OFF, `75:25` outperformed `70:30` on Golden (`0.6875` vs `0.6563` on `e5-small`, preserving partial hit `gold-lex-02 = 0.5`; `0.7188` vs `0.6875` on `e5-base`, preserving partial hit `gold-doc-02 = 0.5`). With Jina ON, `75:25` and `70:30` tied across every Recall@5 metric (`75:25` was slightly faster on `e5-small`: `722.70 ms` vs `762.54 ms` p50).
+To avoid speculative tuning, a read-only diagnostic pass was executed over `SE373-Flight-Agent` (`426` v1 chunks, `420` v2 chunks) inspecting exact Stage 1 candidate ranks (`topK = all`, `75:25` fusion), Top `15/20/25/30` membership, Stage 2 ranks (with and without 5-lane priority / deduplication), and Pure Cosine vs `75:25` Linear Fusion vs `RRF(k=60)` on every real-repo case that missed in any of Configs 1–10.
 
-## Next Planned Comparison & Remaining Gated Scope
+### Pre-Rerank (`75:25`) vs Post-Rerank (`Jina` & `BGE`) Rank Table
 
-- **Next Comparison (Configs 9–10, separately authorized 2026-12-03)**: Add `bge-reranker-v2-m3` support additively in `src/questions/reranker.ts` and benchmark `multilingual-e5-small` and `multilingual-e5-base` at `75:25` (`--bge-only`) across the exact same benchmarks and 3 repetitions, then compare all `10` configurations before selecting any default.
-- **Gated Scope**: Final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production numeric defaults (`384`d / `120,000 ms`), durable session persistence, and protected-branch merges remain separately gated and unverified.
+| Case ID | Gold Span | Stage 1 Rank (`e5-small` \| `e5-base`, Lane) | In Top 15? | Jina Rank (`n=15` -> `n=20/25/30`) | BGE Rank (`n=15` -> `n=20/25/30`) | Primary Root Cause |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gold-lex-03` | `evaluate.py:535-573` | **`null`** (`546-573` `@r1`, `535-545` `@r2`, `exact-simple`) | **No chunk** | `null` | `null` | **Chunk split** (`JSON.stringify` token budget pushed 39-line fn `> 512` tok) |
+| `gold-flow-02` | `plan_execute_agent.py:88-136` + `138-152` | Span 1: **`null`** (split `88-125` `@r36`/`r16` + `126-153` `@r132`/`r143`); Span 2: `r132` \| `r129` (`semantic`) | No | `null, null` | `null, null` | **Chunk split** + **VI→EN semantic gap** |
+| `gold-edit-02` | `refund.py:3-5` | `r313` \| `r161` (`semantic`; Pure Cos: `r311` \| `r37`) | No | `null` | `null` | **Linear BM25 `-25%` penalty** on English code (`hasBm25=false`) + VI→EN |
+| `gold-flow-01` | `failure_modes.py:26-46` + `react_agent.py:113-138` | Span 1: `r33` \| `r19` (Pure Cos: **`r9` \| `r4`**); Span 2: `r2` \| `r1` (`semantic`) | Span 1 No; Span 2 Yes | `null, r1` (`e5-small`); `n=20`: `r14, r1` (`e5-base`) | `null, r1` (`e5-small`); `n=20`: `r14, r1` (`e5-base`) | **Linear BM25 `-25%` penalty** (`RRF` puts Span 1 at `r18` \| **`r11`**) |
+| `v2-real-config-02` | `README.md:151-170` | `r73` \| `r76` (`semantic`; Pure Cos: `r72` \| `r74`) | No | `null` | `null` | Multi-topic VI query vs Markdown split (`## 6` + `## 8` isolated) |
+| `v2-real-flow-01` | `hybrid_agent.py:76-104`, `harness.py:85-97`, `harness.py:99-119` | `r12, r11, r14` \| `r13, r5, r12` (**all 3 in `exact-simple`!**) | **Yes (3/3)** | `r3, r12, r13` (`1/3`) | `r5, r11, r10` (`1/3`) | **`20` `exact-simple` slots** (`hybrid_agent.py` fills top 5; `cap=2` lifts to `2/3`) |
+| `v2-real-flow-02` | `main.py:44-67`, `harness.py:22-29`, `plan_execute:58-65` | `r1 (exact-sym-path), r3, r2` \| `r1, r2, r3` | **Yes (3/3)** | **`r1, r5, r2` (`3/3`)** | `r1, r7/8, r2` (`2/3` miss) | **BGE Stage 2 overwrite** demoted `harness.py` (`r2/r3 -> r7/r8`) inside `exact-simple` |
+| `ext-real-path-01` | `hybrid_agent.py:56-75` | `r4` \| `r2` (`exact-path`, `22` path chunks) | **Yes** | **`r13`** (`n>=20: r16/r18` miss!) | `r5` \| `r4` at `n=15`, **drops to `r6`** at `n>=20`! | **Jina demotion inside `exact-path`** + duplicate `(path, lines)` chunks |
+| `ext-real-bm25-03` | `main.py:24-41` | `r18` \| `r24` (`semantic`; Pure Cos: `r46` \| `r84`) | No (top 25) | **`r4`** at `n>=20` (`small`) / `n>=25` (`base`) | `r14` (still misses at `n<=30`) | **Cut off by `topN = 15`** (Stage 1 ranked `r18`/`r24`; Jina puts it `r4` if included) |
+| `gold-doc-02` / `gold-lex-02` | `report.md:468-484` / `tools.py:76-79,82-85` | `r8, r12` / `r13, r5` (`small`); `r4, r10` / `r9, r4` (`base`) | **Yes** | `r1, r2` / `r3, r1` (`2/2`) | `r1, r4` / `r5, r3` (`2/2` at `n=15`, drops `r6` on `gold-lex-02` at `n>=20`) | Rescued by `topN=15`; BGE degrades at `n>=20` due to extra distractors |
+
+### Four Verified Structural Root Causes
+
+1. **Chunk-Splitting Caused by `JSON.stringify` Token Overhead (Non-Recoverable by Reranking)**:
+   - `buildQuestionChunks` ([src/questions/chunks.ts:241-243](../../../src/questions/chunks.ts#L241-L243)) validates the `512`-token embedding ceiling on `JSON.stringify({ path, startLine, endLine, symbol, excerpt })` rather than compact text. JSON punctuation/keys consume ~`45–49` tokens per chunk (even 1-byte lines `533-534` and `574-575` of `evaluate.py` measured `49` tokens).
+   - As a result, `evaluation/evaluate.py:summarize_runs` (`39` lines `535-573`, `1,523` B total) exceeds `512` tokens as JSON and is split into `535-545` (`173` tok) and `546-573` (`468` tok); `flight_agent/plan_execute_agent.py` method span `88-136` is similarly split across `88-125` and `126-153`. Because `eval/questions/recall-validation.ts` requires a single Top-5 chunk to span `[startLine, endLine]`, **`gold-lex-03` and `gold-flow-02` span 1 have `exactContainRank = null`** in the index itself — no `rerankTopN` value can retrieve an unindexed containing span.
+2. **Duplicate Identical `(path, startLine, endLine)` Chunks (`12` Pairs in `426` V1 Chunks)**:
+   - When a Python class slice (`ReActFlightAgent` `185-220`, `HybridFlightAgent.run` `318-325`, `models.py` `48-64`) aligns with a method range, `chunks.ts` emits two chunks with identical lines/text (differing only in `definitionId`). In Top-5 outputs this wastes limited slots (observed in `ext-real-path-01` under Jina `318-325` x2 and `gold-flow-01` `185-220` x2).
+3. **Linear `0.75 * cosine + 0.25 * normBM25` Penalty on Cross-Lingual VI→EN & Low-BM25 Code Spans**:
+   - In `src/questions/retrieval-ranking.ts:119-120`, whenever `lexicalMatches.size > 0` (`139–188` hits across Vietnamese/English queries because English prose/comments match generic tokens), any chunk with `hasBm25 === false` gets multiplied by `0.75` (`score = 0.75 * cosine`), losing `25%` of its score relative to BM25-matching `report/report.md` chunks.
+   - Measured impact on **`gold-edit-02`** (`e5-base`): Pure Cosine placed `flight_agent/refund.py:3-5` at **`rank 37` (`0.7814`)**, whereas `75:25` fusion dropped it to **`rank 161` (`0.5860`)** (`hasBm25 = false`). On **`gold-flow-01`** Span 1 (`failure_modes.py:26-46`): Pure Cosine placed it in Top 10 on **both** models (`rank 9` on `e5-small`, **`rank 4`** on `e5-base`), while `75:25` fusion pushed it out of Top 15 to **`rank 33`** (`e5-small`) and **`rank 19`** (`e5-base`). Reciprocal Rank Fusion (`RRF(k=60)`) keeps `gold-flow-01` Span 1 inside Top 11 on `e5-base` (`r11`, Span 2 at `r7`).
+4. **Limits of Increasing `rerankTopN` (`15 -> 20/25/30`) & Impact of 5-Lane Priority / Stage 2 Score Overwrite**:
+   - **Why simply raising `topN` is not enough**: Under Jina, raising `topN` from `15` to `20/25/30` keeps Dev Dataset **unchanged at `0.7813`** (only rescuing `ext-real-bm25-03` at `n=20/25`). Worse, under BGE, raising `topN` to `20/25/30` **causes new regressions** (`ext-real-path-01`: `1/1 -> 0/1`, `gold-lex-02` `e5-base`: `2/2 -> 1/2`) while increasing CE latency up to `2x`.
+   - **5-Lane Priority**: Disabling 5-lane priority (`noLane`) hurts `V2 Real` (`v2-real-flow-02` drops `3/3 -> 2/3`; `v2-real-flow-01` drops `1/3 -> 0/3`). However, inside non-semantic exact lanes (`20–35` chunks in `exact-simple`/`exact-path`), two issues occur:
+     1. **Overwriting Stage 1 score with raw CE score** ignores symbol/exact-path signal, causing Jina to demote `ext-real-path-01` (`Stage 1 r2/r4 -> r13`) and BGE to demote `v2-real-flow-02` (`Stage 1 r2/r3 -> r7/r8`).
+     2. **Same-file lane flooding**: In `v2-real-flow-01`, `hybrid_agent.py` and `harness.py` are all in `exact-simple` Top-15, yet `hybrid_agent.py` fills multiple Top-5 slots; capping identical spans + per-file diversity (`cap=2` inside a lane) lifts `v2-real-flow-01` from `1/3` to `2/3` on both Jina and BGE (note hard `cap=2` would drop `gold-doc-02`/`gold-lex-02` under BGE at `n=25` if applied blindly, so soft diversity or rerank-before-cap is needed).
+
+## Proposed Optimization Options (For User Approval Before Step 4 Tuning)
+
+Based strictly on the diagnostic findings above, we propose **4 targeted optimization levers** for Step 4 tuning on the Development Dataset (no default config locked until approved and verified):
+
+| Proposal | Mechanism | Expected Gain (Grounded) | Risks / Trade-offs | Recommendation |
+| --- | --- | --- | --- | --- |
+| **P1: Compact `embeddingInput` + Identical-Span Dedup** | Format passage `embeddingInput` as compact key-value text (saving ~`30–45` JSON overhead tokens per chunk) so `< 50`-line functions like `summarize_runs` (`evaluate.py:535-573`) stay in 1 chunk; deduplicate identical `(path, startLine, endLine)` Stage 1 spans before Top-N slicing. | Fixes `gold-lex-03` (`1.0` vs `0`) directly (`+0.0625` Dev Recall@5 alone -> `0.8438`!) and eliminates duplicate slots in `ext-real-path-01` / `gold-flow-01`. | Changes `embeddingInput` format, requiring SQLite re-index / clean index generation digest bump. | **Khuyến nghị (Ưu tiên 1)** |
+| **P2: Stage 1 Candidate Pool (`RRF` or Dual-Pool + `rerankTopN` in `{15, 20, 25}`)** | Replace or combine BM25-penalizing `0.75*cos + 0.25*bm25` inside `semantic` lane using **RRF** (or reserve slots from Pure Cosine + Hybrid Fusion when building Stage 1 `topN`), then tune `rerankTopN` across `{15, 20, 25}`. | Rescues cross-lingual `gold-flow-01` Span 1 (`e5-base` Pure Cosine `r4` -> `RRF r11`), `ext-real-bm25-03` (`Jina n=20/25`), and prevents `-25%` drop on `gold-edit-02` (`r37 -> r161`). | Pure RRF drops linear cosine magnitude until Stage 2 scores it (acceptable because Stage 2 always rescores `topN`); `topN=20/25` adds `~200–400 ms` CPU CE latency on `Jina`. | **Khuyến nghị (Ưu tiên 2)** |
+| **P3: Preserve 5-Lane Priority + Blend Exact-Lane Scores & Soft Diversity** | Keep the 5-lane hierarchy intact; inside exact lanes (`exact-simple`, `exact-path`), blend `Stage 1` + `Stage 2 CE` (`alpha * ce + (1 - alpha) * stage1`) instead of 100% overwriting Stage 1, plus soft per-file slot penalty after the 2nd chunk from the same file. | Prevents Stage 2 regression on `ext-real-path-01` (`Stage 1 r2/r4 -> r13`) and `v2-real-flow-02` (`r2/r3 -> r7/r8`), and helps `v2-real-flow-01` (`harness.py` alongside `hybrid_agent.py`). | Adds 1–2 blending/diversity hyperparameters to validate across V2 Synthetic, V2 Real, Extension V2.1, and Dev Dataset to ensure zero single-file regression. | **Khuyến nghị (Ưu tiên 3)** |
+| **P4: Reranker Base Model During Tuning** | Run Step 4 hyperparameter tuning primarily with **`jina-reranker-v2-base-multilingual`** (plus optional verification on `bge-reranker-v2-m3` only for top candidate). | Jina is **`~1.9x` faster** (`722–876 ms` vs `1,379–1,707 ms` p50), uses **`~1.16 GB` less RSS** on `e5-base` (`2.11 GB` vs `3.27 GB`), already leads `V2 Real` (`0.7333` vs `0.7000`), and maintains clean `0.2531 > 0.1486` positive/unanswerable separation. | Slight `Ext V2.1` penalty (`0.8889` vs `0.9444`) if `ext-real-path-01` exact-lane demotion is not fixed by P3. | **Khuyến nghị chọn Jina làm trục tuning** |
+
+## Remaining Gated Scope
+
+- Hyperparameter tuning (Step 4), new independent Golden Dataset (Step 5), one-shot final Golden evaluation (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.

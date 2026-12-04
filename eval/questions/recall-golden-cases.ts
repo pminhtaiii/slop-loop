@@ -1,4 +1,4 @@
-/** Locked 20-case UC-02 Golden Dataset over pinned SE373-Flight-Agent (16 positive + 4 unanswerable). */
+/** Development Dataset `uc02-retrieval-golden-v1` (reclassified 2026-12-04 from Golden Dataset; 20 cases over pinned SE373-Flight-Agent). */
 import type { RetrievalBenchmarkCorpusSnapshot } from './recall-cases.ts';
 import { REAL_REPO_SOURCE_PIN, type FlightAgentCorpusPair } from './recall-v2-real-repo.ts';
 import { stripKeys } from './recall-v2-corpus.ts';
@@ -7,6 +7,8 @@ import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_RETRIEVAL_
 import type { QuestionGoldSpanV1, QuestionRetrievalBenchmarkCaseV2, QuestionRetrievalLanguage, QuestionRetrievalPostEditSpecV1, QuestionRetrievalQueryStyle } from './types.ts';
 
 export const GOLDEN_V1_INVENTORY_ID = 'uc02-retrieval-golden-v1';
+export const DEVELOPMENT_V1_DATASET_ROLE = 'development' as const;
+export const DEVELOPMENT_V1_INVENTORY_ID = GOLDEN_V1_INVENTORY_ID;
 
 export type GoldenScenarioGroup = 'exact-symbol-path' | 'cross-file-flow' | 'config-architecture-docs' | 'lexical-bm25-file-purpose' | 'post-edit-refresh' | 'unanswerable';
 
@@ -52,7 +54,11 @@ function span(snapshot: RetrievalBenchmarkCorpusSnapshot, path: string, startLin
   };
 }
 
-/** Builds the 20-case Golden Dataset over pinned SE373-Flight-Agent without overlapping V2 or V2.1 real cases. */
+/**
+ * Builds the 20-case `uc02-retrieval-golden-v1` inventory over pinned SE373-Flight-Agent without overlapping V2 or V2.1 real cases.
+ * Reclassified on 2026-12-04 from Golden Dataset to Development Dataset for failure diagnosis and hyperparameter tuning while
+ * keeping all questions, gold spans, `inventoryId`, and `inventoryDigest` bit-identical for provenance continuity.
+ */
 export function createRetrievalGoldenInventory(
   realPair: FlightAgentCorpusPair,
   embeddingProfile: { readonly id: string; readonly dimension: number; readonly maxTokens: number },
@@ -279,3 +285,5 @@ export function createRetrievalGoldenInventory(
 
   return freezeQuestionEvaluation({ ...body, inventoryDigest: questionEvaluationDigest(body) });
 }
+
+export const createRetrievalDevelopmentInventory = createRetrievalGoldenInventory;

@@ -1,4 +1,4 @@
-/** Strict evaluator for the 20-case UC-02 Golden Dataset (positive Recall@5, unanswerable gates, and score separation). */
+/** Strict evaluator for the 20-case `uc02-retrieval-golden-v1` Development Dataset (formerly Golden; positive Recall@5, unanswerable gates, and score separation). */
 import { validateQuestionAbsenceReceipt } from '../../src/contracts/questions/validation.ts';
 import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
 import { sameBinding } from '../../src/questions/retrieval-admission.ts';
@@ -361,3 +361,5 @@ export function evaluateRetrievalGoldenSuite(input: {
     unanswerableScores,
   });
 }
+
+export const evaluateRetrievalDevelopmentSuite = evaluateRetrievalGoldenSuite;

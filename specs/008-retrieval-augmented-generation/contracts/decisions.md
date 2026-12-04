@@ -1,5 +1,13 @@
 # Scope and authorization decisions
 
+## 2026-12-04 — 10-config completion, Development Dataset conversion, and adjusted tuning workflow
+
+After completing Configs 9–10 (`bge-reranker-v2-m3` on lock `0410f9fb83092a3fd89067198c6885ff5263063c`) and reviewing all `10` configurations, the user approved updating the workflow without altering questions, gold spans, acceptance thresholds, or prematurely locking default settings (`Mục 5`):
+
+- **10-configuration record & Step 4 Step-1 completion**: Record Configs 1–10 honestly in [retrieval-evaluation-v2-2.md](../checklists/retrieval-evaluation-v2-2.md) alongside a quantitative read-only Stage 1 vs Stage 2 failure root-cause analysis.
+- **Reclassify `uc02-retrieval-golden-v1` to Development Dataset**: Because all `6` reranked configs peaked at `0.7813` (`< 0.80` target), reclassify `uc02-retrieval-golden-v1` (`20` cases: `16` positive + `4` unanswerable) as the **Development Dataset** (`DEVELOPMENT_V1_DATASET_ROLE = 'development'`, bit-identical cases, gold spans, and `inventoryDigest`) for failure analysis and hyperparameter tuning to prevent leakage before creating a new independent `20`-case Golden Dataset (`3–5` unanswerable).
+- **Pre-tuning gate**: Present grounded optimization proposals (`P1–P4`) for explicit user approval before executing Step 4 hyperparameter tuning (`>= 80%` target on Development Dataset while preserving V2 Synthetic/Real/Extension gates), Step 5 independent Golden Dataset creation, Step 6 one-shot un-tuned Golden evaluation, or `Mục 5` default configuration locking. `T017–T018`, `G-LIVE`, `G-QUALITY`, durable sessions, and protected-branch merges remain separately gated.
+
 ## 2026-12-03 — Additive BGE-Reranker-V2-M3 comparison (Configs 9–10)
 
 After reviewing the completed 8-configuration Wave 2 results on `feat/rag-reranking-and-golden-dataset` (`94f82c7811356fca268aec6b3047a068f96b53bc`), the user approved a bounded 5-step continuation at `source/controlled-test tier` without re-running Configs 1–8 or releasing default configuration selection:
