@@ -59,7 +59,7 @@ function passing(caseId: RepairCase): RepairObservation {
       actionId: 'failed-check-action',
       outcome: 'fail',
       repoDigest: state.repositoryRevisionDigest,
-      testedIds: ['test_preserves_leading_whitespace'],
+      testedIds: ['test_display_name_keeps_case'],
       diagnosticRefs: ['execution-guard:success'],
     };
     const evidence = [
@@ -100,9 +100,9 @@ function passing(caseId: RepairCase): RepairObservation {
       state: { ...state, repositoryRevisionDigest: computeCanonicalSha256('changed') },
       outcome: 'IMPLEMENTED_UNVERIFIED',
       checks: [
-        { node: 'Investigate', actionId: 'baseline', revision: state.repositoryRevisionDigest, checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'pass' },
-        { node: 'Verify', actionId: 'focused', revision: computeCanonicalSha256('changed'), checkId: 'test_strips_trailing_whitespace', purpose: 'focused', outcome: 'pass' },
-        { node: 'Verify', actionId: 'regression', revision: computeCanonicalSha256('changed'), checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'fail' },
+        { node: 'Investigate', actionId: 'baseline', revision: state.repositoryRevisionDigest, checkId: 'test_display_name_keeps_case', purpose: 'regression', outcome: 'pass' },
+        { node: 'Verify', actionId: 'focused', revision: computeCanonicalSha256('changed'), checkId: 'test_normalize_strips_trailing_whitespace', purpose: 'focused', outcome: 'pass' },
+        { node: 'Verify', actionId: 'regression', revision: computeCanonicalSha256('changed'), checkId: 'test_display_name_keeps_case', purpose: 'regression', outcome: 'fail' },
       ],
     };
   if (caseId === 'C10')

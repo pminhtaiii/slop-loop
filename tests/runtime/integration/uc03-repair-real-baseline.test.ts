@@ -63,9 +63,9 @@ test('prepared T029 fixture completes baseline investigation without a provider'
   });
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
-  assert.equal(bound.task.goal, 'Normalize names to lowercase and remove surrounding whitespace');
-  assert.equal(bound.task.expectedBehavior, '`ALICE  ` becomes `alice`');
-  assert.deepEqual(bound.task.acceptanceCriteria, ['All required checks pass']);
+  assert.equal(bound.task.goal, '`normalize_name` should return names in lowercase.');
+  assert.equal(bound.task.expectedBehavior, '`normalize_name("ALICE")` returns `"alice"`.');
+  assert.deepEqual(bound.task.acceptanceCriteria, ['`normalize_name` lowercases names; all required checks pass.']);
   assert.deepEqual(bound.task.constraints, ['Change src/names.py only; keep all existing tests unchanged.']);
   cleanup.releaseWorkspace = () => assembly.workspaceManager.releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId);
   const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
@@ -79,52 +79,57 @@ test('prepared T029 fixture completes baseline investigation without a provider'
   assert.deepEqual(
     baseline.baseline.checkResults.map(check => ({ checkId: check.checkId, outcome: check.outcome, denied: check.outputExcerpt?.startsWith('ADMISSION_DENIED') })),
     [
-      { checkId: 'test_lowercases_names', outcome: 'fail', denied: false },
-      { checkId: 'test_strips_trailing_whitespace', outcome: 'pass', denied: false },
-      { checkId: 'test_preserves_leading_whitespace', outcome: 'pass', denied: false },
+      { checkId: 'test_normalize_lowercases_names', outcome: 'fail', denied: false },
+      { checkId: 'test_normalize_strips_trailing_whitespace', outcome: 'pass', denied: false },
+      { checkId: 'test_display_name_keeps_case', outcome: 'pass', denied: false },
     ],
   );
 });
 
-test('naive strip and lowercase patch passes reproduction and focused checks but fails regression', { skip: !realDocker }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 't029-naive-patch-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  await prepareRepairFixtures(process.cwd(), root);
-  const repository = join(root, 'C05', 'repository');
-  writeFileSync(join(repository, 'src', 'names.py'), 'def normalize_name(value):\n    return value.strip().lower()\n');
-  for (const [checkId, expectedExit] of [
-    ['test_lowercases_names', 0],
-    ['test_strips_trailing_whitespace', 0],
-    ['test_preserves_leading_whitespace', 1],
-  ] as const) {
-    const result = spawnSync(
-      'docker',
-      [
-        'run',
-        '--rm',
-        '--network',
-        'none',
-        '--read-only',
-        '--tmpfs',
-        '/tmp',
-        '--env',
-        'PYTHONDONTWRITEBYTECODE=1',
-        '--env',
-        'PYTHONPATH=/workspace/repo',
-        '--mount',
-        `type=bind,source=${repository},target=/workspace/repo,readonly`,
-        '--workdir',
-        '/workspace/repo',
-        '--entrypoint',
-        'pytest',
-        'uc03-pytest:real-tier',
-        '-q',
-        '-p',
-        'no:cacheprovider',
-        `tests/test_names.py::${checkId}`,
-      ],
-      { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 65536 },
+for (const correctFix of [false, true]) {
+  test(`${correctFix ? 'correct fix passes all checks' : 'obvious lowercase patch passes reproduction and focused checks but fails regression'}`, { skip: !realDocker }, async t => {
+    const root = mkdtempSync(join(tmpdir(), 't029-naive-patch-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    await prepareRepairFixtures(process.cwd(), root);
+    const repository = join(root, 'C05', 'repository');
+    writeFileSync(
+      join(repository, 'src', 'names.py'),
+      `def normalize_name(value):\n    return value.rstrip().lower()\n\n\ndef display_name(value):\n    return ${correctFix ? 'value.rstrip()' : 'normalize_name(value)'}\n`,
     );
-    assert.equal(result.status, expectedExit, `${checkId}: ${result.error?.message ?? ''}\n${result.stdout}\n${result.stderr}`);
-  }
-});
+    for (const [checkId, expectedExit] of [
+      ['test_normalize_lowercases_names', 0],
+      ['test_normalize_strips_trailing_whitespace', 0],
+      ['test_display_name_keeps_case', correctFix ? 0 : 1],
+    ] as const) {
+      const result = spawnSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network',
+          'none',
+          '--read-only',
+          '--tmpfs',
+          '/tmp',
+          '--env',
+          'PYTHONDONTWRITEBYTECODE=1',
+          '--env',
+          'PYTHONPATH=/workspace/repo',
+          '--mount',
+          `type=bind,source=${repository},target=/workspace/repo,readonly`,
+          '--workdir',
+          '/workspace/repo',
+          '--entrypoint',
+          'pytest',
+          'uc03-pytest:real-tier',
+          '-q',
+          '-p',
+          'no:cacheprovider',
+          `tests/test_names.py::${checkId}`,
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 65536 },
+      );
+      assert.equal(result.status, expectedExit, `${checkId}: ${result.error?.message ?? ''}\n${result.stdout}\n${result.stderr}`);
+    }
+  });
+}
