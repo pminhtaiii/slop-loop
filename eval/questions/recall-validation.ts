@@ -3,6 +3,7 @@ import { isProtectedPath } from '../../src/contracts/foundation/uc03.ts';
 import type { QuestionRankedChunkV1 } from '../../src/contracts/questions/contracts.ts';
 import { isCanonicalRelativePath, MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_NORMALIZED_BYTES } from '../../src/contracts/questions/validation/shared.ts';
 import { computeFileDigest, containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
+import { formatQuestionEmbeddingPassage } from '../../src/questions/embedding-passage.ts';
 import { computeSourceManifestDigest, lineArray } from '../../src/foundation/question-repository-primitives.ts';
 import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
 import {
@@ -343,7 +344,7 @@ export function verifyRankedChunks(
       if (!sliced) return 'out-of-file-hit';
       if (computeFileDigest(sliced.excerpt) !== hit.excerptDigest || sliced.bytes !== hit.normalizedByteLength) return 'source-bytes-mismatch';
       if (countTokens) {
-        const minTokens = countTokens({ kind: 'passage', text: JSON.stringify({ path: hit.path, startLine: hit.startLine, endLine: hit.endLine, symbol: null, excerpt: sliced.excerpt }) });
+        const minTokens = countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path: hit.path, excerpt: sliced.excerpt }) });
         if (!Number.isSafeInteger(minTokens) || minTokens < 1 || hit.embeddingInputTokens < minTokens) return 'embedding-token-limit';
       }
     }

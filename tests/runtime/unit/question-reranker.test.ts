@@ -5,6 +5,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { formatQuestionEmbeddingPassage } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from '../../../src/questions/index.ts';
 import { createControlledQuestionReranker, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
@@ -283,6 +284,29 @@ test('validateFusionWeights and rankQuestionChunks support 75:25 vs 70:30 fusion
   assert.equal(out70.ranked[0]?.path, 'lex2.py');
   assert.ok(r75b.ranked.length === 2 && r70b.ranked.length === 2);
   assert.ok(closeCos.metadata.chunkId);
+});
+
+test('formatQuestionEmbeddingPassage and rankQuestionChunks deduplicate identical line spans cleanly', () => {
+  assert.equal(formatQuestionEmbeddingPassage({ path: 'a.py', excerpt: 'x = 1' }), 'Path: a.py\nx = 1');
+  assert.equal(formatQuestionEmbeddingPassage({ path: 'a.py', symbol: 'Mod.fn', excerpt: 'def fn(): pass' }), 'Path: a.py\nSymbol: Mod.fn\ndef fn(): pass');
+  assert.equal(formatQuestionEmbeddingPassage({ path: 'doc.md', heading: '# Top > ## Sub', excerpt: 'body' }), 'Path: doc.md\nHeading: # Top > ## Sub\nbody');
+
+  const classSlice = makeSpanRow('agent.py', 318, 325, 'def run(self): pass', [0.85, Math.sqrt(1 - 0.85 * 0.85)], 'Agent', 'Agent');
+  const methodSlice = makeSpanRow('agent.py', 318, 325, 'def run(self): pass', [0.85, Math.sqrt(1 - 0.85 * 0.85)], 'run', 'Agent.run');
+  const otherSpan = makeSpanRow('agent.py', 56, 75, 'def helper(self): pass', [0.7, Math.sqrt(1 - 0.7 * 0.7)], 'helper', 'Agent.helper');
+  const out = rankQuestionChunks({
+    chunks: [classSlice, methodSlice, otherSpan],
+    queryVector: [1, 0],
+    symbols: { simple: new Set(['run']), qualified: new Set() },
+    matchedPaths: new Set(['agent.py']),
+    lexicalMatches: new Map(),
+    revisionDigest: computeFileDigest('rev'),
+    topK: 2,
+  });
+  assert.equal(out.ranked.length, 2);
+  assert.equal(out.ranked[0]?.chunkId, methodSlice.metadata.chunkId);
+  assert.equal(out.ranked[0]?.lane, 'exact-symbol-path');
+  assert.equal(out.ranked[1]?.chunkId, otherSpan.metadata.chunkId);
 });
 
 test('Stage 2 reranking preserves 5-lane order, promotes gold from rank 7, respects topN, and fails closed on drift', async () => {

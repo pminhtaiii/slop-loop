@@ -137,8 +137,19 @@ export function rankQuestionChunks(input: RankQuestionChunksInput): RankQuestion
 
   candidates.sort(compareRankedCandidates);
 
+  // Keep only the highest-priority / highest-scoring candidate for any identical line span (e.g. class + method overlap).
+  const deduplicated: QuestionRankedChunkV1[] = [];
+  const seenSpans = new Set<string>();
+  for (const candidate of candidates) {
+    const spanKey = `${candidate.path}:${candidate.startLine}:${candidate.endLine}`;
+    if (seenSpans.has(spanKey)) continue;
+    seenSpans.add(spanKey);
+    deduplicated.push(candidate);
+    if (deduplicated.length === topK) break;
+  }
+
   return {
-    ranked: Object.freeze(candidates.slice(0, topK).map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))),
+    ranked: Object.freeze(deduplicated.map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))),
     staticMatched,
   };
 }
