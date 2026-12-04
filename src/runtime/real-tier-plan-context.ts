@@ -10,7 +10,8 @@ import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalContext } from '../approvals/service-data.ts';
 import type { PolicyFactsV02 } from '../approvals/policy.ts';
 import type { createRealContextProvider, RealContextSource } from '../approvals/real-context-provider.ts';
-import { computeCanonicalSha256, type TaskState } from '../contracts/foundation/uc03.ts';
+import { computeActionDigest, computeCanonicalSha256, validateNormalizedAction, type TaskState } from '../contracts/foundation/uc03.ts';
+import { dataRecord, identifier } from '../approvals/service-context.ts';
 import type { DurableApprovalStore } from '../persistence/adapters/approval-store-adapter.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import { HostActionContextError, type HostActionContext } from './host-action-context.ts';
@@ -27,6 +28,29 @@ type RealContextProvider = ReturnType<typeof createRealContextProvider>;
 const unbound = (): never => {
   throw new ApprovalServiceError('unavailable');
 };
+
+const decisionAliases = new WeakMap<RealContextSource, Map<string, { readonly taskId: string; readonly actionId: string }>>();
+
+/** First-request routing only: the real registered action must exist before its new decision does. */
+export async function bindRealTierActionDecision(source: RealContextSource, taskId: string, actionId: string, decisionId: string): Promise<void> {
+  if (![taskId, actionId, decisionId].every(identifier)) return unbound();
+  const observed = await source.observe(taskId, actionId);
+  const parsed = dataRecord(observed) ? validateNormalizedAction(observed['action']) : undefined;
+  if (
+    !parsed?.ok ||
+    parsed.value.actionId !== actionId ||
+    !dataRecord(observed) ||
+    !dataRecord(observed['facts']) ||
+    observed['facts']['taskId'] !== taskId ||
+    observed['facts']['registeredActionDigest'] !== computeActionDigest(parsed.value)
+  )
+    return unbound();
+  const aliases = decisionAliases.get(source) ?? new Map<string, { readonly taskId: string; readonly actionId: string }>();
+  const prior = aliases.get(decisionId);
+  if (prior && (prior.taskId !== taskId || prior.actionId !== actionId)) return unbound();
+  aliases.set(decisionId, { taskId, actionId });
+  decisionAliases.set(source, aliases);
+}
 
 function matchesPendingAwaitPlan(state: TaskState, decisionId: string, actionRef: string): boolean {
   return state.node === 'AwaitPlan' && state.activeDecisionId === decisionId && state.plan?.decisionRef === actionRef;
@@ -107,7 +131,9 @@ export function createRealTierPlanContext(
         loaded = await provider.loadForDecision(decisionId);
       } catch (error) {
         if (error instanceof Error && error.message === 'real-context-unknown-decision') {
-          loaded = await provider.loadForAction(taskId, decisionId);
+          const alias = source === undefined ? undefined : decisionAliases.get(source)?.get(decisionId);
+          if (alias && alias.taskId !== taskId) return unbound();
+          loaded = await provider.loadForAction(taskId, alias?.actionId ?? decisionId);
         } else if (error instanceof HostActionContextError && error.code === 'EXPIRED_AUTHORITY' && approvalStore && typeof source?.renew === 'function') {
           const response = approvalStore.readRequest(decisionId);
           const storedRequest = response.safe.outcome === 'ok' ? response.value : null;

@@ -19,6 +19,8 @@ import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
 import { retainedPatchFor } from '../../../src/runtime/real-tier-patch-gate.ts';
+import { createQuiescentApprovalActivity } from '../../../src/runtime/real-tier-approval-control.ts';
+import { bindRealTierActionDecision } from '../../../src/runtime/real-tier-plan-context.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
@@ -313,6 +315,96 @@ test('STD-C02-001 existing *_test.py cannot be weakened through a plan-scoped pr
   assert.equal(entries.filter(entry => entry.kind === 'request' && entry.binding?.actionKind === 'action').length, 0, 'forbidden test edits cannot be offered for approval');
 });
 
+test('C09 explicit direction releases only a quiescent rejected patch without approving it', async () => {
+  const patch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
+  const h = await setup({
+    files: { 'pyproject.toml': '[tool.example]\n' },
+    scopedPaths: ['pyproject.toml'],
+    patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'config-change', diff: patch, targetPaths: ['pyproject.toml'], approvedPlanRef }),
+  });
+  const { result } = await approveAndPatch(h);
+  assert.equal(result.state?.node, 'Patch');
+  const rejectedId = await decide(h, 'reject');
+  const rejected = await h.owners.approvalService.list(h.bound.ids.taskId);
+  assert.equal(rejected.control.mode, 'rejected');
+  const response = await h.owners.approvalService.control({ taskId: h.bound.ids.taskId, taskVersion: rejected.control.version, direction: 'resume', responseKey: 'resume-rejected-config' });
+  assert.equal(response.outcome, 'ok');
+  assert.equal((await h.owners.approvalService.list(h.bound.ids.taskId)).control.mode, 'runnable');
+  assert.equal((await h.owners.approvalService.resolve(rejectedId)).status, 'rejected');
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+  const calls = h.counts().fetches;
+  const fresh = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, result.state ?? undefined);
+  assert.equal(fresh.outcome, 'pending-approval', JSON.stringify(fresh.reasons));
+  assert.equal(fresh.state?.node, 'Patch');
+  const waiting = await h.owners.approvalService.list(h.bound.ids.taskId);
+  assert.ok(waiting.decisionId && waiting.decisionId !== rejectedId, 'resubmission needs a fresh request identity');
+  assert.equal(h.counts().fetches, calls);
+  const repeated = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, fresh.state ?? undefined);
+  assert.equal(repeated.outcome, 'pending-approval');
+  assert.equal((await h.owners.approvalService.list(h.bound.ids.taskId)).decisionId, waiting.decisionId);
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+  await decide(h, 'approve');
+  const resumed = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, fresh.state ?? undefined);
+  assert.equal(resumed.state?.node, 'Verify', JSON.stringify(resumed.reasons));
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.actionDecisionReceipt?.decisionId, waiting.decisionId);
+  assert.equal((await h.owners.approvalService.resolve(rejectedId)).status, 'rejected');
+  assert.equal(h.counts().fetches, calls);
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.updated]\n');
+});
+
+for (const refusal of ['waiting', 'stale-version', 'reader', 'writer', 'ended'] as const) {
+  test(`C09 ${refusal} cannot release the owner hold or mutate its journal`, async () => {
+    const patch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
+    const h = await setup({
+      files: { 'pyproject.toml': '[tool.example]\n' },
+      scopedPaths: ['pyproject.toml'],
+      patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'held-config', diff: patch, targetPaths: ['pyproject.toml'], approvedPlanRef }),
+    });
+    await approveAndPatch(h);
+    if (refusal !== 'waiting') await decide(h, 'reject');
+    const service = h.owners.approvalService;
+    let current = await service.list(h.bound.ids.taskId);
+    if (refusal === 'ended') {
+      assert.equal((await service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version, direction: 'end', responseKey: 'end-config' })).outcome, 'ok');
+      current = await service.list(h.bound.ids.taskId);
+      assert.equal(current.control.mode, 'ended');
+    }
+    const lease =
+      refusal === 'reader'
+        ? await h.assembly.workspaceManager.acquireReadLease(h.bound.ids.workspaceId)
+        : refusal === 'writer'
+          ? await h.assembly.workspaceManager.acquireWriteLease(h.bound.ids.workspaceId)
+          : undefined;
+    const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+    try {
+      await assert.rejects(() =>
+        service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version - (refusal === 'stale-version' ? 1 : 0), direction: 'resume', responseKey: `resume-${refusal}` }),
+      );
+      assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
+      assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+    } finally {
+      lease?.release();
+    }
+  });
+}
+
+test('C09 missing, uncertain or active journal observations never produce cancellation success', async () => {
+  const h = await setup();
+  const snapshot = journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId));
+  assert.ok(snapshot);
+  for (const observed of [
+    null,
+    { ...snapshot, activeClaimId: 'claim-active' },
+    { ...snapshot, claims: [{ claimId: 'claim-uncertain', status: 'uncertain', attemptId: null }] },
+    { ...snapshot, attempts: [{ attemptId: 'attempt-unknown', claimId: 'claim-unknown', status: 'unknown', outcomeReceiptId: null }] },
+  ]) {
+    const activity = createQuiescentApprovalActivity(h.bound.ids.taskId, h.bound.ids.workspaceId, { getJournalSnapshot: () => observed }, h.assembly.workspaceManager);
+    if (observed === null) assert.throws(() => activity.requestCancellation(h.bound.ids.taskId));
+    else assert.equal(activity.requestCancellation(h.bound.ids.taskId).outcome, 'unavailable');
+  }
+  assert.deepEqual(journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId)), snapshot, 'injected port challenges do not modify the actual owner');
+});
+
 test('C02 configuration approval stays paused on unknown response and rejection without regenerating', async () => {
   const patch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
   const h = await setup({
@@ -382,6 +474,64 @@ test('C02 Repair uses a separate genuine action decision after current D1 approv
   assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.updated]\n');
   assert.equal(resumed.executionEvidence?.patchAdmission?.context.policyEvaluationReceipt.result, 'APPROVAL_REQUIRED');
   assert.equal(resumed.executionEvidence?.patchAdmission?.context.actionDecisionReceipt?.decisionId, actionDecision);
+});
+
+test('C09 Repair requires a fresh decision after revise and retains its exact failure proposal', async () => {
+  const configPatch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
+  let proposals = 0;
+  const h = await setup({
+    files: { 'pyproject.toml': '[tool.example]\n' },
+    scopedPaths: ['src/calculator.py', 'pyproject.toml'],
+    verificationFails: true,
+    patchProposal: approvedPlanRef => ({
+      kind: 'propose-patch',
+      proposalId: `repair-${proposals}`,
+      diff: proposals++ === 0 ? PATCH : configPatch,
+      targetPaths: proposals === 1 ? ['src/calculator.py'] : ['pyproject.toml'],
+      approvedPlanRef,
+    }),
+  });
+  const first = await approveAndPatch(h);
+  h.setPlanRef(await decide(h, 'approve'));
+  const pending = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, first.result.state ?? undefined);
+  assert.equal(pending.state?.node, 'Repair');
+  const oldId = await decide(h, 'reject');
+  const current = await h.owners.approvalService.list(h.bound.ids.taskId);
+  assert.equal((await h.owners.approvalService.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version, direction: 'revise', responseKey: 'revise-repair' })).outcome, 'ok');
+  const calls = h.counts().fetches;
+  const fresh = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, pending.state ?? undefined);
+  assert.equal(fresh.outcome, 'pending-approval', JSON.stringify(fresh.reasons));
+  assert.equal(fresh.state?.node, 'Repair');
+  const newId = (await h.owners.approvalService.list(h.bound.ids.taskId)).decisionId;
+  assert.ok(newId && newId !== oldId);
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+  await decide(h, 'approve');
+  const resumed = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, fresh.state ?? undefined);
+  assert.equal(resumed.state?.node, 'Verify', JSON.stringify(resumed.reasons));
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.actionDecisionReceipt?.decisionId, newId);
+  assert.equal(h.counts().fetches, calls);
+  assert.equal((await h.owners.approvalService.resolve(oldId)).status, 'rejected');
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.updated]\n');
+});
+
+test('C09 foreign or missing first-request aliases cannot create an approval request', async () => {
+  const patch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
+  const h = await setup({
+    files: { 'pyproject.toml': '[tool.example]\n' },
+    scopedPaths: ['pyproject.toml'],
+    patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'alias-config', diff: patch, targetPaths: ['pyproject.toml'], approvedPlanRef }),
+  });
+  await approveAndPatch(h);
+  const oldId = await decide(h, 'reject');
+  const service = h.owners.approvalService;
+  const rejected = await service.list(h.bound.ids.taskId);
+  await service.control({ taskId: h.bound.ids.taskId, taskVersion: rejected.control.version, direction: 'resume', responseKey: 'resume-alias' });
+  const old = await service.resolve(oldId);
+  const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+  await assert.rejects(() => bindRealTierActionDecision(h.owners.contextSource, 'foreign-task', oldId, 'foreign-decision'));
+  await assert.rejects(() => service.requestDecision({ ...old, decisionId: 'missing-alias-decision', status: 'pending' }));
+  assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
+  assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
 });
 
 test('C02 changed retained patch and changed repository never inherit the original action approval', async () => {

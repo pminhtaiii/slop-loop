@@ -6,11 +6,13 @@ import type { UC03GraphConfig, UC03PatchAdmissionRequest, UC03PatchPending } fro
 import type { HostActionContext } from './host-action-context.ts';
 import type { RealTierBoundOwners } from './real-tier-owners.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
+import { bindRealTierActionDecision } from './real-tier-plan-context.ts';
 
 interface Retained {
   readonly key: string;
   readonly request: UC03PatchAdmissionRequest;
   readonly action: ApplyPatchAction;
+  decisionId: string;
   requested: boolean;
 }
 
@@ -35,8 +37,8 @@ export function retainedPatchFor(owners: RealTierBoundOwners): NonNullable<UC03G
     const retained = proposals.get(owners);
     if (retained?.key === keyOf({ task, state })) {
       const pending = await owners.approvalService.list(state.taskId);
-      if (pending.control.mode === 'waiting' && pending.decisionId === retained.action.actionId) {
-        return { outcome: 'pending-approval', decisionId: retained.action.actionId };
+      if (pending.control.mode === 'waiting' && pending.decisionId === retained.decisionId) {
+        return { outcome: 'pending-approval', decisionId: retained.decisionId };
       }
       if (pending.control.mode !== 'runnable') return { outcome: 'unavailable', reason: 'Patch continuation remains held by owner control' };
       return { outcome: 'retained', request: structuredClone(retained.request) };
@@ -78,7 +80,7 @@ export async function admitPatchDecision(
   const prior = proposals.get(owners);
   const key = keyOf(request);
   if (prior?.key === key && computeCanonicalSha256(prior.action) !== computeCanonicalSha256(action)) throw new Error('PATCH_CONTINUATION_CHANGED');
-  const retained = prior?.key === key ? prior : { key, request: structuredClone(request), action: structuredClone(action), requested: false };
+  const retained = prior?.key === key ? prior : { key, request: structuredClone(request), action: structuredClone(action), decisionId: action.actionId, requested: false };
   const elements = {
     action: 'Apply the exact inspected patch',
     necessity: request.state.plan?.strategy ?? 'Implement the approved repair plan',
@@ -91,9 +93,41 @@ export async function admitPatchDecision(
   const evaluation = await owners.approvalService.evaluatePolicy(action, options);
   if (evaluation.result !== 'APPROVAL_REQUIRED') return { evaluation };
   proposals.set(owners, retained);
+  if (retained.requested) {
+    const resolved = await owners.approvalService.resolve(retained.decisionId);
+    if (resolved.status === 'approved' && (await owners.approvalService.validateBinding(resolved))) {
+      const decision = await owners.approvalService.issueActionDecision(retained.decisionId, evaluation.receiptId);
+      return { evaluation, decision };
+    }
+    if (resolved.status !== 'rejected') throw new Error('PATCH_DECISION_NOT_CURRENT');
+    const current = await owners.approvalService.list(facts.taskId);
+    if (current.control.mode !== 'runnable') throw new Error('PATCH_DECISION_NOT_CURRENT');
+    let directed = false;
+    const first = await owners.approvalService.history(facts.taskId, 1);
+    for (let page = 1; page <= first.pageCount; page++) {
+      const history = page === 1 ? first : await owners.approvalService.history(facts.taskId, page);
+      const entries: unknown = JSON.parse(history.content);
+      if (!Array.isArray(entries)) throw new Error('PATCH_DIRECTION_REQUIRED');
+      directed ||= entries.some(
+        entry =>
+          typeof entry === 'object' &&
+          entry !== null &&
+          entry.kind === 'direction' &&
+          entry.taskId === facts.taskId &&
+          entry.safeScopeRef === action.actionId &&
+          (entry.direction === 'resume' || entry.direction === 'revise') &&
+          entry.expectedVersion === current.control.version - 1 &&
+          entry.expectedEpoch === current.control.epoch - 1,
+      );
+    }
+    if (!directed) throw new Error('PATCH_DIRECTION_REQUIRED');
+    retained.decisionId = `patch-decision-${computeCanonicalSha256([retained.decisionId, current.control.version, current.control.epoch]).slice(7)}`;
+    retained.requested = false;
+    await bindRealTierActionDecision(owners.contextSource, facts.taskId, action.actionId, retained.decisionId);
+  }
   if (!retained.requested) {
     const pending = await owners.approvalService.requestDecision({
-      decisionId: action.actionId,
+      decisionId: retained.decisionId,
       actionKind: 'action',
       normalizedActionDigest: facts.registeredActionDigest,
       taskId: facts.taskId,
@@ -105,12 +139,9 @@ export async function admitPatchDecision(
     });
     if (pending.status !== 'pending') throw new Error('PATCH_PENDING_REFUSED');
     retained.requested = true;
-    return { outcome: 'pending-approval', decisionId: action.actionId };
+    return { outcome: 'pending-approval', decisionId: retained.decisionId };
   }
-  const resolved = await owners.approvalService.resolve(action.actionId);
-  if (resolved.status !== 'approved' || !(await owners.approvalService.validateBinding(resolved))) throw new Error('PATCH_DECISION_NOT_CURRENT');
-  const decision = await owners.approvalService.issueActionDecision(action.actionId, evaluation.receiptId);
-  return { evaluation, decision };
+  throw new Error('PATCH_DECISION_NOT_CURRENT');
 }
 
 /** Canonical repository admission carries the existing v0.2 action decision body, without the companion schema tag. */
