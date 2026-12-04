@@ -263,6 +263,57 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
    - **Strongest Quality Candidate**: `multilingual-e5-base` + `75:25 linear` + `P1` + `jina-reranker-v2-base-multilingual (top15)` + `P3 (exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65)` -> **`Dev = 0.8750`**, **`V2 Real = 0.8000`**, **`V2 Syn = 0.9500`**, **`Ext V2.1 = 0.8889`**, **`Unans = 4/4`**, **`Top-1 Gap = 0.5322`**, **`Lat p50 = 1,181.93 ms`**, `Peak RSS = 2,939.27 MB`.
    - **Lower-RAM Companion Candidate**: `multilingual-e5-small` with the exact same `P1 + linear(75:25) + top15 + P3(a0.5, c2, p0.65)` pipeline -> **`Dev = 0.8438`**, **`V2 Real = 0.7667`**, **`V2 Syn = 0.9500`**, **`Ext V2.1 = 0.8889`**, **`Unans = 4/4`**, **`Lat p50 = 1,002.62 ms`**, `Peak RSS = 2,063.44 MB`.
 
+## Step 5 & Step 6 — Independent Golden Dataset (`uc02-retrieval-golden-v2`) One-Shot Final Evaluation
+
+- **Locked Independent Dataset (`Step 5`)**: `uc02-retrieval-golden-v2` (`20` new non-overlapping cases over pinned `SE373-Flight-Agent` `eb69398e0c1a3656eb4dbc93545aeba58ca3978f` + independent in-memory `v2Golden` edit modifying `flight_agent/failure_modes.py:72-84` [`classify_tool_timeout`] and adding `flight_agent/pricing.py` while deleting `tests/test_models.py`; `16` positive + `4` unanswerable [`2` `confirmed-not-found`, `2` `out-of-scope-unanswerable`]; `10` EN / `10` VI; all `4/4` `cross-file-flow` spanning `2` files; `#12`/`#13` routed 100% through Lane 5 BM25; `0` overlap with `uc02-retrieval-golden-v1`, `V2 Real`, or `Extension V2.1`; `26/26` gold spans contained inside single P1 chunks).
+  - **Dataset Lock Commit**: `5e791bbb7162c0752466679f53aac61989b4bbdc` (`2026-12-04`; `eval/questions/recall-golden-v2-cases.ts`, `eval/questions/recall-golden-eval.ts`, `tests/runtime/unit/question-recall-golden-v2.test.ts`; `210/210` UC-02 unit tests passing in TS and `dist/`).
+  - **Locked Inventory Digests**:
+    - `v1ManifestDigest`: `sha256:8450c56acc908c8a8b59c18df3dd39fbed98cfa8058536354072e0227efc3183`
+    - `v2ManifestDigest`: `sha256:cbd7d2278a9722940e692261b6d6a9d9dd5f2aa383cbd180b7a35b1b6627f3ef`
+    - `e5-base` `inventoryDigest`: `sha256:980299c9540f21663846873b3371935782f8c6f60495bce1f22909be560b2227`
+    - `e5-small` `inventoryDigest`: `sha256:c16a873fb1d31098eea424fa5bdac322d5dcdfa8ce862c74fdfbca2a307b9c2d`
+- **One-Shot Evaluation Rule (`Step 6`)**: Both locked candidates (`P1` + `linear 75:25` + `jina-reranker-v2-base-multilingual` `topN = 15` + `P3` `{ exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }`) were executed **once** per model across `3` deterministic repetitions (`[1, 2, 3]`) into `.agent-work/2026-12-02/rag-reranking-and-golden-dataset/golden-v2-final-e5-{base,small}.json`, with **zero post-hoc tuning** afterward.
+
+### Step 6 Results on Independent Golden Dataset `uc02-retrieval-golden-v2` (`3` Repetitions)
+
+| Metric | `multilingual-e5-base` (Locked Pipeline) | `multilingual-e5-small` (Locked Pipeline) |
+| --- | --- | --- |
+| **Macro Recall@5 (`>= 0.80`)** | **`0.8750`** (`met: true`) | **`0.9688`** (`met: true`) |
+| `exact-symbol-path` (`3` cases) | `1.0000` (`3/3`) | `1.0000` (`3/3`) |
+| `cross-file-flow` (`4` cases / `8` spans) | `1.0000` (`8/8`) | `1.0000` (`8/8`) |
+| `config-architecture-docs` (`4` cases / `6` spans) | `0.7500` (`4/6`) | **`1.0000`** (`6/6`) |
+| `lexical-bm25-file-purpose` (`3` cases / `6` spans) | `0.8333` (`5/6`) | **`1.0000`** (`6/6`) |
+| `post-edit-refresh` (`2` cases / `3` spans) | `0.7500` (`2/3`) | `0.7500` (`2/3`) |
+| EN / VI Positive Recall@5 | `0.8125` / `0.9375` | **`0.9375` / `1.0000`** |
+| Identifier / Paraphrase Recall@5 | `1.0000` / `0.8182` | `1.0000` / **`0.9545`** |
+| **Unanswerable Gates** | **`4/4`** (`1.0`) | **`4/4`** (`1.0`) |
+| **Incremental `v2Golden` Refresh** | **`refreshVerified: true`** (`v2Sync=462 ms`, `reused=367`, `writes=9`) | **`refreshVerified: true`** (`v2Sync=411 ms`, `reused=367`, `writes=9`) |
+| Top-1 Score Gap (`PosMean / PosMin / UnansMax`) | `0.6313` (`0.7534 / 0.4927 / 0.1642`) | **`0.6500`** (`0.7618 / 0.4927 / 0.1642`) |
+| Latency (`count=60`: `mean / p50 / p95 / max`) | `1,313.43 / 1,296.25 / 1,740.70 / 1,878.17 ms` (`CE p50=1,096.42`) | `1,390.91 / 1,422.55 / 1,809.85 / 1,918.30 ms` (`CE p50=1,226.28`) |
+| Peak RSS / Cold Index v1 / DB v1 Bytes | `1,859.21 MB` / `12,451 ms` / `13,533,184` B (~`12.91 MiB`) | **`1,412.60 MB` / `10,153 ms` / `7,299,072` B (~`6.96 MiB`)** |
+
+### Complete Failure & Partial-Match Diagnostics on `uc02-retrieval-golden-v2` (No Tuning Applied)
+
+| Model | Case ID (`Recall@5`) | Missed Gold Span(s) | Retrieved Top-5 Spans (`path:lines [lane, score]`) | Observed Root Cause |
+| --- | --- | --- | --- | --- |
+| `e5-base` | `g2-doc-02` (`0.00`, `0/2`) | `report/report.md:709-723`, `739-756` | `report.md:916-920` (`sem 0.5553`), `621-644` (`0.5364`), `main.py:44-67` (`0.3054`), `report.md:645-654` (`0.2907`), `README.md:151-182` (`0.2129`) | Chunk `report.md:707-758` (`#### ReAct..Hybrid`) did not enter Stage 1 Top-15 under `e5-base` (`e5-small` ranked both spans `r1`). |
+| `e5-base` | `g2-lex-02` (`0.50`, `1/2`) | `evaluation/evaluate.py:334-352` (`count_tool_calls`) | `evaluate.py:264-294` (`sem 0.8131`), `hybrid_agent.py:161-209` (`0.7624`), `106-160` (`0.6450`), `report.md:707-758` (`0.5154`), `394-435` (`0.5146`) | Span 1 (`has_clear_trace`) hit `r1`, while Span 2 fell outside `e5-base` Stage 1 Top-15 behind `"replan_count"` matches in `hybrid_agent.py` (`e5-small` kept it at `r4`). |
+| `e5-base` & `e5-small` | `g2-edit-02` (`0.50`, `1/2`) | `tests/test_harness.py:54-59` (`test_check_constraints_rejects_invalid_flight`) | `e5-base`: `test_harness.py:32-43` (`exact-simple 0.4938`), `46-51` (`sem 0.6238`), `test_agents.py:553-594` (`0.5456`), `report.md:262-273` (`0.5250`), `test_agents.py:631-666` (`0.5166`); `e5-small`: `test_harness.py:32-43`, `46-51`, `test_agents.py:553-594`, `631-666`, `test_failure_modes.py:252-288` | Paraphrase matched `harness` fixture (`exact-simple`) plus Span 1 (`test_harness.py:46-51`, `r2`), while Span 2 stayed outside semantic Top-5 behind other `constraint_violation` test functions. |
+
+### Cross-Suite Synthesis Across All 5 Evaluation Suites (Locked Tuned Pipeline)
+
+| Pipeline (`linear 75:25 + P1 + Jina top15 + P3 a0.5/c2/p0.65`) | V2 Syn (`acc`) | V2 Real | Ext V2.1 | Dev Dataset (`v1`) | **Golden Dataset (`v2`)** | Unans (`Dev / Gold2`) | Full-Suite Lat `p50` | Full-Suite RSS / DB v1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **`multilingual-e5-small` (`384d`)** | `0.9500` (`true`) | `0.7667` (`13/18`) | `0.8889` | `0.8438` (`true`) | **`0.9688`** (`true`, `25/26`) | `4/4` / `4/4` | **`1,002.62 ms`** | **`2,063.44 MB` / `7.30 MB`** |
+| **`multilingual-e5-base` (`768d`)** | `0.9500` (`true`) | **`0.8000`** (`14/18`) | `0.8889` | **`0.8750`** (`true`) | `0.8750` (`true`, `22/26`) | `4/4` / `4/4` | `1,181.93 ms` | `2,939.27 MB` / `13.53 MB` |
+
+### Default Configuration Proposal (`Mục 5` — Pending Explicit User Approval)
+
+- **Recommended Default Configuration**: **`multilingual-e5-small` (`384d`) + `P1` (`formatQuestionEmbeddingPassage` + identical-span dedup) + `linear (0.75:0.25)` + `jina-reranker-v2-base-multilingual` (`topN = 15`) + `P3` (`exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65`)**:
+  - Leads the untouched held-out **`uc02-retrieval-golden-v2`** benchmark at **`0.9688` Recall@5** (`1.0000` on `exact-symbol-path`, `cross-file-flow`, `config-architecture-docs`, and `lexical-bm25-file-purpose`; `4/4` unanswerable; `Top-1 Gap = 0.6500`), holds a slightly higher unweighted 5-suite macro mean (`0.8836` vs `0.8778`), preserves the existing **`384`-dim** profile ceiling, cuts SQLite index storage nearly in half (`7.30 MB` vs `13.53 MB`), and uses `~876 MB` less peak RSS on full-suite runs (`2.06 GB` vs `2.94 GB`).
+- **Optional High-Dimension Profile (`768d`)**: Retain `multilingual-e5-base` as an explicit host option when `V2 Real` (`0.8000`) / `Dev v1` (`0.8750`) margins outweigh `~2x` DB footprint and `+~0.9 GB` RSS.
+- **Status**: **Pending user approval** — no production default values in `src/` have been altered yet.
+
 ## Remaining Gated Scope
 
-- New independent 20-case Golden Dataset construction including 3–5 unanswerable cases (Step 5), one-shot final Golden evaluation without post-hoc tuning (Step 6), final default configuration selection (`Mục 5`), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.
+- Final default configuration selection and code wiring (`Mục 5`, awaiting user approval of the Step 6 proposal above), `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, held-out private admission, production defaults (`384`d / `120,000 ms`), durable sessions, and protected-branch merges remain **gated and unexecuted**.

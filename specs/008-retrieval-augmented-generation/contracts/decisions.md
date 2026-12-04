@@ -1,5 +1,13 @@
 # Scope and authorization decisions
 
+## 2026-12-04 — Independent Golden Dataset (`uc02-retrieval-golden-v2`) lock and Step 6 one-shot evaluation
+
+Following user approval of Stages A–C tuning (`P1` compact passage + span dedup at `0a495f0`, `P2` opt-in RRF + `MAX_RERANK_TOP_N = 40` at `7018da6`, and `P3` exact-lane Stage 1+2 blending + soft per-file diversity at `f5ac3d3`), the user explicitly reviewed and approved all `20` cases (`16` positive + `4` unanswerable) of the independent Golden Dataset `uc02-retrieval-golden-v2` and authorized locking it for Step 6 one-shot evaluation:
+
+- **Locked independent dataset (`5e791bbb7162c0752466679f53aac61989b4bbdc`)**: Created `eval/questions/recall-golden-v2-cases.ts`, updated `eval/questions/recall-golden-eval.ts`, and added `tests/runtime/unit/question-recall-golden-v2.test.ts` (`210/210` UC-02 unit tests passing in TS and `dist/`). Zero case/span overlap with `uc02-retrieval-golden-v1` (Development Dataset), `V2 Real`, or `Extension V2.1`; all `4/4` `cross-file-flow` cases span `>= 2` files; `#12`/`#13` bypass exact lanes `1–4` to test Lane-5 BM25; all `26/26` positive spans are single-chunk contained after `P1` and revalidated against an independent `v2Golden` edit (`flight_agent/failure_modes.py` + `flight_agent/pricing.py` - `tests/test_models.py`).
+- **One-shot Step 6 evaluation (no post-hoc tuning)**: Evaluated the locked pipeline (`P1` + `linear 75:25` + `jina-reranker-v2-base-multilingual` `topN = 15` + `P3` `{ exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }`, `3` deterministic repetitions) on both `multilingual-e5-base` (`Recall@5 = 0.8750`, `4/4` unanswerable, `refreshVerified: true`, `Gap = 0.6313`, `p50 = 1,296.25 ms`, `Peak RSS = 1,859.21 MB`) and `multilingual-e5-small` (`Recall@5 = 0.9688`, `4/4` unanswerable, `refreshVerified: true`, `Gap = 0.6500`, `p50 = 1,422.55 ms`, `Peak RSS = 1,412.60 MB`), recorded in [retrieval-evaluation-v2-2.md](../checklists/retrieval-evaluation-v2-2.md).
+- **Default configuration gate (`Mục 5`)**: Default selection proposal is presented for explicit user approval; `src/` production defaults (`384`d / `120,000 ms`, default `rerankPolicy` off), `T017–T018`, `G-LIVE`, `G-QUALITY`, durable sessions, and protected-branch merges remain separately gated until user confirmation.
+
 ## 2026-12-04 — 10-config completion, Development Dataset conversion, and adjusted tuning workflow
 
 After completing Configs 9–10 (`bge-reranker-v2-m3` on lock `0410f9fb83092a3fd89067198c6885ff5263063c`) and reviewing all `10` configurations, the user approved updating the workflow without altering questions, gold spans, acceptance thresholds, or prematurely locking default settings (`Mục 5`):
