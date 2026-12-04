@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { REPAIR_CASES } from './uc03-repair-real-fixtures.ts';
 import { judgeRepair, type RepairArtifact } from './uc03-repair-real-observation.ts';
-import { artifactName, bindingOf, digestOf, parseReceipt, sameBinding, RECORD_SCHEMA, receiptName, SHA256 } from './uc03-success-real-record.ts';
+import { artifactName, bindingOf, digestOf, parseReceipt, sameBinding, RECORD_SCHEMA, receiptName, SHA256, SAFE_ID } from './uc03-success-real-record.ts';
 import { PINNED_MODEL } from './uc03-success-real-provider.ts';
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -79,7 +79,7 @@ function isArtifact(value: unknown): value is RepairArtifact {
       !o.budgets.every(
         row =>
           record(row) &&
-          ['absent', 'exhausted'].includes(String(row.kind)) &&
+          (row.kind === 'absent' || row.kind === 'exhausted') &&
           validateTaskState(row.before).ok &&
           validateTaskState(row.after).ok &&
           ['fetchesBefore', 'fetchesAfter', 'patches'].every(key => typeof row[key] === 'number') &&
@@ -102,6 +102,7 @@ export function checkRepairEvidence(dir: string): { readonly exitCode: 0 | 2; re
       campaign.passed !== true ||
       !record(campaign.bindings) ||
       typeof campaign.campaignId !== 'string' ||
+      !SAFE_ID.test(campaign.campaignId) ||
       !Array.isArray(campaign.records) ||
       !Array.isArray(campaign.caseArtifacts)
     )
@@ -120,7 +121,10 @@ export function checkRepairEvidence(dir: string): { readonly exitCode: 0 | 2; re
       binding.model !== PINNED_MODEL
     )
       throw new Error('binding');
-    for (const stage of ['preflight', 'conformance']) if (campaign.records.filter(row => record(row) && row.stage === stage && row.outcome === 'pass').length !== 1) throw new Error('stage');
+    for (const stage of ['preflight', 'conformance']) {
+      const rows = campaign.records.filter(row => record(row) && row.stage === stage);
+      if (rows.length !== 1 || rows[0]?.outcome !== 'pass') throw new Error('stage');
+    }
     const receipt = parseReceipt(JSON.parse(readFileSync(join(dir, '..', receiptName(campaign.campaignId)), 'utf8')));
     if (!receipt || receipt.campaignId !== campaign.campaignId || receipt.outcome !== 'conformed' || !sameBinding(receipt.binding, binding)) throw new Error('receipt');
     const rows = campaign.records.filter(row => record(row) && row.stage === 'case');

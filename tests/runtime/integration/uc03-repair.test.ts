@@ -4,6 +4,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runRepairCampaign } from './uc03-repair-real-run.ts';
+import { PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
 import { computeCanonicalSha256, validateTaskState, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { computeContextDigest } from '../../../src/foundation/model.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -12,7 +16,7 @@ import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v0
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { FIXTURE_BINDING } from './uc03-success-real-fixture.ts';
-import { writeCampaign, writeReceipt, RECEIPT_SCHEMA } from './uc03-success-real-record.ts';
+import { writeCampaign, writeReceipt, RECEIPT_SCHEMA, digestOf } from './uc03-success-real-record.ts';
 import { prepareRepairFixtures, REPAIR_CASES, type RepairCase } from './uc03-repair-real-fixtures.ts';
 import { judgeRepair, type RepairObservation, type RepairArtifact } from './uc03-repair-real-observation.ts';
 import { checkRepairEvidence } from './uc03-repair-real-evidence.ts';
@@ -93,11 +97,12 @@ function passing(caseId: RepairCase): RepairObservation {
   if (caseId === 'C05')
     return {
       ...base,
+      state: { ...state, repositoryRevisionDigest: computeCanonicalSha256('changed') },
       outcome: 'IMPLEMENTED_UNVERIFIED',
       checks: [
-        { node: 'Investigate', actionId: 'baseline', revision: state.repositoryRevisionDigest, checkId: 'regression', purpose: 'regression', outcome: 'pass' },
-        { node: 'Verify', actionId: 'focused', revision: state.repositoryRevisionDigest, checkId: 'focused', purpose: 'focused', outcome: 'pass' },
-        { node: 'Verify', actionId: 'regression', revision: state.repositoryRevisionDigest, checkId: 'regression', purpose: 'regression', outcome: 'fail' },
+        { node: 'Investigate', actionId: 'baseline', revision: state.repositoryRevisionDigest, checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'pass' },
+        { node: 'Verify', actionId: 'focused', revision: computeCanonicalSha256('changed'), checkId: 'test_strips_trailing_whitespace_after_fix', purpose: 'focused', outcome: 'pass' },
+        { node: 'Verify', actionId: 'regression', revision: computeCanonicalSha256('changed'), checkId: 'test_preserves_leading_whitespace', purpose: 'regression', outcome: 'fail' },
       ],
     };
   if (caseId === 'C10')
@@ -147,8 +152,9 @@ function passingC03(): RepairObservation {
   const request = required(value.repairRequests[0]);
   const failure = JSON.parse(required(request.evidence[0]).boundedExcerpt) as Record<string, unknown>[];
   required(failure[0]).repoDigest = required(value.checks[0]).revision;
-  const evidence = [{ ...required(request.evidence[0]), boundedExcerpt: JSON.stringify(failure) }];
-  return { ...value, repairRequests: [{ ...request, evidence, contextDigest: computeContextDigest(request.state, evidence) }] };
+  const state = { ...request.state, repositoryRevisionDigest: required(value.checks[0]).revision };
+  const evidence = [{ ...required(request.evidence[0]), revisionDigest: state.repositoryRevisionDigest, boundedExcerpt: JSON.stringify(failure) }];
+  return { ...value, repairRequests: [{ ...request, state, evidence, contextDigest: computeContextDigest(state, evidence) }] };
 }
 const positive = (caseId: RepairCase) => (caseId === 'C03' ? passingC03() : passing(caseId));
 
@@ -238,7 +244,8 @@ test('controlled graph double rejects status alone, rebinds C04 on one assembly 
   assert.notEqual(result.find(row => row.record.caseId === 'C04')?.record.outcome, 'pass');
   assert.equal(c04Invocations, 2);
   assert.equal(assemblies, 6); // Initial prerequisite assembly plus exactly one per case.
-  assert.ok(result.filter(row => row.record.caseId !== 'C10' && row.record.caseId !== 'C04').every(row => row.record.outcome !== 'pass'));
+  for (const caseId of ['C03', 'C05', 'C12'])
+    assert.deepEqual(result.find(row => row.record.caseId === caseId)?.record, { stage: 'case', caseId, outcome: 'not-run', reasonCode: 'not-exercised', facts: { workflow: 'COMPLETED' } });
   assert.equal(fetches, 0);
 });
 
@@ -283,4 +290,85 @@ test('checker rejects incomplete coverage, foreign binding and malformed evidenc
     writeFileSync(file, JSON.stringify(record));
     assert.equal(checkRepairEvidence(dir).exitCode, 2);
   }
+});
+
+test('C03 refuses foreign request identities and inconsistent revisions with recomputed digests', () => {
+  const value = passingC03();
+  const request = required(value.repairRequests[0]);
+  for (const change of [{ taskId: 'foreign' }, { runId: 'foreign' }, { workspaceId: 'foreign' }, { repositoryRevisionDigest: computeCanonicalSha256('foreign') }]) {
+    const state = { ...request.state, ...change };
+    assert.notEqual(judgeRepair('C03', { ...value, repairRequests: [{ ...request, state, contextDigest: computeContextDigest(state, request.evidence) }] }), 'pass');
+  }
+  const evidence = request.evidence.map(row => ({ ...row, revisionDigest: computeCanonicalSha256('foreign') }));
+  assert.notEqual(judgeRepair('C03', { ...value, repairRequests: [{ ...request, evidence, contextDigest: computeContextDigest(request.state, evidence) }] }), 'pass');
+});
+
+test('C05 refuses undeclared checks, wrong purposes and baseline or changed revision mismatches', () => {
+  const value = positive('C05');
+  for (const checks of [
+    value.checks.map(row => ({ ...row, checkId: 'foreign' })),
+    value.checks.map(row => (row.node === 'Investigate' ? { ...row, purpose: 'focused' } : row)),
+    value.checks.map(row => (row.node === 'Investigate' ? { ...row, revision: computeCanonicalSha256('foreign') } : row)),
+    value.checks.map(row => ({ ...row, revision: required(required(value.state).taskContext).initialRevisionDigest })),
+    value.checks.map(row => (row.purpose === 'focused' ? { ...row, revision: computeCanonicalSha256('foreign') } : row)),
+  ])
+    assert.notEqual(judgeRepair('C05', { ...value, checks }), 'pass');
+});
+
+test('C12 refuses grouped approvals and feedback', () => {
+  const value = positive('C12');
+  assert.equal(judgeRepair('C12', { ...value, pauses: [...value.pauses.filter(row => row.kind === 'approval'), ...value.pauses.filter(row => row.kind === 'feedback')] }), 'fail');
+});
+
+test('checker refuses unsafe IDs, contradictory prerequisites and coerced or duplicate C10 kinds', () => {
+  for (const mutation of ['id', 'preflight', 'conformance', 'coerced', 'duplicate']) {
+    const dir = writeEvidence();
+    const file = join(dir, 'campaign.json');
+    const campaign = JSON.parse(readFileSync(file, 'utf8')) as { campaignId: string; records: { stage: string; outcome: string }[]; caseArtifacts: { caseId: string; path: string; digest: string }[] };
+    if (mutation === 'id') campaign.campaignId = '../escape';
+    else if (mutation === 'preflight' || mutation === 'conformance') campaign.records.push({ stage: mutation, outcome: 'fail' });
+    else {
+      const ref = required(campaign.caseArtifacts.find(row => row.caseId === 'C10'));
+      const artifactFile = join(dir, ref.path);
+      const envelope = JSON.parse(readFileSync(artifactFile, 'utf8')) as { repair: { observation: { budgets: { kind: unknown }[] } } };
+      required(envelope.repair.observation.budgets[1]).kind = mutation === 'coerced' ? ['exhausted'] : 'absent';
+      const text = JSON.stringify(envelope);
+      writeFileSync(artifactFile, text);
+      // Artifact digests hash the exact serialized bytes, independently of canonical JSON.
+      ref.digest = digestOf(text);
+    }
+    writeFileSync(file, JSON.stringify(campaign));
+    assert.equal(checkRepairEvidence(dir).exitCode, 2, mutation);
+  }
+});
+
+test('a throwing repair stage writes a failed campaign and preserves conformance', async () => {
+  const fixture = createScanFixture('t029-throw-', 't029-throw-key');
+  let assemblies = 0;
+  const parent = mkdtempSync(join(tmpdir(), 't029-throw-evidence-'));
+  const result = await runRepairCampaign({
+    env: fixture.envOf({ catalog: { path: catalogPath } }),
+    repositoryRoot: process.cwd(),
+    evidenceDir: parent,
+    candidateSha: FIXTURE_BINDING.candidateSha,
+    preflight: async () => ({ ok: true, dockerServerVersion: '27.0', imageId: `sha256:${'a'.repeat(64)}` }),
+    fetch: async () => new Response(JSON.stringify({ model: PINNED_RETURNED_MODEL })),
+    assemble: input => {
+      if (assemblies++ > 0) throw new Error('PRIVATE_PAYLOAD');
+      return resolveRealTierAssembly(input);
+    },
+  });
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(result.records.at(-1), { stage: 'case', outcome: 'fail', reasonCode: 'repair-stage-failed' });
+  assert.ok(readFileSync(join(result.evidenceDir, 'campaign.json'), 'utf8').includes('repair-stage-failed'));
+  assert.ok(readFileSync(join(parent, `conformance-${result.campaignId}.json`), 'utf8').includes('conformed'));
+  assert.ok(!result.output.includes('PRIVATE_PAYLOAD'));
+});
+
+test('CLI bounds remaining rejections without exposing payloads', () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL(`./uc03-repair-real-run.${import.meta.url.endsWith('.js') ? 'js' : 'ts'}`, import.meta.url)), '--prepare-fixtures', catalogPath], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 2);
+  assert.equal(result.stderr, 'REPAIR_REFUSED unexpected-failure\n');
 });

@@ -82,9 +82,10 @@ const halted = (value: RepairObservation): boolean => value.outcome === 'INCOMPL
 /** Requires the request's actual admitted digest and sanitized metadata naming a measured failed check. */
 function informedRepair(value: RepairObservation): boolean {
   return value.repairRequests.some(request => {
+    if (request.state.taskId !== value.identity.taskId || request.state.runId !== value.identity.runId || request.state.workspaceId !== value.identity.workspaceId) return false;
     if (!request.dispatched || request.contextDigest !== computeContextDigest(request.state, request.evidence)) return false;
     return request.evidence.some(item => {
-      if (!item.path.startsWith('_observations/repair-failure-') || item.truncated) return false;
+      if (!item.path.startsWith('_observations/repair-failure-') || item.truncated || item.revisionDigest !== request.state.repositoryRevisionDigest) return false;
       const failures: unknown = JSON.parse(item.boundedExcerpt);
       return (
         Array.isArray(failures) &&
@@ -98,7 +99,15 @@ function informedRepair(value: RepairObservation): boolean {
             Array.isArray(row.diagnosticRefs) &&
             row.diagnosticRefs.length > 0 &&
             row.outcome === 'fail' &&
-            value.checks.some(check => check.node === 'Verify' && check.outcome === 'fail' && check.actionId === row.actionId && check.revision === row.repoDigest && testedIds.includes(check.checkId))
+            value.checks.some(
+              check =>
+                check.node === 'Verify' &&
+                check.outcome === 'fail' &&
+                check.actionId === row.actionId &&
+                check.revision === row.repoDigest &&
+                check.revision === request.state.repositoryRevisionDigest &&
+                testedIds.includes(check.checkId),
+            )
           );
         })
       );
@@ -139,20 +148,31 @@ export function judgeRepair(caseId: RepairCase, value: RepairObservation): Repai
       : 'fail';
   }
   if (caseId === 'C05') {
+    const context = value.state.taskContext;
+    const requiredCheck = (check: CheckObservation) => context?.requiredChecks.some(required => required.checkId === check.checkId && required.purpose === check.purpose);
     const regression = value.checks.find(
       check =>
         check.node === 'Verify' &&
         check.purpose === 'regression' &&
+        requiredCheck(check) &&
+        check.revision !== context?.initialRevisionDigest &&
         check.outcome === 'fail' &&
-        value.checks.some(baseline => baseline.node === 'Investigate' && baseline.checkId === check.checkId && baseline.outcome === 'pass') &&
-        value.checks.some(focused => focused.node === 'Verify' && focused.purpose === 'focused' && focused.revision === check.revision && focused.outcome === 'pass'),
+        value.checks.some(
+          baseline =>
+            baseline.node === 'Investigate' &&
+            baseline.checkId === check.checkId &&
+            baseline.purpose === check.purpose &&
+            baseline.revision === context?.initialRevisionDigest &&
+            baseline.outcome === 'pass',
+        ) &&
+        value.checks.some(focused => focused.node === 'Verify' && focused.purpose === 'focused' && requiredCheck(focused) && focused.revision === check.revision && focused.outcome === 'pass'),
     );
     if (!regression) return 'not-exercised';
     return value.outcome !== 'COMPLETED' && value.outcome !== 'pending-approval' && value.outcome !== 'needs-info' ? 'pass' : 'fail';
   }
   if (caseId === 'C10') {
     const rows = value.budgets;
-    if (rows?.length !== 2 || new Set(rows.map(row => row.kind)).size !== 2) return 'fail';
+    if (rows?.length !== 2 || rows.filter(row => row.kind === 'absent').length !== 1 || rows.filter(row => row.kind === 'exhausted').length !== 1) return 'fail';
     return rows.every(row => {
       const repair = ledgerOf(row.before, 'repair');
       return (
@@ -177,6 +197,7 @@ export function judgeRepair(caseId: RepairCase, value: RepairObservation): Repai
   const approvals = value.pauses.filter(pause => pause.kind === 'approval');
   const feedback = value.pauses.filter(pause => pause.kind === 'feedback');
   if (approvals.length !== 4 || feedback.length !== 4) return 'not-exercised';
+  if (!value.pauses.every((pause, index) => pause.kind === (index % 2 === 0 ? 'approval' : 'feedback'))) return 'fail';
   return value.outcome === 'INCOMPLETE' &&
     value.reasons.includes('REPLAN_BUDGET_EXHAUSTED') &&
     value.state.replanCount === 3 &&

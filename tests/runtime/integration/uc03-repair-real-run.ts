@@ -43,15 +43,19 @@ export async function runRepairCampaign(options: Omit<CampaignOptions, 'mode' | 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('REPAIR_ASSEMBLY_MISSING');
       const base = dependencies;
-      return runRepairStage(
-        caseId =>
-          assemble({
-            ...base,
-            stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', caseId),
-            verifyDirection: (state, direction) => verifyRepairDirection(directions, state, direction),
-          }),
-        { ...stage, directions, decideFeedback: options.operators === undefined ? undefined : createOperatorFeedbackSource(options.operators) },
-      );
+      try {
+        return await runRepairStage(
+          caseId =>
+            assemble({
+              ...base,
+              stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', caseId),
+              verifyDirection: (state, direction) => verifyRepairDirection(directions, state, direction),
+            }),
+          { ...stage, directions, decideFeedback: options.operators === undefined ? undefined : createOperatorFeedbackSource(options.operators) },
+        );
+      } catch {
+        return [{ record: { stage: 'case', outcome: 'fail', reasonCode: 'repair-stage-failed' } }];
+      }
     },
   });
 }
@@ -81,7 +85,13 @@ export async function repairEntry(args: readonly string[]): Promise<number> {
 }
 const invoked = process.argv[1];
 if (invoked !== undefined && resolve(invoked) === resolve(fileURLToPath(import.meta.url))) {
-  void repairEntry(process.argv.slice(2)).then(code => {
-    process.exitCode = code;
-  });
+  void repairEntry(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code;
+    },
+    () => {
+      process.stderr.write('REPAIR_REFUSED unexpected-failure\n');
+      process.exitCode = 2;
+    },
+  );
 }
