@@ -2,7 +2,8 @@
 import { validateQuestionAbsenceReceipt } from '../../src/contracts/questions/validation.ts';
 import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
 import { sameBinding } from '../../src/questions/retrieval-admission.ts';
-import { GOLDEN_V1_INVENTORY_ID, type GoldenRetrievalCase, type GoldenRetrievalInventory, type GoldenScenarioGroup } from './recall-golden-cases.ts';
+import type { GOLDEN_V1_INVENTORY_ID, GoldenRetrievalCase, GoldenRetrievalInventory, GoldenScenarioGroup } from './recall-golden-cases.ts';
+import type { GOLDEN_V2_INVENTORY_ID, GoldenRetrievalV2Inventory } from './recall-golden-v2-cases.ts';
 import { toV1BenchmarkCase } from './recall-v2.ts';
 import type { RetrievalCorpusRevision, RetrievalEmbeddingProfileSpec, RetrievalGoldMatchDetail, RetrievalPassageTokenCounter } from './recall-types.ts';
 import { RECALL_THRESHOLD, refreshMatches, requireCheck, validateEmbeddingSpec, validateRefreshEvidence, verifyRankedChunks } from './recall-validation.ts';
@@ -50,7 +51,7 @@ export interface GoldenTop1ScoreSeparation {
 }
 
 export interface GoldenEvaluationSummary {
-  readonly inventoryId: typeof GOLDEN_V1_INVENTORY_ID;
+  readonly inventoryId: typeof GOLDEN_V1_INVENTORY_ID | typeof GOLDEN_V2_INVENTORY_ID;
   readonly inventoryDigest: string;
   readonly embeddingProfile: RetrievalEmbeddingProfileSpec;
   readonly positiveCount: number;
@@ -191,7 +192,7 @@ function scoreUnanswerableCase(caseDef: GoldenRetrievalCase, observation: Questi
 
 /** Scores all 20 Golden Dataset cases for a given repetition with strict admission, post-edit refresh, and score-separation metrics. */
 export function evaluateRetrievalGoldenSuite(input: {
-  readonly inventory: GoldenRetrievalInventory;
+  readonly inventory: GoldenRetrievalInventory | GoldenRetrievalV2Inventory;
   readonly profile: QuestionEvaluationProfileV1;
   readonly embeddingProfile: RetrievalEmbeddingProfileSpec;
   readonly reports: readonly QuestionEvaluationReportV1[];
@@ -330,7 +331,7 @@ export function evaluateRetrievalGoldenSuite(input: {
   const unanswerablePassCount = unanswerableScores.filter(s => s.accepted).length;
 
   return freezeQuestionEvaluation({
-    inventoryId: GOLDEN_V1_INVENTORY_ID,
+    inventoryId: input.inventory.inventoryId,
     inventoryDigest: input.inventory.inventoryDigest,
     embeddingProfile: checkedEmbedding,
     positiveCount: positiveScores.length,
