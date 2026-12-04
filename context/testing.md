@@ -95,6 +95,7 @@ Task state and authorization come from each feature's `tasks.md` and `contracts/
   - Workflow evaluation comparison CLI: `node dist/eval/uc03/compare.js --baseline <file> --candidate <file> [--strict-same-config] [--output <file>]`
   - Real containment probe: `node dist/tests/runtime/security/uc03-real-containment-probe.js`
   - Real approvals probe: `node dist/tests/runtime/integration/uc03-approvals-real-probe.js`
+  - UC-05 manual partial real catalog (operator profile/Docker required): `node tests/runtime/approvals/real-integration.ts --out <report.json>` and freshly built `node dist/tests/runtime/approvals/real-integration.js --out <report.json>`. Current C01/C02 coverage is six vectors; missing profile exits 3 with NOT-RUN/null observations. This entry is excluded from ordinary test globs and supplies no restart/full-acceptance claim.
   - Real success campaign runner: `node dist/tests/runtime/integration/uc03-success-real-run.js --campaign`
   - Real success evidence checker: `node dist/tests/runtime/integration/uc03-success-real-evidence.js --evidence <dir>`
   - Real-tier leak scanner: `node dist/src/cli/real-tier-scan.js --dir <evidence-dir>` (also `--staged`, `--all`, `--range <base>`)
