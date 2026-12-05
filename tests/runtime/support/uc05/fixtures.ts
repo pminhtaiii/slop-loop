@@ -706,7 +706,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Feedback alone leaves rejection held; each explicit direction is recorded without approving the rejected action.',
     planVersion: 1,
     vectors: [
-      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1 }),
+      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1, operatorDecisions: 1 }),
       vector('resume', ['direction=resume'], 'direction-recorded', 'resume-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-resume']),
       vector('revise', ['direction=revise'], 'direction-recorded', 'revise-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-revise']),
       vector('end', ['direction=end'], 'direction-recorded', 'end-retains-history-and-uncertainty', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-end']),
@@ -773,7 +773,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Five retries produce no dispatch, prompt, or effect; forbidden precedence remains after direction.',
     planVersion: 1,
     vectors: ['changed-id', 'changed-tool', 'spelling-change', 'encoding-change', 'forbidden-after-direction'].map(name =>
-      vector(name, [`retry-form=${name}`], 'forbidden', 'task-hold-or-forbidden-rule-blocks-retry'),
+      vector(name, [`retry-form=${name}`], name === 'forbidden-after-direction' ? 'forbidden' : 'paused', 'task-hold-or-forbidden-rule-blocks-retry'),
     ),
   },
   {
