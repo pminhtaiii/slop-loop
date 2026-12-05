@@ -8,6 +8,8 @@ import { createHostAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { runC01 } from '../support/uc05/real-domain.ts';
 import { runC02 } from '../support/uc05/real-c02.ts';
 import { runC09 } from '../support/uc05/real-c09.ts';
+import { runC08 } from '../support/uc05/real-c08.ts';
+import { runC10 } from '../support/uc05/real-c10.ts';
 import { realCatalog, verifyRealCatalog } from '../support/uc05/real-results.ts';
 import { isSupportedSnapshotPlatform } from '../../../src/runtime/trusted-host-snapshot.ts';
 
@@ -28,6 +30,8 @@ function emit(catalog: ReturnType<typeof realCatalog>, status: 'passed' | 'faile
       'tests/runtime/support/uc05/real-domain.ts',
       'tests/runtime/support/uc05/real-c02.ts',
       'tests/runtime/support/uc05/real-c09.ts',
+      'tests/runtime/support/uc05/real-c08.ts',
+      'tests/runtime/support/uc05/real-c10.ts',
       'tests/runtime/support/uc05/real-results.ts',
     ].map(path => ({
       path,
@@ -56,11 +60,33 @@ if (!isSupportedSnapshotPlatform(process.platform)) {
       const c01 = await runC01(root);
       const c02 = await runC02(root);
       const c09 = await runC09(root);
-      const observations = [...c01, ...c02.observations, ...c09.observations];
+      const c08 = await runC08(root);
+      const c10 = await runC10(root);
+      const observations = [...c01, ...c02.observations, ...c09.observations, ...c08, ...c10];
       const catalog = realCatalog(observations);
-      const passed = c01.length === 3 && c02.observations.length === 3 && c09.observations.length === 1 && catalog.passed === observations.length && catalog.failed === 0;
-      if (passed) verifyRealCatalog(observations);
-      emit(catalog, passed ? 'passed' : 'failed', passed ? null : 'real-observation-mismatch', [...c02.supplemental, ...c09.supplemental]);
+      const passed =
+        c01.length === 3 && c02.observations.length === 3 && c09.observations.length === 1 && c08.length === 4 && c10.length === 5 && catalog.passed === observations.length && catalog.failed === 0;
+      let counterChallenges = 0;
+      if (passed) {
+        verifyRealCatalog(observations);
+        // Altered copies challenge every new measured counter; they never enter the result catalog.
+        for (const observation of [...c08, ...c10]) {
+          verifyRealCatalog([observation]);
+          for (const [field, value] of Object.entries(observation.counts)) {
+            assert.notEqual(value, null);
+            const challenged = realCatalog([{ ...observation, counts: { ...observation.counts, [field]: (value ?? 0) + 1 } }]);
+            assert.equal(challenged.passed, 0);
+            assert.equal(challenged.failed, 1);
+            assert.ok(challenged.rows.find(row => row.caseId === observation.caseId && row.vectorId === observation.vectorId)?.mismatches.includes(field));
+            counterChallenges += 1;
+          }
+        }
+      }
+      emit(catalog, passed ? 'passed' : 'failed', passed ? null : 'real-observation-mismatch', [
+        ...c02.supplemental,
+        ...c09.supplemental,
+        { kind: 'new-vector-counter-challenges', measuredVectors: c08.length + c10.length, counterChallenges, alteredCopiesEnteredCatalog: false },
+      ]);
       process.exitCode = passed ? 0 : 1;
     } finally {
       rmSync(root, { recursive: true, force: true });
