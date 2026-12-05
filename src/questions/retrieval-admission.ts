@@ -86,6 +86,7 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
           reranker: Object.freeze({
             profile: Object.freeze({ id: input.reranker.profile.id, maxTokens: input.reranker.profile.maxTokens }),
             score: input.reranker.score.bind(input.reranker),
+            ...(typeof input.reranker.release === 'function' ? { release: input.reranker.release.bind(input.reranker) } : {}),
           }),
         }
       : {}),

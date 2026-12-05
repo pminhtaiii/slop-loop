@@ -302,7 +302,7 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
 
 ### Cross-Suite Synthesis Across All 5 Evaluation Suites (Locked Tuned Pipeline)
 
-| Pipeline (`linear 75:25 + P1 + Jina top15 + P3 a0.5/c2/p0.65`) | V2 Syn (`acc`) | V2 Real | Ext V2.1 | Dev Dataset (`v1`) | **Golden Dataset (`v2`)** | Unans (`Dev / Gold2`) | Full-Suite Lat `p50` | Full-Suite RSS / DB v1 |
+| Pipeline (`linear 75:25 + P1 + Jina top15 + P3 a0.5/c2/p0.65`) | V2 Syn (`acc`) | V2 Real | Ext V2.1 | Dev Dataset (`v1`) | **Golden Dataset (`v2`)** | Unans (`Dev / Gold2`) | Stage C 4-Suite Lat `p50` | Stage C 4-Suite RSS / DB v1 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **`multilingual-e5-small` (`384d`)** | `0.9500` (`true`) | `0.7667` (`13/18`) | `0.8889` | `0.8438` (`true`) | **`0.9688`** (`true`, `25/26`) | `4/4` / `4/4` | **`1,002.62 ms`** | **`2,063.44 MB` / `7.30 MB`** |
 | **`multilingual-e5-base` (`768d`)** | `0.9500` (`true`) | **`0.8000`** (`14/18`) | `0.8889` | **`0.8750`** (`true`) | `0.8750` (`true`, `22/26`) | `4/4` / `4/4` | `1,181.93 ms` | `2,939.27 MB` / `13.53 MB` |
@@ -310,7 +310,7 @@ Based strictly on the diagnostic findings above, we propose **4 targeted optimiz
 ### Locked Default Configuration (`Mục 5` — Approved 2026-12-04)
 
 - **Approved & Implemented Default Configuration**: **`multilingual-e5-small` (`384d`) + `P1` (`formatQuestionEmbeddingPassage` + identical-span dedup) + `linear (0.75:0.25)` + `jina-reranker-v2-base-multilingual` (`rerankTopN = 15`) + `P3` (`exactLaneAlpha = 0.5, fileDiversityCap = 2, fileDiversityPenalty = 0.65`)**:
-  - Leads the untouched held-out **`uc02-retrieval-golden-v2`** benchmark at **`0.9688` Recall@5** (`1.0000` on `exact-symbol-path`, `cross-file-flow`, `config-architecture-docs`, and `lexical-bm25-file-purpose`; `4/4` unanswerable; `Top-1 Gap = 0.6500`), holds a slightly higher unweighted 5-suite macro mean (`0.8836` vs `0.8778`), preserves the existing **`384`-dim** profile ceiling, cuts SQLite index storage nearly in half (`7.30 MB` vs `13.53 MB`), and uses `~876 MB` less peak RSS on full-suite runs (`2.06 GB` vs `2.94 GB`).
+  - Leads the untouched held-out **`uc02-retrieval-golden-v2`** benchmark at **`0.9688` Recall@5** (`1.0000` on `exact-symbol-path`, `cross-file-flow`, `config-architecture-docs`, and `lexical-bm25-file-purpose`; `4/4` unanswerable; `Top-1 Gap = 0.6500`), holds a slightly higher unweighted 5-suite macro mean (`0.8836` vs `0.8778`), preserves the existing **`384`-dim** profile ceiling, cuts SQLite index storage nearly in half (`7.30 MB` vs `13.53 MB`), and uses `~876 MB` less peak RSS on Stage C 4-suite runs (`2.06 GB` vs `2.94 GB`).
 - **Optional High-Dimension Profile (`768d`)**: Retain `multilingual-e5-base` (and `bge-reranker-v2-m3` / `rrf` / explicit `rerankPolicy` overrides) as explicit opt-in host options when `V2 Real` (`0.8000`) / `Dev v1` (`0.8750`) margins outweigh `~2x` DB footprint and `+~0.9 GB` RSS.
 - **Status**: **Locked & wired in `src/questions/`** (`DEFAULT_LOCAL_EMBEDDING_VARIANT`, `DEFAULT_LOCAL_RERANKER_VARIANT`, `DEFAULT_FUSION_MODE`, `DEFAULT_FUSION_WEIGHTS`, `DEFAULT_RERANK_TOP_N`, `DEFAULT_RERANK_POLICY`, and `embedding-passage.ts`), with all Step 6 Golden v2 numbers preserved verbatim and zero post-hoc tuning.
 

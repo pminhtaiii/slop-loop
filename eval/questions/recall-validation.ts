@@ -93,7 +93,12 @@ function extractNormalizedExcerpt(content: string, startLine: number, endLine: n
   return { excerpt, bytes: Buffer.byteLength(excerpt, 'utf8') };
 }
 
-function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>, countTokens?: RetrievalPassageTokenCounter): QuestionGoldSpanV1 {
+export function validateGoldSpan(
+  input: unknown,
+  embeddingMaxTokens: number,
+  corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
+  countTokens?: RetrievalPassageTokenCounter,
+): QuestionGoldSpanV1 {
   const record = evaluationRecord(input, ['revisionDigest', 'path', 'fileDigest', 'startLine', 'endLine', 'requiredForFamily']);
   const revisionDigest = validateDigestValue(record['revisionDigest']);
   const path = record['path'];

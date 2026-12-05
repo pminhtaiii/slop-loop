@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { QuestionRetrievalResultV1, SpanResultV1 } from '../../../src/contracts/questions/contracts.ts';
+import type { QuestionIndexedChunkV1, QuestionRetrievalResultV1, SpanResultV1 } from '../../../src/contracts/questions/contracts.ts';
 import { computeFileDigest, containsProtectedContent } from '../../../src/foundation/docker-workspace-policy.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { buildQuestionChunks } from '../../../src/questions/chunks.ts';
@@ -165,6 +165,7 @@ async function emitChunksForSnapshot(snapshot: RetrievalBenchmarkCorpusSnapshot)
   );
   const binding = { repositoryId: snapshot.repositoryId, workspaceId: 'ws', revisionDigest: snapshot.revisionDigest, policyDigest: computeFileDigest('p') };
   const byPath = new Map<string, readonly { startLine: number; endLine: number }[]>();
+  const metadata: QuestionIndexedChunkV1[] = [];
   for (const [path, file] of snapshot.files.entries()) {
     const fileLines = file.content.replace(/\r\n/gu, '\n').split('\n');
     if (fileLines.length > 0 && fileLines[fileLines.length - 1] === '') fileLines.pop();
@@ -210,8 +211,9 @@ async function emitChunksForSnapshot(snapshot: RetrievalBenchmarkCorpusSnapshot)
       path,
       built.chunks.map(c => ({ startLine: c.metadata.startLine, endLine: c.metadata.endLine })),
     );
+    metadata.push(...built.chunks.map(c => c.metadata));
   }
-  return byPath;
+  return { byPath, metadata };
 }
 
 test('Golden Dataset v2 locks 20 independent bilingual cases, true cross-file flows, Lane-5 BM25 lexical queries, and evaluates cleanly', async () => {
@@ -260,44 +262,99 @@ test('Golden Dataset v2 locks 20 independent bilingual cases, true cross-file fl
       assert.ok(distinctFiles.size >= 2, `${c.caseId} must span >= 2 distinct files`);
     }
 
-    // #12 (g2-lex-01) and #13 (g2-lex-02) bypass exact lanes 1-4 and preserve all BM25 tokens <= 24
+    // Emit all chunks for v1 and v2Golden first so symbol checks inspect full corpus metadata
+    const chunksV1 = await emitChunksForSnapshot(goldenPair.v1);
+    const chunksV2 = await emitChunksForSnapshot(goldenPair.v2);
+
+    // #12 (g2-lex-01) and #13 (g2-lex-02) bypass exact lanes 1-4 against all fixture chunks and keep exact BM25 token normalization
     const repoPaths = [...goldenPair.v1.files.keys()];
-    const evalDigest = goldenPair.v1.files.get('evaluation/evaluate.py')?.originalByteDigest ?? computeFileDigest('eval');
-    const lexMeta = ['first_failure_location', 'count_constraint_violations', 'has_clear_trace', 'count_tool_calls'].map((sym, idx) => ({
-      schemaVersion: 'question-retrieval/1' as const,
-      chunkId: computeFileDigest(`sym:${sym}`),
-      path: 'evaluation/evaluate.py',
-      fileType: 'python-source' as const,
-      kind: 'definition' as const,
-      symbolName: sym,
-      qualifiedSymbolName: sym,
-      startLine: 225 + idx * 20,
-      endLine: 240 + idx * 20,
-      originalByteDigest: evalDigest,
-      excerptDigest: computeFileDigest(sym),
-      normalizedByteLength: 64,
-      vectorId: computeFileDigest(`vec:${sym}`),
-      definition: { definitionId: computeFileDigest(`def:${sym}`), qualifiedName: sym, startLine: 225 + idx * 20, endLine: 240 + idx * 20, partOrder: 1 },
-    }));
+    const expectedLexTokens = {
+      'g2-lex-01': [
+        'where',
+        'trace',
+        'observation',
+        'entries',
+        'scanned',
+        'to',
+        'format',
+        'earliest',
+        'non',
+        'success',
+        'plan',
+        'number',
+        'step',
+        'failure',
+        'string',
+        'tally',
+        'constraint',
+        'violation',
+        'occurrences',
+      ],
+      'g2-lex-02': [
+        'chỗ',
+        'nào',
+        'kiểm',
+        'tra',
+        'khóa',
+        'step',
+        'action',
+        'args',
+        'observation',
+        'plan',
+        'number',
+        'của',
+        'hybrid',
+        'và',
+        'cộng',
+        'replan',
+        'count',
+        'cho',
+        'nhánh',
+        'này',
+        'thay',
+        'vì',
+        'then',
+        'execute',
+      ],
+    } as const;
     for (const lexId of ['g2-lex-01', 'g2-lex-02'] as const) {
       const lexCase = goldenV2.cases.find(c => c.caseId === lexId);
       assert.ok(lexCase);
-      const syms = await recognizeQuestionSymbols(lexCase.query, lexMeta, control());
+      const syms = await recognizeQuestionSymbols(lexCase.query, chunksV1.metadata, control());
       assert.equal(syms.status, 'ok');
       if (syms.status !== 'ok') throw new Error('Expected ok symbols');
       assert.equal(syms.simple.size, 0);
       assert.equal(syms.qualified.size, 0);
       assert.equal(recognizeQuestionPaths(lexCase.query, repoPaths).size, 0);
-      const tokens = extractLexicalQueryTokens(lexCase.query);
-      assert.ok(tokens.length > 0 && tokens.length <= 24);
+      assert.deepEqual(extractLexicalQueryTokens(lexCase.query), expectedLexTokens[lexId]);
     }
+    // Control check: an external definition named `replan_count` outside evaluation/evaluate.py is detected cleanly
+    const g2Lex02 = goldenV2.cases.find(c => c.caseId === 'g2-lex-02');
+    const sampleChunk = chunksV1.metadata[0];
+    assert.ok(g2Lex02 && sampleChunk);
+    const controlSyms = await recognizeQuestionSymbols(
+      g2Lex02.query,
+      [
+        ...chunksV1.metadata,
+        {
+          ...sampleChunk,
+          chunkId: computeFileDigest('ctrl:replan_count'),
+          path: 'flight_agent/hybrid_agent.py',
+          kind: 'definition',
+          symbolName: 'replan_count',
+          qualifiedSymbolName: 'replan_count',
+          definition: { definitionId: computeFileDigest('ctrl:def:replan_count'), qualifiedName: 'replan_count', startLine: 1, endLine: 2, partOrder: 0 },
+        },
+      ],
+      control(),
+    );
+    assert.equal(controlSyms.status, 'ok');
+    assert.ok(controlSyms.status === 'ok' && controlSyms.simple.has('replan_count'));
 
     // Every gold span fits inside a single chunk on v1 / v2Golden
-    const chunksV1 = await emitChunksForSnapshot(goldenPair.v1);
-    const chunksV2 = await emitChunksForSnapshot(goldenPair.v2);
     for (const c of goldenV2.cases) {
       if (c.goldenGroup === 'unanswerable') continue;
-      const map = c.postEdit ? chunksV2 : chunksV1;
+      const map = c.postEdit ? chunksV2.byPath : chunksV1.byPath;
       for (const g of c.goldSpans) {
         const ranges = map.get(g.path) ?? [];
         assert.ok(

@@ -130,6 +130,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
         const bounded = {
           signal: AbortSignal.any([control.signal, context.signal, lifecycle.signal]),
           deadlineEpochMs: Math.floor(Math.min(control.deadlineEpochMs, Date.now() + context.remainingMs, Date.now() + checked.value.limits.maxRetrievalDeadlineMs)),
+          ...(control.work ? { work: control.work } : {}),
         };
         return withRetrievalControl(
           bounded,

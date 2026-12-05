@@ -144,7 +144,7 @@ function makeHarness(
       options.onReadSpan?.();
       const rawExcerpt = excerptByKey.get(`${req.path}:${req.startLine}:${req.endLine}`);
       if (rawExcerpt === undefined) return { status: 'invalid' as const, reasonCode: 'out-of-range' as const };
-      const excerpt = options.tamperExcerptPath === req.path ? rawExcerpt + '\n# tampered' : rawExcerpt;
+      const excerpt = options.tamperExcerptPath === req.path ? (rawExcerpt.startsWith('#') ? 'X' : '#') + rawExcerpt.slice(1) : rawExcerpt;
       return {
         status: 'ok' as const,
         span: {
@@ -372,7 +372,11 @@ test('createQuestionInvestigation forwards searchLexical, fusionWeights, and rer
   const docB = { row: makeSpanRow('b_lex_target.py', 1, 1, 'def b_lex(): return 42', [0.7, Math.sqrt(1 - 0.7 * 0.7)]), excerpt: 'def b_lex(): return 42' };
   let lexicalCalls = 0;
   let readCalls = 0;
-  const reranker = createControlledQuestionReranker({ id: 'ce-graph/1', maxTokens: 1024 }, (_q, cands) => cands.map(c => (c.text.includes('return 42') ? 5 : -1)));
+  const stage1Order: string[] = [];
+  const reranker = createControlledQuestionReranker({ id: 'ce-graph/1', maxTokens: 1024 }, (_q, cands) => {
+    stage1Order.push(...cands.map(c => c.chunkId));
+    return cands.map(c => (c.text.includes('return 42') ? 5 : -1));
+  });
   const h = makeHarness([docA, docB], {
     lexical: { status: 'ok', matches: [{ chunkId: docB.row.metadata.chunkId, bm25: -1.0 }] },
     onSearchLexical: () => {
@@ -423,6 +427,8 @@ test('createQuestionInvestigation forwards searchLexical, fusionWeights, and rer
   const run = await graph.value.run('How does retry backoff work?', control());
   assert.equal(run.result.kind, 'answered');
   assert.equal(lexicalCalls, 1);
+  // Under forwarded fusionWeights {0.7, 0.3}, docB (0.7*0.7 + 0.3*0.5 = 0.64) enters Stage 2 ahead of docA (0.7*0.88 = 0.616).
+  assert.equal(stage1Order[0], docB.row.metadata.chunkId);
   // 2 Stage 2 rerank reads + 2 source.admit reads + 2 evidenceRegistry reads = 6 readSpan calls
   assert.equal(readCalls, 6);
   assert.equal(run.retrieval?.status, 'complete');
@@ -803,4 +809,117 @@ test('omitting rerankPolicy applies locked Mục 5 defaults (0.5 / cap 2 / penal
     optOutRes.ranked.map(r => `${r.path}:${r.startLine}`),
     ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'same.py:20', 'other.py:1'],
   );
+});
+
+test('Stage 2 excludes over-limit spans, enforces control.work, checks deadlineEpochMs, validates score arrays, and supports release', async () => {
+  const longText = Array.from({ length: 12 }, (_, i) => `line_${i} = ${i}`).join('\n');
+  const shortText = 'def short_ok(): return 1';
+  const overLimit = { row: makeSpanRow('oversized.py', 1, 12, longText, [0.95, Math.sqrt(1 - 0.9025)]), excerpt: longText };
+  const validDoc = { row: makeSpanRow('valid_short.py', 1, 1, shortText, [0.8, 0.6]), excerpt: shortText };
+
+  let released = false;
+  let scoredIds: string[] = [];
+  const reranker = createControlledQuestionReranker(
+    { id: 'ce-guard/1', maxTokens: 1024 },
+    (_q, cands) => {
+      scoredIds = cands.map(c => c.chunkId);
+      return cands.map(() => 2);
+    },
+    () => {
+      released = true;
+    },
+  );
+  await reranker.release?.();
+  assert.equal(released, true);
+
+  // Tight repositoryLimits.maxSpanLines (5 < 12) excludes oversized.py instead of marking query stale
+  const hPartial = makeHarness([overLimit, validDoc]);
+  const tightLimits = { ...profile.repository, maxSpanLines: 5 };
+  const partialRetrieval = createQuestionRetrieval({
+    identity: hPartial.identity,
+    snapshot: hPartial.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: hPartial.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: tightLimits,
+    index: hPartial.index,
+    embedding: hPartial.embedding,
+    budget: hPartial.budget,
+    repository: hPartial.repository,
+    reranker,
+    rerankTopN: 10,
+  });
+  const partialRes = await partialRetrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: hPartial.identity, generationId: 'gen-rerank', queryText: 'short_ok helper', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(partialRes.status, 'complete');
+  assert.deepEqual(scoredIds, [validDoc.row.metadata.chunkId]);
+
+  // If all candidates exceed maxSpanLines, Stage 1 top-5 is returned without calling reranker
+  scoredIds = [];
+  const hAllOver = makeHarness([overLimit]);
+  const allOverRetrieval = createQuestionRetrieval({
+    identity: hAllOver.identity,
+    snapshot: hAllOver.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: hAllOver.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: tightLimits,
+    index: hAllOver.index,
+    embedding: hAllOver.embedding,
+    budget: hAllOver.budget,
+    repository: hAllOver.repository,
+    reranker,
+    rerankTopN: 10,
+  });
+  const allOverRes = await allOverRetrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: hAllOver.identity, generationId: 'gen-rerank', queryText: 'line_0 logic', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(allOverRes.status, 'complete');
+  assert.deepEqual(scoredIds, []);
+  assert.equal(allOverRes.ranked[0]?.path, 'oversized.py');
+
+  // Exhausted control.work stops Stage 2 reads cleanly with zero toolCalls charge
+  const hWork = makeHarness([validDoc], { reranker, rerankTopN: 5 });
+  const exhaustedWorkRes = await hWork.retrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: hWork.identity, generationId: 'gen-rerank', queryText: 'short ok', limits: profile.retrieval },
+    {
+      signal: new AbortController().signal,
+      deadlineEpochMs: Date.now() + 10_000,
+      work: {
+        remaining: key => (key === 'scannedFiles' ? 0 : 10_000),
+        charge: () => true,
+      },
+    },
+  );
+  assert.equal(exhaustedWorkRes.status, 'exhausted');
+  assert.equal(exhaustedWorkRes.reasonCode, 'scan-limit');
+  assert.equal(hWork.budget.snapshot().consumed.toolCalls, 0);
+
+  // Deadline value propagation refuses expired deadlines before dispatching scorer
+  let scorerInvoked = false;
+  const deadlinePort = createControlledQuestionReranker({ id: 'ce-dl/1', maxTokens: 512 }, () => {
+    scorerInvoked = true;
+    return [1];
+  });
+  const dlRes = await deadlinePort.score('query', [{ chunkId: 'c1', text: 'txt' }], undefined, Date.now() - 10);
+  assert.equal(dlRes.status, 'cancelled');
+  assert.equal(scorerInvoked, false);
+
+  // Non-array scored.scores fails closed as invalid-request inside Stage 2 reranking
+  const badScoresPort = {
+    profile: { id: 'bad-shape/1', maxTokens: 512 },
+    async score() {
+      return { status: 'ok' as const, scores: null as unknown as readonly number[] };
+    },
+  };
+  const hBadShape = makeHarness([validDoc], { reranker: badScoresPort as ReturnType<typeof createControlledQuestionReranker>, rerankTopN: 5 });
+  const badShapeRes = await hBadShape.retrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: hBadShape.identity, generationId: 'gen-rerank', queryText: 'short ok', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(badShapeRes.status, 'invalid');
+  assert.equal(badShapeRes.reasonCode, 'invalid-request');
 });

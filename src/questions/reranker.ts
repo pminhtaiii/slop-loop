@@ -16,7 +16,8 @@ export type QuestionRerankerResult = { readonly status: 'ok'; readonly scores: r
 
 export interface QuestionRerankerPort {
   readonly profile: QuestionRerankerProfile;
-  score(query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal): Promise<QuestionRerankerResult>;
+  score(query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal, deadlineEpochMs?: number): Promise<QuestionRerankerResult>;
+  release?(): Promise<void>;
 }
 
 /** Numerically stable logistic sigmoid mapping raw cross-encoder logits to [0, 1]. */
@@ -39,27 +40,32 @@ function validInputs(query: string, candidates: readonly QuestionRerankerCandida
   return candidates.every(candidate => candidate && typeof candidate.chunkId === 'string' && candidate.chunkId.length > 0 && typeof candidate.text === 'string' && candidate.text.isWellFormed());
 }
 
-/** Wraps a deterministic or ONNX logit scorer with strict validation, abort checks, and sigmoid normalization. */
+/** Wraps a deterministic or ONNX logit scorer with strict validation, abort/deadline checks, optional release, and sigmoid normalization. */
 export function createControlledQuestionReranker(
   profile: QuestionRerankerProfile,
-  scorer: (query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal) => readonly number[] | Promise<readonly number[]>,
+  scorer: (query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal, deadlineEpochMs?: number) => readonly number[] | Promise<readonly number[]>,
+  onRelease?: () => Promise<void> | void,
 ): QuestionRerankerPort {
   const pinned = validProfile(profile);
   return Object.freeze({
     profile: pinned,
-    async score(query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal): Promise<QuestionRerankerResult> {
-      if (signal?.aborted) return { status: 'cancelled' };
+    async score(query: string, candidates: readonly QuestionRerankerCandidate[], signal?: AbortSignal, deadlineEpochMs?: number): Promise<QuestionRerankerResult> {
+      if (deadlineEpochMs !== undefined && !Number.isFinite(deadlineEpochMs)) return { status: 'invalid' };
+      if (signal?.aborted || (deadlineEpochMs !== undefined && Date.now() >= deadlineEpochMs)) return { status: 'cancelled' };
       if (!validInputs(query, candidates)) return { status: 'invalid' };
       try {
-        const raw = await scorer(query, candidates, signal);
-        if (signal?.aborted) return { status: 'cancelled' };
+        const raw = await scorer(query, candidates, signal, deadlineEpochMs);
+        if (signal?.aborted || (deadlineEpochMs !== undefined && Date.now() >= deadlineEpochMs)) return { status: 'cancelled' };
         if (!Array.isArray(raw) || raw.length !== candidates.length || raw.some(value => typeof value !== 'number' || !Number.isFinite(value))) {
           return { status: 'invalid' };
         }
         return { status: 'ok', scores: Object.freeze(raw.map(sigmoidScore)) };
       } catch {
-        return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
+        return { status: signal?.aborted || (deadlineEpochMs !== undefined && Date.now() >= deadlineEpochMs) ? 'cancelled' : 'unavailable' };
       }
+    },
+    async release(): Promise<void> {
+      await onRelease?.();
     },
   });
 }
@@ -107,30 +113,36 @@ export async function loadLocalQuestionReranker(
   const model = await InferenceSession.create(weights, { executionProviders: ['cpu'] });
   const needsTokenTypeIds = model.inputNames.includes('token_type_ids');
 
-  return createControlledQuestionReranker({ id: `${variant}/q8/cross-encoder/1:${artifactDigest}`, maxTokens: spec.maxTokens }, async (query, candidates, signal) => {
-    const logits: number[] = [];
-    for (const candidate of candidates) {
-      if (signal?.aborted) throw new Error('Reranker aborted');
-      const encoded = tokenizer(query, {
-        text_pair: candidate.text,
-        add_special_tokens: true,
-        truncation: true,
-        max_length: spec.maxTokens,
-        padding: false,
-      });
-      const feeds: Record<string, InstanceType<typeof OrtTensor>> = {
-        input_ids: encoded.input_ids.ort_tensor,
-        attention_mask: encoded.attention_mask.ort_tensor,
-      };
-      if (needsTokenTypeIds) {
-        feeds['token_type_ids'] = new OrtTensor('int64', new BigInt64Array(encoded.input_ids.size), encoded.input_ids.dims);
+  return createControlledQuestionReranker(
+    { id: `${variant}/q8/cross-encoder/1:${artifactDigest}`, maxTokens: spec.maxTokens },
+    async (query, candidates, signal, deadlineEpochMs) => {
+      const expired = () => Boolean(signal?.aborted) || (deadlineEpochMs !== undefined && Date.now() >= deadlineEpochMs);
+      const logits: number[] = [];
+      for (const candidate of candidates) {
+        if (expired()) throw new Error('Reranker aborted');
+        const encoded = tokenizer(query, {
+          text_pair: candidate.text,
+          add_special_tokens: true,
+          truncation: true,
+          max_length: spec.maxTokens,
+          padding: false,
+        });
+        const feeds: Record<string, InstanceType<typeof OrtTensor>> = {
+          input_ids: encoded.input_ids.ort_tensor,
+          attention_mask: encoded.attention_mask.ort_tensor,
+        };
+        if (needsTokenTypeIds) {
+          feeds['token_type_ids'] = new OrtTensor('int64', new BigInt64Array(encoded.input_ids.size), encoded.input_ids.dims);
+        }
+        if (expired()) throw new Error('Reranker aborted');
+        const output = await model.run(feeds);
+        if (expired()) throw new Error('Reranker aborted');
+        const logit = extractScalarLogit(output);
+        if (logit === undefined) throw new Error('Invalid reranker model output tensor');
+        logits.push(logit);
       }
-      const output = await model.run(feeds);
-      if (signal?.aborted) throw new Error('Reranker aborted');
-      const logit = extractScalarLogit(output);
-      if (logit === undefined) throw new Error('Invalid reranker model output tensor');
-      logits.push(logit);
-    }
-    return logits;
-  });
+      return logits;
+    },
+    () => model.release(),
+  );
 }

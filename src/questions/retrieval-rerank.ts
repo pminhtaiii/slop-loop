@@ -83,12 +83,25 @@ export async function rerankQuestionCandidates(input: RerankQuestionCandidatesIn
   const policy = validateRerankPolicy(input.policy);
   if (!policy) return { status: 'invalid', reasonCode: 'invalid-request' };
   if (input.candidates.length === 0) return { status: 'ok', ranked: Object.freeze([]) };
+  const eligibleCandidates = input.candidates.filter(
+    candidate => candidate.endLine - candidate.startLine + 1 <= input.repositoryLimits.maxSpanLines && candidate.normalizedByteLength <= input.repositoryLimits.maxSpanBytes,
+  );
+  if (eligibleCandidates.length === 0) {
+    return {
+      status: 'ok',
+      ranked: Object.freeze(input.candidates.slice(0, 5).map((hit, i) => Object.freeze({ ...hit, rank: i + 1 }))),
+    };
+  }
   const rerankInputs: QuestionRerankerCandidate[] = [];
 
-  for (const candidate of input.candidates) {
+  for (const candidate of eligibleCandidates) {
     if (input.isClosed()) return { status: 'unavailable', reasonCode: 'store-unavailable' };
     const before = retrievalInterruption(input.control);
     if (before) return before;
+    const work = input.control.work;
+    if (work && (work.remaining('scannedFiles') < 1 || work.remaining('scannedBytes') < candidate.normalizedByteLength || work.remaining('returnedBytes') < candidate.normalizedByteLength)) {
+      return { status: 'exhausted', reasonCode: 'scan-limit' };
+    }
 
     const read = await input.repository.readSpan({ path: candidate.path, startLine: candidate.startLine, endLine: candidate.endLine }, input.control);
     const after = retrievalInterruption(input.control);
@@ -132,7 +145,11 @@ export async function rerankQuestionCandidates(input: RerankQuestionCandidatesIn
     });
   }
 
-  const scored = await input.reranker.score(input.queryText, rerankInputs, input.control.signal);
+  if (input.isClosed()) return { status: 'unavailable', reasonCode: 'store-unavailable' };
+  const beforeScore = retrievalInterruption(input.control);
+  if (beforeScore) return beforeScore;
+
+  const scored = await input.reranker.score(input.queryText, rerankInputs, input.control.signal, input.control.deadlineEpochMs);
   const afterScore = retrievalInterruption(input.control);
   if (afterScore) return afterScore;
   if (input.isClosed()) return { status: 'unavailable', reasonCode: 'store-unavailable' };
@@ -143,13 +160,13 @@ export async function rerankQuestionCandidates(input: RerankQuestionCandidatesIn
     return { status: 'unavailable', reasonCode: 'store-unavailable' };
   }
 
-  if (scored.scores.length !== input.candidates.length) {
+  if (!Array.isArray(scored.scores) || scored.scores.length !== eligibleCandidates.length) {
     return { status: 'invalid', reasonCode: 'invalid-request' };
   }
 
   const reranked: QuestionRankedChunkV1[] = [];
-  for (let i = 0; i < input.candidates.length; i++) {
-    const candidate = input.candidates[i];
+  for (let i = 0; i < eligibleCandidates.length; i++) {
+    const candidate = eligibleCandidates[i];
     const score = scored.scores[i];
     if (!candidate || typeof score !== 'number' || !Number.isFinite(score) || score < -1 || score > 1) {
       return { status: 'invalid', reasonCode: 'invalid-request' };

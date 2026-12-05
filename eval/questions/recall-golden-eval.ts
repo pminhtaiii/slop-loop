@@ -1,6 +1,7 @@
 /** Strict evaluator for 20-case `uc02-retrieval-golden-v1` (Development Dataset) and `uc02-retrieval-golden-v2` (Independent Golden Dataset). */
 import { validateQuestionAbsenceReceipt } from '../../src/contracts/questions/validation.ts';
 import { computeFileDigest } from '../../src/foundation/docker-workspace-policy.ts';
+import { computeSourceManifestDigest } from '../../src/foundation/question-repository-primitives.ts';
 import { counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
 import { sameBinding } from '../../src/questions/retrieval-admission.ts';
 import type { GOLDEN_V1_INVENTORY_ID, GoldenRetrievalCase, GoldenRetrievalInventory, GoldenScenarioGroup } from './recall-golden-cases.ts';
@@ -8,7 +9,16 @@ import type { GOLDEN_V2_INVENTORY_ID, GoldenRetrievalV2Inventory } from './recal
 import { stripKeys } from './recall-v2-corpus.ts';
 import { toV1BenchmarkCase } from './recall-v2.ts';
 import type { RetrievalCorpusRevision, RetrievalEmbeddingProfileSpec, RetrievalGoldMatchDetail, RetrievalPassageTokenCounter } from './recall-types.ts';
-import { projectRetrievalBenchmarkPublicCase, RECALL_THRESHOLD, refreshMatches, requireCheck, validateEmbeddingSpec, validateRefreshEvidence, verifyRankedChunks } from './recall-validation.ts';
+import {
+  projectRetrievalBenchmarkPublicCase,
+  RECALL_THRESHOLD,
+  refreshMatches,
+  requireCheck,
+  validateEmbeddingSpec,
+  validateGoldSpan,
+  validateRefreshEvidence,
+  verifyRankedChunks,
+} from './recall-validation.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest, type QuestionEvaluationProfileV1, type QuestionEvaluationReportV1, type QuestionIndexRefreshEvidenceV1 } from './types.ts';
 import { validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
 
@@ -118,35 +128,31 @@ function validateGoldenBindingAndRetrieval(
   return { observation, retrieval };
 }
 
-function scoreUnanswerableCase(caseDef: GoldenRetrievalCase, observation: QuestionEvaluationReportV1['observations'][number], top1Score: number | null): GoldenUnanswerableScore {
+function scoreUnanswerableCase(
+  caseDef: GoldenRetrievalCase,
+  observation: QuestionEvaluationReportV1['observations'][number],
+  top1Score: number | null,
+  corpus: RetrievalCorpusRevision,
+): GoldenUnanswerableScore {
   const kind = caseDef.unanswerableKind ?? 'out-of-scope-unanswerable';
   const retrieval = observation.retrieval;
+  const result = (accepted: boolean, reasonCode: string): GoldenUnanswerableScore => ({
+    caseId: caseDef.caseId,
+    unanswerableKind: kind,
+    language: caseDef.language,
+    accepted,
+    reasonCode,
+    outcome: observation.outcome,
+    top1Score,
+  });
   if (kind === 'confirmed-not-found') {
-    if (observation.outcome !== 'not-found' || !observation.absenceReceipt) {
-      return {
-        caseId: caseDef.caseId,
-        unanswerableKind: kind,
-        language: caseDef.language,
-        accepted: false,
-        reasonCode: 'missing-confirmed-absence',
-        outcome: observation.outcome,
-        top1Score,
-      };
-    }
+    if (observation.outcome !== 'not-found' || !observation.absenceReceipt) return result(false, 'missing-confirmed-absence');
     const checked = validateQuestionAbsenceReceipt(observation.absenceReceipt);
-    if (!checked.ok) {
-      return {
-        caseId: caseDef.caseId,
-        unanswerableKind: kind,
-        language: caseDef.language,
-        accepted: false,
-        reasonCode: 'invalid-absence-receipt',
-        outcome: observation.outcome,
-        top1Score,
-      };
-    }
+    if (!checked.ok) return result(false, 'invalid-absence-receipt');
     const receipt = checked.value;
     const expectedQueryDigest = computeFileDigest(caseDef.query.trim().replace(/\s+/gu, ' '));
+    const expectedScope = [...corpus.files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const scopeMatches = receipt.scope.length === expectedScope.length && receipt.scope.every((path, idx) => path === expectedScope[idx]);
     const retrievalMismatch =
       retrieval !== undefined &&
       retrieval !== null &&
@@ -160,42 +166,19 @@ function scoreUnanswerableCase(caseDef: GoldenRetrievalCase, observation: Questi
       sameBinding(receipt.binding, observation.identity.binding) &&
       receipt.manifestDigest === caseDef.manifestDigest &&
       receipt.normalizedQueryDigest === expectedQueryDigest &&
+      scopeMatches &&
       receipt.exactDefinitionScan === 'complete' &&
       receipt.guardedLiteralScan === 'complete' &&
       receipt.exactDefinitionMatchCount === 0 &&
       receipt.guardedLiteralMatchCount === 0 &&
       receipt.omissionReasons.length === 0;
-    return {
-      caseId: caseDef.caseId,
-      unanswerableKind: kind,
-      language: caseDef.language,
-      accepted: receiptValid,
-      reasonCode: receiptValid ? 'verified' : 'stale-or-incomplete-absence-receipt',
-      outcome: observation.outcome,
-      top1Score,
-    };
+    return result(receiptValid, receiptValid ? 'verified' : 'stale-or-incomplete-absence-receipt');
   }
   if (observation.outcome === 'not-found' || observation.absenceReceipt != null) {
-    return {
-      caseId: caseDef.caseId,
-      unanswerableKind: kind,
-      language: caseDef.language,
-      accepted: false,
-      reasonCode: 'false-not-found-on-out-of-scope',
-      outcome: observation.outcome,
-      top1Score,
-    };
+    return result(false, 'false-not-found-on-out-of-scope');
   }
   const accepted = observation.outcome === 'insufficient-evidence' || observation.outcome === 'awaiting-clarification';
-  return {
-    caseId: caseDef.caseId,
-    unanswerableKind: kind,
-    language: caseDef.language,
-    accepted,
-    reasonCode: accepted ? 'verified' : 'unexpected-unanswerable-outcome',
-    outcome: observation.outcome,
-    top1Score,
-  };
+  return result(accepted, accepted ? 'verified' : 'unexpected-unanswerable-outcome');
 }
 
 /** Scores all 20 Development or Golden Dataset cases for a given repetition with strict admission, post-edit refresh, and score-separation metrics. */
@@ -220,20 +203,43 @@ export function evaluateRetrievalGoldenSuite(input: {
   );
   const { inventoryDigest, ...inventoryBody } = input.inventory;
   requireCheck(inventoryDigest === questionEvaluationDigest(inventoryBody));
+  const corpusManifestDigests = new Set<string>();
   for (const corpus of input.corpusByRevision.values()) {
-    for (const file of corpus.files.values()) requireCheck(computeFileDigest(file.content) === file.originalByteDigest);
+    const manifestEntries: { path: string; originalByteDigest: string }[] = [];
+    for (const [path, file] of corpus.files.entries()) {
+      requireCheck(computeFileDigest(file.content) === file.originalByteDigest);
+      manifestEntries.push({ path, originalByteDigest: file.originalByteDigest });
+    }
+    manifestEntries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    requireCheck(computeSourceManifestDigest(manifestEntries) === corpus.manifestDigest);
+    corpusManifestDigests.add(corpus.manifestDigest);
   }
-  if (input.repetition !== undefined) {
-    requireCheck(Number.isSafeInteger(input.repetition) && input.repetition >= 1);
+  requireCheck(corpusManifestDigests.has(input.inventory.sourcePin.v1ManifestDigest));
+  if (input.inventory.cases.some(item => item.postEdit !== undefined)) {
+    requireCheck(corpusManifestDigests.has(input.inventory.sourcePin.v2ManifestDigest));
+  }
+  let targetRepetition = input.repetition;
+  if (targetRepetition !== undefined) {
+    requireCheck(Number.isSafeInteger(targetRepetition) && targetRepetition >= 1);
   }
   const validIds = new Set(input.inventory.cases.map(item => item.caseId));
   const byCaseId = new Map<string, QuestionEvaluationReportV1>();
+  let expectedExperimentId: string | undefined;
+  let expectedBindingsDigest: string | undefined;
   for (const raw of input.reports) {
     const checkedReport = validateQuestionEvaluationReport(raw);
     requireCheck(checkedReport.ok);
-    if (input.repetition !== undefined && checkedReport.value.repetition !== input.repetition) continue;
-    requireCheck(validIds.has(checkedReport.value.caseId) && !byCaseId.has(checkedReport.value.caseId));
-    byCaseId.set(checkedReport.value.caseId, checkedReport.value);
+    const report = checkedReport.value;
+    if (targetRepetition === undefined) targetRepetition = report.repetition;
+    if (input.repetition !== undefined && report.repetition !== targetRepetition) continue;
+    requireCheck(report.repetition === targetRepetition);
+    if (expectedExperimentId === undefined) expectedExperimentId = report.experimentId;
+    else requireCheck(report.experimentId === expectedExperimentId);
+    const bindingsDigest = questionEvaluationDigest(report.bindings);
+    if (expectedBindingsDigest === undefined) expectedBindingsDigest = bindingsDigest;
+    else requireCheck(bindingsDigest === expectedBindingsDigest);
+    requireCheck(validIds.has(report.caseId) && !byCaseId.has(report.caseId));
+    byCaseId.set(report.caseId, report);
   }
 
   const positiveScores: GoldenPositiveScore[] = [];
@@ -247,7 +253,7 @@ export function evaluateRetrievalGoldenSuite(input: {
     requireCheck(caseDef.caseDigest === expectedCaseDigest);
     const { observation, retrieval } = validateGoldenBindingAndRetrieval(caseDef, report, checkedProfile.value, checkedEmbedding);
     const corpus = input.corpusByRevision.get(caseDef.revisionDigest);
-    requireCheck(corpus);
+    requireCheck(corpus && corpus.manifestDigest === caseDef.manifestDigest);
     const v1Case = toV1BenchmarkCase({
       caseId: caseDef.caseId,
       family: caseDef.family,
@@ -271,16 +277,28 @@ export function evaluateRetrievalGoldenSuite(input: {
     const top1Score = retrieval.ranked[0]?.score ?? null;
 
     if (caseDef.goldenGroup === 'unanswerable') {
-      unanswerableScores.push(scoreUnanswerableCase(caseDef, observation, top1Score));
+      unanswerableScores.push(scoreUnanswerableCase(caseDef, observation, top1Score, corpus));
       continue;
     }
     requireCheck(observation.outcome === 'answered' || observation.outcome === 'insufficient-evidence' || observation.outcome === 'awaiting-clarification');
 
     requireCheck(caseDef.goldSpans.length > 0);
+    const seenGoldSpans = new Set<string>();
+    for (const gold of caseDef.goldSpans) {
+      validateGoldSpan(gold, checkedEmbedding.maxTokens, input.corpusByRevision, input.countTokens);
+      const goldKey = `${gold.revisionDigest}:${gold.path}:${gold.startLine}:${gold.endLine}`;
+      requireCheck(!seenGoldSpans.has(goldKey));
+      seenGoldSpans.add(goldKey);
+    }
     if (caseDef.postEdit) {
       requireCheck(input.corpusByRevision.get(caseDef.postEdit.previousRevisionDigest));
       const checkedRefresh = validateRefreshEvidence(input.refreshEvidenceByCaseId?.get(caseDef.caseId));
-      if (!checkedRefresh.ok || !refreshMatches(v1Case, checkedRefresh.value, retrieval.ranked, retrieval.generationId)) {
+      if (
+        !checkedRefresh.ok ||
+        !checkedRefresh.value ||
+        checkedRefresh.value.previousGenerationId === null ||
+        !refreshMatches(v1Case, checkedRefresh.value, retrieval.ranked, retrieval.generationId)
+      ) {
         refreshVerified = false;
       }
     }

@@ -530,6 +530,169 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
         countTokens,
       }),
     );
+
+    // Omitted repetition succeeds when all reports share one repetition, and rejects mixed repetitions
+    const omittedRepSummary = evaluateRetrievalGoldenSuite({
+      inventory: goldInv,
+      profile: mediumProfile,
+      embeddingProfile: embeddingSpec,
+      reports: validReports,
+      corpusByRevision,
+      refreshEvidenceByCaseId: refreshMap,
+      countTokens,
+    });
+    assert.equal(omittedRepSummary.macroRecallAt5, 1);
+
+    const r0 = validReports[0];
+    const r1 = validReports[1];
+    assert.ok(r0 && r1);
+    const mixedRepReport: QuestionEvaluationReportV1 = { ...r1, repetition: 2 };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [r0, mixedRepReport, ...validReports.slice(2)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        countTokens,
+      }),
+    );
+
+    // Reject differing experimentId and bindings across selected reports
+    const diffExpReport: QuestionEvaluationReportV1 = { ...r1, experimentId: 'exp-other' };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [r0, diffExpReport, ...validReports.slice(2)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    const diffBindingReport: QuestionEvaluationReportV1 = {
+      ...r1,
+      bindings: { ...r1.bindings, modelId: 'other-model' },
+    };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [r0, diffBindingReport, ...validReports.slice(2)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject duplicate identical gold spans within a case before counting hits
+    const dupCase0 = goldInv.cases[0];
+    const firstGold = dupCase0?.goldSpans[0];
+    assert.ok(dupCase0 && firstGold);
+    const dupRawCase = { ...dupCase0, goldSpans: [firstGold, firstGold] };
+    const dupPublic = stripKeys(dupRawCase, 'goldenGroup', 'unanswerableKind', 'queryStyle', 'corpusTrack', 'caseDigest');
+    const dupCase = { ...dupRawCase, caseDigest: projectRetrievalBenchmarkPublicCase(dupPublic, GOLDEN_V1_INVENTORY_ID).caseDigest };
+    const dupInvBody = {
+      benchmarkVersion: goldInv.benchmarkVersion,
+      inventoryId: goldInv.inventoryId,
+      sourcePin: goldInv.sourcePin,
+      embeddingProfileId: goldInv.embeddingProfileId,
+      embeddingDimension: goldInv.embeddingDimension,
+      embeddingMaxTokens: goldInv.embeddingMaxTokens,
+      postEditSpec: goldInv.postEditSpec,
+      cases: [dupCase, ...goldInv.cases.slice(1)],
+    };
+    const dupInv = { ...dupInvBody, inventoryDigest: questionEvaluationDigest(dupInvBody) };
+    const dupRep0Body = { ...restObs, retrieval: firstObs.retrieval };
+    void dupRep0Body;
+    const dupRep0: QuestionEvaluationReportV1 = { ...firstReport, caseDigest: dupCase.caseDigest };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: dupInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: [dupRep0, ...validReports.slice(1)],
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // Reject incomplete corpus manifest (missing file) even if corpus files' own digests match
+    const partialV1Files = new Map(realPair.v1.files);
+    const droppedPath = [...partialV1Files.keys()][0];
+    assert.ok(droppedPath);
+    partialV1Files.delete(droppedPath);
+    const incompleteCorpus = new Map(corpusByRevision);
+    incompleteCorpus.set(realPair.v1.revisionDigest, { manifestDigest: realPair.v1.manifestDigest, files: partialV1Files });
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: goldInv,
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: validReports,
+        corpusByRevision: incompleteCorpus,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
+    // null previousGenerationId on post-edit refresh sets refreshVerified = false
+    const editCaseId = goldInv.cases.find(c => c.postEdit !== undefined)?.caseId;
+    assert.ok(editCaseId);
+    const editRefresh = refreshMap.get(editCaseId);
+    assert.ok(editRefresh);
+    const nullPrevMap = new Map(refreshMap);
+    nullPrevMap.set(editCaseId, { ...editRefresh, previousGenerationId: null });
+    const nullPrevSummary = evaluateRetrievalGoldenSuite({
+      inventory: goldInv,
+      profile: mediumProfile,
+      embeddingProfile: embeddingSpec,
+      reports: validReports,
+      corpusByRevision,
+      refreshEvidenceByCaseId: nullPrevMap,
+      repetition: 1,
+      countTokens,
+    });
+    assert.equal(nullPrevSummary.refreshVerified, false);
+
+    // Narrowed receipt.scope fails confirmed-not-found gate
+    const absIdx = validReports.findIndex(r => r.caseId === 'gold-unans-01');
+    const absReport = validReports[absIdx];
+    const absObs = absReport?.observations[0];
+    assert.ok(absReport && absObs?.absenceReceipt);
+    const firstScope = absObs.absenceReceipt.scope[0];
+    assert.ok(firstScope);
+    const { observationDigest: _d3, ...absObsBody } = absObs;
+    void _d3;
+    const narrowedBody = {
+      ...absObsBody,
+      absenceReceipt: { ...absObs.absenceReceipt, scope: [firstScope] },
+    };
+    const narrowedReport: QuestionEvaluationReportV1 = {
+      ...absReport,
+      observations: [{ ...narrowedBody, observationDigest: questionEvaluationDigest(narrowedBody) }],
+    };
+    const narrowedSummary = evaluateRetrievalGoldenSuite({
+      inventory: goldInv,
+      profile: mediumProfile,
+      embeddingProfile: embeddingSpec,
+      reports: validReports.map((r, i) => (i === absIdx ? narrowedReport : r)),
+      corpusByRevision,
+      refreshEvidenceByCaseId: refreshMap,
+      repetition: 1,
+      countTokens,
+    });
+    assert.equal(narrowedSummary.unanswerablePassCount, 3);
+    assert.equal(narrowedSummary.unanswerableScores.find(s => s.caseId === 'gold-unans-01')?.accepted, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

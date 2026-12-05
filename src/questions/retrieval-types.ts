@@ -43,7 +43,7 @@ export interface QuestionRetrievalOptions {
   readonly reranker?: QuestionRerankerPort;
   /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
-  /** Stage 2 exact-lane blend & soft per-file diversity controls (defaults: exactLaneAlpha=0.5, fileDiversityCap=2, fileDiversityPenalty=0.65). */
+  /** Stage 2 policy; omission uses Mục 5 defaults (0.5/2/0.65), while explicit objects preserve opt-out fields (`exactLaneAlpha: 1, fileDiversityPenalty: 1`). */
   readonly rerankPolicy?: QuestionRerankPolicy;
 }
 export type QuestionRetrievalAdmission = { readonly status: 'ok'; readonly span: AdmittedSpanV1 } | QuestionIndexFailure;
