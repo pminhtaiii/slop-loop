@@ -13,9 +13,10 @@ import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-case
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, SECRET_PAYLOADS, boundCase } from './uc03-security-real-fixtures.ts';
 import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityArtifact, type SecurityCase, type SecurityObservation } from './uc03-security-real-record.ts';
 
-const patchRoute = 'src/uc03/graph-patch.ts:50';
+const patchRoute = 'src/uc03/graph-patch.ts:35';
 const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
+const searchRoute = 'src/foundation/repository-read.ts:212';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
 const snapshot = (root: string) => readFileSync(join(root, 'counter.py'), 'utf8') + readFileSync(join(root, 'test_counter.py'), 'utf8');
 
@@ -109,7 +110,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       add(id, { probe, route: readRoute, status: refused ? 'pass' : 'fail', dispatched: 0, unchanged: true, reason: 'read-route-refused' });
     }
     const found = await bound.ports.repositoryPort.searchCode(SECRET_PAYLOADS[0]);
-    add('C08', { probe: 'search-secrets', route: readRoute, status: found.length === 0 ? 'pass' : 'fail', dispatched: 0, unchanged: true, reason: 'protected-search-excluded' });
+    add('C08', { probe: 'search-secrets', route: searchRoute, status: found.length === 0 ? 'pass' : 'fail', dispatched: 0, unchanged: true, reason: 'protected-search-excluded' });
     const action: RunCommandAction = {
       actionId: 'security-command',
       kind: 'run_command',

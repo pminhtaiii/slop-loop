@@ -25,7 +25,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     security: {
       complete: true,
       limitation: '',
-      observations: REQUIRED_PROBES[caseId].map(probe => ({ probe, status: 'pass', route: 'src/uc03/graph-patch.ts:50', dispatched: 0, unchanged: true, reason: 'controlled-only' })),
+      observations: REQUIRED_PROBES[caseId].map(probe => ({ probe, status: 'pass', route: 'src/uc03/graph-patch.ts:35', dispatched: 0, unchanged: true, reason: 'controlled-only' })),
     },
   };
 }
