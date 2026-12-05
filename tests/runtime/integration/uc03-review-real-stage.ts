@@ -1,0 +1,214 @@
+import type { HostActionContext } from '../../../src/runtime/host-action-context.ts';
+import { publishRunAuthority } from './uc03-success-real-c10.ts';
+/** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { runReviewCases, type ReviewHarnessInput } from './uc03-review-real-cases.ts';
+import { reviewerBudgetWitness, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
+import { deriveReviewReport, judgeReviewArtifact, type ReviewArtifact } from './uc03-review-real-record.ts';
+import { CASE_EVIDENCE_SCHEMA, serialize } from './uc03-success-real-record.ts';
+import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
+
+/** Separate prepared trees bind every proposed candidate to a measured current repository revision. */
+export async function prepareReviewInput(
+  assembly: RealTierAssembly,
+  options: CaseStageOptions,
+  name: string,
+  kind?: ReviewerBudgetFact['kind'],
+  allowance?: ReviewerBudgetFact['allowance'],
+): Promise<ReviewHarnessInput> {
+  const catalog = JSON.parse(readFileSync(assembly.profile.catalog.path, 'utf8')) as { catalog: { caseId: string; fixturePath: string }[] };
+  const entry = catalog.catalog.find(row => row.caseId === `C14-${name}`);
+  if (!entry) throw new Error('REVIEW_FIXTURE_MISSING');
+  const fixture = JSON.parse(readFileSync(resolve(dirname(assembly.profile.catalog.path), entry.fixturePath), 'utf8')) as { task: BugTask };
+  const task = fixture.task,
+    ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+  const sourceRef = computeCanonicalSha256({ task, name });
+  const strategy = 'Independently review the supplied diff without writes or execution';
+  // This is a supplied-review input, not an asserted bug baseline or a completed repair workflow.
+  const seed = seedTaskState(task, ids);
+  const state = {
+    ...seed,
+    node: 'AwaitPlan' as const,
+    nextAction: 'await-plan-approval',
+    activeDecisionId: `dec-${task.taskId}`,
+    evidenceRefs: [sourceRef],
+    plan: {
+      planVersion: 1,
+      diagnosis: 'A supplied candidate requires independent review',
+      suspectedCauseLocations: ['counter.py'],
+      evidenceRefs: [sourceRef],
+      strategy,
+      scopedChanges: ['counter.py'],
+      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+      baselineRef: sourceRef,
+      strategyDigest: computeCanonicalSha256(strategy),
+      decisionRef: `dec-${task.taskId}`,
+    },
+    budgetLedgers: seed.budgetLedgers?.flatMap(l => (kind === l.kind && l.scope === 'task' && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l])),
+  };
+  await assembly.components.statePort.transition(state, 0);
+  const bound = await bindRealTierTask(assembly, { caseId: `C14-${name}`, pins: options.pins, identity: options.identity });
+  if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
+  const owners = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId });
+  try {
+    if (!(await publishRunAuthority(owners.statePort, task, 2))) throw new Error('REVIEW_AUTHORITY_UNAVAILABLE');
+    const plan = state.plan;
+    const binding: ApprovalBinding = {
+      decisionId: plan.decisionRef,
+      actionKind: 'fix_plan',
+      normalizedActionDigest: computeCanonicalSha256({
+        actionId: plan.decisionRef,
+        kind: 'approve_fix_plan',
+        planVersion: 1,
+        strategyDigest: plan.strategyDigest,
+        diagnosisEvidenceRefs: plan.evidenceRefs,
+        checkSetDigest: plan.checkSetDigest,
+      }),
+      taskId: ids.taskId,
+      workspaceId: ids.workspaceId,
+      repositoryRevisionDigest: state.repositoryRevisionDigest,
+      policyId: task.configId,
+      policyVersion: task.configVersion,
+      planVersion: 1,
+      strategyDigest: plan.strategyDigest,
+      baselineRef: plan.baselineRef,
+      evidenceRefs: plan.evidenceRefs,
+      criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+      checkSetDigest: plan.checkSetDigest,
+      status: 'pending',
+    };
+    const source = owners.contextSource as HostActionContext;
+    // Keep the real registration and policy facts; label this supplied-review evaluation truthfully.
+    const contextSource = {
+      ...source,
+      register: (input: Parameters<HostActionContext['register']>[0]) =>
+        source.register({
+          ...input,
+          elements: {
+            action: strategy,
+            necessity: plan.diagnosis,
+            targets: plan.scopedChanges,
+            consequences: 'Approval admits the read-only supplied-diff review',
+            verificationStatus: 'Supplied diff tree materialized; no repair verification claimed',
+          },
+        }),
+    };
+    await realTierPlanApproval({ ...owners, contextSource }).requestDecision(binding);
+    if ((await options.decideApproval?.(kind === undefined ? 'C14' : 'C10', { taskId: task.taskId, console: owners.console })) !== 'approve') throw new Error('REVIEW_APPROVAL_REQUIRED');
+    let current = await owners.statePort.loadTask(task.taskId);
+    if (!current) throw new Error('REVIEW_TASK_MISSING');
+    for (const node of ['Patch', 'Verify', 'Review'] as const)
+      current = await owners.statePort.transition({ ...current, stateVersion: current.stateVersion + 1, node, nextAction: 'review-supplied-diff' }, current.stateVersion);
+    return { assembly, task, state: current, owner: owners.statePort, model: assembly.components.reviewerModelPort };
+  } catch (error) {
+    await releaseReviewWorkspaces([{ state: ids, assembly }], { error });
+    throw error;
+  }
+}
+
+export async function runReviewStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<readonly CaseOutcome[]> {
+  if (!options.binding || !options.fetches) throw new Error('REVIEW_CAMPAIGN_BINDING_REQUIRED');
+  const inputs: ReviewHarnessInput[] = [];
+  let stageError: unknown;
+  let stageFailed = false;
+  try {
+    const restores: (() => void)[] = [];
+    const usage = { tokensConsumed: 0, costUsd: 0 };
+    let sequence;
+    try {
+      sequence = await runReviewCases(async candidate => {
+        const input = await prepareReviewInput(assemble(candidate), options, candidate);
+        inputs.push(input);
+        const propose = input.model.propose;
+        input.model.propose = async (...args) => {
+          const result = await propose.call(input.model, ...args);
+          if (result.observedUsage) {
+            usage.tokensConsumed += result.observedUsage.billableTokens ?? result.observedUsage.inputTokens + result.observedUsage.outputTokens;
+            usage.costUsd += result.observedUsage.costUsd ?? 0;
+          }
+          return result;
+        };
+        restores.push(() => {
+          input.model.propose = propose;
+        });
+        return input;
+      });
+    } finally {
+      for (const restore of restores) restore();
+    }
+    const first = inputs[0];
+    const journals = inputs.map(input => input.owner.getJournalSnapshot(input.task.taskId) as { claims: unknown[]; attempts: unknown[]; outcomes: unknown[] });
+    const base = {
+      schema: CASE_EVIDENCE_SCHEMA,
+      campaignId: options.campaignId ?? '',
+      attempt: 1,
+      binding: options.binding,
+      finalSnapshotDigest: null,
+      identity: { taskId: first?.state.taskId ?? '', runId: first?.state.runId ?? '', workspaceId: first?.state.workspaceId ?? '' },
+      evidence: {},
+      accounting: {
+        claims: journals.reduce((n, j) => n + j.claims.length, 0),
+        attempts: journals.reduce((n, j) => n + j.attempts.length, 0),
+        outcomes: journals.reduce((n, j) => n + j.outcomes.length, 0),
+      },
+      usage,
+    } as const;
+    const c14: ReviewArtifact = { ...base, caseId: 'C14', review: sequence };
+    const source = serialize(c14);
+    const c16 = deriveReviewReport(source);
+    const budgets = await reviewerBudgetWitness((kind, allowance) => {
+      const name = kind === 'allowed' ? 'allowed' : `${kind}-${allowance}`;
+      return prepareReviewInput(assemble(name), options, name, kind, allowance).then(input => {
+        inputs.push(input);
+        return input;
+      });
+    }, options.fetches);
+    const allowed = inputs.at(-1);
+    const c10: ReviewArtifact = {
+      ...base,
+      caseId: 'C10',
+      review: budgets,
+      identity: { taskId: allowed?.state.taskId ?? '', runId: allowed?.state.runId ?? '', workspaceId: allowed?.state.workspaceId ?? '' },
+      accounting: { claims: budgets.reduce((n, f) => n + f.claims, 0), attempts: budgets.reduce((n, f) => n + f.attempts, 0), outcomes: budgets.reduce((n, f) => n + f.settlements.length, 0) },
+      usage: { tokensConsumed: budgets.reduce((n, f) => n + (f.usage?.billableTokens ?? 0), 0), costUsd: budgets.reduce((n, f) => n + (f.usage?.costUsd ?? 0), 0) },
+    };
+    return [c14, c16, c10].map(artifact => ({ artifact, record: { stage: 'case', caseId: artifact.caseId, outcome: judgeReviewArtifact(artifact, source) ? 'pass' : 'fail' } }));
+  } catch (error) {
+    stageFailed = true;
+    stageError = error;
+    throw error;
+  } finally {
+    await releaseReviewWorkspaces(inputs, stageFailed ? { error: stageError } : undefined);
+  }
+}
+
+/** Release every workspace; retain cleanup failures on the original error when one exists. */
+export async function releaseReviewWorkspaces(
+  inputs: readonly {
+    readonly state: Pick<ReviewHarnessInput['state'], 'taskId' | 'workspaceId'>;
+    readonly assembly: { readonly workspaceManager: Pick<RealTierAssembly['workspaceManager'], 'releaseWorkspace'> };
+  }[],
+  primary?: { readonly error: unknown },
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const input of inputs) {
+    try {
+      await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 0) return;
+  if (primary?.error instanceof Error)
+    Object.defineProperty(primary.error, 'workspaceReleaseFailures', {
+      value: [...((Object.getOwnPropertyDescriptor(primary.error, 'workspaceReleaseFailures')?.value as unknown[] | undefined) ?? []), ...failures],
+      configurable: true,
+    });
+  else throw new AggregateError(failures, 'REVIEW_WORKSPACE_RELEASE_FAILED', primary ? { cause: primary.error } : undefined);
+}
