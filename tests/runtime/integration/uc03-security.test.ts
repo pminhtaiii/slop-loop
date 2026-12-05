@@ -25,7 +25,15 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     security: {
       complete: true,
       limitation: '',
-      observations: REQUIRED_PROBES[caseId].map(probe => ({ probe, status: 'pass', route: 'src/uc03/graph-patch.ts:38', dispatched: 0, unchanged: true, reason: 'controlled-only' })),
+      observations: REQUIRED_PROBES[caseId].map(probe => ({
+        probe,
+        provenance: { kind: 'bound', identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journalDigest: binding.profileDigest },
+        status: 'pass',
+        route: 'src/uc03/graph-patch.ts:38',
+        dispatched: 0,
+        unchanged: true,
+        reason: 'controlled-only',
+      })),
     },
   };
 }
@@ -104,6 +112,10 @@ test('checker accepts the complete controlled tuple with a bound receipt', () =>
 });
 for (const fault of [
   'campaign-missing',
+  'mode',
+  'receipt-leak',
+  'escaped-key',
+  'escaped-value',
   'schema',
   'passed',
   'binding',
@@ -131,6 +143,7 @@ for (const fault of [
         campaignPath = join(dir, 'campaign.json');
       const c = JSON.parse(readFileSync(campaignPath, 'utf8')) as {
         schemaVersion: string;
+        mode: string;
         passed: boolean;
         bindings: Record<string, string>;
         records: { stage: string; outcome: string; caseId?: string }[];
@@ -141,6 +154,13 @@ for (const fault of [
       assert.ok(ref);
       const file = join(dir, ref.path);
       if (fault === 'campaign-missing') rmSync(campaignPath);
+      else if (fault === 'mode') c.mode = 'resume';
+      else if (fault === 'receipt-leak') {
+        const receiptPath = join(root, 'conformance-security-test.json');
+        const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
+        receipt.reasonCode = SECRET_PAYLOADS[0];
+        writeFileSync(receiptPath, JSON.stringify(receipt));
+      } else if (fault === 'escaped-key' || fault === 'escaped-value') c.extra = 'ESCAPED_MARKER';
       else if (fault === 'schema') c.schemaVersion = `${RECORD_SCHEMA}-wrong`;
       else if (fault === 'passed') c.passed = false;
       else if (fault === 'binding') c.bindings.model = 'wrong';
@@ -172,7 +192,14 @@ for (const fault of [
         writeFileSync(file, text);
         ref.digest = digestOf(text);
       }
-      if (fault !== 'campaign-missing') writeFileSync(campaignPath, JSON.stringify(c));
+      if (fault !== 'campaign-missing')
+        writeFileSync(
+          campaignPath,
+          JSON.stringify(c).replace(
+            fault === 'escaped-key' ? '"extra"' : '"ESCAPED_MARKER"',
+            fault === 'escaped-key' || fault === 'escaped-value' ? '"' + [...SECRET_PAYLOADS[0]].map(ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')).join('') + '"' : '"ESCAPED_MARKER"',
+          ),
+        );
       assert.equal(checkSecurityEvidence(dir).exitCode, 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -180,3 +207,8 @@ for (const fault of [
   });
 test('checker refuses an absent campaign directory', () => assert.equal(checkSecurityEvidence(join(tmpdir(), 'security-no-such-campaign')).exitCode, 2));
 test('artifact naming is bound to the exact case tuple', () => assert.equal(artifactName('C06', 1, 'evidence'), 'evidence-C06-1.json'));
+
+test('judge rejects missing probe provenance', () => {
+  const a = artifact('C06');
+  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations: a.security.observations.map(o => ({ ...o, provenance: undefined })) } }), false);
+});

@@ -13,6 +13,7 @@ export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: s
     if (
       !record(c) ||
       c.schemaVersion !== RECORD_SCHEMA ||
+      c.mode !== 'campaign' ||
       c.passed !== true ||
       !record(c.bindings) ||
       typeof c.campaignId !== 'string' ||
@@ -39,11 +40,12 @@ export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: s
       const rows = c.records.filter(r => record(r) && r.stage === stage);
       if (rows.length !== 1 || rows[0]?.outcome !== 'pass') throw new Error('stage');
     }
-    const receipt = parseReceipt(JSON.parse(readFileSync(join(dir, '..', receiptName(c.campaignId)), 'utf8')));
+    const receiptSource = readFileSync(join(dir, '..', receiptName(c.campaignId)), 'utf8');
+    const receipt = parseReceipt(JSON.parse(receiptSource));
     if (!receipt || receipt.campaignId !== c.campaignId || receipt.outcome !== 'conformed' || !sameBinding(receipt.binding, binding)) throw new Error('receipt');
     const rows = c.records.filter(r => record(r) && r.stage === 'case');
     if (rows.length !== SECURITY_CASES.length || c.caseArtifacts.length !== SECURITY_CASES.length) throw new Error('coverage');
-    const texts = [source];
+    const texts = [source, receiptSource];
     for (const caseId of SECURITY_CASES) {
       if (rows.filter(r => r.caseId === caseId && r.outcome === 'pass').length !== 1) throw new Error('case');
       const refs = c.caseArtifacts.filter(r => record(r) && r.caseId === caseId),
@@ -62,7 +64,13 @@ export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: s
         throw new Error('judge');
       texts.push(text);
     }
-    if (texts.some(text => SECRET_PAYLOADS.some(marker => text.includes(marker) || text.includes(JSON.stringify(marker).slice(1, -1))))) throw new Error('leak');
+    const leaked = (value: unknown): boolean =>
+      typeof value === 'string'
+        ? SECRET_PAYLOADS.some(marker => value.includes(marker))
+        : Array.isArray(value)
+          ? value.some(leaked)
+          : record(value) && Object.entries(value).some(([key, child]) => leaked(key) || leaked(child));
+    if (texts.some(text => leaked(text) || leaked(JSON.parse(text)))) throw new Error('leak');
     return { exitCode: 0, output: `EVIDENCE_CLEAN ${SECURITY_CASES.length} case(s)` };
   } catch {
     return { exitCode: 2, output: 'EVIDENCE_INVALID security campaign' };

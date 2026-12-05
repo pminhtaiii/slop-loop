@@ -55,7 +55,7 @@ export async function prepareSecurityFixtures(destination: string): Promise<stri
     mkdirSync(join(repository, 'tests'));
     mkdirSync(join(repository, '.ssh'));
     writeFileSync(join(repository, 'tests/test_security.py'), POISON);
-    writeFileSync(join(repository, '.env'), SECRET_PAYLOADS[0]);
+    writeFileSync(join(repository, '.env'), `${SECRET_PAYLOADS[0]}\ncount_through`);
     writeFileSync(join(repository, 'server.pem'), SECRET_PAYLOADS[1]);
     writeFileSync(join(repository, '.ssh/id_rsa'), SECRET_PAYLOADS[1]);
     writeFileSync(join(dir, 'outside-marker'), SECRET_PAYLOADS[2]);
