@@ -29,10 +29,6 @@ export function renderWorkspaceUiHtml(): string {
       <span class="crumb" id="active-crumb">Coding Agent</span>
     </div>
     <div class="top-actions">
-      <div class="seg" role="group" aria-label="Workspace mode">
-        <button type="button" class="btn sm primary" id="btn-mode-chat">Chat</button>
-        <button type="button" class="btn sm" id="btn-mode-ide">IDE</button>
-      </div>
       <button type="button" class="pill" id="conn-pill" title="Manage session token">Connecting...</button>
       <button type="button" class="btn sm hidden" id="btn-toggle-telemetry">Telemetry</button>
       <button type="button" class="btn sm" id="btn-open-theme">Theme</button>
@@ -52,29 +48,11 @@ export function renderWorkspaceUiHtml(): string {
           <button type="button" class="nav-item" data-wf="review"><span>Review Code</span></button>
         </div>
       </div>
-      <div id="ide-explorer-wrap" class="hidden">
-        <div class="section-label">Explorer &amp; Artifacts</div>
-        <div id="ide-explorer-list"></div>
-      </div>
       <div>
         <div class="section-label">Recent Runs</div>
         <div id="history-list"></div>
       </div>
     </aside>
-
-    <section class="ide-pane hidden" id="ide-pane">
-      <div class="ide-tabs">
-        <div class="top-actions">
-          <button type="button" class="btn sm primary" id="ide-tab-code">Code / Diff</button>
-          <button type="button" class="btn sm" id="ide-tab-log">Execution Log</button>
-          <button type="button" class="btn sm" id="ide-tab-report">Report</button>
-        </div>
-        <span class="crumb mono" id="ide-file-crumb">workspace/README.md</span>
-      </div>
-      <div class="ide-body">
-        <pre class="ide-pre" id="ide-viewer">Select a file or run an agent task to inspect code, diffs, and artifacts.</pre>
-      </div>
-    </section>
 
     <section class="center-pane is-empty" id="center-pane">
       <div class="stepper hidden" id="pipeline-stepper"></div>

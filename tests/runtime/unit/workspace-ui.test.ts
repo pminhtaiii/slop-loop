@@ -25,7 +25,6 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('data-wf="triage"'));
     assert.ok(html.includes('data-wf="rag"'));
     assert.ok(html.includes('data-wf="review"'));
-    assert.ok(html.includes('id="btn-mode-ide"'));
     assert.ok(html.includes('id="theme-modal"'));
     assert.ok(WORKSPACE_UI_CSP.includes("img-src 'self' data: blob:"));
     assert.ok(html.includes('class="sidebar"'));

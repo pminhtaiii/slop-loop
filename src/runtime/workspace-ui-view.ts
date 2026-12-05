@@ -239,10 +239,10 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var toggleBtn = byId("btn-toggle-telemetry");
     var modal = byId("token-modal");
     var themeModal = byId("theme-modal");
-    var showInspector = state.viewMode === "chat" && state.inspectorOpen && state.runs.length > 0;
+    var showInspector = state.inspectorOpen && state.runs.length > 0;
     if (shell) shell.classList.toggle("with-inspector", showInspector);
     if (pane) pane.classList.toggle("hidden", !showInspector);
-    if (toggleBtn) toggleBtn.classList.toggle("hidden", state.viewMode !== "chat" || state.runs.length === 0);
+    if (toggleBtn) toggleBtn.classList.toggle("hidden", state.runs.length === 0);
     if (modal) modal.classList.toggle("hidden", !state.tokenOpen);
     if (themeModal) themeModal.classList.toggle("hidden", !state.themeOpen);
 
@@ -306,7 +306,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     renderStepper(activeRun());
     renderFeed();
     renderComposer();
-    renderIde();
     renderRightPane();
   }
 
@@ -364,18 +363,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         applyWallpaper();
       });
     }
-
-    var mChat = byId("btn-mode-chat");
-    var mIde = byId("btn-mode-ide");
-    if (mChat) mChat.addEventListener("click", function () { state.viewMode = "chat"; renderAll(); });
-    if (mIde) mIde.addEventListener("click", function () { state.viewMode = "ide"; renderAll(); });
-
-    var tCode = byId("ide-tab-code");
-    var tLog = byId("ide-tab-log");
-    var tRep = byId("ide-tab-report");
-    if (tCode) tCode.addEventListener("click", function () { state.ideTab = "code"; renderIde(); });
-    if (tLog) tLog.addEventListener("click", function () { state.ideTab = "log"; renderIde(); });
-    if (tRep) tRep.addEventListener("click", function () { state.ideTab = "report"; renderIde(); });
 
     var wfBtns = document.querySelectorAll("[data-wf]");
     for (var j = 0; j < wfBtns.length; j++) {
