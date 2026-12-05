@@ -32,10 +32,16 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       btn: "Preview Query"
     },
     review: {
-      title: "Review Code & Pull Requests",
-      sub: "Audits changes against repository coding standards and feature specifications.",
-      placeholder: "Describe a PR, branch, or diff to review...",
-      btn: "Preview Review"
+      title: "Review Code & Pull Requests (UC-06)",
+      sub: "Runs the real UC-06 Reviewer Agent over your git diff or pasted unified diff, and persists evidence to the UC-04 Durable Store.",
+      placeholder: "Optional review focus/criteria, or paste a unified diff (diff --git ... / --- a/...)",
+      btn: "Run UC-06 Review"
+    },
+    recovery: {
+      title: "UC-04 Durable Store & Crash Recovery",
+      sub: "Inspects persisted task checkpoints and recovers UC-06 review observations from disk without replaying the model.",
+      placeholder: "",
+      btn: "Refresh Store"
     }
   };
 
@@ -58,6 +64,10 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     themeOpen: false,
     compareResult: null,
     previewMsg: null,
+    reviewResult: null,
+    reviewLoading: false,
+    uc04Status: null,
+    uc04RecoverResult: null,
     error: null,
     pollTimer: null
   };
@@ -325,5 +335,57 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.compareResult = { error: err.message };
       renderRightPane();
     }
+  }
+
+  async function runUc06Review(promptText, gitRange) {
+    state.reviewLoading = true;
+    state.reviewResult = null;
+    state.error = null;
+    setStatus("Reviewing...", "warn");
+    renderAll();
+    try {
+      var trimmed = (promptText || "").trim();
+      var looksLikeDiff = trimmed.indexOf("diff --git ") === 0 || (trimmed.indexOf("--- ") !== -1 && trimmed.indexOf("+++ ") !== -1 && trimmed.indexOf("@@ ") !== -1);
+      var payload = looksLikeDiff
+        ? { diff: trimmed }
+        : { criteria: trimmed || undefined, gitRange: (gitRange || "").trim() || undefined };
+      state.reviewResult = await api("POST", "/api/uc06/review", payload);
+      setStatus("Review Done", "ok");
+    } catch (err) {
+      state.error = err.message;
+      setStatus("Error", "err");
+    } finally {
+      state.reviewLoading = false;
+      renderAll();
+    }
+  }
+
+  async function loadUc04Status() {
+    state.error = null;
+    try {
+      state.uc04Status = await api("GET", "/api/uc04/status");
+      setStatus("Connected", "ok");
+    } catch (err) {
+      state.error = err.message;
+    }
+    renderAll();
+  }
+
+  async function recoverUc04Review(rec) {
+    state.error = null;
+    state.uc04RecoverResult = null;
+    try {
+      state.uc04RecoverResult = await api("POST", "/api/uc04/recover", {
+        taskId: rec.binding.taskId,
+        workspaceId: rec.binding.workspaceId,
+        repositoryId: rec.binding.repositoryId,
+        headRevisionDigest: rec.binding.headRevisionDigest,
+        diffDigest: rec.binding.diffDigest,
+        expectedAuthority: rec.authority
+      });
+    } catch (err) {
+      state.error = err.message;
+    }
+    renderAll();
   }
 `;

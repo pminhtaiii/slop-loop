@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../../../src/runtime/workspace-ui-html.ts';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
+import { WORKSPACE_UI_UC_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-uc-view.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-view.ts';
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -25,12 +29,15 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('data-wf="triage"'));
     assert.ok(html.includes('data-wf="rag"'));
     assert.ok(html.includes('data-wf="review"'));
+    assert.ok(html.includes('data-wf="recovery"'));
+    assert.ok(html.includes('id="review-range-row"'));
     assert.ok(html.includes('id="theme-modal"'));
     assert.ok(WORKSPACE_UI_CSP.includes("img-src 'self' data: blob:"));
     assert.ok(html.includes('class="sidebar"'));
     assert.ok(html.includes('class="center-pane'));
     assert.ok(html.includes('class="right-pane'));
     assert.equal(WORKSPACE_UI_SCRIPT.includes('innerHTML'), false);
+    assert.equal(WORKSPACE_UI_UC_VIEW_SCRIPT.includes('innerHTML'), false);
     assert.equal(WORKSPACE_UI_VIEW_SCRIPT.includes('innerHTML'), false);
     assert.ok(WORKSPACE_UI_CSP.includes("connect-src 'self'"));
     assert.ok(WORKSPACE_UI_CSP.includes("default-src 'none'"));
@@ -144,6 +151,97 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(downJson.error.code, 'UPSTREAM_UNREACHABLE');
     } finally {
       await ui.close();
+    }
+  });
+
+  it('runs UC-06 review, persists to UC-04 store, inspects status, and recovers observation', async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), 'ws-ui-uc04-uc06-'));
+    const prevKey = process.env['OPENROUTER_API_KEY'];
+    process.env['OPENROUTER_API_KEY'] = 'test-openrouter-key-123456';
+
+    const fakeFetch: typeof globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          id: 'msg_uc06_test_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'nvidia/nemotron-3.5-lightning:free',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 120, output_tokens: 45 },
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                status: 'findings',
+                findings: [
+                  {
+                    file: 'src/app.py',
+                    line: 2,
+                    side: 'new',
+                    severity: 'warning',
+                    message: 'Avoid bare except.',
+                    evidenceRef: 'ev-diff',
+                  },
+                ],
+              }),
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const ui = await startWorkspaceUiServer({ standalone: true, port: 0, storeRoot: storeDir, fetch: fakeFetch });
+    try {
+      const sampleDiff = ['--- a/src/app.py', '+++ b/src/app.py', '@@ -1,2 +1,3 @@', ' def run():', '+    pass', '     return 1'].join('\n');
+      const revRes = await fetch(`${ui.url}/api/uc06/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ diff: sampleDiff, criteria: 'Check Python style' }),
+      });
+      assert.equal(revRes.status, 200);
+      const revJson = (await revRes.json()) as {
+        ok: boolean;
+        result: {
+          status: string;
+          findings: { file: string; line: number }[];
+          persistence: { outcome: string; ack: { receiptId: string } };
+          binding: { taskId: string; workspaceId: string; repositoryId: string; headRevisionDigest: string; diffDigest: string };
+          authority: Record<string, unknown>;
+        };
+      };
+      assert.equal(revJson.ok, true);
+      assert.equal(revJson.result.status, 'findings');
+      assert.equal(revJson.result.findings[0]?.file, 'src/app.py');
+      assert.equal(revJson.result.persistence.outcome, 'acknowledged');
+
+      const stRes = await fetch(`${ui.url}/api/uc04/status`);
+      assert.equal(stRes.status, 200);
+      const stJson = (await stRes.json()) as { ok: boolean; result: { reviewEvidenceCount: number } };
+      assert.equal(stJson.ok, true);
+      assert.equal(stJson.result.reviewEvidenceCount, 1);
+
+      const recRes = await fetch(`${ui.url}/api/uc04/recover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          taskId: revJson.result.binding.taskId,
+          workspaceId: revJson.result.binding.workspaceId,
+          repositoryId: revJson.result.binding.repositoryId,
+          headRevisionDigest: revJson.result.binding.headRevisionDigest,
+          diffDigest: revJson.result.binding.diffDigest,
+          expectedAuthority: revJson.result.authority,
+        }),
+      });
+      assert.equal(recRes.status, 200);
+      const recJson = (await recRes.json()) as { ok: boolean; result: { outcome: string; ack: { receiptId: string } } };
+      assert.equal(recJson.ok, true);
+      assert.equal(recJson.result.outcome, 'found');
+      assert.equal(recJson.result.ack.receiptId, revJson.result.persistence.ack.receiptId);
+    } finally {
+      await ui.close();
+      if (prevKey === undefined) delete process.env['OPENROUTER_API_KEY'];
+      else process.env['OPENROUTER_API_KEY'] = prevKey;
+      rmSync(storeDir, { recursive: true, force: true });
     }
   });
 });

@@ -92,6 +92,9 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     hero.appendChild(el("h1", "hero-title", wf.title));
     hero.appendChild(el("p", "hero-sub", wf.sub));
 
+    renderUc06Section(hero);
+    renderUc04Section(hero);
+
     if (state.previewMsg) {
       var pCard = el("div", "msg");
       pCard.style.textAlign = "left";
@@ -220,11 +223,15 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var promptEl = byId("main-prompt");
     var cmdRow = byId("bug-cmd-row");
+    var rangeRow = byId("review-range-row");
     var sel = byId("composer-case");
     var btn = byId("btn-send");
+    var composerEl = document.querySelector(".composer");
+    if (composerEl) composerEl.classList.toggle("hidden", state.workflow === "recovery");
     if (promptEl) promptEl.placeholder = wf.placeholder;
     if (sel) sel.classList.toggle("hidden", state.workflow !== "fix");
     if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix" || (sel && sel.value !== "__custom__"));
+    if (rangeRow) rangeRow.classList.toggle("hidden", state.workflow !== "review");
     if (btn) btn.textContent = wf.btn;
 
     var wfBtns = document.querySelectorAll("[data-wf]");
@@ -370,6 +377,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         state.workflow = e.currentTarget.getAttribute("data-wf");
         state.activeId = null;
         state.previewMsg = null;
+        state.error = null;
+        if (state.workflow === "recovery") {
+          loadUc04Status();
+          return;
+        }
         renderAll();
       });
     }
@@ -400,6 +412,15 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       sendBtn.addEventListener("click", function () {
         var promptEl = byId("main-prompt");
         var txt = promptEl ? promptEl.value.trim() : "";
+        if (state.workflow === "review") {
+          var rangeEl = byId("review-range");
+          runUc06Review(txt, rangeEl ? rangeEl.value : "");
+          return;
+        }
+        if (state.workflow === "recovery") {
+          loadUc04Status();
+          return;
+        }
         if (state.workflow !== "fix") {
           state.previewMsg = {
             head: "Workflow Preview • " + (WF_INFO[state.workflow] ? WF_INFO[state.workflow].title : state.workflow),

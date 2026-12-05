@@ -11,12 +11,17 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
+import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 
 export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
+  readonly standalone?: boolean | undefined;
   readonly token?: string | undefined;
   readonly port: number;
+  readonly repoRoot?: string | undefined;
+  readonly storeRoot?: string | undefined;
+  readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
 export interface WorkspaceUiServer {
@@ -32,6 +37,7 @@ const DEFAULT_PORT = 4173;
 export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArgs {
   let targetUrl: string | undefined;
   let hostPath: string | undefined;
+  let standalone = false;
   let token: string | undefined;
   let port = DEFAULT_PORT;
 
@@ -41,6 +47,8 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
+    } else if (arg === '--standalone') {
+      standalone = true;
     } else if (arg === '--token' && i + 1 < args.length) {
       token = args[++i];
     } else if (arg === '--port' && i + 1 < args.length) {
@@ -54,13 +62,13 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     }
   }
 
-  if (!targetUrl && !hostPath) {
+  if (!targetUrl && !hostPath && !standalone) {
     throw new Error('MISSING_TARGET_OR_HOST');
   }
   if (targetUrl && hostPath) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
-  return { targetUrl, hostPath, token, port };
+  return { targetUrl, hostPath, standalone, token, port };
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
@@ -154,11 +162,16 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     closeEmbedded = cliResult.close;
   }
 
-  if (!targetUrl) {
+  if (!targetUrl && !options.standalone) {
     throw new Error('MISSING_TARGET_URL');
   }
 
-  const resolvedTarget = targetUrl;
+  const resolvedTarget = targetUrl ?? 'standalone';
+  const ucCtx = {
+    repoRoot: options.repoRoot ?? process.cwd(),
+    storeRoot: options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store'),
+    fetch: options.fetch,
+  };
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -168,12 +181,28 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
 
+    if (urlPath.startsWith('/api/uc06/') || urlPath.startsWith('/api/uc04/')) {
+      void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx).catch(err => {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendJsonError(res, 500, 'INTERNAL_ERROR', msg);
+      });
+      return;
+    }
+
     if (urlPath === '/classic') {
+      if (resolvedTarget === 'standalone') {
+        sendJsonError(res, 404, 'CLASSIC_UNAVAILABLE', 'Classic console requires --target or --host.');
+        return;
+      }
       proxyRequest(resolvedTarget, req, res, '/', proxyToken);
       return;
     }
 
     if (urlPath.startsWith('/api/')) {
+      if (resolvedTarget === 'standalone') {
+        sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
+        return;
+      }
       proxyRequest(resolvedTarget, req, res, undefined, proxyToken);
       return;
     }

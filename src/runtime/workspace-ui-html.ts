@@ -4,6 +4,7 @@
 
 import { WORKSPACE_UI_STYLE } from './workspace-ui-style.ts';
 import { WORKSPACE_UI_SCRIPT } from './workspace-ui-script.ts';
+import { WORKSPACE_UI_UC_VIEW_SCRIPT } from './workspace-ui-uc-view.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from './workspace-ui-view.ts';
 
 export const WORKSPACE_UI_CSP =
@@ -46,6 +47,7 @@ export function renderWorkspaceUiHtml(): string {
           <button type="button" class="nav-item" data-wf="triage"><span>Triage Issue</span></button>
           <button type="button" class="nav-item" data-wf="rag"><span>Ask Codebase</span></button>
           <button type="button" class="nav-item" data-wf="review"><span>Review Code</span></button>
+          <button type="button" class="nav-item" data-wf="recovery"><span>UC-04 Recovery</span></button>
         </div>
       </div>
       <div>
@@ -62,6 +64,9 @@ export function renderWorkspaceUiHtml(): string {
           <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix..."></textarea>
           <div id="bug-cmd-row">
             <input id="bug-cmd" type="text" placeholder="Optional failing test command (e.g., pytest tests/test_parser.py)" />
+          </div>
+          <div id="review-range-row" class="hidden">
+            <input id="review-range" type="text" placeholder="Optional git range (e.g., HEAD~1..HEAD) — blank = current git diff / HEAD" />
           </div>
           <div class="composer-bar">
             <div class="top-actions">
@@ -148,6 +153,7 @@ export function renderWorkspaceUiHtml(): string {
 
   <script>(function () {
 ${WORKSPACE_UI_SCRIPT}
+${WORKSPACE_UI_UC_VIEW_SCRIPT}
 ${WORKSPACE_UI_VIEW_SCRIPT}
 })();</script>
 </body>
