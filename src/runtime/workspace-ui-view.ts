@@ -188,14 +188,26 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       appCard.appendChild(el("div", "crumb mono", "digest: " + (app.presentationDigest || "pending")));
       var row = el("div", "top-actions");
       row.style.marginTop = "10px";
-      var yesBtn = el("button", "btn primary", "Approve Action");
-      yesBtn.type = "button";
-      yesBtn.addEventListener("click", function () { submitDecision(run, "approved"); });
-      var noBtn = el("button", "btn danger", "Reject");
-      noBtn.type = "button";
-      noBtn.addEventListener("click", function () { submitDecision(run, "rejected"); });
-      row.appendChild(yesBtn);
-      row.appendChild(noBtn);
+      if (app.status === "approved") {
+        var contBtn = el("button", "btn primary", "Resume & Continue");
+        contBtn.type = "button";
+        contBtn.addEventListener("click", function () {
+          resumeAndContinue(run, app.decisionId, "resume").catch(function (err) {
+            state.error = err.message;
+            renderAll();
+          });
+        });
+        row.appendChild(contBtn);
+      } else {
+        var yesBtn = el("button", "btn primary", "Approve Action");
+        yesBtn.type = "button";
+        yesBtn.addEventListener("click", function () { submitDecision(run, "approved"); });
+        var noBtn = el("button", "btn danger", "Reject");
+        noBtn.type = "button";
+        noBtn.addEventListener("click", function () { submitDecision(run, "rejected"); });
+        row.appendChild(yesBtn);
+        row.appendChild(noBtn);
+      }
       appCard.appendChild(row);
       feed.appendChild(appCard);
     }

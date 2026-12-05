@@ -6,6 +6,7 @@
 export const WORKSPACE_UI_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
+  var RUNS_KEY = "slop_workspace_runs";
   var STAGES = ["Investigate", "Plan", "Approve", "Patch", "Verify", "Review", "Deliver"];
   var WF_INFO = {
     fix: {
@@ -121,6 +122,13 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     return null;
   }
 
+  function saveRunIds() {
+    try {
+      var ids = state.runs.map(runIdOf).filter(Boolean).slice(0, 20);
+      sessionStorage.setItem(RUNS_KEY, JSON.stringify({ activeId: state.activeId, ids: ids }));
+    } catch (_) {}
+  }
+
   function upsertRun(run) {
     var id = runIdOf(run);
     if (!id) return;
@@ -133,6 +141,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       }
     }
     if (!found) state.runs.unshift(run);
+    saveRunIds();
   }
 
   function isTerminal(status) {
@@ -149,7 +158,15 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.error = null;
       setStatus(state.token ? "Connected" : "Token Needed", state.token ? "ok" : "warn");
       state.tokenOpen = !state.token;
+      try {
+        var saved = JSON.parse(sessionStorage.getItem(RUNS_KEY) || "null");
+        if (saved && Array.isArray(saved.ids) && !state.runs.length) {
+          state.runs = saved.ids.map(function (id) { return { id: id, status: "loading" }; });
+          state.activeId = saved.activeId || saved.ids[0] || null;
+        }
+      } catch (_) {}
       renderAll();
+      if (state.activeId) await refreshActive();
     } catch (err) {
       state.error = err.message;
       state.tokenOpen = true;
@@ -208,19 +225,49 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     }
   }
 
-  async function submitDecision(run, decision) {
+  async function resumeAndContinue(run, decisionRef, kind) {
+    var id = runIdOf(run);
+    var fresh = await api("GET", "/api/experiments/" + encodeURIComponent(id));
+    var freshExp = fresh.experiment || fresh;
+    var ctrl = freshExp.control || {};
+    var dirBody = {
+      idempotencyKey: nextKey(),
+      kind: kind || "resume",
+      expectedTaskVersion: typeof ctrl.taskVersion === "number" ? ctrl.taskVersion : 1,
+      expectedControlVersion: typeof ctrl.controlVersion === "number" ? ctrl.controlVersion : 0
+    };
+    if (decisionRef) dirBody.decisionRef = decisionRef;
+    var dirRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/directions", dirBody);
+    if (dirRes && dirRes.experiment) upsertRun(dirRes.experiment);
+    if ((kind || "resume") === "resume" && dirRes && dirRes.receipt && dirRes.receipt.receiptRef) {
+      var contRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/continue", {
+        idempotencyKey: nextKey(),
+        expectedVersion: (dirRes.experiment && dirRes.experiment.version) || (freshExp.version + 1),
+        directionRef: dirRes.receipt.receiptRef
+      });
+      if (contRes && contRes.experiment) upsertRun(contRes.experiment);
+    }
+    state.error = null;
+    await refreshActive();
+  }
+
+  async function submitDecision(run, choice) {
     try {
       var id = runIdOf(run);
       var app = run._approval || {};
-      await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/decision", {
-        decision: decision,
-        presentationVersion: app.presentationVersion || run.version || 1,
-        presentationDigest: app.presentationDigest || ""
+      var decision = choice === "approved" || choice === "approve" ? "approve" : "reject";
+      setStatus("Submitting...", "warn");
+      var decided = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/decision", {
+        idempotencyKey: nextKey(),
+        presentationDigest: app.presentationDigest || "",
+        expectedVersion: app.presentationVersion || app.version || 1,
+        decision: decision
       });
-      await refreshActive();
+      await resumeAndContinue(run, decided && decided.eventRef, decision === "approve" ? "resume" : "end");
     } catch (err) {
       state.error = err.message;
-      renderAll();
+      setStatus("Error", "err");
+      await refreshActive();
     }
   }
 
@@ -247,7 +294,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     var candEl = byId("cmp-cand");
     if (!baseEl || !candEl || !baseEl.value || !candEl.value) return;
     try {
-      state.compareResult = await api("POST", "/api/compare", {
+      state.compareResult = await api("POST", "/api/comparisons", {
         baselineId: baseEl.value,
         candidateId: candEl.value,
         policy: "strict"
