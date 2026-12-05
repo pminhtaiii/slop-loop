@@ -13,6 +13,8 @@ Following the un-tuned one-shot Step 6 evaluation on the independent Golden Data
 - **Additive host options & empirical preservation**: `multilingual-e5-base` (`768d`), `bge-reranker-v2-m3`, `rrf` (`fusionMode: 'rrf'`), and explicit `rerankPolicy`/`fusionWeights`/`rerankTopN` overrides remain supported as additive opt-in configurations. All recorded Config 1–10, Stage A–C, Development Dataset (`uc02-retrieval-golden-v1`), V2/V2.1, and Step 6 Golden Dataset (`uc02-retrieval-golden-v2`) empirical records remain unmodified with zero post-hoc tuning.
 - **Remaining gated scope**: `T017–T018`, `G-LIVE`, `G-QUALITY`, live LLM answer quality, durable sessions, and protected-branch merges remain separately gated; contributor PR publication targets `development` under human merge decision.
 
+The approved P2 ceiling of `40` supersedes the original Wave 2 ceiling of `30` for explicit host `rerankTopN` overrides at the source/controlled-test tier. The valid range is `5..40` for either fusion mode, and the locked default is `15`.
+
 ## 2026-12-04 — Independent Golden Dataset (`uc02-retrieval-golden-v2`) lock and Step 6 one-shot evaluation
 
 Following user approval of Stages A–C tuning (`P1` compact passage + span dedup at `0a495f0`, `P2` opt-in RRF + `MAX_RERANK_TOP_N = 40` at `7018da6`, and `P3` exact-lane Stage 1+2 blending + soft per-file diversity at `f5ac3d3`), the user explicitly reviewed and approved all `20` cases (`16` positive + `4` unanswerable) of the independent Golden Dataset `uc02-retrieval-golden-v2` and authorized locking it for Step 6 one-shot evaluation:

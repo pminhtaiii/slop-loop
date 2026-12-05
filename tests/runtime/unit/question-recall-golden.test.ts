@@ -428,6 +428,23 @@ test('Golden Dataset inventory covers 20 non-overlapping bilingual cases and str
     assert.equal(summary.refreshVerified, true);
     assert.ok(Math.abs((summary.top1ScoreSeparation.meanGap ?? 0) - 0.7) < 1e-12);
 
+    const [duplicatedCase, replacedCase, ...remainingCases] = goldInv.cases;
+    assert.ok(duplicatedCase && replacedCase);
+    assert.equal(duplicatedCase.goldenGroup, replacedCase.goldenGroup);
+    const duplicateIdsBody = { ...stripKeys(goldInv, 'inventoryDigest'), cases: [duplicatedCase, duplicatedCase, ...remainingCases] };
+    assert.throws(() =>
+      evaluateRetrievalGoldenSuite({
+        inventory: { ...duplicateIdsBody, inventoryDigest: questionEvaluationDigest(duplicateIdsBody) },
+        profile: mediumProfile,
+        embeddingProfile: embeddingSpec,
+        reports: validReports.filter(report => report.caseId !== replacedCase.caseId),
+        corpusByRevision,
+        refreshEvidenceByCaseId: refreshMap,
+        repetition: 1,
+        countTokens,
+      }),
+    );
+
     // Out-of-scope unanswerable producing 'not-found' (even with an absence receipt) must fail unanswerable gate
     const outOfScopeIdx = validReports.findIndex(r => r.caseId === 'gold-unans-03');
     const outOfScopeReport = validReports[outOfScopeIdx];

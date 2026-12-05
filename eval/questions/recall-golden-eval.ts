@@ -223,6 +223,7 @@ export function evaluateRetrievalGoldenSuite(input: {
     requireCheck(Number.isSafeInteger(targetRepetition) && targetRepetition >= 1);
   }
   const validIds = new Set(input.inventory.cases.map(item => item.caseId));
+  requireCheck(validIds.size === input.inventory.cases.length);
   const byCaseId = new Map<string, QuestionEvaluationReportV1>();
   let expectedExperimentId: string | undefined;
   let expectedBindingsDigest: string | undefined;

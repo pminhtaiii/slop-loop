@@ -135,7 +135,13 @@ export async function loadLocalQuestionReranker(
           feeds['token_type_ids'] = new OrtTensor('int64', new BigInt64Array(encoded.input_ids.size), encoded.input_ids.dims);
         }
         if (expired()) throw new Error('Reranker aborted');
-        const output = await model.run(feeds);
+        const output = await model.run(feeds, model.outputNames, {
+          // The pinned Node backend reads the tag in its queued callback, before executing the graph.
+          get tag() {
+            if (expired()) throw new Error('Reranker aborted');
+            return '';
+          },
+        });
         if (expired()) throw new Error('Reranker aborted');
         const logit = extractScalarLogit(output);
         if (logit === undefined) throw new Error('Invalid reranker model output tensor');
