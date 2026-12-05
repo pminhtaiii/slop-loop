@@ -76,6 +76,7 @@ function assembleConfig(config: UC03GraphConfigV02, mode: 'production' | 'contro
     trustedTransitionContext: config.trustedTransitionContext,
     completionContextFor: config.completionContextFor,
     admissionContext: config.admissionContext,
+    retainedPatch: config.retainedPatch,
     reviewerAdmission: config.reviewerAdmission,
     reviewContext: config.reviewContext,
     reviewEvidence: config.reviewEvidence,

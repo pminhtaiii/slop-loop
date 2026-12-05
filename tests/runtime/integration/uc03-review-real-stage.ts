@@ -1,12 +1,13 @@
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
 import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
-import type { HostActionContext } from '../../../src/runtime/host-action-context.ts';
-import { publishRunAuthority } from './uc03-success-real-c10.ts';
+import { createHostActionContext, type HostActionContext } from '../../../src/runtime/host-action-context.ts';
 /** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding } from '../../../src/contracts/foundation/uc03.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -24,10 +25,12 @@ export async function prepareReviewInput(
   kind?: ReviewerBudgetFact['kind'],
   allowance?: ReviewerBudgetFact['allowance'],
 ): Promise<RuntimeReviewInput> {
-  const catalog = JSON.parse(readFileSync(assembly.profile.catalog.path, 'utf8')) as { catalog: { caseId: string; fixturePath: string }[] };
-  const entry = catalog.catalog.find(row => row.caseId === `C14-${name}`);
-  if (!entry) throw new Error('REVIEW_FIXTURE_MISSING');
-  const fixture = JSON.parse(readFileSync(resolve(dirname(assembly.profile.catalog.path), entry.fixturePath), 'utf8')) as { task: BugTask };
+  const catalogPath = assembly.profile.catalog.path;
+  const readText = (path: string): string => readFileSync(path, 'utf8');
+  const entry = entryOf(readText(catalogPath), `C14-${name}`);
+  if ('status' in entry) throw new Error('REVIEW_FIXTURE_MISSING');
+  const fixture = loadFixture(readText, entry, catalogPath);
+  if ('status' in fixture) throw new Error('REVIEW_FIXTURE_INVALID');
   const task = fixture.task,
     ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
   const sourceRef = computeCanonicalSha256({ task, name });
@@ -56,12 +59,24 @@ export async function prepareReviewInput(
       kind?.replace('run-', '') === l.kind && l.scope === (kind?.startsWith('run-') ? 'run' : 'task') && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
     ),
   };
-  await assembly.components.statePort.transition(state, 0);
+  const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
+  const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
+  const filesystem = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+  const pinnedProfile = pinnedExecutionProfileOf(task, assembly.profile.image.label);
+  const owners = assembly.owners.taskOwners({
+    ...ids,
+    repositoryId: task.repositoryId,
+    policyIdentity,
+    authorityRef,
+    createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity, ttlMs: 60_000 }),
+    executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinnedProfile, { taskId, workspaceId }),
+  });
+  await owners.statePort.transition(state, 0);
   const bound = await bindRealTierTask(assembly, { caseId: `C14-${name}`, pins: options.pins, identity: options.identity });
   if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
-  const owners = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId });
   try {
-    if (!(await publishRunAuthority(owners.statePort, task, 2))) throw new Error('REVIEW_AUTHORITY_UNAVAILABLE');
+    const authority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
+    if (!authority || authority.decisionAuthorityGeneration !== owners.approvalService.decisionAuthorityGeneration) throw new Error('REVIEW_AUTHORITY_UNAVAILABLE');
     const plan = state.plan;
     const binding: ApprovalBinding = {
       decisionId: plan.decisionRef,
@@ -115,11 +130,18 @@ export async function prepareReviewInput(
       if (!state?.plan?.decisionRef || !authority) throw new Error('REVIEW_VERIFICATION_AUTHORITY_MISSING');
       const prepared = prepareVerificationApproval(task, state, authority, state.plan.decisionRef);
       if (!prepared) throw new Error('REVIEW_VERIFICATION_APPROVAL_UNAVAILABLE');
-      await realTierPlanApproval(owners).requestDecision(prepared.binding);
-      const pending = await owners.statePort.recordVerificationApproval(prepared.request);
-      if (pending.outcome !== 'pending') throw new Error(`REVIEW_VERIFICATION_${pending.outcome}`);
+      const pending = await realTierPlanApproval(owners).requestDecision(prepared.binding);
+      const paused = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
+      if (pending.decisionId !== prepared.request.decisionId || !paused || paused.controlMode !== 'paused' || paused.holdRef === null || paused.activeClaimId !== null)
+        throw new Error('REVIEW_VERIFICATION_PENDING_MISMATCH');
       if ((await options.decideApproval?.('C14', { taskId: task.taskId, console: owners.console })) !== 'approve') throw new Error('REVIEW_VERIFICATION_APPROVAL_REQUIRED');
-      const recorded = await owners.statePort.recordVerificationApproval(prepared.request);
+      const freshState = await owners.statePort.loadTask(task.taskId);
+      const freshAuthority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
+      if (!freshState || !freshAuthority) throw new Error('REVIEW_VERIFICATION_AUTHORITY_MISSING');
+      const fresh = prepareVerificationApproval(task, freshState, freshAuthority, state.plan.decisionRef);
+      if (!fresh || fresh.request.decisionId !== prepared.request.decisionId || fresh.request.requestIdentity !== prepared.request.requestIdentity)
+        throw new Error('REVIEW_VERIFICATION_IDENTITY_MISMATCH');
+      const recorded = await owners.statePort.recordVerificationApproval(fresh.request);
       if (recorded.outcome !== 'approved') throw new Error(`REVIEW_VERIFICATION_${recorded.outcome}`);
     };
     return {

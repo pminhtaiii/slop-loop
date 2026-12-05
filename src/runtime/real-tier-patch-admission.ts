@@ -7,25 +7,20 @@
  * `scopedChanges`, and refuses a stale plan decision. The receipt is what the execution guard and
  * the patch receiver act on; this module performs no effect.
  */
-import { evaluatePolicyV02, type PolicyFactsV02 } from '../approvals/policy.ts';
+import type { PolicyFactsV02 } from '../approvals/policy.ts';
 import { computeActionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { BugTask, TaskState } from '../contracts/foundation/uc03.ts';
-import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
-import type { UC03RepositoryAdmission } from '../uc03/graph-types.ts';
+import type { BugTask } from '../contracts/foundation/uc03.ts';
+import type { UC03PatchAdmissionRequest, UC03PatchPending, UC03RepositoryAdmission } from '../uc03/graph-types.ts';
+import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
-import { realTierApprovalProfile } from './real-tier-owners.ts';
-import { countPatchEdits } from './real-tier-patch-receiver.ts';
+import { realTierApprovalProfile, type RealTierBoundOwners } from './real-tier-owners.ts';
+import { inspectAdmittedPatch } from './real-tier-patch-receiver.ts';
+import { admitPatchDecision, repositoryActionDecision } from './real-tier-patch-gate.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
-export interface PatchAdmissionRequest {
-  readonly task: BugTask;
-  readonly state: TaskState;
-  readonly patchContent: string;
-  readonly targetPaths: readonly string[];
-  readonly actionId?: string | undefined;
-}
+export type PatchAdmissionRequest = UC03PatchAdmissionRequest;
 
 /** The production UC-05 profile the batch is admitted under: the task's pinned policy identity and its checks. */
 export function realTierPolicyProfile(assembly: RealTierAssembly, task: BugTask): Record<string, unknown> {
@@ -47,9 +42,16 @@ export function realTierPolicyProfile(assembly: RealTierAssembly, task: BugTask)
   };
 }
 
-export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, port: DurableStatePortV02, request: PatchAdmissionRequest): Promise<UC03RepositoryAdmission | undefined> {
+export async function patchAdmission(
+  assembly: RealTierAssembly,
+  task: BugTask,
+  owners: RealTierBoundOwners,
+  filesystem: WorkspaceFilesystemPort,
+  request: PatchAdmissionRequest,
+): Promise<UC03RepositoryAdmission | UC03PatchPending | undefined> {
+  const port = owners.statePort;
   const { state, patchContent, targetPaths } = request;
-  if (state.taskId !== task.taskId || (state.node !== 'Patch' && state.node !== 'Repair')) return undefined;
+  if (computeCanonicalSha256(request.task) !== computeCanonicalSha256(task) || state.taskId !== task.taskId || (state.node !== 'Patch' && state.node !== 'Repair')) return undefined;
   const plan = state.plan;
   const decisionRef = plan?.decisionRef;
   const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
@@ -90,11 +92,24 @@ export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, 
   const scoped = new Set(plan.scopedChanges);
   const targets = [...targetPaths];
   if (targets.length === 0 || new Set(targets).size !== targets.length || targets.some(path => !scoped.has(path))) return undefined;
-  const edits = countPatchEdits(patchContent);
-  if (edits === null) return undefined;
   const ownerIdentity = owner.policyIdentity;
   const actionId = request.actionId ?? `patch-${computeCanonicalSha256([state.taskId, state.stateVersion, planBindingDigest]).slice('sha256:'.length, 'sha256:'.length + 24)}`;
   const action = { actionId, kind: 'apply_patch' as const, patchContent, targetPaths: targets, baseRevisionDigest: state.repositoryRevisionDigest };
+  const bounds = executionProfileOf(task, assembly.profile.image.label, state).patchBounds;
+  if (
+    Buffer.byteLength(patchContent, 'utf8') > bounds.maxPatchBytes ||
+    targets.length > bounds.maxChangedPaths ||
+    (await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest
+  )
+    return undefined;
+  let measured;
+  try {
+    measured = await inspectAdmittedPatch(filesystem, action, task.limits.maxOutputBytes);
+  } catch {
+    // A malformed, unsupported or forbidden physical patch is a refusal, never a prompt.
+    return undefined;
+  }
+  if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return undefined;
   const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
   const binding = {
     decisionId: decisionRef,
@@ -124,12 +139,9 @@ export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, 
     ...policyFacts(task, state, owner, 'approved-plan-patch'),
     registeredActionDigest: computeActionDigest(action),
     patch: {
-      fileCount: targets.length,
-      addedDeletedLines: edits,
-      dependencyChange: false,
+      ...measured,
       deletion: false,
       structuralChange: false,
-      sensitiveConfiguration: false,
       productionCode: true,
     },
     command: null,
@@ -160,14 +172,11 @@ export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, 
     testPath: null,
     checkId: null,
   };
-  const result = evaluatePolicyV02(realTierPolicyProfile(assembly, task), action, facts, {
-    decisionAuthorityGeneration: owner.decisionAuthorityGeneration,
-    planApplicability: 'approved-plan',
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-  });
-  if (!result.ok || result.receipt.result !== 'ALLOWED' || computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return undefined;
-  const { receipt } = result;
+  const result = await admitPatchDecision(owners, request, action, facts);
+  if ('outcome' in result) return result;
+  if (result.evaluation.result === 'FORBIDDEN' || computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return undefined;
+  const receipt = result.evaluation;
+  const actionDecision = result.decision === undefined ? undefined : repositoryActionDecision(result.decision);
   const evaluationBody = {
     receiptId: receipt.receiptId,
     actionDigest: receipt.actionDigest,
@@ -199,6 +208,7 @@ export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, 
     actionDigest: computeActionDigest(action),
     policyAuthorityRef: { ...ownerIdentity, decisionAuthorityGeneration: owner.decisionAuthorityGeneration },
     policyEvaluationReceipt: { ...evaluationBody, receiptDigest: computeCanonicalSha256(evaluationBody) },
+    ...(actionDecision === undefined ? {} : { actionDecisionReceipt: actionDecision }),
     planBindingDigest,
     planDecisionRef: decisionRef,
     baseRevision: state.repositoryRevisionDigest,
@@ -231,6 +241,7 @@ export async function patchAdmission(assembly: RealTierAssembly, task: BugTask, 
     policyEvaluationReceiptRef: context.policyEvaluationReceipt.receiptId,
     policyEvaluationReceiptDigest: context.policyEvaluationReceipt.receiptDigest,
     freshnessContextDigest: context.policyEvaluationReceipt.freshnessContextDigest,
+    ...(actionDecision === undefined ? {} : { actionDecisionReceiptRef: actionDecision['decisionId'], actionDecisionReceiptDigest: actionDecision['decisionDigest'] }),
     executionProfile: executionProfileOf(task, assembly.profile.image.label, state),
     allowedDiagnosticChecks: [],
     allowedDiagnosticTestPaths: [],

@@ -126,6 +126,7 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
   workflow.addConditionalEdges('Patch', (state: UC03GraphState) => {
+    if (state.terminalOutcome === 'pending-approval') return END;
     if (state.terminalOutcome) return 'Incomplete';
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
@@ -139,6 +140,7 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
   workflow.addConditionalEdges('Repair', (state: UC03GraphState) => {
+    if (state.terminalOutcome === 'pending-approval') return END;
     if (state.terminalOutcome) return 'Incomplete';
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });

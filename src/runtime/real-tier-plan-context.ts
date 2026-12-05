@@ -8,8 +8,10 @@
  */
 import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalContext } from '../approvals/service-data.ts';
+import type { PolicyFactsV02 } from '../approvals/policy.ts';
 import type { createRealContextProvider, RealContextSource } from '../approvals/real-context-provider.ts';
-import { computeCanonicalSha256, type TaskState } from '../contracts/foundation/uc03.ts';
+import { computeActionDigest, computeCanonicalSha256, validateNormalizedAction, type TaskState } from '../contracts/foundation/uc03.ts';
+import { dataRecord, identifier } from '../approvals/service-context.ts';
 import type { DurableApprovalStore } from '../persistence/adapters/approval-store-adapter.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import { HostActionContextError, type HostActionContext } from './host-action-context.ts';
@@ -26,6 +28,29 @@ type RealContextProvider = ReturnType<typeof createRealContextProvider>;
 const unbound = (): never => {
   throw new ApprovalServiceError('unavailable');
 };
+
+const decisionAliases = new WeakMap<RealContextSource, Map<string, { readonly taskId: string; readonly actionId: string }>>();
+
+/** First-request routing only: the real registered action must exist before its new decision does. */
+export async function bindRealTierActionDecision(source: RealContextSource, taskId: string, actionId: string, decisionId: string): Promise<void> {
+  if (![taskId, actionId, decisionId].every(identifier)) return unbound();
+  const observed = await source.observe(taskId, actionId);
+  const parsed = dataRecord(observed) ? validateNormalizedAction(observed['action']) : undefined;
+  if (
+    !parsed?.ok ||
+    parsed.value.actionId !== actionId ||
+    !dataRecord(observed) ||
+    !dataRecord(observed['facts']) ||
+    observed['facts']['taskId'] !== taskId ||
+    observed['facts']['registeredActionDigest'] !== computeActionDigest(parsed.value)
+  )
+    return unbound();
+  const aliases = decisionAliases.get(source) ?? new Map<string, { readonly taskId: string; readonly actionId: string }>();
+  const prior = aliases.get(decisionId);
+  if (prior && (prior.taskId !== taskId || prior.actionId !== actionId)) return unbound();
+  aliases.set(decisionId, { taskId, actionId });
+  decisionAliases.set(source, aliases);
+}
 
 function matchesPendingAwaitPlan(state: TaskState, decisionId: string, actionRef: string): boolean {
   return state.node === 'AwaitPlan' && state.activeDecisionId === decisionId && state.plan?.decisionRef === actionRef;
@@ -47,7 +72,29 @@ export function createRealTierPlanContext(
   const observedPlan = async (input: unknown): Promise<unknown> => {
     // The provider has admitted this context; persisted plan facts complete its approval freshness.
     const context = input as ApprovalContext;
-    if (context.action.kind !== 'approve_fix_plan') return input;
+    if (context.action.kind !== 'approve_fix_plan') {
+      if (context.action.kind !== 'apply_patch') return input;
+      const state = await statePort.loadTask(taskId);
+      const facts = context.facts as PolicyFactsV02;
+      const plan = state?.plan;
+      if (
+        !state ||
+        !plan ||
+        (state.node !== 'Patch' && state.node !== 'Repair') ||
+        facts.runId !== state.runId ||
+        facts.taskStateVersion !== state.stateVersion ||
+        facts.taskNode !== state.node ||
+        facts.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
+        facts.planDecisionRef !== plan.decisionRef ||
+        facts.plan?.binding.planVersion !== plan.planVersion ||
+        facts.plan.binding.strategyDigest !== plan.strategyDigest ||
+        facts.plan.binding.baselineRef !== plan.baselineRef ||
+        facts.plan.binding.checkSetDigest !== plan.checkSetDigest ||
+        computeCanonicalSha256(facts.plan.binding.evidenceRefs) !== computeCanonicalSha256(plan.evidenceRefs)
+      )
+        return undefined;
+      return input;
+    }
     const state = await statePort.loadTask(taskId);
     if (!state) return unbound();
     const plan = state.plan;
@@ -84,7 +131,9 @@ export function createRealTierPlanContext(
         loaded = await provider.loadForDecision(decisionId);
       } catch (error) {
         if (error instanceof Error && error.message === 'real-context-unknown-decision') {
-          loaded = await provider.loadForAction(taskId, decisionId);
+          const alias = source === undefined ? undefined : decisionAliases.get(source)?.get(decisionId);
+          if (alias && alias.taskId !== taskId) return unbound();
+          loaded = await provider.loadForAction(taskId, alias?.actionId ?? decisionId);
         } else if (error instanceof HostActionContextError && error.code === 'EXPIRED_AUTHORITY' && approvalStore && typeof source?.renew === 'function') {
           const response = approvalStore.readRequest(decisionId);
           const storedRequest = response.safe.outcome === 'ok' ? response.value : null;
@@ -92,11 +141,19 @@ export function createRealTierPlanContext(
           if (!storedRequest || !state) throw error;
           // Moving off the pending AwaitPlan decision is a stale-state mismatch, not a loader fault:
           // returning undefined lets admitContext issue a non-sticky invalid refusal without closing admission.
-          if (!matchesPendingAwaitPlan(state, decisionId, storedRequest.actionRef)) return undefined;
+          const authority = await statePort.readVerificationAuthoritySnapshot(taskId);
+          const pendingPatch =
+            storedRequest.binding.actionKind === 'action' &&
+            (state.node === 'Patch' || state.node === 'Repair') &&
+            storedRequest.createdRunId === state.runId &&
+            storedRequest.workspaceId === state.workspaceId &&
+            storedRequest.binding.repositoryRevisionDigest === state.repositoryRevisionDigest &&
+            authority?.controlMode === 'paused';
+          if (!matchesPendingAwaitPlan(state, decisionId, storedRequest.actionRef) && !pendingPatch) return undefined;
           await source.renew(taskId, storedRequest.actionRef);
           const postRenewState = await statePort.loadTask(taskId);
           if (!postRenewState) throw error;
-          if (!matchesPendingAwaitPlan(postRenewState, decisionId, storedRequest.actionRef)) return undefined;
+          if (computeCanonicalSha256(postRenewState) !== computeCanonicalSha256(state)) return undefined;
           loaded = await provider.loadForDecision(decisionId);
         } else {
           throw error;

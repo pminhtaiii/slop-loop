@@ -448,6 +448,10 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'config/secret-scan-exemptions.json', 441, 'bca79ecc76e020cd87ee183db6efe75dc0497584'],
     ['generic-api-key', 'config/secret-scan-exemptions.json', 448, 'bca79ecc76e020cd87ee183db6efe75dc0497584'],
     ['jwt', 'tests/runtime/unit/question-lexical-fts.test.ts', 35, 'a08e4a31f5b02a14c5f3f999f92bf2250f6d2418'],
+    ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 73, ''],
+    ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 474, ''],
+    ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 73, '48c28377b6f5dc4a3177256e242cae95957e4300'],
+    ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 327, '48c28377b6f5dc4a3177256e242cae95957e4300'],
     ['generic-api-key', 'tests/runtime/unit/settlement-invalidation-replay.test.ts', 700, 'b9922f0509d3415bc2a2a068e30b964c287c4ab4'],
   ];
   const findings = reviewed.map(([ruleId, path, line, commit]) => ({ ruleId, path, line, commit }));
