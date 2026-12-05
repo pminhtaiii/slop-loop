@@ -1,3 +1,4 @@
+import { judgeRuntimeReview } from './uc03-review-real-loop.ts';
 /** Three independently judged payloads; C16 is rebuilt from C14's exact serialized bytes. */
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { FinalReport } from '../../../src/uc03/report.ts';
@@ -19,6 +20,7 @@ export function judgeSequence(sequence: ReviewSequence): boolean {
     r = sequence.reverification,
     s = sequence.invalidation;
   return (
+    judgeRuntimeReview(sequence.runtime) &&
     !!a?.result &&
     !!b?.result &&
     !!r &&

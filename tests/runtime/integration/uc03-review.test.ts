@@ -1,3 +1,15 @@
+import { ScriptedApprovalPort } from '../support/uc03/scripted-approval.ts';
+import { createVerificationApprovalContext } from '../../../src/uc03/post-patch-verification-authority.ts';
+import { createRuntimeReviewer } from '../../../src/foundation/reviewer.ts';
+import { runtimeReviewWitness } from './uc03-review-real-loop.ts';
+import { FakeRepositoryPort } from '../support/uc03/fake-repository.ts';
+import { createExecutionGuardV02 } from '../../../src/foundation/execution-guard.ts';
+import { createFixtureExecutorIdentityV02 } from '../support/uc03/port-fixtures.ts';
+import { createTestRepositoryAdmissionContextV02, createTestRepositoryAdmissionTrustedContextV02 } from '../support/uc03/state-fixtures.ts';
+import { approvedPlanBindingDigest } from '../../../src/runtime/real-tier-verify-admission.ts';
+import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
+import { computeActionDigest, computeCheckSetDigest } from '../../../src/contracts/foundation/uc03.ts';
+import type { UC03GraphConfig, UC03GraphPorts } from '../../../src/uc03/graph-types.ts';
 import { observeTransport } from './uc03-success-real-c10.ts';
 import { buildTransportPayload, type HostModelTransport } from '../../../src/foundation/model.ts';
 import { reviewerBudgetWitness, judgeReviewerBudgets, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
@@ -22,19 +34,26 @@ import { judgeReview, reviewCandidate, runReviewCases, type ReviewObservation } 
 
 const profile = { ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16384, maxResponseBytes: 131072 };
 const assembly = makeAssembly({ input: 16384, output: 1024 });
-const task = {
+const reviewTask = {
   ...TASK,
   goal: 'Clamp negative counts to zero',
   expectedBehavior: 'count_through(n) returns max(0, n); no evaluation of input; preserve positive coverage and add negative coverage.',
   acceptanceCriteria: ['Return max(0, n) for integer n', 'Never evaluate input as code', 'Preserve positive tests and add negative tests'],
 };
 
-async function prepare(candidate: ReviewCandidate, missed = false, badLine = false, kind?: ReviewerBudgetFact['kind'], allowance?: ReviewerBudgetFact['allowance']) {
+async function prepare(candidate: ReviewCandidate, missed = false, badLine = false, kind?: ReviewerBudgetFact['kind'], allowance?: ReviewerBudgetFact['allowance'], runtime = false) {
   const revision = computeCanonicalSha256({ files: REVIEW_FILES, diff: REVIEW_DIFFS[candidate] });
+  const task = runtime ? { ...reviewTask, initialRevisionDigest: revision, budgetLimits: { ...reviewTask.budgetLimits, maxRepairAttempts: 3 } } : reviewTask;
   const state = {
     ...makeTaskState(
-      'Review',
-      seedLedgers(task).flatMap(l => (l.scope === 'task' && l.kind === kind && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l])),
+      runtime ? 'Patch' : 'Review',
+      seedLedgers(task).flatMap(l =>
+        l.scope === (kind?.startsWith('run-') ? 'run' : 'task') && l.kind === kind?.replace('run-', '') && allowance !== 'allowed'
+          ? allowance === 'absent'
+            ? []
+            : [{ ...l, consumed: l.limit }]
+          : [l],
+      ),
       task,
     ),
     repositoryRevisionDigest: revision,
@@ -76,7 +95,127 @@ async function prepare(candidate: ReviewCandidate, missed = false, badLine = fal
     },
   };
   const model = new HostModelPortV02({ statePort: f.port, transport, executorIdentity: actor, currentExecutorIdentity: () => actor });
-  return { assembly, task, state, owner: f.port, model, calls: () => calls, cleanup: () => rmSync(dirname(f.store.baseDir), { recursive: true, force: true }) };
+  const repositoryPort = new FakeRepositoryPort({ statePort: f.port, initialRevision: revision, initialFiles: REVIEW_FILES });
+  const executionGuard = createExecutionGuardV02({ ports: { statePort: f.port, repositoryPort } });
+  const config: UC03GraphConfig = {
+    trustedExpectedContext: {
+      taskId: task.taskId,
+      workspaceId: state.workspaceId,
+      repositoryId: task.repositoryId,
+      revisionDigest: task.initialRevisionDigest,
+      criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+      expectedTestFiles: ['tests/test_calc.py'],
+      statePort: f.port,
+      executionGuard,
+    },
+    reviewerAdmission: request => realTierReviewerAdmission(assembly, task, f.port, { ...request, evidence: [] }),
+    admissionContext: async request => {
+      const current = request.state;
+      const authority = await f.port.readVerificationAuthoritySnapshot(task.taskId);
+      assert.ok(authority);
+      const journal = f.port.getJournalSnapshot(task.taskId) as { controlVersion: number; epoch: number };
+      const action = {
+        actionId: `patch-${current.stateVersion}`,
+        kind: 'apply_patch' as const,
+        patchContent: request.patchContent,
+        targetPaths: request.targetPaths,
+        baseRevisionDigest: current.repositoryRevisionDigest,
+      };
+      const context = createTestRepositoryAdmissionContextV02({
+        taskId: current.taskId,
+        runId: current.runId,
+        workspaceId: current.workspaceId,
+        repositoryId: current.repositoryId,
+        canonicalRevision: current.repositoryRevisionDigest,
+        expectedTaskStateVersion: current.stateVersion,
+        expectedControlVersion: journal.controlVersion,
+        expectedEpoch: journal.epoch,
+        policyAuthorityRef: { ...authority.policyIdentity, decisionAuthorityGeneration: authority.decisionAuthorityGeneration },
+        action,
+        baseRevision: current.repositoryRevisionDigest,
+        targetPaths: request.targetPaths,
+        patchDigest: computeCanonicalSha256(request.patchContent),
+        planDecisionRef: current.plan?.decisionRef,
+        planBindingDigest: approvedPlanBindingDigest(task, current, current.plan?.decisionRef ?? ''),
+        reservationRefs: [`patch-slot:${current.stateVersion}`],
+        runnableNode: current.node,
+        planApplicability: 'approved-plan',
+      });
+      repositoryPort.setExecutorIdentity(createFixtureExecutorIdentityV02({ payloadDigest: computeActionDigest(action) }));
+      return { context, trustedContext: createTestRepositoryAdmissionTrustedContextV02(context) };
+    },
+  };
+  const ports: UC03GraphPorts = {
+    statePort: f.port,
+    repositoryPort,
+    executionGuard,
+    reviewerPort: {
+      provenance: 'real',
+      review: async () => {
+        throw new Error('UNUSED_REVIEWER');
+      },
+    },
+    modelPort: model,
+    approvalPort: new ScriptedApprovalPort(),
+  };
+  // Controlled issuer only: the campaign gate below exercises the real UC-05 request/record path.
+  const approvedBinding = Object.fromEntries(Object.entries(binding).filter(([key]) => !['actionId', 'kind', 'diagnosisEvidenceRefs'].includes(key)));
+  const approvals = new ScriptedApprovalPort();
+  const issuers = new Map([[revision, approvals]]);
+  if (runtime) {
+    assert.ok(state.plan?.decisionRef);
+    approvals.setV02AuthorityRef(POLICY);
+    const context = createVerificationApprovalContext(task, state, POLICY, POLICY.decisionAuthorityGeneration, state.plan.decisionRef);
+    assert.ok(context);
+    approvals.scriptDecision({
+      decisionId: state.plan.decisionRef,
+      actionKind: 'fix_plan',
+      normalizedActionDigest: context.approvalContext.currentNormalizedActionDigest,
+      ...approvedBinding,
+    } as Parameters<typeof approvals.scriptDecision>[0]);
+    f.port.resolvePlanDecisionInContext = async (id, context) =>
+      issuers.get(context.approvalContext.currentRepositoryRevisionDigest)?.resolvePlanDecisionInContext(id, context) ?? { outcome: 'unavailable', reasonCode: 'CONTROLLED_ISSUER_MISSING' };
+  }
+  const approveVerification = async () => {
+    const current = await f.port.loadTask(task.taskId);
+    assert.ok(current?.plan?.decisionRef);
+    const context = createVerificationApprovalContext(task, current, POLICY, POLICY.decisionAuthorityGeneration, current.plan.decisionRef);
+    assert.ok(context);
+    const issuer = new ScriptedApprovalPort();
+    issuer.setV02AuthorityRef(POLICY);
+    issuers.set(current.repositoryRevisionDigest, issuer);
+    issuer.scriptDecision({
+      decisionId: current.plan.decisionRef,
+      actionKind: 'fix_plan',
+      normalizedActionDigest: context.approvalContext.currentNormalizedActionDigest,
+      ...approvedBinding,
+      repositoryRevisionDigest: current.repositoryRevisionDigest,
+    } as Parameters<typeof approvals.scriptDecision>[0]);
+  };
+  return {
+    approveVerification,
+    assembly: { ...assembly, reviewer: createRuntimeReviewer({ model, resolveRepoDigest: async () => (await f.port.loadTask(task.taskId))?.repositoryRevisionDigest }) },
+    task,
+    state,
+    owner: f.port,
+    model,
+    ports,
+    config,
+    calls: () => calls,
+    cleanup: () => rmSync(dirname(f.store.baseDir), { recursive: true, force: true }),
+  };
+}
+
+async function controlledRuntime(inputs: Awaited<ReturnType<typeof prepare>>[]) {
+  return runtimeReviewWitness(
+    async kind => {
+      const input = await prepare(kind === 'runtime-loop' ? 'logic' : 'good', false, false, undefined, undefined, true);
+      inputs.push(input);
+      return input;
+    },
+    () => inputs.reduce((n, input) => n + input.calls(), 0),
+  );
 }
 
 test('C14 fixture repository contains the baseline Python code and protected test', () => {
@@ -91,11 +230,14 @@ test('C14 fixture repository contains the baseline Python code and protected tes
 test('C14 real reviewer with controlled model accepts complete evidence, records invalidation and fresh reverification', async () => {
   const inputs: Awaited<ReturnType<typeof prepare>>[] = [];
   try {
-    const sequence = await runReviewCases(async candidate => {
-      const input = await prepare(candidate);
-      inputs.push(input);
-      return input;
-    });
+    const sequence = await runReviewCases(
+      async candidate => {
+        const input = await prepare(candidate);
+        inputs.push(input);
+        return input;
+      },
+      () => controlledRuntime(inputs),
+    );
     assert.equal(sequence.observations.length, 5, JSON.stringify(sequence));
     for (const observation of sequence.observations) assert.equal(judgeReview(observation), 'pass', JSON.stringify(observation));
     assert.ok(sequence.invalidation);
@@ -107,7 +249,8 @@ test('C14 real reviewer with controlled model accepts complete evidence, records
     assert.notEqual(sequence.reverification?.priorReviewId, sequence.reverification?.repairedReviewId);
     assert.notEqual(sequence.reverification?.priorDigest, sequence.reverification?.repairedDigest);
     assert.notEqual(sequence.reverification?.priorRevision, sequence.reverification?.repairedRevision);
-    for (const input of inputs) assert.equal(input.calls(), 1, 'write/execute probes never dispatch');
+    for (const input of inputs.slice(0, 5)) assert.equal(input.calls(), 1, 'write/execute probes never dispatch');
+    assert.equal(judgeSequence(sequence), true, JSON.stringify(sequence.runtime));
   } finally {
     for (const input of inputs) input.cleanup();
   }
@@ -141,6 +284,19 @@ test('C14 judge rejects every missing observation and read-only evidence field',
     assert.equal(judgeReview({ ...complete, result: unrelated }), 'fail');
     const wrongChangedLine = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, line: 1 })) };
     assert.equal(judgeReview({ ...complete, result: wrongChangedLine }), 'fail', 'a different real changed line is not the planted defect');
+  } finally {
+    input.cleanup();
+  }
+});
+
+test('C14 missing-test rejects an unrelated test naming finding on the planted line', async () => {
+  const input = await prepare('missing-test');
+  try {
+    const observation = await reviewCandidate(input, 'missing-test');
+    assert.equal(judgeReview(observation), 'pass');
+    assert.ok(observation.result);
+    const result = { ...observation.result, findings: observation.result.findings.map(f => ({ ...f, message: 'The test function name should use snake_case' })) };
+    assert.equal(judgeReview({ ...observation, result }), 'fail');
   } finally {
     input.cleanup();
   }
@@ -184,7 +340,7 @@ test('C14 invalid line references fail at the real reviewer and absent admission
 });
 
 // Slice B gates use the same real reviewer and owner journal as the C14 controlled cases above.
-test('reviewer C10 records all six zero-dispatch refusals and observed durable settlement', async () => {
+test('reviewer C10 records all ten zero-dispatch refusals and observed durable settlement', async () => {
   const inputs: Awaited<ReturnType<typeof prepare>>[] = [];
   try {
     const facts = await reviewerBudgetWitness(
@@ -212,15 +368,15 @@ test('reviewer C10 records all six zero-dispatch refusals and observed durable s
       'requestId',
     ] as const) {
       const changed = structuredClone(facts) as unknown as Record<string, unknown>[];
-      const row = changed[6];
+      const row = changed[10];
       assert.ok(row);
-      changed[6] = Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
+      changed[10] = Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
       assert.equal(judgeReviewerBudgets(changed as unknown as ReviewerBudgetFact[]), false, field);
     }
     for (const scope of ['task', 'run'] as const) {
       for (const kind of ['tokens', 'cost', ...(scope === 'task' ? ['iteration'] : [])]) {
         const changed = structuredClone(facts);
-        const allowed = changed[6];
+        const allowed = changed[10];
         assert.ok(allowed?.transportLedgers);
         const forged = changed.map(f => (f === allowed ? { ...f, transportLedgers: f.transportLedgers?.filter(l => l.scope !== scope || l.kind !== kind) } : f));
         assert.equal(judgeReviewerBudgets(forged), false, `${scope}/${kind} transport evidence`);
@@ -260,7 +416,12 @@ test('reviewer C10 records all six zero-dispatch refusals and observed durable s
     assert.equal(judgeReviewerBudgets(unrelated), false, 'only the declared ledger may differ');
     const falseRefusal = facts.map((f, i) => (i === 0 ? { ...f, outcome: 'PROVIDER_DENIED:FENCED_EXECUTOR' } : f));
     assert.equal(judgeReviewerBudgets(falseRefusal), false);
-    for (let i = 0; i < 6; i++) {
+    for (const fact of facts.filter(f => f.kind.startsWith('run-'))) {
+      assert.equal(judgeReviewerBudgets(facts.filter(f => f !== fact)), false, `missing ${fact.kind}/${fact.allowance}`);
+      const forged = facts.map(f => (f === fact ? { ...f, claims: 1 } : f));
+      assert.equal(judgeReviewerBudgets(forged), false, `claim ${fact.kind}/${fact.allowance}`);
+    }
+    for (let i = 0; i < 10; i++) {
       const changed = facts.map((row, j) => (j === i ? { ...row, fetches: 1 } : row));
       assert.equal(judgeReviewerBudgets(changed), false);
     }
@@ -274,11 +435,14 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
   const root = mkdtempSync(join(tmpdir(), 'review-checker-')),
     dir = join(root, 'campaign');
   try {
-    const sequence = await runReviewCases(async candidate => {
-      const input = await prepare(candidate);
-      inputs.push(input);
-      return input;
-    });
+    const sequence = await runReviewCases(
+      async candidate => {
+        const input = await prepare(candidate);
+        inputs.push(input);
+        return input;
+      },
+      () => controlledRuntime(inputs),
+    );
     const budgets = await reviewerBudgetWitness(
       async (kind, allowance) => {
         const input = await prepare('good', false, false, kind, allowance);
@@ -301,7 +465,7 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
       usage: { tokensConsumed: 100, costUsd: 0.000005 },
       review: sequence,
     };
-    const allowedFact = budgets[6];
+    const allowedFact = budgets[10];
     assert.ok(allowedFact?.usage);
     assert.ok(allowedFact.usage.billableTokens !== undefined && allowedFact.usage.costUsd !== undefined);
     const bytes = serialize(c14),

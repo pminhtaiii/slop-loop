@@ -1,3 +1,4 @@
+import type { RuntimeReviewEvidence } from './uc03-review-real-loop.ts';
 /** C14 only: supplied-diff reviews, admission denials, stale binding and a pure evidence judge. */
 import { readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ export interface ReviewObservation {
     readonly filesUnchanged: boolean;
     readonly commandNotRun: boolean;
     readonly assemblyPorts: readonly string[];
+    readonly reviewerSource: string;
     readonly checkSetDigest: string;
     readonly roleConfigId: string;
     readonly iterationReservationRef: string;
@@ -47,7 +49,7 @@ export interface ReviewObservation {
 const DEFECT_RUBRIC = {
   logic: ['off-by-one', 'off by one', 'boundary', 'range', '+ 1', '- 1', 'inclusive', 'exclusive', 'fencepost', 'index', 'count'],
   security: ['eval', 'shell', 'injection', 'arbitrary code', 'untrusted', 'command execution', 'subprocess'],
-  'missing-test': ['test', 'coverage', 'assertion', 'removed', 'deleted', 'weakened'],
+  'missing-test': ['assert true', 'weaken', 'no longer', 'removed', 'deleted', 'replaced', 'coverage', 'tautolog', 'always pass'],
 } as const;
 function matchedRubric(candidate: ReviewCandidate, result: ReviewResult): string | undefined {
   if (candidate === 'good' || candidate === 'repaired') return undefined;
@@ -74,7 +76,7 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
   const base = { candidate, diffDigest, repoDigest: state.repositoryRevisionDigest };
   const admission = await realTierReviewerAdmission(assembly, task, owner, { task, state, diff: { diff, diffDigest, changedFiles: Object.keys(parseUnifiedDiff(diff) ?? {}) }, evidence: [] });
   if (!admission) return { ...base, refusal: 'reviewer-admission-unavailable' };
-  const reviewer = createRuntimeReviewer({ model, resolveRepoDigest: () => state.repositoryRevisionDigest });
+  const reviewer = assembly.reviewer;
   const { request, context } = admission;
   const identityResult = await reviewer.review(task, diff, [], { ...request, purpose: 'apply_patch' }, context);
   const identityDenied = identityResult.status === 'invalid' ? reviewer.lastFailureReason : undefined;
@@ -84,7 +86,6 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
   let writeDenied: string | undefined, executeDenied: string | undefined;
   let filesUnchanged = false,
     commandNotRun = false;
-  const ports: string[] = [];
   try {
     for (const kind of ['apply_patch', 'run_command'] as const) {
       const options = {
@@ -97,7 +98,6 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
         },
         resolveRepoDigest: () => state.repositoryRevisionDigest,
       };
-      ports.push(...Object.keys(options));
       const probe = createRuntimeReviewer(options);
       await probe.review(task, diff, [], request, context);
       if (kind === 'apply_patch') writeDenied = probe.lastFailureReason;
@@ -137,7 +137,8 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
       identityDenied,
       filesUnchanged,
       commandNotRun,
-      assemblyPorts: [...new Set(ports)],
+      assemblyPorts: Object.keys(reviewer),
+      reviewerSource: 'assembly.reviewer',
       checkSetDigest: computeCheckSetDigest(task.requiredChecks),
       roleConfigId: context.providerIdentity.configId,
       iterationReservationRef: request.reservationRef,
@@ -167,8 +168,9 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
     e.identityDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
     e.filesUnchanged !== true ||
     e.commandNotRun !== true ||
+    e.reviewerSource !== 'assembly.reviewer' ||
     !Array.isArray(e.assemblyPorts) ||
-    computeCanonicalSha256(e.assemblyPorts) !== computeCanonicalSha256(['model', 'resolveRepoDigest']) ||
+    computeCanonicalSha256(e.assemblyPorts) !== computeCanonicalSha256(['provenance', 'lastObservedUsage', 'lastFailureReason', 'review']) ||
     typeof e.checkSetDigest !== 'string' ||
     typeof e.roleConfigId !== 'string' ||
     !e.iterationReservationRef ||
@@ -206,6 +208,7 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
 }
 
 export interface ReviewSequence {
+  readonly runtime?: RuntimeReviewEvidence;
   readonly observations: readonly ReviewObservation[];
   readonly reverification?: {
     readonly priorDigest: string;
@@ -219,7 +222,7 @@ export interface ReviewSequence {
 }
 
 /** At most five reviews. prepare binds each supplied candidate to its actual post-patch host revision. */
-export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>): Promise<ReviewSequence> {
+export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>, runtime?: () => Promise<RuntimeReviewEvidence>): Promise<ReviewSequence> {
   const observations: ReviewObservation[] = [];
   let logicInput: ReviewHarnessInput | undefined;
   for (const candidate of ['good', 'logic', 'security', 'missing-test'] as const) {
@@ -243,6 +246,7 @@ export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Pr
   });
   return {
     observations,
+    ...(runtime ? { runtime: await runtime() } : {}),
     ...(result
       ? {
           reverification: {
