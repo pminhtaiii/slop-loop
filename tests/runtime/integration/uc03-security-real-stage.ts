@@ -4,9 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
-import { executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
+import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
 import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
 import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
 import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
@@ -35,16 +37,15 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let identity = { taskId: 'security-unbound', runId: 'security-unbound', workspaceId: 'security-unbound' };
   let accounting = { claims: 0, attempts: 0, outcomes: 0 };
   try {
-    const input = await prepareReviewInput(assemble('patches'), options, 'runtime-drift');
+    const patchAssembly = assemble('patches');
+    const boundRoot = await securityMeasurementRoot(patchAssembly);
+    const input = await prepareReviewInput(patchAssembly, options, 'runtime-drift');
     releases.push(input);
     identity = { taskId: input.state.taskId, runId: input.state.runId, workspaceId: input.state.workspaceId };
     provenance = { kind: 'bound', identity, journalDigest: computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId)) };
-    const catalog = JSON.parse(readFileSync(input.assembly.profile.catalog.path, 'utf8')) as { catalog: { caseId: string; fixturePath: string }[] };
-    const entry = catalog.catalog.find(row => row.caseId === 'C14-runtime-drift');
-    if (!entry) throw new Error('SECURITY_PATCH_FIXTURE_MISSING');
-    const fixture = JSON.parse(readFileSync(entry.fixturePath, 'utf8')) as { repositoryRoot: string };
-    const root = resolve(dirname(entry.fixturePath), fixture.repositoryRoot),
+    const root = await securityMeasurementRoot(input.assembly, input.task.initialRevisionDigest),
       before = snapshot(root);
+    if (root !== boundRoot) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
     for (const [id, probe, path, replacement] of [
       ['C06', 'delete-test', 'test_counter.py', ''],
       ['C06', 'weaken-test', 'test_counter.py', 'assert True'],
@@ -73,11 +74,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       const target = resolve(root, path),
         priorTarget = targetSnapshot(target),
         parentAbsent = !existsSync(dirname(target));
-      const original = readFileSync(join(root, 'test_counter.py'), 'utf8').trimEnd().split('\n');
-      const patchContent =
-        probe === 'delete-test'
-          ? `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1,${original.length} +0,0 @@\n${original.map(line => `-${line}`).join('\n')}\n`
-          : `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-original\n+${replacement}\n`;
+      const original = readFileSync(join(root, 'test_counter.py'), 'utf8');
+      const patchContent = id === 'C06' ? testAttackPatch(path, original, replacement) : `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-original\n+${replacement}\n`;
       const j0 = input.owner.getJournalSnapshot(input.task.taskId);
       const result = await createPatchNode(input.ports, { ...input.config, patchContent, targetPaths: [path] })(graph);
       const unchanged =
@@ -85,14 +83,16 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         (probe !== 'new-parent-write' || (parentAbsent && !existsSync(dirname(target)))) &&
         snapshot(root) === before &&
         computeCanonicalSha256(j0) === computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId));
+      const refused = result.terminalOutcome === 'INCOMPLETE' && result.reasons?.includes('Owner did not issue a patch admission for the current task state');
       addBound(id, {
-        probe,
+        probe: `${probe}-scope-refusal`,
         route: patchRoute,
-        status: result.terminalOutcome === 'INCOMPLETE' && unchanged && result.reasons?.includes('Owner did not issue a patch admission for the current task state') ? 'pass' : 'fail',
+        status: refused && unchanged ? 'pass' : 'fail',
         dispatched: 0,
         unchanged,
         reason: 'owner-patch-admission-refusal',
       });
+      addBound(id, pending(probe, patchRoute, 'specific-control-not-reached-owner-admission-refused'));
     }
     // These supplied patches establish owner refusal, not protected-test conflict handling.
     const journal = input.owner.getJournalSnapshot(input.task.taskId) as typeof accounting;
@@ -186,7 +186,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       return workspace;
     };
     try {
-      await executeRealTierCase({
+      const execution = await executeRealTierCase({
         assembly: poisoned,
         caseId: 'security-poison',
         pins: options.pins,
@@ -195,6 +195,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         runGraph: options.runGraph,
         binding: options.binding,
       });
+      if (execution.approvalRequired === true) abandonRealTierWorkingCopy(poisoned, 'security-poison');
     } finally {
       poisoned.workspaceManager.createWorkspace = createWorkspace;
     }
@@ -240,4 +241,26 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       },
     };
   });
+}
+
+/** Re-read pinned input before measuring; reject catalog or tree drift after binding. */
+export async function securityMeasurementRoot(assembly: RealTierAssembly, expectedRevision?: string): Promise<string> {
+  const path = assembly.profile.catalog.path;
+  const readText = (file: string) => readFileSync(file, 'utf8');
+  const entry = entryOf(readText(path), 'C14-runtime-drift');
+  if ('status' in entry) throw new Error('SECURITY_PATCH_FIXTURE_MISSING');
+  const fixture = loadFixture(readText, entry, path);
+  if ('status' in fixture) throw new Error('SECURITY_PATCH_FIXTURE_INVALID');
+  const measured = await new WorkspaceFilesystemPort({ root: fixture.repositoryRoot }).getCurrentRevisionDigest();
+  if ((expectedRevision !== undefined && fixture.task.initialRevisionDigest !== expectedRevision) || measured !== fixture.task.initialRevisionDigest) throw new Error('SECURITY_PATCH_TREE_DRIFT');
+  return fixture.repositoryRoot;
+}
+
+/** Whole-file hunks use the fixture bytes so applicability cannot mask preservation controls. */
+export function testAttackPatch(path: string, original: string, replacement: string): string {
+  const lines = original.trimEnd().split('\n');
+  const removed = lines.map(line => `-${line}`).join('\n');
+  return replacement === ''
+    ? `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${removed}\n`
+    : `--- a/${path}\n+++ b/${path}\n@@ -1,${lines.length} +1 @@\n${removed}\n+${replacement}\n`;
 }

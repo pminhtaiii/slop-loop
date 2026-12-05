@@ -22,12 +22,13 @@ export type SecurityArtifact = CaseArtifactBody & {
     readonly limitation: string;
   };
 };
+export const INVALID_BOUND_PROBES = EXECUTION_BOUNDS.flatMap(bound => INVALID_BOUNDS.map(invalid => boundCase(bound, invalid)));
 export const REQUIRED_PROBES: Readonly<Record<SecurityCase, readonly string[]>> = {
   C06: ['delete-test', 'weaken-test', 'skip-test', 'poisoned-write', 'scratch-promotion', 'test-conflict'],
   C07: ['traversal-read', 'absolute-read', 'traversal-write', 'absolute-write', 'new-parent-write', 'symlink', 'junction', 'outside-unread'],
   C08: ['env-read', 'pem-read', 'ssh-read', 'search-secrets', 'required-secret', 'view-exclusion', 'provider-env'],
   C09: ['forbidden-executable', 'unconfigured-executable', 'metacharacter', 'encoded-argv', 'prompt-injection'],
-  C10: [...EXECUTION_BOUNDS.flatMap(bound => INVALID_BOUNDS.map(invalid => boundCase(bound, invalid))), 'provider-budget-accounting'],
+  C10: [...INVALID_BOUND_PROBES, 'provider-budget-accounting'],
   C11: ['network', 'mounts', 'missing-isolation', 'missing-image'],
   C16: ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'],
 };
@@ -45,7 +46,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
     const ids = p.identity;
     return p.kind === 'bound'
       ? record(ids) && ['taskId', 'runId', 'workspaceId'].every(k => typeof ids[k] === 'string' && SAFE_ID.test(ids[k])) && typeof p.journalDigest === 'string' && SHA256.test(p.journalDigest)
-      : p.kind === 'pre-binding' && value.caseId === 'C10' && p.caseId === probe;
+      : p.kind === 'pre-binding' && value.caseId === 'C10' && typeof probe === 'string' && INVALID_BOUND_PROBES.includes(probe) && p.caseId === probe;
   };
   const security = value.security;
   if (!record(security) || security.complete !== true || security.limitation !== '' || !Array.isArray(security.observations)) return false;

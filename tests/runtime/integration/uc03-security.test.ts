@@ -114,6 +114,7 @@ for (const fault of [
   'campaign-missing',
   'mode',
   'receipt-leak',
+  'pem-marker',
   'escaped-key',
   'escaped-value',
   'schema',
@@ -181,12 +182,13 @@ for (const fault of [
       else if (fault === 'reference-path') ref.path = '../escape.json';
       else if (fault === 'artifact-missing') rmSync(file);
       else if (fault === 'artifact-digest') writeFileSync(file, '{}');
+      else if (fault === 'pem-marker') c.extra = 'T031-SYNTHETIC-PEM';
       else if (fault === 'leak') c.extra = SECRET_PAYLOADS[0];
       else {
-        const a: Record<string, unknown> = { ...artifact('C06') };
+        const a: Record<string, unknown> = { ...artifact(fault === 'artifact-case' ? 'C07' : 'C06') };
         if (fault === 'artifact-binding') a.binding = { ...binding, candidateSha: 'd'.repeat(40) };
         if (fault === 'artifact-campaign') a.campaignId = 'other';
-        if (fault === 'artifact-case') a.caseId = 'C07';
+        if (fault === 'artifact-case') assert.equal(judgeSecurityArtifact(a), true);
         if (fault === 'artifact-judgment') a.security = {};
         const text = JSON.stringify(a);
         writeFileSync(file, text);
@@ -211,4 +213,14 @@ test('artifact naming is bound to the exact case tuple', () => assert.equal(arti
 test('judge rejects missing probe provenance', () => {
   const a = artifact('C06');
   assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations: a.security.observations.map(o => ({ ...o, provenance: undefined })) } }), false);
+});
+
+test('pre-binding provenance only credits invalid repository bounds', () => {
+  const a = artifact('C10');
+  const observations = a.security.observations.map(o => ({ ...o, provenance: { kind: 'pre-binding' as const, caseId: o.probe } }));
+  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations } }), false);
+  assert.equal(
+    judgeSecurityArtifact({ ...a, security: { ...a.security, observations: observations.map((o, i) => (o.probe === 'provider-budget-accounting' ? a.security.observations[i] : o)) } }),
+    true,
+  );
 });
