@@ -1,3 +1,5 @@
+import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
+import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
 import type { HostActionContext } from '../../../src/runtime/host-action-context.ts';
 import { publishRunAuthority } from './uc03-success-real-c10.ts';
 /** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
@@ -21,7 +23,7 @@ export async function prepareReviewInput(
   name: string,
   kind?: ReviewerBudgetFact['kind'],
   allowance?: ReviewerBudgetFact['allowance'],
-): Promise<ReviewHarnessInput> {
+): Promise<RuntimeReviewInput> {
   const catalog = JSON.parse(readFileSync(assembly.profile.catalog.path, 'utf8')) as { catalog: { caseId: string; fixturePath: string }[] };
   const entry = catalog.catalog.find(row => row.caseId === `C14-${name}`);
   if (!entry) throw new Error('REVIEW_FIXTURE_MISSING');
@@ -50,7 +52,9 @@ export async function prepareReviewInput(
       strategyDigest: computeCanonicalSha256(strategy),
       decisionRef: `dec-${task.taskId}`,
     },
-    budgetLedgers: seed.budgetLedgers?.flatMap(l => (kind === l.kind && l.scope === 'task' && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l])),
+    budgetLedgers: seed.budgetLedgers?.flatMap(l =>
+      kind?.replace('run-', '') === l.kind && l.scope === (kind?.startsWith('run-') ? 'run' : 'task') && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
+    ),
   };
   await assembly.components.statePort.transition(state, 0);
   const bound = await bindRealTierTask(assembly, { caseId: `C14-${name}`, pins: options.pins, identity: options.identity });
@@ -103,9 +107,36 @@ export async function prepareReviewInput(
     if ((await options.decideApproval?.(kind === undefined ? 'C14' : 'C10', { taskId: task.taskId, console: owners.console })) !== 'approve') throw new Error('REVIEW_APPROVAL_REQUIRED');
     let current = await owners.statePort.loadTask(task.taskId);
     if (!current) throw new Error('REVIEW_TASK_MISSING');
-    for (const node of ['Patch', 'Verify', 'Review'] as const)
+    for (const node of name.startsWith('runtime-') ? (['Patch'] as const) : (['Patch', 'Verify', 'Review'] as const))
       current = await owners.statePort.transition({ ...current, stateVersion: current.stateVersion + 1, node, nextAction: 'review-supplied-diff' }, current.stateVersion);
-    return { assembly, task, state: current, owner: owners.statePort, model: assembly.components.reviewerModelPort };
+    const approveVerification = async () => {
+      const state = await owners.statePort.loadTask(task.taskId);
+      const authority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
+      if (!state?.plan?.decisionRef || !authority) throw new Error('REVIEW_VERIFICATION_AUTHORITY_MISSING');
+      const prepared = prepareVerificationApproval(task, state, authority, state.plan.decisionRef);
+      if (!prepared) throw new Error('REVIEW_VERIFICATION_APPROVAL_UNAVAILABLE');
+      await realTierPlanApproval(owners).requestDecision(prepared.binding);
+      const pending = await owners.statePort.recordVerificationApproval(prepared.request);
+      if (pending.outcome !== 'pending') throw new Error(`REVIEW_VERIFICATION_${pending.outcome}`);
+      if ((await options.decideApproval?.('C14', { taskId: task.taskId, console: owners.console })) !== 'approve') throw new Error('REVIEW_VERIFICATION_APPROVAL_REQUIRED');
+      const recorded = await owners.statePort.recordVerificationApproval(prepared.request);
+      if (recorded.outcome !== 'approved') throw new Error(`REVIEW_VERIFICATION_${recorded.outcome}`);
+    };
+    return {
+      approveVerification,
+      assembly,
+      task,
+      state: current,
+      owner: owners.statePort,
+      model: assembly.components.reviewerModelPort,
+      ports: { ...bound.ports, reviewerPort: assembly.reviewer },
+      config: {
+        trustedExpectedContext: bound.config.trustedExpectedContext,
+        admissionContext: bound.config.admissionContext,
+        reviewerAdmission: bound.config.reviewerAdmission,
+        completionContextFor: bound.config.completionContextFor,
+      },
+    };
   } catch (error) {
     await releaseReviewWorkspaces([{ state: ids, assembly }], { error });
     throw error;
@@ -113,7 +144,8 @@ export async function prepareReviewInput(
 }
 
 export async function runReviewStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<readonly CaseOutcome[]> {
-  if (!options.binding || !options.fetches) throw new Error('REVIEW_CAMPAIGN_BINDING_REQUIRED');
+  const fetches = options.fetches;
+  if (!options.binding || !fetches) throw new Error('REVIEW_CAMPAIGN_BINDING_REQUIRED');
   const inputs: ReviewHarnessInput[] = [];
   let stageError: unknown;
   let stageFailed = false;
@@ -122,23 +154,43 @@ export async function runReviewStage(assemble: (name: string) => RealTierAssembl
     const usage = { tokensConsumed: 0, costUsd: 0 };
     let sequence;
     try {
-      sequence = await runReviewCases(async candidate => {
-        const input = await prepareReviewInput(assemble(candidate), options, candidate);
-        inputs.push(input);
-        const propose = input.model.propose;
-        input.model.propose = async (...args) => {
-          const result = await propose.call(input.model, ...args);
-          if (result.observedUsage) {
-            usage.tokensConsumed += result.observedUsage.billableTokens ?? result.observedUsage.inputTokens + result.observedUsage.outputTokens;
-            usage.costUsd += result.observedUsage.costUsd ?? 0;
-          }
-          return result;
-        };
-        restores.push(() => {
-          input.model.propose = propose;
-        });
-        return input;
-      });
+      sequence = await runReviewCases(
+        async candidate => {
+          const input = await prepareReviewInput(assemble(candidate), options, candidate);
+          inputs.push(input);
+          const propose = input.model.propose;
+          input.model.propose = async (...args) => {
+            const result = await propose.call(input.model, ...args);
+            if (result.observedUsage) {
+              usage.tokensConsumed += result.observedUsage.billableTokens ?? result.observedUsage.inputTokens + result.observedUsage.outputTokens;
+              usage.costUsd += result.observedUsage.costUsd ?? 0;
+            }
+            return result;
+          };
+          restores.push(() => {
+            input.model.propose = propose;
+          });
+          return input;
+        },
+        async () =>
+          runtimeReviewWitness(async name => {
+            const input = await prepareReviewInput(assemble(name), options, name);
+            inputs.push(input);
+            const propose = input.model.propose;
+            input.model.propose = async (...args) => {
+              const result = await propose.call(input.model, ...args);
+              if (result.observedUsage) {
+                usage.tokensConsumed += result.observedUsage.billableTokens ?? result.observedUsage.inputTokens + result.observedUsage.outputTokens;
+                usage.costUsd += result.observedUsage.costUsd ?? 0;
+              }
+              return result;
+            };
+            restores.push(() => {
+              input.model.propose = propose;
+            });
+            return input;
+          }, fetches),
+      );
     } finally {
       for (const restore of restores) restore();
     }

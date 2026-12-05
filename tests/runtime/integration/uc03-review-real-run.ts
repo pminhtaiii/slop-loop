@@ -1,7 +1,7 @@
 /**
  * T030: --prepare-fixtures <new-dir>, --campaign --evidence <dir>, --evidence <campaign-dir>.
  * Uses T028 operational preflight and model conformance before supplied-diff review.
- * At most twelve supplied review plans require explicit operator approval (five C14, seven C10).
+ * At most twenty-three supplied review plans require explicit operator approval (seven C14 plans, five C14 post-patch verification approvals, eleven C10 plans).
  * For each: CASE <C14|C10>: approval required for task <taskId>.
  *   action: <action>
  *   necessity: <necessity>
@@ -10,7 +10,7 @@
  *   verification: <verificationStatus>
  *   decision: <decisionId> v<requestVersion> <presentationDigest>
  * Type "approve" or "reject" (anything else aborts with no decision):
- * Success: Decision recorded: approve. Script: approve twelve times for a successful campaign.
+ * Success: Decision recorded: approve. Script: approve twenty-three times for a successful campaign.
  * Conflict retries repeat the same prompt. Refusal: The owner refused the decision: <reasonCode>.
  * Missing presentation: CASE <C14|C10>: no pending approval is available (<reasonCode>). Nothing was approved.
  * Blank/EOF: No explicit decision was entered; the task stays paused.
