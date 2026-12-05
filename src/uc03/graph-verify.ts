@@ -1,4 +1,4 @@
-import { computeCanonicalSha256, computeCheckSetDigest, type TaskState } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, computeCheckSetDigest, parseApprovalBinding, type TaskState, type VerificationAuthoritySnapshotV02 } from '../contracts/foundation/uc03.ts';
 import { executeVerificationChecks } from './verification.ts';
 import type { UC03GraphConfig, UC03GraphPorts } from './graph-types.ts';
 import type { UC03GraphNode, UC03GraphState } from './graph-state.ts';
@@ -67,6 +67,23 @@ export function createVerifyNode(ports: UC03GraphPorts, config?: UC03GraphConfig
       }
       if (requestResult.decisionId !== prepared.request.decisionId) {
         return { state: current.state, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Approval issuer returned a different verification decision identity'] };
+      }
+      const pending = parseApprovalBinding(requestResult);
+      if (pending.ok && computeCanonicalSha256(pending.value) === computeCanonicalSha256(prepared.binding)) {
+        const paused = await owner.readVerificationAuthoritySnapshot(current.state.taskId);
+        const unchanged = await reloadAuthoritativeState(verifiedState, ports.statePort);
+        // The real approval owner has already committed its shared pause. Rebinding requires
+        // explicit approval and a fresh runnable snapshot on the subsequent invocation.
+        if (paused && matchingPendingPause(snapshot, paused) && unchanged.ok) {
+          return {
+            state: unchanged.state,
+            baseline,
+            patchAdmission: ancestry.admission,
+            patchReceipt: ancestry.receipt,
+            terminalOutcome: 'pending-approval' as const,
+            reasons: ['Fresh post-patch verification approval is pending'],
+          };
+        }
       }
       let recorded;
       try {
@@ -180,6 +197,22 @@ export function createVerifyNode(ports: UC03GraphPorts, config?: UC03GraphConfig
       milestones,
     };
   };
+}
+
+function matchingPendingPause(before: VerificationAuthoritySnapshotV02, after: VerificationAuthoritySnapshotV02): boolean {
+  return (
+    after.taskId === before.taskId &&
+    after.runId === before.runId &&
+    after.stateVersion === before.stateVersion &&
+    after.repositoryRevisionDigest === before.repositoryRevisionDigest &&
+    after.controlMode === 'paused' &&
+    after.holdRef !== null &&
+    after.activeClaimId === null &&
+    after.controlVersion === before.controlVersion + 1 &&
+    after.epoch === before.epoch + 1 &&
+    after.decisionAuthorityGeneration === before.decisionAuthorityGeneration &&
+    computeCanonicalSha256(after.policyIdentity) === computeCanonicalSha256(before.policyIdentity)
+  );
 }
 
 function approvedRebindMatches(before: TaskState, after: TaskState, decisionId: string): boolean {

@@ -6,6 +6,7 @@ import { computeCanonicalSha256, validateStateTransition, validateTaskState } fr
 import type { TaskState } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
+import { validateControlRecord } from './state-port-v02-storage.ts';
 import { equal } from './state-port-v02-admission.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from './state-port-v02-types.ts';
@@ -58,6 +59,14 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   const prior = await store.readTask(state.taskId);
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
+    const controlPath = store.statePath(state.taskId, 'control.json');
+    const persistedControl = await store.readText(controlPath);
+    if (persistedControl !== null) await store.readControl(state.taskId, DEFAULT_CONTROL);
+    else if (options.controlSeed?.activeAuthorityRef !== null && options.controlSeed?.activeAuthorityRef !== undefined) {
+      const control = validateControlRecord(options.controlSeed);
+      // Persist the host's explicit authority before task visibility; default seeds grant no authority.
+      await store.writeControl(state.taskId, control);
+    }
     const ledgers = structuredClone(state.budgetLedgers ?? []);
     const saved: TaskState = { ...state, budgetLedgers: ledgers };
     await store.writeTask(state.taskId, saved);

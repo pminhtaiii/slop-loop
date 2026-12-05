@@ -12,6 +12,8 @@ import {
   type SafeOperationOutcome,
   type SafeResult,
   UC05_APPROVAL_SCHEMA_VERSION,
+  validateApprovalRequestRecord,
+  validateApprovalTaskControl,
 } from '../../contracts/approvals/contracts.ts';
 import type { DurableStore } from '../store.ts';
 import { isSafeStorageId } from '../store.ts';
@@ -102,6 +104,44 @@ export const taskDir = (storageDir: string, taskId: string): string => join(stor
 
 /** Resolves the storage directory for a decision. */
 export const decisionDir = (storageDir: string, dId: string): string => join(storageDir, 'decisions', dId);
+
+export function readStoredTaskControl(storageDir: string, taskId: string): StoreResponse<ApprovalTaskControl> {
+  if (!isSafeId(taskId)) return makeFailure('unknown', 1, 'denied', 'invalid-id');
+  const path = join(taskDir(storageDir, taskId), 'control.json');
+  if (!existsSync(path)) return makeFailure(taskId, 1, 'denied', 'control-not-found');
+  try {
+    const checked = validateApprovalTaskControl(JSON.parse(readFileSync(path, 'utf8')) as unknown);
+    if (!checked.ok) return makeFailure(taskId, 1, 'denied', 'invalid-stored-control');
+    return makeResponse(checked.value, 'ok', 'task-control-loaded', checked.value);
+  } catch {
+    return makeFailure(taskId, 1, 'unavailable', 'read-error');
+  }
+}
+
+export function readStoredRequest(storageDir: string, decisionId: string): StoreResponse<ApprovalRequestRecord> {
+  if (!isSafeId(decisionId)) return makeFailure('unknown', 1, 'denied', 'invalid-id', decisionId);
+  const path = join(decisionDir(storageDir, decisionId), 'request.json');
+  if (!existsSync(path)) return makeFailure('unknown', 1, 'invalid', 'unknown-decision');
+  try {
+    const checked = validateApprovalRequestRecord(JSON.parse(readFileSync(path, 'utf8')) as unknown);
+    if (!checked.ok) return makeFailure('unknown', 1, 'denied', 'invalid-stored-request', decisionId);
+    const request = checked.value;
+    return makeResponse({ taskId: request.taskId, version: 1 }, 'ok', 'request-loaded', request, decisionId, request.requestVersion);
+  } catch {
+    return makeFailure('unknown', 1, 'unavailable', 'read-error', decisionId);
+  }
+}
+
+export function readStoredHistory(storageDir: string, taskId: string): StoreResponse<StoredHistory> {
+  if (!isSafeId(taskId)) return makeFailure('unknown', 1, 'denied', 'invalid-id');
+  const path = join(taskDir(storageDir, taskId), 'history.json');
+  if (!existsSync(path)) return makeResponse({ taskId, version: 1 }, 'ok', 'empty-history', { resolutions: [], directions: [], assessments: [], claims: [] });
+  try {
+    return parseStoredHistory(JSON.parse(readFileSync(path, 'utf8')) as unknown, taskId);
+  } catch {
+    return makeFailure(taskId, 1, 'unavailable', 'read-error');
+  }
+}
 
 /** Controlled fallback mapping; real callers pass the task's actual repository/workspace. */
 export const DEFAULT_TASK_MAPPING = { repositoryId: 'default-repo', workspaceId: 'default-ws' } as const;
@@ -257,7 +297,7 @@ export function checkResolvePreconditions(currentControl: ApprovalTaskControl, r
 
 /** Evaluates preconditions before recording developer direction. */
 export function checkDirectionPreconditions(currentControl: ApprovalTaskControl, payload: StorePayload): string | null {
-  if (currentControl.mode === 'ended' || currentControl.mode === 'rejected') return 'task-terminal';
+  if (currentControl.mode === 'ended') return 'task-terminal';
   if (payload.expectedControlVersion !== undefined && currentControl.version !== payload.expectedControlVersion) return 'version-conflict';
   if (!payload.trustedOperator) return 'missing-trusted-operator';
   return null;

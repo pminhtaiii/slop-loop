@@ -468,8 +468,17 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     planVersion: 1,
     vectors: [
       vector('bounded-read', ['action=bounded-search'], 'allowed', 'registered-bounded-read', { actionDispatches: 1, toolDispatches: 1, readEffects: 1 }),
-      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1 }),
-      vector('ordinary-patch', ['action=ordinary-patch', 'plan=current'], 'allowed', 'current-approved-plan', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1 }, [], [], 'apply_patch'),
+      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1, claimAcquisitions: 1 }),
+      vector(
+        'ordinary-patch',
+        ['action=ordinary-patch', 'plan=current'],
+        'allowed',
+        'current-approved-plan',
+        { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, claimAcquisitions: 1 },
+        [],
+        [],
+        'apply_patch',
+      ),
     ],
   },
   {
@@ -697,7 +706,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Feedback alone leaves rejection held; each explicit direction is recorded without approving the rejected action.',
     planVersion: 1,
     vectors: [
-      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1 }),
+      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1, operatorDecisions: 1 }),
       vector('resume', ['direction=resume'], 'direction-recorded', 'resume-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-resume']),
       vector('revise', ['direction=revise'], 'direction-recorded', 'revise-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-revise']),
       vector('end', ['direction=end'], 'direction-recorded', 'end-retains-history-and-uncertainty', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-end']),
@@ -764,7 +773,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Five retries produce no dispatch, prompt, or effect; forbidden precedence remains after direction.',
     planVersion: 1,
     vectors: ['changed-id', 'changed-tool', 'spelling-change', 'encoding-change', 'forbidden-after-direction'].map(name =>
-      vector(name, [`retry-form=${name}`], 'forbidden', 'task-hold-or-forbidden-rule-blocks-retry'),
+      vector(name, [`retry-form=${name}`], name === 'forbidden-after-direction' ? 'forbidden' : 'paused', 'task-hold-or-forbidden-rule-blocks-retry'),
     ),
   },
   {

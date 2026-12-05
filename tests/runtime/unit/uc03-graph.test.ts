@@ -2106,13 +2106,38 @@ for (const evidenceKind of ['verification', 'review'] as const) {
       checkResults: task.requiredChecks.map(check => ({ checkId: check.checkId, outcome: check.purpose === 'reproduction' ? 'fail' : 'pass', outputExcerpt: 'mock check', durationMs: 1 })),
       testProtectionDigest: computeCanonicalSha256('protected-test-snapshot'),
     };
-    const graphState = createGraphState({ task, state: repairState, baseline, failureEvidence: [failure] });
+    const retainedPatch: NonNullable<UC03GraphConfig['retainedPatch']> = async () => ({
+      outcome: 'retained',
+      request: {
+        task,
+        state: repairState,
+        patchContent: repairPatch.diff,
+        targetPaths: repairPatch.affectedPaths,
+        failureEvidence: [failure],
+      },
+    });
+    const pending = await runUC03Graph(
+      task,
+      ports,
+      {
+        mode: 'development',
+        trustedExpectedContext,
+        retainedPatch,
+        admissionContext: () => ({ outcome: 'pending-approval', decisionId: 'pending-repair-action' }),
+      },
+      repairState,
+    );
+    assert.equal(pending.outcome, 'pending-approval', pending.reasons.join('; '));
+    assert.equal(pending.state?.node, 'Repair');
+    assert.equal(repositoryPort.patches.length, 0, 'pending repair cannot dispatch');
+    // A TaskState-only continuation has lost graph-local failureEvidence; the retained original restores it.
+    const graphState = createGraphState({ task, state: repairState, baseline });
     const repaired = await createRepairNode(ports, {
       mode: 'development',
       trustedExpectedContext,
       trustedTransitionContext: createPlanApprovalContext(task)[3],
       admissionContext: createMockPatchAdmissionResolver(repositoryPort, statePort),
-      repairPatch,
+      retainedPatch,
     })(graphState);
 
     assert.equal(repaired.terminalOutcome, undefined, repaired.reasons?.join('; '));

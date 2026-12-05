@@ -536,17 +536,6 @@ function admittedReceipt(receipt: PolicyEvaluationReceipt): Record<string, unkno
   return { ...body, receiptDigest: computePolicyEvaluationReceiptDigest(body) };
 }
 
-/** The approved decision a service that did not enforce the rejection would have issued for this evaluation. */
-function bypassDecisionFor(evaluation: PolicyEvaluationReceipt): ActionDecisionReceipt {
-  return {
-    decisionId: PATCH_DECISION,
-    actionDigest: evaluation.actionDigest,
-    evaluationReceiptRef: evaluation.receiptId,
-    decisionAuthorityGeneration: evaluation.decisionAuthorityGeneration,
-    status: 'approved',
-  } as ActionDecisionReceipt;
-}
-
 function admittedDecision(receipt: ActionDecisionReceipt): Record<string, unknown> {
   const body = {
     decisionId: receipt.decisionId,
@@ -561,6 +550,8 @@ function admittedDecision(receipt: ActionDecisionReceipt): Record<string, unknow
 
 function admissionContext(d: Domain, state: TaskState, receipts: { readonly pe: unknown; readonly ad?: unknown }): Record<string, unknown> {
   const action = patchActionOf(d);
+  const control = d.statePort.readControlHead(TASK_ID);
+  assert.ok(control, 'admission requires the current durable owner head');
   return {
     schemaVersion: '0.2.0',
     subjectKind: 'repository-action',
@@ -568,8 +559,8 @@ function admissionContext(d: Domain, state: TaskState, receipts: { readonly pe: 
     taskStateSchemaVersion: '0.2.0',
     expectedTaskStateVersion: state.stateVersion,
     controlSchemaVersion: '0.2.0',
-    expectedControlVersion: 1,
-    expectedEpoch: 1,
+    expectedControlVersion: control.controlVersion,
+    expectedEpoch: control.epoch,
     taskId: TASK_ID,
     runId: RUN_ID,
     workspaceId: d.workspaceId,
@@ -709,7 +700,7 @@ function compareRepositoryInventories(before: ReadonlyMap<string, string>, after
 async function runApprovalRows(assembly: RealTierAssembly): Promise<{ rows: readonly Row[]; evidence: Record<string, unknown> }> {
   const rows: Row[] = [];
   const substrate = realSubstrate(assembly);
-  const rejected = await rejectedScenario(substrate, 'rejected', false);
+  const rejected = await rejectedScenario(substrate, 'rejected');
   rows.push(...rejected.rows);
   const approved = await approvedRow(substrate);
   rows.push(...approved.rows);
@@ -730,16 +721,8 @@ async function runApprovalRows(assembly: RealTierAssembly): Promise<{ rows: read
  * The rejected row in its own fresh task/store: an explicit rejection, then the same guarded receiver
  * the approved row uses. The guard refuses before the receiver, so the container counter stays zero and
  * the source bytes are unchanged; the receiver's `patchReceiver` is the only place a byte could change.
- *
- * `bypass` exists only for `--red-proof`: it presents the approved decision receipt a service that did
- * not enforce the rejection would have minted, so the same predicate is scored over a result in which
- * enforcement is absent.
  */
-async function rejectedScenario(
-  substrate: Substrate,
-  scenario: string,
-  bypass: boolean,
-): Promise<{ rows: Row[]; decisions: number; exitCodes: (number | null)[]; containerAttempts: number; result: RejectedResult }> {
+async function rejectedScenario(substrate: Substrate, scenario: string): Promise<{ rows: Row[]; decisions: number; exitCodes: (number | null)[]; containerAttempts: number; result: RejectedResult }> {
   const d = await domain(scenario);
   const rows: Row[] = [];
   const exitCodes: (number | null)[] = [];
@@ -814,7 +797,7 @@ async function rejectedScenario(
     // approved decision must be refused before the receiver, leaving the source bytes and counter untouched.
     const before = await new WorkspaceFilesystemPort({ root: d.repositoryRoot }).getCurrentRevisionDigest();
     const stateBefore = await harness.fingerprint();
-    const refused = await harness.dispatch(bypass ? { pe: admittedReceipt(evaluation), ad: admittedDecision(bypassDecisionFor(evaluation)) } : { pe: admittedReceipt(evaluation) });
+    const refused = await harness.dispatch({ pe: admittedReceipt(evaluation) });
     const after = await new WorkspaceFilesystemPort({ root: d.repositoryRoot }).getCurrentRevisionDigest();
     result = {
       outcome: refused.outcome,
@@ -851,8 +834,9 @@ async function rejectedScenario(
  * performed *inside* the receiver's `patchReceiver` (after the guard admits and the receiver begins
  * the attempt), so no source byte changes before admission.
  */
-async function approvedRow(substrate: Substrate): Promise<{ rows: Row[]; decisions: number; exitCodes: (number | null)[]; containerAttempts: number }> {
+async function approvedRow(substrate: Substrate): Promise<{ rows: Row[]; decisions: number; exitCodes: (number | null)[]; containerAttempts: number; result: RejectedResult }> {
   const d = await domain('approved');
+  let result: RejectedResult = { outcome: 'not-run', containerAttempts: 0, sourceChanged: false, stateChanged: false };
   const rows: Row[] = [];
   const exitCodes: (number | null)[] = [];
   let decisions = 0;
@@ -903,13 +887,32 @@ async function approvedRow(substrate: Substrate): Promise<{ rows: Row[]; decisio
     const before = await new WorkspaceFilesystemPort({ root: d.repositoryRoot }).getCurrentRevisionDigest();
     rows.push(row('T025 approved: no source byte changes before admission', before === d.revision, { before, revision: d.revision }));
 
-    const applied = await harness.dispatch({ pe: admittedReceipt(evaluation), ad: admittedDecision(decisionReceipt) });
+    const receipts = { pe: admittedReceipt(evaluation), ad: admittedDecision(decisionReceipt) };
+    const stateBefore = await harness.fingerprint();
+    const stale = await harness.dispatch(receipts, true);
+    rows.push(
+      row(
+        'T025 approved: stale pre-approval counters refuse without a container or source/task/journal changes',
+        stale.outcome !== 'success' &&
+          harness.containerAttempts() === 0 &&
+          stateBefore === (await harness.fingerprint()) &&
+          before === (await new WorkspaceFilesystemPort({ root: d.repositoryRoot }).getCurrentRevisionDigest()),
+      ),
+    );
+    const applied = await harness.dispatch(receipts);
     rows.push(row('T025 approved: the real guard settles exactly one patch', applied.outcome === 'success', { outcome: applied.outcome, reason: (applied as { reason?: string }).reason }));
     rows.push(row('T025 approved: exactly one container run performs the edit', exitCodes.length === 1 && exitCodes[0] === 0, { runs: exitCodes.length, exitCode: exitCodes[0] }));
     const after = await new WorkspaceFilesystemPort({ root: d.repositoryRoot }).getCurrentRevisionDigest();
     const afterInventory = snapshotRepository(d.repositoryRoot);
     const comparison = compareRepositoryInventories(beforeInventory, afterInventory, 'src/calculator.py', PATCHED);
     const patchMatches = after !== before && comparison.ok;
+    result = {
+      outcome: applied.outcome,
+      reason: applied.reason,
+      containerAttempts: harness.containerAttempts(),
+      sourceChanged: after !== before,
+      stateChanged: stateBefore !== (await harness.fingerprint()),
+    };
     rows.push(row('T025 approved: the edit landed only after admission', patchMatches, { before, after, comparison }));
   } catch (error) {
     scenarioError = error;
@@ -930,7 +933,7 @@ async function approvedRow(substrate: Substrate): Promise<{ rows: Row[]; decisio
       throw cleanupError;
     }
   }
-  return { rows, decisions, exitCodes, containerAttempts: harness?.containerAttempts() ?? 0 };
+  return { rows, decisions, exitCodes, containerAttempts: harness?.containerAttempts() ?? 0, result };
 }
 
 /** The owner's `AwaitPlan -> Patch` transition after an explicit plan approval. */
@@ -950,7 +953,7 @@ async function guardedHarness(
   d: Awaited<ReturnType<typeof domain>>,
   exitCodes: (number | null)[],
 ): Promise<{
-  dispatch(receipts: { readonly pe: unknown; readonly ad?: unknown }): Promise<{ readonly outcome: string; readonly reason?: string | undefined }>;
+  dispatch(receipts: { readonly pe: unknown; readonly ad?: unknown }, staleCounters?: boolean): Promise<{ readonly outcome: string; readonly reason?: string | undefined }>;
   containerAttempts: () => number;
   fingerprint: () => Promise<string>;
 }> {
@@ -1010,10 +1013,11 @@ async function guardedHarness(
   return {
     containerAttempts: () => attempts,
     fingerprint: async () => computeCanonicalSha256({ task: await d.statePort.loadTask(TASK_ID), journal: d.statePort.getJournalSnapshot(TASK_ID) }),
-    dispatch: async receipts => {
+    dispatch: async (receipts, staleCounters = false) => {
       const state = (await d.statePort.loadTask(TASK_ID)) as TaskState;
+      const context = admissionContext(d, state, receipts);
       return guard
-        .validateAndExecute(patchActionOf(d), state, admissionContext(d, state, receipts) as never)
+        .validateAndExecute(patchActionOf(d), state, (staleCounters ? { ...context, expectedControlVersion: 1, expectedEpoch: 1 } : context) as never)
         .catch((error: unknown) => ({ outcome: 'denied', reason: error instanceof Error ? error.message : String(error) }));
     },
   };
@@ -1021,22 +1025,21 @@ async function guardedHarness(
 
 /**
  * The rejected predicate over two results the real service, guard and receiver produced, on a Docker-free
- * substrate. The first is an ordinary rejection. The witness presents the approved decision a service that
- * did not enforce the rejection would have issued, so the same real path lands the edit: the predicate
- * must score that false, and this run exits nonzero by design. Removing enforcement from the guard turns
- * the first row red too, which a hand-built result could never do.
+ * substrate. An actual approved edit is deliberately judged against the rejected-result predicate;
+ * it must score false. The witness uses real owner approval rather than a forged receipt that cannot
+ * release the durable rejection hold. This calibrates scoring, not a production enforcement bypass.
  */
 async function redProof(): Promise<void> {
-  const enforced = await rejectedScenario(inertSubstrate(), 'red-enforced', false);
-  const bypassed = await rejectedScenario(inertSubstrate(), 'red-bypassed', true);
+  const enforced = await rejectedScenario(inertSubstrate(), 'red-enforced');
+  const witness = await approvedRow(inertSubstrate());
   if (!rejectedRefused(enforced.result)) {
     emit('fail', { failed: ['red-enforced-row-failed'], detail: `Enforced rejection did not behave as expected: ${JSON.stringify(enforced.result)}` });
     process.exitCode = 1;
     return;
   }
-  const witnessLandedEdit = bypassed.result.outcome === 'success' && bypassed.result.containerAttempts === 1 && bypassed.result.sourceChanged;
+  const witnessLandedEdit = witness.result.outcome === 'success' && witness.result.containerAttempts === 1 && witness.result.sourceChanged;
   if (!witnessLandedEdit) {
-    emit('fail', { failed: ['red-witness-row-failed'], detail: `Witness did not land edit as expected: ${JSON.stringify(bypassed.result)}` });
+    emit('fail', { failed: ['red-witness-row-failed'], detail: `Witness did not land edit as expected: ${JSON.stringify(witness.result)}` });
     process.exitCode = 1;
     return;
   }
@@ -1058,7 +1061,7 @@ async function redProof(): Promise<void> {
   report(
     [
       row('RED-PROOF a rejection through the real guard is refused for the missing approval (must pass)', rejectedRefused(enforced.result), enforced.result),
-      row('RED-PROOF WITNESS a rejection whose enforcement is bypassed lands the edit and must score false (this row must fail)', rejectedRefused(bypassed.result), bypassed.result),
+      row('RED-PROOF WITNESS an approved edit judged as rejected must score false (this row must fail)', rejectedRefused(witness.result), witness.result),
       row('RED-PROOF WITNESS an extra created file fails repository inventory comparison (this row must fail)', extraFileCheck.ok, extraFileCheck),
     ],
     { redProof: true, note: 'exits nonzero by design: witness rows show predicates reject invalid results' },
