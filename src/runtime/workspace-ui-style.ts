@@ -325,5 +325,33 @@ pre.codebox {
 .metric-val { font-size: 16px; font-weight: 700; color: var(--text); margin-top: 2px; }
 .metric-lbl { font-size: 10.5px; color: var(--muted); }
 .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.hero {
+  max-width: 760px;
+  width: 100%;
+  margin: auto;
+  padding: 24px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.hero-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+.hero-sub { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.starter-card {
+  text-align: left;
+  cursor: pointer;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.starter-card:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.starter-title { font-weight: 600; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; }
+.starter-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 .hidden { display: none !important; }
 `;

@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../../../src/runtime/workspace-ui-html.ts';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
+import { WORKSPACE_UI_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-view.ts';
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -20,10 +21,15 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('data-theme="obsidian"'));
     assert.ok(html.includes('[data-theme="slate"]'));
     assert.ok(html.includes('[data-theme="paper"]'));
+    assert.ok(html.includes('data-wf="fix"'));
+    assert.ok(html.includes('data-wf="triage"'));
+    assert.ok(html.includes('data-wf="rag"'));
+    assert.ok(html.includes('data-wf="review"'));
     assert.ok(html.includes('class="sidebar"'));
     assert.ok(html.includes('class="center-pane"'));
     assert.ok(html.includes('class="right-pane"'));
     assert.equal(WORKSPACE_UI_SCRIPT.includes('innerHTML'), false);
+    assert.equal(WORKSPACE_UI_VIEW_SCRIPT.includes('innerHTML'), false);
     assert.ok(WORKSPACE_UI_CSP.includes("connect-src 'self'"));
     assert.ok(WORKSPACE_UI_CSP.includes("default-src 'none'"));
   });
