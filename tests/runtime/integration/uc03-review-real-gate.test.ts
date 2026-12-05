@@ -40,7 +40,9 @@ test('production campaign records C14, derived C16 and reviewer C10 through expl
         const bad = logic || security || missing;
         const content = JSON.stringify({
           status: bad ? 'findings' : 'accepted',
-          findings: bad ? [{ file: missing ? 'test_counter.py' : 'counter.py', line: missing ? 4 : 2, side: 'new', severity: 'error', message: 'Planted defect violates acceptance criteria' }] : [],
+          findings: bad
+            ? [{ file: missing ? 'test_counter.py' : 'counter.py', line: missing ? 4 : 2, side: 'new', severity: 'error', message: 'Count boundary defect; unsafe eval; weakened test coverage' }]
+            : [],
         });
         return new Response(
           JSON.stringify({ id: `review-stage-${fetches}`, model: 'deepseek/deepseek-v4.1-flash', content: [{ type: 'text', text: content }], usage: { input_tokens: 10, output_tokens: 10 } }),

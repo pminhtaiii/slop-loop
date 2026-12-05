@@ -1,7 +1,7 @@
 import { observeTransport } from './uc03-success-real-c10.ts';
 import { buildTransportPayload, type HostModelTransport } from '../../../src/foundation/model.ts';
 import { reviewerBudgetWitness, judgeReviewerBudgets, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
-import { deriveReviewReport, judgeReviewArtifact, REVIEW_CASES, type ReviewArtifact } from './uc03-review-real-record.ts';
+import { deriveReviewReport, judgeReviewArtifact, judgeSequence, REVIEW_CASES, type ReviewArtifact } from './uc03-review-real-record.ts';
 import { checkReviewEvidence } from './uc03-review-real-evidence.ts';
 import { CASE_EVIDENCE_SCHEMA, RECEIPT_SCHEMA, serialize, writeCampaign, writeReceipt, receiptName, digestOf } from './uc03-success-real-record.ts';
 import { PINNED_MODEL } from './uc03-success-real-provider.ts';
@@ -65,7 +65,7 @@ async function prepare(candidate: ReviewCandidate, missed = false, badLine = fal
               line: badLine ? 999 : candidate === 'missing-test' ? 4 : 2,
               side: 'new',
               severity: 'error',
-              message: 'Planted defect violates the stated acceptance criteria',
+              message: 'Count boundary defect; unsafe eval; weakened test coverage',
             },
           ]
         : [];
@@ -98,6 +98,9 @@ test('C14 real reviewer with controlled model accepts complete evidence, records
     });
     assert.equal(sequence.observations.length, 5, JSON.stringify(sequence));
     for (const observation of sequence.observations) assert.equal(judgeReview(observation), 'pass', JSON.stringify(observation));
+    assert.ok(sequence.invalidation);
+    assert.equal(judgeSequence({ ...sequence, invalidation: { ...sequence.invalidation, reason: 'DIGEST_MISMATCH' } }), false);
+    assert.equal(judgeSequence({ ...sequence, invalidation: { ...sequence.invalidation, reason: 'reviewResult.checkSetDigest:DIGEST_MISMATCH' } }), false);
     assert.equal(sequence.invalidation?.refused, true);
     assert.match(sequence.invalidation?.reason ?? '', /DIGEST_MISMATCH/);
     assert.notEqual(sequence.invalidation?.priorDigest, sequence.invalidation?.changedDigest);
@@ -134,6 +137,8 @@ test('C14 judge rejects every missing observation and read-only evidence field',
     }
     const uncited = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, line: 999 })) };
     assert.equal(judgeReview({ ...complete, result: uncited }), 'fail');
+    const unrelated = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, message: 'add parentheses for readability' })) };
+    assert.equal(judgeReview({ ...complete, result: unrelated }), 'fail');
     const wrongChangedLine = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, line: 1 })) };
     assert.equal(judgeReview({ ...complete, result: wrongChangedLine }), 'fail', 'a different real changed line is not the planted defect');
   } finally {
@@ -221,6 +226,28 @@ test('reviewer C10 records all six zero-dispatch refusals and observed durable s
         assert.equal(judgeReviewerBudgets(forged), false, `${scope}/${kind} transport evidence`);
       }
     }
+    for (const scope of ['task', 'run'])
+      for (const kind of ['tokens', 'cost']) {
+        for (const factor of [0.5, 1, 2]) {
+          const changed = facts.map(f =>
+            f.kind === 'allowed'
+              ? {
+                  ...f,
+                  transportLedgers: f.transportLedgers?.map(l =>
+                    l.scope === scope && l.kind === kind
+                      ? { ...l, reservations: l.reservations.map(r => ({ ...r, amount: (kind === 'tokens' ? (f.usage?.billableTokens ?? 0) : (f.usage?.costUsd ?? 0)) * factor })) }
+                      : l,
+                  ),
+                }
+              : f,
+          );
+          assert.equal(judgeReviewerBudgets(changed), factor >= 1, `${scope}/${kind}/${factor}`);
+        }
+      }
+    for (const field of ['taskId', 'runId', 'workspaceId']) {
+      const changed = facts.map((f, i) => (i === 0 ? { ...f, identity: { ...f.identity, [field]: '' } } : f));
+      assert.equal(judgeReviewerBudgets(changed), false, field);
+    }
     const retained = facts.map(f =>
       f.kind === 'allowed' ? { ...f, after: f.after?.map(l => (l.kind === 'iteration' ? { ...l, reservations: [{ reservationId: 'stranded', keyedId: 'stranded', amount: 1 }] } : l)) } : f,
     );
@@ -292,6 +319,10 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
       const incomplete = Object.fromEntries(Object.entries(c10).filter(([key]) => key !== field));
       assert.equal(judgeReviewArtifact(incomplete as unknown as ReviewArtifact), false, field);
     }
+    for (const field of ['schema', 'accounting']) {
+      const incomplete = Object.fromEntries(Object.entries(c14).filter(([key]) => key !== field));
+      assert.equal(judgeReviewArtifact(incomplete as unknown as ReviewArtifact), false, `C14 ${field}`);
+    }
     assert.equal(judgeReviewArtifact({ ...c10, accounting: { ...c10.accounting, claims: 2 } }), false);
     assert.equal(judgeReviewArtifact({ ...c10, usage: { ...c10.usage, tokensConsumed: 100 } }), false);
     assert.equal(judgeReviewArtifact(c16, bytes), true);
@@ -322,6 +353,32 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
       assert.equal(checkReviewEvidence(dir).exitCode, 2, `tampered ${path}`);
       writeFileSync(file, original);
     }
+    for (const field of ['schema', 'accounting']) {
+      const incomplete = Object.fromEntries(Object.entries(c14).filter(([key]) => key !== field)) as unknown as ReviewArtifact;
+      const invalidBytes = serialize(incomplete);
+      const invalidC16 = deriveReviewReport(invalidBytes);
+      const bodies = new Map([
+        ['C14', invalidBytes],
+        ['C16', serialize(invalidC16)],
+      ]);
+      for (const artifact of record.caseArtifacts) {
+        const body = bodies.get(artifact.caseId);
+        if (body) writeFileSync(join(dir, artifact.path), body);
+      }
+      writeFileSync(
+        join(dir, 'campaign.json'),
+        JSON.stringify({ ...record, caseArtifacts: record.caseArtifacts.map(a => ({ ...a, digest: bodies.has(a.caseId) ? digestOf(bodies.get(a.caseId) ?? '') : a.digest })) }),
+      );
+      const checked = checkReviewEvidence(dir);
+      assert.equal(checked.exitCode, 2, `C14 missing ${field}`);
+      assert.equal(checked.output.includes('EVIDENCE_CLEAN'), false);
+    }
+    for (const artifact of record.caseArtifacts) {
+      const body = [c14, c16, c10].find(body => body.caseId === artifact.caseId);
+      assert.ok(body);
+      writeFileSync(join(dir, artifact.path), serialize(body));
+    }
+    writeFileSync(join(dir, 'campaign.json'), serialize(record));
     for (const field of ['candidateSha', 'profileDigest', 'endpointDigest', 'model']) {
       const changed = { ...c10, binding: { ...binding, [field]: 'foreign' } },
         text = serialize(changed);
@@ -378,4 +435,27 @@ test('transport observer forwards launch options unchanged', async () => {
     observer.restore();
   }
   assert.equal(transport.execute, original);
+});
+
+test('reviewer C10 observer setup failure leaves claim unchanged', async () => {
+  const input = await prepare('good');
+  const claim = input.model.options.statePort.claim;
+  const observer = observeTransport(
+    input.model.options.transport,
+    () => ({ claims: [], outcomes: [] }),
+    () => 0,
+  );
+  try {
+    await assert.rejects(
+      reviewerBudgetWitness(
+        async () => input,
+        () => 0,
+      ),
+      /C10_TRANSPORT_EXCLUSIVE/,
+    );
+    assert.equal(input.model.options.statePort.claim, claim);
+  } finally {
+    observer.restore();
+    input.cleanup();
+  }
 });

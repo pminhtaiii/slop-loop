@@ -35,7 +35,7 @@ export function judgeSequence(sequence: ReviewSequence): boolean {
     s.priorDigest === a.diffDigest &&
     s.changedDigest === b.diffDigest &&
     s.refused &&
-    s.reason.includes('DIGEST_MISMATCH')
+    s.reason === 'reviewResult.diffDigest:DIGEST_MISMATCH'
   );
 }
 export function deriveReviewReport(sourceBytes: string): ReviewArtifact {
@@ -61,6 +61,20 @@ export function deriveReviewReport(sourceBytes: string): ReviewArtifact {
   return { ...source, caseId: 'C16', review: { sourceArtifact: artifactName('C14', 1, 'evidence'), sourceDigest, report } };
 }
 export function judgeReviewArtifact(artifact: ReviewArtifact, sourceBytes?: string): boolean {
+  const { usage, accounting, identity } = artifact;
+  if (
+    artifact.schema !== CASE_EVIDENCE_SCHEMA ||
+    !usage ||
+    !Number.isSafeInteger(usage.tokensConsumed) ||
+    usage.tokensConsumed <= 0 ||
+    !Number.isFinite(usage.costUsd) ||
+    usage.costUsd < 0 ||
+    !identity ||
+    ![identity.taskId, identity.runId, identity.workspaceId].every(v => typeof v === 'string' && SAFE_ID.test(v)) ||
+    !accounting ||
+    ![accounting.claims, accounting.attempts, accounting.outcomes].every(v => Number.isSafeInteger(v) && v >= 0)
+  )
+    return false;
   if (artifact.caseId === 'C14')
     return (
       Number.isSafeInteger(artifact.usage.tokensConsumed) &&
@@ -71,19 +85,6 @@ export function judgeReviewArtifact(artifact: ReviewArtifact, sourceBytes?: stri
     );
   if (artifact.caseId === 'C10') {
     const { usage, accounting, identity } = artifact;
-    if (
-      artifact.schema !== CASE_EVIDENCE_SCHEMA ||
-      !usage ||
-      !Number.isSafeInteger(usage.tokensConsumed) ||
-      usage.tokensConsumed <= 0 ||
-      !Number.isFinite(usage.costUsd) ||
-      usage.costUsd < 0 ||
-      !identity ||
-      ![identity.taskId, identity.runId, identity.workspaceId].every(v => typeof v === 'string' && SAFE_ID.test(v)) ||
-      !accounting ||
-      ![accounting.claims, accounting.attempts, accounting.outcomes].every(v => Number.isSafeInteger(v) && v >= 0)
-    )
-      return false;
     const facts = artifact.review as readonly ReviewerBudgetFact[];
     if (!judgeReviewerBudgets(facts)) return false;
     const allowed = facts.find(f => f.kind === 'allowed');

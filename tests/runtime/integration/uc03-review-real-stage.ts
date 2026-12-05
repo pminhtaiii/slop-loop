@@ -107,11 +107,7 @@ export async function prepareReviewInput(
       current = await owners.statePort.transition({ ...current, stateVersion: current.stateVersion + 1, node, nextAction: 'review-supplied-diff' }, current.stateVersion);
     return { assembly, task, state: current, owner: owners.statePort, model: assembly.components.reviewerModelPort };
   } catch (error) {
-    try {
-      await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
-    } catch (releaseError) {
-      if (error instanceof Error) Object.defineProperty(error, 'workspaceReleaseFailures', { value: [releaseError] });
-    }
+    await releaseReviewWorkspaces([{ state: ids, assembly }], { error });
     throw error;
   }
 }
@@ -209,6 +205,10 @@ export async function releaseReviewWorkspaces(
     }
   }
   if (failures.length === 0) return;
-  if (primary?.error instanceof Error) Object.defineProperty(primary.error, 'workspaceReleaseFailures', { value: failures });
+  if (primary?.error instanceof Error)
+    Object.defineProperty(primary.error, 'workspaceReleaseFailures', {
+      value: [...((Object.getOwnPropertyDescriptor(primary.error, 'workspaceReleaseFailures')?.value as unknown[] | undefined) ?? []), ...failures],
+      configurable: true,
+    });
   else throw new AggregateError(failures, 'REVIEW_WORKSPACE_RELEASE_FAILED', primary ? { cause: primary.error } : undefined);
 }

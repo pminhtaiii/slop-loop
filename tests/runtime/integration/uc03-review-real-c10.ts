@@ -52,11 +52,6 @@ export async function reviewerBudgetWitness(
       let claimLedgers: ReviewerBudgetFact['claimLedgers'];
       const statePort = input.model.options.statePort;
       const claim = statePort.claim;
-      statePort.claim = async context => {
-        const result = await claim.call(statePort, context);
-        claimLedgers = structuredClone((await input.owner.loadTask(input.task.taskId))?.budgetLedgers);
-        return result;
-      };
       let transportLedgers: ReviewerBudgetFact['transportLedgers'];
       let requestId: string | null = null;
       const attemptCount = () => (input.owner.getJournalSnapshot(input.task.taskId) as { attempts: unknown[] }).attempts.length;
@@ -65,6 +60,11 @@ export async function reviewerBudgetWitness(
         transportLedgers = structuredClone((await input.owner.loadTask(input.task.taskId))?.budgetLedgers);
         requestId = payload.request.providerRequestId;
       });
+      statePort.claim = async context => {
+        const result = await claim.call(statePort, context);
+        claimLedgers = structuredClone((await input.owner.loadTask(input.task.taskId))?.budgetLedgers);
+        return result;
+      };
       const propose = input.model.propose;
       let usage: ProviderUsage | null = null;
       input.model.propose = async (...args) => {
@@ -122,7 +122,8 @@ export function judgeReviewerBudgets(facts: readonly ReviewerBudgetFact[]): bool
       computeCanonicalSha256(f.seedContext) !== computeCanonicalSha256(allowed.seedContext)
     )
       return false;
-    if (!Number.isSafeInteger(f.attempts) || f.attempts < 0 || !f.identity || !Object.values(f.identity).every(v => typeof v === 'string' && v.length > 0)) return false;
+    if (!Number.isSafeInteger(f.attempts) || f.attempts < 0 || !f.identity || ![f.identity.taskId, f.identity.runId, f.identity.workspaceId].every(v => typeof v === 'string' && v.length > 0))
+      return false;
     if (f.kind === 'allowed') continue;
     const expected = allowed.before?.flatMap(l => (l.scope === 'task' && l.kind === f.kind ? (f.allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l]));
     if (computeCanonicalSha256(f.before) !== computeCanonicalSha256(expected)) return false;
@@ -165,9 +166,13 @@ export function judgeReviewerBudgets(facts: readonly ReviewerBudgetFact[]): bool
     f.transportLedgers.every(l => validateBudgetLedger(l).ok) &&
     f.requestId !== null &&
     (['task', 'run'] as const).every(scope =>
-      (['tokens', 'cost'] as const).every(kind =>
-        f.transportLedgers?.find(l => l.scope === scope && l.kind === kind)?.reservations.some((r: BudgetLedger['reservations'][number]) => r.keyedId === f.requestId && r.amount > 0),
-      ),
+      (['tokens', 'cost'] as const).every(kind => {
+        const amount = kind === 'tokens' ? f.usage?.billableTokens : f.usage?.costUsd;
+        return (
+          amount !== undefined &&
+          f.transportLedgers?.find(l => l.scope === scope && l.kind === kind)?.reservations.some((r: BudgetLedger['reservations'][number]) => r.keyedId === f.requestId && r.amount >= amount) === true
+        );
+      }),
     ) &&
     f.claimLedgers?.find(l => l.scope === 'task' && l.kind === 'iteration')?.reservations.some((r: BudgetLedger['reservations'][number]) => r.keyedId === f.requestId && r.amount === 1) === true &&
     f.transportLedgers?.find(l => l.scope === 'task' && l.kind === 'iteration')?.consumed === (f.before?.find(l => l.scope === 'task' && l.kind === 'iteration')?.consumed ?? NaN) + 1 &&

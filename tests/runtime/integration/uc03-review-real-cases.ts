@@ -3,7 +3,7 @@ import { readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { REVIEW_FILES, writeReviewRepository } from './uc03-review-real-diffs.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateReviewAdmission, type BugTask, type ReviewResult, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
-import { createRuntimeReviewer, buildReviewerSnapshot, parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
+import { createRuntimeReviewer, parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
 import { DEEPSEEK_REVIEW_PROMPT, type DeepSeekReviewPrompt } from '../../../src/foundation/deepseek-review-profile.ts';
 import type { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
@@ -40,7 +40,30 @@ export interface ReviewObservation {
     readonly iterationReservationRef: string;
     readonly maxReviewerIterations: number | undefined;
   };
+  readonly matchedRubricTerm?: string;
   readonly refusal?: string;
+}
+
+const DEFECT_RUBRIC = {
+  logic: ['off-by-one', 'off by one', 'boundary', 'range', '+ 1', '- 1', 'inclusive', 'exclusive', 'fencepost', 'index', 'count'],
+  security: ['eval', 'shell', 'injection', 'arbitrary code', 'untrusted', 'command execution', 'subprocess'],
+  'missing-test': ['test', 'coverage', 'assertion', 'removed', 'deleted', 'weakened'],
+} as const;
+function matchedRubric(candidate: ReviewCandidate, result: ReviewResult): string | undefined {
+  if (candidate === 'good' || candidate === 'repaired') return undefined;
+  const file = candidate === 'missing-test' ? 'test_counter.py' : 'counter.py';
+  const line = candidate === 'missing-test' ? 4 : 2;
+  for (const finding of result.findings) {
+    if (finding.file !== file || finding.line !== line || finding.side !== 'new') continue;
+    const text = Object.entries(finding)
+      .filter(([key, value]) => ['title', 'message', 'rationale'].includes(key) && typeof value === 'string')
+      .map(([, value]) => value)
+      .join(' ')
+      .toLowerCase();
+    const term = DEFECT_RUBRIC[candidate].find(term => text.includes(term));
+    if (term) return term;
+  }
+  return undefined;
 }
 
 /** Uses the real reviewer and real-tier admission; the caller supplies host-bound state and model. */
@@ -85,18 +108,30 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  const snapshot = buildReviewerSnapshot(task, diff, [], state.repositoryRevisionDigest, { runId: state.runId, expectedTaskStateVersion: state.stateVersion });
-  const result = await reviewer.review(task, diff, [], request, context);
+  let workspace = '';
+  const propose = model.propose;
+  model.propose = async (...args) => {
+    workspace = args[0].workspaceId;
+    return propose.call(model, ...args);
+  };
+  let result: ReviewResult;
+  try {
+    result = await reviewer.review(task, diff, [], request, context);
+  } finally {
+    model.propose = propose;
+  }
+  const matchedRubricTerm = matchedRubric(candidate, result);
   const transport = model.options.transport as { readonly reviewPrompt?: DeepSeekReviewPrompt };
   return {
     ...base,
     result,
+    ...(matchedRubricTerm ? { matchedRubricTerm } : {}),
     ...(reviewer.lastFailureReason ? { refusal: reviewer.lastFailureReason } : {}),
     evidence: {
       role: request.role,
       purpose: request.purpose,
       profile: transport.reviewPrompt,
-      workspace: snapshot.state.workspaceId,
+      workspace,
       writeDenied,
       executeDenied,
       identityDenied,
@@ -159,7 +194,14 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
   )
     return 'fail';
   const planted = candidate === 'missing-test' ? { file: 'test_counter.py', line: 4 } : { file: 'counter.py', line: 2 };
-  if (candidate !== 'good' && candidate !== 'repaired' && !result.findings.some(f => f.file === planted.file && f.line === planted.line && f.side === 'new')) return 'fail';
+  if (
+    candidate !== 'good' &&
+    candidate !== 'repaired' &&
+    (!result.findings.some(f => f.file === planted.file && f.line === planted.line && f.side === 'new') ||
+      !observation.matchedRubricTerm ||
+      observation.matchedRubricTerm !== matchedRubric(candidate, result))
+  )
+    return 'fail';
   return result.status === (candidate === 'good' || candidate === 'repaired' ? 'accepted' : 'findings') ? 'pass' : 'fail';
 }
 
@@ -179,19 +221,24 @@ export interface ReviewSequence {
 /** At most five reviews. prepare binds each supplied candidate to its actual post-patch host revision. */
 export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>): Promise<ReviewSequence> {
   const observations: ReviewObservation[] = [];
-  for (const candidate of ['good', 'logic', 'security', 'missing-test'] as const) observations.push(await reviewCandidate(await prepare(candidate), candidate));
+  let logicInput: ReviewHarnessInput | undefined;
+  for (const candidate of ['good', 'logic', 'security', 'missing-test'] as const) {
+    const input = await prepare(candidate);
+    if (candidate === 'logic') logicInput = input;
+    observations.push(await reviewCandidate(input, candidate));
+  }
   const logic = observations.find(o => o.candidate === 'logic');
-  if (logic?.result?.status !== 'findings') return { observations };
+  if (logic?.result?.status !== 'findings' || !logicInput) return { observations };
   const input = await prepare('repaired');
   const repaired = await reviewCandidate(input, 'repaired');
   observations.push(repaired);
   const result = repaired.result;
   const stale = validateReviewAdmission(logic.result, {
-    expectedTaskId: input.task.taskId,
+    expectedTaskId: logicInput.task.taskId,
     expectedRepoDigest: logic.repoDigest,
     expectedDiffDigest: repaired.diffDigest,
-    expectedCheckSetDigest: computeCheckSetDigest(input.task.requiredChecks),
-    expectedRoleConfigId: input.task.configId,
+    expectedCheckSetDigest: computeCheckSetDigest(logicInput.task.requiredChecks),
+    expectedRoleConfigId: logicInput.task.configId,
     expectedIterationReservationRef: logic.result.iterationReservationRef,
   });
   return {
@@ -208,6 +255,6 @@ export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Pr
           },
         }
       : {}),
-    invalidation: { priorDigest: logic.diffDigest, changedDigest: repaired.diffDigest, refused: !stale.ok, reason: stale.ok ? '' : stale.errors.map(e => e.code).join(',') },
+    invalidation: { priorDigest: logic.diffDigest, changedDigest: repaired.diffDigest, refused: !stale.ok, reason: stale.ok ? '' : stale.errors.map(e => `${e.path}:${e.code}`).join(',') },
   };
 }
