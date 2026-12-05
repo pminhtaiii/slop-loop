@@ -19,6 +19,7 @@ import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
 import { retainedPatchFor } from '../../../src/runtime/real-tier-patch-gate.ts';
+import { patchAdmission } from '../../../src/runtime/real-tier-patch-admission.ts';
 import { createQuiescentApprovalActivity } from '../../../src/runtime/real-tier-approval-control.ts';
 import { bindRealTierActionDecision } from '../../../src/runtime/real-tier-plan-context.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
@@ -350,6 +351,132 @@ test('C09 explicit direction releases only a quiescent rejected patch without ap
   assert.equal((await h.owners.approvalService.resolve(rejectedId)).status, 'rejected');
   assert.equal(h.counts().fetches, calls);
   assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.updated]\n');
+});
+
+test('C09 overlapping resubmissions return the durable pending identity and preserve continuation', async () => {
+  const patch = '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n';
+  const h = await setup({
+    files: { 'pyproject.toml': '[tool.example]\n' },
+    scopedPaths: ['pyproject.toml'],
+    patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'overlapping-config', diff: patch, targetPaths: ['pyproject.toml'], approvedPlanRef }),
+  });
+  const service = h.owners.approvalService;
+  const originalHistory = service.history.bind(service);
+  const originalRequest = service.requestDecision.bind(service);
+  let historyForward = originalHistory;
+  let requestForward = originalRequest;
+  // The facade exists before the first action request and forwards every actual owner result.
+  const owners = {
+    ...h.owners,
+    approvalService: {
+      ...service,
+      history: (...args: Parameters<typeof originalHistory>) => historyForward(...args),
+      requestDecision: (...args: Parameters<typeof originalRequest>) => requestForward(...args),
+    },
+  };
+  const filesystem = new WorkspaceFilesystemPort({ root: h.repositoryRoot });
+  const admission = (request: Parameters<typeof patchAdmission>[4]) => patchAdmission(h.assembly, h.bound.task, owners, filesystem, request);
+  const config = { ...h.config, admissionContext: admission, retainedPatch: retainedPatchFor(owners) };
+  const plan = await runUC03GraphV02(h.bound.task, h.bound.ports, config);
+  assert.equal(plan.outcome, 'pending-approval');
+  h.setPlanRef(plan.state?.plan?.decisionRef ?? 'missing-plan');
+  await decide(h, 'approve');
+  const paused = await runUC03GraphV02(h.bound.task, h.bound.ports, config, plan.state ?? undefined);
+  assert.equal(paused.state?.node, 'Patch');
+  assert.ok(paused.state);
+  const oldId = await decide(h, 'reject');
+  const oldDecision = await service.resolve(oldId);
+  const rejected = await service.list(h.bound.ids.taskId);
+  await service.control({ taskId: h.bound.ids.taskId, taskVersion: rejected.control.version, direction: 'revise', responseKey: 'revise-overlapping-config' });
+  const before = journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId));
+  assert.ok(before);
+  const calls = h.counts().fetches;
+  const deferred = () => {
+    let release!: () => void;
+    return {
+      promise: new Promise<void>(resolve => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+  };
+  const wait = async (promise: Promise<void>): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Concurrent admission fixture barrier timed out')), 8000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const firstCaptured = deferred(),
+    historiesReady = deferred(),
+    firstCommitted = deferred(),
+    secondFinished = deferred();
+  let histories = 0,
+    requests = 0;
+  historyForward = async (...args) => {
+    const result = await originalHistory(...args);
+    if (args[1] !== 1) return result;
+    const index = ++histories;
+    if (index === 1) {
+      firstCaptured.release();
+      await wait(historiesReady.promise);
+    }
+    if (index === 2) {
+      historiesReady.release();
+      await wait(firstCommitted.promise);
+    }
+    return result;
+  };
+  requestForward = async (...args) => {
+    const index = ++requests;
+    try {
+      const result = await originalRequest(...args);
+      if (index === 1) {
+        firstCommitted.release();
+        await wait(secondFinished.promise);
+      }
+      return result;
+    } finally {
+      if (index === 2) secondFinished.release();
+    }
+  };
+  const request = { task: h.bound.task, state: paused.state, patchContent: patch, targetPaths: ['pyproject.toml'] };
+  try {
+    const first = admission(request);
+    await wait(firstCaptured.promise);
+    const results = await Promise.allSettled([first, admission(request)]);
+    historyForward = originalHistory;
+    requestForward = originalRequest;
+    assert.equal(histories, 2, 'both submissions must capture actual pre-commit direction history');
+    assert.equal(requests, 2, 'both submissions must reach the actual request service');
+    const current = await service.list(h.bound.ids.taskId);
+    assert.equal(current.control.mode, 'waiting');
+    const successes = results.filter(result => result.status === 'fulfilled');
+    assert.ok(successes.length > 0);
+    for (const result of results) {
+      if (result.status === 'rejected') assert.equal(result.reason?.outcome, 'conflict', 'a concurrent loser must be an actual safe owner conflict');
+      else assert.deepEqual(result.value, { outcome: 'pending-approval', decisionId: current.decisionId }, 'every successful result must identify the actual durable pending request');
+    }
+    assert.deepEqual(await config.retainedPatch(h.bound.task, paused.state), { outcome: 'pending-approval', decisionId: current.decisionId }, 'the winning pending request must remain resumable');
+    assert.deepEqual(await service.resolve(oldId), oldDecision);
+    const after = journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId));
+    assert.ok(after);
+    assert.deepEqual(after.claims, before.claims);
+    assert.deepEqual(after.attempts, before.attempts);
+    assert.equal(h.counts().fetches, calls);
+    assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+  } finally {
+    firstCaptured.release();
+    historiesReady.release();
+    firstCommitted.release();
+    secondFinished.release();
+  }
 });
 
 for (const refusal of ['waiting', 'stale-version', 'reader', 'writer', 'ended'] as const) {
