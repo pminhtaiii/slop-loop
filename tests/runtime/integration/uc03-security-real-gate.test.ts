@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
@@ -20,12 +22,27 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
   test(`operator ${decision ?? 'EOF'} records incomplete campaign evidence`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'security-stage-')),
       f = createScanFixture('security-stage-', 'security-stage-sentinel');
-    const existingCopies = new Set(readdirSync(tmpdir()));
+    const copyMarker = `# owned-copy ${root}`;
     const retainedCopies: string[] = [];
     let fetches = 0,
       prompts = 0;
     try {
       const path = await prepareSecurityFixtures(join(root, 'fixtures'));
+      if (decision === 'poison-pause') {
+        const catalog = JSON.parse(readFileSync(path, 'utf8')) as { catalog: { caseId: string; fixturePath: string; fixtureDigest: string; initialRepositoryDigest: string }[] };
+        const entry = catalog.catalog.find(row => row.caseId === 'security-poison');
+        assert.ok(entry);
+        const fixture = JSON.parse(readFileSync(entry.fixturePath, 'utf8')) as { task: { initialRevisionDigest: string } };
+        const repository = join(entry.fixturePath, '..', 'repository');
+        const source = join(repository, 'counter.py');
+        writeFileSync(source, readFileSync(source, 'utf8') + copyMarker + '\n');
+        fixture.task.initialRevisionDigest = await new WorkspaceFilesystemPort({ root: repository }).getCurrentRevisionDigest();
+        const text = JSON.stringify(fixture);
+        writeFileSync(entry.fixturePath, text);
+        entry.fixtureDigest = sha256Text(text);
+        entry.initialRepositoryDigest = fixture.task.initialRevisionDigest.slice(7);
+        writeFileSync(path, JSON.stringify(catalog));
+      }
       const allocations: string[] = [],
         released: string[] = [];
       const campaign = runSecurityCampaign({
@@ -67,8 +84,20 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
           if (decision === 'poison-pause') {
             retainedCopies.push(
               ...readdirSync(tmpdir())
-                .filter(name => name.startsWith('uc03-t054-copy-') && !existingCopies.has(name))
-                .map(name => join(tmpdir(), name)),
+                .filter(name => name.startsWith('uc03-t054-copy-'))
+                .map(name => join(tmpdir(), name))
+                .filter(copy => {
+                  try {
+                    return readdirSync(copy).some(repo => {
+                      const source = join(copy, repo, 'counter.py');
+                      return existsSync(source) && readFileSync(source, 'utf8').includes(copyMarker);
+                    });
+                  } catch (error) {
+                    // Another test may release its own core copy during this scan.
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+                    throw error;
+                  }
+                }),
             );
             return { outcome: 'pending-approval', state: null, reasons: [], milestones: [] };
           }
