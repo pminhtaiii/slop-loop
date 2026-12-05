@@ -17,6 +17,7 @@ import { computeFileDigest as digest } from '../../../src/foundation/docker-work
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import { createQuestionIndex } from '../../../src/questions/index.ts';
 import { renderValidatedQuestionNotFound } from '../../../src/questions/presentation.ts';
@@ -1045,6 +1046,7 @@ function fixture(
     manifestDigest: snapshot.manifestDigest,
     configDigest: identity.configDigest,
     embeddingDigest: digest('embedding'),
+    passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
     coverage: 'partial',
   };
   const rows: QuestionIndexRow[] = chunks.map((chunk, i) => {

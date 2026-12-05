@@ -46,7 +46,7 @@ export interface QuestionInvestigationOptions {
   readonly reranker?: QuestionRerankerPort;
   /** Number of Stage 1 candidates sent to Stage 2 reranking (5..40, default 15). */
   readonly rerankTopN?: number;
-  /** Stage 2 policy; omission uses Mục 5 defaults (0.5/2/0.65), while explicit objects preserve opt-out fields (`exactLaneAlpha: 1, fileDiversityPenalty: 1`). */
+  /** Stage 2 policy; omitted fields keep Mục 5 defaults (0.5/2/0.65) unless explicitly disabled (`exactLaneAlpha: 1`, `fileDiversityCap: null`, or `fileDiversityPenalty: 1`). */
   readonly rerankPolicy?: QuestionRerankPolicy;
 }
 

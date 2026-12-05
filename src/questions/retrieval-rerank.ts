@@ -22,7 +22,7 @@ export const MAX_FILE_DIVERSITY_CAP = 5;
 
 export interface QuestionRerankPolicy {
   readonly exactLaneAlpha?: number;
-  readonly fileDiversityCap?: number;
+  readonly fileDiversityCap?: number | null;
   readonly fileDiversityPenalty?: number;
 }
 
@@ -38,16 +38,17 @@ export const DEFAULT_RERANK_POLICY: NormalizedQuestionRerankPolicy = Object.free
   fileDiversityPenalty: DEFAULT_FILE_DIVERSITY_PENALTY,
 });
 
-/** Validates Stage 2 policy; omitted uses locked Mục 5 defaults (0.5/2/0.65), explicit objects preserve omitted-field opt-out semantics. */
+/** Validates Stage 2 policy; omitted fields keep locked Mục 5 defaults (0.5/2/0.65) unless explicitly disabled. */
 export function validateRerankPolicy(input?: QuestionRerankPolicy): NormalizedQuestionRerankPolicy | undefined {
   if (input === undefined) return DEFAULT_RERANK_POLICY;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   if (Object.keys(input).some(key => key !== 'exactLaneAlpha' && key !== 'fileDiversityCap' && key !== 'fileDiversityPenalty')) {
     return undefined;
   }
-  const exactLaneAlpha = input.exactLaneAlpha ?? 1;
-  const fileDiversityCap = input.fileDiversityCap;
-  const fileDiversityPenalty = input.fileDiversityPenalty ?? 1;
+  const exactLaneAlpha = input.exactLaneAlpha === undefined ? DEFAULT_EXACT_LANE_ALPHA : input.exactLaneAlpha;
+  const diversityDisabledByCap = input.fileDiversityCap === null;
+  const fileDiversityCap = input.fileDiversityCap === undefined ? DEFAULT_FILE_DIVERSITY_CAP : diversityDisabledByCap ? undefined : input.fileDiversityCap;
+  const fileDiversityPenalty = input.fileDiversityPenalty === undefined ? (diversityDisabledByCap ? 1 : DEFAULT_FILE_DIVERSITY_PENALTY) : input.fileDiversityPenalty;
   if (typeof exactLaneAlpha !== 'number' || !Number.isFinite(exactLaneAlpha) || exactLaneAlpha < 0 || exactLaneAlpha > 1) {
     return undefined;
   }

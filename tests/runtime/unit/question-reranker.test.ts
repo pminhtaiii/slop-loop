@@ -6,7 +6,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding, DEFAULT_LOCAL_EMBEDDING_VARIANT } from '../../../src/questions/embedding.ts';
-import { formatQuestionEmbeddingPassage } from '../../../src/questions/embedding-passage.ts';
+import { formatQuestionEmbeddingPassage, QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from '../../../src/questions/index.ts';
 import { createControlledQuestionReranker, DEFAULT_LOCAL_RERANKER_ONNX_PATH, DEFAULT_LOCAL_RERANKER_VARIANT, loadLocalQuestionReranker, sigmoidScore } from '../../../src/questions/reranker.ts';
@@ -116,6 +116,7 @@ function makeHarness(
     manifestDigest,
     configDigest: identity.configDigest,
     embeddingDigest,
+    passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
     coverage: 'complete' as const,
   };
   const index: QuestionIndex = {
@@ -551,7 +552,15 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
   assert.equal(DEFAULT_FILE_DIVERSITY_PENALTY, 0.65);
   assert.deepEqual(DEFAULT_RERANK_POLICY, { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
   assert.deepEqual(validateRerankPolicy(), { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
-  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 1, fileDiversityPenalty: 1 }), { exactLaneAlpha: 1, fileDiversityPenalty: 1 });
+  assert.deepEqual(validateRerankPolicy({}), { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 0.8 }), { exactLaneAlpha: 0.8, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy({ fileDiversityCap: 3 }), { exactLaneAlpha: 0.5, fileDiversityCap: 3, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy({ fileDiversityPenalty: 0.5 }), { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.5 });
+  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 1 }), { exactLaneAlpha: 1, fileDiversityCap: 2, fileDiversityPenalty: 0.65 });
+  assert.deepEqual(validateRerankPolicy({ fileDiversityPenalty: 1 }), { exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 1 });
+  assert.deepEqual(validateRerankPolicy({ fileDiversityCap: null }), { exactLaneAlpha: 0.5, fileDiversityPenalty: 1 });
+  assert.deepEqual(validateRerankPolicy({ fileDiversityCap: null, fileDiversityPenalty: 1 }), { exactLaneAlpha: 0.5, fileDiversityPenalty: 1 });
+  assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 1, fileDiversityPenalty: 1 }), { exactLaneAlpha: 1, fileDiversityCap: 2, fileDiversityPenalty: 1 });
   assert.deepEqual(validateRerankPolicy({ exactLaneAlpha: 0.5, fileDiversityCap: 2, fileDiversityPenalty: 0.65 }), {
     exactLaneAlpha: 0.5,
     fileDiversityCap: 2,
@@ -562,12 +571,14 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
   assert.equal(validateRerankPolicy({ exactLaneAlpha: -0.1 }), undefined);
   assert.equal(validateRerankPolicy({ exactLaneAlpha: 1.1 }), undefined);
   assert.equal(validateRerankPolicy({ exactLaneAlpha: Number.NaN }), undefined);
+  assert.equal(validateRerankPolicy({ exactLaneAlpha: null as never }), undefined);
   assert.equal(validateRerankPolicy({ fileDiversityCap: 0 }), undefined);
   assert.equal(validateRerankPolicy({ fileDiversityCap: 6 }), undefined);
   assert.equal(validateRerankPolicy({ fileDiversityCap: 1.5 }), undefined);
   assert.equal(validateRerankPolicy({ fileDiversityCap: 2, fileDiversityPenalty: 0 }), undefined);
   assert.equal(validateRerankPolicy({ fileDiversityCap: 2, fileDiversityPenalty: 1.1 }), undefined);
-  assert.equal(validateRerankPolicy({ fileDiversityPenalty: 0.5 }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityPenalty: null as never }), undefined);
+  assert.equal(validateRerankPolicy({ fileDiversityCap: null, fileDiversityPenalty: 0.5 }), undefined);
 
   // Build 4 exact-path chunks in hybrid_agent.py (exact_hi has high Stage 1 cosine=0.9, low CE;
   // c1..c3 flood exact-path when exactLaneAlpha=1), 1 exact-simple chunk, and 2 semantic chunks.
@@ -613,7 +624,7 @@ test('validateRerankPolicy, exact-lane Stage 1+2 blending, and soft per-file div
         budget: h.budget,
         repository: h.repository,
         reranker,
-        rerankPolicy: { fileDiversityPenalty: 0.5 },
+        rerankPolicy: { fileDiversityCap: null, fileDiversityPenalty: 0.5 },
       }),
     /Invalid retrieval configuration/,
   );
@@ -807,6 +818,61 @@ test('omitting rerankPolicy applies locked Mục 5 defaults (0.5 / cap 2 / penal
   assert.ok(Math.abs((optOutRes.ranked[0]?.score ?? 0) - sigmoidScore(0.2)) < 1e-6);
   assert.deepEqual(
     optOutRes.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'same.py:20', 'other.py:1'],
+  );
+
+  // Partial overrides preserve untouched Mục 5 defaults end-to-end
+  const partialAlphaHarness = makeHarness(docs, { reranker, rerankTopN: 10 });
+  const partialAlphaRetrieval = createQuestionRetrieval({
+    identity: partialAlphaHarness.identity,
+    snapshot: partialAlphaHarness.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: partialAlphaHarness.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: profile.repository,
+    index: partialAlphaHarness.index,
+    embedding: partialAlphaHarness.embedding,
+    budget: partialAlphaHarness.budget,
+    repository: partialAlphaHarness.repository,
+    reranker,
+    rerankTopN: 10,
+    rerankPolicy: { exactLaneAlpha: 0.8 },
+  });
+  const partialAlphaRes = await partialAlphaRetrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: partialAlphaHarness.identity, generationId: 'gen-rerank', queryText: 'Check hybrid_agent.py retry flow', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(partialAlphaRes.status, 'complete');
+  assert.ok(Math.abs((partialAlphaRes.ranked[0]?.score ?? 0) - (0.8 * sigmoidScore(0.2) + 0.2 * 0.9)) < 1e-6);
+  assert.deepEqual(
+    partialAlphaRes.ranked.map(r => `${r.path}:${r.startLine}`),
+    ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'other.py:1', 'same.py:20'],
+  );
+
+  const partialCapNullHarness = makeHarness(docs, { reranker, rerankTopN: 10 });
+  const partialCapNullRetrieval = createQuestionRetrieval({
+    identity: partialCapNullHarness.identity,
+    snapshot: partialCapNullHarness.snapshot,
+    generationId: 'gen-rerank',
+    embeddingDigest: partialCapNullHarness.embeddingDigest,
+    limits: profile.retrieval,
+    repositoryLimits: profile.repository,
+    index: partialCapNullHarness.index,
+    embedding: partialCapNullHarness.embedding,
+    budget: partialCapNullHarness.budget,
+    repository: partialCapNullHarness.repository,
+    reranker,
+    rerankTopN: 10,
+    rerankPolicy: { fileDiversityCap: null },
+  });
+  const partialCapNullRes = await partialCapNullRetrieval.rank(
+    { schemaVersion: 'question-retrieval/1', identity: partialCapNullHarness.identity, generationId: 'gen-rerank', queryText: 'Check hybrid_agent.py retry flow', limits: profile.retrieval },
+    control(),
+  );
+  assert.equal(partialCapNullRes.status, 'complete');
+  assert.ok(Math.abs((partialCapNullRes.ranked[0]?.score ?? 0) - (0.5 * sigmoidScore(0.2) + 0.5 * 0.9)) < 1e-6);
+  assert.deepEqual(
+    partialCapNullRes.ranked.map(r => `${r.path}:${r.startLine}`),
     ['hybrid_agent.py:1', 'same.py:1', 'same.py:10', 'same.py:20', 'other.py:1'],
   );
 });

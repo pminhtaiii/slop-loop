@@ -11,6 +11,7 @@ import {
 import { computeSourceManifestDigest } from '../foundation/question-repository-primitives.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionIndexReadResult, QuestionIndexView, QuestionIndexRow } from './index.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from './embedding-passage.ts';
 import { validateFusionMode, validateFusionWeights, validateRrfK } from './retrieval-ranking.ts';
 import { MAX_RERANK_TOP_N, MIN_RERANK_TOP_N, validateRerankPolicy } from './retrieval-rerank.ts';
 import type { QuestionRetrievalOptions } from './retrieval-types.ts';
@@ -115,6 +116,7 @@ export function admittedView(result: QuestionIndexReadResult, options: QuestionR
     generation.value.manifestDigest !== options.snapshot.manifestDigest ||
     generation.value.configDigest !== options.identity.configDigest ||
     generation.value.embeddingDigest !== options.embeddingDigest ||
+    generation.value.passageFormatVersion !== QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION ||
     generation.value.generationId !== options.generationId ||
     !Array.isArray(result.files) ||
     !Array.isArray(result.chunks)

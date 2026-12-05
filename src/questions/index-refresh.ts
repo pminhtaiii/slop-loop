@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { QuestionIndexGenerationV1, SourceSnapshotV1 } from '../contracts/questions/contracts.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { buildQuestionChunks } from './chunks.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from './embedding-passage.ts';
 import { admittedSnapshot, compatible, trackIndexWork, validView } from './index-admission.ts';
 import { waitForIndexControl } from './index-client.ts';
 import { publicationMatches, validOperationId } from './index-recovery.ts';
@@ -208,6 +209,7 @@ export function createIndexRefresh(
             manifestDigest: snapshot.manifestDigest,
             configDigest: options.configDigest,
             embeddingDigest: options.embeddingDigest,
+            passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
             coverage: [...nextFiles.values()].every(file => file.coverage === 'complete') ? 'complete' : 'partial',
           };
           // A lost commit reply leaves disk growth uncertain. Charge the reserved bound

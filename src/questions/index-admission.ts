@@ -11,6 +11,7 @@ import {
 import { isProtectedPath } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { computeSourceManifestDigest } from '../foundation/question-repository-primitives.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from './embedding-passage.ts';
 import type { IndexReply, QuestionIndexOptions } from './index-types.ts';
 import type { QuestionRepositoryWork, QuestionRepositoryWorkMeter } from '../foundation/repository-types.ts';
 
@@ -53,7 +54,8 @@ export function compatible(generation: QuestionIndexGenerationV1, snapshot: Sour
     generation.binding.workspaceId === snapshot.binding.workspaceId &&
     generation.binding.policyDigest === snapshot.binding.policyDigest &&
     generation.configDigest === options.configDigest &&
-    generation.embeddingDigest === options.embeddingDigest
+    generation.embeddingDigest === options.embeddingDigest &&
+    generation.passageFormatVersion === QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION
   );
 }
 export function admittedSnapshot(input: unknown): SourceSnapshotV1 | undefined {

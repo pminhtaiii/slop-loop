@@ -1,4 +1,6 @@
 /** Compact plain-text passage formatting for UC-02 embedding inputs without JSON escaping overhead. */
+export const QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION = 'plain-text/1';
+
 export interface QuestionEmbeddingPassageInput {
   readonly path: string;
   readonly symbol?: string | null;
