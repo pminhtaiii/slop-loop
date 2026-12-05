@@ -15,11 +15,11 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 describe('Workspace UI rendering & security invariants', () => {
-  it('renders 3-pane HTML with aurora, cyber, and pearl themes and zero innerHTML', () => {
+  it('renders 3-pane HTML with obsidian, slate, and paper themes and zero innerHTML', () => {
     const html = renderWorkspaceUiHtml();
-    assert.ok(html.includes('data-theme="aurora"'));
-    assert.ok(html.includes('[data-theme="cyber"]'));
-    assert.ok(html.includes('[data-theme="pearl"]'));
+    assert.ok(html.includes('data-theme="obsidian"'));
+    assert.ok(html.includes('[data-theme="slate"]'));
+    assert.ok(html.includes('[data-theme="paper"]'));
     assert.ok(html.includes('class="sidebar"'));
     assert.ok(html.includes('class="center-pane"'));
     assert.ok(html.includes('class="right-pane"'));
@@ -92,7 +92,7 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(pageRes.headers.get('content-security-policy'), WORKSPACE_UI_CSP);
       assert.equal(pageRes.headers.get('x-content-type-options'), 'nosniff');
       const html = await pageRes.text();
-      assert.ok(html.includes('slop-loop — Agentic Workspace'));
+      assert.ok(html.includes('slop-loop — Coding Agent Studio'));
 
       const catRes = await fetch(`${ui.url}/api/catalog`, {
         headers: { 'x-operator-token': 'tok-123', Origin: ui.url },

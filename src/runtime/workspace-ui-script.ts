@@ -10,7 +10,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var STAGES = ["Investigate", "Plan", "Approve", "Patch", "Verify", "Review", "Deliver"];
 
   var state = {
-    theme: localStorage.getItem(THEME_KEY) || "aurora",
+    theme: localStorage.getItem(THEME_KEY) || "obsidian",
     token: sessionStorage.getItem(TOKEN_KEY) || "",
     profileId: "uc03-controlled",
     repositoryIds: [],

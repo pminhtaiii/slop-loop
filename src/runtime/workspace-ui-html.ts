@@ -9,11 +9,11 @@ export const WORKSPACE_UI_CSP = "default-src 'none'; script-src 'unsafe-inline';
 
 export function renderWorkspaceUiHtml(): string {
   return `<!DOCTYPE html>
-<html lang="en" data-theme="aurora">
+<html lang="en" data-theme="obsidian">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>slop-loop — Agentic Workspace</title>
+  <title>slop-loop — Coding Agent Studio</title>
   <style>${WORKSPACE_UI_STYLE}</style>
 </head>
 <body>
@@ -25,9 +25,9 @@ export function renderWorkspaceUiHtml(): string {
     </div>
     <div class="top-actions">
       <span class="pill" id="conn-pill">Connecting...</span>
-      <button type="button" class="btn sm primary" data-theme-btn="aurora">Aurora</button>
-      <button type="button" class="btn sm" data-theme-btn="cyber">Cyber</button>
-      <button type="button" class="btn sm" data-theme-btn="pearl">Pearl</button>
+      <button type="button" class="btn sm primary" data-theme-btn="obsidian">Obsidian</button>
+      <button type="button" class="btn sm" data-theme-btn="slate">Slate</button>
+      <button type="button" class="btn sm" data-theme-btn="paper">Paper</button>
       <a class="btn sm" href="/classic" style="text-decoration:none;">Classic Console</a>
     </div>
   </header>
