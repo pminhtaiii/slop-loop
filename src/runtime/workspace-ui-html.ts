@@ -6,7 +6,8 @@ import { WORKSPACE_UI_STYLE } from './workspace-ui-style.ts';
 import { WORKSPACE_UI_SCRIPT } from './workspace-ui-script.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from './workspace-ui-view.ts';
 
-export const WORKSPACE_UI_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+export const WORKSPACE_UI_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
 export function renderWorkspaceUiHtml(): string {
   return `<!DOCTYPE html>
@@ -18,6 +19,9 @@ export function renderWorkspaceUiHtml(): string {
   <style>${WORKSPACE_UI_STYLE}</style>
 </head>
 <body>
+  <div class="bg-layer" id="bg-layer" aria-hidden="true"></div>
+  <div class="bg-dim" id="bg-dim" aria-hidden="true"></div>
+
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot" aria-hidden="true"></span>
@@ -25,9 +29,13 @@ export function renderWorkspaceUiHtml(): string {
       <span class="crumb" id="active-crumb">Coding Agent</span>
     </div>
     <div class="top-actions">
+      <div class="seg" role="group" aria-label="Workspace mode">
+        <button type="button" class="btn sm primary" id="btn-mode-chat">Chat</button>
+        <button type="button" class="btn sm" id="btn-mode-ide">IDE</button>
+      </div>
       <button type="button" class="pill" id="conn-pill" title="Manage session token">Connecting...</button>
       <button type="button" class="btn sm hidden" id="btn-toggle-telemetry">Telemetry</button>
-      <button type="button" class="btn sm" id="btn-cycle-theme" data-theme-btn="obsidian">Theme: Obsidian</button>
+      <button type="button" class="btn sm" id="btn-open-theme">Theme</button>
       <a class="btn sm" href="/classic" style="text-decoration:none;">Classic</a>
     </div>
   </header>
@@ -44,11 +52,29 @@ export function renderWorkspaceUiHtml(): string {
           <button type="button" class="nav-item" data-wf="review"><span>Review Code</span></button>
         </div>
       </div>
+      <div id="ide-explorer-wrap" class="hidden">
+        <div class="section-label">Explorer &amp; Artifacts</div>
+        <div id="ide-explorer-list"></div>
+      </div>
       <div>
         <div class="section-label">Recent Runs</div>
         <div id="history-list"></div>
       </div>
     </aside>
+
+    <section class="ide-pane hidden" id="ide-pane">
+      <div class="ide-tabs">
+        <div class="top-actions">
+          <button type="button" class="btn sm primary" id="ide-tab-code">Code / Diff</button>
+          <button type="button" class="btn sm" id="ide-tab-log">Execution Log</button>
+          <button type="button" class="btn sm" id="ide-tab-report">Report</button>
+        </div>
+        <span class="crumb mono" id="ide-file-crumb">workspace/README.md</span>
+      </div>
+      <div class="ide-body">
+        <pre class="ide-pre" id="ide-viewer">Select a file or run an agent task to inspect code, diffs, and artifacts.</pre>
+      </div>
+    </section>
 
     <section class="center-pane is-empty" id="center-pane">
       <div class="stepper hidden" id="pipeline-stepper"></div>
@@ -117,6 +143,28 @@ export function renderWorkspaceUiHtml(): string {
       <div class="crumb">Enter the console operator token to connect this workspace to the backend.</div>
       <input id="token-input" class="field-input" type="password" placeholder="Paste operator token" />
       <button type="button" class="btn primary" id="btn-save-token" style="width:100%;">Connect</button>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="theme-modal">
+    <div class="modal-card">
+      <div class="msg-head">
+        <span class="msg-title">Appearance &amp; Wallpaper</span>
+        <button type="button" class="btn sm" id="btn-close-theme">Close</button>
+      </div>
+      <div class="section-label" style="margin:0;">Theme Preset</div>
+      <div class="top-actions">
+        <button type="button" class="btn sm primary" data-theme-btn="obsidian">Obsidian</button>
+        <button type="button" class="btn sm" data-theme-btn="slate">Slate</button>
+        <button type="button" class="btn sm" data-theme-btn="paper">Paper</button>
+      </div>
+      <div class="section-label" style="margin:4px 0 0;">Background Image (Local)</div>
+      <input id="bg-file" class="field-input" type="file" accept="image/*" />
+      <label class="crumb" for="bg-dim-range">Overlay Dim: <span id="bg-dim-val">72%</span></label>
+      <input id="bg-dim-range" type="range" min="20" max="95" value="72" />
+      <label class="crumb" for="bg-blur-range">Glass Blur: <span id="bg-blur-val">12px</span></label>
+      <input id="bg-blur-range" type="range" min="0" max="24" value="12" />
+      <button type="button" class="btn sm danger" id="btn-clear-bg">Clear Background Image</button>
     </div>
   </div>
 

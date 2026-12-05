@@ -7,6 +7,9 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
+  var BG_KEY = "slop_workspace_bg";
+  var DIM_KEY = "slop_workspace_dim";
+  var BLUR_KEY = "slop_workspace_blur";
   var THEMES = ["obsidian", "slate", "paper"];
   var STAGES = ["Investigate", "Plan", "Approve", "Patch", "Verify", "Review", "Deliver"];
   var WF_INFO = {
@@ -39,7 +42,13 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var state = {
     theme: localStorage.getItem(THEME_KEY) || "obsidian",
     token: sessionStorage.getItem(TOKEN_KEY) || "",
+    bgUrl: localStorage.getItem(BG_KEY) || "",
+    bgDim: Number(localStorage.getItem(DIM_KEY) || "72"),
+    bgBlur: Number(localStorage.getItem(BLUR_KEY) || "12"),
     workflow: "fix",
+    viewMode: "chat",
+    ideTab: "code",
+    ideFile: "workspace/overview",
     profileId: "uc03-controlled",
     repositoryIds: [],
     checkSetIds: [],
@@ -49,6 +58,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     rightTab: "metrics",
     inspectorOpen: false,
     tokenOpen: false,
+    themeOpen: false,
     compareResult: null,
     previewMsg: null,
     error: null,
@@ -79,11 +89,23 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     state.theme = chosen;
     localStorage.setItem(THEME_KEY, chosen);
     document.documentElement.setAttribute("data-theme", chosen);
-    var btn = byId("btn-cycle-theme");
-    if (btn) {
-      btn.setAttribute("data-theme-btn", chosen);
-      btn.textContent = "Theme: " + chosen.charAt(0).toUpperCase() + chosen.slice(1);
+    var btns = document.querySelectorAll("[data-theme-btn]");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle("primary", btns[i].getAttribute("data-theme-btn") === chosen);
     }
+  }
+
+  function applyWallpaper() {
+    var layer = byId("bg-layer");
+    var dimEl = byId("bg-dim");
+    var dimVal = byId("bg-dim-val");
+    var blurVal = byId("bg-blur-val");
+    if (layer) layer.style.backgroundImage = state.bgUrl ? "url(" + state.bgUrl + ")" : "none";
+    document.body.classList.toggle("has-bg", Boolean(state.bgUrl));
+    if (dimEl) dimEl.style.opacity = String(state.bgDim / 100);
+    document.documentElement.style.setProperty("--glass-blur", state.bgBlur + "px");
+    if (dimVal) dimVal.textContent = state.bgDim + "%";
+    if (blurVal) blurVal.textContent = state.bgBlur + "px";
   }
 
   function authHeaders(jsonBody) {
@@ -305,6 +327,79 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     } catch (err) {
       state.compareResult = { error: err.message };
       renderRightPane();
+    }
+  }
+  function renderIde() {
+    var isIde = state.viewMode === "ide";
+    var shell = byId("app-shell");
+    var idePane = byId("ide-pane");
+    var expWrap = byId("ide-explorer-wrap");
+    var mChat = byId("btn-mode-chat");
+    var mIde = byId("btn-mode-ide");
+    if (shell) shell.classList.toggle("is-ide", isIde);
+    if (idePane) idePane.classList.toggle("hidden", !isIde);
+    if (expWrap) expWrap.classList.toggle("hidden", !isIde);
+    if (mChat) mChat.classList.toggle("primary", !isIde);
+    if (mIde) mIde.classList.toggle("primary", isIde);
+    if (!isIde) return;
+
+    var run = activeRun();
+    var expList = byId("ide-explorer-list");
+    if (expList) {
+      clear(expList);
+      var files = [
+        { id: "workspace/overview", label: (state.repositoryIds[0] || "python-repo") + "/overview.md" },
+        { id: "run/milestones", label: "agent/milestones.log" },
+        { id: "run/approval", label: "agent/approval-gate.json" },
+        { id: "run/report", label: "agent/evaluation-report.json" }
+      ];
+      files.forEach(function (f) {
+        var b = el("button", "nav-item" + (state.ideFile === f.id ? " active" : ""), f.label);
+        b.type = "button";
+        b.addEventListener("click", function () {
+          state.ideFile = f.id;
+          state.ideTab = f.id === "run/milestones" ? "log" : (f.id === "run/report" ? "report" : "code");
+          renderIde();
+        });
+        expList.appendChild(b);
+      });
+    }
+
+    var tCode = byId("ide-tab-code");
+    var tLog = byId("ide-tab-log");
+    var tRep = byId("ide-tab-report");
+    if (tCode) tCode.classList.toggle("primary", state.ideTab === "code");
+    if (tLog) tLog.classList.toggle("primary", state.ideTab === "log");
+    if (tRep) tRep.classList.toggle("primary", state.ideTab === "report");
+
+    var crumb = byId("ide-file-crumb");
+    var viewer = byId("ide-viewer");
+    if (!viewer) return;
+    if (crumb) crumb.textContent = state.ideFile;
+    if (!run) {
+      viewer.textContent = "# slop-loop IDE Workbench\n\nRepository: " + (state.repositoryIds[0] || "python-workspace") + "\nSample Cases: " + (state.catalog.map(function (c) { return c.caseId || c.id; }).join(", ") || "none") + "\n\nStart a task in the right panel to inspect live milestones, approval digests, and evaluation reports here.";
+      return;
+    }
+    if (state.ideTab === "log") {
+      var ms = Array.isArray(run.milestones) ? run.milestones : [];
+      viewer.textContent = ms.length ? ms.map(function (m, i) {
+        return "[" + (i + 1) + "] (" + (m.stage || m.outcome || "step") + ") " + (m.label || m.message || m.summary || "") + (m.detail ? "\n" + JSON.stringify(m.detail, null, 2) : "");
+      }).join("\n\n") : "Waiting for execution milestones...";
+    } else if (state.ideTab === "report") {
+      viewer.textContent = run.workflowReport ? JSON.stringify(run.workflowReport, null, 2) : "Evaluation report will appear once the run completes.";
+    } else if (state.ideFile === "run/approval") {
+      viewer.textContent = run._approval ? JSON.stringify(run._approval, null, 2) : "No pending approval gate on this run.";
+    } else {
+      viewer.textContent = JSON.stringify({
+        experimentId: runIdOf(run),
+        status: run.status,
+        version: run.version,
+        bindings: run.bindings,
+        taskId: run.taskId,
+        runId: run.runId,
+        workspaceId: run.workspaceId,
+        usage: run.usage
+      }, null, 2);
     }
   }
 `;

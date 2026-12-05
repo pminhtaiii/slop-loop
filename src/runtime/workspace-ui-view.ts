@@ -238,11 +238,13 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var pane = byId("right-pane");
     var toggleBtn = byId("btn-toggle-telemetry");
     var modal = byId("token-modal");
-    var showInspector = state.inspectorOpen && state.runs.length > 0;
+    var themeModal = byId("theme-modal");
+    var showInspector = state.viewMode === "chat" && state.inspectorOpen && state.runs.length > 0;
     if (shell) shell.classList.toggle("with-inspector", showInspector);
     if (pane) pane.classList.toggle("hidden", !showInspector);
-    if (toggleBtn) toggleBtn.classList.toggle("hidden", state.runs.length === 0);
+    if (toggleBtn) toggleBtn.classList.toggle("hidden", state.viewMode !== "chat" || state.runs.length === 0);
     if (modal) modal.classList.toggle("hidden", !state.tokenOpen);
+    if (themeModal) themeModal.classList.toggle("hidden", !state.themeOpen);
 
     var metricsBox = byId("tab-metrics");
     var compareBox = byId("tab-compare");
@@ -304,17 +306,76 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     renderStepper(activeRun());
     renderFeed();
     renderComposer();
+    renderIde();
     renderRightPane();
   }
 
   function bindEvents() {
-    var themeBtn = byId("btn-cycle-theme");
-    if (themeBtn) {
-      themeBtn.addEventListener("click", function () {
-        var idx = THEMES.indexOf(state.theme);
-        applyTheme(THEMES[(idx + 1) % THEMES.length]);
+    var openTheme = byId("btn-open-theme");
+    var closeTheme = byId("btn-close-theme");
+    if (openTheme) openTheme.addEventListener("click", function () { state.themeOpen = true; renderRightPane(); });
+    if (closeTheme) closeTheme.addEventListener("click", function () { state.themeOpen = false; renderRightPane(); });
+
+    var themeBtns = document.querySelectorAll("[data-theme-btn]");
+    for (var i = 0; i < themeBtns.length; i++) {
+      themeBtns[i].addEventListener("click", function (e) {
+        applyTheme(e.currentTarget.getAttribute("data-theme-btn"));
       });
     }
+
+    var bgFile = byId("bg-file");
+    if (bgFile) {
+      bgFile.addEventListener("change", function (e) {
+        var file = e.target.files && e.target.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          state.bgUrl = typeof reader.result === "string" ? reader.result : "";
+          try { localStorage.setItem(BG_KEY, state.bgUrl); } catch (_) {}
+          applyWallpaper();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+    var dimRange = byId("bg-dim-range");
+    var blurRange = byId("bg-blur-range");
+    if (dimRange) {
+      dimRange.value = String(state.bgDim);
+      dimRange.addEventListener("input", function () {
+        state.bgDim = Number(dimRange.value);
+        localStorage.setItem(DIM_KEY, String(state.bgDim));
+        applyWallpaper();
+      });
+    }
+    if (blurRange) {
+      blurRange.value = String(state.bgBlur);
+      blurRange.addEventListener("input", function () {
+        state.bgBlur = Number(blurRange.value);
+        localStorage.setItem(BLUR_KEY, String(state.bgBlur));
+        applyWallpaper();
+      });
+    }
+    var clearBg = byId("btn-clear-bg");
+    if (clearBg) {
+      clearBg.addEventListener("click", function () {
+        state.bgUrl = "";
+        localStorage.removeItem(BG_KEY);
+        if (bgFile) bgFile.value = "";
+        applyWallpaper();
+      });
+    }
+
+    var mChat = byId("btn-mode-chat");
+    var mIde = byId("btn-mode-ide");
+    if (mChat) mChat.addEventListener("click", function () { state.viewMode = "chat"; renderAll(); });
+    if (mIde) mIde.addEventListener("click", function () { state.viewMode = "ide"; renderAll(); });
+
+    var tCode = byId("ide-tab-code");
+    var tLog = byId("ide-tab-log");
+    var tRep = byId("ide-tab-report");
+    if (tCode) tCode.addEventListener("click", function () { state.ideTab = "code"; renderIde(); });
+    if (tLog) tLog.addEventListener("click", function () { state.ideTab = "log"; renderIde(); });
+    if (tRep) tRep.addEventListener("click", function () { state.ideTab = "report"; renderIde(); });
 
     var wfBtns = document.querySelectorAll("[data-wf]");
     for (var j = 0; j < wfBtns.length; j++) {
@@ -403,6 +464,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
   }
 
   applyTheme(state.theme);
+  applyWallpaper();
   bindEvents();
   renderAll();
   loadCatalog();
