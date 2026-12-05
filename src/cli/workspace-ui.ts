@@ -4,6 +4,7 @@
  * to an existing console-server (`--target`) or an embedded one (`--host`).
  */
 
+import { randomBytes } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { resolve } from 'node:path';
@@ -14,6 +15,7 @@ import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui
 export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
+  readonly token?: string | undefined;
   readonly port: number;
 }
 
@@ -30,6 +32,7 @@ const DEFAULT_PORT = 4173;
 export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArgs {
   let targetUrl: string | undefined;
   let hostPath: string | undefined;
+  let token: string | undefined;
   let port = DEFAULT_PORT;
 
   for (let i = 0; i < args.length; i++) {
@@ -38,6 +41,8 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
+    } else if (arg === '--token' && i + 1 < args.length) {
+      token = args[++i];
     } else if (arg === '--port' && i + 1 < args.length) {
       const parsed = Number(args[++i]);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
@@ -55,7 +60,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   if (targetUrl && hostPath) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
-  return { targetUrl, hostPath, port };
+  return { targetUrl, hostPath, token, port };
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
@@ -69,7 +74,7 @@ function sendJsonError(res: ServerResponse, status: number, code: string, messag
   res.end(body);
 }
 
-export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string): void {
+export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string, proxyToken?: string): void {
   const target = new URL(targetOrigin);
   const incomingPath = overridePath ?? req.url ?? '/';
   const requester = target.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -79,6 +84,9 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
   headers['host'] = target.host;
   if (headers['origin'] !== undefined) {
     headers['origin'] = target.origin;
+  }
+  if (proxyToken && !headers['x-operator-token']) {
+    headers['x-operator-token'] = proxyToken;
   }
 
   const upstream = requester(
@@ -124,8 +132,15 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   let targetUrl = options.targetUrl;
   let closeEmbedded: (() => Promise<void>) | undefined;
+  let proxyToken = options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN'];
 
   if (options.hostPath !== undefined) {
+    if (!proxyToken) {
+      proxyToken = randomBytes(24).toString('hex');
+      process.env['UC03_CONSOLE_OPERATOR_TOKEN'] = proxyToken;
+    } else if (!process.env['UC03_CONSOLE_OPERATOR_TOKEN']) {
+      process.env['UC03_CONSOLE_OPERATOR_TOKEN'] = proxyToken;
+    }
     const cliResult = await runEvaluateCli(['serve', '--host', options.hostPath]);
     if (cliResult.exitCode !== 0) {
       throw new Error(`EMBEDDED_CONSOLE_FAILED:${cliResult.output}`);
@@ -154,12 +169,12 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
 
     if (urlPath === '/classic') {
-      proxyRequest(resolvedTarget, req, res, '/');
+      proxyRequest(resolvedTarget, req, res, '/', proxyToken);
       return;
     }
 
     if (urlPath.startsWith('/api/')) {
-      proxyRequest(resolvedTarget, req, res);
+      proxyRequest(resolvedTarget, req, res, undefined, proxyToken);
       return;
     }
 

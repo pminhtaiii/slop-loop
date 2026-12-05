@@ -94,7 +94,7 @@ describe('Workspace UI HTTP server & proxy', () => {
     assert.ok(upAddr && typeof upAddr !== 'string');
     const targetUrl = `http://127.0.0.1:${upAddr.port}`;
 
-    const ui = await startWorkspaceUiServer({ targetUrl, port: 0 });
+    const ui = await startWorkspaceUiServer({ targetUrl, token: 'server-auto-tok', port: 0 });
     try {
       const pageRes = await fetch(`${ui.url}/`);
       assert.equal(pageRes.status, 200);
@@ -102,6 +102,11 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(pageRes.headers.get('x-content-type-options'), 'nosniff');
       const html = await pageRes.text();
       assert.ok(html.includes('slop-loop — Coding Agent Studio'));
+
+      const autoRes = await fetch(`${ui.url}/api/catalog`);
+      assert.equal(autoRes.status, 200);
+      const autoJson = (await autoRes.json()) as { auth: string };
+      assert.equal(autoJson.auth, 'server-auto-tok');
 
       const catRes = await fetch(`${ui.url}/api/catalog`, {
         headers: { 'x-operator-token': 'tok-123', Origin: ui.url },

@@ -181,7 +181,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.checkSetIds = Array.isArray(res.checkSetIds) ? res.checkSetIds : [];
       state.catalog = Array.isArray(res.cases) ? res.cases : [];
       state.error = null;
-      setStatus(state.token ? "Connected" : "Token Needed", state.token ? "ok" : "warn");
+      setStatus("Connected", "ok");
       try {
         var saved = JSON.parse(sessionStorage.getItem(RUNS_KEY) || "null");
         if (saved && Array.isArray(saved.ids) && !state.runs.length) {
