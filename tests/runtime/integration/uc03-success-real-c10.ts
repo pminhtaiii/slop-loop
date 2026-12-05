@@ -124,7 +124,12 @@ const activeTransports = new WeakSet<HostModelTransport>();
  * count at that moment; `restore` puts the original back. Enforces exclusive observation per transport
  * (STD-W5-304), refusing concurrent witnesses before mutation.
  */
-function observeTransport(transport: HostModelTransport, journal: () => JournalView, fetches: () => number): { readonly seen: ReadonlyMap<string, Sighting>; readonly restore: () => void } {
+export function observeTransport(
+  transport: HostModelTransport,
+  journal: () => JournalView,
+  fetches: () => number,
+  atEntry?: (payload: HostModelTransportPayload) => Promise<void>,
+): { readonly seen: ReadonlyMap<string, Sighting>; readonly restore: () => void } {
   if (activeTransports.has(transport)) {
     throw new Error('C10_TRANSPORT_EXCLUSIVE: Transport is already under observation by an active C10 witness');
   }
@@ -133,10 +138,11 @@ function observeTransport(transport: HostModelTransport, journal: () => JournalV
   const original = transport.execute;
   const target = transport as { execute: HostModelTransport['execute'] };
   let restored = false;
-  target.execute = async (payload: HostModelTransportPayload) => {
+  target.execute = async (payload: HostModelTransportPayload, options) => {
     const claimsAtTransport = journal().claims.length;
     const fetchesAtTransport = fetches();
-    const result = await original.call(transport, payload);
+    if (atEntry) await atEntry(payload);
+    const result = await original.call(transport, payload, options);
     const verdict = typeof result === 'object' && result !== null ? (result as { outcome?: unknown; reason?: unknown }) : {};
     // A transport result without an `outcome` is the observed proposal shape.
     seen.set(payload.request.providerRequestId, {
