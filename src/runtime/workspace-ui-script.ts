@@ -7,6 +7,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
+  var META_KEY = "slop_workspace_run_meta";
   var BG_KEY = "slop_workspace_bg";
   var DIM_KEY = "slop_workspace_dim";
   var BLUR_KEY = "slop_workspace_blur";
@@ -162,6 +163,59 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     } catch (_) {}
   }
 
+  function loadRunMeta() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(META_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveRunMeta(meta) {
+    try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (_) {}
+  }
+
+  function runLabel(r) {
+    var id = runIdOf(r);
+    var meta = loadRunMeta();
+    return (meta[id] && meta[id].name) || id.slice(0, 14);
+  }
+
+  function isRunPinned(id) {
+    var meta = loadRunMeta();
+    return Boolean(meta[id] && meta[id].pinned);
+  }
+
+  function togglePinRun(id) {
+    var meta = loadRunMeta();
+    var cur = meta[id] || {};
+    meta[id] = Object.assign({}, cur, { pinned: !cur.pinned });
+    saveRunMeta(meta);
+    renderHistory();
+  }
+
+  function renameRun(id, nextName) {
+    var trimmed = (nextName || "").trim();
+    if (!trimmed) return;
+    var meta = loadRunMeta();
+    meta[id] = Object.assign({}, meta[id] || {}, { name: trimmed.slice(0, 40) });
+    saveRunMeta(meta);
+    renderHistory();
+  }
+
+  function deleteRun(id) {
+    state.runs = state.runs.filter(function (r) { return runIdOf(r) !== id; });
+    if (state.activeId === id) {
+      state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
+    }
+    var meta = loadRunMeta();
+    delete meta[id];
+    saveRunMeta(meta);
+    saveRunIds();
+    renderAll();
+  }
+
   function upsertRun(run) {
     var id = runIdOf(run);
     if (!id) return;
@@ -200,8 +254,14 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       renderAll();
       if (state.activeId) await refreshActive();
     } catch (err) {
-      state.error = err.message;
-      setStatus("Offline", "err");
+      try {
+        await api("GET", "/api/uc04/status");
+        state.error = null;
+        setStatus("Ready", "ok");
+      } catch (_) {
+        state.error = err.message;
+        setStatus("Offline", "err");
+      }
       renderAll();
     }
   }

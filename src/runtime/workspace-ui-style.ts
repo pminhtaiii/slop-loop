@@ -153,6 +153,16 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 }
 .nav-item:hover { background: var(--surface-2); }
 .nav-item.active { background: var(--surface-2); border-color: var(--border-strong); font-weight: 500; }
+.hist-row { display: flex; align-items: center; gap: 4px; }
+.hist-row .nav-item { flex: 1; min-width: 0; }
+.hist-actions { display: none; gap: 2px; flex-shrink: 0; }
+.hist-row:hover .hist-actions { display: flex; }
+.hist-act {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+  border-radius: 5px; padding: 2px 5px; font-size: 10.5px; cursor: pointer;
+}
+.hist-act:hover { color: var(--text); border-color: var(--border-strong); }
+.hist-act.pinned { color: var(--ok); border-color: var(--ok); display: inline-block; }
 .center-pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 .center-pane.is-empty { justify-content: center; align-items: center; padding: 24px; overflow-y: auto; }
 .stepper {

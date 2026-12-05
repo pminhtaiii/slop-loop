@@ -48,11 +48,16 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       box.appendChild(el("div", "crumb", "No runs yet."));
       return;
     }
-    state.runs.forEach(function (r) {
+    var sorted = state.runs.slice().sort(function (a, b) {
+      return Number(isRunPinned(runIdOf(b))) - Number(isRunPinned(runIdOf(a)));
+    });
+    sorted.forEach(function (r) {
       var id = runIdOf(r);
+      var pinned = isRunPinned(id);
+      var row = el("div", "hist-row");
       var btn = el("button", "nav-item" + (id === state.activeId ? " active" : ""));
       btn.type = "button";
-      btn.appendChild(el("span", "mono", id.slice(0, 14)));
+      btn.appendChild(el("span", "mono", (pinned ? "* " : "") + runLabel(r)));
       btn.appendChild(el("span", "pill", r.status || "running"));
       btn.addEventListener("click", function () {
         state.activeId = id;
@@ -60,7 +65,26 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         state.inspectorOpen = true;
         refreshActive();
       });
-      box.appendChild(btn);
+      var acts = el("div", "hist-actions");
+      var pinBtn = el("button", "hist-act" + (pinned ? " pinned" : ""), pinned ? "Unpin" : "Pin");
+      pinBtn.type = "button";
+      pinBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePinRun(id); });
+      var renBtn = el("button", "hist-act", "Ren");
+      renBtn.type = "button";
+      renBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var val = window.prompt("Rename run:", runLabel(r));
+        if (val !== null) renameRun(id, val);
+      });
+      var delBtn = el("button", "hist-act", "Del");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", function (e) { e.stopPropagation(); deleteRun(id); });
+      acts.appendChild(pinBtn);
+      acts.appendChild(renBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(btn);
+      row.appendChild(acts);
+      box.appendChild(row);
     });
   }
 
@@ -396,9 +420,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       });
     }
 
-    var connPill = byId("conn-pill");
     var closeTok = byId("btn-close-token");
-    if (connPill) connPill.addEventListener("click", function () { state.tokenOpen = true; renderRightPane(); });
     if (closeTok) closeTok.addEventListener("click", function () { state.tokenOpen = false; renderRightPane(); });
 
     var telToggle = byId("btn-toggle-telemetry");
