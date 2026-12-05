@@ -182,10 +182,29 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
 
     if (urlPath.startsWith('/api/uc06/') || urlPath.startsWith('/api/uc04/')) {
-      void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx).catch(err => {
-        const msg = err instanceof Error ? err.message : String(err);
-        sendJsonError(res, 500, 'INTERNAL_ERROR', msg);
-      });
+      const hostHeader = req.headers.host ?? '';
+      const originHeader = req.headers.origin;
+      if (originHeader !== undefined && originHeader !== `http://${hostHeader}`) {
+        sendJsonError(res, 403, 'FORBIDDEN_ORIGIN', 'Cross-origin requests are not permitted.');
+        return;
+      }
+      if (method === 'POST') {
+        const ctype = (req.headers['content-type'] ?? '').toLowerCase();
+        if (!ctype.startsWith('application/json')) {
+          sendJsonError(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.');
+          return;
+        }
+      }
+      void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
+        .then(handled => {
+          if (!handled) {
+            sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
+          }
+        })
+        .catch(err => {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendJsonError(res, 500, 'INTERNAL_ERROR', msg);
+        });
       return;
     }
 

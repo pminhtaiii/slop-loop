@@ -237,6 +237,24 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(recJson.ok, true);
       assert.equal(recJson.result.outcome, 'found');
       assert.equal(recJson.result.ack.receiptId, revJson.result.persistence.ack.receiptId);
+
+      // Cross-origin POST, text/plain POST, and unknown UC-04/UC-06 route must fail cleanly
+      const csrfRes = await fetch(`${ui.url}/api/uc06/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({ diff: sampleDiff }),
+      });
+      assert.equal(csrfRes.status, 403);
+
+      const textRes = await fetch(`${ui.url}/api/uc06/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ diff: sampleDiff }),
+      });
+      assert.equal(textRes.status, 415);
+
+      const unknownUcRes = await fetch(`${ui.url}/api/uc06/review`, { method: 'GET' });
+      assert.equal(unknownUcRes.status, 404);
     } finally {
       await ui.close();
       if (prevKey === undefined) delete process.env['OPENROUTER_API_KEY'];

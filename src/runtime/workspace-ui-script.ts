@@ -66,6 +66,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     previewMsg: null,
     reviewResult: null,
     reviewLoading: false,
+    reviewSeq: 0,
     uc04Status: null,
     uc04RecoverResult: null,
     error: null,
@@ -338,6 +339,8 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   }
 
   async function runUc06Review(promptText, gitRange) {
+    if (state.reviewLoading) return;
+    var reqSeq = ++state.reviewSeq;
     state.reviewLoading = true;
     state.reviewResult = null;
     state.error = null;
@@ -349,14 +352,19 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       var payload = looksLikeDiff
         ? { diff: trimmed }
         : { criteria: trimmed || undefined, gitRange: (gitRange || "").trim() || undefined };
-      state.reviewResult = await api("POST", "/api/uc06/review", payload);
+      var res = await api("POST", "/api/uc06/review", payload);
+      if (reqSeq !== state.reviewSeq) return;
+      state.reviewResult = res;
       setStatus("Review Done", "ok");
     } catch (err) {
+      if (reqSeq !== state.reviewSeq) return;
       state.error = err.message;
       setStatus("Error", "err");
     } finally {
-      state.reviewLoading = false;
-      renderAll();
+      if (reqSeq === state.reviewSeq) {
+        state.reviewLoading = false;
+        renderAll();
+      }
     }
   }
 
