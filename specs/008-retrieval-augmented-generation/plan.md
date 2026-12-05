@@ -34,10 +34,10 @@ Constitution is an unratified placeholder, not policy. Apply AGENTS.md and archi
 ```text
 src/contracts/questions/{contracts,validation}.ts
 src/foundation/{repository-read,repository-tools,repository-types}.ts
-src/questions/{repository,budget,evidence,model,session,graph,presentation,chunks,index,embedding,retrieval}.ts
-eval/questions/{types,cases,runner,grade,compare,recall}.ts
+src/questions/{repository,budget,evidence,model,session,graph,presentation,chunks,markdown-chunks,lexical,index,embedding,embedding-passage,reranker,retrieval,retrieval-paths,retrieval-ranking,retrieval-rerank}.ts
+eval/questions/{types,cases,runner,grade,compare,recall,recall-v2,recall-extension-corpus,recall-extension-cases,recall-golden-cases,recall-golden-v2-cases,recall-golden-eval}.ts
 tests/runtime/contract/questions.test.ts
-tests/runtime/unit/{question-repository,question-budget,question-evidence,question-session,question-grade,question-chunks,question-embedding,question-retrieval,question-recall}.test.ts
+tests/runtime/unit/{question-repository,question-budget,question-evidence,question-session,question-grade,question-chunks,question-markdown-chunks,question-lexical-fts,question-embedding,question-retrieval,question-retrieval-hybrid,question-reranker,question-recall,question-recall-v2,question-recall-extension,question-recall-golden,question-recall-golden-v2}.test.ts
 tests/runtime/integration/{question-runtime,question-evaluation,question-index,question-index-platform}.test.ts
 tests/runtime/support/questions/{fixtures,scripted-model}.ts
 ```
@@ -78,4 +78,4 @@ The local vector index is a derived cache of a guarded immutable snapshot. Keep 
 
 ## UC-02 retrieval integration
 
-Freeze the retrieval contract with existing question contracts. Validate SQLite/extension compatibility on Windows and CI, then integrate a guarded corpus builder, bounded Python chunker, persistent index and hybrid ranking through the same Q&A graph. Use the guarded source reader to re-admit ranked spans before model context, then allow the existing bounded investigation loop. Use a trusted coverage receipt for scoped absence. Exercise physical restart and failed publication with a disposable on-disk database, and evaluate the pinned local embedding candidate independently of scripted answer quality. See [retrieval contract](contracts/retrieval.md) and T019–T026.
+Freeze the retrieval contract with existing question contracts. Validate SQLite/extension compatibility on Windows and CI, then integrate a guarded corpus builder, bounded Python/Markdown chunker, persistent index (with contentless FTS5 BM25), 5-lane hybrid ranking (`linear 75:25`), and Stage 2 guarded-span cross-encoder reranking (`Mục 5` defaults: `multilingual-e5-small`, `P1`, `jina-reranker-v2-base-multilingual` `topN=15`, `P3` `exactLaneAlpha=0.5`, `fileDiversityCap=2`, `fileDiversityPenalty=0.65`) through the same Q&A graph. Use the guarded source reader to re-admit ranked spans before model context, then allow the existing bounded investigation loop. Use a trusted coverage receipt for scoped absence. Exercise physical restart and failed publication with a disposable on-disk database, and evaluate the pinned local embedding/reranking candidate independently of scripted answer quality. See [retrieval contract](contracts/retrieval.md), [decisions](contracts/decisions.md), and T019–T026.

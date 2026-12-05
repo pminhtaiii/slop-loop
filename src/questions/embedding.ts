@@ -105,7 +105,29 @@ async function readArtifact(path: string, maxBytes: number): Promise<Buffer> {
   }
 }
 
+/** Reads and SHA-256 verifies tokenizer + ONNX model artifacts from a host directory outside target roots. */
+export async function readPinnedModelArtifacts(
+  directory: string,
+  artifactDigest: string,
+  onnxRelativePath: string,
+  maxModelBytes: number,
+): Promise<{ readonly tokenizerJson: Buffer; readonly tokenizerConfig: Buffer; readonly weights: Buffer }> {
+  if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !onnxRelativePath || !Number.isSafeInteger(maxModelBytes) || maxModelBytes < 1) {
+    throw new TypeError('Pinned model artifacts require an absolute directory, digest, model path, and byte limit');
+  }
+  const tokenizerJson = await readArtifact(join(directory, 'tokenizer.json'), 32 * 1024 * 1024);
+  const tokenizerConfig = await readArtifact(join(directory, 'tokenizer_config.json'), 1024 * 1024);
+  const weights = await readArtifact(join(directory, onnxRelativePath), maxModelBytes);
+  const digest = createHash('sha256');
+  for (const bytes of [tokenizerJson, tokenizerConfig, weights]) {
+    digest.update(createHash('sha256').update(bytes).digest());
+  }
+  if (digest.digest('hex') !== artifactDigest) throw new Error('Model artifact pin mismatch');
+  return { tokenizerJson, tokenizerConfig, weights };
+}
+
 export type LocalQuestionEmbeddingVariant = 'multilingual-e5-small' | 'multilingual-e5-base';
+export const DEFAULT_LOCAL_EMBEDDING_VARIANT: LocalQuestionEmbeddingVariant = 'multilingual-e5-small';
 
 const LOCAL_EMBEDDING_VARIANTS: Readonly<Record<LocalQuestionEmbeddingVariant, { readonly dimension: number; readonly maxModelBytes: number }>> = {
   'multilingual-e5-small': { dimension: 384, maxModelBytes: 256 * 1024 * 1024 },
@@ -117,19 +139,12 @@ const LOCAL_EMBEDDING_VARIANTS: Readonly<Record<LocalQuestionEmbeddingVariant, {
  * The pin is SHA-256 over the concatenated binary SHA-256 digests of tokenizer.json,
  * tokenizer_config.json and onnx/model_quantized.onnx, in that order.
  */
-export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string, variant: LocalQuestionEmbeddingVariant = 'multilingual-e5-small'): Promise<QuestionEmbeddingPort> {
+export async function loadLocalQuestionEmbedding(directory: string, artifactDigest: string, variant: LocalQuestionEmbeddingVariant = DEFAULT_LOCAL_EMBEDDING_VARIANT): Promise<QuestionEmbeddingPort> {
   const spec = LOCAL_EMBEDDING_VARIANTS[variant];
   if (!isAbsolute(directory) || !/^[0-9a-f]{64}$/.test(artifactDigest) || !spec) {
     throw new TypeError('Local embedding requires a host artifact directory and digest');
   }
-  const tokenizerJson = await readArtifact(join(directory, 'tokenizer.json'), 32 * 1024 * 1024);
-  const tokenizerConfig = await readArtifact(join(directory, 'tokenizer_config.json'), 1024 * 1024);
-  const weights = await readArtifact(join(directory, 'onnx', 'model_quantized.onnx'), spec.maxModelBytes);
-  const digest = createHash('sha256');
-  for (const bytes of [tokenizerJson, tokenizerConfig, weights]) {
-    digest.update(createHash('sha256').update(bytes).digest());
-  }
-  if (digest.digest('hex') !== artifactDigest) throw new Error('Embedding artifact pin mismatch');
+  const { tokenizerJson, tokenizerConfig, weights } = await readPinnedModelArtifacts(directory, artifactDigest, join('onnx', 'model_quantized.onnx'), spec.maxModelBytes);
   const { XLMRobertaTokenizer, Tensor, mean_pooling } = await import('@huggingface/transformers');
   const { InferenceSession, Tensor: OrtTensor } = await import('onnxruntime-node');
   const tokenizer = new XLMRobertaTokenizer(JSON.parse(tokenizerJson.toString('utf8')), JSON.parse(tokenizerConfig.toString('utf8')));

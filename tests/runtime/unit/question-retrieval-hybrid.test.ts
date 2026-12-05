@@ -5,6 +5,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import type { QuestionIndex, QuestionIndexLexicalResult, QuestionIndexRow } from '../../../src/questions/index.ts';
 import { createQuestionRetrieval } from '../../../src/questions/retrieval.ts';
 import { recognizeQuestionPaths } from '../../../src/questions/retrieval-paths.ts';
@@ -85,6 +86,7 @@ function makeRetrievalHarness(rows: readonly QuestionIndexRow[], options: { read
     manifestDigest,
     configDigest: identity.configDigest,
     embeddingDigest,
+    passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
     coverage: 'complete' as const,
   };
   const lexicalResult = options.lexical;

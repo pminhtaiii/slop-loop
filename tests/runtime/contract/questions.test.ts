@@ -363,6 +363,9 @@ const absenceReceipt = {
 
 test('retrieval generation and indexed-file metadata validate their binding and coverage', () => {
   const validGeneration = validateQuestionIndexGeneration(generation);
+  const validVersionedGeneration = validateQuestionIndexGeneration({ ...generation, passageFormatVersion: 'plain-text/1' });
+  const invalidPassageVersion = validateQuestionIndexGeneration({ ...generation, passageFormatVersion: 'BAD VERSION!' });
+  const emptyPassageVersion = validateQuestionIndexGeneration({ ...generation, passageFormatVersion: '' });
   const validFile = validateQuestionIndexedFile(indexedFile);
   const missingDigest = validateQuestionIndexGeneration({ ...generation, manifestDigest: 'bad' });
   const incompleteWithoutReason = validateQuestionIndexedFile({
@@ -371,6 +374,10 @@ test('retrieval generation and indexed-file metadata validate their binding and 
   });
 
   assert.equal(validGeneration.ok, true);
+  assert.equal(validVersionedGeneration.ok, true);
+  if (validVersionedGeneration.ok) assert.equal(validVersionedGeneration.value.passageFormatVersion, 'plain-text/1');
+  assert.equal(invalidPassageVersion.ok, false);
+  assert.equal(emptyPassageVersion.ok, false);
   assert.equal(validFile.ok, true);
   assert.equal(missingDigest.ok, false);
   assert.equal(incompleteWithoutReason.ok, false);
