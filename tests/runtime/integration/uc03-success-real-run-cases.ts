@@ -16,7 +16,7 @@ import { PINS, type CaseGradeRequest, type GradeOutcome } from '../../../src/run
 import type { DecisionTarget } from '../../../src/runtime/real-tier-case-operator.ts';
 
 import { judgeC16Report } from './uc03-success-real-c16.ts';
-import { journalViewOf, judgeC10, publishRunAuthority, runC10Witness } from './uc03-success-real-c10.ts';
+import { createBudgetWitnessInput, type C10WitnessInput, journalViewOf, judgeC10, publishRunAuthority, runC10Witness } from './uc03-success-real-c10.ts';
 import {
   C16_REPORT_SCHEMA,
   CASE_EVIDENCE_SCHEMA,
@@ -248,7 +248,7 @@ async function runC10(assembly: RealTierAssembly, options: CaseStageOptions): Pr
   }
   if (!(await publishRunAuthority(owner as unknown as { publishAuthority(input: unknown): Promise<unknown> }, binding.task, C10_GENERATION)))
     return caseNotRun('C10', 'c10-authority-unavailable', { attempt: 1 });
-  const body = await runC10Witness({
+  const witnessInput: C10WitnessInput = {
     port,
     transport: port.options.transport,
     fetches,
@@ -269,7 +269,8 @@ async function runC10(assembly: RealTierAssembly, options: CaseStageOptions): Pr
     },
     generation: C10_GENERATION,
     commandViewDigest: null,
-  });
+  };
+  const body = await runC10Witness(witnessInput, kind => createBudgetWitnessInput(assembly, witnessInput, kind));
   const reason = judgeC10(body);
   const { allowed, refused } = body.calls;
   const record: StageRecord = {

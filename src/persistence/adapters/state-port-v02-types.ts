@@ -16,6 +16,7 @@ import type {
   SafeReferenceV02,
   TaskState,
 } from '../../contracts/foundation/uc03.ts';
+export { NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02 } from '../../contracts/foundation/uc03.ts';
 
 export const NEUTRAL_CLAIM_RECEIPT_V02: ClaimReceiptV02 = Object.freeze({
   claimId: '',
@@ -59,26 +60,39 @@ export interface ControlRecordV02 {
   readonly activeClaimId: string | null;
 }
 
+export interface SettlementBindingV02 {
+  readonly reconciliationId: string;
+  readonly receiptDigest: string;
+}
+
 export interface StoredClaimV02 {
   readonly receipt: ClaimReceiptV02;
   readonly context: AdmissionContextV02;
   readonly taskSnapshot: TaskState;
   readonly authorityRef: PolicyAuthorityRefV02;
   readonly trustedAdmissionContext: AdmissionTrustedContextV02;
-  readonly status: 'claimed' | 'attempting' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
+  readonly status: 'claimed' | 'attempting' | 'dispatched' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   readonly attemptId?: string | undefined;
+  /** Durable private launch-confirmation fact retained across uncertain/recovery transitions; never emitted in public receipts. */
+  readonly dispatchConfirmed?: true | undefined;
+  /** Durable private possible-launch fact retained for unconfirmed post-transport outcomes; never emitted in public receipts. */
+  readonly possibleLaunch?: true | undefined;
   readonly settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
+  /** Durable pre-task binding written before task mutation; cleared when `settlement` commits. */
+  readonly pendingSettlement?: SettlementBindingV02 | undefined;
   /**
    * Written by the reconciler only, with the receipt it wrote: the reconcile-time control head is
    * never journaled, so this is the only durable proof of which receipt actually settled the claim.
    */
-  readonly settlement?: { readonly reconciliationId: string; readonly receiptDigest: string } | undefined;
+  readonly settlement?: SettlementBindingV02 | undefined;
 }
 
 export interface StoredAttemptV02 {
   readonly receipt: AttemptReceiptV02;
   readonly claimId: string;
-  readonly status: 'attempting' | 'settled' | 'uncertain' | 'observed-unsettled';
+  readonly status: 'attempting' | 'dispatched' | 'settled' | 'uncertain' | 'observed-unsettled';
+  readonly dispatchConfirmed?: true | undefined;
+  readonly possibleLaunch?: true | undefined;
   readonly outcomeReceiptId?: string | undefined;
 }
 

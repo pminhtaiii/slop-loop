@@ -13,10 +13,14 @@ import type {
   ClaimClosureReceiptV02,
   ClaimClosureResultV02,
   ClaimReceiptV02,
+  DispatchConfirmationRequestV02,
+  DispatchConfirmationResultV02,
   ExecutorIdentityV02,
+  OpenOutcomeLookupV02,
   OutcomeRecordResultV02,
   PortProvenance,
   ReconciliationResultV02,
+  SafeReferenceV02,
   SettledPatchAncestryRequestV02,
   SettledPatchAncestryV02,
   StatePortV02,
@@ -40,16 +44,24 @@ import { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES, DEFAULT_CONTROL } from './state-port-v02-types.ts';
 import * as claims from './state-port-v02-claims.ts';
+import * as dispatch from './state-port-v02-dispatch.ts';
 import * as reconcile from './state-port-v02-reconcile.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import * as control from './state-port-v02-control.ts';
 import * as journal from './state-port-v02-journal.ts';
 import * as tasks from './state-port-v02-task.ts';
 import { DurableVerificationAuthority } from './state-port-v02-verification-authority.ts';
+import {
+  readInvalidatedEvidence as readJournalInvalidatedEvidence,
+  readSettlementInvalidation as readJournalSettlementInvalidation,
+  type EvidenceRevisionStoresV02,
+  type SettlementInvalidationV02,
+} from './state-port-v02-evidence-revisions.ts';
 
 export {
   NEUTRAL_CLAIM_RECEIPT_V02,
   NEUTRAL_ATTEMPT_RECEIPT_V02,
+  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
   NEUTRAL_OUTCOME_RECORD_RESULT_V02,
   NEUTRAL_RECONCILIATION_RESULT_V02,
   NEUTRAL_CLAIM_CLOSURE_RESULT_V02,
@@ -57,6 +69,7 @@ export {
   DEFAULT_CONTROL,
 } from './state-port-v02-types.ts';
 export type { ControlRecordV02, TaskControlModeV02 } from './state-port-v02-types.ts';
+export type { EvidenceRevisionStoresV02, SettlementInvalidationV02 } from './state-port-v02-evidence-revisions.ts';
 
 export interface DurableStatePortV02Options {
   readonly store: DurableStore;
@@ -82,6 +95,8 @@ export interface DurableStatePortV02Options {
    * no persisted resolution is ever treated as a human approval.
    */
   readonly trustedOperator?: TrustedOperatorIdentity | undefined;
+  /** Optional durable baseline/review evidence base directories pruned on patch settlement. */
+  readonly evidenceStores?: EvidenceRevisionStoresV02 | undefined;
 }
 
 /** Durable UC-03 v0.2 state port. Missing optional methods fail closed by absence. */
@@ -95,6 +110,7 @@ export class DurableStatePortV02 implements StatePortV02 {
   private readonly boundTaskId: string | undefined;
   private readonly taskOptions: tasks.TaskOperationOptions;
   private readonly executionProfile: ExecutionProfileSourceV02 | undefined;
+  private readonly evidenceStores: EvidenceRevisionStoresV02 | undefined;
   private readonly verificationAuthority: DurableVerificationAuthority;
 
   constructor(options: DurableStatePortV02Options) {
@@ -104,6 +120,7 @@ export class DurableStatePortV02 implements StatePortV02 {
     this.statePort = new StatePortStore(options.store, options.taskId);
     this.boundTaskId = options.taskId;
     this.executionProfile = options.executionProfile;
+    this.evidenceStores = options.evidenceStores;
     const seed = options.initialControl ?? {};
     this.controlSeed = {
       ...DEFAULT_CONTROL,
@@ -165,16 +182,20 @@ export class DurableStatePortV02 implements StatePortV02 {
     return claims.beginAttempt(this.statePort, claimId, executor, this.executionProfile);
   }
 
+  confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
+    return dispatch.confirmDispatch(this.statePort, request, this.controlSeed);
+  }
+
   recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
-    return claims.recordOutcome(this.statePort, receipt);
+    return claims.recordOutcome(this.statePort, receipt, this.evidenceStores);
   }
 
   reconcileObservedOutcome(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
-    return reconcile.reconcileObservedOutcome(this.statePort, receipt);
+    return reconcile.reconcileObservedOutcome(this.statePort, receipt, this.evidenceStores);
   }
 
   reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
-    return reconcile.reconcileUncertain(this.statePort, receipt, includePatchRevision);
+    return reconcile.reconcileUncertain(this.statePort, receipt, includePatchRevision, this.evidenceStores);
   }
 
   closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02> {
@@ -189,6 +210,18 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   readSettledPatchAncestry(request: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
     return journal.readSettledPatchAncestry(this.statePort, request);
+  }
+
+  readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> {
+    return readJournalInvalidatedEvidence(this.statePort, claimId);
+  }
+
+  readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> {
+    return readJournalSettlementInvalidation(this.statePort, claimId);
+  }
+
+  readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    return journal.readOpenOutcome(this.statePort, this.controlSeed, attemptId);
   }
 
   /** The recorded plan decision re-issued only in the caller's exact current authority context. */

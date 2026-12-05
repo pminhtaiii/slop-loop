@@ -1,4 +1,4 @@
-/** Register a persisted first plan with the host's measured context before UC-05 presents it. */
+/** Register a persisted plan with the host's measured context before UC-05 presents it. */
 import { computeActionDigest, computeCanonicalSha256, type ApprovalPort } from '../contracts/foundation/uc03.ts';
 import type { PolicyFacts } from '../approvals/policy.ts';
 import type { RealTierBoundOwners } from './real-tier-owners.ts';
@@ -31,7 +31,7 @@ export function realTierPlanApproval(owners: RealTierBoundOwners): ApprovalPort 
         owner.holdRef ||
         state.node !== 'AwaitPlan' ||
         !plan ||
-        plan.planVersion !== 1 ||
+        binding.planVersion !== plan.planVersion ||
         plan.decisionRef !== binding.decisionId ||
         state.activeDecisionId !== binding.decisionId ||
         plan.strategyDigest !== binding.strategyDigest ||
@@ -64,7 +64,28 @@ export function realTierPlanApproval(owners: RealTierBoundOwners): ApprovalPort 
         safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
         patch: null,
         command: null,
-        plan: null,
+        plan:
+          plan.planVersion > 1
+            ? {
+                binding,
+                context: {
+                  currentTaskId: state.taskId,
+                  currentWorkspaceId: state.workspaceId,
+                  currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
+                  currentPolicyId: policyId,
+                  currentPolicyVersion: policyVersion,
+                  currentNormalizedActionDigest: computeActionDigest(action),
+                  currentPlanVersion: plan.planVersion,
+                  currentStrategyDigest: plan.strategyDigest,
+                  currentBaselineRef: plan.baselineRef,
+                  currentEvidenceRefs: plan.evidenceRefs,
+                  currentCriteriaDigest: computeCanonicalSha256(state.acceptanceCriteria),
+                  currentCheckSetDigest: plan.checkSetDigest,
+                },
+                materialChange: true,
+                replanSlot: state.replanCount,
+              }
+            : null,
       };
       await source.register({
         action,

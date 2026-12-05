@@ -26,7 +26,7 @@ import type { DecisionTarget } from './real-tier-case-operator.ts';
 import { bindRealTierTask, type RealTierBoundTask } from './real-tier-task-binding.ts';
 import type { UC03HostInputs } from './uc03-host-bootstrap.ts';
 
-const MAX_APPROVAL_PAUSES = 3;
+const MAX_APPROVAL_PAUSES = 4;
 
 /** Core-owned temporary working-copy roots retained across `approvalRequired` pauses per assembly & case. */
 const coreOwnedCopies = new WeakMap<RealTierAssembly, Map<string, string>>();
@@ -77,6 +77,8 @@ export interface ExecuteRealTierCaseOptions {
   readonly model?: string | undefined;
   /** Explicit operator decision source. */
   readonly decideApproval?: ((caseId: string, target: DecisionTarget) => Promise<'approve' | 'reject' | undefined>) | undefined;
+  /** Explicit operator feedback after rejection; undefined preserves the feedback wait. */
+  readonly decideFeedback?: ((caseId: string, target: Pick<DecisionTarget, 'taskId'>) => Promise<'revise' | 'terminate' | undefined>) | undefined;
   readonly clarificationHold?: ((caseId: string) => boolean) | undefined;
   /** Pre-resolved grader seam or live capability. */
   readonly grade?: ((assembly: RealTierAssembly, caseId: string, request: CaseGradeRequest) => Promise<GradeOutcome>) | undefined;
@@ -247,7 +249,6 @@ async function executeOnBound(
 
   let result = await runGraph(binding.task, binding.ports, config);
   let approval: RealTierCaseEvidence['approval'];
-  let rejected = false;
   const maxPauses = options.maxApprovalPauses ?? MAX_APPROVAL_PAUSES;
 
   const pausedExecution = (): RealTierCaseExecution => ({
@@ -263,23 +264,50 @@ async function executeOnBound(
     accounting: accountingOf(assembly, binding.ids),
   });
 
-  for (let pause = 0; pause < maxPauses && result.outcome === 'pending-approval' && !options.clarificationHold?.(caseId); pause++) {
+  let pauses = 0;
+  let rejectedWithoutFeedback = false;
+  while (!options.clarificationHold?.(caseId)) {
+    if (result.outcome === 'needs-info' && result.state?.node === 'AwaitFeedback') {
+      const directive = await options.decideFeedback?.(caseId, { taskId: binding.ids.taskId });
+      if (directive === undefined) return pausedExecution();
+      const current = await binding.ports.statePort.loadTask(binding.ids.taskId);
+      if (!current || current.node !== 'AwaitFeedback' || !current.plan || !current.activeDecisionId || current.activeDecisionId !== current.plan.decisionRef) return pausedExecution();
+      result = await runGraph(
+        binding.task,
+        binding.ports,
+        {
+          ...config,
+          trustedDirection: {
+            directive,
+            taskId: current.taskId,
+            workspaceId: current.workspaceId,
+            repositoryRevisionDigest: current.repositoryRevisionDigest,
+            stateVersion: current.stateVersion,
+            planVersion: current.planVersion,
+            rejectedDecisionId: current.activeDecisionId,
+            strategyDigest: current.plan.strategyDigest,
+          },
+        },
+        current,
+      );
+      continue;
+    }
+    if (result.outcome !== 'pending-approval' || pauses >= maxPauses) break;
     const decision = await options.decideApproval?.(caseId, {
       taskId: binding.ids.taskId,
       console: ownersOf(assembly, binding.ids, binding.task.repositoryId).console,
     });
-    if (decision === undefined) {
-      return pausedExecution();
-    }
+    if (decision === undefined) return pausedExecution();
+    pauses++;
     approval ??= { decisionId: result.state?.activeDecisionId ?? '', decided: decision };
-    if (decision === 'reject') {
-      rejected = true;
+    if (decision === 'reject' && options.decideFeedback === undefined) {
+      rejectedWithoutFeedback = true;
       break;
     }
     result = await runGraph(binding.task, binding.ports, config, result.state ?? undefined);
   }
 
-  if (result.outcome === 'pending-approval' && !rejected) {
+  if ((result.outcome === 'pending-approval' && !rejectedWithoutFeedback) || (result.outcome === 'needs-info' && result.state?.node === 'AwaitFeedback')) {
     return pausedExecution();
   }
 

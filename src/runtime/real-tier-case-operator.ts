@@ -141,3 +141,13 @@ export function createOperatorDecisionSource(io: OperatorIo): (caseId: string, t
     }
   };
 }
+
+/** Reads an explicit feedback directive; blank, EOF and other input leave the task paused. */
+export function createOperatorFeedbackSource(io: OperatorIo): (caseId: string, target: Pick<DecisionTarget, 'taskId'>) => Promise<'revise' | 'terminate' | undefined> {
+  return async (caseId, target) => {
+    io.write(`CASE ${caseId}: feedback required for task ${target.taskId}.`);
+    io.write('Type "revise" or "terminate" (anything else leaves the task paused):');
+    const answer = (await io.read())?.trim().toLowerCase();
+    return answer === 'revise' || answer === 'terminate' ? answer : undefined;
+  };
+}

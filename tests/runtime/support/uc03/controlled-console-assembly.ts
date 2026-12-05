@@ -798,6 +798,12 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
       sessionsByAttemptId.set(receipt.attemptId, target);
       return receipt;
     },
+    confirmDispatch: async request => {
+      const attemptId = typeof request?.attemptId === 'string' ? request.attemptId : '';
+      const claimId = typeof request?.claimId === 'string' ? request.claimId : '';
+      const target = sessionsByAttemptId.get(attemptId) ?? stateForClaim(claimId);
+      return target.statePort.confirmDispatch(request);
+    },
     recordOutcome: async receipt => {
       const target = sessionsByAttemptId.get(receipt.attemptId) ?? stateForClaim(receipt.claimId);
       return target.statePort.recordOutcome(receipt);
@@ -822,6 +828,15 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
     readSettledPatchAncestry: async request => {
       const target = sessionsByTaskId.get(request.taskId);
       return target ? target.statePort.readSettledPatchAncestry(request) : null;
+    },
+    readOpenOutcome: async attemptId => {
+      const target = sessionsByAttemptId.get(attemptId);
+      if (target) return target.statePort.readOpenOutcome(attemptId);
+      for (const session of sessionsByTaskId.values()) {
+        const found = await session.statePort.readOpenOutcome(attemptId);
+        if (found) return found;
+      }
+      return null;
     },
   };
 
