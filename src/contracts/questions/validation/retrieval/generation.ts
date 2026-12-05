@@ -4,7 +4,9 @@ import { hasExactKeys, invalid, isBoundedText, isRecord, validateDigest, validat
 /** Validates a committed or partial generation descriptor and its immutable binding. */
 export function validateQuestionIndexGeneration(input: unknown): QuestionValidationResult<QuestionIndexGenerationV1> {
   const keys = ['binding', 'configDigest', 'coverage', 'embeddingDigest', 'generationId', 'manifestDigest', 'schemaVersion', 'snapshotId'];
-  if (!isRecord(input) || !hasExactKeys(input, keys) || input['schemaVersion'] !== 'question-retrieval/1') {
+  const allowedKeys = [...keys, 'passageFormatVersion'];
+  const expectedKeys = isRecord(input) && 'passageFormatVersion' in input ? allowedKeys : keys;
+  if (!isRecord(input) || !hasExactKeys(input, expectedKeys) || input['schemaVersion'] !== 'question-retrieval/1') {
     return invalid('invalid-retrieval', 'generation');
   }
   const binding = validateRepositoryBinding(input['binding']);
@@ -18,6 +20,10 @@ export function validateQuestionIndexGeneration(input: unknown): QuestionValidat
   if (input['coverage'] !== 'complete' && input['coverage'] !== 'partial') {
     return invalid('invalid-retrieval', 'generation.coverage');
   }
+  const passageFormatVersion = input['passageFormatVersion'];
+  if (passageFormatVersion !== undefined && (typeof passageFormatVersion !== 'string' || !/^[a-z0-9][a-z0-9._/-]{0,63}$/u.test(passageFormatVersion))) {
+    return invalid('invalid-retrieval', 'generation.passageFormatVersion');
+  }
   return {
     ok: true,
     value: Object.freeze({
@@ -28,6 +34,7 @@ export function validateQuestionIndexGeneration(input: unknown): QuestionValidat
       manifestDigest: input['manifestDigest'] as string,
       configDigest: input['configDigest'] as string,
       embeddingDigest: input['embeddingDigest'] as string,
+      ...(typeof passageFormatVersion === 'string' ? { passageFormatVersion } : {}),
       coverage: input['coverage'],
     }),
   };

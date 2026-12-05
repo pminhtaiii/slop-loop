@@ -6,6 +6,7 @@ import { MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_NORMALIZED_BYTES } from '.
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionEmbeddingInput, QuestionEmbeddingPort } from './embedding.ts';
+import { formatQuestionEmbeddingPassage } from './embedding-passage.ts';
 import { extractSafeLexicalTokens } from './lexical.ts';
 import { splitMarkdownSectionTree, type MarkdownSectionTreeNode } from './markdown-chunks.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
@@ -238,8 +239,10 @@ export async function buildQuestionChunks(
       const excerpt = lines.slice(startLine - 1, endLine).join('\n');
       const normalizedByteLength = Buffer.byteLength(excerpt);
       if (normalizedByteLength > MAX_QUESTION_CHUNK_NORMALIZED_BYTES || normalizedByteLength === 0) return;
-      const payload = headingPath ? { path, startLine, endLine, symbol: null, heading: headingPath, excerpt } : { path, startLine, endLine, symbol: def?.qualifiedName ?? null, excerpt };
-      const embeddingInput = { kind: 'passage' as const, text: JSON.stringify(payload) };
+      const embeddingInput = {
+        kind: 'passage' as const,
+        text: formatQuestionEmbeddingPassage({ path, symbol: def?.qualifiedName ?? null, heading: headingPath, excerpt }),
+      };
       const count = embedding.count(embeddingInput, control.signal);
       if (count.status !== 'ok') {
         if (count.status !== 'overflow') omissions.add(count.status === 'cancelled' ? 'budget-exhausted' : 'unavailable');

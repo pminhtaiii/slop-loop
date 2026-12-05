@@ -7,6 +7,7 @@ import { admittedView, retrievalOptions, sameBinding, sameIdentity } from './ret
 import { extractLexicalQueryTokens } from './lexical.ts';
 import { recognizeQuestionPaths } from './retrieval-paths.ts';
 import { rankQuestionChunks } from './retrieval-ranking.ts';
+import { DEFAULT_RERANK_TOP_N, rerankQuestionCandidates } from './retrieval-rerank.ts';
 import { recognizeQuestionSymbols } from './retrieval-symbols.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { createQuestionEvidenceRegistry } from './evidence.ts';
@@ -129,6 +130,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
         const bounded = {
           signal: AbortSignal.any([control.signal, context.signal, lifecycle.signal]),
           deadlineEpochMs: Math.floor(Math.min(control.deadlineEpochMs, Date.now() + context.remainingMs, Date.now() + checked.value.limits.maxRetrievalDeadlineMs)),
+          ...(control.work ? { work: control.work } : {}),
         };
         return withRetrievalControl(
           bounded,
@@ -212,10 +214,29 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               matchedPaths,
               lexicalMatches,
               revisionDigest: options.identity.binding.revisionDigest,
+              ...(options.fusionWeights ? { fusionWeights: options.fusionWeights } : {}),
+              ...(options.fusionMode ? { fusionMode: options.fusionMode } : {}),
+              ...(options.rrfK !== undefined ? { rrfK: options.rrfK } : {}),
+              topK: options.reranker ? (options.rerankTopN ?? DEFAULT_RERANK_TOP_N) : 5,
               ...(options.staticLookup ? { staticLookup: options.staticLookup } : {}),
               ...(options.scope ? { scope: options.scope } : {}),
             });
             staticMatched = ranking.staticMatched;
+            let finalRanked = ranking.ranked;
+            if (options.reranker && ranking.ranked.length > 0) {
+              const reranked = await rerankQuestionCandidates({
+                candidates: ranking.ranked,
+                queryText: checked.value.queryText,
+                reranker: options.reranker,
+                repository: options.repository,
+                repositoryLimits: options.repositoryLimits,
+                control: bounded,
+                isClosed: () => closed,
+                ...(options.rerankPolicy ? { policy: options.rerankPolicy } : {}),
+              });
+              if (reranked.status !== 'ok') return response(reranked);
+              finalRanked = reranked.ranked;
+            }
             const current = await options.index.validateCurrent({ snapshot: options.snapshot, generationId: options.generationId }, bounded);
             if (current.status !== 'ok') return response(current);
             const after = stopped(bounded);
@@ -230,8 +251,8 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               configDigest: admitted.generation.configDigest,
               embeddingDigest: admitted.generation.embeddingDigest,
             };
-            return ranking.ranked.length
-              ? Object.freeze({ ...base, status: 'complete' as const, ranked: ranking.ranked })
+            return finalRanked.length
+              ? Object.freeze({ ...base, status: 'complete' as const, ranked: finalRanked })
               : Object.freeze({ ...base, status: 'empty' as const, ranked: Object.freeze([]) as readonly [] });
           },
           response,

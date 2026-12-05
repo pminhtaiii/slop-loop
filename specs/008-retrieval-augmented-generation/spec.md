@@ -98,7 +98,7 @@ Product session; question task/run; repository binding; admitted source span; an
 ## Assumptions
 
 - Initial targets: Python repositories around 1,000–10,000 LOC; a larger synthetic band probes limits without monorepo promises.
-- Python syntax-based chunking and a durable local hybrid index are in scope. Web retrieval, BM25, target mutation/execution, a new UI/CLI framework and durable question sessions remain outside the initial scope.
+- Python syntax-based chunking, Markdown heading segmentation, 5-lane hybrid ranking (exact symbol/path + cosine + contentless FTS5 BM25 `75:25`), and guarded Stage 2 cross-encoder reranking are in scope per [retrieval contract](contracts/retrieval.md) and [decisions](contracts/decisions.md) (`Mục 5` locked local retrieval defaults). Web retrieval, target mutation/execution, a new UI/CLI framework and durable question sessions remain outside the initial scope.
 - Planning/reviews only authorized; shared owner/real-provider gates remain. Fixture budget numbers are not production defaults.
 
 ## UC-02 retrieval requirements

@@ -206,7 +206,7 @@ export function validateRetrievalResourceLimits(input: unknown): QuestionValidat
     ['maxWorkerMemoryBytes', 1024 * 1024 * 1024],
     ['maxExactScanVectors', 20_000],
     ['maxIndexDeadlineMs', 1_200_000],
-    ['maxRetrievalDeadlineMs', 10_000],
+    ['maxRetrievalDeadlineMs', 30_000],
   ] as const;
   for (const [key, ceiling] of ceilings) {
     if (normalized[key] > ceiling) return invalid('invalid-limit', 'retrieval.' + key);

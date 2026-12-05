@@ -113,13 +113,15 @@ test('buildQuestionChunks embeds Markdown heading breadcrumbs while keeping symb
     assert.equal(chunk.metadata.symbolName, null);
     assert.equal(chunk.metadata.qualifiedSymbolName, null);
     assert.equal(chunk.metadata.definition, null);
-    const payload = JSON.parse(chunk.embeddingInput.text) as { heading?: string };
-    assert.ok(typeof payload.heading === 'string' && payload.heading.startsWith('# Architecture'));
+    const headingLine = chunk.embeddingInput.text.split('\n').find(line => line.startsWith('Heading: '));
+    assert.ok(headingLine && headingLine.startsWith('Heading: # Architecture'));
   }
   const finalChunk = built.chunks[built.chunks.length - 1];
   assert.ok(finalChunk);
-  const finalPayload = JSON.parse(finalChunk.embeddingInput.text) as { heading?: string };
-  assert.equal(finalPayload.heading, '# Architecture > ## Final');
+  assert.equal(
+    finalChunk.embeddingInput.text.split('\n').find(line => line.startsWith('Heading: ')),
+    'Heading: # Architecture > ## Final',
+  );
 });
 
 test('buildQuestionChunks keeps compact H2+H3 sections whole while recursively splitting oversized H2 sections into H3 children', async () => {
@@ -154,11 +156,14 @@ test('buildQuestionChunks keeps compact H2+H3 sections whole while recursively s
   const compact = built.chunks.find(c => c.metadata.startLine === 3);
   assert.ok(compact);
   assert.equal(compact.metadata.endLine, 9);
-  assert.equal((JSON.parse(compact.embeddingInput.text) as { heading?: string }).heading, '# Root > ## Compact Section');
+  assert.equal(
+    compact.embeddingInput.text.split('\n').find(line => line.startsWith('Heading: ')),
+    'Heading: # Root > ## Compact Section',
+  );
 
   // Oversized H2 (`## Huge Section`) splits into intro + ### Deep Sub A + ### Deep Sub B
-  const subA = built.chunks.find(c => (JSON.parse(c.embeddingInput.text) as { heading?: string }).heading === '# Root > ## Huge Section > ### Deep Sub A');
-  const subB = built.chunks.find(c => (JSON.parse(c.embeddingInput.text) as { heading?: string }).heading === '# Root > ## Huge Section > ### Deep Sub B');
+  const subA = built.chunks.find(c => c.embeddingInput.text.includes('Heading: # Root > ## Huge Section > ### Deep Sub A\n'));
+  const subB = built.chunks.find(c => c.embeddingInput.text.includes('Heading: # Root > ## Huge Section > ### Deep Sub B\n'));
   assert.ok(subA && subB);
 });
 
