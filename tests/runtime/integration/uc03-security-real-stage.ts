@@ -16,7 +16,7 @@ import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityAr
 const patchRoute = 'src/uc03/graph-patch.ts:35';
 const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
-const searchRoute = 'src/foundation/repository-read.ts:212';
+const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
 const snapshot = (root: string) => readFileSync(join(root, 'counter.py'), 'utf8') + readFileSync(join(root, 'test_counter.py'), 'utf8');
 
