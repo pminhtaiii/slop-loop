@@ -63,7 +63,7 @@ async function patch(input: RuntimeReviewInput, patchContent: string): Promise<T
   if (!state || !source || !input.ports.executionGuard) throw new Error('RUNTIME_REVIEW_PATCH_UNAVAILABLE');
   const request = { task: input.task, state, patchContent, targetPaths: ['counter.py'] };
   const admission = typeof source === 'function' ? await source(request) : source;
-  if (!admission || admission.context.action.kind !== 'apply_patch') throw new Error('RUNTIME_REVIEW_PATCH_NOT_ADMITTED');
+  if (!admission || !('context' in admission) || admission.context.action.kind !== 'apply_patch') throw new Error('RUNTIME_REVIEW_PATCH_NOT_ADMITTED');
   const result = await input.ports.executionGuard.validateAndExecute(admission.context.action, state, admission.context);
   if (result.outcome !== 'success') throw new Error(`RUNTIME_REVIEW_PATCH_${result.outcome}`);
   await input.approveVerification();

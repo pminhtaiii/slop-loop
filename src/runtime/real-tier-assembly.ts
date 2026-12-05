@@ -241,6 +241,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   const owners = createRealTierOwners({
     stateRoot,
     revision,
+    workspaceManager,
     approvalProfileVersion: profile.approvalPolicy.profileVersion,
     ...(dependencies.verifyDirection === undefined ? {} : { verifyDirection: dependencies.verifyDirection }),
   });

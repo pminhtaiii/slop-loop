@@ -29,6 +29,8 @@ Persist each cumulative budget's scope (task or run), configured limit, consumed
 
 Resume by loading the task and latest checkpoint, restoring task state, inspecting the current repository, validating saved assumptions, and continuing from the next required action. Do not blindly replay a completed step. Compare the stored Git revision, working-tree state, expected changed files, and relevant file hashes when practical. If the workspace changed unexpectedly, re-evaluate affected assumptions before continuing.
 
+The real-tier patch gate uses the existing durable approval journal for pending requests and decisions. Exact patch/failure material is retained in host memory for same-assembly Patch/Repair continuation; missing or changed retention refuses replacement generation. This supplies no actual restart acceptance; T021 remains gated by complete T020.
+
 After restart, preserve the goal, constraints, acceptance criteria, completed steps, cumulative budget accounting, approval decisions, and verification evidence. Reconcile pending reservations before the next constrained action. Missing, inconsistent, or exhausted accounting blocks that action until reconciled or explicitly reauthorized; it does not imply a fresh budget. Resume evidence must come from terminating and restoring the runtime process; continuing in the same process does not demonstrate restart recovery.
 
 An active-task handoff may be generated from runtime state for a human or another agent. Include the task, goal, acceptance criteria, constraints, completed work, current state, open risks, next action, and verification evidence. Keep detailed execution history in the trace.
