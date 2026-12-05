@@ -51,8 +51,8 @@ test('production campaign records C14, derived C16 and reviewer C10 through expl
       },
     });
     assert.equal(result.exitCode, 0, result.output);
-    assert.equal(prompts, 12);
-    assert.equal(fetches, 7, 'conformance, five supplied reviews, one allowed reviewer budget call');
+    assert.equal(prompts, 23);
+    assert.equal(fetches, 10, 'conformance, five supplied reviews, three runtime reviews, one allowed reviewer budget call');
     assert.deepEqual(checkReviewEvidence(result.evidenceDir), { exitCode: 0, output: 'EVIDENCE_CLEAN 3 case(s)' });
   } finally {
     for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });

@@ -230,3 +230,13 @@ On 2026-11-30 (Asia/Bangkok), Tai, the project manager and UC-03 owner, took ove
 5. **Same-version conflict staging may use the test-only setter (R3 L49).** In single-process controlled tests, the private task setter stands in for a concurrent writer. This exception covers atomic-admission matrix Cases 6, 7, 8, 10 and 18 only; no production path may use it.
 
 Each decision is implemented as scoped contributor work with its own PR and an independent merger verdict. Implementers for this work run on Deepseek `deepseek-v4.1-flash` with high effort; that is a contributor model choice, not a runtime provider selection. This entry checks no task box and makes no real-tier, restart, G-OWNERS or full-suite claim.
+
+## T029 runtime corrections — 2026-12-04
+
+On 2026-12-04 (Asia/Bangkok), during T029 (real repair/replan outcomes), the user approved narrow runtime corrections that the real campaign needed. A code review on 2026-12-05 found they were recorded only in contributor briefs, and on 2026-12-05 the user directed that they be recorded here. Each was merged through its own PR with an independent merger verdict:
+
+1. **Plan revisions after rejection (C12).** `src/runtime/real-tier-plan-approval.ts` registers plan versions ≥ 2 under the same binding checks, instead of refusing every version other than 1. `src/runtime/real-tier-case-run.ts` resumes a rejected plan into `AwaitFeedback` only when the caller supplies an explicit feedback decision, and `src/runtime/real-tier-case-operator.ts` asks the operator for it. `MAX_APPROVAL_PAUSES` rises from 3 to 4, so the shared real-tier case runner, which T028's route also uses, allows one more explicit pause.
+2. **Failed-check evidence for repair (C03).** `src/uc03/repair-failure-evidence.ts` gives the `propose-repair` request sanitized failure metadata (outcome, tested IDs and diagnostic references, no raw output). `src/uc03/agent.ts` applies the existing replan cap to that path.
+3. **Repair accounting before the model call (C10).** The Repair node in `src/uc03/graph-nodes.ts` checks persisted repair accounting before it calls the repair model.
+
+This entry checks no task box. T029 remains open: C12 is blocked on the replan admission after reject (#358), and the new run on the same task is parked in #353. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
