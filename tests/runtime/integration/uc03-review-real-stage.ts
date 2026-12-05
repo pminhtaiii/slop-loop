@@ -107,7 +107,11 @@ export async function prepareReviewInput(
       current = await owners.statePort.transition({ ...current, stateVersion: current.stateVersion + 1, node, nextAction: 'review-supplied-diff' }, current.stateVersion);
     return { assembly, task, state: current, owner: owners.statePort, model: assembly.components.reviewerModelPort };
   } catch (error) {
-    await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+    try {
+      await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+    } catch (releaseError) {
+      if (error instanceof Error) Object.defineProperty(error, 'workspaceReleaseFailures', { value: [releaseError] });
+    }
     throw error;
   }
 }
@@ -115,6 +119,8 @@ export async function prepareReviewInput(
 export async function runReviewStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<readonly CaseOutcome[]> {
   if (!options.binding || !options.fetches) throw new Error('REVIEW_CAMPAIGN_BINDING_REQUIRED');
   const inputs: ReviewHarnessInput[] = [];
+  let stageError: unknown;
+  let stageFailed = false;
   try {
     const restores: (() => void)[] = [];
     const usage = { tokensConsumed: 0, costUsd: 0 };
@@ -173,11 +179,36 @@ export async function runReviewStage(assemble: (name: string) => RealTierAssembl
       caseId: 'C10',
       review: budgets,
       identity: { taskId: allowed?.state.taskId ?? '', runId: allowed?.state.runId ?? '', workspaceId: allowed?.state.workspaceId ?? '' },
-      accounting: { claims: budgets.reduce((n, f) => n + f.claims, 0), attempts: budgets.reduce((n, f) => n + f.claims, 0), outcomes: budgets.reduce((n, f) => n + f.settlements.length, 0) },
+      accounting: { claims: budgets.reduce((n, f) => n + f.claims, 0), attempts: budgets.reduce((n, f) => n + f.attempts, 0), outcomes: budgets.reduce((n, f) => n + f.settlements.length, 0) },
       usage: { tokensConsumed: budgets.reduce((n, f) => n + (f.usage?.billableTokens ?? 0), 0), costUsd: budgets.reduce((n, f) => n + (f.usage?.costUsd ?? 0), 0) },
     };
     return [c14, c16, c10].map(artifact => ({ artifact, record: { stage: 'case', caseId: artifact.caseId, outcome: judgeReviewArtifact(artifact, source) ? 'pass' : 'fail' } }));
+  } catch (error) {
+    stageFailed = true;
+    stageError = error;
+    throw error;
   } finally {
-    for (const input of inputs) await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
+    await releaseReviewWorkspaces(inputs, stageFailed ? { error: stageError } : undefined);
   }
+}
+
+/** Release every workspace; retain cleanup failures on the original error when one exists. */
+export async function releaseReviewWorkspaces(
+  inputs: readonly {
+    readonly state: Pick<ReviewHarnessInput['state'], 'taskId' | 'workspaceId'>;
+    readonly assembly: { readonly workspaceManager: Pick<RealTierAssembly['workspaceManager'], 'releaseWorkspace'> };
+  }[],
+  primary?: { readonly error: unknown },
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const input of inputs) {
+    try {
+      await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 0) return;
+  if (primary?.error instanceof Error) Object.defineProperty(primary.error, 'workspaceReleaseFailures', { value: failures });
+  else throw new AggregateError(failures, 'REVIEW_WORKSPACE_RELEASE_FAILED', primary ? { cause: primary.error } : undefined);
 }

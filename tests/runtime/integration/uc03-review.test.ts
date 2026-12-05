@@ -1,3 +1,5 @@
+import { observeTransport } from './uc03-success-real-c10.ts';
+import { buildTransportPayload, type HostModelTransport } from '../../../src/foundation/model.ts';
 import { reviewerBudgetWitness, judgeReviewerBudgets, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
 import { deriveReviewReport, judgeReviewArtifact, REVIEW_CASES, type ReviewArtifact } from './uc03-review-real-record.ts';
 import { checkReviewEvidence } from './uc03-review-real-evidence.ts';
@@ -132,6 +134,8 @@ test('C14 judge rejects every missing observation and read-only evidence field',
     }
     const uncited = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, line: 999 })) };
     assert.equal(judgeReview({ ...complete, result: uncited }), 'fail');
+    const wrongChangedLine = { ...complete.result, findings: complete.result.findings.map(finding => ({ ...finding, line: 1 })) };
+    assert.equal(judgeReview({ ...complete, result: wrongChangedLine }), 'fail', 'a different real changed line is not the planted defect');
   } finally {
     input.cleanup();
   }
@@ -187,13 +191,48 @@ test('reviewer C10 records all six zero-dispatch refusals and observed durable s
       () => inputs.reduce((n, input) => n + input.calls(), 0),
     );
     assert.equal(judgeReviewerBudgets(facts), true, JSON.stringify(facts));
-    for (const field of ['fetches', 'claims', 'settlements', 'reservedBeforeTransport', 'usage'] as const) {
+    for (const field of [
+      'fetches',
+      'claims',
+      'settlements',
+      'reservedBeforeTransport',
+      'usage',
+      'seedDigest',
+      'seedContext',
+      'outcome',
+      'attempts',
+      'identity',
+      'claimLedgers',
+      'transportLedgers',
+      'requestId',
+    ] as const) {
       const changed = structuredClone(facts) as unknown as Record<string, unknown>[];
       const row = changed[6];
       assert.ok(row);
       changed[6] = Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
       assert.equal(judgeReviewerBudgets(changed as unknown as ReviewerBudgetFact[]), false, field);
     }
+    for (const scope of ['task', 'run'] as const) {
+      for (const kind of ['tokens', 'cost', ...(scope === 'task' ? ['iteration'] : [])]) {
+        const changed = structuredClone(facts);
+        const allowed = changed[6];
+        assert.ok(allowed?.transportLedgers);
+        const forged = changed.map(f => (f === allowed ? { ...f, transportLedgers: f.transportLedgers?.filter(l => l.scope !== scope || l.kind !== kind) } : f));
+        assert.equal(judgeReviewerBudgets(forged), false, `${scope}/${kind} transport evidence`);
+      }
+    }
+    const retained = facts.map(f =>
+      f.kind === 'allowed' ? { ...f, after: f.after?.map(l => (l.kind === 'iteration' ? { ...l, reservations: [{ reservationId: 'stranded', keyedId: 'stranded', amount: 1 }] } : l)) } : f,
+    );
+    assert.equal(judgeReviewerBudgets(retained), false, 'iteration reservation must settle');
+    const unrelated = facts.map((f, i) => {
+      if (i !== 0) return f;
+      const before = f.before?.map(l => (l.kind === 'replan' ? { ...l, consumed: 1 } : l));
+      return { ...f, before, after: before, seedDigest: computeCanonicalSha256({ seedContext: f.seedContext, ledgers: before }) };
+    });
+    assert.equal(judgeReviewerBudgets(unrelated), false, 'only the declared ledger may differ');
+    const falseRefusal = facts.map((f, i) => (i === 0 ? { ...f, outcome: 'PROVIDER_DENIED:FENCED_EXECUTOR' } : f));
+    assert.equal(judgeReviewerBudgets(falseRefusal), false);
     for (let i = 0; i < 6; i++) {
       const changed = facts.map((row, j) => (j === i ? { ...row, fetches: 1 } : row));
       assert.equal(judgeReviewerBudgets(changed), false);
@@ -235,9 +274,26 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
       usage: { tokensConsumed: 100, costUsd: 0.000005 },
       review: sequence,
     };
+    const allowedFact = budgets[6];
+    assert.ok(allowedFact?.usage);
+    assert.ok(allowedFact.usage.billableTokens !== undefined && allowedFact.usage.costUsd !== undefined);
     const bytes = serialize(c14),
       c16 = deriveReviewReport(bytes),
-      c10: ReviewArtifact = { ...c14, caseId: 'C10', review: budgets };
+      c10: ReviewArtifact = {
+        ...c14,
+        caseId: 'C10',
+        review: budgets,
+        identity: allowedFact.identity,
+        accounting: { claims: allowedFact.claims, attempts: allowedFact.attempts, outcomes: allowedFact.settlements.length },
+        usage: { tokensConsumed: allowedFact.usage.billableTokens, costUsd: allowedFact.usage.costUsd },
+      };
+    assert.equal(judgeReviewArtifact(c10), true);
+    for (const field of ['schema', 'usage', 'accounting', 'identity']) {
+      const incomplete = Object.fromEntries(Object.entries(c10).filter(([key]) => key !== field));
+      assert.equal(judgeReviewArtifact(incomplete as unknown as ReviewArtifact), false, field);
+    }
+    assert.equal(judgeReviewArtifact({ ...c10, accounting: { ...c10.accounting, claims: 2 } }), false);
+    assert.equal(judgeReviewArtifact({ ...c10, usage: { ...c10.usage, tokensConsumed: 100 } }), false);
     assert.equal(judgeReviewArtifact(c16, bytes), true);
     assert.equal(judgeReviewArtifact(c16, `${bytes}\n`), false, 'even whitespace changes source bytes');
     const bindings = { 'candidate-sha': binding.candidateSha, 'profile-digest': binding.profileDigest, 'endpoint-digest': binding.endpointDigest, model: binding.model };
@@ -267,14 +323,59 @@ test('review checker rejudges complete evidence and refuses each missing/tampere
       writeFileSync(file, original);
     }
     for (const field of ['candidateSha', 'profileDigest', 'endpointDigest', 'model']) {
-      const changed = { ...c14, binding: { ...binding, [field]: 'foreign' } },
+      const changed = { ...c10, binding: { ...binding, [field]: 'foreign' } },
         text = serialize(changed);
-      writeFileSync(join(dir, record.caseArtifacts[0]?.path ?? ''), text);
-      writeFileSync(join(dir, 'campaign.json'), JSON.stringify({ ...record, caseArtifacts: record.caseArtifacts.map((a, i) => (i ? a : { ...a, digest: digestOf(text) })) }));
+      writeFileSync(join(dir, record.caseArtifacts.find(a => a.caseId === 'C10')?.path ?? ''), text);
+      writeFileSync(join(dir, 'campaign.json'), JSON.stringify({ ...record, caseArtifacts: record.caseArtifacts.map(a => (a.caseId === 'C10' ? { ...a, digest: digestOf(text) } : a)) }));
       assert.equal(checkReviewEvidence(dir).exitCode, 2, field);
     }
   } finally {
     for (const input of inputs) input.cleanup();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('transport observer forwards launch options unchanged', async () => {
+  let confirmed = 0;
+  const options = {
+    confirmLaunch: async () => {
+      confirmed++;
+      return true;
+    },
+  };
+  const transport: HostModelTransport = {
+    execute: async (_payload, received) => {
+      assert.equal(received, options);
+      await received?.confirmLaunch?.();
+      return { outcome: 'denied', reason: 'CONTROLLED' };
+    },
+  };
+  const original = transport.execute;
+  const observer = observeTransport(
+    transport,
+    () => ({ claims: [], outcomes: [] }),
+    () => 0,
+  );
+  try {
+    // The observer only reads the request id; no provider or port is invoked.
+    const input = await prepare('good');
+    try {
+      const { realTierReviewerAdmission } = await import('../../../src/runtime/real-tier-reviewer-admission.ts');
+      const diff = REVIEW_DIFFS.good;
+      const admission = await realTierReviewerAdmission(input.assembly, input.task, input.owner, {
+        task: input.task,
+        state: input.state,
+        diff: { diff, diffDigest: computeCanonicalSha256(diff), changedFiles: ['counter.py', 'test_counter.py'] },
+        evidence: [],
+      });
+      assert.ok(admission);
+      await transport.execute(buildTransportPayload(input.state, [], admission.request), options);
+    } finally {
+      input.cleanup();
+    }
+    assert.equal(confirmed, 1);
+  } finally {
+    observer.restore();
+  }
+  assert.equal(transport.execute, original);
 });

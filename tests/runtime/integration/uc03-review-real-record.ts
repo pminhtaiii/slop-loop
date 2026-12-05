@@ -2,7 +2,7 @@
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { FinalReport } from '../../../src/uc03/report.ts';
 import { judgeC16Report } from './uc03-success-real-c16.ts';
-import { artifactName, digestOf, type CaseArtifactBody } from './uc03-success-real-record.ts';
+import { artifactName, digestOf, CASE_EVIDENCE_SCHEMA, SAFE_ID, type CaseArtifactBody } from './uc03-success-real-record.ts';
 import { judgeReview, type ReviewSequence } from './uc03-review-real-cases.ts';
 import { judgeReviewerBudgets, type ReviewerBudgetFact } from './uc03-review-real-c10.ts';
 
@@ -69,7 +69,34 @@ export function judgeReviewArtifact(artifact: ReviewArtifact, sourceBytes?: stri
       artifact.usage.costUsd >= 0 &&
       judgeSequence(artifact.review as ReviewSequence)
     );
-  if (artifact.caseId === 'C10') return judgeReviewerBudgets(artifact.review as readonly ReviewerBudgetFact[]);
+  if (artifact.caseId === 'C10') {
+    const { usage, accounting, identity } = artifact;
+    if (
+      artifact.schema !== CASE_EVIDENCE_SCHEMA ||
+      !usage ||
+      !Number.isSafeInteger(usage.tokensConsumed) ||
+      usage.tokensConsumed <= 0 ||
+      !Number.isFinite(usage.costUsd) ||
+      usage.costUsd < 0 ||
+      !identity ||
+      ![identity.taskId, identity.runId, identity.workspaceId].every(v => typeof v === 'string' && SAFE_ID.test(v)) ||
+      !accounting ||
+      ![accounting.claims, accounting.attempts, accounting.outcomes].every(v => Number.isSafeInteger(v) && v >= 0)
+    )
+      return false;
+    const facts = artifact.review as readonly ReviewerBudgetFact[];
+    if (!judgeReviewerBudgets(facts)) return false;
+    const allowed = facts.find(f => f.kind === 'allowed');
+    return (
+      !!allowed &&
+      computeCanonicalSha256(identity) === computeCanonicalSha256(allowed.identity) &&
+      accounting.claims === allowed.claims &&
+      accounting.attempts === allowed.attempts &&
+      accounting.outcomes === allowed.settlements.length &&
+      usage.tokensConsumed === allowed.usage?.billableTokens &&
+      usage.costUsd === allowed.usage.costUsd
+    );
+  }
   if (artifact.caseId !== 'C16' || sourceBytes === undefined) return false;
   const expected = deriveReviewReport(sourceBytes),
     value = artifact.review as { report: FinalReport };

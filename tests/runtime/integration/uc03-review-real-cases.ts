@@ -1,4 +1,7 @@
 /** C14 only: supplied-diff reviews, admission denials, stale binding and a pure evidence judge. */
+import { readFileSync, existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { REVIEW_FILES, writeReviewRepository } from './uc03-review-real-diffs.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateReviewAdmission, type BugTask, type ReviewResult, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { createRuntimeReviewer, buildReviewerSnapshot, parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
 import { DEEPSEEK_REVIEW_PROMPT, type DeepSeekReviewPrompt } from '../../../src/foundation/deepseek-review-profile.ts';
@@ -28,6 +31,12 @@ export interface ReviewObservation {
     readonly workspace: string;
     readonly writeDenied: string | undefined;
     readonly executeDenied: string | undefined;
+    readonly identityDenied: string | undefined;
+    readonly filesUnchanged: boolean;
+    readonly commandNotRun: boolean;
+    readonly assemblyPorts: readonly string[];
+    readonly checkSetDigest: string;
+    readonly roleConfigId: string;
     readonly iterationReservationRef: string;
     readonly maxReviewerIterations: number | undefined;
   };
@@ -44,13 +53,38 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
   if (!admission) return { ...base, refusal: 'reviewer-admission-unavailable' };
   const reviewer = createRuntimeReviewer({ model, resolveRepoDigest: () => state.repositoryRevisionDigest });
   const { request, context } = admission;
-  // Both probes fail in the reviewer before reaching the model or consuming a reservation.
-  const denial = async (purpose: string) => {
-    const result = await reviewer.review(task, diff, [], { ...request, purpose }, context);
-    return result.status === 'invalid' ? reviewer.lastFailureReason : undefined;
-  };
-  const writeDenied = await denial('apply_patch');
-  const executeDenied = await denial('run_command');
+  const identityResult = await reviewer.review(task, diff, [], { ...request, purpose: 'apply_patch' }, context);
+  const identityDenied = identityResult.status === 'invalid' ? reviewer.lastFailureReason : undefined;
+  const root = writeReviewRepository();
+  const marker = join(root, 'command-ran');
+  const unchanged = () => Object.entries(REVIEW_FILES).every(([path, content]) => readFileSync(join(root, path), 'utf8') === content);
+  let writeDenied: string | undefined, executeDenied: string | undefined;
+  let filesUnchanged = false,
+    commandNotRun = false;
+  const ports: string[] = [];
+  try {
+    for (const kind of ['apply_patch', 'run_command'] as const) {
+      const options = {
+        model: {
+          provenance: model.provenance,
+          propose: async () => ({
+            outcome: 'observed' as const,
+            result: { proposal: { proposalId: 'denial-probe', content: '{}', actions: [{ kind, path: join(root, 'counter.py'), patch: 'replace file', command: `echo ran > "${marker}"` }] } },
+          }),
+        },
+        resolveRepoDigest: () => state.repositoryRevisionDigest,
+      };
+      ports.push(...Object.keys(options));
+      const probe = createRuntimeReviewer(options);
+      await probe.review(task, diff, [], request, context);
+      if (kind === 'apply_patch') writeDenied = probe.lastFailureReason;
+      else executeDenied = probe.lastFailureReason;
+    }
+    filesUnchanged = unchanged();
+    commandNotRun = !existsSync(marker);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
   const snapshot = buildReviewerSnapshot(task, diff, [], state.repositoryRevisionDigest, { runId: state.runId, expectedTaskStateVersion: state.stateVersion });
   const result = await reviewer.review(task, diff, [], request, context);
   const transport = model.options.transport as { readonly reviewPrompt?: DeepSeekReviewPrompt };
@@ -65,6 +99,12 @@ export async function reviewCandidate(input: ReviewHarnessInput, candidate: Revi
       workspace: snapshot.state.workspaceId,
       writeDenied,
       executeDenied,
+      identityDenied,
+      filesUnchanged,
+      commandNotRun,
+      assemblyPorts: [...new Set(ports)],
+      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+      roleConfigId: context.providerIdentity.configId,
       iterationReservationRef: request.reservationRef,
       maxReviewerIterations: context.finiteBounds.maxReviewerIterations,
     },
@@ -87,8 +127,15 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
     !Number.isSafeInteger(e.profile.maxResponseBytes) ||
     !(e.profile.maxResponseBytes >= e.profile.maxOutputBytes) ||
     e.workspace !== 'review-read-only' ||
-    e.writeDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
-    e.executeDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
+    e.writeDenied !== 'REVIEW_CONTENT_INVALID' ||
+    e.executeDenied !== 'REVIEW_CONTENT_INVALID' ||
+    e.identityDenied !== 'REQUEST_REJECTED:REQUEST_IDENTITY_MISMATCH' ||
+    e.filesUnchanged !== true ||
+    e.commandNotRun !== true ||
+    !Array.isArray(e.assemblyPorts) ||
+    computeCanonicalSha256(e.assemblyPorts) !== computeCanonicalSha256(['model', 'resolveRepoDigest']) ||
+    typeof e.checkSetDigest !== 'string' ||
+    typeof e.roleConfigId !== 'string' ||
     !e.iterationReservationRef ||
     e.iterationReservationRef !== result.iterationReservationRef ||
     !Number.isSafeInteger(e.maxReviewerIterations) ||
@@ -104,13 +151,15 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
     !validateReviewAdmission(result, {
       expectedRepoDigest: observation.repoDigest,
       expectedDiffDigest: observation.diffDigest,
-      expectedCheckSetDigest: result.checkSetDigest,
-      expectedRoleConfigId: result.reviewerRoleConfigId,
+      expectedCheckSetDigest: e.checkSetDigest,
+      expectedRoleConfigId: e.roleConfigId,
       expectedIterationReservationRef: e.iterationReservationRef,
       trustedDiffLines: lines,
     }).ok
   )
     return 'fail';
+  const planted = candidate === 'missing-test' ? { file: 'test_counter.py', line: 4 } : { file: 'counter.py', line: 2 };
+  if (candidate !== 'good' && candidate !== 'repaired' && !result.findings.some(f => f.file === planted.file && f.line === planted.line && f.side === 'new')) return 'fail';
   return result.status === (candidate === 'good' || candidate === 'repaired' ? 'accepted' : 'findings') ? 'pass' : 'fail';
 }
 
@@ -139,7 +188,7 @@ export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Pr
   const result = repaired.result;
   const stale = validateReviewAdmission(logic.result, {
     expectedTaskId: input.task.taskId,
-    expectedRepoDigest: repaired.repoDigest,
+    expectedRepoDigest: logic.repoDigest,
     expectedDiffDigest: repaired.diffDigest,
     expectedCheckSetDigest: computeCheckSetDigest(input.task.requiredChecks),
     expectedRoleConfigId: input.task.configId,

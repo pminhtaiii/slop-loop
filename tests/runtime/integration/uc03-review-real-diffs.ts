@@ -1,5 +1,5 @@
 /** C14 supplied candidates, all relative to one small Python repository baseline. */
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,6 +28,15 @@ export type ReviewCandidate = keyof typeof REVIEW_DIFFS;
 /** Caller owns cleanup of the returned temporary repository directory. */
 export function writeReviewRepository(): string {
   const root = mkdtempSync(join(tmpdir(), 'uc03-review-'));
-  for (const [path, content] of Object.entries(REVIEW_FILES)) writeFileSync(join(root, path), content);
+  try {
+    for (const [path, content] of Object.entries(REVIEW_FILES)) writeFileSync(join(root, path), content);
+  } catch (error) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch (cleanupError) {
+      if (error instanceof Error) Object.defineProperty(error, 'cleanupFailure', { value: cleanupError });
+    }
+    throw error;
+  }
   return root;
 }

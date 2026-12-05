@@ -1,5 +1,5 @@
 /** Materializes supplied candidate trees and a digest-pinned catalog; never opens a provider profile. */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
@@ -22,8 +22,21 @@ export const REVIEW_ENTRIES = [
   'allowed',
 ] as const;
 export function applyReviewDiff(root: string, diff: string): void {
-  const result = spawnSync('git', ['apply', '--whitespace=nowarn', '-'], { cwd: root, input: diff, encoding: 'utf8', windowsHide: true });
+  const initialized = spawnSync('git', ['init', '--quiet', root], { encoding: 'utf8', windowsHide: true });
+  if (initialized.status !== 0) throw new Error('REVIEW_REPOSITORY_INIT_FAILED');
+  const result = spawnSync('git', ['-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn', '-'], { cwd: root, input: diff, encoding: 'utf8', windowsHide: true });
   if (result.status !== 0) throw new Error('REVIEW_DIFF_NOT_APPLICABLE');
+  for (const section of diff.split('--- a/').slice(1)) {
+    const path = section.split('\n')[0];
+    if (!path) throw new Error('REVIEW_DIFF_PATH_MISSING');
+    const expected =
+      section
+        .split('\n')
+        .filter(line => line.startsWith('+') && !line.startsWith('+++'))
+        .map(line => line.slice(1))
+        .join('\n') + '\n';
+    if (readFileSync(join(root, path), 'utf8') !== expected) throw new Error('REVIEW_DIFF_CONTENT_MISMATCH');
+  }
 }
 export async function prepareReviewFixtures(destination: string): Promise<string> {
   const root = resolve(destination),
