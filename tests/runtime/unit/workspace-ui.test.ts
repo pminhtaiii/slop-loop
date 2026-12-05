@@ -26,8 +26,8 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('data-wf="rag"'));
     assert.ok(html.includes('data-wf="review"'));
     assert.ok(html.includes('class="sidebar"'));
-    assert.ok(html.includes('class="center-pane"'));
-    assert.ok(html.includes('class="right-pane"'));
+    assert.ok(html.includes('class="center-pane'));
+    assert.ok(html.includes('class="right-pane'));
     assert.equal(WORKSPACE_UI_SCRIPT.includes('innerHTML'), false);
     assert.equal(WORKSPACE_UI_VIEW_SCRIPT.includes('innerHTML'), false);
     assert.ok(WORKSPACE_UI_CSP.includes("connect-src 'self'"));

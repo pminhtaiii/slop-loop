@@ -7,30 +7,31 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
+  var THEMES = ["obsidian", "slate", "paper"];
   var STAGES = ["Investigate", "Plan", "Approve", "Patch", "Verify", "Review", "Deliver"];
   var WF_INFO = {
     fix: {
-      title: "What Python bug should slop-loop fix?",
-      sub: "UC-03/04/05 (Live): Investigates the repo, proposes a fix plan for your approval, patches code, and verifies tests.",
-      hint: "Select a sample case or describe a Python bug to run",
+      title: "What Python bug should we fix?",
+      sub: "Investigates the repository, proposes a repair plan for your approval, patches files, and verifies tests.",
+      placeholder: "Describe the Python bug, expected behavior, and constraints...",
       btn: "Run Agent"
     },
     triage: {
-      title: "Triage a GitHub Issue (UC-01)",
-      sub: "Checks whether an issue has enough evidence, asks clarifying questions if needed, and assigns canonical triage labels.",
-      hint: "Paste an issue title & body — ready to wire to UC-01 HTTP endpoint",
+      title: "Triage a GitHub Issue",
+      sub: "Evaluates issue clarity, identifies missing reproduction details, and recommends triage labels.",
+      placeholder: "Paste the issue title and body to triage...",
       btn: "Preview Triage"
     },
     rag: {
-      title: "Ask Questions About the Codebase (UC-02)",
-      sub: "Hybrid semantic + exact-symbol search over the Python repository with verified file and line citations.",
-      hint: "Ask how a module or function works — ready to wire to UC-02 RAG endpoint",
+      title: "Ask Questions About the Codebase",
+      sub: "Searches the Python repository semantically and by exact symbol with verified file and line citations.",
+      placeholder: "Ask how a module, class, or function works...",
       btn: "Preview Query"
     },
     review: {
-      title: "Review Code & Pull Requests (UC-06)",
-      sub: "Checks changes along two axes: coding standards compliance and feature specification alignment.",
-      hint: "Describe a PR or diff to review — ready to wire to UC-06 Reviewer endpoint",
+      title: "Review Code & Pull Requests",
+      sub: "Audits changes against repository coding standards and feature specifications.",
+      placeholder: "Describe a PR, branch, or diff to review...",
       btn: "Preview Review"
     }
   };
@@ -45,8 +46,8 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     catalog: [],
     runs: [],
     activeId: null,
-    mode: "catalog",
     rightTab: "metrics",
+    inspectorOpen: false,
     tokenOpen: false,
     compareResult: null,
     previewMsg: null,
@@ -74,12 +75,14 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   }
 
   function applyTheme(t) {
-    state.theme = t;
-    localStorage.setItem(THEME_KEY, t);
-    document.documentElement.setAttribute("data-theme", t);
-    var btns = document.querySelectorAll("[data-theme-btn]");
-    for (var i = 0; i < btns.length; i++) {
-      btns[i].classList.toggle("primary", btns[i].getAttribute("data-theme-btn") === t);
+    var chosen = THEMES.indexOf(t) !== -1 ? t : "obsidian";
+    state.theme = chosen;
+    localStorage.setItem(THEME_KEY, chosen);
+    document.documentElement.setAttribute("data-theme", chosen);
+    var btn = byId("btn-cycle-theme");
+    if (btn) {
+      btn.setAttribute("data-theme-btn", chosen);
+      btn.textContent = "Theme: " + chosen.charAt(0).toUpperCase() + chosen.slice(1);
     }
   }
 
@@ -157,7 +160,6 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.catalog = Array.isArray(res.cases) ? res.cases : [];
       state.error = null;
       setStatus(state.token ? "Connected" : "Token Needed", state.token ? "ok" : "warn");
-      state.tokenOpen = !state.token;
       try {
         var saved = JSON.parse(sessionStorage.getItem(RUNS_KEY) || "null");
         if (saved && Array.isArray(saved.ids) && !state.runs.length) {
@@ -169,7 +171,6 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       if (state.activeId) await refreshActive();
     } catch (err) {
       state.error = err.message;
-      state.tokenOpen = true;
       setStatus("Offline", "err");
       renderAll();
     }
@@ -204,6 +205,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     try {
       state.workflow = "fix";
       state.previewMsg = null;
+      state.inspectorOpen = true;
       setStatus("Running...", "warn");
       var created = await api("POST", "/api/experiments", {
         profileId: state.profileId,
