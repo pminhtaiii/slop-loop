@@ -19,7 +19,13 @@ export const REVIEW_ENTRIES = [
   'cost-exhausted',
   'iteration-absent',
   'iteration-exhausted',
+  'run-tokens-absent',
+  'run-tokens-exhausted',
+  'run-cost-absent',
+  'run-cost-exhausted',
   'allowed',
+  'runtime-drift',
+  'runtime-loop',
 ] as const;
 export function applyReviewDiff(root: string, diff: string): void {
   const initialized = spawnSync('git', ['init', '--quiet', root], { encoding: 'utf8', windowsHide: true });
@@ -45,7 +51,7 @@ export async function prepareReviewFixtures(destination: string): Promise<string
     const repository = join(root, name, 'repository');
     mkdirSync(repository, { recursive: true });
     for (const [path, text] of Object.entries(REVIEW_FILES)) writeFileSync(join(repository, path), text, { flag: 'wx' });
-    const candidate = Object.hasOwn(REVIEW_DIFFS, name) ? (name as keyof typeof REVIEW_DIFFS) : 'good';
+    const candidate = Object.hasOwn(REVIEW_DIFFS, name) ? (name as keyof typeof REVIEW_DIFFS) : name === 'runtime-loop' ? 'logic' : 'good';
     applyReviewDiff(repository, REVIEW_DIFFS[candidate]);
     const task: BugTask = {
       taskId: `t030-${name}`,
@@ -69,7 +75,7 @@ export async function prepareReviewFixtures(destination: string): Promise<string
         },
       ],
       limits: { timeoutMs: 30000, maxOutputBytes: 1048576, maxCpuCores: 1, maxMemoryBytes: 1073741824, maxPids: 128 },
-      budgetLimits: { maxReplanCount: 3, maxTokens: 1000000, maxCostUsd: 100, maxRepairAttempts: 1, maxReviewIterations: 2 },
+      budgetLimits: { maxReplanCount: 3, maxTokens: 1000000, maxCostUsd: 100, maxRepairAttempts: 3, maxReviewIterations: 2 },
       configId: 'config-v1',
       configVersion: '1.0.0',
     };

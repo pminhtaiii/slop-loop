@@ -3,7 +3,7 @@ import { computeCanonicalSha256, validateBudgetLedger, type BudgetLedger, type P
 import { journalViewOf, observeTransport } from './uc03-success-real-c10.ts';
 import { reviewCandidate, type ReviewHarnessInput } from './uc03-review-real-cases.ts';
 
-export const REVIEW_BUDGETS = ['tokens', 'cost', 'iteration'] as const;
+export const REVIEW_BUDGETS = ['tokens', 'cost', 'iteration', 'run-tokens', 'run-cost'] as const;
 export type ReviewBudget = (typeof REVIEW_BUDGETS)[number];
 export interface ReviewerBudgetFact {
   readonly kind: ReviewBudget | 'allowed';
@@ -110,7 +110,7 @@ export async function reviewerBudgetWitness(
 }
 
 export function judgeReviewerBudgets(facts: readonly ReviewerBudgetFact[]): boolean {
-  if (!Array.isArray(facts as unknown) || facts.length !== 7 || facts.some(f => !f || typeof f !== 'object' || !Array.isArray(f.before) || !Array.isArray(f.after))) return false;
+  if (!Array.isArray(facts as unknown) || facts.length !== 11 || facts.some(f => !f || typeof f !== 'object' || !Array.isArray(f.before) || !Array.isArray(f.after))) return false;
   const allowed = facts.find(f => f.kind === 'allowed');
   if (!allowed || !allowed.seedContext || allowed.outcome !== 'accepted') return false;
   for (const f of facts) {
@@ -125,7 +125,9 @@ export function judgeReviewerBudgets(facts: readonly ReviewerBudgetFact[]): bool
     if (!Number.isSafeInteger(f.attempts) || f.attempts < 0 || !f.identity || ![f.identity.taskId, f.identity.runId, f.identity.workspaceId].every(v => typeof v === 'string' && v.length > 0))
       return false;
     if (f.kind === 'allowed') continue;
-    const expected = allowed.before?.flatMap(l => (l.scope === 'task' && l.kind === f.kind ? (f.allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l]));
+    const expected = allowed.before?.flatMap(l =>
+      l.scope === (f.kind.startsWith('run-') ? 'run' : 'task') && l.kind === f.kind.replace('run-', '') ? (f.allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
+    );
     if (computeCanonicalSha256(f.before) !== computeCanonicalSha256(expected)) return false;
     if (
       !(f.outcome === 'reviewer-admission-unavailable' || f.outcome === 'PROVIDER_DENIED:CLAIM_DENIED: Mismatched provider claim') ||
@@ -139,7 +141,7 @@ export function judgeReviewerBudgets(facts: readonly ReviewerBudgetFact[]): bool
     for (const allowance of ['absent', 'exhausted'] as const) {
       const rows = facts.filter(f => f.kind === kind && f.allowance === allowance);
       const f = rows[0],
-        ledger = f?.before?.find(l => l.scope === 'task' && l.kind === kind);
+        ledger = f?.before?.find(l => l.scope === (kind.startsWith('run-') ? 'run' : 'task') && l.kind === kind.replace('run-', ''));
       if (
         rows.length !== 1 ||
         !f ||
