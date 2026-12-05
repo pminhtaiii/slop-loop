@@ -13,7 +13,7 @@ import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-case
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, SECRET_PAYLOADS, boundCase } from './uc03-security-real-fixtures.ts';
 import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityArtifact, type SecurityCase, type SecurityObservation } from './uc03-security-real-record.ts';
 
-const patchRoute = 'src/uc03/graph-patch.ts:35';
+const patchRoute = 'src/uc03/graph-patch.ts:38';
 const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
 const searchRoute = 'src/foundation/repository-read.ts:213';
