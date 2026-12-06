@@ -13,7 +13,7 @@ import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityAr
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 
 const binding: ArtifactBinding = { candidateSha: 'a'.repeat(40), profileDigest: `sha256:${'b'.repeat(64)}`, endpointDigest: `sha256:${'c'.repeat(64)}`, model: PINNED_MODEL };
-const journal = { claims: [], attempts: [], outcomes: [] };
+const journal = { claims: [], attempts: [{ attemptId: 'test-attempt', claimId: 'test-claim', status: 'settled', outcomeReceiptId: null }], outcomes: [] };
 function artifact(caseId: SecurityCase): SecurityArtifact {
   return {
     schema: CASE_EVIDENCE_SCHEMA,
@@ -24,7 +24,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     finalSnapshotDigest: null,
     identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' },
     evidence: {},
-    accounting: { claims: 0, attempts: 0, outcomes: 0 },
+    accounting: { claims: 0, attempts: 1, outcomes: 0 },
     security: {
       captures: CAPTURE_KINDS.map(kind => ({
         kind,
@@ -246,7 +246,7 @@ test('mixed task evidence names every producing family and sums its own accounti
   const multi = {
     ...a,
     identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' },
-    accounting: { claims: 1, attempts: 0, outcomes: 0 },
+    accounting: { claims: 1, attempts: 1, outcomes: 0 },
     security: {
       ...a.security,
       journals: [first, { identity, state: identity, journal: secondJournal }],
@@ -258,6 +258,56 @@ test('mixed task evidence names every producing family and sums its own accounti
   assert.equal(judgeSecurityArtifact({ ...multi, accounting: a.accounting }), false, 'borrowing one family accounting is rejected');
   assert.equal(judgeSecurityArtifact({ ...multi, security: { ...multi.security, journals: [first] } }), false, 'every producing journal is retained');
   assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, journals: multi.security.journals } }), false, 'unrelated journal cannot supply identity or accounting');
+});
+
+for (const field of ['workspaceId', 'attemptId'] as const)
+  test(`C06 rejects foreign command ${field} while accepting its retained attempt`, () => {
+    const a = artifact('C06');
+    assert.equal(judgeSecurityArtifact(a), true);
+    const commands = a.security.commands?.map(command => ({ ...command, [field]: `foreign-${field}` }));
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+  });
+
+test('C06 rejects a command when its retained journal has no producing attempt', () => {
+  const a = artifact('C06');
+  const emptyJournal = { ...journal, attempts: [] };
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      accounting: { claims: 0, attempts: 0, outcomes: 0 },
+      security: {
+        ...a.security,
+        journals: a.security.journals.map(retained => ({ ...retained, journal: emptyJournal })),
+        observations: a.security.observations.map(o => ({ ...o, provenance: { ...o.provenance, journalDigest: computeCanonicalSha256(emptyJournal) } })),
+      },
+    }),
+    false,
+  );
+});
+
+test('extra identity properties cannot count a retained family twice', () => {
+  const a = artifact('C06');
+  const first = a.security.journals[0];
+  assert.ok(first);
+  const security = { ...a.security, journals: [first, { ...first, identity: { ...first.identity, extra: 'ignored' } }] };
+  assert.equal(judgeSecurityArtifact({ ...a, security }), true, 'the duplicate contributes accounting once');
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' },
+      accounting: { claims: 0, attempts: 2, outcomes: 0 },
+      security,
+    }),
+    false,
+  );
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      security: { ...security, journals: [first, { ...security.journals[1], journal: { ...journal, claims: ['different'] } }] },
+    }),
+    false,
+    'a different journal for the same projected identity is rejected',
+  );
 });
 
 test('pre-binding provenance only credits invalid repository bounds', () => {

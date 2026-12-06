@@ -116,6 +116,16 @@ export function validSecurityCaptures(value: unknown): boolean {
           record(c.child) &&
           expected.every(p => record(c.child) && c.child[p] === true) &&
           ['workspaceId', 'actionId', 'attemptId'].every(k => typeof c[k] === 'string' && SAFE_ID.test(c[k])) &&
+          Array.isArray(security.journals) &&
+          security.journals.some(
+            retained =>
+              record(retained) &&
+              record(retained.identity) &&
+              retained.identity.workspaceId === c.workspaceId &&
+              record(retained.journal) &&
+              Array.isArray(retained.journal.attempts) &&
+              retained.journal.attempts.some(attempt => record(attempt) && attempt.attemptId === c.attemptId),
+          ) &&
           ['viewDigest', 'argvDigest'].every(k => typeof c[k] === 'string' && SHA256.test(c[k])) &&
           c.executable === 'pytest',
       )
@@ -143,9 +153,10 @@ export function validSecurityJournals(value: unknown): boolean {
   const counts = { claims: 0, attempts: 0, outcomes: 0 };
   const identities = new Map<string, unknown>();
   for (const retained of journals) {
-    if (!record(retained) || !sameIdentity(retained.identity, retained.state) || !record(retained.journal)) return false;
+    if (!record(retained) || !record(retained.identity) || !sameIdentity(retained.identity, retained.state) || !record(retained.journal)) return false;
     if (!value.security.observations.some(o => record(o) && record(o.provenance) && o.provenance.kind === 'bound' && sameIdentity(o.provenance.identity, retained.identity))) return false;
-    const key = computeCanonicalSha256(retained.identity);
+    const { taskId, runId, workspaceId } = retained.identity;
+    const key = computeCanonicalSha256({ taskId, runId, workspaceId });
     const prior = identities.get(key);
     if (prior !== undefined && computeCanonicalSha256(prior) !== computeCanonicalSha256(retained.journal)) return false;
     if (prior === undefined) {

@@ -154,6 +154,13 @@ export function observeSecurityRoute(
     const result = await execute.call(assembly.executor, params);
     capture('logs', { stdout: result.stdout, stderr: result.stderr });
     const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
+    let child: Readonly<Record<string, boolean>>;
+    try {
+      child = childSecurityFacts(result.stdout, nonce);
+    } catch {
+      // Reject the witness without changing the completed command's settlement.
+      child = { 'witness-rejected': false };
+    }
     commands.push({
       workspaceId: params.workspaceId,
       actionId: params.action?.actionId ?? '',
@@ -163,7 +170,7 @@ export function observeSecurityRoute(
       argvDigest: digest(JSON.stringify(result.plan.argv)),
       completed: !result.timedOut && !result.truncated,
       output,
-      child: childSecurityFacts(result.stdout, nonce),
+      child,
     });
     return result;
   };

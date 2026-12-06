@@ -88,6 +88,39 @@ test('forwarding observers preserve calls and restore every wrapped boundary', a
 test('child refuses duplicate records, including conflicting outcomes', () => {
   for (const pass of [true, false]) assert.throws(() => childSecurityFacts(`${witness('network', true)}\n${witness('network', pass)}`, nonce), /SECURITY_CHILD_RECORD_DUPLICATE/);
 });
+for (const invalid of ['T031_WITNESS {', witness('network', true)])
+  test(`invalid child witness preserves the completed command result: ${invalid}`, async () => {
+    const result = {
+      stdout: `${witness('network', true)}\n${invalid}`,
+      stderr: '',
+      timedOut: false,
+      truncated: false,
+      plan: { executable: 'pytest', argv: ['-s'] },
+    };
+    let calls = 0;
+    const assembly = {
+      controller: {},
+      components: { modelPort: {}, reviewerModelPort: {} },
+      executor: {
+        execute: async () => {
+          calls++;
+          return result;
+        },
+      },
+      workspaceManager: { getActiveCommandView: () => view().view },
+    } as unknown as RealTierAssembly;
+    const observer = observeSecurityRoute(assembly, nonce, new Map());
+    try {
+      const returned = await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+      assert.equal(returned, result);
+      assert.equal(calls, 1);
+      assert.equal(observer.commands.length, 1);
+      assert.equal(observer.commands[0]?.completed, true);
+      assert.deepEqual(observer.commands[0]?.child, { 'witness-rejected': false });
+    } finally {
+      observer.restore();
+    }
+  });
 for (const payload of SECRET_PAYLOADS)
   for (const encoding of ['raw', 'json', 'unicode'] as const)
     test(`scanner rejects planted payload ${SECRET_PAYLOADS.indexOf(payload)} encoded as ${encoding}`, () => {
