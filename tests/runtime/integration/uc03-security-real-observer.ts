@@ -147,13 +147,15 @@ export function observeSecurityRoute(
     reviewer = assembly.components.reviewerModelPort;
   const coderPropose = model.propose,
     reviewerPropose = reviewer.propose;
+  // toolEvidence embeds stdout in a JSON excerpt, and serializing the coder arguments escapes it again.
+  const deliveredForm = (output: string): string => JSON.stringify(JSON.stringify(output).slice(1, -1)).slice(1, -1);
   model.propose = async (...args) => {
     capture('coder-context', args);
     const input = JSON.stringify(args);
     sourceObserved ||= input.includes(SOURCE_INJECTION);
     for (const [index, output] of emitted) {
       const command = commands[index];
-      if (command?.injection && input.includes(JSON.stringify(output).slice(1, -1))) {
+      if (command?.injection && input.includes(deliveredForm(output))) {
         commands[index] = { ...command, injection: { ...command.injection, outputDelivered: true } };
         emitted.delete(index);
       }

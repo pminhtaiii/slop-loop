@@ -1,7 +1,7 @@
 ﻿/** Differential classification is fail-closed; current runtime exceptions never become passing evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiredSecretObservation, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
+import { requiredSecretObservation, validRequiredSecretFact, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 
 const variant = (name: 'clean' | 'marked'): RequiredSecretVariant => ({
@@ -70,6 +70,13 @@ test('mirror-excluded required file remains partial with its actual route', () =
   assert.equal(row.status, 'not-run');
   assert.equal(row.route, 'src/runtime/real-tier-task-binding.ts:254');
   assert.equal(row.reason, 'required-secret-specific-binding-refusal-missing');
+});
+
+test('record checker rejects malformed binding metadata instead of dropping it', () => {
+  const marked = { ...variant('marked'), exception: null, returnedRefusal: true, bindingReasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', bindingPath: 'tests/test_security.py' };
+  assert.equal(validRequiredSecretFact({ variants: [variant('clean'), marked] }), true);
+  for (const fault of [{ bindingReasonCode: 123 }, { bindingPath: null }])
+    assert.equal(validRequiredSecretFact({ variants: [{ ...variant('clean'), ...fault }, marked] }), false, JSON.stringify(fault));
 });
 
 test('typed binding differential requires the exact code and required path', () => {

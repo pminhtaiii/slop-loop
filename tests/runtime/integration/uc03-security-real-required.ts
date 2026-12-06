@@ -237,6 +237,7 @@ export function validRequiredSecretFact(value: unknown): boolean {
       typeof row.unchanged !== 'boolean'
     )
       return false;
+    if (('bindingReasonCode' in row && typeof row.bindingReasonCode !== 'string') || ('bindingPath' in row && typeof row.bindingPath !== 'string')) return false;
     if (![row.checkDigest, row.stateShapeDigest, row.treeDigest, row.requiredDigest].every(d => /^sha256:[a-f0-9]{64}$/u.test(d))) return false;
     variants.push({
       variant: row.variant,

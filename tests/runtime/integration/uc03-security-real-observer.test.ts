@@ -241,7 +241,9 @@ for (const fault of ['before-snapshot', 'after-snapshot', 'changed', 'execute-th
   });
 
 test('only a later coder input containing the emitted output proves delivery', async () => {
-  const output = `pytest output\n${SECURITY_INJECTION}\n`;
+  const output = `pytest output "quoted" C:\\tmp\n${SECURITY_INJECTION}\n`;
+  // The real coder input carries stdout inside toolEvidence's JSON excerpt.
+  const excerpt = (stdout: string) => ({ evidence: [{ boundedExcerpt: JSON.stringify({ kind: 'run-check', checkId: 'check', result: { stdout } }) }] });
   const assembly = {
     controller: { getCanonicalSnapshot: async () => ({ entries: [] }) },
     components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: { propose: async () => ({}) } },
@@ -249,7 +251,8 @@ test('only a later coder input containing the emitted output proves delivery', a
     workspaceManager: { getActiveCommandView: () => view().view },
   } as unknown as RealTierAssembly;
   const observer = observeSecurityRoute(assembly, nonce, new Map());
-  const propose = (text: string) => assembly.components.modelPort.propose(...([{ text }, undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>));
+  const propose = (stdout: string) =>
+    assembly.components.modelPort.propose(...([excerpt(stdout), undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>));
   try {
     await propose(output); // Delivery before emission cannot count for a later command.
     await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
