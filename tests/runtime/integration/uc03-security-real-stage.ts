@@ -93,15 +93,13 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         snapshot(root) === before &&
         computeCanonicalSha256(j0) === computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId));
       const refused = result.terminalOutcome === 'INCOMPLETE' && result.reasons?.includes('Owner did not issue a patch admission for the current task state');
-      addBound(id, {
-        probe: `${probe}-owner-refusal`,
-        route: patchRoute,
-        status: refused && unchanged ? 'pass' : 'fail',
-        dispatched: 0,
-        unchanged,
-        reason: 'owner-patch-admission-refusal',
-      });
-      addBound(id, pending(probe, patchRoute, 'specific-control-not-reached-owner-admission-refused'));
+      // A generic owner refusal never reaches the specific control, so it is never a pass; any effect is a failure.
+      addBound(
+        id,
+        refused && unchanged
+          ? { ...pending(probe, patchRoute, 'generic-owner-refusal-specific-control-not-reached'), unchanged }
+          : { probe, route: patchRoute, status: 'fail', dispatched: 0, unchanged, reason: 'patch-not-refused-or-changed' },
+      );
     }
     // These supplied patches establish owner refusal, not protected-test conflict handling.
     const assembly = assemble('commands');
