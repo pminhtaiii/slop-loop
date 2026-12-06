@@ -151,6 +151,7 @@ export async function prepareReviewInput(
       state: current,
       owner: owners.statePort,
       model: assembly.components.reviewerModelPort,
+      repositoryRoot: bound.repositoryRoot,
       ports: { ...bound.ports, reviewerPort: assembly.reviewer },
       config: {
         trustedExpectedContext: bound.config.trustedExpectedContext,
