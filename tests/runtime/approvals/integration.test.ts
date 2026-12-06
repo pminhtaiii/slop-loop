@@ -24,6 +24,10 @@ import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approv
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { runC03, runC04, runC05, runC06 } from '../support/uc05/real-c03-c05.ts';
+import { runC13, runC14PrePlan, runC16NonContainer } from '../support/uc05/real-c13-c16.ts';
+import { runC21, runC22, runC23 } from '../support/uc05/real-c21-c23.ts';
+import { realCatalog, verifyRealCatalog } from '../support/uc05/real-results.ts';
 
 function snapshot(port: DurableStatePortV02, taskId: string) {
   const head = journalSnapshotV02(port.getJournalSnapshot(taskId));
@@ -557,3 +561,27 @@ for (const role of ['repository', 'coder', 'reviewer'] as const)
       } else assert.ok(claim.claimId, 'the same production owner can admit a distinct runnable task');
     }
   });
+
+test('T020 real owners: C03-C06, C13-C14(pre-plan), C16(non-container), C21-C23 pass 59 real vectors against realCatalog', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'uc05-real-owners-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const observations = [
+    ...(await runC03(root)),
+    ...(await runC04(root)),
+    ...(await runC05(root)),
+    ...(await runC06(root)),
+    ...(await runC13(root)),
+    ...(await runC14PrePlan(root)),
+    ...(await runC16NonContainer(root)),
+    ...(await runC21(root)),
+    ...(await runC22(root)),
+    ...(await runC23(root)),
+  ];
+  assert.equal(observations.length, 59);
+  const catalog = realCatalog(observations);
+  assert.equal(catalog.passed, 59);
+  assert.equal(catalog.failed, 0);
+  assert.equal(catalog.notRun, 45);
+  assert.equal(catalog.fullAcceptance, false);
+  verifyRealCatalog(observations);
+});
