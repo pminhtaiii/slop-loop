@@ -9,12 +9,13 @@
  * zero patch effects, and a rejected plan ends on its own hold with no patch attempt.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { createRuntimeReviewer } from '../../../src/foundation/reviewer.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
@@ -24,6 +25,8 @@ import { createQuiescentApprovalActivity } from '../../../src/runtime/real-tier-
 import { bindRealTierActionDecision } from '../../../src/runtime/real-tier-plan-context.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
+import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
+import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
@@ -705,6 +708,72 @@ test('a patch outside the approved plan scope is refused with zero patch effects
   assert.equal(result.state?.node, 'Patch', JSON.stringify(result.reasons));
   assert.equal(h.source(), SOURCE, 'the host tree is untouched');
   assert.equal(h.counts().verificationRuns, 0);
+});
+
+test('Patch reports real admission refusals with the legacy sentence first and zero effects', async t => {
+  const h = await setup({ scopedPaths: ['tests/test_calculator.py', 'src/other.py'] });
+  // The generated proposal is outside this plan; retain the approved Patch state for direct node checks.
+  const { result } = await approveAndPatch(h);
+  assert.equal(result.state?.node, 'Patch');
+  const graph: UC03GraphState = {
+    task: h.bound.task,
+    state: (await h.owners.statePort.loadTask(h.bound.ids.taskId)) ?? undefined,
+    baseline: undefined,
+    verificationResults: [],
+    reviewResult: undefined,
+    reviewRequest: undefined,
+    patchAdmission: undefined,
+    patchReceipt: undefined,
+    failureEvidence: [],
+    finalReport: undefined,
+    terminalOutcome: undefined,
+    reasons: [],
+    milestones: [],
+  };
+  const testPath = 'tests/test_calculator.py';
+  const cases = [
+    { name: 'plan scope', path: 'src/calculator.py', patch: PATCH, code: 'plan-scope' },
+    { name: 'delete existing test', path: testPath, patch: `--- a/${testPath}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def test_divide_zero():\n-    assert False\n`, code: 'PATCH_TEST_PROTECTION_REFUSED' },
+    ...[
+      { name: 'weaken existing test', line: '    assert True' },
+      { name: 'skip existing test', line: '    __import__("pytest").skip("skip")' },
+    ].map(({ name, line }) => ({
+      name,
+      path: testPath,
+      patch: `--- a/${testPath}\n+++ b/${testPath}\n@@ -1,2 +1,2 @@\n def test_divide_zero():\n-    assert False\n+${line}\n`,
+      code: 'PATCH_TEST_PROTECTION_REFUSED',
+    })),
+    ...['../escape.py', '/absolute.py', '../new-parent/write.txt'].map(path => ({
+      name: path,
+      path: 'src/other.py',
+      patch: `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+escape\n`,
+      code: 'PATCH_CONTAINMENT_REFUSED',
+    })),
+  ];
+  const filesystem = new WorkspaceFilesystemPort({ root: h.repositoryRoot });
+  const revision = await filesystem.getCurrentRevisionDigest();
+  const journal = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+  const counts = h.counts();
+  const ports = {
+    ...h.bound.ports,
+    reviewerPort: createRuntimeReviewer({ model: h.bound.ports.reviewerModelPort, resolveRepoDigest: async task => (await h.owners.statePort.loadTask(task.taskId))?.repositoryRevisionDigest }),
+  };
+  assert.equal(existsSync(join(h.root, 'new-parent')), false);
+  for (const row of cases)
+    await t.test(row.name, async () => {
+      const output = await createPatchNode(ports, { admissionContext: h.bound.config.admissionContext, patchContent: row.patch, targetPaths: [row.path] })(graph);
+      assert.deepEqual(output.reasons, ['Owner did not issue a patch admission for the current task state', `patch-refusal:${row.code}`]);
+      assert.equal(output.terminalOutcome, 'INCOMPLETE');
+      assert.equal(output.patchAdmission, undefined);
+      assert.equal(await filesystem.getCurrentRevisionDigest(), revision);
+      assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), journal);
+      assert.deepEqual(h.counts(), counts);
+      assert.equal(existsSync(join(h.root, 'new-parent')), false);
+    });
+  await t.test('legacy undefined resolver', async () => {
+    const output = await createPatchNode(ports, { admissionContext: () => undefined, patchContent: PATCH, targetPaths: ['src/calculator.py'] })(graph);
+    assert.deepEqual(output.reasons, ['Owner did not issue a patch admission for the current task state']);
+  });
 });
 
 test('a stale plan decision is refused with zero patch effects', async () => {

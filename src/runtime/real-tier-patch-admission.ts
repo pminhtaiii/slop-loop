@@ -16,7 +16,7 @@ import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
 import { realTierApprovalProfile, type RealTierBoundOwners } from './real-tier-owners.ts';
-import { inspectAdmittedPatch } from './real-tier-patch-receiver.ts';
+import { inspectAdmittedPatch, PatchInspectionRefusal } from './real-tier-patch-receiver.ts';
 import { admitPatchDecision, repositoryActionDecision } from './real-tier-patch-gate.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
@@ -50,16 +50,20 @@ export async function patchAdmission(
   request: PatchAdmissionRequest,
 ): Promise<UC03RepositoryAdmission | UC03PatchPending | undefined> {
   const port = owners.statePort;
+  const refuse = (code: string): undefined => {
+    request.reportRefusal?.(code);
+    return undefined;
+  };
   const { state, patchContent, targetPaths } = request;
-  if (computeCanonicalSha256(request.task) !== computeCanonicalSha256(task) || state.taskId !== task.taskId || (state.node !== 'Patch' && state.node !== 'Repair')) return undefined;
+  if (computeCanonicalSha256(request.task) !== computeCanonicalSha256(task) || state.taskId !== task.taskId || (state.node !== 'Patch' && state.node !== 'Repair')) return refuse('task-state-invalid');
   const plan = state.plan;
   const decisionRef = plan?.decisionRef;
   const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
-  if (!plan || !decisionRef || !planBindingDigest) return undefined;
+  if (!plan || !decisionRef || !planBindingDigest) return refuse('plan-not-approved');
   // The plan decision must still be the owner's recorded human approval, not merely a plan field: a
   // superseded authority generation leaves the recorded approval stale, and this refuses it.
   const owner = await currentAuthority(port, state);
-  if (!owner) return undefined;
+  if (!owner) return refuse('owner-unavailable');
   const recordedContext = {
     purpose: 'historical-patch' as const,
     expectedIssuerKeyRef: owner.policyIdentity.issuerKeyRef,
@@ -87,29 +91,38 @@ export async function patchAdmission(
     },
   };
   const recorded = await port.planDecisionIsApproved(decisionRef, recordedContext);
-  if (!recorded) return undefined;
+  if (!recorded) return refuse('plan-not-approved');
   // A patch may write only the paths its approved plan scoped, and only a fresh, ordered path set.
   const scoped = new Set(plan.scopedChanges);
   const targets = [...targetPaths];
-  if (targets.length === 0 || new Set(targets).size !== targets.length || targets.some(path => !scoped.has(path))) return undefined;
+  if (targets.length === 0 || new Set(targets).size !== targets.length) return refuse('path-set-invalid');
+  if (targets.some(path => !scoped.has(path))) return refuse('plan-scope');
   const ownerIdentity = owner.policyIdentity;
   const actionId = request.actionId ?? `patch-${computeCanonicalSha256([state.taskId, state.stateVersion, planBindingDigest]).slice('sha256:'.length, 'sha256:'.length + 24)}`;
   const action = { actionId, kind: 'apply_patch' as const, patchContent, targetPaths: targets, baseRevisionDigest: state.repositoryRevisionDigest };
   const bounds = executionProfileOf(task, assembly.profile.image.label, state).patchBounds;
-  if (
-    Buffer.byteLength(patchContent, 'utf8') > bounds.maxPatchBytes ||
-    targets.length > bounds.maxChangedPaths ||
-    (await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest
-  )
-    return undefined;
+  if (Buffer.byteLength(patchContent, 'utf8') > bounds.maxPatchBytes || targets.length > bounds.maxChangedPaths) return refuse('patch-bounds');
+  if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return refuse('revision-drift');
   let measured;
   try {
     measured = await inspectAdmittedPatch(filesystem, action, task.limits.maxOutputBytes);
-  } catch {
+  } catch (error) {
     // A malformed, unsupported or forbidden physical patch is a refusal, never a prompt.
-    return undefined;
+    if (error instanceof PatchInspectionRefusal) return refuse(error.refusalCode);
+    const code = error instanceof Error ? error.message.split(':', 1)[0] : undefined;
+    const knownCodes = [
+      'PATCH_UNPARSEABLE',
+      'PATCH_DELETION_REFUSED',
+      'PATCH_PATH_REFUSED',
+      'PATCH_TEST_PROTECTION_REFUSED',
+      'PATCH_CONTAINMENT_REFUSED',
+      'PATCH_CONTEXT_MISMATCH',
+      'FILE_TOO_LARGE',
+      'WORKSPACE_ESCAPE',
+    ];
+    return refuse(code !== undefined && knownCodes.includes(code) ? code : 'patch-inspection-failed');
   }
-  if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return undefined;
+  if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return refuse('revision-drift');
   const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
   const binding = {
     decisionId: decisionRef,
@@ -172,9 +185,13 @@ export async function patchAdmission(
     testPath: null,
     checkId: null,
   };
-  const result = await admitPatchDecision(owners, request, action, facts);
+  // The reporting callback is local to this attempt; retained approval requests must stay cloneable.
+  const retainedRequest = { ...request };
+  delete retainedRequest.reportRefusal;
+  const result = await admitPatchDecision(owners, retainedRequest, action, facts);
   if ('outcome' in result) return result;
-  if (result.evaluation.result === 'FORBIDDEN' || computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return undefined;
+  if (result.evaluation.result === 'FORBIDDEN') return refuse('policy-forbidden');
+  if (computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return refuse('authority-drift');
   const receipt = result.evaluation;
   const actionDecision = result.decision === undefined ? undefined : repositoryActionDecision(result.decision);
   const evaluationBody = {

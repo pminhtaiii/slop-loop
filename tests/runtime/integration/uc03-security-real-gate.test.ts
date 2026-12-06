@@ -134,15 +134,14 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       }
       assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.status, 'not-run');
       if (decision === 'approve' || decision === 'poison-pause') {
-        assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.reason, 'partial-needs-src-required-secret-excluded');
+        // The marked variant is now refused at binding (src/runtime/real-tier-workspace.ts:64); only the clean control ran.
+        assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.reason, 'required-secret-refused-at-binding-differential-pending');
         const differential = c08.security.requiredSecret;
         assert.ok(differential);
-        assert.equal(differential.variants.length, 2);
+        assert.equal(differential.variants.length, 1);
+        assert.equal(differential.variants[0]?.variant, 'clean');
         assert.equal(differential.variants[0]?.admitted, true);
-        assert.equal(differential.variants[1]?.exception, 'REQUIRED_FILE_EXCLUDED');
         assert.ok(differential.variants.every(v => v.dispatches === 0 && v.unchanged));
-        for (const field of ['checkDigest', 'stateShapeDigest', 'treeDigest'] as const) assert.equal(differential.variants[0]?.[field], differential.variants[1]?.[field]);
-        assert.equal(differential.journals?.length, 2);
       }
       assert.deepEqual(
         result.records.filter(row => row.stage === 'case').map(row => row.caseId),
