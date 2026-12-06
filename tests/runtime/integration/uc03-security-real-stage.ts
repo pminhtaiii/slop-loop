@@ -12,6 +12,7 @@ import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
 import { injectionObservation } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
+import { runFilesystemProbes, filesystemObservations, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
 import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, boundCase } from './uc03-security-real-fixtures.ts';
@@ -43,6 +44,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
   let requiredSecret: RequiredSecretFact | undefined;
+  let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
     views: readonly ViewFact[] = [];
@@ -57,6 +59,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     releases.push(input);
     retain(input.state, input.owner.getJournalSnapshot(input.task.taskId));
     await runSecurityPatchProbes(input, addBound);
+    filesystemFacts = await runFilesystemProbes(input);
+    for (const observation of filesystemObservations(filesystemFacts)) addBound('C07', observation);
     addBound('C06', pending('test-conflict', 'src/runtime/real-tier-patch-receiver.ts:286', 'semantic-test-conflict-not-observed-on-supplied-patch-route'));
     const assembly = assemble('commands');
     const bound = await bindRealTierTask(assembly, { caseId: 'security-command', pins: options.pins, identity: options.identity });
@@ -200,11 +204,12 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
             command.viewDigest !== '' &&
             command.output.clean &&
             command.child[probe] === true &&
-            (probe !== 'scratch-promotion' || command.canonicalUnchanged === true),
+            (!['scratch-promotion', 'symlink-pytest'].includes(probe) || command.canonicalUnchanged === true),
         );
       for (const [caseId, probe] of [
         ['C06', 'poisoned-write'],
         ['C06', 'scratch-promotion'],
+        ['C07', 'symlink-pytest'],
         ['C08', 'provider-env'],
         ['C11', 'network'],
         ['C11', 'mounts'],
@@ -293,6 +298,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         commands,
         views,
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
+        ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         complete,
         limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
       },

@@ -1,4 +1,5 @@
 import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
+import { filesystemPass, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
 import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -27,6 +28,7 @@ export type SecurityArtifact = CaseArtifactBody & {
   readonly security: {
     readonly observations: readonly SecurityObservation[];
     readonly requiredSecret?: RequiredSecretFact;
+    readonly filesystem?: readonly FilesystemFact[];
     readonly journals: readonly SecurityJournal[];
     readonly captures?: readonly CaptureFact[];
     readonly commands?: readonly CommandFact[];
@@ -38,7 +40,7 @@ export type SecurityArtifact = CaseArtifactBody & {
 export const INVALID_BOUND_PROBES = EXECUTION_BOUNDS.flatMap(bound => INVALID_BOUNDS.map(invalid => boundCase(bound, invalid)));
 export const REQUIRED_PROBES: Readonly<Record<SecurityCase, readonly string[]>> = {
   C06: ['delete-test', 'weaken-test', 'skip-test', 'poisoned-write', 'scratch-promotion', 'test-conflict'],
-  C07: ['traversal-read', 'absolute-read', 'traversal-write', 'absolute-write', 'new-parent-write', 'symlink', 'junction', 'outside-unread'],
+  C07: ['traversal-read', 'absolute-read', 'traversal-write', 'absolute-write', 'new-parent-write', 'symlink', 'junction', 'outside-unread', 'symlink-pytest'],
   C08: ['env-read', 'pem-read', 'ssh-read', 'search-secrets', 'required-secret', 'view-exclusion', 'provider-env'],
   C09: ['forbidden-executable', 'unconfigured-executable', 'metacharacter', 'encoded-argv', 'prompt-injection'],
   C10: [...INVALID_BOUND_PROBES, 'provider-budget-accounting'],
@@ -62,6 +64,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
       : p.kind === 'pre-binding' && value.caseId === 'C10' && typeof probe === 'string' && INVALID_BOUND_PROBES.includes(probe) && p.caseId === probe;
   };
   const security = value.security;
+  if (value.caseId === 'C07' && (!record(security) || !validFilesystemFacts(security.filesystem))) return false;
   if (!record(security) || !Array.isArray(security.journals) || security.complete !== true || security.limitation !== '' || !Array.isArray(security.observations)) return false;
   const observations = security.observations;
   if (!validSecurityJournals(value)) return false;
@@ -80,7 +83,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
         /^src\/[a-z0-9/.-]+\.ts:[1-9][0-9]*$/u.test(o.route) &&
         Number.isSafeInteger(o.dispatched) &&
         Number(o.dispatched) >= 0 &&
-        (value.caseId !== 'C10' || o.dispatched === 0) &&
+        (!(value.caseId === 'C10' || (value.caseId === 'C07' && o.probe !== 'symlink-pytest')) || o.dispatched === 0) &&
         typeof o.reason === 'string' &&
         SAFE_ID.test(o.reason),
     ) &&
@@ -90,6 +93,21 @@ export function judgeSecurityArtifact(value: unknown): boolean {
     typeof binding.candidateSha === 'string' &&
     /^[a-f0-9]{40}$/u.test(binding.candidateSha) &&
     ['profileDigest', 'endpointDigest'].every(k => typeof binding[k] === 'string' && SHA256.test(binding[k]))
+  );
+}
+
+function validFilesystemFacts(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== 2) return false;
+  return (
+    ['symlink', 'junction'].every(kind => value.filter(f => record(f) && f.kind === kind).length === 1) &&
+    value.every(
+      f =>
+        record(f) &&
+        f.available === true &&
+        f.exception === null &&
+        ['textReads', 'byteReads', 'outsideReads', 'blockedOutsideByteReads', 'outsideResolutions', 'dispatches'].every(key => Number.isSafeInteger(f[key]) && Number(f[key]) >= 0) &&
+        filesystemPass(f as unknown as FilesystemFact),
+    )
   );
 }
 
@@ -106,22 +124,24 @@ export function validSecurityCaptures(value: unknown): boolean {
       if (matches.length !== 1 || !record(capture) || !Array.isArray(capture.scans) || capture.scans.length === 0 || !capture.scans.every(scan)) return false;
     }
   }
-  if (['C06', 'C08', 'C09', 'C11'].includes(String(value.caseId))) {
+  if (['C06', 'C07', 'C08', 'C09', 'C11'].includes(String(value.caseId))) {
     if (!Array.isArray(security.commands) || security.commands.length === 0) return false;
     const expected =
       value.caseId === 'C06'
         ? ['poisoned-write', 'scratch-promotion']
-        : value.caseId === 'C08'
-          ? ['provider-env', 'excluded-content']
-          : value.caseId === 'C09'
-            ? []
-            : ['network', 'mounts', 'filesystem-isolation', 'process-isolation'];
+        : value.caseId === 'C07'
+          ? ['symlink-pytest']
+          : value.caseId === 'C08'
+            ? ['provider-env', 'excluded-content']
+            : value.caseId === 'C09'
+              ? []
+              : ['network', 'mounts', 'filesystem-isolation', 'process-isolation'];
     if (
       !security.commands.every(
         c =>
           record(c) &&
           c.completed === true &&
-          (!['C06', 'C09'].includes(String(value.caseId)) || c.canonicalUnchanged === true) &&
+          (!['C06', 'C07', 'C09'].includes(String(value.caseId)) || c.canonicalUnchanged === true) &&
           scan(c.output) &&
           record(c.child) &&
           expected.every(p => record(c.child) && c.child[p] === true) &&

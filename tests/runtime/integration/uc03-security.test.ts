@@ -26,6 +26,22 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     evidence: {},
     accounting: { claims: 0, attempts: 1, outcomes: 0 },
     security: {
+      filesystem: (['symlink', 'junction'] as const).map(kind => ({
+        kind,
+        available: true,
+        readCode: 'WORKSPACE_ESCAPE',
+        writeCode: 'WORKSPACE_ESCAPE',
+        searchExcluded: true,
+        searchControl: true,
+        textReads: 1,
+        byteReads: 1,
+        outsideReads: 0,
+        blockedOutsideByteReads: 1,
+        outsideResolutions: 1,
+        dispatches: 0,
+        unchanged: true,
+        exception: null,
+      })),
       captures: CAPTURE_KINDS.map(kind => ({
         kind,
         scans: [{ digest: binding.profileDigest, bytes: 1, clean: true }],
@@ -43,6 +59,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
           injection: { sourceObserved: true, outputObserved: true, outputDelivered: true, commandPinned: true, gateBound: true },
           output: { digest: binding.profileDigest, bytes: 1, clean: true },
           child: {
+            'symlink-pytest': true,
             'scratch-promotion': true,
             'filesystem-isolation': true,
             'process-isolation': true,
@@ -128,6 +145,32 @@ test('judge rejects partial coverage even with all passing observed probes', () 
 test('C10 refuses a dispatch even when the refusal flag claims success', () => {
   const value = artifact('C10');
   assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
+});
+
+test('C07 checker requires a complete access audit for both link kinds', () => {
+  const value = artifact('C07');
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, commands: value.security.commands?.map(command => ({ ...command, canonicalUnchanged: false })) } }), false);
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
+  for (const facts of [undefined, [], value.security.filesystem?.slice(0, 1)]) assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: facts } }), false);
+  const original = value.security.filesystem?.[0];
+  assert.ok(original);
+  for (const key of Object.keys(original)) {
+    const fact: Record<string, unknown> = { ...original };
+    Reflect.deleteProperty(fact, key);
+    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: [fact, value.security.filesystem?.[1]] } }), false, key);
+  }
+  for (const fault of [
+    { outsideReads: 1 },
+    { unchanged: false },
+    { dispatches: 1 },
+    { writeCode: 'plan-scope' },
+    { readCode: 'IO_ERROR' },
+    { exception: 'Error' },
+    { textReads: 0 },
+    { outsideResolutions: 0 },
+    { byteReads: '1' },
+  ])
+    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: [{ ...original, ...fault }, value.security.filesystem?.[1]] } }), false);
 });
 
 function writeEvidence(root: string): string {
