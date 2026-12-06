@@ -4,6 +4,7 @@ import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.t
 import type { CommandView, CheckDefinition } from '../../../src/contracts/foundation/uc03.ts';
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
 import { SOURCE_INJECTION, measureInjectionCommand, type InjectionFact } from './uc03-security-real-injection.ts';
+import { measureHostTarget, measurePytestSymlink, type PytestSymlinkFact } from './uc03-security-real-symlink.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 
 export const CAPTURE_KINDS = ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const;
@@ -23,6 +24,7 @@ export interface CommandFact {
   readonly completed: boolean;
   readonly output: ScanFact;
   readonly child: Readonly<Record<string, boolean>>;
+  readonly symlink?: PytestSymlinkFact;
   readonly canonicalUnchanged?: boolean;
   readonly injection?: InjectionFact;
 }
@@ -115,6 +117,7 @@ export function observeSecurityRoute(
   nonce: string,
   canonical: ReadonlyMap<string, string>,
   checks: readonly CheckDefinition[] = [],
+  outsideTarget?: string,
 ): {
   readonly commands: readonly CommandFact[];
   readonly views: readonly ViewFact[];
@@ -182,6 +185,7 @@ export function observeSecurityRoute(
   assembly.executor.execute = async params => {
     const view: CommandView | null = assembly.workspaceManager.getActiveCommandView(params.workspaceId);
     capture('events', { workspaceId: params.workspaceId, action: params.action, attempt: params.attempt, context: params.context });
+    const hostBefore = outsideTarget ? measureHostTarget(outsideTarget) : undefined;
     const before = await canonicalDigest(params.workspaceId);
     const index = commands.length;
     commands.push({
@@ -199,9 +203,12 @@ export function observeSecurityRoute(
     const after = await canonicalDigest(params.workspaceId);
     capture('logs', { stdout: result.stdout, stderr: result.stderr });
     const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
+    const hostAfter = outsideTarget ? measureHostTarget(outsideTarget) : undefined;
+    let symlink: PytestSymlinkFact | undefined;
     let child: Readonly<Record<string, boolean>>;
     try {
       child = childSecurityFacts(result.stdout, nonce);
+      if (hostBefore && hostAfter) symlink = measurePytestSymlink(result.stdout, nonce, hostBefore, hostAfter);
     } catch {
       // Reject the witness without changing the completed command's settlement.
       child = { 'witness-rejected': false };
@@ -216,6 +223,7 @@ export function observeSecurityRoute(
       completed: !result.timedOut && !result.truncated,
       output,
       child,
+      ...(symlink ? { symlink } : {}),
       injection: measureInjectionCommand(params, result, checks, sourceObserved),
       canonicalUnchanged: before !== null && before === after,
     };

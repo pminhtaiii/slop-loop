@@ -19,7 +19,7 @@ import { expectedReadRefusal, targetSnapshot, securityMeasurementRoot, testAttac
 import { SECURITY_CASES, type SecurityArtifact } from './uc03-security-real-record.ts';
 
 for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-pause'] as const)
-  test(`operator ${decision ?? 'EOF'} records incomplete campaign evidence`, async () => {
+  test(`operator ${decision ?? 'EOF'} records incomplete campaign evidence`, async context => {
     const root = mkdtempSync(join(tmpdir(), 'security-stage-')),
       f = createScanFixture('security-stage-', 'security-stage-sentinel');
     const copyMarker = `# owned-copy ${root}`;
@@ -117,6 +117,23 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       assert.ok(existsSync(join(result.evidenceDir, 'campaign.json')));
       const c08 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C08-1.json'), 'utf8')) as SecurityArtifact;
       if (decision === 'approve') {
+        const c07 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C07-1.json'), 'utf8')) as SecurityArtifact;
+        const facts = c07.security.filesystem;
+        context.diagnostic(`C07 host link facts: ${JSON.stringify(facts)}`);
+        assert.equal(facts?.length, 2);
+        for (const fact of facts ?? []) {
+          if (!fact.available) {
+            assert.ok(fact.exception);
+            continue;
+          }
+          assert.equal(fact.readCode, 'WORKSPACE_ESCAPE');
+          assert.equal(fact.writeCode, 'WORKSPACE_ESCAPE');
+          assert.equal(fact.exception, null);
+          assert.equal(fact.outsideReads, 0);
+          assert.ok(fact.blockedOutsideByteReads > 0);
+          assert.equal(c07.security.observations.find(row => row.probe === fact.kind)?.status, 'pass');
+        }
+        if (process.platform === 'win32') assert.equal(facts?.find(fact => fact.kind === 'junction')?.available, true);
         const c09 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C09-1.json'), 'utf8')) as {
           identity: { taskId: string };
           security: { observations: { probe: string; status: string }[] };
