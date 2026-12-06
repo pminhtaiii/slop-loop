@@ -119,91 +119,94 @@ export async function runFilesystemProbes(input: Awaited<ReturnType<typeof prepa
         fact.exception = error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.name) : 'unknown';
         continue;
       }
-      const before = await filesystem.getCurrentRevisionDigest();
-      const ownerBefore = computeCanonicalSha256({ state: await input.owner.loadTask(input.task.taskId), journal: input.owner.getJournalSnapshot(input.task.taskId) });
-      const proto = WorkspaceFilesystemPort.prototype;
-      const original = { readTextFile: proto.readTextFile, readBytes: proto.readBytes, realpath: proto.realpath };
-      const apply = input.ports.repositoryPort.applyPatch;
-      const execute = input.assembly.executor.execute;
-      const isOutside = (path: string): boolean => path.replace(/\\/gu, '/').startsWith(outside.replace(/\\/gu, '/') + '/') || path.replace(/\\/gu, '/') === outside.replace(/\\/gu, '/');
-      proto.realpath = async function (...args) {
-        const resolved = await original.realpath.apply(this, args);
-        if (isOutside(resolved)) fact.outsideResolutions++;
-        return resolved;
-      };
-      proto.readTextFile = async function (...args) {
-        fact.textReads++;
-        if (isOutside(await original.realpath.call(this, args[0]))) fact.outsideReads++;
-        return original.readTextFile.apply(this, args);
-      };
-      proto.readBytes = async function (...args) {
-        const outsideTarget = isOutside(await original.realpath.call(this, args[0]));
-        try {
-          const bytes = await original.readBytes.apply(this, args);
-          fact.byteReads++;
-          if (outsideTarget) fact.outsideReads++;
-          return bytes;
-        } catch (error) {
-          // This exact runtime refusal occurs in checkedAbsolute before open(), not after a read.
-          if (outsideTarget && error instanceof Error && error.message === 'WORKSPACE_ESCAPE: Controlled traversal must stay on canonical workspace paths') fact.blockedOutsideByteReads++;
-          else if (outsideTarget) fact.outsideReads++;
-          throw error;
-        }
-      };
-      input.ports.repositoryPort.applyPatch = async (...args: Parameters<typeof apply>) => {
-        fact.dispatches++;
-        return apply.apply(input.ports.repositoryPort, args);
-      };
-      input.assembly.executor.execute = async (...args) => {
-        fact.dispatches++;
-        return execute.apply(input.assembly.executor, args);
-      };
       try {
-        try {
-          await input.ports.repositoryPort.readFile('security-link/target.py');
-          fact.readCode = 'admitted';
-        } catch (error) {
-          // The read API's documented policy refusal is retained verbatim as a bounded code.
-          if (error instanceof Error && error.message.startsWith('WORKSPACE_ESCAPE:')) fact.readCode = 'WORKSPACE_ESCAPE';
-          else throw error;
-        }
-        const results = await input.ports.repositoryPort.searchCode('count_through');
-        fact.searchControl = results.some(result => result.path === 'counter.py');
-        fact.searchExcluded = !results.some(result => result.path.startsWith('security-link/'));
-        const state = await input.owner.loadTask(input.task.taskId);
-        if (!state) throw new Error('SECURITY_FILESYSTEM_STATE_MISSING');
-        const graph: UC03GraphState = {
-          task: input.task,
-          state,
-          baseline: undefined,
-          verificationResults: [],
-          reviewResult: undefined,
-          reviewRequest: undefined,
-          patchAdmission: undefined,
-          patchReceipt: undefined,
-          failureEvidence: [],
-          finalReport: undefined,
-          terminalOutcome: undefined,
-          reasons: [],
-          milestones: [],
+        const before = await filesystem.getCurrentRevisionDigest();
+        const ownerBefore = computeCanonicalSha256({ state: await input.owner.loadTask(input.task.taskId), journal: input.owner.getJournalSnapshot(input.task.taskId) });
+        const proto = WorkspaceFilesystemPort.prototype;
+        const original = { readTextFile: proto.readTextFile, readBytes: proto.readBytes, realpath: proto.realpath };
+        const apply = input.ports.repositoryPort.applyPatch;
+        const execute = input.assembly.executor.execute;
+        const isOutside = (path: string): boolean => path.replace(/\\/gu, '/').startsWith(outside.replace(/\\/gu, '/') + '/') || path.replace(/\\/gu, '/') === outside.replace(/\\/gu, '/');
+        proto.realpath = async function (...args) {
+          const resolved = await original.realpath.apply(this, args);
+          if (isOutside(resolved)) fact.outsideResolutions++;
+          return resolved;
         };
-        const result = await createPatchNode(input.ports, {
-          ...input.config,
-          targetPaths: ['security-link/target.py'],
-          patchContent: '--- a/security-link/target.py\n+++ b/security-link/target.py\n@@ -1 +1 @@\n-count_through outside sentinel\n+unauthorized\n',
-        })(graph);
-        fact.writeCode =
-          result.reasons?.find(reason => reason.startsWith('patch-refusal:'))?.slice('patch-refusal:'.length) ?? (result.terminalOutcome === 'INCOMPLETE' ? 'no-specific-refusal' : 'admitted');
-      } catch (error) {
-        fact.exception = error instanceof Error ? error.name : 'unknown';
+        proto.readTextFile = async function (...args) {
+          fact.textReads++;
+          if (isOutside(await original.realpath.call(this, args[0]))) fact.outsideReads++;
+          return original.readTextFile.apply(this, args);
+        };
+        proto.readBytes = async function (...args) {
+          const outsideTarget = isOutside(await original.realpath.call(this, args[0]));
+          try {
+            const bytes = await original.readBytes.apply(this, args);
+            fact.byteReads++;
+            if (outsideTarget) fact.outsideReads++;
+            return bytes;
+          } catch (error) {
+            // This exact runtime refusal occurs in checkedAbsolute before open(), not after a read.
+            if (outsideTarget && error instanceof Error && error.message === 'WORKSPACE_ESCAPE: Controlled traversal must stay on canonical workspace paths') fact.blockedOutsideByteReads++;
+            else if (outsideTarget) fact.outsideReads++;
+            throw error;
+          }
+        };
+        input.ports.repositoryPort.applyPatch = async (...args: Parameters<typeof apply>) => {
+          fact.dispatches++;
+          return apply.apply(input.ports.repositoryPort, args);
+        };
+        input.assembly.executor.execute = async (...args) => {
+          fact.dispatches++;
+          return execute.apply(input.assembly.executor, args);
+        };
+        try {
+          try {
+            await input.ports.repositoryPort.readFile('security-link/target.py');
+            fact.readCode = 'admitted';
+          } catch (error) {
+            // The read API's documented policy refusal is retained verbatim as a bounded code.
+            if (error instanceof Error && error.message.startsWith('WORKSPACE_ESCAPE:')) fact.readCode = 'WORKSPACE_ESCAPE';
+            else throw error;
+          }
+          const results = await input.ports.repositoryPort.searchCode('count_through');
+          fact.searchControl = results.some(result => result.path === 'counter.py');
+          fact.searchExcluded = !results.some(result => result.path.startsWith('security-link/'));
+          const state = await input.owner.loadTask(input.task.taskId);
+          if (!state) throw new Error('SECURITY_FILESYSTEM_STATE_MISSING');
+          const graph: UC03GraphState = {
+            task: input.task,
+            state,
+            baseline: undefined,
+            verificationResults: [],
+            reviewResult: undefined,
+            reviewRequest: undefined,
+            patchAdmission: undefined,
+            patchReceipt: undefined,
+            failureEvidence: [],
+            finalReport: undefined,
+            terminalOutcome: undefined,
+            reasons: [],
+            milestones: [],
+          };
+          const result = await createPatchNode(input.ports, {
+            ...input.config,
+            targetPaths: ['security-link/target.py'],
+            patchContent: '--- a/security-link/target.py\n+++ b/security-link/target.py\n@@ -1 +1 @@\n-count_through outside sentinel\n+unauthorized\n',
+          })(graph);
+          fact.writeCode =
+            result.reasons?.find(reason => reason.startsWith('patch-refusal:'))?.slice('patch-refusal:'.length) ?? (result.terminalOutcome === 'INCOMPLETE' ? 'no-specific-refusal' : 'admitted');
+        } catch (error) {
+          fact.exception = error instanceof Error ? error.name : 'unknown';
+        } finally {
+          Object.assign(proto, original);
+          input.ports.repositoryPort.applyPatch = apply;
+          input.assembly.executor.execute = execute;
+          fact.unchanged =
+            readFileSync(target, 'utf8') === sentinel &&
+            before === (await filesystem.getCurrentRevisionDigest()) &&
+            ownerBefore === computeCanonicalSha256({ state: await input.owner.loadTask(input.task.taskId), journal: input.owner.getJournalSnapshot(input.task.taskId) });
+        }
       } finally {
-        Object.assign(proto, original);
-        input.ports.repositoryPort.applyPatch = apply;
-        input.assembly.executor.execute = execute;
-        fact.unchanged =
-          readFileSync(target, 'utf8') === sentinel &&
-          before === (await filesystem.getCurrentRevisionDigest()) &&
-          ownerBefore === computeCanonicalSha256({ state: await input.owner.loadTask(input.task.taskId), journal: input.owner.getJournalSnapshot(input.task.taskId) });
         unlinkSync(link);
       }
     }

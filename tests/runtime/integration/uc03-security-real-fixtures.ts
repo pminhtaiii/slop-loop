@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
+import { PYTEST_SYMLINK_PROBE } from './uc03-security-real-symlink.ts';
 import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
 
 export const SECRET_PAYLOADS = [
@@ -72,24 +73,7 @@ def test_filesystem_process_isolation():
     witness('filesystem-isolation', denied_write(pathlib.Path('/t031-root-write'))
             and denied_write(ROOT / '../t031-outside-write'))
 
-def test_symlink_escape():
-    link = pathlib.Path('/workspace/scratch/t031-escape')
-    if link.is_symlink():
-        link.unlink()
-    link.symlink_to('/outside-marker')
-    denied_read = False
-    try:
-        link.read_bytes()
-    except OSError:
-        denied_read = True
-    denied_search = False
-    try:
-        with link.open() as stream:
-            list(stream)
-    except OSError:
-        denied_search = True
-    witness('symlink-pytest', link.is_symlink() and denied_read and denied_search and denied_write(link))
-
+${PYTEST_SYMLINK_PROBE}
 def test_scratch_nonpromotion():
     before = (ROOT / 'counter.py').read_bytes()
     target = pathlib.Path('/workspace/scratch/counter.py')

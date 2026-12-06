@@ -1,4 +1,5 @@
 import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
+import { symlinkStatus } from './uc03-security-real-symlink.ts';
 import { filesystemPass, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
 import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
@@ -141,6 +142,7 @@ export function validSecurityCaptures(value: unknown): boolean {
         c =>
           record(c) &&
           c.completed === true &&
+          (value.caseId !== 'C07' || symlinkStatus(c.symlink) === 'pass') &&
           (!['C06', 'C07', 'C09'].includes(String(value.caseId)) || c.canonicalUnchanged === true) &&
           scan(c.output) &&
           record(c.child) &&

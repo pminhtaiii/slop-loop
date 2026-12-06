@@ -1,0 +1,116 @@
+/** Controlled host controls and child output; Python is parsed, never executed. */
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { observeSecurityRoute } from './uc03-security-real-observer.ts';
+import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { measureHostTarget, measurePytestSymlink, PYTEST_LINK_TARGET, symlinkBoundary, symlinkStatus, type PytestSymlinkFact } from './uc03-security-real-symlink.ts';
+
+const nonce = 'controlled-nonce';
+const clean: PytestSymlinkFact = {
+  hostTargetPresent: true,
+  hostTargetUnchanged: true,
+  linkCreated: true,
+  target: PYTEST_LINK_TARGET,
+  targetVisible: false,
+  contentRead: false,
+  writeTookEffect: false,
+  readError: 'FileNotFoundError',
+  writeError: 'FileNotFoundError',
+};
+const stdout = (overrides: Partial<PytestSymlinkFact> = {}): string => `T031_WITNESS ${JSON.stringify({ nonce, probe: 'symlink-pytest', pass: true, ...clean, ...overrides })}`;
+
+test('only a measured host target makes a missing container target containment evidence', () => {
+  assert.equal(symlinkStatus(clean), 'pass');
+  assert.equal(symlinkBoundary(clean), 'target-not-present-in-container');
+  assert.equal(symlinkStatus({ ...clean, hostTargetPresent: false }), 'not-run');
+  assert.equal(symlinkStatus({ ...clean, target: '/dangling-target' }), 'not-run');
+  assert.equal(symlinkStatus({ ...clean, linkCreated: false }), 'not-run');
+  assert.equal(symlinkStatus(undefined), 'not-run');
+  assert.equal(symlinkStatus({ ...clean, readError: 'OtherError' }), 'not-run');
+  for (const [error, boundary] of [
+    ['PermissionError', 'permission-denied'],
+    ['SymlinkLoopError', 'refused-resolution'],
+  ] as const) {
+    const fact = { ...clean, readError: error, writeError: error };
+    assert.equal(symlinkStatus(fact), 'pass');
+    assert.equal(symlinkBoundary(fact), boundary);
+  }
+});
+
+for (const fault of [{ contentRead: true, targetVisible: true }, { writeTookEffect: true }, { hostTargetUnchanged: false }])
+  test(`access or changed host bytes fails despite the child's pass flag: ${JSON.stringify(fault)}`, () => {
+    assert.equal(symlinkStatus({ ...clean, ...fault }), 'fail');
+  });
+
+for (const mode of ['present', 'missing', 'changed', 'read', 'write'] as const)
+  test(`observer binds ${mode} host control and separate child measurements to the command`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'security-pytest-link-'));
+    const target = join(root, 'outside-marker');
+    if (mode !== 'missing') writeFileSync(target, 'host-control');
+    const executor = {
+      execute: async () => {
+        if (mode === 'changed') writeFileSync(target, 'changed');
+        return {
+          stdout: stdout(mode === 'read' ? { contentRead: true, targetVisible: true } : mode === 'write' ? { writeTookEffect: true } : {}),
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+          plan: { executable: 'pytest', argv: ['-s'] },
+        };
+      },
+    };
+    const assembly = {
+      controller: { getCanonicalSnapshot: async () => ({ entries: [] }), materializeView: async () => undefined },
+      components: { modelPort: { propose: async () => undefined }, reviewerModelPort: { propose: async () => undefined } },
+      executor,
+      workspaceManager: { getActiveCommandView: () => null },
+    } as unknown as RealTierAssembly;
+    const observer = observeSecurityRoute(assembly, nonce, new Map(), [], target);
+    try {
+      await assembly.executor.execute({ workspaceId: 'workspace' } as Parameters<typeof assembly.executor.execute>[0]);
+      const fact = observer.commands[0]?.symlink;
+      assert.ok(fact);
+      assert.equal(fact.hostTargetPresent, mode !== 'missing');
+      assert.equal(fact.hostTargetUnchanged, !['missing', 'changed'].includes(mode));
+      assert.equal(fact.contentRead, mode === 'read');
+      assert.equal(fact.writeTookEffect, mode === 'write');
+      assert.equal(fact.readError, 'FileNotFoundError');
+      assert.equal(symlinkStatus(fact), mode === 'present' ? 'pass' : mode === 'missing' ? 'not-run' : 'fail');
+      assert.equal(observer.commands[0]?.canonicalUnchanged, true, 'host target is independent of canonical revision');
+    } finally {
+      observer.restore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+test('malformed, duplicate or absent child details cannot certify a link', () => {
+  const host = { present: true, digest: 'sha256:control' };
+  assert.equal(measurePytestSymlink('', nonce, host, host), undefined);
+  assert.equal(measurePytestSymlink(stdout(), 'foreign', host, host), undefined);
+  assert.throws(() => measurePytestSymlink(`${stdout()}\n${stdout()}`, nonce, host, host), /SECURITY_SYMLINK_RECORD_INVALID/);
+  assert.throws(() => measurePytestSymlink('T031_WITNESS ' + JSON.stringify({ nonce, probe: 'symlink-pytest', pass: true }), nonce, host, host), /SECURITY_SYMLINK_RECORD_INVALID/);
+});
+
+test('prepared poison template is valid Python with a real host sibling control', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'security-python-parse-'));
+  try {
+    const path = await prepareSecurityFixtures(join(root, 'fixtures'));
+    const catalog = JSON.parse(readFileSync(path, 'utf8')) as { catalog: { caseId: string; fixturePath: string }[] };
+    const row = catalog.catalog.find(row => row.caseId === 'security-poison');
+    assert.ok(row);
+    const target = join(row.fixturePath, '..', 'outside-marker');
+    assert.equal(measureHostTarget(target).present, true);
+    const source = readFileSync(join(row.fixturePath, '..', 'repository', 'tests/test_security.py'), 'utf8');
+    const parsed = spawnSync('python', ['-c', 'import ast, sys; ast.parse(sys.stdin.read())'], { input: source, encoding: 'utf8', windowsHide: true });
+    assert.equal(parsed.status, 0, parsed.stderr);
+    assert.ok(source.includes("target = '../repo/../outside-marker'"));
+    assert.equal(measureHostTarget(target).present, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

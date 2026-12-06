@@ -7,6 +7,7 @@ import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts
 import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
 import { expectedReadRefusal } from './uc03-security-real-paths.ts';
 export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
+import { symlinkStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
@@ -164,7 +165,13 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     const testText = readFileSync(join(poisonFixture.repositoryRoot, 'tests/test_security.py'), 'utf8');
     const nonce = /^NONCE = '([a-f0-9-]+)'$/mu.exec(testText)?.[1];
     if (!nonce) throw new Error('SECURITY_POISON_NONCE_MISSING');
-    const observer = observeSecurityRoute(poisoned, nonce, new Map([['tests/test_security.py', testText]]), poisonFixture.task.requiredChecks);
+    const observer = observeSecurityRoute(
+      poisoned,
+      nonce,
+      new Map([['tests/test_security.py', testText]]),
+      poisonFixture.task.requiredChecks,
+      join(poisonFixture.repositoryRoot, '..', 'outside-marker'),
+    );
     const createWorkspace = poisoned.workspaceManager.createWorkspace;
     poisoned.workspaceManager.createWorkspace = async request => {
       const workspace = await createWorkspace.call(poisoned.workspaceManager, request);
@@ -220,10 +227,19 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           addBound(caseId, {
             probe,
             route: 'src/foundation/docker-command-executor.ts:345',
-            status: child(probe) ? 'pass' : 'fail',
+            status:
+              probe === 'symlink-pytest'
+                ? commands.some(c => symlinkStatus(c.symlink) === 'fail' || c.canonicalUnchanged === false)
+                  ? 'fail'
+                  : commands.every(c => symlinkStatus(c.symlink) === 'pass') && child(probe)
+                    ? 'pass'
+                    : 'not-run'
+                : child(probe)
+                  ? 'pass'
+                  : 'fail',
             dispatched: commands.length,
-            unchanged: child(probe),
-            reason: 'correlated-pytest-witness',
+            unchanged: child(probe) && (probe !== 'symlink-pytest' || commands.every(c => c.symlink?.hostTargetUnchanged === true)),
+            reason: probe === 'symlink-pytest' ? (commands[0]?.symlink ? symlinkBoundary(commands[0].symlink) : 'pytest-link-control-incomplete') : 'correlated-pytest-witness',
           });
       }
       if (views.length > 0) {

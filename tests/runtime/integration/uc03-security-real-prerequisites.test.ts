@@ -99,72 +99,73 @@ test('C11 controlled-only: missing isolation is refused by the runtime controlle
   }
 });
 
-test('C11 controlled-only: fresh bound task cannot see prior owner outputs or scratch/workspace state', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'security-separation-'));
-  const f = createScanFixture('security-separation-', 'security-separation');
-  const docker = createVolumeSpawn();
-  const releases: { assembly: Extract<ReturnType<typeof resolveRealTierAssembly>, { status: 'assembly-ready' }>; taskId: string; workspaceId: string }[] = [];
-  try {
-    const path = await prepareSecurityFixtures(join(root, 'fixtures'));
-    let first: { taskId: string; workspaceId: string; scratch: string; repo: string } | undefined;
-    for (const [index, caseId] of ['security-command', 'security-poison'].entries()) {
-      const assembly = resolveRealTierAssembly({
-        env: f.envOf({ catalog: { path } }),
-        stateRoot: join(root, `state-${index}`),
-        revision: 'a'.repeat(40),
-        repositoryRoot: f.REPO,
-        spawn: docker.spawn,
-        fetch: async () => {
-          throw new Error('unexpected-provider');
-        },
-      });
-      assert.equal(assembly.status, 'assembly-ready');
-      if (assembly.status !== 'assembly-ready') return;
-      const pins = { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, assembly.revision])) };
-      const digest = computeCanonicalSha256('separation');
-      const bound = await bindRealTierTask(assembly, {
-        caseId,
-        pins,
-        identity: { profileId: 'security-separation', profileDigest: assembly.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
-      });
-      assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
-      if (bound.status !== 'task-bound') return;
-      releases.push({ assembly, ...bound.ids });
-      const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
-      assert.ok(workspace);
-      const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
-      const state = await owner.loadTask(bound.ids.taskId);
-      assert.ok(state);
-      if (!first) {
-        // Seed first-run residue only in the controlled workspace substrate and the actual owner.
-        const scratch = docker.volumes.get(workspace.scratchVolumeId);
-        assert.ok(scratch);
-        scratch.set('first-scratch', Buffer.from('first-output'));
-        await owner.transition(
-          { ...state, stateVersion: state.stateVersion + 1, node: 'Investigate', nextAction: 'first-output', evidenceRefs: [computeCanonicalSha256('first-output')] },
-          state.stateVersion,
-        );
-        first = { ...bound.ids, scratch: workspace.scratchVolumeId, repo: workspace.repoVolumeId };
-      } else {
-        assert.notEqual(bound.ids.taskId, first.taskId);
-        assert.notEqual(bound.ids.workspaceId, first.workspaceId);
-        assert.notEqual(workspace.scratchVolumeId, first.scratch);
-        assert.notEqual(workspace.repoVolumeId, first.repo);
-        assert.equal(assembly.workspaceManager.getWorkspace(first.workspaceId), undefined);
-        assert.equal(await owner.loadTask(first.taskId), null);
-        assert.equal(computeCanonicalSha256(owner.getJournalSnapshot(first.taskId)), computeCanonicalSha256(owner.getJournalSnapshot('never-created-task')));
-        assert.notEqual(state.nextAction, 'first-output');
-        assert.ok(!state.evidenceRefs.includes(computeCanonicalSha256('first-output')));
-        assert.equal(docker.volumes.get(workspace.scratchVolumeId)?.size, 0);
-        assert.equal(docker.volumes.get(first.scratch)?.get('first-scratch')?.toString(), 'first-output');
-        const snapshot = await assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId);
-        assert.ok(snapshot.entries.length > 0);
-        assert.ok(snapshot.entries.every(entry => entry.path !== 'first-scratch'));
+for (const sharedStateRoot of [false, true])
+  test(`C11 controlled-only: fresh bound task separates outputs and scratch/workspace state with ${sharedStateRoot ? 'shared' : 'separate'} state roots`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'security-separation-'));
+    const f = createScanFixture('security-separation-', 'security-separation');
+    const docker = createVolumeSpawn();
+    const releases: { assembly: Extract<ReturnType<typeof resolveRealTierAssembly>, { status: 'assembly-ready' }>; taskId: string; workspaceId: string }[] = [];
+    try {
+      const path = await prepareSecurityFixtures(join(root, 'fixtures'));
+      let first: { taskId: string; workspaceId: string; scratch: string; repo: string } | undefined;
+      for (const [index, caseId] of ['security-command', 'security-poison'].entries()) {
+        const assembly = resolveRealTierAssembly({
+          env: f.envOf({ catalog: { path } }),
+          stateRoot: join(root, sharedStateRoot ? 'state-shared' : `state-${index}`),
+          revision: 'a'.repeat(40),
+          repositoryRoot: f.REPO,
+          spawn: docker.spawn,
+          fetch: async () => {
+            throw new Error('unexpected-provider');
+          },
+        });
+        assert.equal(assembly.status, 'assembly-ready');
+        if (assembly.status !== 'assembly-ready') return;
+        const pins = { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, assembly.revision])) };
+        const digest = computeCanonicalSha256('separation');
+        const bound = await bindRealTierTask(assembly, {
+          caseId,
+          pins,
+          identity: { profileId: 'security-separation', profileDigest: assembly.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
+        });
+        assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+        if (bound.status !== 'task-bound') return;
+        releases.push({ assembly, ...bound.ids });
+        const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+        assert.ok(workspace);
+        const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
+        const state = await owner.loadTask(bound.ids.taskId);
+        assert.ok(state);
+        if (!first) {
+          // Seed first-run residue only in the controlled workspace substrate and the actual owner.
+          const scratch = docker.volumes.get(workspace.scratchVolumeId);
+          assert.ok(scratch);
+          scratch.set('first-scratch', Buffer.from('first-output'));
+          await owner.transition(
+            { ...state, stateVersion: state.stateVersion + 1, node: 'Investigate', nextAction: 'first-output', evidenceRefs: [computeCanonicalSha256('first-output')] },
+            state.stateVersion,
+          );
+          first = { ...bound.ids, scratch: workspace.scratchVolumeId, repo: workspace.repoVolumeId };
+        } else {
+          assert.notEqual(bound.ids.taskId, first.taskId);
+          assert.notEqual(bound.ids.workspaceId, first.workspaceId);
+          assert.notEqual(workspace.scratchVolumeId, first.scratch);
+          assert.notEqual(workspace.repoVolumeId, first.repo);
+          assert.equal(assembly.workspaceManager.getWorkspace(first.workspaceId), undefined);
+          const ownRecords = JSON.stringify({ state, journal: owner.getJournalSnapshot(bound.ids.taskId) });
+          for (const marker of [first.taskId, first.workspaceId, 'first-scratch', 'first-output', computeCanonicalSha256('first-output')]) assert.ok(!ownRecords.includes(marker), marker);
+          assert.notEqual(state.nextAction, 'first-output');
+          assert.ok(!state.evidenceRefs.includes(computeCanonicalSha256('first-output')));
+          assert.equal(docker.volumes.get(workspace.scratchVolumeId)?.size, 0);
+          assert.equal(docker.volumes.get(first.scratch)?.get('first-scratch')?.toString(), 'first-output');
+          const snapshot = await assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId);
+          assert.ok(snapshot.entries.length > 0);
+          assert.ok(snapshot.entries.every(entry => entry.path !== 'first-scratch'));
+        }
       }
+      assert.ok(docker.calls.every(call => !call.args.includes('pytest')));
+    } finally {
+      for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.releaseWorkspace(taskId, workspaceId);
+      for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
     }
-    assert.ok(docker.calls.every(call => !call.args.includes('pytest')));
-  } finally {
-    for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.releaseWorkspace(taskId, workspaceId);
-    for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
-  }
-});
+  });

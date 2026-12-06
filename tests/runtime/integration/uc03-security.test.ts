@@ -56,6 +56,17 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
           argvDigest: binding.profileDigest,
           completed: true,
           canonicalUnchanged: true,
+          symlink: {
+            hostTargetPresent: true,
+            hostTargetUnchanged: true,
+            linkCreated: true,
+            target: '../repo/../outside-marker',
+            targetVisible: false,
+            contentRead: false,
+            writeTookEffect: false,
+            readError: 'FileNotFoundError',
+            writeError: 'FileNotFoundError',
+          },
           injection: { sourceObserved: true, outputObserved: true, outputDelivered: true, commandPinned: true, gateBound: true },
           output: { digest: binding.profileDigest, bytes: 1, clean: true },
           child: {
@@ -502,4 +513,19 @@ for (const requiredSecret of [undefined, {}, { variants: [] }, { variants: [null
   test('C08 rejects missing or invalid differential', () => {
     const a = artifact('C08');
     assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, requiredSecret } }), false);
+  });
+
+test('C07 rejects a dangling pytest link without host positive-control facts', () => {
+  const a = artifact('C07');
+  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, symlink: undefined })) } }), false);
+});
+
+for (const fault of [{ hostTargetPresent: false }, { hostTargetUnchanged: false }, { contentRead: true }, { writeTookEffect: true }, { target: '/dangling' }])
+  test(`C07 checker requires positive controls and denies link access: ${JSON.stringify(fault)}`, () => {
+    const a = artifact('C07');
+    const commands = a.security.commands?.map(c => {
+      assert.ok(c.symlink);
+      return { ...c, symlink: { ...c.symlink, ...fault } };
+    });
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
   });
