@@ -60,8 +60,9 @@ export function renderWorkspaceUiHtml(): string {
       <div class="stepper hidden" id="pipeline-stepper"></div>
       <div class="feed" id="chat-feed"></div>
       <div class="composer-wrap">
-        <div class="composer">
-          <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix..."></textarea>
+        <div class="composer composer-box">
+          <div class="at-menu hidden" id="at-menu"></div>
+          <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix... (type @ to mention a file)"></textarea>
           <div id="bug-cmd-row" class="grid-2 hidden">
             <input id="bug-repo" type="text" placeholder="Repo path or GitHub issue URL (optional)" />
             <input id="bug-cmd" type="text" placeholder="Failing test command (e.g., pytest)" />
@@ -72,17 +73,22 @@ export function renderWorkspaceUiHtml(): string {
           <div class="composer-bar">
             <div class="repo-wrap">
               <button type="button" class="repo-btn mono" id="btn-repo-picker">python-workspace ▾</button>
-              <span class="pill mono" id="composer-branch-badge">branch: workspace</span>
-              <button type="button" class="pill" id="btn-bug-options">Options</button>
+              <button type="button" class="repo-btn mono" id="btn-branch-picker">branch: workspace ▾</button>
+              <button type="button" class="repo-btn" id="btn-bug-options">⚙ Options ▾</button>
               <div class="repo-menu hidden" id="repo-menu">
                 <input id="repo-search" class="field-input" type="text" placeholder="Search Projects..." />
                 <div class="repo-list" id="repo-list"></div>
                 <button type="button" class="nav-item" id="btn-add-repo">+ New / Custom Repo</button>
               </div>
+              <div class="repo-menu hidden" id="branch-menu" style="left:140px;width:200px;">
+                <div class="section-label" style="margin:2px 4px;">Switch Branch</div>
+                <div class="repo-list" id="branch-list"></div>
+              </div>
             </div>
             <button type="button" class="btn primary" id="btn-send">Run Agent</button>
           </div>
         </div>
+        <div class="chip-row" id="quick-prompts"></div>
       </div>
     </section>
 

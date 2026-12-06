@@ -291,6 +291,16 @@ body.has-bg .center-pane {
   display: flex; flex-direction: column; gap: 6px;
 }
 .repo-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 999px; background: var(--ok); }
+.composer-box { position: relative; }
+.at-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 12px; width: 250px;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 10px; padding: 6px; z-index: 45;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.kbd-hint { font-size: 11px; opacity: 0.72; font-weight: 500; margin-left: 6px; }
 .diff-box {
   margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
   background: var(--code-bg); border: 1px solid var(--border);

@@ -7,8 +7,10 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
-    var repoName = activeRepoName();
-    hero.appendChild(el("div", "repo-pill mono", "repo: " + repoName + " • branch: " + state.selectedBranch));
+    var envPill = el("div", "repo-pill mono");
+    envPill.appendChild(el("span", "status-dot"));
+    envPill.appendChild(el("span", null, "Sandbox Ready • Plan & Patch"));
+    hero.appendChild(envPill);
     hero.appendChild(el("h1", "hero-title", wf.title));
     hero.appendChild(el("p", "hero-sub", wf.sub));
 
@@ -47,8 +49,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     if (!run) {
       renderHero(feed);
+      renderQuickPrompts(state.workflow === "fix");
       return;
     }
+
+    renderQuickPrompts(false);
 
     var userMsg = el("div", "msg user");
     userMsg.appendChild(el("div", "msg-head", "Request"));
@@ -174,7 +179,12 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       optBtn.classList.toggle("ok", state.bugOptionsOpen);
     }
     if (rangeRow) rangeRow.classList.toggle("hidden", state.workflow !== "review");
-    if (btn) btn.textContent = wf.btn;
+    if (btn) {
+      clear(btn);
+      btn.appendChild(el("span", null, wf.btn));
+      var isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || "");
+      btn.appendChild(el("span", "kbd-hint", isMac ? "⌘↵" : "Ctrl+↵"));
+    }
 
     var wfBtns = document.querySelectorAll("[data-wf]");
     for (var i = 0; i < wfBtns.length; i++) {
@@ -352,7 +362,18 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     var sendBtn = byId("btn-send");
     var repoBtn = byId("btn-repo-picker");
+    var branchBtn = byId("btn-branch-picker");
     var optBtn = byId("btn-bug-options");
+    var mainPrompt = byId("main-prompt");
+    var atMenu = byId("at-menu");
+    bindPromptShortcuts(mainPrompt, atMenu, sendBtn);
+    if (branchBtn) {
+      branchBtn.addEventListener("click", function () {
+        state.branchMenuOpen = !state.branchMenuOpen;
+        state.repoMenuOpen = false;
+        renderRepoPicker();
+      });
+    }
     if (optBtn) {
       optBtn.addEventListener("click", function () {
         state.bugOptionsOpen = !state.bugOptionsOpen;

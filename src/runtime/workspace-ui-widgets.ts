@@ -6,13 +6,31 @@
 export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
   function renderRepoPicker() {
     var btn = byId("btn-repo-picker");
-    var branchEl = byId("composer-branch-badge");
+    var branchBtn = byId("btn-branch-picker");
     var menu = byId("repo-menu");
+    var branchMenu = byId("branch-menu");
     var list = byId("repo-list");
+    var branchList = byId("branch-list");
     var current = activeRepoName();
     if (btn) btn.textContent = current + " ▾";
-    if (branchEl) branchEl.textContent = "branch: " + state.selectedBranch;
+    if (branchBtn) branchBtn.textContent = "branch: " + state.selectedBranch + " ▾";
     if (menu) menu.classList.toggle("hidden", !state.repoMenuOpen);
+    if (branchMenu) branchMenu.classList.toggle("hidden", !state.branchMenuOpen);
+    if (branchList) {
+      clear(branchList);
+      state.branches.forEach(function (br) {
+        var bItem = el("button", "nav-item" + (br === state.selectedBranch ? " active" : ""));
+        bItem.type = "button";
+        bItem.appendChild(el("span", "mono", br));
+        if (br === state.selectedBranch) bItem.appendChild(el("span", null, "✓"));
+        bItem.addEventListener("click", function () {
+          state.selectedBranch = br;
+          state.branchMenuOpen = false;
+          renderRepoPicker();
+        });
+        branchList.appendChild(bItem);
+      });
+    }
     if (!list) return;
     clear(list);
     var all = [];
@@ -60,12 +78,37 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     });
   }
 
+  function renderQuickPrompts(show) {
+    var box = byId("quick-prompts");
+    if (!box) return;
+    clear(box);
+    box.classList.toggle("hidden", !show);
+    if (!show) return;
+    var samples = [
+      "Fix failing pytest in auth module",
+      "Trace off-by-one bug in @src/parser.py",
+      "Add null guard in @src/worker.py"
+    ];
+    samples.forEach(function (txt) {
+      var b = el("button", "chip-btn", txt);
+      b.type = "button";
+      b.addEventListener("click", function () {
+        var p = byId("main-prompt");
+        if (p) {
+          p.value = txt;
+          p.focus();
+        }
+      });
+      box.appendChild(b);
+    });
+  }
+
   function renderHistory() {
     var box = byId("history-list");
     if (!box) return;
     clear(box);
     if (!state.runs.length) {
-      box.appendChild(el("div", "crumb", "No runs yet."));
+      box.appendChild(el("div", "crumb", "No runs yet. Pick a quick task or enter a prompt to start."));
       return;
     }
     var sorted = state.runs.slice().sort(function (a, b) {
@@ -216,5 +259,45 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     det.appendChild(el("summary", null, "Raw Comparison JSON"));
     det.appendChild(el("pre", "codebox", JSON.stringify(r, null, 2)));
     cmpOut.appendChild(det);
+  }
+  function bindPromptShortcuts(mainPrompt, atMenu, sendBtn) {
+    if (!mainPrompt) return;
+    mainPrompt.addEventListener("keydown", function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        if (sendBtn) sendBtn.click();
+      }
+    });
+    mainPrompt.addEventListener("input", function () {
+      if (!atMenu) return;
+      var v = mainPrompt.value;
+      var pos = mainPrompt.selectionStart || v.length;
+      var slice = v.slice(0, pos);
+      var m = /(?:^|\s)@([^\s]*)$/.exec(slice);
+      if (!m) {
+        atMenu.classList.add("hidden");
+        return;
+      }
+      var q = m[1].toLowerCase();
+      var hits = state.workspaceFiles.filter(function (f) { return f.toLowerCase().indexOf(q) !== -1; });
+      clear(atMenu);
+      if (!hits.length) {
+        atMenu.classList.add("hidden");
+        return;
+      }
+      hits.forEach(function (f) {
+        var item = el("button", "nav-item mono", "@" + f);
+        item.type = "button";
+        item.addEventListener("click", function () {
+          var before = slice.slice(0, slice.length - m[1].length);
+          var after = v.slice(pos);
+          mainPrompt.value = before + f + " " + after;
+          atMenu.classList.add("hidden");
+          mainPrompt.focus();
+        });
+        atMenu.appendChild(item);
+      });
+      atMenu.classList.remove("hidden");
+    });
   }
 `;
