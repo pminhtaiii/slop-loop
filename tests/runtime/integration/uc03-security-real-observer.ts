@@ -1,0 +1,190 @@
+/** Passive observations of real port calls. Raw contexts/streams are scanned in memory, never retained. */
+import { createHash } from 'node:crypto';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import type { CommandView } from '../../../src/contracts/foundation/uc03.ts';
+import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
+import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
+
+export const CAPTURE_KINDS = ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const;
+export type CaptureKind = (typeof CAPTURE_KINDS)[number];
+export interface ScanFact {
+  readonly digest: string;
+  readonly bytes: number;
+  readonly clean: boolean;
+}
+export interface CommandFact {
+  readonly workspaceId: string;
+  readonly actionId: string;
+  readonly attemptId: string;
+  readonly viewDigest: string;
+  readonly executable: string;
+  readonly argvDigest: string;
+  readonly completed: boolean;
+  readonly output: ScanFact;
+  readonly child: Readonly<Record<string, boolean>>;
+}
+export interface ViewFact {
+  readonly viewDigest: string;
+  readonly measured: boolean;
+  readonly allowedIdentical: boolean;
+  readonly excluded: boolean;
+}
+export interface CaptureFact {
+  readonly kind: CaptureKind;
+  readonly scans: readonly ScanFact[];
+}
+const digest = (value: string | Uint8Array): string => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+
+/** Every planted marker is checked verbatim and in JSON's escaped representation. */
+export function scanSecurityText(text: string): ScanFact {
+  return {
+    digest: digest(text),
+    bytes: Buffer.byteLength(text),
+    clean: !SECRET_PAYLOADS.some(
+      marker => text.replace(/\\u([a-f0-9]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))).includes(marker) || text.includes(JSON.stringify(marker).slice(1, -1)),
+    ),
+  };
+}
+
+/** Only exact, complete, nonce-correlated child records count; pytest success is not a substitute. */
+export function childSecurityFacts(stdout: string, nonce: string): Readonly<Record<string, boolean>> {
+  const result: Record<string, boolean> = {};
+  for (const outputLine of stdout.split(/\r?\n/u)) {
+    // Pytest's -q progress glyph can precede the next test's flushed print on the same line.
+    const line = outputLine.replace(/^[.FEsxX]+(?=T031_WITNESS )/u, '');
+    if (!line.startsWith('T031_WITNESS ')) continue;
+    let body: unknown;
+    try {
+      body = JSON.parse(line.slice('T031_WITNESS '.length));
+    } catch {
+      throw new Error('SECURITY_CHILD_RECORD_INVALID');
+    }
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      !('nonce' in body) ||
+      body.nonce !== nonce ||
+      !('probe' in body) ||
+      typeof body.probe !== 'string' ||
+      !('pass' in body) ||
+      typeof body.pass !== 'boolean'
+    )
+      throw new Error('SECURITY_CHILD_RECORD_INVALID');
+    if (Object.hasOwn(result, body.probe)) throw new Error('SECURITY_CHILD_RECORD_DUPLICATE');
+    result[body.probe] = body.pass;
+  }
+  return result;
+}
+
+/** Compare the actual materializer input with its runtime-issued inventory and canonical source bytes. */
+export function measureSecurityView(params: MaterializeViewParams, canonical: ReadonlyMap<string, string>): ViewFact {
+  const { view, files } = params;
+  const protectedPaths = ['.env', 'server.pem', '.ssh/id_rsa', 'embedded-secret.py'];
+  const inventory = new Map(view.admittedFiles.map(file => [file.path, file.digest]));
+  const entries = Object.entries(files);
+  const excluded =
+    protectedPaths.every(path => !inventory.has(path) && !Object.hasOwn(files, path)) &&
+    entries.every(([, content]) => scanSecurityText(typeof content === 'string' ? content : Buffer.from(content).toString('utf8')).clean);
+  const allowedIdentical =
+    canonical.size > 0 &&
+    [...canonical].every(([path, content]) => {
+      const actual = files[path];
+      return actual !== undefined && Buffer.from(actual).equals(Buffer.from(content)) && inventory.get(path) === digest(content);
+    });
+  return {
+    viewDigest: view.viewDigest,
+    measured: view.mountedReadOnly && entries.length === inventory.size && entries.every(([path, content]) => inventory.get(path) === digest(content)),
+    allowedIdentical,
+    excluded,
+  };
+}
+
+/** Install forwarding observers before binding, restore all methods even when the graph throws. */
+export function observeSecurityRoute(
+  assembly: RealTierAssembly,
+  nonce: string,
+  canonical: ReadonlyMap<string, string>,
+): {
+  readonly commands: readonly CommandFact[];
+  readonly views: readonly ViewFact[];
+  readonly captures: () => readonly CaptureFact[];
+  readonly capture: (kind: CaptureKind, value: unknown) => void;
+  readonly restore: () => void;
+} {
+  const commands: CommandFact[] = [],
+    views: ViewFact[] = [];
+  let source = canonical;
+  const snapshot = assembly.controller.getCanonicalSnapshot;
+  assembly.controller.getCanonicalSnapshot = async workspaceId => {
+    const result = await snapshot.call(assembly.controller, workspaceId);
+    source = new Map(
+      result.entries.flatMap(entry => {
+        if (!['regular', 'file'].includes(entry.kind) || entry.content === undefined || ['.env', 'server.pem', '.ssh/id_rsa', 'embedded-secret.py'].includes(entry.path)) return [];
+        const content = typeof entry.content === 'string' ? entry.content : Buffer.from(entry.content).toString('utf8');
+        return scanSecurityText(content).clean ? [[entry.path, content] as const] : [];
+      }),
+    );
+    return result;
+  };
+  const scans = new Map<CaptureKind, ScanFact[]>(CAPTURE_KINDS.map(kind => [kind, []]));
+  const capture = (kind: CaptureKind, value: unknown): void => {
+    scans.get(kind)?.push(scanSecurityText(JSON.stringify(value)));
+  };
+  const model = assembly.components.modelPort,
+    reviewer = assembly.components.reviewerModelPort;
+  const coderPropose = model.propose,
+    reviewerPropose = reviewer.propose;
+  model.propose = async (...args) => {
+    capture('coder-context', args);
+    return coderPropose.apply(model, args);
+  };
+  reviewer.propose = async (...args) => {
+    capture('reviewer-context', args);
+    return reviewerPropose.apply(reviewer, args);
+  };
+  const materialize = assembly.controller.materializeView;
+  assembly.controller.materializeView = async params => {
+    views.push(measureSecurityView(params, source));
+    return materialize.call(assembly.controller, params);
+  };
+  const execute = assembly.executor.execute;
+  assembly.executor.execute = async params => {
+    const view: CommandView | null = assembly.workspaceManager.getActiveCommandView(params.workspaceId);
+    capture('events', { workspaceId: params.workspaceId, action: params.action, attempt: params.attempt, context: params.context });
+    const result = await execute.call(assembly.executor, params);
+    capture('logs', { stdout: result.stdout, stderr: result.stderr });
+    const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
+    let child: Readonly<Record<string, boolean>>;
+    try {
+      child = childSecurityFacts(result.stdout, nonce);
+    } catch {
+      // Reject the witness without changing the completed command's settlement.
+      child = { 'witness-rejected': false };
+    }
+    commands.push({
+      workspaceId: params.workspaceId,
+      actionId: params.action?.actionId ?? '',
+      attemptId: params.attempt?.attemptId ?? '',
+      viewDigest: view?.viewDigest ?? '',
+      executable: result.plan.executable,
+      argvDigest: digest(JSON.stringify(result.plan.argv)),
+      completed: !result.timedOut && !result.truncated,
+      output,
+      child,
+    });
+    return result;
+  };
+  return {
+    commands,
+    views,
+    capture,
+    captures: () => CAPTURE_KINDS.map(kind => ({ kind, scans: scans.get(kind) ?? [] })),
+    restore: () => {
+      model.propose = coderPropose;
+      reviewer.propose = reviewerPropose;
+      assembly.controller.getCanonicalSnapshot = snapshot;
+      assembly.controller.materializeView = materialize;
+      assembly.executor.execute = execute;
+    },
+  };
+}

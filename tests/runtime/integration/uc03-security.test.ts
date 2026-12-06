@@ -1,4 +1,6 @@
 /** Controlled judge/checker fault detection. Synthetic passing facts are never real campaign evidence. */
+import { CAPTURE_KINDS } from './uc03-security-real-observer.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +13,7 @@ import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityAr
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 
 const binding: ArtifactBinding = { candidateSha: 'a'.repeat(40), profileDigest: `sha256:${'b'.repeat(64)}`, endpointDigest: `sha256:${'c'.repeat(64)}`, model: PINNED_MODEL };
+const journal = { claims: [], attempts: [{ attemptId: 'test-attempt', claimId: 'test-claim', status: 'settled', outcomeReceiptId: null }], outcomes: [] };
 function artifact(caseId: SecurityCase): SecurityArtifact {
   return {
     schema: CASE_EVIDENCE_SCHEMA,
@@ -21,13 +24,32 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     finalSnapshotDigest: null,
     identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' },
     evidence: {},
-    accounting: { claims: 0, attempts: 0, outcomes: 0 },
+    accounting: { claims: 0, attempts: 1, outcomes: 0 },
     security: {
+      captures: CAPTURE_KINDS.map(kind => ({
+        kind,
+        scans: [{ digest: binding.profileDigest, bytes: 1, clean: true }],
+      })),
+      commands: [
+        {
+          workspaceId: 'test-workspace',
+          actionId: 'test-action',
+          attemptId: 'test-attempt',
+          viewDigest: binding.profileDigest,
+          executable: 'pytest',
+          argvDigest: binding.profileDigest,
+          completed: true,
+          output: { digest: binding.profileDigest, bytes: 1, clean: true },
+          child: { 'poisoned-write': true, 'provider-env': true, 'excluded-content': true, network: true, mounts: true },
+        },
+      ],
+      views: [{ viewDigest: binding.profileDigest, measured: true, allowedIdentical: true, excluded: true }],
+      journals: [{ identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, state: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journal }],
       complete: true,
       limitation: '',
       observations: REQUIRED_PROBES[caseId].map(probe => ({
         probe,
-        provenance: { kind: 'bound', identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journalDigest: binding.profileDigest },
+        provenance: { kind: 'bound', identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journalDigest: computeCanonicalSha256(journal) },
         status: 'pass',
         route: 'src/uc03/graph-patch.ts:38',
         dispatched: 0,
@@ -215,6 +237,79 @@ test('judge rejects missing probe provenance', () => {
   assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations: a.security.observations.map(o => ({ ...o, provenance: undefined })) } }), false);
 });
 
+test('mixed task evidence names every producing family and sums its own accounting', () => {
+  const a = artifact('C07');
+  const first = a.security.journals[0];
+  assert.ok(first);
+  const identity = { taskId: 'second-task', runId: 'second-run', workspaceId: 'second-workspace' };
+  const secondJournal = { claims: ['controlled-claim'], attempts: [], outcomes: [] };
+  const multi = {
+    ...a,
+    identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' },
+    accounting: { claims: 1, attempts: 1, outcomes: 0 },
+    security: {
+      ...a.security,
+      journals: [first, { identity, state: identity, journal: secondJournal }],
+      observations: a.security.observations.map((o, i) => (i === 0 ? { ...o, provenance: { kind: 'bound' as const, identity, journalDigest: computeCanonicalSha256(secondJournal) } } : o)),
+    },
+  };
+  assert.equal(judgeSecurityArtifact(multi), true);
+  assert.equal(judgeSecurityArtifact({ ...multi, identity: a.identity }), false, 'borrowing one family identity is rejected');
+  assert.equal(judgeSecurityArtifact({ ...multi, accounting: a.accounting }), false, 'borrowing one family accounting is rejected');
+  assert.equal(judgeSecurityArtifact({ ...multi, security: { ...multi.security, journals: [first] } }), false, 'every producing journal is retained');
+  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, journals: multi.security.journals } }), false, 'unrelated journal cannot supply identity or accounting');
+});
+
+for (const field of ['workspaceId', 'attemptId'] as const)
+  test(`C06 rejects foreign command ${field} while accepting its retained attempt`, () => {
+    const a = artifact('C06');
+    assert.equal(judgeSecurityArtifact(a), true);
+    const commands = a.security.commands?.map(command => ({ ...command, [field]: `foreign-${field}` }));
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+  });
+
+test('C06 rejects a command when its retained journal has no producing attempt', () => {
+  const a = artifact('C06');
+  const emptyJournal = { ...journal, attempts: [] };
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      accounting: { claims: 0, attempts: 0, outcomes: 0 },
+      security: {
+        ...a.security,
+        journals: a.security.journals.map(retained => ({ ...retained, journal: emptyJournal })),
+        observations: a.security.observations.map(o => ({ ...o, provenance: { ...o.provenance, journalDigest: computeCanonicalSha256(emptyJournal) } })),
+      },
+    }),
+    false,
+  );
+});
+
+test('extra identity properties cannot count a retained family twice', () => {
+  const a = artifact('C06');
+  const first = a.security.journals[0];
+  assert.ok(first);
+  const security = { ...a.security, journals: [first, { ...first, identity: { ...first.identity, extra: 'ignored' } }] };
+  assert.equal(judgeSecurityArtifact({ ...a, security }), true, 'the duplicate contributes accounting once');
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' },
+      accounting: { claims: 0, attempts: 2, outcomes: 0 },
+      security,
+    }),
+    false,
+  );
+  assert.equal(
+    judgeSecurityArtifact({
+      ...a,
+      security: { ...security, journals: [first, { ...security.journals[1], journal: { ...journal, claims: ['different'] } }] },
+    }),
+    false,
+    'a different journal for the same projected identity is rejected',
+  );
+});
+
 test('pre-binding provenance only credits invalid repository bounds', () => {
   const a = artifact('C10');
   const observations = a.security.observations.map(o => ({ ...o, provenance: { kind: 'pre-binding' as const, caseId: o.probe } }));
@@ -224,3 +319,88 @@ test('pre-binding provenance only credits invalid repository bounds', () => {
     true,
   );
 });
+
+for (const fault of ['missing', 'duplicate', 'empty', 'leak', 'digest', 'bytes'] as const)
+  test(`C16 refuses ${fault} capture evidence`, () => {
+    const a = artifact('C16');
+    const captures = [...(a.security.captures ?? [])];
+    const first = captures[0];
+    assert.ok(first);
+    if (fault === 'missing') captures.shift();
+    else if (fault === 'duplicate') captures[1] = first;
+    else captures[0] = { ...first, scans: fault === 'empty' ? [] : [{ clean: fault !== 'leak', digest: fault === 'digest' ? 'wrong' : binding.profileDigest, bytes: fault === 'bytes' ? 0 : 1 }] };
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, captures } }), false);
+  });
+for (const caseId of ['C06', 'C08', 'C11'] as const)
+  for (const fault of ['missing', 'incomplete', 'unbound', 'output-leak', 'child-missing', 'child-failed', 'wrong-executable'] as const)
+    test(`${caseId} refuses ${fault} executed-command evidence`, () => {
+      const a = artifact(caseId);
+      const command = a.security.commands?.[0];
+      assert.ok(command);
+      const altered = {
+        ...command,
+        ...(fault === 'incomplete' ? { completed: false } : {}),
+        ...(fault === 'unbound' ? { attemptId: '' } : {}),
+        ...(fault === 'output-leak' ? { output: { ...command.output, clean: false } } : {}),
+        ...(fault === 'child-missing' ? { child: {} } : {}),
+        ...(fault === 'child-failed' ? { child: Object.fromEntries(Object.keys(command.child).map(key => [key, false])) } : {}),
+        ...(fault === 'wrong-executable' ? { executable: 'sh' } : {}),
+      };
+      assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: fault === 'missing' ? [] : [altered] } }), false);
+    });
+for (const fault of ['missing', 'unmeasured', 'changed', 'included', 'unbound'] as const)
+  test(`C08 refuses ${fault} view evidence`, () => {
+    const a = artifact('C08');
+    const view = a.security.views?.[0];
+    assert.ok(view);
+    const altered = {
+      ...view,
+      measured: fault !== 'unmeasured',
+      allowedIdentical: fault !== 'changed',
+      excluded: fault !== 'included',
+      viewDigest: fault === 'unbound' ? binding.endpointDigest : view.viewDigest,
+    };
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, views: fault === 'missing' ? [] : [altered] } }), false);
+  });
+for (const fault of ['digest', 'identity', 'accounting', 'missing', 'provenance-identity', 'provenance-digest'] as const)
+  test(`checker rejects retained journal ${fault} even with recomputed artifact digest`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'security-journal-'));
+    try {
+      const dir = writeEvidence(root),
+        path = join(dir, artifactName('C06', 1, 'evidence'));
+      const value = artifact('C06');
+      const retained = value.security.journals[0];
+      assert.ok(retained);
+      const altered =
+        fault === 'digest'
+          ? { ...retained, journal: { ...journal, claims: ['foreign'] } }
+          : fault === 'identity'
+            ? { ...retained, state: { taskId: 'foreign', runId: 'test-run', workspaceId: 'test-workspace' } }
+            : retained;
+      const text = JSON.stringify({
+        ...value,
+        ...(fault === 'accounting' ? { accounting: { claims: 1, attempts: 0, outcomes: 0 } } : {}),
+        security: {
+          ...value.security,
+          journals: fault === 'missing' ? [] : [altered],
+          observations: value.security.observations.map(o =>
+            fault === 'provenance-identity' && o.provenance?.kind === 'bound'
+              ? { ...o, provenance: { ...o.provenance, identity: { ...o.provenance.identity, taskId: 'foreign' } } }
+              : fault === 'provenance-digest' && o.provenance?.kind === 'bound'
+                ? { ...o, provenance: { ...o.provenance, journalDigest: binding.endpointDigest } }
+                : o,
+          ),
+        },
+      });
+      writeFileSync(path, text);
+      const campaignPath = join(dir, 'campaign.json');
+      const campaign = JSON.parse(readFileSync(campaignPath, 'utf8')) as { caseArtifacts: { caseId: string; digest: string }[] };
+      const ref = campaign.caseArtifacts.find(row => row.caseId === 'C06');
+      assert.ok(ref);
+      ref.digest = digestOf(text);
+      writeFileSync(campaignPath, JSON.stringify(campaign));
+      assert.equal(checkSecurityEvidence(dir).exitCode, 2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
