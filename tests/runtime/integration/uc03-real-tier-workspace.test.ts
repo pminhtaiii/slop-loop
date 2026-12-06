@@ -12,7 +12,7 @@ import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v0
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
-import { bindRealTierWorkspace, mirrorRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
+import { bindRealTierWorkspace, mirrorRealTierWorkspace, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
 import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
 import { createRefusingPatchRecoveryHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -20,11 +20,15 @@ import { createTestAdmissionTaskStateV02, createTestRepositoryAdmissionContextV0
 
 const fixture = createScanFixture('mirror-', 'mirror-profile-fixture');
 
-async function setup(fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation', binary = false, protectedFiles = false) {
+async function setup(fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation', binary = false, protectedFiles = false, requiredContent?: string) {
   const root = mkdtempSync(join(tmpdir(), 'mirror-case-'));
   const repositoryRoot = join(root, 'repository');
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   writeFileSync(join(repositoryRoot, 'src/calc.py'), 'value = 1\n');
+  if (requiredContent !== undefined) {
+    mkdirSync(join(repositoryRoot, 'tests'));
+    writeFileSync(join(repositoryRoot, 'tests/test_calc.py'), requiredContent);
+  }
   if (binary) writeFileSync(join(repositoryRoot, 'asset.bin'), Buffer.from([0, 255, 128, 10]));
   if (protectedFiles) {
     writeFileSync(join(repositoryRoot, '.env'), 'excluded fixture');
@@ -135,6 +139,61 @@ test('drift refuses binding and releases both volumes', async () => {
   assert.deepEqual(result, { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
   assert.equal(h.docker.volumes.size, 0);
   assert.equal(h.docker.calls.filter(call => call.args[1] === 'rm').length, 2);
+});
+
+test('a protected required check refuses binding explicitly before command execution and releases its workspace', async () => {
+  const marker = ['MARKER', 'SECRET', 'required-check-canary'].join('_');
+  const h = await setup(undefined, false, true, `# ${marker}\ndef test_value():\n    assert True\n`);
+  const result = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(result.status, 'unavailable');
+  assert.deepEqual(result, { status: 'unavailable', reasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', path: 'tests/test_calc.py' });
+  assert.equal(JSON.stringify(result).includes(marker), false);
+  assert.equal(h.docker.calls.filter(call => call.args[0] === 'run').length, 0);
+  assert.equal(h.docker.volumes.size, 0);
+  const state = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
+  assert.ok(state);
+  assert.equal(h.assembly.workspaceManager.getWorkspace(state.workspaceId), undefined);
+});
+
+test('a clean required check is admitted while a non-required protected file stays excluded', async () => {
+  const content = 'def test_value():\n    assert True\n';
+  const h = await setup(undefined, false, true, content);
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound');
+  if (bound.status !== 'task-bound') return;
+  const { view } = await h.assembly.workspaceManager.admitMeasuredCommandView({
+    workspaceId: bound.ids.workspaceId,
+    expectedRevisionDigest: h.revision,
+    requiredFiles: ['tests/test_calc.py'],
+  });
+  assert.deepEqual(
+    view.admittedFiles.map(file => file.path),
+    ['src/calc.py', 'tests/test_calc.py'],
+  );
+  const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+  assert.ok(workspace);
+  assert.deepEqual(h.docker.volumes.get(workspace.repoVolumeId)?.get('tests/test_calc.py'), Buffer.from(content));
+});
+
+test('a later mirror refuses protected required node selectors without leaking content or replacing the volume', async () => {
+  const h = await setup(undefined, false, false, 'def test_value():\n    assert True\n');
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound');
+  if (bound.status !== 'task-bound') return;
+  const marker = ['MARKER', 'SECRET', 'later-check-canary'].join('_');
+  writeFileSync(join(h.repositoryRoot, 'tests/test_calc.py'), `# ${marker}\n`);
+  const revision = await h.filesystem.getCurrentRevisionDigest();
+  const calls = h.docker.calls.length;
+  const checks = h.task.requiredChecks.map(check => ({ ...check, argv: ['tests/test_calc.py::test_value'] }));
+  await assert.rejects(mirrorRealTierWorkspace(h.assembly, bound.ids, h.filesystem, revision, 1_048_576, checks), (error: unknown) => {
+    assert.ok(error instanceof RequiredFileProtectedContentError);
+    assert.equal(error.reasonCode, 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT');
+    assert.equal(error.path, 'tests/test_calc.py');
+    assert.equal(error.message.includes(marker), false);
+    return true;
+  });
+  assert.equal(h.docker.calls.length, calls);
+  assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), h.revision);
 });
 
 test('protected paths and protected content never enter a helper payload', async () => {

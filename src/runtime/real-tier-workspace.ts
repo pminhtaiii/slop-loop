@@ -1,5 +1,7 @@
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
+import type { BugTask } from '../contracts/foundation/uc03.ts';
+import { normalizePytestSelector } from '../contracts/foundation/uc03/pytest-selector.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { dockerProfileOf, type RealTierAssembly } from './real-tier-assembly.ts';
@@ -8,6 +10,18 @@ import type { QuestionRepositoryOperationControl } from '../foundation/repositor
 
 const MAX_ENTRIES = 100_000;
 const MAX_BYTES = 4 * 1024 * 1024;
+
+/** Safe mirror refusal; carries the required path, never its protected bytes. */
+export class RequiredFileProtectedContentError extends Error {
+  readonly reasonCode = 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT';
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT: ${path}`);
+    this.name = 'RequiredFileProtectedContentError';
+    this.path = path;
+  }
+}
 
 function controlOf(assembly: RealTierAssembly): QuestionRepositoryOperationControl {
   return { signal: new AbortController().signal, deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs };
@@ -25,20 +39,31 @@ function protectedEntry(path: string): boolean {
   });
 }
 
-/** A measured mismatch never advances the manager. The caller retains the patch writer lease on failure. */
-export async function mirrorRealTierWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, filesystem: WorkspaceFilesystemPort, revision: string, maxFileBytes: number): Promise<void> {
+/** Refuses protected required check files before mirroring; other protected files are excluded. Failures retain the caller's patch writer lease and never advance the manager. */
+export async function mirrorRealTierWorkspace(
+  assembly: RealTierAssembly,
+  ids: SeededTaskIds,
+  filesystem: WorkspaceFilesystemPort,
+  revision: string,
+  maxFileBytes: number,
+  requiredChecks: BugTask['requiredChecks'] = [],
+): Promise<void> {
   const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
   if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
   const control = controlOf(assembly);
   // Pin the full host tree and derive the permitted inventory from the very same reads.
   const files: Record<string, Uint8Array> = Object.create(null);
   const permitted: string[] = [];
+  const required = requiredChecks.flatMap(check => check.argv.map(normalizePytestSelector).filter(selector => selector !== null));
   let total = 0;
   const host = await filesystem.getCurrentRevisionDigestBounded({ maxEntries: MAX_ENTRIES, maxFiles: MAX_ENTRIES, maxBytes: 2 * MAX_BYTES }, control, (path, bytes, digest) => {
     if (protectedEntry(path)) return;
     total += Buffer.byteLength(path) + bytes.byteLength;
     if (bytes.byteLength > maxFileBytes || total > MAX_BYTES) throw new Error('MIRROR_PAYLOAD_TOO_LARGE');
-    if (containsProtectedContent(bytes.toString('utf8'))) return;
+    if (containsProtectedContent(bytes.toString('utf8'))) {
+      if (required.some(selector => selector.filePath === path || (selector.isDirectory && path.startsWith(`${selector.filePath}/`)))) throw new RequiredFileProtectedContentError(path);
+      return;
+    }
     files[path] = bytes;
     permitted.push(`${path}\0${digest}\n`);
   });
@@ -51,7 +76,14 @@ export async function mirrorRealTierWorkspace(assembly: RealTierAssembly, ids: S
 const initializing = new WeakMap<RealTierAssembly['workspaceManager'], Map<string, Promise<void>>>();
 
 /** Rebinds resume without filling twice; failed initial fills release their entire allocation. Returns true only when this call initialized the workspace. */
-export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, filesystem: WorkspaceFilesystemPort, revision: string, maxFileBytes: number): Promise<boolean> {
+export async function bindRealTierWorkspace(
+  assembly: RealTierAssembly,
+  ids: SeededTaskIds,
+  filesystem: WorkspaceFilesystemPort,
+  revision: string,
+  maxFileBytes: number,
+  requiredChecks: BugTask['requiredChecks'] = [],
+): Promise<boolean> {
   const profile = dockerProfileOf(assembly.profile);
   if ('status' in profile) throw new Error('MIRROR_PROFILE_INVALID');
   const manager = assembly.workspaceManager;
@@ -69,7 +101,7 @@ export async function bindRealTierWorkspace(assembly: RealTierAssembly, ids: See
   const initialize = async (): Promise<void> => {
     try {
       await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
-      await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes);
+      await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
     } catch (error) {
       await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
       throw error;
