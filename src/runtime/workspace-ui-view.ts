@@ -4,42 +4,6 @@
  */
 
 export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
-  function renderCatalog() {
-    var sel = byId("composer-case");
-    if (!sel) return;
-    var prev = sel.value;
-    clear(sel);
-    var customOpt = document.createElement("option");
-    customOpt.value = "__custom__";
-    customOpt.textContent = "Repository: " + (state.repositoryIds[0] || "python-repo") + " (Custom Bug)";
-    sel.appendChild(customOpt);
-    state.catalog.forEach(function (c) {
-      var cid = c.caseId || c.id;
-      var opt = document.createElement("option");
-      opt.value = cid;
-      opt.textContent = "Sample: " + cid + (c.title ? " — " + c.title : "");
-      sel.appendChild(opt);
-    });
-    if (prev) sel.value = prev;
-  }
-
-  function renderSampleChips(show) {
-    var chips = byId("sample-chips");
-    if (!chips) return;
-    clear(chips);
-    chips.classList.toggle("hidden", !show);
-    if (!show) return;
-    state.catalog.forEach(function (c) {
-      var cid = c.caseId || c.id;
-      var btn = el("button", "chip-btn", "Try " + cid + (c.title ? ": " + c.title : " repair case"));
-      btn.type = "button";
-      btn.addEventListener("click", function () {
-        launchRun({ kind: "catalog", caseIds: [cid] }, "Sample Case: " + cid);
-      });
-      chips.appendChild(btn);
-    });
-  }
-
   function renderHistory() {
     var box = byId("history-list");
     if (!box) return;
@@ -85,26 +49,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       row.appendChild(btn);
       row.appendChild(acts);
       box.appendChild(row);
-    });
-  }
-
-  function renderStepper(run) {
-    var bar = byId("pipeline-stepper");
-    if (!bar) return;
-    clear(bar);
-    if (!run) {
-      bar.classList.add("hidden");
-      return;
-    }
-    bar.classList.remove("hidden");
-    var doneCount = 0;
-    if (Array.isArray(run.milestones)) doneCount = Math.min(STAGES.length, run.milestones.length);
-    if (run.status === "completed") doneCount = STAGES.length;
-    STAGES.forEach(function (name, idx) {
-      var cls = "step-chip";
-      if (idx < doneCount) cls += " done";
-      else if (idx === doneCount && run.status !== "failed") cls += " active";
-      bar.appendChild(el("span", cls, (idx + 1) + ". " + name));
     });
   }
 
@@ -177,7 +121,12 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         card.appendChild(head);
         card.appendChild(el("div", "msg-title", m.label || m.message || m.summary || m.outcome || "Completed step"));
         if (m.detail || m.evidence) {
-          card.appendChild(el("pre", "codebox", typeof m.detail === "string" ? m.detail : JSON.stringify(m.detail || m.evidence, null, 2)));
+          var txtDetail = typeof m.detail === "string" ? m.detail : JSON.stringify(m.detail || m.evidence, null, 2);
+          if (txtDetail.indexOf("\n+") !== -1 || txtDetail.indexOf("\n-") !== -1 || txtDetail.indexOf("@@") !== -1) {
+            renderDiffBox(card, txtDetail);
+          } else {
+            card.appendChild(el("pre", "codebox", txtDetail));
+          }
         }
         feed.appendChild(card);
       });
@@ -189,6 +138,8 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       appCard.appendChild(el("div", "msg-head", "Approval Required"));
       appCard.appendChild(el("div", "msg-title", "Action: " + (app.actionKind || "apply_patch") + " (" + (app.node || "gate") + ")"));
       appCard.appendChild(el("div", "crumb mono", "digest: " + (app.presentationDigest || "pending")));
+      var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
+      if (diffText) renderDiffBox(appCard, diffText);
       var row = el("div", "top-actions");
       row.style.marginTop = "10px";
       if (app.status === "approved") {
@@ -236,7 +187,21 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     if (run.workflowReport) {
       var repCard = el("div", "msg");
-      repCard.appendChild(el("div", "msg-head", "Final Report"));
+      var repHead = el("div", "msg-head");
+      repHead.appendChild(el("span", null, "Final Report"));
+      var expRow = el("div", "top-actions");
+      var mdBtn = el("button", "btn sm", "Export .md");
+      mdBtn.type = "button";
+      mdBtn.addEventListener("click", function () { exportReportMd(run); });
+      var jsonBtn = el("button", "btn sm", "Export .json");
+      jsonBtn.type = "button";
+      jsonBtn.addEventListener("click", function () {
+        downloadFile("slop-loop-" + id.slice(0, 12) + ".json", JSON.stringify(run, null, 2), "application/json;charset=utf-8");
+      });
+      expRow.appendChild(mdBtn);
+      expRow.appendChild(jsonBtn);
+      repHead.appendChild(expRow);
+      repCard.appendChild(repHead);
       repCard.appendChild(el("div", "msg-title", "Outcome: " + (run.workflowReport.outcome || run.status)));
       repCard.appendChild(el("pre", "codebox", JSON.stringify(run.workflowReport, null, 2)));
       feed.appendChild(repCard);
@@ -295,13 +260,21 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var totalTokens = state.runs.reduce(function (acc, r) {
       return acc + (r.usage && typeof r.usage.tokensConsumed === "number" ? r.usage.tokensConsumed : 0);
     }, 0);
+    var totalCost = state.runs.reduce(function (acc, r) {
+      return acc + (r.usage && typeof r.usage.costUsd === "number" ? r.usage.costUsd : 0);
+    }, 0);
 
     var mTotal = byId("m-runs");
+    var mModel = byId("m-model");
     var mTokens = byId("m-tokens");
+    var mCost = byId("m-cost");
     var mLatency = byId("m-latency");
     var mApprovals = byId("m-approvals");
+    var active = activeRun();
     if (mTotal) mTotal.textContent = total + " (" + rate + ")";
-    if (mTokens) mTokens.textContent = totalTokens ? String(totalTokens) : (total ? "Controlled" : "—");
+    if (mModel) mModel.textContent = (active && active.model) || state.modelName || "Controlled";
+    if (mTokens) mTokens.textContent = String(totalTokens);
+    if (mCost) mCost.textContent = "$" + totalCost.toFixed(5);
     if (mLatency) mLatency.textContent = total ? "< 2.0s" : "—";
     if (mApprovals) mApprovals.textContent = String(blocked);
 
@@ -326,9 +299,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     }
 
     var cmpOut = byId("cmp-out");
-    if (cmpOut) {
-      cmpOut.textContent = state.compareResult ? JSON.stringify(state.compareResult, null, 2) : "Select two runs to compare.";
-    }
+    if (cmpOut) renderCompareOutput(cmpOut);
   }
 
   function renderAll() {
@@ -459,16 +430,18 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         }
         if (!txt) return;
         var cmdEl = byId("bug-cmd");
+        var repoEl = byId("bug-repo");
+        var repoVal = repoEl ? repoEl.value.trim() : "";
         launchRun({
           kind: "bug",
           repositoryId: state.repositoryIds[0] || "repo-1",
           checkSetId: state.checkSetIds[0] || "checks-1",
           bugInput: {
             title: txt.split("\n")[0].slice(0, 80),
-            summary: txt,
+            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : txt,
             failingCommand: (cmdEl && cmdEl.value.trim()) || "pytest"
           }
-        }, txt);
+        }, repoVal ? (txt + " (" + repoVal + ")") : txt);
       });
     }
 

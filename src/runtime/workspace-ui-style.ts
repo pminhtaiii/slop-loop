@@ -257,5 +257,25 @@ body.has-bg .composer {
 body.has-bg .center-pane {
   background: transparent;
 }
+.diff-box {
+  margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
+  background: var(--code-bg); border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px; overflow-x: auto;
+}
+.diff-line { white-space: pre-wrap; word-break: break-word; padding: 1px 4px; border-radius: 3px; }
+.diff-add { background: rgba(34, 197, 94, 0.14); color: var(--ok); }
+.diff-del { background: rgba(239, 68, 68, 0.14); color: var(--danger); }
+.diff-hunk { color: var(--info); font-weight: 600; }
+.cmp-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11.5px; }
+.cmp-table th, .cmp-table td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
+.cmp-table th { background: var(--surface-2); color: var(--muted); font-weight: 600; }
+.usage-details {
+  margin-top: 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); padding: 8px 10px; font-size: 12px;
+}
+.usage-details summary { cursor: pointer; color: var(--muted); font-weight: 500; user-select: none; }
+.usage-row { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .hidden { display: none !important; }
 `;

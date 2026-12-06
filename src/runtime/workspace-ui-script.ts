@@ -54,6 +54,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     bgBlur: Number(localStorage.getItem(BLUR_KEY) || "12"),
     workflow: "fix",
     profileId: "uc03-controlled",
+    modelName: "Controlled",
     repositoryIds: [],
     checkSetIds: [],
     catalog: [],
@@ -240,6 +241,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     try {
       var res = await api("GET", "/api/catalog");
       if (res.profileId) state.profileId = res.profileId;
+      if (res.model || res.requestedModel) state.modelName = res.model || res.requestedModel;
       state.repositoryIds = Array.isArray(res.repositoryIds) ? res.repositoryIds : [];
       state.checkSetIds = Array.isArray(res.checkSetIds) ? res.checkSetIds : [];
       state.catalog = Array.isArray(res.cases) ? res.cases : [];
@@ -388,6 +390,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     if (!baseEl || !candEl || !baseEl.value || !candEl.value) return;
     try {
       state.compareResult = await api("POST", "/api/comparisons", {
+        idempotencyKey: nextKey(),
         baselineId: baseEl.value,
         candidateId: candEl.value,
         policy: "strict"

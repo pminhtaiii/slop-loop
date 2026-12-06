@@ -8,6 +8,7 @@ import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/w
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../../../src/runtime/workspace-ui-html.ts';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
 import { WORKSPACE_UI_UC_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-uc-view.ts';
+import { WORKSPACE_UI_WIDGETS_SCRIPT } from '../../../src/runtime/workspace-ui-widgets.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-view.ts';
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -33,6 +34,7 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('id="review-range-row"'));
     assert.ok(html.includes('id="theme-modal"'));
     assert.ok(WORKSPACE_UI_CSP.includes("img-src 'self' data: blob:"));
+    assert.equal(WORKSPACE_UI_WIDGETS_SCRIPT.includes('innerHTML'), false);
     assert.ok(html.includes('class="sidebar"'));
     assert.ok(html.includes('class="center-pane'));
     assert.ok(html.includes('class="right-pane'));

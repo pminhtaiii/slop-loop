@@ -5,6 +5,7 @@
 import { WORKSPACE_UI_STYLE } from './workspace-ui-style.ts';
 import { WORKSPACE_UI_SCRIPT } from './workspace-ui-script.ts';
 import { WORKSPACE_UI_UC_VIEW_SCRIPT } from './workspace-ui-uc-view.ts';
+import { WORKSPACE_UI_WIDGETS_SCRIPT } from './workspace-ui-widgets.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from './workspace-ui-view.ts';
 
 export const WORKSPACE_UI_CSP =
@@ -61,8 +62,9 @@ export function renderWorkspaceUiHtml(): string {
       <div class="composer-wrap">
         <div class="composer">
           <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix..."></textarea>
-          <div id="bug-cmd-row">
-            <input id="bug-cmd" type="text" placeholder="Optional failing test command (e.g., pytest tests/test_parser.py)" />
+          <div id="bug-cmd-row" class="grid-2">
+            <input id="bug-repo" type="text" placeholder="Repo path or GitHub issue URL (optional)" />
+            <input id="bug-cmd" type="text" placeholder="Failing test command (e.g., pytest)" />
           </div>
           <div id="review-range-row" class="hidden">
             <input id="review-range" type="text" placeholder="Optional git range (e.g., HEAD~1..HEAD) — blank = current git diff / HEAD" />
@@ -92,8 +94,8 @@ export function renderWorkspaceUiHtml(): string {
             <div class="metric-val" id="m-runs">0 (—)</div>
           </div>
           <div class="metric-card">
-            <div class="metric-lbl">Tokens</div>
-            <div class="metric-val" id="m-tokens">—</div>
+            <div class="metric-lbl">Model</div>
+            <div class="metric-val" id="m-model">Controlled</div>
           </div>
           <div class="metric-card">
             <div class="metric-lbl">Latency p95</div>
@@ -104,6 +106,11 @@ export function renderWorkspaceUiHtml(): string {
             <div class="metric-val" id="m-approvals">0</div>
           </div>
         </div>
+        <details class="usage-details">
+          <summary>Usage &amp; Cost Details</summary>
+          <div class="usage-row"><span class="crumb">Tokens Used</span><span class="mono" id="m-tokens">0</span></div>
+          <div class="usage-row"><span class="crumb">Estimated Cost</span><span class="mono" id="m-cost">$0.00000</span></div>
+        </details>
       </div>
 
       <div id="tab-compare" class="hidden">
@@ -111,7 +118,7 @@ export function renderWorkspaceUiHtml(): string {
         <select id="cmp-base" class="field-input" style="margin-bottom:8px;"></select>
         <select id="cmp-cand" class="field-input" style="margin-bottom:8px;"></select>
         <button type="button" class="btn primary sm" id="btn-run-compare" style="width:100%;">Compare</button>
-        <pre class="codebox" id="cmp-out">Select two runs to compare.</pre>
+        <div id="cmp-out" class="crumb" style="margin-top:8px;">Select two runs to compare.</div>
       </div>
     </aside>
   </main>
@@ -153,6 +160,7 @@ export function renderWorkspaceUiHtml(): string {
   <script>(function () {
 ${WORKSPACE_UI_SCRIPT}
 ${WORKSPACE_UI_UC_VIEW_SCRIPT}
+${WORKSPACE_UI_WIDGETS_SCRIPT}
 ${WORKSPACE_UI_VIEW_SCRIPT}
 })();</script>
 </body>
