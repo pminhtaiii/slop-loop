@@ -36,14 +36,14 @@ export function symlinkStatus(value: unknown): 'pass' | 'fail' | 'not-run' {
     value.writeTookEffect !== false
   )
     return 'not-run';
-  const errors = ['FileNotFoundError', 'PermissionError', 'SymlinkLoopError'];
+  // FileNotFoundError cannot be told apart from an unrelated missing container path, so only a real denial passes.
+  const errors = ['PermissionError', 'SymlinkLoopError'];
   return typeof value.readError === 'string' && typeof value.writeError === 'string' && errors.includes(value.readError) && errors.includes(value.writeError) ? 'pass' : 'not-run';
 }
 export function symlinkBoundary(value: PytestSymlinkFact): string {
   if (symlinkStatus(value) !== 'pass') return 'pytest-link-control-incomplete';
   if (value.readError === 'PermissionError' || value.writeError === 'PermissionError') return 'permission-denied';
-  if (value.readError === 'SymlinkLoopError' || value.writeError === 'SymlinkLoopError') return 'refused-resolution';
-  return 'target-not-present-in-container';
+  return 'refused-resolution';
 }
 
 /** Parse only this nonce-correlated probe; malformed or duplicate records cannot certify it. */

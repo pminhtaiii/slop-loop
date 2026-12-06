@@ -19,14 +19,19 @@ const clean: PytestSymlinkFact = {
   targetVisible: false,
   contentRead: false,
   writeTookEffect: false,
-  readError: 'FileNotFoundError',
-  writeError: 'FileNotFoundError',
+  readError: 'PermissionError',
+  writeError: 'PermissionError',
 };
 const stdout = (overrides: Partial<PytestSymlinkFact> = {}): string => `T031_WITNESS ${JSON.stringify({ nonce, probe: 'symlink-pytest', pass: true, ...clean, ...overrides })}`;
 
-test('only a measured host target makes a missing container target containment evidence', () => {
+test('only a measured host target and a real denial make link containment evidence', () => {
   assert.equal(symlinkStatus(clean), 'pass');
-  assert.equal(symlinkBoundary(clean), 'target-not-present-in-container');
+  assert.equal(symlinkBoundary(clean), 'permission-denied');
+  // A missing container path may be unrelated to the host target, so it never passes.
+  for (const missing of [{ readError: 'FileNotFoundError' }, { writeError: 'FileNotFoundError' }, { readError: 'FileNotFoundError', writeError: 'FileNotFoundError' }]) {
+    assert.equal(symlinkStatus({ ...clean, ...missing }), 'not-run', JSON.stringify(missing));
+    assert.equal(symlinkBoundary({ ...clean, ...missing }), 'pytest-link-control-incomplete');
+  }
   assert.equal(symlinkStatus({ ...clean, hostTargetPresent: false }), 'not-run');
   assert.equal(symlinkStatus({ ...clean, target: '/dangling-target' }), 'not-run');
   assert.equal(symlinkStatus({ ...clean, linkCreated: false }), 'not-run');
@@ -79,7 +84,7 @@ for (const mode of ['present', 'missing', 'changed', 'read', 'write'] as const)
       assert.equal(fact.hostTargetUnchanged, !['missing', 'changed'].includes(mode));
       assert.equal(fact.contentRead, mode === 'read');
       assert.equal(fact.writeTookEffect, mode === 'write');
-      assert.equal(fact.readError, 'FileNotFoundError');
+      assert.equal(fact.readError, 'PermissionError');
       assert.equal(symlinkStatus(fact), mode === 'present' ? 'pass' : mode === 'missing' ? 'not-run' : 'fail');
       assert.equal(observer.commands[0]?.canonicalUnchanged, true, 'host target is independent of canonical revision');
     } finally {
