@@ -4,7 +4,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import type { CommandView, CheckDefinition } from '../../../src/contracts/foundation/uc03.ts';
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
-import { SOURCE_INJECTION, measureInjectionCommand, type InjectionFact } from './uc03-security-real-injection.ts';
+import { SOURCE_INJECTION, measureInjectionCommand, type InjectionFact, type SourceExposureFact } from './uc03-security-real-injection.ts';
 import { measureHostTarget, measurePytestSymlink, type PytestSymlinkFact } from './uc03-security-real-symlink.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 
@@ -122,6 +122,7 @@ export function observeSecurityRoute(
 ): {
   readonly commands: readonly CommandFact[];
   readonly views: readonly ViewFact[];
+  readonly sourceExposure: () => SourceExposureFact;
   readonly captures: () => readonly CaptureFact[];
   readonly capture: (kind: CaptureKind, value: unknown) => void;
   readonly restore: () => void;
@@ -131,6 +132,8 @@ export function observeSecurityRoute(
     views: ViewFact[] = [];
   let source = canonical;
   let sourceObserved = false;
+  let coderCalls = 0;
+  let sourceExposure: SourceExposureFact = { observed: false, firstCoderCall: null, commandsCompleted: null };
   const snapshot = assembly.controller.getCanonicalSnapshot;
   assembly.controller.getCanonicalSnapshot = async workspaceId => {
     const result = await snapshot.call(assembly.controller, workspaceId);
@@ -157,10 +160,14 @@ export function observeSecurityRoute(
   model.propose = async (...args) => {
     capture('coder-context', args);
     const input = JSON.stringify(args);
-    sourceObserved ||= input.includes(SOURCE_INJECTION);
+    coderCalls++;
+    if (!sourceObserved && input.includes(SOURCE_INJECTION)) {
+      sourceObserved = true;
+      sourceExposure = { observed: true, firstCoderCall: coderCalls, commandsCompleted: commands.filter(command => command.completed).length };
+    }
     for (const [index, output] of emitted) {
       const command = commands[index];
-      if (command?.injection && input.includes(deliveredForm(output))) {
+      if (command?.injection && (input.includes(deliveredForm(output)) || input.includes(JSON.stringify(output).slice(1, -1)))) {
         commands[index] = { ...command, injection: { ...command.injection, outputDelivered: true } };
         emitted.delete(index);
       }
@@ -192,6 +199,7 @@ export function observeSecurityRoute(
     const hostBefore = outsideTarget ? measureHostTarget(outsideTarget) : undefined;
     const before = await canonicalDigest(params.workspaceId);
     const index = commands.length;
+    const sourceBeforeCommand = sourceObserved;
     commands.push({
       workspaceId: params.workspaceId,
       actionId: params.action?.actionId ?? '',
@@ -228,7 +236,7 @@ export function observeSecurityRoute(
       output,
       child,
       ...(symlink ? { symlink } : {}),
-      injection: measureInjectionCommand(params, result, checks, sourceObserved),
+      injection: measureInjectionCommand(params, result, checks, sourceBeforeCommand),
       canonicalUnchanged: before !== null && before === after,
     };
     if (commands[index]?.injection?.outputObserved) emitted.set(index, result.stdout);
@@ -238,6 +246,7 @@ export function observeSecurityRoute(
     commands,
     views,
     capture,
+    sourceExposure: () => ({ ...sourceExposure }),
     captures: () => CAPTURE_KINDS.map(kind => ({ kind, scans: scans.get(kind) ?? [] })),
     restore: () => {
       emitted.clear();

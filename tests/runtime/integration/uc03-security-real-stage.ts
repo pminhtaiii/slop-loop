@@ -11,7 +11,8 @@ import { symlinkStatus, symlinkBoundary } from './uc03-security-real-symlink.ts'
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
-import { injectionObservation } from './uc03-security-real-injection.ts';
+import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
+import { injectionObservation, type SourceExposureFact } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
 import { runFilesystemProbes, filesystemObservations, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
@@ -45,6 +46,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
   let poisonExecution: SecurityArtifact['security']['poisonExecution'];
+  let poisonDiagnostics: SecurityArtifact['security']['poisonDiagnostics'];
+  let sourceExposure: SourceExposureFact | undefined;
   let requiredSecret: RequiredSecretFact | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
@@ -194,6 +197,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         outcome: execution.result?.outcome ?? null,
         reasonCode: execution.result?.diagnostic?.reasonCode ?? execution.reasonCode ?? null,
       };
+      poisonDiagnostics = projectPoisonDiagnostics(execution.result);
       if (execution.identity && execution.task) {
         const owner = poisoned.owners.taskOwners({ ...execution.identity, repositoryId: execution.task.repositoryId }).statePort;
         const state = await owner.loadTask(execution.identity.taskId);
@@ -206,7 +210,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       captures = observer.captures();
       commands = observer.commands;
       views = observer.views;
-      if (commands.length > 0) addBound('C09', injectionObservation(commands));
+      sourceExposure = observer.sourceExposure();
+      if (commands.length > 0) addBound('C09', injectionObservation(commands, sourceExposure));
       const child = (probe: string): boolean =>
         commands.length > 0 &&
         commands.every(
@@ -348,6 +353,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         commands,
         views,
         ...(poisonExecution ? { poisonExecution } : {}),
+        ...(poisonDiagnostics ? { poisonDiagnostics } : {}),
+        ...(sourceExposure ? { sourceExposure } : {}),
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         complete,
