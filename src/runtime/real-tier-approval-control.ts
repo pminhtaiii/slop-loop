@@ -9,8 +9,131 @@ import type { DurableApprovalStore } from '../persistence/adapters/approval-stor
 
 export type ApprovalWorkspaceActivity = Pick<DockerWorkspaceManager, 'getWorkspace' | 'hasActiveReaderLease' | 'hasActiveWriterLease'>;
 
-/** Reflects the existing journal fence; never creates a dispatch or claims cancellation of active work. */
-export function createQuiescentApprovalActivity(taskId: string, workspaceId: string, state: Pick<DurableStatePortV02, 'getJournalSnapshot'>, workspace: ApprovalWorkspaceActivity): ApprovalActivity {
+const ACTIVITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,126}$/u;
+
+export type InFlightAttemptState = 'outstanding' | 'completed' | 'cancelled' | 'uncertain';
+export type InFlightCancelOutcome = 'cancelled' | 'completed' | 'uncertain';
+
+export interface InFlightOperationSpec {
+  readonly taskId: string;
+  readonly claimId: string;
+  readonly attemptId: string;
+  readonly cancel: () => InFlightCancelOutcome;
+}
+
+export interface InFlightCancellationRecord {
+  readonly attemptId: string;
+  readonly claimId: string;
+  readonly taskId: string;
+  readonly epoch: number;
+  readonly cancellationRequested: boolean;
+  readonly state: InFlightAttemptState;
+}
+
+interface JournalActivitySlice {
+  readonly epoch: number;
+  readonly activeClaimId: string | null;
+  readonly claims: readonly { readonly claimId: string; readonly status: string; readonly attemptId: string | null }[];
+  readonly attempts: readonly { readonly attemptId: string; readonly claimId: string; readonly status: string; readonly outcomeReceiptId: string | null }[];
+}
+
+export interface RealTierInFlightTracker {
+  registerCancellable(spec: InFlightOperationSpec): () => void;
+  listOutstanding(taskId: string): readonly InFlightOperationSpec[];
+  requestCancellation(taskId: string, journal: JournalActivitySlice, hasActiveLease: boolean): { readonly outcome: 'ok' | 'unavailable'; readonly value: readonly InFlightCancellationRecord[] };
+  recordsFor(taskId: string): readonly InFlightCancellationRecord[];
+}
+
+/** Tracks abortable host operations so rejection can request cancellation without releasing uncertain claims. */
+export function createRealTierInFlightTracker(): RealTierInFlightTracker {
+  const outstanding = new Map<string, InFlightOperationSpec>();
+  const recordsByTask = new Map<string, readonly InFlightCancellationRecord[]>();
+
+  return {
+    registerCancellable(spec) {
+      if (!ACTIVITY_ID_RE.test(spec.taskId) || !ACTIVITY_ID_RE.test(spec.claimId) || !ACTIVITY_ID_RE.test(spec.attemptId)) {
+        throw new ApprovalServiceError('invalid');
+      }
+      const key = `${spec.taskId}\0${spec.attemptId}`;
+      outstanding.set(key, spec);
+      return () => {
+        if (outstanding.get(key) === spec) outstanding.delete(key);
+      };
+    },
+    listOutstanding(taskId) {
+      return [...outstanding.values()].filter(item => item.taskId === taskId);
+    },
+    requestCancellation(taskId, journal, hasActiveLease) {
+      if (!ACTIVITY_ID_RE.test(taskId) || !Number.isSafeInteger(journal.epoch) || journal.epoch <= 0) {
+        return { outcome: 'unavailable', value: [] };
+      }
+      const activeEntries = [...outstanding.entries()].filter(([, item]) => item.taskId === taskId);
+      const coveredClaims = new Set(activeEntries.map(([, item]) => item.claimId));
+      const coveredAttempts = new Set(activeEntries.map(([, item]) => item.attemptId));
+      const uncertainClaimIds = new Set(journal.claims.filter(c => c.status === 'uncertain').map(c => c.claimId));
+      const activeClaims = journal.claims.filter(c => c.status !== 'settled' && c.status !== 'closed' && c.status !== 'uncertain');
+      const activeAttempts = journal.attempts.filter(a => a.status !== 'settled' && a.status !== 'closed' && a.status !== 'uncertain');
+
+      if (
+        (hasActiveLease && activeEntries.length === 0) ||
+        activeClaims.some(c => !coveredClaims.has(c.claimId)) ||
+        activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
+        (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId))
+      ) {
+        return { outcome: 'unavailable', value: [] };
+      }
+
+      const byAttempt = new Map<string, InFlightCancellationRecord>();
+      const pushRecord = (record: InFlightCancellationRecord): boolean => {
+        if (!ACTIVITY_ID_RE.test(record.attemptId) || !ACTIVITY_ID_RE.test(record.claimId)) return false;
+        byAttempt.set(record.attemptId, record);
+        return true;
+      };
+
+      for (const attempt of journal.attempts) {
+        if (attempt.status === 'settled' && !pushRecord({ attemptId: attempt.attemptId, claimId: attempt.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'completed' })) {
+          return { outcome: 'unavailable', value: [] };
+        }
+        if (attempt.status === 'uncertain' && !pushRecord({ attemptId: attempt.attemptId, claimId: attempt.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })) {
+          return { outcome: 'unavailable', value: [] };
+        }
+      }
+      for (const claim of journal.claims) {
+        if (claim.status === 'uncertain') {
+          const attemptId = claim.attemptId ?? claim.claimId;
+          if (!byAttempt.has(attemptId) && !pushRecord({ attemptId, claimId: claim.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })) {
+            return { outcome: 'unavailable', value: [] };
+          }
+        }
+      }
+
+      for (const [key, item] of activeEntries) {
+        outstanding.delete(key);
+        const state = item.cancel();
+        if (!pushRecord({ attemptId: item.attemptId, claimId: item.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state })) {
+          return { outcome: 'unavailable', value: [] };
+        }
+      }
+
+      const records = Object.freeze([...byAttempt.values()]);
+      if (records.length > 128) return { outcome: 'unavailable', value: [] };
+      recordsByTask.set(taskId, records);
+      return { outcome: 'ok', value: records };
+    },
+    recordsFor(taskId) {
+      return recordsByTask.get(taskId) ?? [];
+    },
+  };
+}
+
+/** Reflects the existing journal fence; refuses un-tracked active work and delegates cancellation only when a tracker owns it. */
+export function createQuiescentApprovalActivity(
+  taskId: string,
+  workspaceId: string,
+  state: Pick<DurableStatePortV02, 'getJournalSnapshot'>,
+  workspace: ApprovalWorkspaceActivity,
+  tracker?: RealTierInFlightTracker,
+): ApprovalActivity {
   const snapshot = () => {
     const bound = workspace.getWorkspace(workspaceId);
     const current = journalSnapshotV02(state.getJournalSnapshot(taskId));
@@ -22,7 +145,8 @@ export function createQuiescentApprovalActivity(taskId: string, workspaceId: str
     const current = snapshot();
     const claims = current.claims.filter(claim => claim.status !== 'settled' && claim.status !== 'closed');
     const attempts = current.attempts.filter(attempt => attempt.status !== 'settled' && attempt.status !== 'closed');
-    const outstanding: unknown[] = [...claims, ...attempts];
+    const tracked = tracker?.listOutstanding(task) ?? [];
+    const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId }))];
     if (current.activeClaimId !== null) outstanding.push({ activeClaimId: current.activeClaimId });
     if (workspace.hasActiveReaderLease(workspaceId)) outstanding.push({ kind: 'workspace-reader' });
     if (workspace.hasActiveWriterLease(workspaceId)) outstanding.push({ kind: 'workspace-writer' });
@@ -43,7 +167,15 @@ export function createQuiescentApprovalActivity(taskId: string, workspaceId: str
         value: null,
       };
     },
-    requestCancellation: task => ({ outcome: inspectOutstanding(task).length === 0 ? 'ok' : 'unavailable', safeReasonCode: 'cancellation-requested-without-claim-release', value: [] }),
+    requestCancellation: task => {
+      if (!tracker) {
+        return { outcome: inspectOutstanding(task).length === 0 ? 'ok' : 'unavailable', safeReasonCode: 'cancellation-requested-without-claim-release', value: [] };
+      }
+      if (task !== taskId) throw new ApprovalServiceError('unavailable');
+      const current = snapshot();
+      const result = tracker.requestCancellation(task, current, workspace.hasActiveReaderLease(workspaceId) || workspace.hasActiveWriterLease(workspaceId));
+      return { outcome: result.outcome, safeReasonCode: 'cancellation-requested-without-claim-release', value: result.value };
+    },
   };
 }
 

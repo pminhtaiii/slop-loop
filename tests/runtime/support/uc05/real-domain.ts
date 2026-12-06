@@ -7,6 +7,7 @@ import { computeCanonicalSha256, computeCheckSetDigest, type BugTask, type FixPl
 import { WorkspaceFilesystemPort } from '../../../../src/foundation/host-filesystem-port.ts';
 import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-v02-read-fence.ts';
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
+import type { RealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
 import { createHostAssembly, type RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
 import { buildBoundCapabilities, type BoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
@@ -100,7 +101,18 @@ export interface RealDomain {
   readonly plan: FixPlan;
 }
 
-export async function createDomain(assembly: RealTierAssembly, root: string, vectorId: string, fixture?: { readonly path: string; readonly source: string }): Promise<RealDomain> {
+export async function createDomain(
+  assembly: RealTierAssembly,
+  root: string,
+  vectorId: string,
+  fixture?: {
+    readonly path: string;
+    readonly source: string;
+    readonly node?: 'Investigate' | 'AwaitPlan';
+    readonly scopedChanges?: readonly string[];
+    readonly inFlightTracker?: RealTierInFlightTracker | undefined;
+  },
+): Promise<RealDomain> {
   const repositoryRoot = join(root, vectorId);
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   mkdirSync(join(repositoryRoot, 'tests'), { recursive: true });
@@ -122,6 +134,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
     authorityRef,
     executionProfile: (taskId, workspaceId) => executionProfileOf(task, assembly.profile.image.label, { taskId, workspaceId }),
     createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity: policy, ttlMs: 600_000 }),
+    ...(fixture?.inFlightTracker === undefined ? {} : { inFlightTracker: fixture.inFlightTracker }),
   });
   const strategy = fixture ? `Apply the inspected change to ${fixture.path}` : 'Reject a zero divisor before division';
   const plan: FixPlan = {
@@ -130,7 +143,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
     suspectedCauseLocations: [fixture ? `${fixture.path}:1` : 'src/calculator.py:1'],
     evidenceRefs: [computeCanonicalSha256(fixture?.source ?? SOURCE)],
     strategy,
-    scopedChanges: [fixture?.path ?? 'src/calculator.py'],
+    scopedChanges: fixture?.scopedChanges ? [...fixture.scopedChanges] : [fixture?.path ?? 'src/calculator.py'],
     checkSetDigest: computeCheckSetDigest(task.requiredChecks),
     baselineRef: revision,
     strategyDigest: computeCanonicalSha256(strategy),
@@ -138,7 +151,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
   };
   const initial = seedTaskState(task, ids);
   await owners.statePort.transition(
-    vectorId === 'ordinary-patch' || fixture !== undefined
+    vectorId === 'ordinary-patch' || (fixture !== undefined && fixture.node !== 'Investigate')
       ? { ...initial, node: 'AwaitPlan', plan, activeDecisionId: plan.decisionRef, evidenceRefs: plan.evidenceRefs, nextAction: 'await-plan-approval' }
       : { ...initial, node: 'Investigate', nextAction: 'investigate' },
     0,

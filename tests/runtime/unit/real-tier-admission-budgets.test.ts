@@ -1,6 +1,6 @@
 /** Regression tests for CodeRabbit PR #219 findings (CR-4653752270, CR-4653752302, CR-4653752292, CR-4653752273, CR-4653752312). */
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,8 +13,11 @@ import { stageClaimReservations } from '../../../src/persistence/adapters/state-
 import { bindIssuedDecision } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
 import { approvedPlanCoderAdmission } from '../../../src/runtime/real-tier-coder-admission.ts';
 import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
-import { DEFAULT_CHECK_WORKING_DIRECTORY, verifyCheckAdmission } from '../../../src/runtime/real-tier-verify-admission.ts';
+import { DEFAULT_CHECK_WORKING_DIRECTORY, constrainedCommandAdmission, verifyCheckAdmission } from '../../../src/runtime/real-tier-verify-admission.ts';
 import { createRealTierOwners, observedSyntheticPlan } from '../../../src/runtime/real-tier-owners.ts';
+import { createHostActionContext } from '../../../src/runtime/host-action-context.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { fitTokenReservation } from '../../../src/runtime/real-tier-admission-budgets.ts';
 import { seedLedgers } from '../../../src/runtime/real-tier-task-seed.ts';
 import {
@@ -262,4 +265,72 @@ test('CR-4653752312: verify admission compares pinned check without workingDirec
 
   assert.ok(await checkAdmission(taskWithExplicitWd, pinnedWithExplicitWd, { ...actionWithTestsWd, workingDirectory: 'custom/dir' }, explicitState));
   assert.equal(await checkAdmission(taskWithExplicitWd, pinnedWithExplicitWd, actionWithTestsWd, explicitState), undefined);
+});
+
+test('C02 supported-nonallowlisted-command: constrained command pauses before execution and admits after approval', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'uc05-c02-cmd-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repoDir = join(dir, 'repo');
+  mkdirSync(join(repoDir, 'tests'), { recursive: true });
+  writeFileSync(join(repoDir, 'tests/test_calc.py'), 'def test_ok():\n    assert True\n');
+  const fs = new WorkspaceFilesystemPort({ root: repoDir });
+  const rev = await fs.getCurrentRevisionDigest();
+  const cmdTask: BugTask = {
+    ...TASK,
+    initialRevisionDigest: rev,
+    requiredChecks: [
+      { checkId: 'check-1', executable: 'pytest', argv: ['-q', 'tests/test_calc.py'], purpose: 'reproduction', workingDirectory: '/workspace/repo', timeoutMs: 1000, maxOutputBytes: 4096 },
+    ],
+  };
+  const owners = createRealTierOwners({ stateRoot: join(dir, 'state'), revision: rev, approvalProfileVersion: '1' });
+  const ids = { taskId: cmdTask.taskId, runId: 'run-cmd-1', workspaceId: WORKSPACE_ID };
+  const policyId = { policyId: cmdTask.configId, policyVersion: cmdTask.configVersion, configId: cmdTask.configId, configVersion: cmdTask.configVersion };
+  const authorityRef = { ...policyId, issuerKeyRef: POLICY.issuerKeyRef, decisionAuthorityGeneration: 1 };
+  const bound = owners.taskOwners({
+    ...ids,
+    repositoryId: cmdTask.repositoryId,
+    policyIdentity: policyId,
+    authorityRef,
+    createContext: () => createHostActionContext({ filesystem: fs, workspaceId: WORKSPACE_ID, repositoryId: cmdTask.repositoryId, policyIdentity: policyId, ttlMs: 60_000 }),
+  });
+  const seeded = seedTaskState(cmdTask, ids);
+  const basePlan = makeTaskState('Verify', seeded.budgetLedgers ?? [], cmdTask).plan;
+  assert.ok(basePlan);
+  const plan = {
+    ...basePlan,
+    baselineRef: rev,
+    checkSetDigest: computeCanonicalSha256(cmdTask.requiredChecks),
+  };
+  await bound.statePort.transition({ ...seeded, node: 'Verify', plan, activeDecisionId: plan.decisionRef, repositoryRevisionDigest: rev, nextAction: 'verify' }, 0);
+  const verifyState = await bound.statePort.loadTask(cmdTask.taskId);
+  assert.ok(verifyState);
+  const assembly = makeAssembly({ revision: rev });
+  const nonAllowlisted = {
+    actionId: 'cmd-nonallow-1',
+    kind: 'run_command' as const,
+    executable: 'pytest',
+    argv: ['-v', 'tests/test_calc.py'],
+    workingDirectory: '/workspace/repo',
+    purpose: 'reproduction' as const,
+  };
+  const pending = await constrainedCommandAdmission(cmdTask, assembly, bound, nonAllowlisted, verifyState);
+  assert.deepEqual(pending, { outcome: 'pending-approval', decisionId: nonAllowlisted.actionId });
+  const view = await bound.approvalService.show(cmdTask.taskId, nonAllowlisted.actionId);
+  assert.equal(view.control.mode, 'waiting');
+  const decided = await bound.approvalService.decide({
+    taskId: cmdTask.taskId,
+    decisionId: nonAllowlisted.actionId,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'approve',
+    responseKey: 'approve-nonallow-1',
+  });
+  assert.equal(decided.outcome, 'ok');
+  const admitted = await constrainedCommandAdmission(cmdTask, assembly, bound, nonAllowlisted, verifyState);
+  assert.ok(admitted && admitted.outcome === 'admitted');
+  assert.equal(admitted.context.policyEvaluationReceipt.result, 'APPROVAL_REQUIRED');
+  assert.equal(admitted.context.actionDecisionReceipt?.decisionId, nonAllowlisted.actionId);
+  const forbidden = await constrainedCommandAdmission(cmdTask, assembly, bound, { ...nonAllowlisted, actionId: 'cmd-forbid', executable: 'python', argv: ['-c', 'pass'] }, verifyState);
+  assert.equal(forbidden, undefined);
 });

@@ -281,7 +281,7 @@ export async function buildBoundCapabilities(
     attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(owners.statePort),
     patchRecoveryHandoff: createRefusingPatchRecoveryHandoff(),
     patchReceiver: async admittedPatch => {
-      const result = await applyAdmittedPatch(filesystem, admittedPatch, bounds.maxFileBytes);
+      const result = await applyAdmittedPatch(filesystem, admittedPatch, bounds.maxFileBytes, { allowDeletion: true, allowRename: true });
       // The manager's canonical revision is what `repository-outcome.ts` re-checks; advance it here,
       // then the settled-patch hook re-copies the host tree into the volume under the writer lease.
       assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, result.newRevisionDigest);

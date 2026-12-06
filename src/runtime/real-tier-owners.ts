@@ -28,7 +28,7 @@ import { createBaselineEvidenceAdapter } from './baseline-evidence-adapter.ts';
 import { createConsoleApprovalPort } from './console-approval-port.ts';
 import type { ConsoleApprovalPort } from './console-server.ts';
 import { createRealTierPlanContext, observedSyntheticPlan } from './real-tier-plan-context.ts';
-import { createQuiescentApprovalActivity, loadRejectedApprovalTask, type ApprovalWorkspaceActivity } from './real-tier-approval-control.ts';
+import { createQuiescentApprovalActivity, loadRejectedApprovalTask, type ApprovalWorkspaceActivity, type RealTierInFlightTracker } from './real-tier-approval-control.ts';
 import { createRecoveryGate, type RecoveryGate } from './real-tier-recovery.ts';
 import type { UC03GraphPortsV02, MaterialReplanPortV02 } from '../uc03/graph-types-v02.ts';
 import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
@@ -64,6 +64,8 @@ export interface RealTierTaskBinding {
    * Absent leaves the port on its synthetic admission constants, which no real view matches.
    */
   readonly executionProfile?: ExecutionProfileSourceV02 | undefined;
+  /** Optional host in-flight tracker for real cancellable work during rejection. */
+  readonly inFlightTracker?: RealTierInFlightTracker | undefined;
 }
 
 /** The per-task owner instances T061 composes; each is already bound to one task. */
@@ -94,6 +96,8 @@ export interface RealTierOwnersOptions {
    * decision is ever fabricated.
    */
   readonly operator?: TrustedOperatorIdentity | undefined;
+  /** Optional shared host in-flight tracker applied when a task binding does not supply its own. */
+  readonly inFlightTracker?: RealTierInFlightTracker | undefined;
 }
 
 export interface RealTierOwners {
@@ -217,7 +221,11 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
         loadForTask: id =>
           id === binding.taskId ? loadRejectedApprovalTask(id, taskStatePort, approvalStore, operator, profile.policyIdentity) : Promise.reject(new ApprovalServiceError('unavailable')),
       },
-      ...(options.workspaceManager === undefined ? {} : { activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager) }),
+      ...(options.workspaceManager === undefined
+        ? {}
+        : {
+            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, binding.inFlightTracker ?? options.inFlightTracker),
+          }),
       operator: { identity: operator },
     });
     const owners: RealTierBoundOwners = {

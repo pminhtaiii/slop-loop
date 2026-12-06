@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
-import { applyAdmittedPatch, countPatchEdits, inspectAdmittedPatch } from '../../../src/runtime/real-tier-patch-receiver.ts';
+import { applyAdmittedPatch, countPatchEdits, inspectAdmittedPatch, inspectAdmittedStructuralPatch, PatchInspectionRefusal } from '../../../src/runtime/real-tier-patch-receiver.ts';
 import type { ApplyPatchAction } from '../../../src/contracts/foundation/uc03.ts';
 
 const BASE = `sha256:${'a'.repeat(64)}`;
@@ -351,5 +351,27 @@ test(
     const content = readFileSync(join(root, 'crlf.py'), 'utf8');
     assert.equal(content, 'line1\r\nline2\r\nline3\r\n');
     assert.equal(content.includes('\r\r'), false, 'output must contain no doubled \\r');
+  }),
+);
+
+test(
+  'C02 deletion/move: structural inspection and opt-in apply handle deletion and rename atomically while protecting existing tests',
+  withTree({ 'obsolete.py': 'old\n', 'old_mod.py': 'x = 1\n', 'tests/test_keep.py': 'assert True\n' }, async root => {
+    const filesystem = new WorkspaceFilesystemPort({ root });
+    const delDiff = '--- a/obsolete.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n';
+    const moveDiff = '--- a/old_mod.py\n+++ b/new_mod.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n';
+    const delInfo = await inspectAdmittedStructuralPatch(filesystem, patch(['obsolete.py'], delDiff), 1024, { allowDeletion: true });
+    assert.equal(delInfo.deletion, true);
+    const moveInfo = await inspectAdmittedStructuralPatch(filesystem, patch(['old_mod.py', 'new_mod.py'], moveDiff), 1024, { allowRename: true });
+    assert.equal(moveInfo.structuralChange, true);
+    await applyAdmittedPatch(filesystem, patch(['obsolete.py'], delDiff), 1024, { allowDeletion: true });
+    assert.equal(existsSync(join(root, 'obsolete.py')), false);
+    await applyAdmittedPatch(filesystem, patch(['old_mod.py', 'new_mod.py'], moveDiff), 1024, { allowRename: true });
+    assert.equal(existsSync(join(root, 'old_mod.py')), false);
+    assert.equal(readFileSync(join(root, 'new_mod.py'), 'utf8'), 'x = 2\n');
+    await assert.rejects(
+      () => inspectAdmittedStructuralPatch(filesystem, patch(['tests/test_keep.py'], '--- a/tests/test_keep.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-assert True\n'), 1024, { allowDeletion: true }),
+      (err: unknown) => err instanceof PatchInspectionRefusal && err.refusalCode === 'PATCH_TEST_PROTECTION_REFUSED',
+    );
   }),
 );

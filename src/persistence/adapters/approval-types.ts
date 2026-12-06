@@ -14,9 +14,11 @@ import {
   UC05_APPROVAL_SCHEMA_VERSION,
   validateApprovalRequestRecord,
   validateApprovalTaskControl,
+  validateHumanResolution,
 } from '../../contracts/approvals/contracts.ts';
 import type { DurableStore } from '../store.ts';
 import { isSafeStorageId } from '../store.ts';
+import { resolutionResponse } from './approval-store-receipts.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
 
 export interface DurableApprovalStoreOptions {
@@ -311,4 +313,61 @@ export function checkReplacePreconditions(currentControl: ApprovalTaskControl, r
   }
   if (payload.expectedControlVersion !== undefined && currentControl.version !== payload.expectedControlVersion) return 'version-conflict';
   return null;
+}
+
+/** Validates existing terminal resolution replays before enforcing live-pending preconditions. */
+export function resolvePriorResolutionOutcome(
+  currentControl: ApprovalTaskControl,
+  request: ApprovalRequestRecord,
+  payload: StorePayload,
+  resolution: HumanResolution,
+  priorResolution: HumanResolution | undefined,
+): { readonly kind: 'use'; readonly resolution: HumanResolution } | { readonly kind: 'done'; readonly response: StoreResponse<HumanResolution> } {
+  const decisionId = request.decisionId;
+  if (payload.expectedRequestVersion !== undefined && payload.expectedRequestVersion !== request.requestVersion) {
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'request-version-conflict', decisionId, request.requestVersion) };
+  }
+  if (priorResolution === undefined) return { kind: 'use', resolution };
+  if (!payload.trustedOperator) {
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'denied', 'missing-trusted-operator', decisionId, request.requestVersion) };
+  }
+  const stored = validateHumanResolution(priorResolution, {
+    expectedDecisionId: request.decisionId,
+    expectedRequestVersion: request.requestVersion,
+    trustedOperator: payload.trustedOperator,
+  });
+  if (!stored.ok) {
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'unavailable', 'invalid-stored-resolution', decisionId, request.requestVersion) };
+  }
+  if (priorResolution.responseKey !== resolution.responseKey || priorResolution.decision !== resolution.decision) {
+    const reason = currentControl.mode === 'waiting' ? 'decision-not-pending' : 'task-not-waiting';
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', reason, decisionId) };
+  }
+  if (currentControl.mode !== 'waiting' || currentControl.pendingDecisionId !== decisionId) {
+    const replay = validateHumanResolution(payload.trustedResponse, {
+      expectedDecisionId: request.decisionId,
+      expectedRequestVersion: request.requestVersion,
+      trustedOperator: payload.trustedOperator,
+      existingTerminalResolution: priorResolution,
+    });
+    if (!replay.ok) return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'decision-not-pending', decisionId) };
+    return { kind: 'done', response: resolutionResponse(currentControl, priorResolution, priorResolution.eventId, true) };
+  }
+  return { kind: 'use', resolution: priorResolution };
+}
+
+/** Loads an existing task control record or initializes one from durable task mapping. */
+export function loadDirectionTaskControl(
+  storageDir: string,
+  durableStore: DurableStore | undefined,
+  taskId: string,
+): { readonly ok: true; readonly control: ApprovalTaskControl } | { readonly ok: false; readonly failure: StoreResponse<DeveloperDirection> } {
+  const readRes = readStoredTaskControl(storageDir, taskId);
+  if (readRes.safe.outcome === 'ok' && readRes.value) return { ok: true, control: readRes.value };
+  if (readRes.safe.safeReasonCode === 'control-not-found') {
+    const mapping = initialControlMapping(durableStore, taskId, undefined);
+    if (mapping === null) return { ok: false, failure: makeFailure<DeveloperDirection>(taskId, 1, 'denied', 'invalid-stored-task') };
+    return { ok: true, control: makeInitialControl(taskId, mapping) };
+  }
+  return { ok: false, failure: makeFailure<DeveloperDirection>(taskId, 1, readRes.safe.outcome, readRes.safe.safeReasonCode) };
 }

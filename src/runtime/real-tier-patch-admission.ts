@@ -16,7 +16,7 @@ import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
 import { realTierApprovalProfile, type RealTierBoundOwners } from './real-tier-owners.ts';
-import { inspectAdmittedPatch, PatchInspectionRefusal } from './real-tier-patch-receiver.ts';
+import { inspectAdmittedStructuralPatch, PatchInspectionRefusal } from './real-tier-patch-receiver.ts';
 import { admitPatchDecision, repositoryActionDecision } from './real-tier-patch-gate.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
@@ -105,7 +105,7 @@ export async function patchAdmission(
   if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return refuse('revision-drift');
   let measured;
   try {
-    measured = await inspectAdmittedPatch(filesystem, action, task.limits.maxOutputBytes);
+    measured = await inspectAdmittedStructuralPatch(filesystem, action, task.limits.maxOutputBytes, { allowDeletion: true, allowRename: true });
   } catch (error) {
     // A malformed, unsupported or forbidden physical patch is a refusal, never a prompt.
     if (error instanceof PatchInspectionRefusal) return refuse(error.refusalCode);
@@ -153,8 +153,6 @@ export async function patchAdmission(
     registeredActionDigest: computeActionDigest(action),
     patch: {
       ...measured,
-      deletion: false,
-      structuralChange: false,
       productionCode: true,
     },
     command: null,

@@ -9,13 +9,15 @@
  */
 import { evaluatePolicyV02, type PolicyFactsV02 } from '../approvals/policy.ts';
 import { computeActionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { BugTask, TaskState } from '../contracts/foundation/uc03.ts';
+import type { BugTask, FixPlan, RunCommandAction, TaskState } from '../contracts/foundation/uc03.ts';
 import { admissionCommandView } from '../foundation/repository-admission.ts';
+import type { IssuedCommandView } from '../foundation/docker-view-builder.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts';
 import { currentAuthority, pinnedTestPath, policyFacts } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
+export { constrainedCommandAdmission, type ConstrainedCommandAdmission } from './real-tier-command-admission.ts';
 
 type CheckRequest = Parameters<NonNullable<TrustedHostExpectedContext['admissionContextForCheck']>>[0];
 type CheckAdmission = Awaited<ReturnType<NonNullable<TrustedHostExpectedContext['admissionContextForCheck']>>>;
@@ -37,6 +39,183 @@ export function approvedPlanBindingDigest(task: BugTask, state: TaskState, decis
     checkSetDigest: plan.checkSetDigest,
     decisionRef,
   });
+}
+
+export interface ExecutorIdentitySummary {
+  readonly adapterIdentity: string;
+  readonly processIncarnation: string;
+  readonly fencingGeneration: number;
+}
+
+export interface AdmittedCommandView {
+  readonly executor: ExecutorIdentitySummary;
+  readonly isolationProfileRef: string;
+  readonly view: IssuedCommandView['view'];
+  readonly measured: NonNullable<IssuedCommandView['measured']>;
+}
+
+export function executorIdentityOf(assembly: RealTierAssembly): ExecutorIdentitySummary {
+  return {
+    adapterIdentity: assembly.executor.getAdapterIdentity(),
+    processIncarnation: assembly.executor.getProcessIncarnation(),
+    fencingGeneration: assembly.executor.getFencingGeneration(),
+  };
+}
+
+export function approvedPlanFacts(
+  task: BugTask,
+  state: TaskState,
+  plan: FixPlan,
+  decisionRef: string,
+  owner: NonNullable<Awaited<ReturnType<typeof currentAuthority>>>,
+  planBindingDigest: string,
+  action: RunCommandAction,
+): PolicyFactsV02 {
+  const ownerIdentity = owner.policyIdentity;
+  const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
+  const binding = {
+    decisionId: decisionRef,
+    actionKind: 'fix_plan' as const,
+    normalizedActionDigest: computeCanonicalSha256({
+      actionId: decisionRef,
+      kind: 'approve_fix_plan',
+      planVersion: plan.planVersion,
+      strategyDigest: plan.strategyDigest,
+      diagnosisEvidenceRefs: plan.evidenceRefs,
+      checkSetDigest: plan.checkSetDigest,
+    }),
+    taskId: state.taskId,
+    workspaceId: state.workspaceId,
+    repositoryRevisionDigest: state.repositoryRevisionDigest,
+    policyId: ownerIdentity.policyId,
+    policyVersion: ownerIdentity.policyVersion,
+    planVersion: plan.planVersion,
+    strategyDigest: plan.strategyDigest,
+    baselineRef: plan.baselineRef,
+    evidenceRefs: [...plan.evidenceRefs],
+    criteriaDigest,
+    checkSetDigest: plan.checkSetDigest,
+    status: 'approved' as const,
+  };
+  return {
+    ...policyFacts(task, state, owner, action.purpose ?? 'reproduction'),
+    registeredActionDigest: computeActionDigest(action),
+    plan: {
+      binding,
+      context: {
+        currentTaskId: state.taskId,
+        currentWorkspaceId: state.workspaceId,
+        currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
+        currentPolicyId: ownerIdentity.policyId,
+        currentPolicyVersion: ownerIdentity.policyVersion,
+        currentNormalizedActionDigest: binding.normalizedActionDigest,
+        currentPlanVersion: plan.planVersion,
+        currentStrategyDigest: plan.strategyDigest,
+        currentBaselineRef: plan.baselineRef,
+        currentEvidenceRefs: [...plan.evidenceRefs],
+        currentCriteriaDigest: criteriaDigest,
+        currentCheckSetDigest: plan.checkSetDigest,
+      },
+      materialChange: false,
+      replanSlot: null,
+    },
+    planApplicability: 'approved-plan',
+    diagnosticPurpose: null,
+    taskCriteriaDigest: null,
+    planBindingDigest,
+    planDecisionRef: decisionRef,
+    testPath: null,
+    checkId: null,
+    command: {
+      executableRef: action.executable,
+      resolvedExecutable: action.executable,
+      workingDirectoryRef: 'repository-root',
+      workingDirectory: action.workingDirectory,
+      constrainedCapability: 'constrained-tests',
+    },
+  };
+}
+
+export async function admitCommandView(assembly: RealTierAssembly, state: TaskState, testPath: string): Promise<AdmittedCommandView | undefined> {
+  const manager = assembly.workspaceManager;
+  const executor = executorIdentityOf(assembly);
+  if (!executor.adapterIdentity || !executor.processIncarnation || executor.fencingGeneration !== manager.getFencingGeneration(state.workspaceId)) return undefined;
+  const isolationProfileRef = assembly.profile.image.label;
+  const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+  const issued = await manager.admitMeasuredCommandView({
+    workspaceId: state.workspaceId,
+    expectedRevisionDigest: state.repositoryRevisionDigest,
+    requiredFiles: [testPath],
+    trustedIsolationProfileRef: isolationProfileRef,
+    ownerView: {
+      canonicalRevision: view.canonicalRevisionDigest,
+      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+      scratchIdentity: view.scratchIdentity,
+      admittedFiles: view.admittedFiles,
+      mountedReadOnly: true,
+      isolationProfileRef,
+    },
+  });
+  return issued.measured ? { executor, isolationProfileRef, view: issued.view, measured: issued.measured } : undefined;
+}
+
+interface EvaluationBody {
+  readonly receiptId: string;
+  readonly actionDigest: string;
+  readonly freshnessContextDigest: string;
+  readonly policyId: string;
+  readonly policyVersion: string;
+  readonly configId: string;
+  readonly configVersion: string;
+  readonly decisionAuthorityGeneration: number;
+  readonly result: 'ALLOWED' | 'APPROVAL_REQUIRED' | 'FORBIDDEN';
+}
+
+export function buildCommandAdmissionContext(
+  task: BugTask,
+  state: TaskState,
+  action: RunCommandAction,
+  owner: NonNullable<Awaited<ReturnType<typeof currentAuthority>>>,
+  plan: FixPlan,
+  planBindingDigest: string,
+  decisionRef: string,
+  view: NonNullable<Awaited<ReturnType<typeof admitCommandView>>>,
+  evaluationBody: EvaluationBody,
+  actionDecision?: Readonly<Record<string, unknown>>,
+  checkId?: string,
+): NonNullable<CheckAdmission> {
+  const profile = executionProfileOf(task, view.isolationProfileRef, state);
+  return {
+    schemaVersion: '0.2.0',
+    subjectKind: 'repository-action',
+    planApplicability: 'approved-plan',
+    taskStateSchemaVersion: '0.2.0',
+    controlSchemaVersion: '0.2.0',
+    expectedTaskStateVersion: state.stateVersion,
+    expectedControlVersion: owner.controlVersion,
+    expectedEpoch: owner.epoch,
+    taskId: state.taskId,
+    runId: state.runId,
+    workspaceId: state.workspaceId,
+    repositoryId: state.repositoryId,
+    runnableNode: state.node,
+    canonicalRevision: state.repositoryRevisionDigest,
+    executionProfileId: view.isolationProfileRef,
+    action,
+    actionDigest: computeActionDigest(action),
+    policyAuthorityRef: { ...owner.policyIdentity, decisionAuthorityGeneration: owner.decisionAuthorityGeneration },
+    policyEvaluationReceipt: { ...evaluationBody, receiptDigest: computeCanonicalSha256(evaluationBody) },
+    ...(actionDecision === undefined ? {} : { actionDecisionReceipt: actionDecision }),
+    commandView: admissionCommandView(view.view, view.measured),
+    finiteBounds: { ...profile.commandBounds, isolationProfileRef: view.isolationProfileRef },
+    reservationRefs: (['task', 'run'] as const).flatMap(scope =>
+      ['timeoutMs', 'maxOutputBytes', 'maxCpuSeconds', 'maxMemoryBytes', 'maxProcessCount'].map(kind => `${scope}-${kind}-${action.actionId}`),
+    ),
+    planBindingDigest,
+    planDecisionRef: decisionRef,
+    checkSetDigest: plan.checkSetDigest,
+    ...(checkId === undefined ? {} : { checkId }),
+  } as unknown as NonNullable<CheckAdmission>;
 }
 
 export async function verifyCheckAdmission(

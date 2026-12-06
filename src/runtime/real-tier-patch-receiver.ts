@@ -18,9 +18,9 @@ import type { ApplyPatchAction } from '../contracts/foundation/uc03.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { isProtectedPathOrTest } from '../uc03/repair-types.ts';
+import { applyHunks, countPatchEdits, parseSections } from './real-tier-patch-diff.ts';
 
-const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
-const NO_NEWLINE_MARKER = '\\ No newline at end of file';
+export { countPatchEdits };
 
 /** A control-specific code alongside the receiver's existing diagnostic for admission reporting. */
 export class PatchInspectionRefusal extends Error {
@@ -32,241 +32,146 @@ export class PatchInspectionRefusal extends Error {
   }
 }
 
-interface HunkLine {
-  readonly marker: ' ' | '-' | '+';
-  readonly text: string;
-  noNewline?: boolean;
-}
-
-interface Hunk {
-  readonly oldStart: number;
-  readonly oldCount: number;
-  readonly newCount: number;
-  /** Filled as the body is parsed, then treated as immutable by `applyHunks`. */
-  readonly body: HunkLine[];
-}
-
-interface FileHunks {
-  readonly oldPath: string | null;
-  readonly newPath: string | null;
-  readonly hunks: readonly Hunk[];
-}
-
-function diffPath(raw: string, prefix: string): string | null {
-  const token = raw.replace(/\r$/u, '').split('\t')[0] ?? '';
-  if (token === '/dev/null') return null;
-  return token.startsWith(prefix) ? token.slice(prefix.length) : token;
-}
-
-/**
- * Every file section of one unified diff, in order, with each hunk's raw body lines. A hunk body is
- * bounded by its header's line counts, so a following `--- ` file header is never swallowed as a
- * removal line, and a body that does not reach its declared counts is malformed.
- */
-function parseSections(diff: string): FileHunks[] | null {
-  const sections: FileHunks[] = [];
-  let oldPath: string | null = null;
-  let current: { oldPath: string | null; newPath: string | null; hunks: Hunk[] } | null = null;
-  let open: { readonly hunk: Hunk; readonly oldCount: number; readonly newCount: number } | null = null;
-  let lastLine: HunkLine | null = null;
-  let oldSeen = 0;
-  let newSeen = 0;
-  const lines = diff.split('\n');
-  for (const line of lines) {
-    if (line.startsWith('\\')) {
-      if (line.replace(/\r$/u, '') !== NO_NEWLINE_MARKER) return null;
-      if (!lastLine || lastLine.noNewline) return null;
-      lastLine.noNewline = true;
-      continue;
-    }
-    if (open !== null) {
-      const marker = line[0];
-      const advancesOld = marker === ' ' || marker === '-';
-      const advancesNew = marker === ' ' || marker === '+';
-      if (advancesOld || advancesNew) {
-        if (advancesOld) oldSeen += 1;
-        if (advancesNew) newSeen += 1;
-        if (oldSeen > open.oldCount || newSeen > open.newCount) return null;
-        const hunkLine: HunkLine = { marker, text: line.slice(1), noNewline: false };
-        open.hunk.body.push(hunkLine);
-        lastLine = hunkLine;
-        if (oldSeen === open.oldCount && newSeen === open.newCount) open = null;
-        continue;
-      }
-      return null;
-    }
-    if (line.startsWith('--- ')) {
-      if (current) sections.push(current);
-      oldPath = diffPath(line.slice(4), 'a/');
-      current = { oldPath, newPath: null, hunks: [] };
-      lastLine = null;
-      continue;
-    }
-    if (line.startsWith('+++ ')) {
-      if (!current) return null;
-      // The explicit null destination of a deletion is kept so the deletion refusal sees it first.
-      current = { oldPath, newPath: diffPath(line.slice(4), 'b/'), hunks: current.hunks };
-      lastLine = null;
-      continue;
-    }
-    const header = HUNK.exec(line);
-    if (header) {
-      if (!current) return null;
-      const oldCount = header[2] === undefined ? 1 : Number(header[2]);
-      const newCount = header[4] === undefined ? 1 : Number(header[4]);
-      const hunk: Hunk = { oldStart: Number(header[1]), oldCount, newCount, body: [] };
-      current.hunks.push(hunk);
-      oldSeen = 0;
-      newSeen = 0;
-      open = { hunk, oldCount, newCount };
-      lastLine = null;
-      continue;
-    }
-    if (line.length === 0) continue;
-    return null;
-  }
-  if (open !== null) return null;
-  if (current) sections.push(current);
-  return sections;
-}
-
-function linesOf(content: string, newline: '\r\n' | '\n' = '\n'): { readonly lines: readonly string[]; readonly trailingNewline: boolean } {
-  if (content === '') return { lines: [], trailingNewline: false };
-  const trailingNewline = content.endsWith(newline);
-  return { lines: (trailingNewline ? content.slice(0, -newline.length) : content).split(newline), trailingNewline };
-}
-
-/**
- * Applies the hunks for one path to its current bytes. Refuses a context or removal line that does
- * not match the file at its declared position, so a foreign or stale patch never lands.
- * When the current file uses CRLF line breaks exclusively, CRLF is preserved in the output.
- */
-function applyHunks(source: string | null, hunks: readonly Hunk[]): string {
-  const isCrlf = source !== null && source.includes('\r\n') && !/(?<!\r)\n/.test(source);
-  const newline = isCrlf ? '\r\n' : '\n';
-  const { lines: sourceLines, trailingNewline } = source === null ? { lines: [], trailingNewline: true } : linesOf(source, newline);
-  const output: string[] = [];
-  let cursor = 0;
-  let lastNewSideNoNewline: boolean | undefined = undefined;
-  for (const hunk of hunks) {
-    const start = source === null && hunk.oldStart === 0 ? 0 : hunk.oldCount === 0 ? hunk.oldStart : hunk.oldStart - 1;
-    if (start < cursor || start > sourceLines.length) throw new Error('PATCH_CONTEXT_MISMATCH: hunk start is outside the current file');
-    while (cursor < start) output.push(sourceLines[cursor++] as string);
-    for (const line of hunk.body) {
-      const text = isCrlf && line.text.endsWith('\r') ? line.text.slice(0, -1) : line.text;
-      if (line.marker === ' ' || line.marker === '-') {
-        if (sourceLines[cursor] !== text) throw new Error('PATCH_CONTEXT_MISMATCH: hunk line does not match the current file');
-        if (line.noNewline) {
-          if (cursor !== sourceLines.length - 1 || trailingNewline) {
-            throw new Error('PATCH_CONTEXT_MISMATCH: hunk specifies no newline at EOF but file has newline or more lines');
-          }
-        }
-        cursor += 1;
-        if (line.marker === ' ') output.push(text);
-      } else if (line.marker === '+') {
-        output.push(text);
-      } else {
-        throw new Error('PATCH_CONTEXT_MISMATCH: unknown hunk line marker');
-      }
-      if (line.marker === '+' || line.marker === ' ') {
-        lastNewSideNoNewline = line.noNewline ?? false;
-      }
-    }
-  }
-  const hadRemainingSource = cursor < sourceLines.length;
-  while (cursor < sourceLines.length) output.push(sourceLines[cursor++] as string);
-  const finalNewline = hadRemainingSource ? trailingNewline : lastNewSideNoNewline !== undefined ? !lastNewSideNoNewline : source === null ? true : trailingNewline;
-  const text = output.join(newline);
-  return output.length === 0 ? '' : finalNewline ? `${text}${newline}` : text;
-}
-
-/**
- * Counts the total added and deleted lines across all hunks of a unified diff.
- * Returns null if the diff is unparseable or contains no sections.
- */
-export function countPatchEdits(diff: string): number | null {
-  const sections = parseSections(diff);
-  if (!sections || sections.length === 0) return null;
-  let edits = 0;
-  for (const section of sections) {
-    for (const hunk of section.hunks) {
-      for (const line of hunk.body) {
-        if (line.marker === '+' || line.marker === '-') {
-          edits += 1;
-        }
-      }
-    }
-  }
-  return edits;
-}
-
-interface PlannedWrite {
-  readonly path: string;
-  readonly content: string;
-  /** The bytes currently on disk, restored if a later commit step fails; undefined for a new file. */
-  readonly original: string | undefined;
-}
+type PlannedOp =
+  | { readonly kind: 'write'; readonly path: string; readonly content: string; readonly original: string | undefined; readonly structural: boolean }
+  | { readonly kind: 'delete'; readonly path: string; readonly original: string };
 
 function isExistingTestPath(path: string): boolean {
   return isProtectedPathOrTest(path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(path);
 }
 
+async function readExistingText(filesystem: WorkspaceFilesystemPort, path: string, maxFileBytes: number, required: boolean): Promise<string | null> {
+  let rawBytes: Buffer | null;
+  try {
+    rawBytes = await filesystem.readBytes(path, maxFileBytes);
+  } catch (error) {
+    if (!required && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if (required && (error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`PATCH_CONTEXT_MISMATCH: '${path}' does not exist`);
+    throw error;
+  }
+  let current: string;
+  try {
+    current = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+  } catch {
+    throw new Error(`PATCH_UNPARSEABLE: '${path}' is not valid UTF-8`);
+  }
+  // The same content exclusions the workspace mirror and view builder apply: a file whose current
+  // bytes would be excluded from a command view is never rewritten, moved, or deleted by a patch.
+  if (containsProtectedContent(current)) throw new Error(`PATCH_PATH_REFUSED: '${path}' contains protected content`);
+  return current;
+}
+
+function assertWritablePath(path: string): void {
+  if (!isCanonicalRelativePath(path)) throw new PatchInspectionRefusal('PATCH_CONTAINMENT_REFUSED', `PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
+  if (isProtectedPath(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
+}
+
 /**
- * Validates every section of one patch without any effect, then returns the complete set of writes.
- * A malformed section (no destination, a `/dev/null` destination, a missing hunk, a size over the
- * bound, a protected or content-excluded target, an unadmitted path) refuses the whole patch here.
+ * Validates every section of one patch without any effect, then returns the complete ordered operations.
+ * A malformed section, protected/content-excluded target, existing-test modification, or unpermitted
+ * deletion/rename refuses the whole patch before any write or removal.
  */
-async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number): Promise<PlannedWrite[]> {
+async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number, options: PatchReceiverOptions = {}): Promise<PlannedOp[]> {
   const sections = parseSections(patch.patchContent);
   if (!sections || sections.length === 0) throw new Error('PATCH_UNPARSEABLE: the admitted patch is not a unified diff');
   const admitted = new Set(patch.targetPaths);
-  const writes: PlannedWrite[] = [];
+  const ops: PlannedOp[] = [];
   const seen = new Set<string>();
+  const recordPath = (target: string): void => {
+    if (!admitted.has(target)) throw new Error(`PATCH_PATH_REFUSED: '${target}' is outside the admitted target paths`);
+    if (seen.has(target)) throw new Error(`PATCH_PATH_REFUSED: '${target}' appears in more than one section`);
+    seen.add(target);
+  };
   for (const section of sections) {
     // A deletion names its source but a `/dev/null` destination: keep it distinct from a rename or edit.
     if (section.newPath === null) {
-      const message = `PATCH_DELETION_REFUSED: '${section.oldPath ?? ''}' would be deleted`;
-      if (section.oldPath !== null && isExistingTestPath(section.oldPath)) throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', message);
-      throw new Error(message);
+      const oldPath = section.oldPath;
+      const message = `PATCH_DELETION_REFUSED: '${oldPath ?? ''}' would be deleted`;
+      if (oldPath !== null && isExistingTestPath(oldPath)) throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', message);
+      if (!options.allowDeletion) throw new Error(message);
+      if (oldPath === null) throw new Error('PATCH_UNPARSEABLE: deletion section is missing source path');
+      assertWritablePath(oldPath);
+      recordPath(oldPath);
+      if (section.hunks.length === 0) throw new Error(`PATCH_UNPARSEABLE: '${oldPath}' has no hunks`);
+      const current = await readExistingText(filesystem, oldPath, maxFileBytes, true);
+      if (current === null) throw new Error(`PATCH_CONTEXT_MISMATCH: '${oldPath}' does not exist`);
+      if (applyHunks(current, section.hunks) !== '') throw new Error(`PATCH_CONTEXT_MISMATCH: deletion hunks do not empty '${oldPath}'`);
+      ops.push({ kind: 'delete', path: oldPath, original: current });
+      continue;
     }
     const path = section.newPath;
-    if (section.oldPath !== null && section.oldPath !== path) {
+    const isRename = section.oldPath !== null && section.oldPath !== path;
+    if (isRename && !options.allowRename) {
       throw new Error(`PATCH_PATH_REFUSED: rename from '${section.oldPath}' to '${path}' is not supported`);
     }
-    if (!isCanonicalRelativePath(path)) throw new PatchInspectionRefusal('PATCH_CONTAINMENT_REFUSED', `PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
-    if (isProtectedPath(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
-    if (!admitted.has(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is outside the admitted target paths`);
-    if (seen.has(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' appears in more than one section`);
-    seen.add(path);
-    if (section.hunks.length === 0) throw new Error(`PATCH_UNPARSEABLE: '${path}' has no hunks`);
-    let rawBytes: Buffer | null;
-    try {
-      rawBytes = await filesystem.readBytes(path, maxFileBytes);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      rawBytes = null;
+    assertWritablePath(path);
+    if (isRename && section.oldPath !== null) {
+      assertWritablePath(section.oldPath);
+      if (isExistingTestPath(section.oldPath) || isExistingTestPath(path)) {
+        throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', 'PATCH_PATH_REFUSED: existing tests are protected');
+      }
+      recordPath(section.oldPath);
+      recordPath(path);
+      const current = await readExistingText(filesystem, section.oldPath, maxFileBytes, true);
+      if (current === null) throw new Error(`PATCH_CONTEXT_MISMATCH: '${section.oldPath}' does not exist`);
+      const destExisting = await readExistingText(filesystem, path, maxFileBytes, false);
+      if (destExisting !== null) throw new Error(`PATCH_PATH_REFUSED: destination '${path}' already exists`);
+      const content = section.hunks.length === 0 ? current : applyHunks(current, section.hunks);
+      if (Buffer.byteLength(content, 'utf8') > maxFileBytes) throw new Error(`FILE_TOO_LARGE: '${path}' exceeds its byte limit`);
+      if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
+      ops.push({ kind: 'write', path, content, original: undefined, structural: true });
+      ops.push({ kind: 'delete', path: section.oldPath, original: current });
+      continue;
     }
-    if (section.oldPath === null && rawBytes !== null) {
+    recordPath(path);
+    if (section.hunks.length === 0) throw new Error(`PATCH_UNPARSEABLE: '${path}' has no hunks`);
+    const current = await readExistingText(filesystem, path, maxFileBytes, false);
+    if (section.oldPath === null && current !== null) {
       throw new Error(`PATCH_PATH_REFUSED: destination '${path}' already exists`);
     }
-    let current: string | null = null;
-    if (rawBytes !== null) {
-      try {
-        current = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
-      } catch {
-        throw new Error(`PATCH_UNPARSEABLE: '${path}' is not valid UTF-8`);
-      }
-    }
-    // The same content exclusions the workspace mirror and view builder apply: a file whose current
-    // bytes would be excluded from a command view is never rewritten by a patch.
-    if (current !== null && containsProtectedContent(current)) throw new Error(`PATCH_PATH_REFUSED: '${path}' contains protected content`);
     const content = applyHunks(current, section.hunks);
     if (Buffer.byteLength(content, 'utf8') > maxFileBytes) throw new Error(`FILE_TOO_LARGE: '${path}' exceeds its byte limit`);
     if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
-    writes.push({ path, content, original: current ?? undefined });
+    ops.push({ kind: 'write', path, content, original: current ?? undefined, structural: false });
   }
-  if (writes.length !== admitted.size) throw new Error('PATCH_PATH_REFUSED: target paths must exactly match parsed sections');
-  return writes;
+  if (seen.size !== admitted.size) throw new Error('PATCH_PATH_REFUSED: target paths must exactly match parsed sections');
+  return ops;
+}
+
+export interface PatchReceiverOptions {
+  readonly allowDeletion?: boolean;
+  readonly allowRename?: boolean;
+}
+
+export interface StructuralPatchInspection {
+  readonly fileCount: number;
+  readonly addedDeletedLines: number;
+  readonly dependencyChange: boolean;
+  readonly sensitiveConfiguration: boolean;
+  readonly deletion: boolean;
+  readonly structuralChange: boolean;
+}
+
+const DEPENDENCY_RE = /(?:^|\/)(?:requirements(?:[-_.][a-z0-9_-]+)?\.txt|pyproject\.toml|setup\.(?:cfg|py)|pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$/iu;
+const CONFIG_RE =
+  /(?:^|\/)(?:\.github\/workflows|\.circleci)\/|(?:^|\/)(?:\.gitlab-ci\.ya?ml|jenkinsfile|(?:security|workflow|ci)\.(?:toml|json|ya?ml|ini|cfg)|pyproject\.toml|requirements(?:[-_.][a-z0-9_-]+)?\.txt)$/iu;
+
+function inspectOps(ops: readonly PlannedOp[], patchContent: string): StructuralPatchInspection {
+  // Production repair never weakens an existing test, even when its plan mentions that path.
+  if (ops.some(op => (op.kind === 'delete' || op.original !== undefined) && isExistingTestPath(op.path))) {
+    throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', 'PATCH_PATH_REFUSED: existing tests are protected');
+  }
+  const paths = [...new Set(ops.map(op => op.path))];
+  const deletion = ops.some(op => op.kind === 'delete') && !ops.some(op => op.kind === 'write' && op.structural);
+  const structuralChange = ops.some(op => op.kind === 'write' && op.structural);
+  return {
+    fileCount: paths.length,
+    addedDeletedLines: countPatchEdits(patchContent) ?? 0,
+    dependencyChange: paths.some(path => DEPENDENCY_RE.test(path)),
+    sensitiveConfiguration: paths.some(path => CONFIG_RE.test(path)),
+    deletion,
+    structuralChange,
+  };
 }
 
 /** Measures supported patch semantics after the same physical preflight the receiver repeats before writing. */
@@ -280,41 +185,45 @@ export async function inspectAdmittedPatch(
   readonly dependencyChange: boolean;
   readonly sensitiveConfiguration: boolean;
 }> {
-  const writes = await planWrites(filesystem, patch, maxFileBytes);
-  // Production repair never weakens an existing test, even when its plan mentions that path.
-  if (writes.some(write => write.original !== undefined && isExistingTestPath(write.path))) {
-    throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', 'PATCH_PATH_REFUSED: existing tests are protected');
-  }
-  const dependency = /(?:^|\/)(?:requirements(?:[-_.][a-z0-9_-]+)?\.txt|pyproject\.toml|setup\.(?:cfg|py)|pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$/iu;
-  const configuration =
-    /(?:^|\/)(?:\.github\/workflows|\.circleci)\/|(?:^|\/)(?:\.gitlab-ci\.ya?ml|jenkinsfile|(?:security|workflow|ci)\.(?:toml|json|ya?ml|ini|cfg)|pyproject\.toml|requirements(?:[-_.][a-z0-9_-]+)?\.txt)$/iu;
-  return {
-    fileCount: writes.length,
-    addedDeletedLines: countPatchEdits(patch.patchContent) ?? 0,
-    dependencyChange: writes.some(write => dependency.test(write.path)),
-    sensitiveConfiguration: writes.some(write => configuration.test(write.path)),
-  };
+  const { fileCount, addedDeletedLines, dependencyChange, sensitiveConfiguration } = inspectOps(await planWrites(filesystem, patch, maxFileBytes), patch.patchContent);
+  return { fileCount, addedDeletedLines, dependencyChange, sensitiveConfiguration };
+}
+
+/** Measures patch semantics including approved deletion and structural move/rename classification. */
+export async function inspectAdmittedStructuralPatch(
+  filesystem: WorkspaceFilesystemPort,
+  patch: ApplyPatchAction,
+  maxFileBytes: number,
+  options: PatchReceiverOptions = {},
+): Promise<StructuralPatchInspection> {
+  return inspectOps(await planWrites(filesystem, patch, maxFileBytes, options), patch.patchContent);
 }
 
 /** Applies every admitted target path atomically, then reports the measured host revision. */
-export async function applyAdmittedPatch(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number): Promise<{ readonly applied: true; readonly newRevisionDigest: string }> {
-  // Every validation and every output byte is computed before the first write.
-  const writes = await planWrites(filesystem, patch, maxFileBytes);
-  const committed: PlannedWrite[] = [];
+export async function applyAdmittedPatch(
+  filesystem: WorkspaceFilesystemPort,
+  patch: ApplyPatchAction,
+  maxFileBytes: number,
+  options: PatchReceiverOptions = {},
+): Promise<{ readonly applied: true; readonly newRevisionDigest: string }> {
+  // Every validation and every output byte is computed before the first write or deletion.
+  const ops = await planWrites(filesystem, patch, maxFileBytes, options);
+  const committed: PlannedOp[] = [];
   try {
-    for (const write of writes) {
-      await filesystem.writeFile(write.path, write.content, maxFileBytes);
-      committed.push(write);
+    for (const op of ops) {
+      if (op.kind === 'delete') await filesystem.removeFile(op.path);
+      else await filesystem.writeFile(op.path, op.content, maxFileBytes);
+      committed.push(op);
     }
     const newRevisionDigest = await filesystem.getCurrentRevisionDigest(maxFileBytes);
     return { applied: true, newRevisionDigest };
   } catch (error) {
-    // Restore every already-written file to its original bytes (or remove a newly created one).
+    // Restore every already-committed write/delete in reverse order.
     const unrecoveredPaths: string[] = [];
     for (const done of committed.reverse()) {
       try {
-        if (done.original === undefined) await filesystem.removeFile(done.path);
-        else await filesystem.writeFile(done.path, done.original, maxFileBytes);
+        if (done.kind === 'write' && done.original === undefined) await filesystem.removeFile(done.path);
+        else if (done.original !== undefined) await filesystem.writeFile(done.path, done.original, maxFileBytes);
       } catch {
         unrecoveredPaths.push(done.path);
       }

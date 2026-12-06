@@ -24,6 +24,13 @@ import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approv
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '../../../src/runtime/real-tier-approval-control.ts';
+import {
+  createTestAdmissionTaskStateV02 as buildAdmissionTaskState,
+  createTestExecutorIdentityV02 as buildExecutorIdentity,
+  createTestRepositoryCommandAdmissionContextV02 as buildRepoCommandCtx,
+  createTestRepositoryOutcomeReceiptV02 as buildRepoOutcomeReceipt,
+} from '../support/uc03/state-fixtures.ts';
 import { runC03, runC04, runC05, runC06 } from '../support/uc05/real-c03-c05.ts';
 import { runC13, runC14PrePlan, runC16NonContainer } from '../support/uc05/real-c13-c16.ts';
 import { runC21, runC22, runC23 } from '../support/uc05/real-c21-c23.ts';
@@ -302,6 +309,30 @@ test('actual service pending denies a guarded read, then exact approval restores
   );
   assert.equal(await d.fence.fenceReadControl(d.before), null, 'approval cannot make an old observation current again');
   assert.equal(await read(), 2);
+});
+
+test('an identical durable resolution retry preserves a later task-wide pending hold', async t => {
+  const d = await domain();
+  t.after(() => rmSync(d.root, { recursive: true, force: true }));
+  assert.equal(d.approvals.createPendingAndPause({ request: d.request, event: d.event }).safe.outcome, 'pending');
+  const response = resolution(d);
+  assert.equal(d.approvals.resolvePending(response).safe.outcome, 'ok');
+  const nextId = 'decision-uc05-later';
+  const request = { ...d.request, decisionId: nextId, submissionKey: 'submission-uc05-later', binding: { ...d.request.binding, decisionId: nextId } };
+  const event = { ...d.event, eventId: 'event-uc05-later', decisionId: nextId };
+  assert.equal(d.approvals.createPendingAndPause({ request, event }).safe.outcome, 'pending');
+  const head = snapshot(d.port, d.task.taskId);
+  const control = d.approvals.loadTaskControl(d.task.taskId);
+  const history = d.approvals.readHistory(d.task.taskId);
+  const events = d.approvals.readEvents(d.task.taskId);
+  const retry = d.approvals.resolvePending(response);
+  assert.equal(retry.safe.outcome, 'ok');
+  assert.equal(retry.safe.eventRef, response.trustedResponse.eventId);
+  assert.deepEqual(snapshot(d.port, d.task.taskId), head);
+  assert.deepEqual(d.approvals.loadTaskControl(d.task.taskId), control);
+  assert.deepEqual(d.approvals.readHistory(d.task.taskId), history);
+  assert.deepEqual(d.approvals.readEvents(d.task.taskId), events);
+  assert.equal((await d.fence.observeReadControl()).readAllowed, false);
 });
 
 test('the actual claim lock refuses approval with unchanged request, event, head and budget state', async t => {
@@ -584,4 +615,208 @@ test('T020 real owners: C03-C06, C13-C14(pre-plan), C16(non-container), C21-C23 
   assert.equal(catalog.notRun, 45);
   assert.equal(catalog.fullAcceptance, false);
   verifyRealCatalog(observations);
+});
+
+test('C07 real-tier in-flight tracker distinguishes completed, cancelled, and uncertain operations on reject without rollback', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'uc05-c07-tracker-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new DurableStore(join(root, 'durable'));
+  await store.init();
+  const cmd1 = {
+    actionId: 'act-c07-completed',
+    kind: 'run_command' as const,
+    executable: 'pytest',
+    argv: ['-q', 'tests/test_calculator.py'],
+    workingDirectory: '/workspace/repo',
+  };
+  const ctx1 = buildRepoCommandCtx({
+    taskId: 'task-c07-tracker',
+    runId: 'run-c07-1',
+    action: cmd1,
+  });
+  const taskId = ctx1.taskId;
+  const baseTask = buildAdmissionTaskState(ctx1);
+  const seeded = {
+    ...baseTask,
+    budgetLedgers: [
+      ...(baseTask.budgetLedgers ?? []),
+      { scope: 'task' as const, kind: 'timeoutMs', limit: 60_000, consumed: 0, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 },
+    ],
+  };
+  const workspaceId = seeded.workspaceId;
+  const repositoryId = seeded.repositoryId;
+  const revision = seeded.repositoryRevisionDigest;
+  const authority = ctx1.policyAuthorityRef;
+  const policyIdentity = {
+    policyId: authority.policyId,
+    policyVersion: authority.policyVersion,
+    configId: authority.configId,
+    configVersion: authority.configVersion,
+  };
+  const port = new DurableStatePortV02({
+    store,
+    taskId,
+    approvalStorageDir: join(root, 'approvals'),
+    trustedOperator: operator,
+    initialControl: { controlVersion: ctx1.expectedControlVersion, epoch: ctx1.expectedEpoch, activeAuthorityRef: authority },
+  });
+  await port.transition(seeded, 0);
+
+  // 1. Settled (completed) operation.
+  const claim1 = await port.claim(ctx1);
+  assert.ok(claim1.claimId);
+  const actor1 = buildExecutorIdentity({ payloadDigest: ctx1.actionDigest });
+  const att1 = await port.beginAttempt(claim1.claimId, actor1);
+  assert.ok(att1.attemptId);
+  const out1 = buildRepoOutcomeReceipt(claim1, att1, ctx1, { receiptId: 'out-c07-1' });
+  const settled = await port.recordOutcome(out1);
+  assert.equal(settled.outcome, 'settled');
+
+  // 2. Uncertain operation left unresolved in the journal.
+  const snapAfter1 = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapAfter1);
+  const cmd2 = { ...cmd1, actionId: 'act-c07-uncertain' };
+  const ctx2 = buildRepoCommandCtx({
+    taskId,
+    runId: 'run-c07-1',
+    expectedControlVersion: snapAfter1.controlVersion,
+    expectedEpoch: snapAfter1.epoch,
+    action: cmd2,
+  });
+  const claim2 = await port.claim(ctx2);
+  assert.ok(claim2.claimId);
+  const actor2 = buildExecutorIdentity({ payloadDigest: ctx2.actionDigest });
+  const att2 = await port.beginAttempt(claim2.claimId, actor2);
+  assert.ok(att2.attemptId);
+  const out2 = buildRepoOutcomeReceipt(claim2, att2, ctx2, { receiptId: 'out-c07-2', outcome: 'uncertain' });
+  const uncertain = await port.recordOutcome(out2);
+  assert.equal(uncertain.outcome, 'uncertain');
+  assert.equal(uncertain.receiptId, 'out-c07-2');
+
+  // 3. Active cancellable host operation registered on the in-flight tracker.
+  const tracker = createRealTierInFlightTracker();
+  const abortController = new AbortController();
+  tracker.registerCancellable({
+    taskId,
+    claimId: 'claim-c07-cancellable',
+    attemptId: 'att-c07-cancellable',
+    cancel: () => {
+      abortController.abort();
+      return 'cancelled';
+    },
+  });
+
+  const action = { actionId: 'act-c07-pending', kind: 'run_command' as const, executable: 'pytest', argv: ['-q', 'tests/'], workingDirectory: '/workspace' };
+  const digest = computeActionDigest(action);
+  const profile = { ...DEFAULT_POLICY_PROFILE, policyIdentity };
+  const approvals = new DurableApprovalStore({ storageDir: join(root, 'approvals'), durableStore: store, profile, provenance: 'real' });
+  const observed = {
+    action,
+    runId: 'run-c07-1',
+    freshness: {
+      currentTaskId: taskId,
+      currentWorkspaceId: workspaceId,
+      currentRepositoryRevisionDigest: revision,
+      currentPolicyId: policyIdentity.policyId,
+      currentPolicyVersion: policyIdentity.policyVersion,
+      currentNormalizedActionDigest: digest,
+    },
+    elements: { action: 'Run tests', necessity: 'Verify repair', targets: ['tests/test_x.py'], consequences: 'Runs isolated check', verificationStatus: 'Not executed' },
+    facts: {
+      taskId,
+      repositoryId,
+      workspaceId,
+      repositoryRevisionDigest: revision,
+      policyIdentity,
+      registeredActionDigest: digest,
+      continuationRef: 'cont-c07',
+      role: 'coder',
+      safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+      command: { executableRef: 'tests', resolvedExecutable: 'pytest', workingDirectoryRef: 'repository-root', workingDirectory: '/workspace', constrainedCapability: 'constrained-tests' },
+      patch: null,
+      plan: null,
+    },
+  };
+  const activity = createQuiescentApprovalActivity(
+    taskId,
+    workspaceId,
+    port,
+    {
+      getWorkspace: id => (id === workspaceId ? ({ workspaceId, taskId } as never) : undefined),
+      hasActiveReaderLease: () => false,
+      hasActiveWriterLease: () => false,
+    },
+    tracker,
+  );
+  const service = createApprovalService({
+    taskId,
+    profile,
+    store: approvals,
+    provenance: 'real',
+    activity,
+    context: {
+      loadForAction: async () => observed,
+      loadForDecision: async () => observed,
+      loadForTask: async id => ({
+        taskId: id,
+        repositoryId,
+        workspaceId,
+        runId: 'run-c07-1',
+        safeScopeRef: action.actionId,
+        policyIdentity,
+      }),
+    },
+    operator: { identity: operator },
+    now: () => '2026-12-06T00:00:00.000Z',
+  });
+  const pending = await service.requestDecision({
+    decisionId: 'dec-c07-pending',
+    status: 'pending',
+    actionKind: 'action',
+    normalizedActionDigest: digest,
+    taskId,
+    workspaceId,
+    repositoryRevisionDigest: revision,
+    policyId: policyIdentity.policyId,
+    policyVersion: policyIdentity.policyVersion,
+  });
+  assert.equal(pending.status, 'pending');
+
+  // Untracked active claims in the journal must still refuse cancellation fail-closed.
+  const untracked = tracker.requestCancellation(
+    taskId,
+    {
+      epoch: 1,
+      activeClaimId: 'claim-untracked',
+      claims: [{ claimId: 'claim-untracked', status: 'attempting', attemptId: 'att-untracked' }],
+      attempts: [{ attemptId: 'att-untracked', claimId: 'claim-untracked', status: 'attempting', outcomeReceiptId: null }],
+    },
+    false,
+  );
+  assert.equal(untracked.outcome, 'unavailable');
+
+  const view = await service.show(taskId, pending.decisionId);
+  const rejected = await service.decide({
+    taskId,
+    decisionId: pending.decisionId,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'reject',
+    responseKey: 'c07-reject-1',
+  });
+  assert.equal(rejected.outcome, 'ok');
+  assert.equal((await service.list(taskId)).control.mode, 'rejected');
+  assert.equal(abortController.signal.aborted, true, 'cancellable in-flight operation must be aborted');
+
+  const records = tracker.recordsFor(taskId);
+  assert.equal(records.filter(r => r.state === 'completed').length, 1);
+  assert.equal(records.filter(r => r.state === 'cancelled').length, 1);
+  assert.equal(records.filter(r => r.state === 'uncertain').length, 1);
+
+  const snapAfterReject = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapAfterReject);
+  assert.equal(snapAfterReject.activeClaimId, claim2.claimId, 'uncertain claim must not be released or rolled back');
+  assert.equal(snapAfterReject.attempts.find(a => a.attemptId === att2.attemptId)?.status, 'uncertain');
+  await assert.rejects(() => service.control({ taskId, taskVersion: view.control.version + 1, direction: 'resume', responseKey: 'c07-resume-1' }), { outcome: 'uncertain' });
 });

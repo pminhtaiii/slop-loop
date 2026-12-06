@@ -119,9 +119,19 @@ const OPERATIONS = {
   publishView: () => undefined,
 };
 
-export function makeAssembly(overrides?: { input?: number; output?: number }): RealTierAssembly {
+export function makeAssembly(overrides?: { input?: number; output?: number; revision?: string }): RealTierAssembly {
   const inp = overrides?.input ?? 1000;
   const out = overrides?.output ?? 1000;
+  const rev = overrides?.revision ?? REVISION;
+  const controller = {
+    ...CONTROLLER,
+    getCanonicalSnapshot: async () => ({
+      canonicalRevisionDigest: rev,
+      entries: [{ path: 'tests/test_calc.py', kind: 'regular' as const, content: 'def test(): pass', digest: computeFileDigest('def test(): pass') }],
+      exclusionsPolicyVersion: '1',
+    }),
+  };
+  const operations = { ...OPERATIONS, getCanonicalRevision: () => rev };
   return {
     status: 'assembly-ready',
     providerIdentity: { providerId: 'deepseek', modelId: 'deepseek-chat' },
@@ -132,7 +142,7 @@ export function makeAssembly(overrides?: { input?: number; output?: number }): R
     } as unknown as RealTierAssembly['profile'],
     workspaceManager: {
       getFencingGeneration: () => 1,
-      admitMeasuredCommandView: (params: unknown) => buildDockerCommandView(params as never, CONTROLLER as never, OPERATIONS as never),
+      admitMeasuredCommandView: (params: unknown) => buildDockerCommandView(params as never, controller as never, operations as never),
     } as unknown as RealTierAssembly['workspaceManager'],
     executor: { getAdapterIdentity: () => 'adapter-1', getProcessIncarnation: () => 'proc-1', getFencingGeneration: () => 1 } as unknown as RealTierAssembly['executor'],
   } as unknown as RealTierAssembly;

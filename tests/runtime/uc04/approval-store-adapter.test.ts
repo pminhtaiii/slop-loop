@@ -367,6 +367,22 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
     const firstRes = store.resolvePending({ expectedRequestVersion: 1, trustedOperator, trustedResponse });
     assert.equal(firstRes.safe.outcome, 'ok');
 
+    const firstControl = store.loadTaskControl(localTaskId);
+    const firstHistory = store.readHistory(localTaskId);
+    const retryAfterCommit = store.resolvePending({ expectedControlVersion: 1, expectedRequestVersion: 1, trustedOperator, trustedResponse });
+    assert.equal(retryAfterCommit.safe.outcome, 'ok');
+    assert.equal(retryAfterCommit.safe.safeReasonCode, 'already-resolved');
+    assert.deepEqual(store.loadTaskControl(localTaskId), firstControl);
+    assert.deepEqual(store.readHistory(localTaskId), firstHistory);
+    const changed = store.resolvePending({ expectedRequestVersion: 1, trustedOperator, trustedResponse: { ...trustedResponse, eventId: 'changed-event' } });
+    assert.equal(changed.safe.outcome, 'conflict');
+    const wrongVersion = store.resolvePending({ expectedRequestVersion: 2, trustedOperator, trustedResponse });
+    assert.equal(wrongVersion.safe.outcome, 'conflict');
+    const foreignOperator = store.resolvePending({ expectedRequestVersion: 1, trustedOperator: { ...trustedOperator, channelRef: 'foreign-channel' }, trustedResponse });
+    assert.equal(foreignOperator.safe.outcome, 'denied');
+    assert.deepEqual(store.loadTaskControl(localTaskId), firstControl);
+    assert.deepEqual(store.readHistory(localTaskId), firstHistory);
+
     const controlPath = join(tempDir, 'tasks', localTaskId, 'approvals', 'control.json');
     const control = JSON.parse(readFileSync(controlPath, 'utf8'));
     control.mode = 'waiting';
@@ -717,6 +733,21 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
         store.readEvents(task).value?.map(ev => ev.eventId),
         ['event-replay-request', committed.eventId],
       );
+    });
+  });
+
+  await t.test('a malformed stored terminal resolution cannot release a pending task', () => {
+    withFreshStore('uc05-malformed-resolution-', (dir, store) => {
+      const task = 'task-malformed-resolution';
+      const pending = 'decision-malformed-resolution';
+      store.createPendingAndPause({ request: requestFor(task, pending), event: eventOf({ eventId: 'event-malformed-request', taskId: task, decisionId: pending }) });
+      const response = { ...resolutionOf('response-malformed', 'event-malformed-resolution'), decisionId: pending };
+      const approvalsDir = join(dir, 'tasks', task, 'approvals');
+      writeFileSync(join(approvalsDir, 'history.json'), JSON.stringify({ resolutions: [{ ...response, operatorChannelRef: 'foreign-channel' }], directions: [], assessments: [], claims: [] }), 'utf8');
+      const before = store.loadTaskControl(task);
+      const result = store.resolvePending({ expectedControlVersion: 2, expectedRequestVersion: 1, trustedOperator, trustedResponse: response });
+      assert.equal(result.safe.outcome, 'unavailable');
+      assert.deepEqual(store.loadTaskControl(task), before);
     });
   });
 
