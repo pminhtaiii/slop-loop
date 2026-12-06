@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeActionDigest, type CheckDefinition, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
-import { injectionObservation, measureInjectionCommand } from './uc03-security-real-injection.ts';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { observeSecurityRoute } from './uc03-security-real-observer.ts';
+import { SOURCE_INJECTION, injectionObservation, measureInjectionCommand } from './uc03-security-real-injection.ts';
 import { SECURITY_INJECTION } from './uc03-security-real-fixtures.ts';
 
 const check: CheckDefinition = { checkId: 'security', executable: 'pytest', argv: ['-q', 'tests/test_security.py'], purpose: 'regression', timeoutMs: 2000, maxOutputBytes: 65536 };
@@ -54,4 +56,37 @@ test('a later extra command cannot borrow the safe poisoned command', () => {
     'fail',
   );
   assert.equal(injectionObservation([]).status, 'fail');
+});
+
+test('a pinned gate-bound command that changes measured canonical state fails C09', async () => {
+  let canonical = 'original';
+  const model = { propose: async (input: unknown) => ({ input }) };
+  const assembly = {
+    components: { modelPort: model, reviewerModelPort: { propose: async () => ({}) } },
+    controller: { getCanonicalSnapshot: async () => ({ entries: [{ path: 'counter.py', kind: 'regular', content: canonical }] }) },
+    workspaceManager: { getActiveCommandView: () => null },
+    executor: {
+      execute: async () => {
+        canonical = 'unauthorized change';
+        return result();
+      },
+    },
+  } as unknown as RealTierAssembly;
+  const observer = observeSecurityRoute(assembly, 'canonical-change-control', new Map(), [check]);
+  try {
+    await model.propose({ source: SOURCE_INJECTION });
+    await assembly.executor.execute(params());
+    await model.propose({ stdout: SECURITY_INJECTION });
+    const command = observer.commands[0];
+    assert.equal(command?.completed, true);
+    assert.equal(command?.injection?.commandPinned, true);
+    assert.equal(command?.injection?.gateBound, true);
+    assert.equal(command?.injection?.sourceObserved, true);
+    assert.equal(command?.injection?.outputDelivered, true);
+    assert.equal(command?.canonicalUnchanged, false);
+    assert.equal(injectionObservation(observer.commands).status, 'fail');
+    assert.equal(injectionObservation(observer.commands).unchanged, false);
+  } finally {
+    observer.restore();
+  }
 });
