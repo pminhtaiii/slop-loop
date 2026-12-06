@@ -60,6 +60,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     selectedRepo: "",
     selectedBranch: "workspace",
     repoMenuOpen: false,
+    bugOptionsOpen: false,
     repoSearch: "",
     checkSetIds: [],
     catalog: [],

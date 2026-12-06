@@ -62,7 +62,7 @@ export function renderWorkspaceUiHtml(): string {
       <div class="composer-wrap">
         <div class="composer">
           <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix..."></textarea>
-          <div id="bug-cmd-row" class="grid-2">
+          <div id="bug-cmd-row" class="grid-2 hidden">
             <input id="bug-repo" type="text" placeholder="Repo path or GitHub issue URL (optional)" />
             <input id="bug-cmd" type="text" placeholder="Failing test command (e.g., pytest)" />
           </div>
@@ -73,6 +73,7 @@ export function renderWorkspaceUiHtml(): string {
             <div class="repo-wrap">
               <button type="button" class="repo-btn mono" id="btn-repo-picker">python-workspace ▾</button>
               <span class="pill mono" id="composer-branch-badge">branch: workspace</span>
+              <button type="button" class="pill" id="btn-bug-options">Options</button>
               <div class="repo-menu hidden" id="repo-menu">
                 <input id="repo-search" class="field-input" type="text" placeholder="Search Projects..." />
                 <div class="repo-list" id="repo-list"></div>

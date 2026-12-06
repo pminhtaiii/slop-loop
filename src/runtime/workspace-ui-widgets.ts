@@ -60,6 +60,54 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     });
   }
 
+  function renderHistory() {
+    var box = byId("history-list");
+    if (!box) return;
+    clear(box);
+    if (!state.runs.length) {
+      box.appendChild(el("div", "crumb", "No runs yet."));
+      return;
+    }
+    var sorted = state.runs.slice().sort(function (a, b) {
+      return Number(isRunPinned(runIdOf(b))) - Number(isRunPinned(runIdOf(a)));
+    });
+    sorted.forEach(function (r) {
+      var id = runIdOf(r);
+      var pinned = isRunPinned(id);
+      var row = el("div", "hist-row");
+      var btn = el("button", "nav-item" + (id === state.activeId ? " active" : ""));
+      btn.type = "button";
+      btn.appendChild(el("span", "mono", (pinned ? "* " : "") + runLabel(r)));
+      btn.appendChild(el("span", "pill", r.status || "running"));
+      btn.addEventListener("click", function () {
+        state.activeId = id;
+        state.workflow = "fix";
+        state.inspectorOpen = true;
+        refreshActive();
+      });
+      var acts = el("div", "hist-actions");
+      var pinBtn = el("button", "hist-act" + (pinned ? " pinned" : ""), pinned ? "Unpin" : "Pin");
+      pinBtn.type = "button";
+      pinBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePinRun(id); });
+      var renBtn = el("button", "hist-act", "Ren");
+      renBtn.type = "button";
+      renBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var val = window.prompt("Rename run:", runLabel(r));
+        if (val !== null) renameRun(id, val);
+      });
+      var delBtn = el("button", "hist-act", "Del");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", function (e) { e.stopPropagation(); deleteRun(id); });
+      acts.appendChild(pinBtn);
+      acts.appendChild(renBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(btn);
+      row.appendChild(acts);
+      box.appendChild(row);
+    });
+  }
+
   function renderDiffBox(parent, rawText) {
     var box = el("div", "diff-box");
     String(rawText).split("\n").forEach(function (line) {

@@ -4,54 +4,6 @@
  */
 
 export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
-  function renderHistory() {
-    var box = byId("history-list");
-    if (!box) return;
-    clear(box);
-    if (!state.runs.length) {
-      box.appendChild(el("div", "crumb", "No runs yet."));
-      return;
-    }
-    var sorted = state.runs.slice().sort(function (a, b) {
-      return Number(isRunPinned(runIdOf(b))) - Number(isRunPinned(runIdOf(a)));
-    });
-    sorted.forEach(function (r) {
-      var id = runIdOf(r);
-      var pinned = isRunPinned(id);
-      var row = el("div", "hist-row");
-      var btn = el("button", "nav-item" + (id === state.activeId ? " active" : ""));
-      btn.type = "button";
-      btn.appendChild(el("span", "mono", (pinned ? "* " : "") + runLabel(r)));
-      btn.appendChild(el("span", "pill", r.status || "running"));
-      btn.addEventListener("click", function () {
-        state.activeId = id;
-        state.workflow = "fix";
-        state.inspectorOpen = true;
-        refreshActive();
-      });
-      var acts = el("div", "hist-actions");
-      var pinBtn = el("button", "hist-act" + (pinned ? " pinned" : ""), pinned ? "Unpin" : "Pin");
-      pinBtn.type = "button";
-      pinBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePinRun(id); });
-      var renBtn = el("button", "hist-act", "Ren");
-      renBtn.type = "button";
-      renBtn.addEventListener("click", function (e) {
-        e.stopPropagation();
-        var val = window.prompt("Rename run:", runLabel(r));
-        if (val !== null) renameRun(id, val);
-      });
-      var delBtn = el("button", "hist-act", "Del");
-      delBtn.type = "button";
-      delBtn.addEventListener("click", function (e) { e.stopPropagation(); deleteRun(id); });
-      acts.appendChild(pinBtn);
-      acts.appendChild(renBtn);
-      acts.appendChild(delBtn);
-      row.appendChild(btn);
-      row.appendChild(acts);
-      box.appendChild(row);
-    });
-  }
-
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
@@ -215,7 +167,12 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var composerEl = document.querySelector(".composer");
     if (composerEl) composerEl.classList.toggle("hidden", state.workflow === "recovery");
     if (promptEl) promptEl.placeholder = wf.placeholder;
-    if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix");
+    if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix" || !state.bugOptionsOpen);
+    var optBtn = byId("btn-bug-options");
+    if (optBtn) {
+      optBtn.classList.toggle("hidden", state.workflow !== "fix");
+      optBtn.classList.toggle("ok", state.bugOptionsOpen);
+    }
     if (rangeRow) rangeRow.classList.toggle("hidden", state.workflow !== "review");
     if (btn) btn.textContent = wf.btn;
 
@@ -395,6 +352,13 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     var sendBtn = byId("btn-send");
     var repoBtn = byId("btn-repo-picker");
+    var optBtn = byId("btn-bug-options");
+    if (optBtn) {
+      optBtn.addEventListener("click", function () {
+        state.bugOptionsOpen = !state.bugOptionsOpen;
+        renderComposer();
+      });
+    }
     var repoSearch = byId("repo-search");
     var addRepoBtn = byId("btn-add-repo");
     if (repoBtn) {
