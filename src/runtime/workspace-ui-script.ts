@@ -141,8 +141,9 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   function setStatus(text, tone) {
     var pill = byId("conn-pill");
     if (!pill) return;
+    var show = tone === "err" || tone === "warn";
     pill.textContent = text;
-    pill.className = "pill" + (tone ? " " + tone : "");
+    pill.className = "pill" + (tone ? " " + tone : "") + (show ? "" : " hidden");
   }
 
   function runIdOf(r) {

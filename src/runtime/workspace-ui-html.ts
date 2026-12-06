@@ -30,7 +30,7 @@ export function renderWorkspaceUiHtml(): string {
       <span class="crumb" id="active-crumb">Coding Agent</span>
     </div>
     <div class="top-actions">
-      <span class="pill" id="conn-pill">Connecting...</span>
+      <span class="pill hidden" id="conn-pill"></span>
       <button type="button" class="btn sm hidden" id="btn-toggle-telemetry">Telemetry</button>
       <button type="button" class="btn sm" id="btn-open-theme">Theme</button>
     </div>
