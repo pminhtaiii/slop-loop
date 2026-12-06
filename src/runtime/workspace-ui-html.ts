@@ -47,7 +47,7 @@ export function renderWorkspaceUiHtml(): string {
           <button type="button" class="nav-item" data-wf="triage"><span>Triage Issue</span></button>
           <button type="button" class="nav-item" data-wf="rag"><span>Ask Codebase</span></button>
           <button type="button" class="nav-item" data-wf="review"><span>Review Code</span></button>
-          <button type="button" class="nav-item" data-wf="recovery"><span>UC-04 Recovery</span></button>
+          <button type="button" class="nav-item" data-wf="recovery"><span>Saved Sessions</span></button>
         </div>
       </div>
       <div>

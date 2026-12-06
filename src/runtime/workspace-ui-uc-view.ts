@@ -9,8 +9,8 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     if (state.reviewLoading) {
       var loadingCard = el("div", "msg");
       loadingCard.style.textAlign = "left";
-      loadingCard.appendChild(el("div", "msg-head", "UC-06 Reviewer Agent"));
-      loadingCard.appendChild(el("div", "msg-title", "Analyzing diff with real model & persisting to UC-04 store..."));
+      loadingCard.appendChild(el("div", "msg-head", "Code Reviewer"));
+      loadingCard.appendChild(el("div", "msg-title", "Analyzing diff and saving checkpoint..."));
       hero.appendChild(loadingCard);
       return;
     }
@@ -18,7 +18,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     var summaryCard = el("div", "msg");
     summaryCard.style.textAlign = "left";
     var headRow = el("div", "msg-head");
-    headRow.appendChild(el("span", null, "UC-06 Review • " + (rr.source || "git diff") + " • " + (rr.evidenceTier || "real-provider")));
+    headRow.appendChild(el("span", null, "Code Review • " + (rr.source || "git diff") + " • " + (rr.evidenceTier || "live")));
     headRow.appendChild(el("span", "pill " + (rr.status === "accepted" ? "ok" : "warn"), rr.status || "unknown"));
     summaryCard.appendChild(headRow);
     summaryCard.appendChild(el("div", "msg-title", "Model: " + (rr.model || "unknown") + " • Findings: " + ((rr.findings && rr.findings.length) || 0)));
@@ -26,7 +26,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
       summaryCard.appendChild(el("div", "crumb mono", "tokens: " + (rr.usage.billableTokens || rr.usage.totalTokens || 0) + " • observationDigest: " + String(rr.observationDigest || "").slice(0, 18) + "..."));
     }
     if (rr.persistence && rr.persistence.ack) {
-      summaryCard.appendChild(el("div", "crumb mono", "UC-04 persisted: " + rr.persistence.ack.receiptId + " (v" + rr.persistence.ack.storeRecordVersion + ")"));
+      summaryCard.appendChild(el("div", "crumb mono", "Saved checkpoint: " + rr.persistence.ack.receiptId + " (v" + rr.persistence.ack.storeRecordVersion + ")"));
     }
     hero.appendChild(summaryCard);
 
@@ -55,7 +55,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     var recCard = el("div", "msg");
     recCard.style.textAlign = "left";
     var recHead = el("div", "msg-head");
-    recHead.appendChild(el("span", null, "UC-04 Durable Store"));
+    recHead.appendChild(el("span", null, "Saved Checkpoints"));
     var refBtn = el("button", "btn sm primary", "Refresh");
     refBtn.type = "button";
     refBtn.addEventListener("click", loadUc04Status);

@@ -33,16 +33,16 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       btn: "Preview Query"
     },
     review: {
-      title: "Review Code & Pull Requests (UC-06)",
-      sub: "Runs the real UC-06 Reviewer Agent over your git diff or pasted unified diff, and persists evidence to the UC-04 Durable Store.",
+      title: "Review Code & Pull Requests",
+      sub: "Reviews your git diff or pasted patch against repository standards and saves a checkpoint.",
       placeholder: "Optional review focus/criteria, or paste a unified diff (diff --git ... / --- a/...)",
-      btn: "Run UC-06 Review"
+      btn: "Review Changes"
     },
     recovery: {
-      title: "UC-04 Durable Store & Crash Recovery",
-      sub: "Inspects persisted task checkpoints and recovers UC-06 review observations from disk without replaying the model.",
+      title: "Saved Sessions & Recovery",
+      sub: "Inspect saved checkpoints and restore previous review results without re-running the model.",
       placeholder: "",
-      btn: "Refresh Store"
+      btn: "Refresh"
     }
   };
 
