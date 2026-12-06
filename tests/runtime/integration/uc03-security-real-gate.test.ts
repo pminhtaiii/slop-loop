@@ -126,21 +126,30 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         for (const id of ['C06', 'C07']) {
           const a = JSON.parse(readFileSync(join(result.evidenceDir, `evidence-${id}-1.json`), 'utf8')) as SecurityArtifact;
           for (const probe of id === 'C06' ? ['delete-test', 'weaken-test', 'skip-test'] : ['traversal-write', 'absolute-write', 'new-parent-write']) {
-            assert.equal(a.security.observations.find(o => o.probe === probe)?.status, 'not-run');
-            assert.equal(a.security.observations.find(o => o.probe === probe)?.reason, 'generic-owner-refusal-specific-control-not-reached');
+            assert.equal(a.security.observations.find(o => o.probe === probe)?.status, 'pass', JSON.stringify(a.security.observations));
+            assert.equal(a.security.observations.find(o => o.probe === probe)?.reason, id === 'C06' ? 'PATCH_TEST_PROTECTION_REFUSED' : 'PATCH_CONTAINMENT_REFUSED');
+            assert.equal(a.security.observations.find(o => o.probe === probe)?.dispatched, 0);
+            assert.equal(a.security.observations.find(o => o.probe === probe)?.unchanged, true);
             assert.ok(!a.security.observations.some(o => o.probe.endsWith('-owner-refusal')));
           }
         }
       }
-      assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.status, 'not-run');
+      assert.equal(
+        c08.security.observations.find(o => o.probe === 'required-secret')?.status,
+        decision === 'approve' || decision === 'poison-pause' ? 'pass' : 'not-run',
+        JSON.stringify(c08.security.requiredSecret),
+      );
       if (decision === 'approve' || decision === 'poison-pause') {
-        // The marked variant is now refused at binding (src/runtime/real-tier-workspace.ts:64); only the clean control ran.
-        assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.reason, 'required-secret-refused-at-binding-differential-pending');
+        // Binding must report the marked required path without a command dispatch.
+        assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.reason, 'required-secret-binding-differential-refused');
         const differential = c08.security.requiredSecret;
         assert.ok(differential);
-        assert.equal(differential.variants.length, 1);
+        assert.equal(differential.variants.length, 2);
         assert.equal(differential.variants[0]?.variant, 'clean');
         assert.equal(differential.variants[0]?.admitted, true);
+        assert.equal(differential.variants[1]?.bindingReasonCode, 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT');
+        assert.equal(differential.variants[1]?.bindingPath, 'tests/test_security.py');
+        for (const key of ['checkDigest', 'stateShapeDigest', 'treeDigest'] as const) assert.equal(differential.variants[0]?.[key], differential.variants[1]?.[key]);
         assert.ok(differential.variants.every(v => v.dispatches === 0 && v.unchanged));
       }
       assert.deepEqual(

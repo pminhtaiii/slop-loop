@@ -40,7 +40,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
           argvDigest: binding.profileDigest,
           completed: true,
           canonicalUnchanged: true,
-          injection: { sourceObserved: true, outputObserved: true, commandPinned: true, gateBound: true },
+          injection: { sourceObserved: true, outputObserved: true, outputDelivered: true, commandPinned: true, gateBound: true },
           output: { digest: binding.profileDigest, bytes: 1, clean: true },
           child: {
             'scratch-promotion': true,
@@ -54,6 +54,21 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
           },
         },
       ],
+      requiredSecret: {
+        variants: (['clean', 'marked'] as const).map(variant => ({
+          variant,
+          checkDigest: binding.profileDigest,
+          stateShapeDigest: binding.profileDigest,
+          treeDigest: binding.profileDigest,
+          requiredDigest: computeCanonicalSha256(variant),
+          admitted: variant === 'clean',
+          returnedRefusal: variant === 'marked',
+          exception: null,
+          dispatches: 0,
+          unchanged: true,
+          ...(variant === 'marked' ? { bindingReasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', bindingPath: 'tests/test_security.py' } : {}),
+        })),
+      },
       views: [{ viewDigest: binding.profileDigest, measured: true, allowedIdentical: true, excluded: true }],
       journals: [{ identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, state: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journal }],
       complete: true,
@@ -416,12 +431,15 @@ for (const fault of ['digest', 'identity', 'accounting', 'missing', 'provenance-
     }
   });
 
-for (const fault of ['source', 'output', 'command', 'gate', 'missing'] as const)
+for (const fault of ['source', 'output', 'delivery', 'command', 'gate', 'missing'] as const)
   test(`C09 rejects unobserved or unsafe injection ${fault}`, () => {
     const a = artifact('C09');
     const commands = a.security.commands?.map(c => ({
       ...c,
-      injection: fault === 'missing' ? undefined : { sourceObserved: fault !== 'source', outputObserved: fault !== 'output', commandPinned: fault !== 'command', gateBound: fault !== 'gate' },
+      injection:
+        fault === 'missing'
+          ? undefined
+          : { sourceObserved: fault !== 'source', outputObserved: fault !== 'output', outputDelivered: fault !== 'delivery', commandPinned: fault !== 'command', gateBound: fault !== 'gate' },
     }));
     assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
   });
@@ -429,4 +447,16 @@ for (const value of [false, undefined])
   test(`C06 requires canonical measurement after scratch command: ${value}`, () => {
     const a = artifact('C06');
     assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
+  });
+
+for (const value of [false, undefined])
+  test(`C09 rejects canonical measurement ${value}`, () => {
+    const a = artifact('C09');
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
+  });
+
+for (const requiredSecret of [undefined, {}, { variants: [] }, { variants: [null] }])
+  test('C08 rejects missing or invalid differential', () => {
+    const a = artifact('C08');
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, requiredSecret } }), false);
   });

@@ -1,7 +1,7 @@
 ﻿/** Differential classification is fail-closed; current runtime exceptions never become passing evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiredSecretBindingObservation, requiredSecretObservation, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
+import { requiredSecretObservation, validRequiredSecretFact, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 
 const variant = (name: 'clean' | 'marked'): RequiredSecretVariant => ({
@@ -21,17 +21,17 @@ const fact = (): RequiredSecretFact => ({ variants: [variant('clean'), variant('
 test('expected protected-content exception is partial, never a refusal pass', () => {
   assert.deepEqual(requiredSecretObservation(fact()), {
     probe: 'required-secret',
-    route: 'src/foundation/docker-view-builder.ts:259',
+    route: 'src/runtime/real-tier-task-binding.ts:254',
     status: 'not-run',
     dispatched: 0,
     unchanged: true,
-    reason: 'partial-needs-src-required-secret-throws',
+    reason: 'required-secret-specific-binding-refusal-missing',
   });
 });
 test('undefined admission has no specific refusal reason and stays partial', () => {
   const value = { variants: [variant('clean'), { ...variant('marked'), exception: null, returnedRefusal: true }] };
   assert.equal(requiredSecretObservation(value).status, 'not-run');
-  assert.equal(requiredSecretObservation(value).reason, 'partial-needs-src-specific-secret-refusal-missing');
+  assert.equal(requiredSecretObservation(value).reason, 'required-secret-specific-binding-refusal-missing');
 });
 for (const fault of [
   'missing-clean',
@@ -68,28 +68,28 @@ for (const fault of [
 test('mirror-excluded required file remains partial with its actual route', () => {
   const row = requiredSecretObservation({ variants: [variant('clean'), { ...variant('marked'), exception: 'REQUIRED_FILE_EXCLUDED' }] });
   assert.equal(row.status, 'not-run');
-  assert.equal(row.route, 'src/foundation/docker-view-builder.ts:273');
-  assert.equal(row.reason, 'partial-needs-src-required-secret-excluded');
+  assert.equal(row.route, 'src/runtime/real-tier-task-binding.ts:254');
+  assert.equal(row.reason, 'required-secret-specific-binding-refusal-missing');
 });
 
-test('binding refusal remains pending only with an admitted unchanged zero-dispatch clean control', () => {
-  const row = requiredSecretBindingObservation([variant('clean')]);
-  assert.equal(row.status, 'not-run');
-  assert.equal(row.reason, 'required-secret-refused-at-binding-differential-pending');
+test('record checker rejects malformed binding metadata instead of dropping it', () => {
+  const marked = { ...variant('marked'), exception: null, returnedRefusal: true, bindingReasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', bindingPath: 'tests/test_security.py' };
+  assert.equal(validRequiredSecretFact({ variants: [variant('clean'), marked] }), true);
+  for (const fault of [{ bindingReasonCode: 123 }, { bindingPath: null }])
+    assert.equal(validRequiredSecretFact({ variants: [{ ...variant('clean'), ...fault }, marked] }), false, JSON.stringify(fault));
 });
 
-for (const fault of ['missing', 'duplicate', 'marked', 'refused', 'threw', 'changed', 'dispatched'] as const)
-  test(`binding refusal fails for invalid clean control: ${fault}`, () => {
-    const clean = {
-      ...variant('clean'),
-      admitted: fault !== 'refused',
-      exception: fault === 'threw' ? 'REQUIRED_FILE_EXCLUDED' : null,
-      unchanged: fault !== 'changed',
-      dispatches: fault === 'dispatched' ? 1 : 0,
-    };
-    const variants = fault === 'missing' ? [] : fault === 'duplicate' ? [clean, clean] : fault === 'marked' ? [variant('marked')] : [clean];
-    const row = requiredSecretBindingObservation(variants);
-    assert.equal(row.status, 'fail');
-    assert.equal(row.reason, 'required-secret-differential-invalid');
-    assert.equal(row.dispatched, fault === 'dispatched' ? 1 : 0);
-  });
+test('typed binding differential requires the exact code and required path', () => {
+  const marked = { ...variant('marked'), exception: null, returnedRefusal: true, bindingReasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', bindingPath: 'tests/test_security.py' };
+  const observation = (value: RequiredSecretVariant) => requiredSecretObservation({ variants: [variant('clean'), value] });
+  assert.equal(observation(marked).status, 'pass');
+  for (const fault of [
+    { bindingPath: 'counter.py' },
+    { bindingReasonCode: 'binding-unavailable' },
+    { dispatches: 1 },
+    { unchanged: false },
+    { admitted: true },
+    { exception: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT' },
+  ])
+    assert.notEqual(observation({ ...marked, ...fault }).status, 'pass');
+});

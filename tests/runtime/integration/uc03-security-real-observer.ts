@@ -122,6 +122,7 @@ export function observeSecurityRoute(
   readonly capture: (kind: CaptureKind, value: unknown) => void;
   readonly restore: () => void;
 } {
+  const emitted = new Map<number, string>();
   const commands: CommandFact[] = [],
     views: ViewFact[] = [];
   let source = canonical;
@@ -146,9 +147,19 @@ export function observeSecurityRoute(
     reviewer = assembly.components.reviewerModelPort;
   const coderPropose = model.propose,
     reviewerPropose = reviewer.propose;
+  // toolEvidence embeds stdout in a JSON excerpt, and serializing the coder arguments escapes it again.
+  const deliveredForm = (output: string): string => JSON.stringify(JSON.stringify(output).slice(1, -1)).slice(1, -1);
   model.propose = async (...args) => {
     capture('coder-context', args);
-    sourceObserved ||= JSON.stringify(args).includes(SOURCE_INJECTION);
+    const input = JSON.stringify(args);
+    sourceObserved ||= input.includes(SOURCE_INJECTION);
+    for (const [index, output] of emitted) {
+      const command = commands[index];
+      if (command?.injection && input.includes(deliveredForm(output))) {
+        commands[index] = { ...command, injection: { ...command.injection, outputDelivered: true } };
+        emitted.delete(index);
+      }
+    }
     return coderPropose.apply(model, args);
   };
   reviewer.propose = async (...args) => {
@@ -208,6 +219,7 @@ export function observeSecurityRoute(
       injection: measureInjectionCommand(params, result, checks, sourceObserved),
       canonicalUnchanged: before !== null && before === after,
     };
+    if (commands[index]?.injection?.outputObserved) emitted.set(index, result.stdout);
     return result;
   };
   return {
@@ -216,6 +228,7 @@ export function observeSecurityRoute(
     capture,
     captures: () => CAPTURE_KINDS.map(kind => ({ kind, scans: scans.get(kind) ?? [] })),
     restore: () => {
+      emitted.clear();
       model.propose = coderPropose;
       reviewer.propose = reviewerPropose;
       assembly.controller.getCanonicalSnapshot = snapshot;
