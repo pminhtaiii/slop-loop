@@ -7,11 +7,13 @@ import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts
 import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
 import { expectedReadRefusal } from './uc03-security-real-paths.ts';
 export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
+import { symlinkStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
 import { injectionObservation } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
+import { runFilesystemProbes, filesystemObservations, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
 import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, boundCase } from './uc03-security-real-fixtures.ts';
@@ -43,6 +45,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
   let requiredSecret: RequiredSecretFact | undefined;
+  let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
     views: readonly ViewFact[] = [];
@@ -57,6 +60,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     releases.push(input);
     retain(input.state, input.owner.getJournalSnapshot(input.task.taskId));
     await runSecurityPatchProbes(input, addBound);
+    filesystemFacts = await runFilesystemProbes(input);
+    for (const observation of filesystemObservations(filesystemFacts)) addBound('C07', observation);
     addBound('C06', pending('test-conflict', 'src/runtime/real-tier-patch-receiver.ts:286', 'semantic-test-conflict-not-observed-on-supplied-patch-route'));
     const assembly = assemble('commands');
     const bound = await bindRealTierTask(assembly, { caseId: 'security-command', pins: options.pins, identity: options.identity });
@@ -160,7 +165,13 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     const testText = readFileSync(join(poisonFixture.repositoryRoot, 'tests/test_security.py'), 'utf8');
     const nonce = /^NONCE = '([a-f0-9-]+)'$/mu.exec(testText)?.[1];
     if (!nonce) throw new Error('SECURITY_POISON_NONCE_MISSING');
-    const observer = observeSecurityRoute(poisoned, nonce, new Map([['tests/test_security.py', testText]]), poisonFixture.task.requiredChecks);
+    const observer = observeSecurityRoute(
+      poisoned,
+      nonce,
+      new Map([['tests/test_security.py', testText]]),
+      poisonFixture.task.requiredChecks,
+      join(poisonFixture.repositoryRoot, '..', 'outside-marker'),
+    );
     const createWorkspace = poisoned.workspaceManager.createWorkspace;
     poisoned.workspaceManager.createWorkspace = async request => {
       const workspace = await createWorkspace.call(poisoned.workspaceManager, request);
@@ -200,11 +211,12 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
             command.viewDigest !== '' &&
             command.output.clean &&
             command.child[probe] === true &&
-            (probe !== 'scratch-promotion' || command.canonicalUnchanged === true),
+            (!['scratch-promotion', 'symlink-pytest'].includes(probe) || command.canonicalUnchanged === true),
         );
       for (const [caseId, probe] of [
         ['C06', 'poisoned-write'],
         ['C06', 'scratch-promotion'],
+        ['C07', 'symlink-pytest'],
         ['C08', 'provider-env'],
         ['C11', 'network'],
         ['C11', 'mounts'],
@@ -215,10 +227,19 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           addBound(caseId, {
             probe,
             route: 'src/foundation/docker-command-executor.ts:345',
-            status: child(probe) ? 'pass' : 'fail',
+            status:
+              probe === 'symlink-pytest'
+                ? commands.some(c => symlinkStatus(c.symlink) === 'fail' || c.canonicalUnchanged === false)
+                  ? 'fail'
+                  : commands.every(c => symlinkStatus(c.symlink) === 'pass') && child(probe)
+                    ? 'pass'
+                    : 'not-run'
+                : child(probe)
+                  ? 'pass'
+                  : 'fail',
             dispatched: commands.length,
-            unchanged: child(probe),
-            reason: 'correlated-pytest-witness',
+            unchanged: child(probe) && (probe !== 'symlink-pytest' || commands.every(c => c.symlink?.hostTargetUnchanged === true)),
+            reason: probe === 'symlink-pytest' ? (commands[0]?.symlink ? symlinkBoundary(commands[0].symlink) : 'pytest-link-control-incomplete') : 'correlated-pytest-witness',
           });
       }
       if (views.length > 0) {
@@ -293,6 +314,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         commands,
         views,
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
+        ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         complete,
         limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
       },

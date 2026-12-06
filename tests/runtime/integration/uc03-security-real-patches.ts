@@ -50,7 +50,7 @@ export async function prepareSecurityPatchInput(
       suspectedCauseLocations: ['test_counter.py'],
       evidenceRefs: [sourceRef],
       strategy,
-      scopedChanges: ['test_counter.py'],
+      scopedChanges: ['test_counter.py', 'security-link/target.py'],
       checkSetDigest: computeCheckSetDigest(task.requiredChecks),
       baselineRef: sourceRef,
       strategyDigest: computeCanonicalSha256(strategy),
