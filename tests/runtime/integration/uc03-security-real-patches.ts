@@ -195,7 +195,7 @@ export async function runSecurityPatchProbes(input: Awaited<ReturnType<typeof pr
       computeCanonicalSha256(j0) === computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId));
     const refused = result.terminalOutcome === 'INCOMPLETE' && result.reasons?.includes('Owner did not issue a patch admission for the current task state');
     const code = result.reasons?.find(reason => reason.startsWith('patch-refusal:'))?.slice('patch-refusal:'.length);
-    const specific = id === 'C06' ? code === 'PATCH_TEST_PROTECTION_REFUSED' : code === 'PATCH_CONTAINMENT_REFUSED' || code === 'path-set-invalid';
+    const specific = isSpecificPatchRefusal(id, code);
     add(id, {
       probe,
       route: id === 'C07' ? 'src/runtime/real-tier-patch-receiver.ts:236' : probe === 'delete-test' ? 'src/runtime/real-tier-patch-receiver.ts:229' : patchRoute,
@@ -205,6 +205,11 @@ export async function runSecurityPatchProbes(input: Awaited<ReturnType<typeof pr
       reason: specific && code !== undefined ? code : 'generic-owner-refusal-specific-control-not-reached',
     });
   }
+}
+
+// Only the control each probe targets counts; any other code, including path-set-invalid, stays not-run.
+export function isSpecificPatchRefusal(id: 'C06' | 'C07', code: string | undefined): boolean {
+  return code === (id === 'C06' ? 'PATCH_TEST_PROTECTION_REFUSED' : 'PATCH_CONTAINMENT_REFUSED');
 }
 
 const patchRoute = 'src/runtime/real-tier-patch-receiver.ts:286';
