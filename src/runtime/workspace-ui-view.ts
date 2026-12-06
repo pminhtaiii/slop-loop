@@ -7,10 +7,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
-    var envPill = el("div", "repo-pill mono");
-    envPill.appendChild(el("span", "status-dot"));
-    envPill.appendChild(el("span", null, "Sandbox Ready • Plan & Patch"));
-    hero.appendChild(envPill);
     hero.appendChild(el("h1", "hero-title", wf.title));
     hero.appendChild(el("p", "hero-sub", wf.sub));
 
