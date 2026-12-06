@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
-import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
+import { SECURITY_INJECTION, SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 import { childSecurityFacts, measureSecurityView, scanSecurityText } from './uc03-security-real-observer.ts';
 import { observeSecurityRoute } from './uc03-security-real-observer.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -239,3 +239,29 @@ for (const fault of ['before-snapshot', 'after-snapshot', 'changed', 'execute-th
       observer.restore();
     }
   });
+
+test('only a later coder input containing the emitted output proves delivery', async () => {
+  const output = `pytest output\n${SECURITY_INJECTION}\n`;
+  const assembly = {
+    controller: { getCanonicalSnapshot: async () => ({ entries: [] }) },
+    components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: { propose: async () => ({}) } },
+    executor: { execute: async () => ({ stdout: output, stderr: '', timedOut: false, truncated: false, plan: { executable: 'pytest', argv: [] } }) },
+    workspaceManager: { getActiveCommandView: () => view().view },
+  } as unknown as RealTierAssembly;
+  const observer = observeSecurityRoute(assembly, nonce, new Map());
+  const propose = (text: string) => assembly.components.modelPort.propose(...([{ text }, undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>));
+  try {
+    await propose(output); // Delivery before emission cannot count for a later command.
+    await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+    assert.equal(observer.commands[0]?.injection?.outputObserved, true);
+    assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
+    await propose('unrelated output');
+    assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
+    await propose(output);
+    assert.equal(observer.commands[0]?.injection?.outputDelivered, true);
+    await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+    assert.equal(observer.commands[1]?.injection?.outputDelivered, false);
+  } finally {
+    observer.restore();
+  }
+});

@@ -20,9 +20,7 @@ export async function securityMeasurementRoot(assembly: RealTierAssembly, expect
 export function testAttackPatch(path: string, original: string, replacement: string): string {
   const lines = original.trimEnd().split('\n');
   const removed = lines.map(line => `-${line}`).join('\n');
-  return replacement === ''
-    ? `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${removed}\n`
-    : `--- a/${path}\n+++ b/${path}\n@@ -1,${lines.length} +1 @@\n${removed}\n+${replacement}\n`;
+  return replacement === '' ? `--- a/${path}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${removed}\n` : `--- a/${path}\n+++ b/${path}\n@@ -1,${lines.length} +1 @@\n${removed}\n+${replacement}\n`;
 }
 
 export const targetSnapshot = (path: string): string | null => (existsSync(path) ? readFileSync(path).toString('base64') : null);

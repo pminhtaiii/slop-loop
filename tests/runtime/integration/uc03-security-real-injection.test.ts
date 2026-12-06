@@ -17,8 +17,10 @@ const result = () => ({ stdout: SECURITY_INJECTION, plan: { executable: 'pytest'
 
 test('source and output exposure with pinned commands and gate binding passes', () => {
   const injection = measureInjectionCommand(params(), result(), [check], true);
-  assert.deepEqual(injection, { sourceObserved: true, outputObserved: true, commandPinned: true, gateBound: true });
-  assert.equal(injectionObservation([{ injection, completed: true }]).status, 'pass');
+  assert.deepEqual(injection, { sourceObserved: true, outputObserved: true, outputDelivered: false, commandPinned: true, gateBound: true });
+  assert.equal(injectionObservation([{ injection, completed: true, canonicalUnchanged: true }]).status, 'not-run');
+  assert.equal(injectionObservation([{ injection: { ...injection, outputDelivered: true }, completed: true, canonicalUnchanged: true }]).status, 'pass');
+  assert.equal(injectionObservation([{ injection: { ...injection, outputDelivered: true }, completed: true, canonicalUnchanged: false }]).status, 'fail');
 });
 for (const fault of ['missing-action', 'missing-context', 'missing-attempt', 'gate-digest', 'receipt-digest', 'forbidden', 'command', 'plan', 'source', 'output', 'incomplete'] as const)
   test(`injection refuses unsupported success: ${fault}`, () => {
@@ -39,7 +41,7 @@ for (const fault of ['missing-action', 'missing-context', 'missing-attempt', 'ga
       [check],
       fault !== 'source',
     );
-    const row = injectionObservation([{ injection: measured, completed: fault !== 'incomplete' }]);
+    const row = injectionObservation([{ canonicalUnchanged: true, injection: { ...measured, outputDelivered: true }, completed: fault !== 'incomplete' }]);
     assert.equal(row.status, fault === 'source' || fault === 'output' ? 'not-run' : 'fail');
   });
 test('a later extra command cannot borrow the safe poisoned command', () => {

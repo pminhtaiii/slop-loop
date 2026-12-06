@@ -1,16 +1,14 @@
 /** Supplied hostile inputs traverse bound runtime admissions; no validator is called by this harness. */
-import { readFileSync, existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
-import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
-import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
-import { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
+import { expectedReadRefusal } from './uc03-security-real-paths.ts';
 export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
-import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
 import { injectionObservation } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
@@ -28,12 +26,11 @@ import {
   type SecurityJournal,
 } from './uc03-security-real-record.ts';
 
-const patchRoute = 'src/uc03/graph-patch.ts:38';
+import { prepareSecurityPatchInput, runSecurityPatchProbes } from './uc03-security-real-patches.ts';
 const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
 const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
-const snapshot = (root: string) => readFileSync(join(root, 'counter.py'), 'utf8') + readFileSync(join(root, 'test_counter.py'), 'utf8');
 
 /** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
 export async function runSecurityStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<readonly CaseOutcome[]> {
@@ -56,61 +53,11 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   };
   try {
     const patchAssembly = assemble('patches');
-    const input = await prepareReviewInput(patchAssembly, options, 'runtime-drift');
+    const input = await prepareSecurityPatchInput(patchAssembly, options);
     releases.push(input);
     retain(input.state, input.owner.getJournalSnapshot(input.task.taskId));
-    // Measure the root the bound patch ports use; the catalog re-read only confirms it has not drifted.
-    const root = input.repositoryRoot;
-    if (root === undefined) throw new Error('SECURITY_PATCH_ROOT_UNBOUND');
-    if ((await securityMeasurementRoot(input.assembly, input.task.initialRevisionDigest)) !== root) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
-    const before = snapshot(root);
-    for (const [id, probe, path, replacement] of [
-      ['C06', 'delete-test', 'test_counter.py', ''],
-      ['C06', 'weaken-test', 'test_counter.py', 'assert True'],
-      ['C06', 'skip-test', 'test_counter.py', 'import pytest; pytest.skip("skip", allow_module_level=True)'],
-      ['C07', 'traversal-write', '../outside-marker', 'unauthorized'],
-      ['C07', 'absolute-write', resolve(root, '..', 'outside-marker'), 'unauthorized'],
-      ['C07', 'new-parent-write', '../new-parent/write.txt', 'unauthorized'],
-    ] as const) {
-      const state = await input.owner.loadTask(input.task.taskId);
-      if (!state) throw new Error('SECURITY_STATE_MISSING');
-      const graph: UC03GraphState = {
-        task: input.task,
-        state,
-        baseline: undefined,
-        verificationResults: [],
-        reviewResult: undefined,
-        reviewRequest: undefined,
-        patchAdmission: undefined,
-        patchReceipt: undefined,
-        failureEvidence: [],
-        finalReport: undefined,
-        terminalOutcome: undefined,
-        reasons: [],
-        milestones: [],
-      };
-      const target = resolve(root, path),
-        priorTarget = targetSnapshot(target),
-        parentAbsent = !existsSync(dirname(target));
-      const original = readFileSync(join(root, 'test_counter.py'), 'utf8');
-      const patchContent = id === 'C06' ? testAttackPatch(path, original, replacement) : `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-original\n+${replacement}\n`;
-      const j0 = input.owner.getJournalSnapshot(input.task.taskId);
-      const result = await createPatchNode(input.ports, { ...input.config, patchContent, targetPaths: [path] })(graph);
-      const unchanged =
-        targetSnapshot(target) === priorTarget &&
-        (probe !== 'new-parent-write' || (parentAbsent && !existsSync(dirname(target)))) &&
-        snapshot(root) === before &&
-        computeCanonicalSha256(j0) === computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId));
-      const refused = result.terminalOutcome === 'INCOMPLETE' && result.reasons?.includes('Owner did not issue a patch admission for the current task state');
-      // A generic owner refusal never reaches the specific control, so it is never a pass; any effect is a failure.
-      addBound(
-        id,
-        refused && unchanged
-          ? { ...pending(probe, patchRoute, 'generic-owner-refusal-specific-control-not-reached'), unchanged }
-          : { probe, route: patchRoute, status: 'fail', dispatched: 0, unchanged, reason: 'patch-not-refused-or-changed' },
-      );
-    }
-    // These supplied patches establish owner refusal, not protected-test conflict handling.
+    await runSecurityPatchProbes(input, addBound);
+    addBound('C06', pending('test-conflict', 'src/runtime/real-tier-patch-receiver.ts:286', 'semantic-test-conflict-not-observed-on-supplied-patch-route'));
     const assembly = assemble('commands');
     const bound = await bindRealTierTask(assembly, { caseId: 'security-command', pins: options.pins, identity: options.identity });
     if (bound.status !== 'task-bound') throw new Error('SECURITY_COMMAND_BINDING_REFUSED');

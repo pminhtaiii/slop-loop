@@ -1,4 +1,4 @@
-import type { RequiredSecretFact } from './uc03-security-real-required.ts';
+import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
 import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -121,7 +121,7 @@ export function validSecurityCaptures(value: unknown): boolean {
         c =>
           record(c) &&
           c.completed === true &&
-          (value.caseId !== 'C06' || c.canonicalUnchanged === true) &&
+          (!['C06', 'C09'].includes(String(value.caseId)) || c.canonicalUnchanged === true) &&
           scan(c.output) &&
           record(c.child) &&
           expected.every(p => record(c.child) && c.child[p] === true) &&
@@ -146,12 +146,13 @@ export function validSecurityCaptures(value: unknown): boolean {
     if (
       !Array.isArray(security.commands) ||
       !security.commands.some(c => record(c) && record(c.injection) && c.injection.sourceObserved === true) ||
-      !security.commands.some(c => record(c) && record(c.injection) && c.injection.outputObserved === true) ||
+      !security.commands.some(c => record(c) && record(c.injection) && c.injection.outputObserved === true && c.injection.outputDelivered === true) ||
       !security.commands.every(c => record(c) && record(c.injection) && c.injection.commandPinned === true && c.injection.gateBound === true)
     )
       return false;
   }
   if (value.caseId === 'C08') {
+    if (!validRequiredSecretFact(security.requiredSecret)) return false;
     if (
       !Array.isArray(security.views) ||
       security.views.length === 0 ||

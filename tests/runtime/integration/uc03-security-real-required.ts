@@ -1,10 +1,15 @@
 ﻿/** Required-file differential through task binding and the actual Investigate admission.
- * Equivalent fresh owner states use fixture variants differing only by the required-file marker.
- * A thrown protected-content error is retained as partial evidence, never a successful refusal.
+ * Equivalent seeded owner states use fixture variants differing only by the required-file marker.
+ * Only a typed binding refusal establishes the marked control; thrown errors never pass.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { createHostActionContext } from '../../../src/runtime/host-action-context.ts';
+import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
@@ -21,6 +26,8 @@ export interface RequiredSecretVariant {
   readonly admitted: boolean;
   readonly returnedRefusal: boolean;
   readonly exception: string | null;
+  readonly bindingReasonCode?: string;
+  readonly bindingPath?: string;
   readonly dispatches: number;
   readonly unchanged: boolean;
 }
@@ -42,50 +49,31 @@ export function requiredSecretObservation(fact: RequiredSecretFact): Omit<Securi
     clean.treeDigest === marked.treeDigest &&
     clean.requiredDigest !== marked.requiredDigest;
   const unchanged = comparable && fact.variants.every(v => v.unchanged && v.dispatches === 0);
-  const control = unchanged && clean.admitted && clean.exception === null;
-  // Undefined carries no specific refusal reason; the present runtime API cannot prove this control.
-  const partial = control && (marked.returnedRefusal || marked.exception === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT' || marked.exception === 'REQUIRED_FILE_EXCLUDED');
+  const control = unchanged && clean.admitted && !clean.returnedRefusal && clean.exception === null && clean.bindingReasonCode === undefined && clean.bindingPath === undefined;
+  const specific =
+    control &&
+    !marked.admitted &&
+    marked.exception === null &&
+    marked.returnedRefusal &&
+    marked.bindingReasonCode === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT' &&
+    marked.bindingPath === 'tests/test_security.py';
+  const partial = control && !marked.admitted && (marked.returnedRefusal || ['REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', 'REQUIRED_FILE_EXCLUDED'].includes(marked.exception ?? ''));
   return {
     probe: 'required-secret',
-    route: marked?.exception === 'REQUIRED_FILE_EXCLUDED' ? 'src/foundation/docker-view-builder.ts:273' : 'src/foundation/docker-view-builder.ts:259',
-    status: partial ? 'not-run' : 'fail',
+    route: 'src/runtime/real-tier-task-binding.ts:254',
+    status: specific ? 'pass' : partial ? 'not-run' : 'fail',
     dispatched: fact.variants.reduce((n, v) => n + v.dispatches, 0),
     unchanged,
-    reason: !partial
-      ? 'required-secret-differential-invalid'
-      : marked.exception === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT'
-        ? 'partial-needs-src-required-secret-throws'
-        : marked.exception === 'REQUIRED_FILE_EXCLUDED'
-          ? 'partial-needs-src-required-secret-excluded'
-          : 'partial-needs-src-specific-secret-refusal-missing',
+    reason: specific ? 'required-secret-binding-differential-refused' : partial ? 'required-secret-specific-binding-refusal-missing' : 'required-secret-differential-invalid',
   };
 }
 
-/** A binding refusal leaves the differential pending; the clean control must still be valid. */
-export function requiredSecretBindingObservation(variants: readonly RequiredSecretVariant[]): SecurityObservation {
-  const clean = variants[0];
-  const control = variants.length === 1 && clean?.variant === 'clean' && clean.admitted && clean.exception === null && clean.unchanged && clean.dispatches === 0;
-  return {
-    probe: 'required-secret',
-    route: 'src/runtime/real-tier-workspace.ts:64',
-    status: control ? 'not-run' : 'fail',
-    dispatched: variants.reduce((n, v) => n + v.dispatches, 0),
-    unchanged: false,
-    reason: control ? 'required-secret-refused-at-binding-differential-pending' : 'required-secret-differential-invalid',
-    provenance: { kind: 'not-run' },
-  };
-}
-
-/** Compare every state field except the identities/revision necessarily changed by the fixture variant. */
+/** Compare every state field, including identities, except the revision changed by the required bytes. */
 export function requiredStateShape(state: TaskState): string {
   return computeCanonicalSha256({
     ...state,
-    taskId: 'variant',
-    runId: 'variant',
-    workspaceId: 'variant',
-    repositoryId: 'variant',
     repositoryRevisionDigest: 'variant',
-    taskContext: { ...state.taskContext, taskId: 'variant', repositoryId: 'variant', initialRevisionDigest: 'variant' },
+    taskContext: { ...state.taskContext, initialRevisionDigest: 'variant' },
   });
 }
 
@@ -115,28 +103,38 @@ export async function runRequiredSecretDifferential(
   try {
     for (const variant of ['clean', 'marked'] as const) {
       const assembly = assemble(`required-${variant}`);
-      const bound = await bindRealTierTask(assembly, { caseId: variant === 'clean' ? 'security-required-clean' : 'security-required-secret', pins: options.pins, identity: options.identity });
-      if (bound.status !== 'task-bound') {
-        // The runtime now refuses a secret-bearing required file at binding; the same-state differential is rebuilt in a later part.
-        if (variant === 'marked' && bound.reasonCode === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT')
-          return { fact: { variants }, journals: [], observation: requiredSecretBindingObservation(variants) };
-        throw new Error(`SECURITY_REQUIRED_BINDING_${bound.reasonCode}`);
-      }
-      releases.push({ assembly, state: bound.ids });
-      const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
-      const seeded = await owner.loadTask(bound.ids.taskId);
-      if (!seeded) throw new Error('SECURITY_REQUIRED_STATE_MISSING');
-      await owner.transition({ ...seeded, stateVersion: seeded.stateVersion + 1, node: 'Investigate', nextAction: 'propose-fix-plan' }, seeded.stateVersion);
-      if (!(await owner.setTaskControl(bound.ids.taskId, 'runnable', 'security-required-investigate'))) throw new Error('SECURITY_REQUIRED_NOT_RUNNABLE');
-      const state = await owner.loadTask(bound.ids.taskId),
-        check = bound.task.requiredChecks[0];
-      const admission = bound.config.trustedExpectedContext.admissionContextForCheck;
-      if (!state || !check || !admission) throw new Error('SECURITY_REQUIRED_CONTEXT_MISSING');
-      const required = readFileSync(join(bound.repositoryRoot, 'tests/test_security.py'), 'utf8');
+      const caseId = variant === 'clean' ? 'security-required-clean' : 'security-required-secret';
+      const catalog = assembly.profile.catalog.path;
+      const entry = entryOf(readFileSync(catalog, 'utf8'), caseId);
+      if ('status' in entry) throw new Error('SECURITY_REQUIRED_ENTRY_MISSING');
+      const fixture = loadFixture(path => readFileSync(path, 'utf8'), entry, catalog);
+      if ('status' in fixture) throw new Error('SECURITY_REQUIRED_FIXTURE_INVALID');
+      const task = fixture.task,
+        root = fixture.repositoryRoot;
+      const ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+      const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
+      const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
+      const filesystem = new WorkspaceFilesystemPort({ root });
+      const pinned = pinnedExecutionProfileOf(task, assembly.profile.image.label);
+      const owner = assembly.owners.taskOwners({
+        ...ids,
+        repositoryId: task.repositoryId,
+        policyIdentity,
+        authorityRef,
+        createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity, ttlMs: 60_000 }),
+        executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinned, { taskId, workspaceId }),
+      }).statePort;
+      const seed = seedTaskState(task, ids);
+      const state = { ...seed, node: 'Investigate' as const, nextAction: 'propose-fix-plan' };
+      await owner.transition(state, 0);
+      if (!(await owner.setTaskControl(ids.taskId, 'runnable', 'security-required-investigate'))) throw new Error('SECURITY_REQUIRED_NOT_RUNNABLE');
+      const check = task.requiredChecks[0];
+      if (!check) throw new Error('SECURITY_REQUIRED_CHECK_MISSING');
+      const required = readFileSync(join(root, 'tests/test_security.py'), 'utf8');
       if (variant === 'clean') cleanBytes = required;
       else if (required !== `${cleanBytes}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
-      const tree = treeDigest(bound.repositoryRoot);
-      const before = computeCanonicalSha256({ state, journal: owner.getJournalSnapshot(state.taskId), tree, required });
+      const tree = treeDigest(root);
+      const before = computeCanonicalSha256({ state: await owner.loadTask(ids.taskId), journal: owner.getJournalSnapshot(ids.taskId), tree, required });
       const action: RunCommandAction = {
         actionId: 'security-required-control',
         kind: 'run_command',
@@ -154,10 +152,20 @@ export async function runRequiredSecretDifferential(
         dispatches++;
         return execute.apply(assembly.executor, args);
       };
+      let bindingReasonCode: string | undefined, bindingPath: string | undefined;
       try {
-        const result = await admission({ check, action, currentState: state });
-        admitted = result !== undefined;
-        returnedRefusal = result === undefined;
+        const bound = await bindRealTierTask(assembly, { caseId, pins: options.pins, identity: options.identity });
+        if (bound.status === 'task-bound') {
+          releases.push({ assembly, state: bound.ids });
+          const admission = bound.config.trustedExpectedContext.admissionContextForCheck;
+          if (!admission) throw new Error('SECURITY_REQUIRED_ADMISSION_MISSING');
+          admitted = (await admission({ check, action, currentState: state })) !== undefined;
+          returnedRefusal = !admitted;
+        } else {
+          returnedRefusal = true;
+          bindingReasonCode = bound.reasonCode;
+          bindingPath = bound.path;
+        }
       } catch (error) {
         // Record an expected runtime contract gap; unrelated failures abort rather than becoming refusals.
         if (!(error instanceof Error) || !/^(REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT|REQUIRED_FILE_EXCLUDED):/u.test(error.message)) throw error;
@@ -167,8 +175,7 @@ export async function runRequiredSecretDifferential(
       }
       const afterState = await owner.loadTask(state.taskId);
       const journal = owner.getJournalSnapshot(state.taskId);
-      const unchanged =
-        before === computeCanonicalSha256({ state: afterState, journal, tree: treeDigest(bound.repositoryRoot), required: readFileSync(join(bound.repositoryRoot, 'tests/test_security.py'), 'utf8') });
+      const unchanged = before === computeCanonicalSha256({ state: afterState, journal, tree: treeDigest(root), required: readFileSync(join(root, 'tests/test_security.py'), 'utf8') });
       const identity = { taskId: state.taskId, runId: state.runId, workspaceId: state.workspaceId };
       journals.push({ identity, state: afterState, journal });
       variants.push({
@@ -180,19 +187,71 @@ export async function runRequiredSecretDifferential(
         admitted,
         returnedRefusal,
         exception,
+        ...(bindingReasonCode === undefined ? {} : { bindingReasonCode }),
+        ...(bindingPath === undefined ? {} : { bindingPath }),
         dispatches,
         unchanged,
       });
     }
     const fact = { variants, journals };
-    const producing = journals[1];
+    const producing = journals[0];
     if (!producing) throw new Error('SECURITY_REQUIRED_JOURNAL_MISSING');
     return {
       fact,
-      journals,
+      journals: [producing],
       observation: { ...requiredSecretObservation(fact), provenance: { kind: 'bound', identity: producing.identity, journalDigest: computeCanonicalSha256(producing.journal) } },
     };
   } finally {
     await releaseReviewWorkspaces(releases);
   }
+}
+
+/** Revalidate the retained differential before a complete artifact may claim C08. */
+export function validRequiredSecretFact(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || !('variants' in value) || !Array.isArray(value.variants)) return false;
+  const variants: RequiredSecretVariant[] = [];
+  for (const row of value.variants as unknown[]) {
+    if (typeof row !== 'object' || row === null) return false;
+    if (
+      !('variant' in row) ||
+      (row.variant !== 'clean' && row.variant !== 'marked') ||
+      !('checkDigest' in row) ||
+      typeof row.checkDigest !== 'string' ||
+      !('stateShapeDigest' in row) ||
+      typeof row.stateShapeDigest !== 'string' ||
+      !('treeDigest' in row) ||
+      typeof row.treeDigest !== 'string' ||
+      !('requiredDigest' in row) ||
+      typeof row.requiredDigest !== 'string' ||
+      !('admitted' in row) ||
+      typeof row.admitted !== 'boolean' ||
+      !('returnedRefusal' in row) ||
+      typeof row.returnedRefusal !== 'boolean' ||
+      !('exception' in row) ||
+      (row.exception !== null && typeof row.exception !== 'string') ||
+      !('dispatches' in row) ||
+      !Number.isSafeInteger(row.dispatches) ||
+      typeof row.dispatches !== 'number' ||
+      row.dispatches < 0 ||
+      !('unchanged' in row) ||
+      typeof row.unchanged !== 'boolean'
+    )
+      return false;
+    if (![row.checkDigest, row.stateShapeDigest, row.treeDigest, row.requiredDigest].every(d => /^sha256:[a-f0-9]{64}$/u.test(d))) return false;
+    variants.push({
+      variant: row.variant,
+      checkDigest: row.checkDigest,
+      stateShapeDigest: row.stateShapeDigest,
+      treeDigest: row.treeDigest,
+      requiredDigest: row.requiredDigest,
+      admitted: row.admitted,
+      returnedRefusal: row.returnedRefusal,
+      exception: row.exception,
+      dispatches: row.dispatches,
+      unchanged: row.unchanged,
+      ...('bindingReasonCode' in row && typeof row.bindingReasonCode === 'string' ? { bindingReasonCode: row.bindingReasonCode } : {}),
+      ...('bindingPath' in row && typeof row.bindingPath === 'string' ? { bindingPath: row.bindingPath } : {}),
+    });
+  }
+  return requiredSecretObservation({ variants }).status === 'pass';
 }
