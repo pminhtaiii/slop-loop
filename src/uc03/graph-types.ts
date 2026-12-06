@@ -118,6 +118,8 @@ export interface UC03PatchAdmissionRequest {
   readonly targetPaths: readonly string[];
   readonly actionId?: string | undefined;
   readonly failureEvidence?: readonly (VerificationResult | ReviewResult)[] | undefined;
+  /** Receives a stable, content-free code when admission returns undefined; never grants authority. */
+  readonly reportRefusal?: (code: string) => void;
 }
 
 export interface UC03RepositoryAdmission {

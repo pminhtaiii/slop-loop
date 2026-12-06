@@ -34,8 +34,25 @@ export function createPatchNode(ports: UC03GraphPorts, config?: UC03GraphConfig)
     if (!admissionSource || !guard || !patchContent || !targetPaths?.length) {
       return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Patch requires explicit v0.2 admission, guarded workspace, patch bytes, and target paths'] };
     }
-    const admission = typeof admissionSource === 'function' ? await admissionSource({ task: state.task, state: current, patchContent, targetPaths }) : admissionSource;
-    if (!admission) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Owner did not issue a patch admission for the current task state'] };
+    let refusalCode: string | undefined;
+    const admission =
+      typeof admissionSource === 'function'
+        ? await admissionSource({
+            task: state.task,
+            state: current,
+            patchContent,
+            targetPaths,
+            reportRefusal: code => {
+              refusalCode = code;
+            },
+          })
+        : admissionSource;
+    if (!admission)
+      return {
+        state: current,
+        terminalOutcome: 'INCOMPLETE' as const,
+        reasons: ['Owner did not issue a patch admission for the current task state', ...(refusalCode === undefined ? [] : [`patch-refusal:${refusalCode}`])],
+      };
     if ('outcome' in admission) return { state: current, terminalOutcome: 'pending-approval' as const };
     const beforePatch = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
     if (!beforePatch.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [beforePatch.reason] };
