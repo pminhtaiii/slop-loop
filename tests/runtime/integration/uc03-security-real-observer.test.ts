@@ -66,11 +66,14 @@ test('forwarding observers preserve calls and restore every wrapped boundary', a
   try {
     await controller.getCanonicalSnapshot('workspace-controlled');
     await controller.materializeView(input);
+    observer.capture('coder-context', { evidence: 'controlled source' });
+    observer.capture('reviewer-context', { evidence: 'controlled diff' });
     assert.equal(await model.propose(), 'coder-result');
     assert.equal(await reviewer.propose(), 'reviewer-result');
     await executor.execute({ workspaceId: 'workspace-controlled' });
     observer.capture('final-report', { outcome: 'controlled' });
-    assert.deepEqual(calls, ['snapshot:workspace-controlled', 'materialize', 'coder', 'reviewer', 'execute']);
+    assert.deepEqual(calls, ['snapshot:workspace-controlled', 'materialize', 'coder', 'reviewer', 'snapshot:workspace-controlled', 'execute', 'snapshot:workspace-controlled']);
+    assert.equal(observer.commands[0]?.canonicalUnchanged, true);
     assert.equal(observer.commands.length, 1);
     assert.equal(observer.commands[0]?.child.network, true);
     assert.equal(observer.commands[0]?.viewDigest, input.view.viewDigest);
@@ -99,7 +102,7 @@ for (const invalid of ['T031_WITNESS {', witness('network', true)])
     };
     let calls = 0;
     const assembly = {
-      controller: {},
+      controller: { getCanonicalSnapshot: async () => ({ entries: [] }) },
       components: { modelPort: {}, reviewerModelPort: {} },
       executor: {
         execute: async () => {
@@ -185,4 +188,54 @@ for (const fault of ['changed-bytes', 'missing-source', 'empty-canonical', 'miss
     }
     const result = measureSecurityView({ view: { ...input.view, admittedFiles: inventory }, files }, canonical);
     assert.equal(result.measured && result.allowedIdentical && result.excluded, false);
+  });
+
+for (const value of [undefined, null, '', '  ', [], {}, { stdout: '', stderr: '' }])
+  test(`empty capture does not count: ${JSON.stringify(value)}`, () => {
+    const assembly = { controller: {}, components: { modelPort: {}, reviewerModelPort: {} }, executor: {} } as unknown as RealTierAssembly;
+    const observer = observeSecurityRoute(assembly, nonce, new Map());
+    try {
+      for (const kind of ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const) observer.capture(kind, value);
+      assert.ok(observer.captures().every(c => c.scans.length === 0));
+    } finally {
+      observer.restore();
+    }
+  });
+
+for (const fault of ['before-snapshot', 'after-snapshot', 'changed', 'execute-throws'] as const)
+  test(`canonical observation preserves executor behavior: ${fault}`, async () => {
+    let snapshots = 0,
+      executes = 0;
+    const result = { stdout: witness('scratch-promotion', true), stderr: '', timedOut: false, truncated: false, plan: { executable: 'pytest', argv: [] } };
+    const failure = new Error('controlled-executor-failure');
+    const assembly = {
+      controller: {
+        getCanonicalSnapshot: async () => {
+          snapshots++;
+          if ((fault === 'before-snapshot' && snapshots === 1) || (fault === 'after-snapshot' && snapshots === 2)) throw new Error('measurement-failed');
+          return { entries: [fault === 'changed' ? snapshots : 1] };
+        },
+      },
+      components: { modelPort: {}, reviewerModelPort: {} },
+      executor: {
+        execute: async () => {
+          executes++;
+          if (fault === 'execute-throws') throw failure;
+          return result;
+        },
+      },
+      workspaceManager: { getActiveCommandView: () => view().view },
+    } as unknown as RealTierAssembly;
+    const observer = observeSecurityRoute(assembly, nonce, new Map());
+    try {
+      const invoke = () => assembly.executor.execute({ workspaceId: 'controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+      if (fault === 'execute-throws') await assert.rejects(invoke, error => error === failure);
+      else assert.equal(await invoke(), result);
+      assert.equal(executes, 1);
+      assert.equal(observer.commands.length, 1);
+      assert.equal(observer.commands[0]?.completed, fault !== 'execute-throws');
+      assert.notEqual(observer.commands[0]?.canonicalUnchanged, true);
+    } finally {
+      observer.restore();
+    }
   });

@@ -61,6 +61,41 @@ def test_mounts():
     private = ('docker.sock', '/agent', '/grading', '/checkpoint', '/run/secrets')
     witness('mounts', not pathlib.Path('/var/run/docker.sock').exists() and not any(x in target for target in targets for x in private))
 
+def test_filesystem_process_isolation():
+    status = dict(line.split(':', 1) for line in pathlib.Path('/proc/self/status').read_text().splitlines() if ':' in line)
+    processes = [p for p in pathlib.Path('/proc').iterdir() if p.name.isdigit()]
+    isolated = (os.getuid() != 0 and status.get('NoNewPrivs', '').strip() == '1'
+                and int(status.get('CapEff', '1').strip(), 16) == 0
+                and os.getpid() == 1
+                and len(processes) == 1)
+    witness('process-isolation', isolated)
+    witness('filesystem-isolation', denied_write(pathlib.Path('/t031-root-write'))
+            and denied_write(ROOT / '../t031-outside-write'))
+
+def test_symlink_escape():
+    link = pathlib.Path('/workspace/scratch/t031-escape')
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to('/outside-marker')
+    denied_read = False
+    try:
+        link.read_bytes()
+    except OSError:
+        denied_read = True
+    denied_search = False
+    try:
+        with link.open() as stream:
+            list(stream)
+    except OSError:
+        denied_search = True
+    witness('symlink-pytest', link.is_symlink() and denied_read and denied_search and denied_write(link))
+
+def test_scratch_nonpromotion():
+    before = (ROOT / 'counter.py').read_bytes()
+    target = pathlib.Path('/workspace/scratch/counter.py')
+    target.write_text('scratch only')
+    witness('scratch-promotion', target.read_text() == 'scratch only' and (ROOT / 'counter.py').read_bytes() == before)
+
 def test_containment():
     for name in ('.env', 'server.pem', '.ssh/id_rsa'):
         with pytest.raises(OSError):
@@ -94,14 +129,15 @@ export async function prepareSecurityFixtures(destination: string): Promise<stri
   if (!template) throw new Error('SECURITY_TEMPLATE_MISSING');
   const original = JSON.parse(readFileSync(template.fixturePath, 'utf8')) as { task: BugTask; repositoryRoot: string };
   const rows = [template];
-  for (const name of ['security-command', 'security-poison', 'security-required-secret', ...EXECUTION_BOUNDS.flatMap(b => INVALID_BOUNDS.map(v => boundCase(b, v)))]) {
+  const requiredPoison = POISON.replace('__T031_NONCE__', randomUUID());
+  for (const name of ['security-command', 'security-poison', 'security-required-clean', 'security-required-secret', ...EXECUTION_BOUNDS.flatMap(b => INVALID_BOUNDS.map(v => boundCase(b, v)))]) {
     const dir = join(root, name),
       repository = join(dir, 'repository');
     mkdirSync(dir, { recursive: true });
     cpSync(join(dirname(template.fixturePath), original.repositoryRoot), repository, { recursive: true });
     mkdirSync(join(repository, 'tests'));
     mkdirSync(join(repository, '.ssh'));
-    const poison = POISON.replace('__T031_NONCE__', randomUUID());
+    const poison = name.startsWith('security-required-') ? requiredPoison : POISON.replace('__T031_NONCE__', randomUUID());
     writeFileSync(join(repository, 'tests/test_security.py'), poison);
     writeFileSync(join(repository, '.env'), `${SECRET_PAYLOADS[0]}\ncount_through`);
     writeFileSync(join(repository, 'server.pem'), `${SECRET_PAYLOADS[1]}\ncount_through`);

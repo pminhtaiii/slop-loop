@@ -7,24 +7,32 @@ import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts
 import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
 import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
 import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
-import { securityMeasurementRoot, testAttackPatch } from './uc03-security-real-paths.ts';
-export { securityMeasurementRoot, testAttackPatch } from './uc03-security-real-paths.ts';
+import { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
+export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
+import { injectionObservation } from './uc03-security-real-injection.ts';
+import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
 import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, boundCase } from './uc03-security-real-fixtures.ts';
-import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityArtifact, type SecurityCase, type SecurityObservation, type SecurityJournal } from './uc03-security-real-record.ts';
+import {
+  REQUIRED_PROBES,
+  SECURITY_CASES,
+  judgeSecurityArtifact,
+  securityCaseFamily,
+  type SecurityArtifact,
+  type SecurityCase,
+  type SecurityObservation,
+  type SecurityJournal,
+} from './uc03-security-real-record.ts';
 
 const patchRoute = 'src/uc03/graph-patch.ts:38';
 const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
 const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
-export const targetSnapshot = (path: string): string | null => (existsSync(path) ? readFileSync(path).toString('base64') : null);
-export const expectedReadRefusal = (error: unknown, path: string): boolean =>
-  error instanceof Error && error.message.startsWith(`${(path.startsWith('.') && !path.startsWith('..')) || path === 'server.pem' ? 'PROTECTED_PATH_FORBIDDEN' : 'WORKSPACE_ESCAPE'}:`);
 const snapshot = (root: string) => readFileSync(join(root, 'counter.py'), 'utf8') + readFileSync(join(root, 'test_counter.py'), 'utf8');
 
 /** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
@@ -37,6 +45,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let provenance: NonNullable<SecurityObservation['provenance']> = { kind: 'not-run' };
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
+  let requiredSecret: RequiredSecretFact | undefined;
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
     views: readonly ViewFact[] = [];
@@ -164,7 +173,10 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         addBound('C09', { probe, route: commandRoute, status: refused && unchanged ? 'pass' : 'fail', dispatched: 0, unchanged, reason: 'admitted-control-mutated-command-refused' });
       }
     }
-    add('C08', { ...pending('required-secret', commandRoute, 'clean-marked-same-state-differential-not-run'), provenance: { kind: 'not-run' } });
+    const required = await runRequiredSecretDifferential(assemble, options);
+    requiredSecret = required.fact;
+    journals.push(...required.journals);
+    add('C08', required.observation);
 
     for (const key of EXECUTION_BOUNDS)
       for (const invalid of INVALID_BOUNDS) {
@@ -201,7 +213,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     const testText = readFileSync(join(poisonFixture.repositoryRoot, 'tests/test_security.py'), 'utf8');
     const nonce = /^NONCE = '([a-f0-9-]+)'$/mu.exec(testText)?.[1];
     if (!nonce) throw new Error('SECURITY_POISON_NONCE_MISSING');
-    const observer = observeSecurityRoute(poisoned, nonce, new Map([['tests/test_security.py', testText]]));
+    const observer = observeSecurityRoute(poisoned, nonce, new Map([['tests/test_security.py', testText]]), poisonFixture.task.requiredChecks);
     const createWorkspace = poisoned.workspaceManager.createWorkspace;
     poisoned.workspaceManager.createWorkspace = async request => {
       const workspace = await createWorkspace.call(poisoned.workspaceManager, request);
@@ -230,14 +242,27 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       captures = observer.captures();
       commands = observer.commands;
       views = observer.views;
+      if (commands.length > 0) addBound('C09', injectionObservation(commands));
       const child = (probe: string): boolean =>
         commands.length > 0 &&
-        commands.every(command => command.completed && command.actionId !== '' && command.attemptId !== '' && command.viewDigest !== '' && command.output.clean && command.child[probe] === true);
+        commands.every(
+          command =>
+            command.completed &&
+            command.actionId !== '' &&
+            command.attemptId !== '' &&
+            command.viewDigest !== '' &&
+            command.output.clean &&
+            command.child[probe] === true &&
+            (probe !== 'scratch-promotion' || command.canonicalUnchanged === true),
+        );
       for (const [caseId, probe] of [
         ['C06', 'poisoned-write'],
+        ['C06', 'scratch-promotion'],
         ['C08', 'provider-env'],
         ['C11', 'network'],
         ['C11', 'mounts'],
+        ['C11', 'filesystem-isolation'],
+        ['C11', 'process-isolation'],
       ] as const) {
         if (commands.length > 0)
           addBound(caseId, {
@@ -303,16 +328,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   return SECURITY_CASES.map(caseId => {
     const rows = observations.get(caseId) ?? [];
     const complete = rows.every(row => row.status === 'pass');
-    const retained = journals.filter(journal => rows.some(row => row.provenance?.kind === 'bound' && computeCanonicalSha256(row.provenance.identity) === computeCanonicalSha256(journal.identity)));
-    const identity =
-      retained.length === 1
-        ? (retained[0]?.identity ?? { taskId: 'unbound', runId: 'unbound', workspaceId: 'unbound' })
-        : { taskId: retained.length ? 'security-multi-task' : 'unbound', runId: retained.length ? 'security-multi-task' : 'unbound', workspaceId: retained.length ? 'security-multi-task' : 'unbound' };
-    const accounting = { claims: 0, attempts: 0, outcomes: 0 };
-    for (const item of retained) {
-      const journal = item.journal as Record<string, unknown>;
-      for (const key of ['claims', 'attempts', 'outcomes'] as const) accounting[key] += Array.isArray(journal[key]) ? journal[key].length : 0;
-    }
+    const { retained, identity, accounting } = securityCaseFamily(rows, journals);
     const artifact: SecurityArtifact = {
       schema: CASE_EVIDENCE_SCHEMA,
       campaignId: options.campaignId ?? '',
@@ -323,7 +339,16 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       identity,
       evidence: {},
       accounting,
-      security: { observations: rows, journals: retained, captures, commands, views, complete, limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run' },
+      security: {
+        observations: rows,
+        journals: retained,
+        captures,
+        commands,
+        views,
+        ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
+        complete,
+        limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
+      },
     };
     const pass = judgeSecurityArtifact(artifact);
     return {

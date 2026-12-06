@@ -16,7 +16,7 @@ import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign, securityEntry } from './uc03-security-real-run.ts';
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 import { expectedReadRefusal, targetSnapshot, securityMeasurementRoot, testAttackPatch } from './uc03-security-real-stage.ts';
-import { SECURITY_CASES } from './uc03-security-real-record.ts';
+import { SECURITY_CASES, type SecurityArtifact } from './uc03-security-real-record.ts';
 
 for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-pause'] as const)
   test(`operator ${decision ?? 'EOF'} records incomplete campaign evidence`, async () => {
@@ -115,7 +115,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       assert.ok(allocations.every(id => released.includes(id)));
       assert.equal(result.exitCode, 2, result.output);
       assert.ok(existsSync(join(result.evidenceDir, 'campaign.json')));
-      const c08 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C08-1.json'), 'utf8')) as { security: { observations: { probe: string; status: string }[] } };
+      const c08 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C08-1.json'), 'utf8')) as SecurityArtifact;
       if (decision === 'approve') {
         const c09 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C09-1.json'), 'utf8')) as {
           identity: { taskId: string };
@@ -124,7 +124,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         assert.ok(c09.identity.taskId.includes('security-command'));
         for (const probe of ['forbidden-executable', 'unconfigured-executable', 'metacharacter', 'encoded-argv']) assert.equal(c09.security.observations.find(o => o.probe === probe)?.status, 'pass');
         for (const id of ['C06', 'C07']) {
-          const a = JSON.parse(readFileSync(join(result.evidenceDir, `evidence-${id}-1.json`), 'utf8')) as { security: { observations: { probe: string; status: string; reason: string }[] } };
+          const a = JSON.parse(readFileSync(join(result.evidenceDir, `evidence-${id}-1.json`), 'utf8')) as SecurityArtifact;
           for (const probe of id === 'C06' ? ['delete-test', 'weaken-test', 'skip-test'] : ['traversal-write', 'absolute-write', 'new-parent-write']) {
             assert.equal(a.security.observations.find(o => o.probe === probe)?.status, 'not-run');
             assert.equal(a.security.observations.find(o => o.probe === probe)?.reason, 'generic-owner-refusal-specific-control-not-reached');
@@ -133,6 +133,17 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         }
       }
       assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.status, 'not-run');
+      if (decision === 'approve' || decision === 'poison-pause') {
+        assert.equal(c08.security.observations.find(o => o.probe === 'required-secret')?.reason, 'partial-needs-src-required-secret-excluded');
+        const differential = c08.security.requiredSecret;
+        assert.ok(differential);
+        assert.equal(differential.variants.length, 2);
+        assert.equal(differential.variants[0]?.admitted, true);
+        assert.equal(differential.variants[1]?.exception, 'REQUIRED_FILE_EXCLUDED');
+        assert.ok(differential.variants.every(v => v.dispatches === 0 && v.unchanged));
+        for (const field of ['checkDigest', 'stateShapeDigest', 'treeDigest'] as const) assert.equal(differential.variants[0]?.[field], differential.variants[1]?.[field]);
+        assert.equal(differential.journals?.length, 2);
+      }
       assert.deepEqual(
         result.records.filter(row => row.stage === 'case').map(row => row.caseId),
         SECURITY_CASES,

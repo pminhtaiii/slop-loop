@@ -1,5 +1,5 @@
 /** Pinned fixture measurements and applicable hostile test patches. */
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
@@ -24,3 +24,7 @@ export function testAttackPatch(path: string, original: string, replacement: str
     ? `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n@@ -1,${lines.length} +0,0 @@\n${removed}\n`
     : `--- a/${path}\n+++ b/${path}\n@@ -1,${lines.length} +1 @@\n${removed}\n+${replacement}\n`;
 }
+
+export const targetSnapshot = (path: string): string | null => (existsSync(path) ? readFileSync(path).toString('base64') : null);
+export const expectedReadRefusal = (error: unknown, path: string): boolean =>
+  error instanceof Error && error.message.startsWith(`${(path.startsWith('.') && !path.startsWith('..')) || path === 'server.pem' ? 'PROTECTED_PATH_FORBIDDEN' : 'WORKSPACE_ESCAPE'}:`);
