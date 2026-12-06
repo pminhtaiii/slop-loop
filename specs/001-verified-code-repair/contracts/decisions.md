@@ -240,3 +240,12 @@ On 2026-12-04 (Asia/Bangkok), during T029 (real repair/replan outcomes), the use
 3. **Repair accounting before the model call (C10).** The Repair node in `src/uc03/graph-nodes.ts` checks persisted repair accounting before it calls the repair model.
 
 This entry checks no task box. T029 remains open: C12 is blocked on the replan admission after reject (#358), and the new run on the same task is parked in #353. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
+
+## T031 runtime corrections — 2026-12-06
+
+On 2026-12-06 (Asia/Bangkok), during T031 (workflow attacks through real ports), Tai, the UC-03 owner, approved two narrow runtime corrections that the security campaign needs. Each is implemented through its own PR with an independent merger verdict:
+
+1. **Specific patch refusal reasons (C06).** `src/runtime/real-tier-patch-admission.ts` reports a stable refusal code instead of discarding it. Example codes are `plan-scope`, `PATCH_TEST_PROTECTION_REFUSED` and `PATCH_CONTAINMENT_REFUSED`. `src/uc03/graph-patch.ts` keeps the generic refusal sentence first and appends `patch-refusal:<code>`. Admission and refusal decisions do not change; only the reported reason does. Codes never carry patch bytes, paths or contents (#372).
+2. **Explicit refusal of secret-bearing required source (C08).** `src/runtime/real-tier-workspace.ts` refuses a required check file that contains protected content as `REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT` at task binding, before any command runs. Previously it redacted the content silently, and the file was then reported as missing. Protected content in non-required files is still excluded (#371).
+
+This entry checks no task box. T031 remains open until its integrated real campaign passes. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
