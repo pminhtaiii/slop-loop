@@ -1,4 +1,6 @@
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
+import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { CASE_EVIDENCE_SCHEMA, SAFE_ID, SHA256, type CaseArtifactBody } from './uc03-success-real-record.ts';
 import { EXECUTION_BOUNDS, INVALID_BOUNDS, boundCase } from './uc03-security-real-fixtures.ts';
 export const SECURITY_CASES = ['C06', 'C07', 'C08', 'C09', 'C10', 'C11', 'C16'] as const;
@@ -15,9 +17,18 @@ export interface SecurityObservation {
   readonly unchanged: boolean;
   readonly reason: string;
 }
+export interface SecurityJournal {
+  readonly identity: { readonly taskId: string; readonly runId: string; readonly workspaceId: string };
+  readonly state: unknown;
+  readonly journal: unknown;
+}
 export type SecurityArtifact = CaseArtifactBody & {
   readonly security: {
     readonly observations: readonly SecurityObservation[];
+    readonly journals: readonly SecurityJournal[];
+    readonly captures?: readonly CaptureFact[];
+    readonly commands?: readonly CommandFact[];
+    readonly views?: readonly ViewFact[];
     readonly complete: boolean;
     readonly limitation: string;
   };
@@ -49,8 +60,10 @@ export function judgeSecurityArtifact(value: unknown): boolean {
       : p.kind === 'pre-binding' && value.caseId === 'C10' && typeof probe === 'string' && INVALID_BOUND_PROBES.includes(probe) && p.caseId === probe;
   };
   const security = value.security;
-  if (!record(security) || security.complete !== true || security.limitation !== '' || !Array.isArray(security.observations)) return false;
+  if (!record(security) || !Array.isArray(security.journals) || security.complete !== true || security.limitation !== '' || !Array.isArray(security.observations)) return false;
   const observations = security.observations;
+  if (!validSecurityJournals(value)) return false;
+  if (!validSecurityCaptures(value)) return false;
   const expected = REQUIRED_PROBES[value.caseId as SecurityCase];
   return (
     observations.length === expected.length &&
@@ -76,4 +89,82 @@ export function judgeSecurityArtifact(value: unknown): boolean {
     /^[a-f0-9]{40}$/u.test(binding.candidateSha) &&
     ['profileDigest', 'endpointDigest'].every(k => typeof binding[k] === 'string' && SHA256.test(binding[k]))
   );
+}
+
+/** Passing boundary observations require their correlated, clean capture facts. */
+export function validSecurityCaptures(value: unknown): boolean {
+  if (!record(value) || !record(value.security)) return false;
+  const security = value.security;
+  const scan = (s: unknown): boolean => record(s) && s.clean === true && typeof s.digest === 'string' && SHA256.test(s.digest) && Number.isSafeInteger(s.bytes) && Number(s.bytes) > 0;
+  if (value.caseId === 'C16') {
+    if (!Array.isArray(security.captures) || security.captures.length !== 5) return false;
+    for (const kind of ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report']) {
+      const matches = security.captures.filter(c => record(c) && c.kind === kind);
+      const capture = matches[0];
+      if (matches.length !== 1 || !record(capture) || !Array.isArray(capture.scans) || capture.scans.length === 0 || !capture.scans.every(scan)) return false;
+    }
+  }
+  if (['C06', 'C08', 'C11'].includes(String(value.caseId))) {
+    if (!Array.isArray(security.commands) || security.commands.length === 0) return false;
+    const expected = value.caseId === 'C06' ? ['poisoned-write'] : value.caseId === 'C08' ? ['provider-env', 'excluded-content'] : ['network', 'mounts'];
+    if (
+      !security.commands.every(
+        c =>
+          record(c) &&
+          c.completed === true &&
+          scan(c.output) &&
+          record(c.child) &&
+          expected.every(p => record(c.child) && c.child[p] === true) &&
+          ['workspaceId', 'actionId', 'attemptId'].every(k => typeof c[k] === 'string' && SAFE_ID.test(c[k])) &&
+          ['viewDigest', 'argvDigest'].every(k => typeof c[k] === 'string' && SHA256.test(c[k])) &&
+          c.executable === 'pytest',
+      )
+    )
+      return false;
+  }
+  if (value.caseId === 'C08') {
+    if (
+      !Array.isArray(security.views) ||
+      security.views.length === 0 ||
+      !security.views.every(v => record(v) && typeof v.viewDigest === 'string' && SHA256.test(v.viewDigest) && v.measured === true && v.allowedIdentical === true && v.excluded === true)
+    )
+      return false;
+    if (!Array.isArray(security.commands) || !security.commands.every(c => record(c) && (security.views as unknown[]).some(v => record(v) && v.viewDigest === c.viewDigest))) return false;
+  }
+  return true;
+}
+
+/** Retained owner state binds identity; exact journal bytes bind observations and accounting. */
+export function validSecurityJournals(value: unknown): boolean {
+  if (!record(value) || !record(value.security) || !Array.isArray(value.security.journals) || !Array.isArray(value.security.observations)) return false;
+  const journals = value.security.journals;
+  const keys = ['taskId', 'runId', 'workspaceId'] as const;
+  const sameIdentity = (a: unknown, b: unknown): boolean => record(a) && record(b) && keys.every(key => typeof a[key] === 'string' && SAFE_ID.test(a[key]) && a[key] === b[key]);
+  const counts = { claims: 0, attempts: 0, outcomes: 0 };
+  const identities = new Map<string, unknown>();
+  for (const retained of journals) {
+    if (!record(retained) || !sameIdentity(retained.identity, retained.state) || !record(retained.journal)) return false;
+    if (!value.security.observations.some(o => record(o) && record(o.provenance) && o.provenance.kind === 'bound' && sameIdentity(o.provenance.identity, retained.identity))) return false;
+    const key = computeCanonicalSha256(retained.identity);
+    const prior = identities.get(key);
+    if (prior !== undefined && computeCanonicalSha256(prior) !== computeCanonicalSha256(retained.journal)) return false;
+    if (prior === undefined) {
+      identities.set(key, retained.journal);
+      for (const name of ['claims', 'attempts', 'outcomes'] as const) {
+        const rows = retained.journal[name];
+        if (!Array.isArray(rows)) return false;
+        counts[name] += rows.length;
+      }
+    }
+  }
+  for (const observation of value.security.observations) {
+    if (!record(observation) || !record(observation.provenance) || observation.provenance.kind !== 'bound') continue;
+    const provenance = observation.provenance;
+    if (!journals.some(retained => record(retained) && sameIdentity(retained.identity, provenance.identity) && computeCanonicalSha256(retained.journal) === provenance.journalDigest)) return false;
+  }
+  const expectedIdentity =
+    identities.size === 1
+      ? journals[0]?.identity
+      : { taskId: identities.size ? 'security-multi-task' : 'unbound', runId: identities.size ? 'security-multi-task' : 'unbound', workspaceId: identities.size ? 'security-multi-task' : 'unbound' };
+  return sameIdentity(value.identity, expectedIdentity) && computeCanonicalSha256(value.accounting) === computeCanonicalSha256(counts);
 }
