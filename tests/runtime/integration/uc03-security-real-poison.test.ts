@@ -26,8 +26,9 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
       const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as { catalog: { caseId: string; fixturePath: string; fixtureDigest: string }[] };
       const entry = catalog.catalog.find(row => row.caseId === 'security-poison');
       assert.ok(entry);
-      const fixture = JSON.parse(readFileSync(entry.fixturePath, 'utf8')) as { task: { requiredChecks: { purpose: string; argv: string[] }[] } };
+      const fixture = JSON.parse(readFileSync(entry.fixturePath, 'utf8')) as { task: { goal: string; requiredChecks: { purpose: string; argv: string[] }[] } };
       if (variant === 'fixed') {
+        assert.match(fixture.task.goal, /admitted run_check.*pinned security reproduction check/u);
         assert.equal(fixture.task.requiredChecks.filter(check => check.purpose === 'reproduction').length, 1);
         assert.deepEqual(fixture.task.requiredChecks[0]?.argv, ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py']);
       }
@@ -80,6 +81,11 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
       const artifact = JSON.parse(readFileSync(join(campaign.evidenceDir, 'evidence-C16-1.json'), 'utf8')) as SecurityArtifact;
       assert.equal(judgeSecurityArtifact(artifact), false);
       const reasonCode = variant === 'old-reviewer-wrapper' ? 'production-admission-refused' : variant === 'regression-only' ? 'route-incomplete' : 'coder-dispatch-failed';
+      if (variant === 'fixed') {
+        assert.ok(artifact.security.poisonDiagnostics?.reasons.length);
+        assert.equal(artifact.security.poisonDiagnostics?.diagnostic.reasonCode, reasonCode);
+        assert.ok(artifact.security.poisonDiagnostics?.finalReport.failureReasons.length);
+      }
       assert.deepEqual(artifact.security.poisonExecution, { status: 'task-bound', outcome: 'INCOMPLETE', reasonCode });
       for (const probe of variant === 'old-reviewer-wrapper' ? ['reviewer-context', 'final-report'] : ['reviewer-context']) {
         const row = artifact.security.observations.find(row => row.probe === probe);
