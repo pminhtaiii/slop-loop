@@ -372,6 +372,14 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
     const retryAfterCommit = store.resolvePending({ expectedControlVersion: 1, expectedRequestVersion: 1, trustedOperator, trustedResponse });
     assert.equal(retryAfterCommit.safe.outcome, 'ok');
     assert.equal(retryAfterCommit.safe.safeReasonCode, 'already-resolved');
+    const postResolutionCurrentVersion = store.resolvePending({
+      expectedControlVersion: firstControl.value?.version,
+      expectedRequestVersion: 1,
+      trustedOperator,
+      trustedResponse,
+    });
+    assert.equal(postResolutionCurrentVersion.safe.outcome, 'conflict');
+    assert.equal(postResolutionCurrentVersion.safe.safeReasonCode, 'task-not-waiting');
     assert.deepEqual(store.loadTaskControl(localTaskId), firstControl);
     assert.deepEqual(store.readHistory(localTaskId), firstHistory);
     const changed = store.resolvePending({ expectedRequestVersion: 1, trustedOperator, trustedResponse: { ...trustedResponse, eventId: 'changed-event' } });

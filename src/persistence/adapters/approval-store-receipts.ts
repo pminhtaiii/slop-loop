@@ -102,7 +102,10 @@ export function resolvePriorResolutionOutcome(
   }
   if (priorResolution.responseKey !== resolution.responseKey || priorResolution.decision !== resolution.decision) {
     const reason = currentControl.mode === 'waiting' ? 'decision-not-pending' : 'task-not-waiting';
-    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', reason, decisionId) };
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', reason, decisionId, request.requestVersion) };
+  }
+  if (currentControl.mode !== 'waiting' && payload.expectedControlVersion === currentControl.version) {
+    return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'task-not-waiting', decisionId, request.requestVersion) };
   }
   if (currentControl.mode !== 'waiting' || currentControl.pendingDecisionId !== decisionId) {
     const replay = validateHumanResolution(payload.trustedResponse, {
@@ -111,7 +114,7 @@ export function resolvePriorResolutionOutcome(
       trustedOperator: payload.trustedOperator,
       existingTerminalResolution: priorResolution,
     });
-    if (!replay.ok) return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'decision-not-pending', decisionId) };
+    if (!replay.ok) return { kind: 'done', response: makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'decision-not-pending', decisionId, request.requestVersion) };
     return { kind: 'done', response: resolutionResponse(currentControl, priorResolution, priorResolution.eventId, true) };
   }
   return { kind: 'use', resolution: priorResolution };
