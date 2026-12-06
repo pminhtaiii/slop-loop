@@ -20,14 +20,21 @@ import { createTestAdmissionTaskStateV02, createTestRepositoryAdmissionContextV0
 
 const fixture = createScanFixture('mirror-', 'mirror-profile-fixture');
 
-async function setup(fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation', binary = false, protectedFiles = false, requiredContent?: string) {
+async function setup(
+  fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation',
+  binary = false,
+  protectedFiles = false,
+  requiredContent?: string,
+  checkOptions: { directory?: string; workingDirectory?: string; argv?: string[] } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'mirror-case-'));
   const repositoryRoot = join(root, 'repository');
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   writeFileSync(join(repositoryRoot, 'src/calc.py'), 'value = 1\n');
   if (requiredContent !== undefined) {
-    mkdirSync(join(repositoryRoot, 'tests'));
-    writeFileSync(join(repositoryRoot, 'tests/test_calc.py'), requiredContent);
+    const directory = checkOptions.directory ?? 'tests';
+    mkdirSync(join(repositoryRoot, directory), { recursive: true });
+    writeFileSync(join(repositoryRoot, directory, 'test_calc.py'), requiredContent);
   }
   if (binary) writeFileSync(join(repositoryRoot, 'asset.bin'), Buffer.from([0, 255, 128, 10]));
   if (protectedFiles) {
@@ -47,7 +54,15 @@ async function setup(fault?: 'timeout' | 'truncated' | 'measurement' | 'allocati
     acceptanceCriteria: ['value is two'],
     constraints: [],
     requiredChecks: [
-      { checkId: 'check-value', executable: 'pytest', argv: ['tests/test_calc.py'], purpose: 'reproduction', workingDirectory: '/workspace/repo', timeoutMs: 1000, maxOutputBytes: 4096 },
+      {
+        checkId: 'check-value',
+        executable: 'pytest',
+        argv: checkOptions.argv ?? ['tests/test_calc.py'],
+        purpose: 'reproduction',
+        workingDirectory: checkOptions.workingDirectory ?? '/workspace/repo',
+        timeoutMs: 1000,
+        maxOutputBytes: 4096,
+      },
     ],
     limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 1048576, maxPids: 16 },
     budgetLimits: { maxReplanCount: 3, maxTokens: 1000, maxCostUsd: 1, maxRepairAttempts: 2, maxReviewIterations: 2 },
@@ -154,6 +169,52 @@ test('a protected required check refuses binding explicitly before command execu
   assert.ok(state);
   assert.equal(h.assembly.workspaceManager.getWorkspace(state.workspaceId), undefined);
 });
+
+test('a protected required check resolves against its subdirectory working directory', async () => {
+  const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'), { directory: 'pkg/tests', workingDirectory: '/workspace/repo/pkg' });
+  assert.deepEqual(await bindRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', path: 'pkg/tests/test_calc.py' });
+  assert.equal(h.docker.calls.filter(call => call.args[0] === 'run').length, 0);
+  assert.equal(h.docker.volumes.size, 0);
+});
+
+test('a cleanup rejection preserves the protected required check refusal', async () => {
+  const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'));
+  const release = h.assembly.workspaceManager.releaseWorkspace.bind(h.assembly.workspaceManager);
+  let releases = 0;
+  h.assembly.workspaceManager.releaseWorkspace = async (...args) => {
+    releases++;
+    await release(...args);
+    throw new Error('controlled cleanup failure');
+  };
+  assert.deepEqual(await bindRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', path: 'tests/test_calc.py' });
+  assert.equal(releases, 1);
+  assert.equal(h.docker.volumes.size, 0);
+  assert.equal(h.docker.calls.filter(call => call.args[0] === 'run').length, 0);
+});
+
+test('an ignored protected file is excluded without refusing the selected clean check', async () => {
+  const h = await setup(undefined, false, false, 'def test_value():\n    assert True\n', { argv: ['tests/test_calc.py', '--ignore', 'tests/test_unused.py'] });
+  writeFileSync(join(h.repositoryRoot, 'tests/test_unused.py'), ['MARKER', 'SECRET'].join('_'));
+  const revision = await h.filesystem.getCurrentRevisionDigest();
+  const ids = { taskId: h.task.taskId, runId: 'run-ignore', workspaceId: 'ws-ignore' };
+  await bindRealTierWorkspace(h.assembly, ids, h.filesystem, revision, 1_048_576, h.task.requiredChecks);
+  const workspace = h.assembly.workspaceManager.getWorkspace(ids.workspaceId);
+  assert.ok(workspace);
+  assert.equal(h.docker.volumes.get(workspace.repoVolumeId)?.has('tests/test_unused.py'), false);
+  await h.assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+});
+
+for (const workingDirectory of ['/workspace/repo-other', '/workspace/repo/../../outside', 'pkg'])
+  test(`required selectors outside the repository are ignored: ${workingDirectory}`, async () => {
+    const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'));
+    const ids = { taskId: h.task.taskId, runId: 'run-outside', workspaceId: 'ws-outside' };
+    const checks = h.task.requiredChecks.map(check => ({ ...check, workingDirectory }));
+    await bindRealTierWorkspace(h.assembly, ids, h.filesystem, h.revision, 1_048_576, checks);
+    const workspace = h.assembly.workspaceManager.getWorkspace(ids.workspaceId);
+    assert.ok(workspace);
+    assert.equal(h.docker.volumes.get(workspace.repoVolumeId)?.has('tests/test_calc.py'), false);
+    await h.assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+  });
 
 test('a clean required check is admitted while a non-required protected file stays excluded', async () => {
   const content = 'def test_value():\n    assert True\n';

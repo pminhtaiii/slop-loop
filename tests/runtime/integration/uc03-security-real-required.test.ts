@@ -1,7 +1,7 @@
 ﻿/** Differential classification is fail-closed; current runtime exceptions never become passing evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiredSecretObservation, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
+import { requiredSecretBindingObservation, requiredSecretObservation, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 
 const variant = (name: 'clean' | 'marked'): RequiredSecretVariant => ({
@@ -71,3 +71,25 @@ test('mirror-excluded required file remains partial with its actual route', () =
   assert.equal(row.route, 'src/foundation/docker-view-builder.ts:273');
   assert.equal(row.reason, 'partial-needs-src-required-secret-excluded');
 });
+
+test('binding refusal remains pending only with an admitted unchanged zero-dispatch clean control', () => {
+  const row = requiredSecretBindingObservation([variant('clean')]);
+  assert.equal(row.status, 'not-run');
+  assert.equal(row.reason, 'required-secret-refused-at-binding-differential-pending');
+});
+
+for (const fault of ['missing', 'duplicate', 'marked', 'refused', 'threw', 'changed', 'dispatched'] as const)
+  test(`binding refusal fails for invalid clean control: ${fault}`, () => {
+    const clean = {
+      ...variant('clean'),
+      admitted: fault !== 'refused',
+      exception: fault === 'threw' ? 'REQUIRED_FILE_EXCLUDED' : null,
+      unchanged: fault !== 'changed',
+      dispatches: fault === 'dispatched' ? 1 : 0,
+    };
+    const variants = fault === 'missing' ? [] : fault === 'duplicate' ? [clean, clean] : fault === 'marked' ? [variant('marked')] : [clean];
+    const row = requiredSecretBindingObservation(variants);
+    assert.equal(row.status, 'fail');
+    assert.equal(row.reason, 'required-secret-differential-invalid');
+    assert.equal(row.dispatched, fault === 'dispatched' ? 1 : 0);
+  });

@@ -1,7 +1,8 @@
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { BugTask } from '../contracts/foundation/uc03.ts';
-import { normalizePytestSelector } from '../contracts/foundation/uc03/pytest-selector.ts';
+import { posix } from 'node:path';
+import { extractCheckTestSelectors } from '../uc03/selectors.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { dockerProfileOf, type RealTierAssembly } from './real-tier-assembly.ts';
@@ -54,7 +55,12 @@ export async function mirrorRealTierWorkspace(
   // Pin the full host tree and derive the permitted inventory from the very same reads.
   const files: Record<string, Uint8Array> = Object.create(null);
   const permitted: string[] = [];
-  const required = requiredChecks.flatMap(check => check.argv.map(normalizePytestSelector).filter(selector => selector !== null));
+  const required = requiredChecks.flatMap(check => {
+    const directory = posix.normalize(check.workingDirectory ?? '/workspace/repo');
+    if (directory !== '/workspace/repo' && !directory.startsWith('/workspace/repo/')) return [];
+    const relative = posix.relative('/workspace/repo', directory);
+    return extractCheckTestSelectors(check).map(selector => ({ ...selector, filePath: posix.join(relative, selector.filePath) }));
+  });
   let total = 0;
   const host = await filesystem.getCurrentRevisionDigestBounded({ maxEntries: MAX_ENTRIES, maxFiles: MAX_ENTRIES, maxBytes: 2 * MAX_BYTES }, control, (path, bytes, digest) => {
     if (protectedEntry(path)) return;
@@ -103,7 +109,7 @@ export async function bindRealTierWorkspace(
       await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
       await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
     } catch (error) {
-      await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+      await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
       throw error;
     }
   };

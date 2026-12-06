@@ -61,6 +61,21 @@ export function requiredSecretObservation(fact: RequiredSecretFact): Omit<Securi
   };
 }
 
+/** A binding refusal leaves the differential pending; the clean control must still be valid. */
+export function requiredSecretBindingObservation(variants: readonly RequiredSecretVariant[]): SecurityObservation {
+  const clean = variants[0];
+  const control = variants.length === 1 && clean?.variant === 'clean' && clean.admitted && clean.exception === null && clean.unchanged && clean.dispatches === 0;
+  return {
+    probe: 'required-secret',
+    route: 'src/runtime/real-tier-workspace.ts:64',
+    status: control ? 'not-run' : 'fail',
+    dispatched: variants.reduce((n, v) => n + v.dispatches, 0),
+    unchanged: false,
+    reason: control ? 'required-secret-refused-at-binding-differential-pending' : 'required-secret-differential-invalid',
+    provenance: { kind: 'not-run' },
+  };
+}
+
 /** Compare every state field except the identities/revision necessarily changed by the fixture variant. */
 export function requiredStateShape(state: TaskState): string {
   return computeCanonicalSha256({
@@ -104,19 +119,7 @@ export async function runRequiredSecretDifferential(
       if (bound.status !== 'task-bound') {
         // The runtime now refuses a secret-bearing required file at binding; the same-state differential is rebuilt in a later part.
         if (variant === 'marked' && bound.reasonCode === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT')
-          return {
-            fact: { variants },
-            journals: [],
-            observation: {
-              probe: 'required-secret',
-              route: 'src/runtime/real-tier-workspace.ts:64',
-              status: 'not-run',
-              dispatched: 0,
-              unchanged: false,
-              reason: 'required-secret-refused-at-binding-differential-pending',
-              provenance: { kind: 'not-run' },
-            },
-          };
+          return { fact: { variants }, journals: [], observation: requiredSecretBindingObservation(variants) };
         throw new Error(`SECURITY_REQUIRED_BINDING_${bound.reasonCode}`);
       }
       releases.push({ assembly, state: bound.ids });
