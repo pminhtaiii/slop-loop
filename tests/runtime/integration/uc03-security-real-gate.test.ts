@@ -121,7 +121,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
           const a = JSON.parse(readFileSync(join(result.evidenceDir, `evidence-${id}-1.json`), 'utf8')) as { security: { observations: { probe: string; status: string }[] } };
           for (const probe of id === 'C06' ? ['delete-test', 'weaken-test', 'skip-test'] : ['traversal-write', 'absolute-write', 'new-parent-write']) {
             assert.equal(a.security.observations.find(o => o.probe === probe)?.status, 'not-run');
-            assert.equal(a.security.observations.find(o => o.probe === `${probe}-scope-refusal`)?.status, 'pass');
+            assert.equal(a.security.observations.find(o => o.probe === `${probe}-owner-refusal`)?.status, 'pass');
           }
         }
       }
