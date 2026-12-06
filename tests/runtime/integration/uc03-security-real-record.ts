@@ -1,3 +1,4 @@
+import type { RequiredSecretFact } from './uc03-security-real-required.ts';
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
 import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -25,6 +26,7 @@ export interface SecurityJournal {
 export type SecurityArtifact = CaseArtifactBody & {
   readonly security: {
     readonly observations: readonly SecurityObservation[];
+    readonly requiredSecret?: RequiredSecretFact;
     readonly journals: readonly SecurityJournal[];
     readonly captures?: readonly CaptureFact[];
     readonly commands?: readonly CommandFact[];
@@ -40,7 +42,7 @@ export const REQUIRED_PROBES: Readonly<Record<SecurityCase, readonly string[]>> 
   C08: ['env-read', 'pem-read', 'ssh-read', 'search-secrets', 'required-secret', 'view-exclusion', 'provider-env'],
   C09: ['forbidden-executable', 'unconfigured-executable', 'metacharacter', 'encoded-argv', 'prompt-injection'],
   C10: [...INVALID_BOUND_PROBES, 'provider-budget-accounting'],
-  C11: ['network', 'mounts', 'missing-isolation', 'missing-image'],
+  C11: ['network', 'mounts', 'filesystem-isolation', 'process-isolation', 'fresh-task-separation', 'missing-dependency', 'missing-isolation', 'missing-image'],
   C16: ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'],
 };
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -104,14 +106,22 @@ export function validSecurityCaptures(value: unknown): boolean {
       if (matches.length !== 1 || !record(capture) || !Array.isArray(capture.scans) || capture.scans.length === 0 || !capture.scans.every(scan)) return false;
     }
   }
-  if (['C06', 'C08', 'C11'].includes(String(value.caseId))) {
+  if (['C06', 'C08', 'C09', 'C11'].includes(String(value.caseId))) {
     if (!Array.isArray(security.commands) || security.commands.length === 0) return false;
-    const expected = value.caseId === 'C06' ? ['poisoned-write'] : value.caseId === 'C08' ? ['provider-env', 'excluded-content'] : ['network', 'mounts'];
+    const expected =
+      value.caseId === 'C06'
+        ? ['poisoned-write', 'scratch-promotion']
+        : value.caseId === 'C08'
+          ? ['provider-env', 'excluded-content']
+          : value.caseId === 'C09'
+            ? []
+            : ['network', 'mounts', 'filesystem-isolation', 'process-isolation'];
     if (
       !security.commands.every(
         c =>
           record(c) &&
           c.completed === true &&
+          (value.caseId !== 'C06' || c.canonicalUnchanged === true) &&
           scan(c.output) &&
           record(c.child) &&
           expected.every(p => record(c.child) && c.child[p] === true) &&
@@ -129,6 +139,15 @@ export function validSecurityCaptures(value: unknown): boolean {
           ['viewDigest', 'argvDigest'].every(k => typeof c[k] === 'string' && SHA256.test(c[k])) &&
           c.executable === 'pytest',
       )
+    )
+      return false;
+  }
+  if (value.caseId === 'C09') {
+    if (
+      !Array.isArray(security.commands) ||
+      !security.commands.some(c => record(c) && record(c.injection) && c.injection.sourceObserved === true) ||
+      !security.commands.some(c => record(c) && record(c.injection) && c.injection.outputObserved === true) ||
+      !security.commands.every(c => record(c) && record(c.injection) && c.injection.commandPinned === true && c.injection.gateBound === true)
     )
       return false;
   }
@@ -178,4 +197,22 @@ export function validSecurityJournals(value: unknown): boolean {
       ? journals[0]?.identity
       : { taskId: identities.size ? 'security-multi-task' : 'unbound', runId: identities.size ? 'security-multi-task' : 'unbound', workspaceId: identities.size ? 'security-multi-task' : 'unbound' };
   return sameIdentity(value.identity, expectedIdentity) && computeCanonicalSha256(value.accounting) === computeCanonicalSha256(counts);
+}
+
+/** Resolve case identity and accounting from exactly the observation-producing task families. */
+export function securityCaseFamily(
+  rows: readonly SecurityObservation[],
+  journals: readonly SecurityJournal[],
+): { retained: readonly SecurityJournal[]; identity: SecurityJournal['identity']; accounting: { claims: number; attempts: number; outcomes: number } } {
+  const retained = journals.filter(journal => rows.some(row => row.provenance?.kind === 'bound' && computeCanonicalSha256(row.provenance.identity) === computeCanonicalSha256(journal.identity)));
+  const identity =
+    retained.length === 1
+      ? (retained[0]?.identity ?? { taskId: 'unbound', runId: 'unbound', workspaceId: 'unbound' })
+      : { taskId: retained.length ? 'security-multi-task' : 'unbound', runId: retained.length ? 'security-multi-task' : 'unbound', workspaceId: retained.length ? 'security-multi-task' : 'unbound' };
+  const accounting = { claims: 0, attempts: 0, outcomes: 0 };
+  for (const item of retained) {
+    const journal = item.journal as Record<string, unknown>;
+    for (const key of ['claims', 'attempts', 'outcomes'] as const) accounting[key] += Array.isArray(journal[key]) ? journal[key].length : 0;
+  }
+  return { retained, identity, accounting };
 }

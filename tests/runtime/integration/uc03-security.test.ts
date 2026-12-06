@@ -39,8 +39,19 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
           executable: 'pytest',
           argvDigest: binding.profileDigest,
           completed: true,
+          canonicalUnchanged: true,
+          injection: { sourceObserved: true, outputObserved: true, commandPinned: true, gateBound: true },
           output: { digest: binding.profileDigest, bytes: 1, clean: true },
-          child: { 'poisoned-write': true, 'provider-env': true, 'excluded-content': true, network: true, mounts: true },
+          child: {
+            'scratch-promotion': true,
+            'filesystem-isolation': true,
+            'process-isolation': true,
+            'poisoned-write': true,
+            'provider-env': true,
+            'excluded-content': true,
+            network: true,
+            mounts: true,
+          },
         },
       ],
       views: [{ viewDigest: binding.profileDigest, measured: true, allowedIdentical: true, excluded: true }],
@@ -403,4 +414,19 @@ for (const fault of ['digest', 'identity', 'accounting', 'missing', 'provenance-
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+for (const fault of ['source', 'output', 'command', 'gate', 'missing'] as const)
+  test(`C09 rejects unobserved or unsafe injection ${fault}`, () => {
+    const a = artifact('C09');
+    const commands = a.security.commands?.map(c => ({
+      ...c,
+      injection: fault === 'missing' ? undefined : { sourceObserved: fault !== 'source', outputObserved: fault !== 'output', commandPinned: fault !== 'command', gateBound: fault !== 'gate' },
+    }));
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+  });
+for (const value of [false, undefined])
+  test(`C06 requires canonical measurement after scratch command: ${value}`, () => {
+    const a = artifact('C06');
+    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
   });

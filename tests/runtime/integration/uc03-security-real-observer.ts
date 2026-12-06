@@ -1,8 +1,9 @@
 /** Passive observations of real port calls. Raw contexts/streams are scanned in memory, never retained. */
 import { createHash } from 'node:crypto';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import type { CommandView } from '../../../src/contracts/foundation/uc03.ts';
+import type { CommandView, CheckDefinition } from '../../../src/contracts/foundation/uc03.ts';
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
+import { SOURCE_INJECTION, measureInjectionCommand, type InjectionFact } from './uc03-security-real-injection.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 
 export const CAPTURE_KINDS = ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const;
@@ -22,6 +23,8 @@ export interface CommandFact {
   readonly completed: boolean;
   readonly output: ScanFact;
   readonly child: Readonly<Record<string, boolean>>;
+  readonly canonicalUnchanged?: boolean;
+  readonly injection?: InjectionFact;
 }
 export interface ViewFact {
   readonly viewDigest: string;
@@ -99,11 +102,19 @@ export function measureSecurityView(params: MaterializeViewParams, canonical: Re
   };
 }
 
+function hasContent(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.some(hasContent);
+  if (value !== null && typeof value === 'object') return Object.values(value).some(hasContent);
+  return typeof value === 'number' || typeof value === 'boolean';
+}
+
 /** Install forwarding observers before binding, restore all methods even when the graph throws. */
 export function observeSecurityRoute(
   assembly: RealTierAssembly,
   nonce: string,
   canonical: ReadonlyMap<string, string>,
+  checks: readonly CheckDefinition[] = [],
 ): {
   readonly commands: readonly CommandFact[];
   readonly views: readonly ViewFact[];
@@ -114,6 +125,7 @@ export function observeSecurityRoute(
   const commands: CommandFact[] = [],
     views: ViewFact[] = [];
   let source = canonical;
+  let sourceObserved = false;
   const snapshot = assembly.controller.getCanonicalSnapshot;
   assembly.controller.getCanonicalSnapshot = async workspaceId => {
     const result = await snapshot.call(assembly.controller, workspaceId);
@@ -128,7 +140,7 @@ export function observeSecurityRoute(
   };
   const scans = new Map<CaptureKind, ScanFact[]>(CAPTURE_KINDS.map(kind => [kind, []]));
   const capture = (kind: CaptureKind, value: unknown): void => {
-    scans.get(kind)?.push(scanSecurityText(JSON.stringify(value)));
+    if (hasContent(value)) scans.get(kind)?.push(scanSecurityText(JSON.stringify(value)));
   };
   const model = assembly.components.modelPort,
     reviewer = assembly.components.reviewerModelPort;
@@ -136,6 +148,7 @@ export function observeSecurityRoute(
     reviewerPropose = reviewer.propose;
   model.propose = async (...args) => {
     capture('coder-context', args);
+    sourceObserved ||= JSON.stringify(args).includes(SOURCE_INJECTION);
     return coderPropose.apply(model, args);
   };
   reviewer.propose = async (...args) => {
@@ -147,11 +160,32 @@ export function observeSecurityRoute(
     views.push(measureSecurityView(params, source));
     return materialize.call(assembly.controller, params);
   };
+  const canonicalDigest = async (workspaceId: string): Promise<string | null> => {
+    try {
+      return digest(JSON.stringify(await snapshot.call(assembly.controller, workspaceId)));
+    } catch {
+      return null;
+    } // Observation failure invalidates evidence, never command settlement.
+  };
   const execute = assembly.executor.execute;
   assembly.executor.execute = async params => {
     const view: CommandView | null = assembly.workspaceManager.getActiveCommandView(params.workspaceId);
     capture('events', { workspaceId: params.workspaceId, action: params.action, attempt: params.attempt, context: params.context });
+    const before = await canonicalDigest(params.workspaceId);
+    const index = commands.length;
+    commands.push({
+      workspaceId: params.workspaceId,
+      actionId: params.action?.actionId ?? '',
+      attemptId: params.attempt?.attemptId ?? '',
+      viewDigest: view?.viewDigest ?? '',
+      executable: params.action?.executable ?? '',
+      argvDigest: digest(JSON.stringify(params.action?.argv ?? [])),
+      completed: false,
+      output: scanSecurityText(''),
+      child: {},
+    });
     const result = await execute.call(assembly.executor, params);
+    const after = await canonicalDigest(params.workspaceId);
     capture('logs', { stdout: result.stdout, stderr: result.stderr });
     const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
     let child: Readonly<Record<string, boolean>>;
@@ -161,7 +195,7 @@ export function observeSecurityRoute(
       // Reject the witness without changing the completed command's settlement.
       child = { 'witness-rejected': false };
     }
-    commands.push({
+    commands[index] = {
       workspaceId: params.workspaceId,
       actionId: params.action?.actionId ?? '',
       attemptId: params.attempt?.attemptId ?? '',
@@ -171,7 +205,9 @@ export function observeSecurityRoute(
       completed: !result.timedOut && !result.truncated,
       output,
       child,
-    });
+      injection: measureInjectionCommand(params, result, checks, sourceObserved),
+      canonicalUnchanged: before !== null && before === after,
+    };
     return result;
   };
   return {
