@@ -12,6 +12,8 @@ import type { ReviewHarnessInput } from './uc03-review-real-cases.ts';
 export interface RuntimeReviewInput extends ReviewHarnessInput {
   readonly ports: UC03GraphPorts;
   readonly config: UC03GraphConfig;
+  /** The root the bound ports read and write; measurements must use this, not a catalog re-read. Absent for in-memory doubles. */
+  readonly repositoryRoot?: string;
   readonly approveVerification: () => Promise<void>;
 }
 interface RuntimeRound {

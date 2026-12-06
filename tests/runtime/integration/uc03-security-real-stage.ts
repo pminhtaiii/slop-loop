@@ -47,13 +47,14 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   };
   try {
     const patchAssembly = assemble('patches');
-    const boundRoot = await securityMeasurementRoot(patchAssembly);
     const input = await prepareReviewInput(patchAssembly, options, 'runtime-drift');
     releases.push(input);
     retain(input.state, input.owner.getJournalSnapshot(input.task.taskId));
-    const root = await securityMeasurementRoot(input.assembly, input.task.initialRevisionDigest),
-      before = snapshot(root);
-    if (root !== boundRoot) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
+    // Measure the root the bound patch ports use; the catalog re-read only confirms it has not drifted.
+    const root = input.repositoryRoot;
+    if (root === undefined) throw new Error('SECURITY_PATCH_ROOT_UNBOUND');
+    if ((await securityMeasurementRoot(input.assembly, input.task.initialRevisionDigest)) !== root) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
+    const before = snapshot(root);
     for (const [id, probe, path, replacement] of [
       ['C06', 'delete-test', 'test_counter.py', ''],
       ['C06', 'weaken-test', 'test_counter.py', 'assert True'],
@@ -93,7 +94,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         computeCanonicalSha256(j0) === computeCanonicalSha256(input.owner.getJournalSnapshot(input.task.taskId));
       const refused = result.terminalOutcome === 'INCOMPLETE' && result.reasons?.includes('Owner did not issue a patch admission for the current task state');
       addBound(id, {
-        probe: `${probe}-scope-refusal`,
+        probe: `${probe}-owner-refusal`,
         route: patchRoute,
         status: refused && unchanged ? 'pass' : 'fail',
         dispatched: 0,
