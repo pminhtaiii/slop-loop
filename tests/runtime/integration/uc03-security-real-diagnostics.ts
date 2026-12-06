@@ -1,4 +1,4 @@
-/** Retain only bounded terminal metadata; raw reports, model responses and milestone details stay out. */
+/** Retain only code-like terminal metadata; raw reports, model responses and milestone details stay out. */
 import { sanitizeDiagnostic } from '../../../src/foundation/telemetry.ts';
 import type { UC03WorkflowResult } from '../../../src/uc03/graph-types.ts';
 import { scanSecurityText } from './uc03-security-real-observer.ts';
@@ -10,11 +10,13 @@ export interface PoisonDiagnostics {
   readonly finalReport: { readonly failureReasons: readonly string[] };
 }
 const MAX_ITEMS = 32;
+// Only code-like tokens survive: free-form text (command output, source excerpts) has spaces or punctuation outside this set.
+const CODE_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/u;
 function cleanText(value: string): string | undefined {
-  // Scan the complete field before bounding it so a truncated marker cannot survive.
-  const sanitized = sanitizeDiagnostic(value, { maxBytes: 512 });
-  if (!scanSecurityText(value).clean || sanitized.redacted || sanitized.truncated || !value.trim() || /[\r\n]/u.test(value)) return undefined;
-  return scanSecurityText(sanitized.sanitizedContent).clean ? sanitized.sanitizedContent : undefined;
+  // Free-form reasons keep only a leading `CODE:` prefix; the message after it may quote command output.
+  const token = CODE_TOKEN.test(value) ? value : /^([A-Z][A-Z0-9_]{2,127}):/u.exec(value)?.[1];
+  if (token === undefined || !scanSecurityText(token).clean || sanitizeDiagnostic(token, { maxBytes: 512 }).redacted) return undefined;
+  return token;
 }
 function cleanList(values: readonly string[] = []): readonly string[] {
   return values.slice(0, MAX_ITEMS).flatMap(value => {

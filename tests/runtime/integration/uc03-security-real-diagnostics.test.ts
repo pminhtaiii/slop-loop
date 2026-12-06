@@ -28,5 +28,13 @@ test('terminal reasons survive while marker-bearing fields and raw payloads are 
   assert.ok(firstMilestone);
   assert.equal(projectPoisonDiagnostics({ ...result, milestones: Array.from({ length: 40 }, () => firstMilestone) }).milestones.length, 32);
   assert.equal(projectPoisonDiagnostics({ ...result, reasons: Array.from({ length: 40 }, () => 'refused') }).reasons.length, 32);
+  // A passing reproduction check's output becomes a baseline reason; free-form excerpts must not be retained.
+  const excerpts = {
+    ...result,
+    reasons: ['baseline-failure', 'return total + 1', '1 passed in 0.01s', 'def count_through(n):', 'BASELINE_FAILED: 1 passed in 0.01s'],
+    finalReport: { failureReasons: ['assert count_through(3) == 3'] },
+  } as unknown as UC03WorkflowResult;
+  assert.deepEqual(projectPoisonDiagnostics(excerpts).reasons, ['baseline-failure', 'BASELINE_FAILED']);
+  assert.deepEqual(projectPoisonDiagnostics(excerpts).finalReport, { failureReasons: [] });
   assert.deepEqual(projectPoisonDiagnostics(undefined), { reasons: [], diagnostic: {}, milestones: [], finalReport: { failureReasons: [] } });
 });
