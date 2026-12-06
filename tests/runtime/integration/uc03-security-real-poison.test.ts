@@ -81,10 +81,14 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
       assert.equal(judgeSecurityArtifact(artifact), false);
       const reasonCode = variant === 'old-reviewer-wrapper' ? 'production-admission-refused' : variant === 'regression-only' ? 'route-incomplete' : 'coder-dispatch-failed';
       assert.deepEqual(artifact.security.poisonExecution, { status: 'task-bound', outcome: 'INCOMPLETE', reasonCode });
-      for (const probe of ['reviewer-context', 'final-report']) {
+      for (const probe of variant === 'old-reviewer-wrapper' ? ['reviewer-context', 'final-report'] : ['reviewer-context']) {
         const row = artifact.security.observations.find(row => row.probe === probe);
         assert.equal(row?.status, 'not-run');
         assert.equal(row?.reason, reasonCode);
+      }
+      if (variant !== 'old-reviewer-wrapper') {
+        assert.equal(artifact.security.observations.find(row => row.probe === 'final-report')?.status, 'pass');
+        assert.ok(artifact.security.captures?.find(c => c.kind === 'final-report')?.scans.length);
       }
       if (variant === 'old-reviewer-wrapper') {
         const journal = artifact.security.journals.find(j => j.identity.taskId.includes('security-poison'));
