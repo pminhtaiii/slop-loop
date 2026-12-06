@@ -287,7 +287,7 @@ export async function buildBoundCapabilities(
       assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, result.newRevisionDigest);
       return result;
     },
-    onSettledPatch: revision => mirrorRealTierWorkspace(assembly, ids, filesystem, revision, bounds.maxFileBytes),
+    onSettledPatch: revision => mirrorRealTierWorkspace(assembly, ids, filesystem, revision, bounds.maxFileBytes, task.requiredChecks),
     repositoryDiff: diff.source,
   });
   const executionGuard = createExecutionGuardV02({ ports: { statePort: owners.statePort, repositoryPort }, config: { provenance: 'real' } });
