@@ -70,7 +70,15 @@ export function renderWorkspaceUiHtml(): string {
             <input id="review-range" type="text" placeholder="Optional git range (e.g., HEAD~1..HEAD) — blank = current git diff / HEAD" />
           </div>
           <div class="composer-bar">
-            <span class="crumb mono" id="composer-repo-badge">repo: python-repo</span>
+            <div class="repo-wrap">
+              <button type="button" class="repo-btn mono" id="btn-repo-picker">python-workspace ▾</button>
+              <span class="pill mono" id="composer-branch-badge">branch: workspace</span>
+              <div class="repo-menu hidden" id="repo-menu">
+                <input id="repo-search" class="field-input" type="text" placeholder="Search Projects..." />
+                <div class="repo-list" id="repo-list"></div>
+                <button type="button" class="nav-item" id="btn-add-repo">+ New / Custom Repo</button>
+              </div>
+            </div>
             <button type="button" class="btn primary" id="btn-send">Run Agent</button>
           </div>
         </div>

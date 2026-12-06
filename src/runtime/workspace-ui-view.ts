@@ -55,8 +55,8 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
-    var repoName = state.repositoryIds[0] || "python-workspace";
-    hero.appendChild(el("div", "repo-pill mono", "repo: " + repoName + " • branch: workspace"));
+    var repoName = activeRepoName();
+    hero.appendChild(el("div", "repo-pill mono", "repo: " + repoName + " • branch: " + state.selectedBranch));
     hero.appendChild(el("h1", "hero-title", wf.title));
     hero.appendChild(el("p", "hero-sub", wf.sub));
 
@@ -394,6 +394,33 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     if (telToggle) telToggle.addEventListener("click", function () { state.inspectorOpen = !state.inspectorOpen; renderRightPane(); });
 
     var sendBtn = byId("btn-send");
+    var repoBtn = byId("btn-repo-picker");
+    var repoSearch = byId("repo-search");
+    var addRepoBtn = byId("btn-add-repo");
+    if (repoBtn) {
+      repoBtn.addEventListener("click", function () {
+        state.repoMenuOpen = !state.repoMenuOpen;
+        renderRepoPicker();
+        if (state.repoMenuOpen && repoSearch) repoSearch.focus();
+      });
+    }
+    if (repoSearch) {
+      repoSearch.addEventListener("input", function () {
+        state.repoSearch = repoSearch.value;
+        renderRepoPicker();
+      });
+    }
+    if (addRepoBtn) {
+      addRepoBtn.addEventListener("click", function () {
+        var repoInput = byId("bug-repo");
+        var typed = repoInput && repoInput.value.trim();
+        var next = typed || ("repo-" + (state.customRepos.length + 1));
+        if (state.customRepos.indexOf(next) === -1) state.customRepos.push(next);
+        state.selectedRepo = next;
+        state.repoMenuOpen = false;
+        renderAll();
+      });
+    }
     if (sendBtn) {
       sendBtn.addEventListener("click", function () {
         var promptEl = byId("main-prompt");
@@ -420,13 +447,14 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
         var repoVal = repoEl ? repoEl.value.trim() : "";
+        var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
         launchRun({
           kind: "bug",
-          repositoryId: state.repositoryIds[0] || "repo-1",
+          repositoryId: targetRepo,
           checkSetId: state.checkSetIds[0] || "checks-1",
           bugInput: {
             title: txt.split("\n")[0].slice(0, 80),
-            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : txt,
+            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? (txt + "\n\nTarget: " + state.selectedRepo) : txt),
             failingCommand: (cmdEl && cmdEl.value.trim()) || "pytest"
           }
         }, repoVal ? (txt + " (" + repoVal + ")") : txt);

@@ -56,6 +56,11 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     profileId: "uc03-controlled",
     modelName: "Controlled",
     repositoryIds: [],
+    customRepos: [],
+    selectedRepo: "",
+    selectedBranch: "workspace",
+    repoMenuOpen: false,
+    repoSearch: "",
     checkSetIds: [],
     catalog: [],
     runs: [],
@@ -74,6 +79,10 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     error: null,
     pollTimer: null
   };
+
+  function activeRepoName() {
+    return state.selectedRepo || state.repositoryIds[0] || "python-workspace";
+  }
 
   function byId(id) {
     return document.getElementById(id);

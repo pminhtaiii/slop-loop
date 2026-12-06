@@ -250,13 +250,47 @@ pre.codebox {
 body.has-bg .sidebar,
 body.has-bg .topbar,
 body.has-bg .right-pane,
-body.has-bg .composer {
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
+body.has-bg .msg {
+  background: rgba(11, 13, 18, 0.78);
   backdrop-filter: blur(var(--glass-blur, 12px));
+}
+body.has-bg .hero {
+  background: rgba(11, 13, 18, 0.75);
+  backdrop-filter: blur(var(--glass-blur, 12px));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px 22px;
+}
+body.has-bg .composer {
+  background: rgba(11, 13, 18, 0.80);
+  backdrop-filter: blur(var(--glass-blur, 12px));
+}
+[data-theme="paper"] body.has-bg .hero,
+[data-theme="paper"] body.has-bg .composer,
+[data-theme="paper"] body.has-bg .sidebar,
+[data-theme="paper"] body.has-bg .topbar,
+[data-theme="paper"] body.has-bg .msg {
+  background: rgba(255, 255, 255, 0.82);
 }
 body.has-bg .center-pane {
   background: transparent;
 }
+.repo-wrap { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+.repo-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); font-size: 12px; cursor: pointer;
+}
+.repo-btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.repo-menu {
+  position: absolute; bottom: calc(100% + 8px); left: 0; width: 260px;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 10px; padding: 8px; z-index: 40;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.repo-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .diff-box {
   margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
   background: var(--code-bg); border: 1px solid var(--border);

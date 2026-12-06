@@ -4,9 +4,43 @@
  */
 
 export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
+  function renderRepoPicker() {
+    var btn = byId("btn-repo-picker");
+    var branchEl = byId("composer-branch-badge");
+    var menu = byId("repo-menu");
+    var list = byId("repo-list");
+    var current = activeRepoName();
+    if (btn) btn.textContent = current + " ▾";
+    if (branchEl) branchEl.textContent = "branch: " + state.selectedBranch;
+    if (menu) menu.classList.toggle("hidden", !state.repoMenuOpen);
+    if (!list) return;
+    clear(list);
+    var all = [];
+    state.repositoryIds.concat(state.customRepos).forEach(function (r) {
+      if (r && all.indexOf(r) === -1) all.push(r);
+    });
+    if (!all.length) all.push(current);
+    var q = (state.repoSearch || "").toLowerCase();
+    all
+      .filter(function (r) {
+        return !q || r.toLowerCase().indexOf(q) !== -1;
+      })
+      .forEach(function (r) {
+        var item = el("button", "nav-item" + (r === current ? " active" : ""));
+        item.type = "button";
+        item.appendChild(el("span", "mono", r));
+        if (r === current) item.appendChild(el("span", null, "✓"));
+        item.addEventListener("click", function () {
+          state.selectedRepo = r;
+          state.repoMenuOpen = false;
+          renderAll();
+        });
+        list.appendChild(item);
+      });
+  }
+
   function renderCatalog() {
-    var badge = byId("composer-repo-badge");
-    if (badge) badge.textContent = "repo: " + (state.repositoryIds[0] || "python-repo");
+    renderRepoPicker();
     renderSampleChips(true);
   }
 
