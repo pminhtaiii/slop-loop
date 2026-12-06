@@ -5,21 +5,33 @@ const NO_NEWLINE_MARKER = '\\ No newline at end of file';
 export interface HunkLine {
   readonly marker: ' ' | '-' | '+';
   readonly text: string;
-  noNewline?: boolean;
+  readonly noNewline?: boolean;
 }
 
 export interface Hunk {
   readonly oldStart: number;
   readonly oldCount: number;
   readonly newCount: number;
-  /** Filled as the body is parsed, then treated as immutable by `applyHunks`. */
-  readonly body: HunkLine[];
+  readonly body: readonly HunkLine[];
 }
 
 export interface FileHunks {
   readonly oldPath: string | null;
   readonly newPath: string | null;
   readonly hunks: readonly Hunk[];
+}
+
+interface MutableHunkLine {
+  readonly marker: ' ' | '-' | '+';
+  readonly text: string;
+  noNewline?: boolean;
+}
+
+interface MutableHunk {
+  readonly oldStart: number;
+  readonly oldCount: number;
+  readonly newCount: number;
+  readonly body: MutableHunkLine[];
 }
 
 function diffPath(raw: string, prefix: string): string | null {
@@ -36,9 +48,9 @@ function diffPath(raw: string, prefix: string): string | null {
 export function parseSections(diff: string): FileHunks[] | null {
   const sections: FileHunks[] = [];
   let oldPath: string | null = null;
-  let current: { oldPath: string | null; newPath: string | null; hunks: Hunk[] } | null = null;
-  let open: { readonly hunk: Hunk; readonly oldCount: number; readonly newCount: number } | null = null;
-  let lastLine: HunkLine | null = null;
+  let current: { oldPath: string | null; newPath: string | null; hunks: MutableHunk[] } | null = null;
+  let open: { readonly hunk: MutableHunk; readonly oldCount: number; readonly newCount: number } | null = null;
+  let lastLine: MutableHunkLine | null = null;
   let oldSeen = 0;
   let newSeen = 0;
   const lines = diff.split('\n');
@@ -57,7 +69,7 @@ export function parseSections(diff: string): FileHunks[] | null {
         if (advancesOld) oldSeen += 1;
         if (advancesNew) newSeen += 1;
         if (oldSeen > open.oldCount || newSeen > open.newCount) return null;
-        const hunkLine: HunkLine = { marker, text: line.slice(1), noNewline: false };
+        const hunkLine: MutableHunkLine = { marker, text: line.slice(1), noNewline: false };
         open.hunk.body.push(hunkLine);
         lastLine = hunkLine;
         if (oldSeen === open.oldCount && newSeen === open.newCount) open = null;
@@ -84,7 +96,7 @@ export function parseSections(diff: string): FileHunks[] | null {
       if (!current) return null;
       const oldCount = header[2] === undefined ? 1 : Number(header[2]);
       const newCount = header[4] === undefined ? 1 : Number(header[4]);
-      const hunk: Hunk = { oldStart: Number(header[1]), oldCount, newCount, body: [] };
+      const hunk: MutableHunk = { oldStart: Number(header[1]), oldCount, newCount, body: [] };
       current.hunks.push(hunk);
       oldSeen = 0;
       newSeen = 0;

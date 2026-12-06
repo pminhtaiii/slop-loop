@@ -10,20 +10,9 @@ import { DurableApprovalStore } from '../../../../src/persistence/adapters/appro
 import { createHostAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { realTierApprovalProfile } from '../../../../src/runtime/real-tier-owners.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
-import { approvePlan, counters, createDomain } from './real-domain.ts';
+import { approvePlan, counters, createDomain, historyCounts } from './real-domain.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import type { RealObservation } from './real-results.ts';
-
-async function historyCounts(d: Awaited<ReturnType<typeof createDomain>>) {
-  const first = await d.owners.approvalService.history(d.ids.taskId, 1);
-  const pages = [first];
-  for (let page = 2; page <= first.pageCount; page++) pages.push(await d.owners.approvalService.history(d.ids.taskId, page));
-  const entries = pages.flatMap(page => JSON.parse(page.content) as Record<string, unknown>[]);
-  return {
-    requests: new Set(entries.filter(e => e.kind === 'request').map(e => String(e.decisionId))).size,
-    resolutions: entries.filter(e => e.kind === 'resolution').length,
-  };
-}
 
 export async function runC12(root: string): Promise<readonly RealObservation[]> {
   const fixture = listUc05CaseFixtures().find(item => item.caseId === 'C12');

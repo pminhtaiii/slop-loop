@@ -101,6 +101,18 @@ export interface RealDomain {
   readonly plan: FixPlan;
 }
 
+/** Counts distinct approval request decisionIds and resolution entries in the task's approval history. */
+export async function historyCounts(d: RealDomain): Promise<{ readonly requests: number; readonly resolutions: number }> {
+  const first = await d.owners.approvalService.history(d.ids.taskId, 1);
+  const pages = [first];
+  for (let page = 2; page <= first.pageCount; page++) pages.push(await d.owners.approvalService.history(d.ids.taskId, page));
+  const entries = pages.flatMap(page => JSON.parse(page.content) as Record<string, unknown>[]);
+  return {
+    requests: new Set(entries.filter(entry => entry.kind === 'request').map(entry => String(entry.decisionId))).size,
+    resolutions: entries.filter(entry => entry.kind === 'resolution').length,
+  };
+}
+
 export async function createDomain(
   assembly: RealTierAssembly,
   root: string,

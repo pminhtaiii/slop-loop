@@ -1,4 +1,4 @@
-/** Quiescent real-owner approval control; active work is refused because this adapter cannot cancel it. */
+/** Quiescent real-owner approval control by default; supports opt-in in-flight cancellation tracking without releasing uncertain claims. */
 import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalActivity } from '../approvals/control.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
@@ -18,6 +18,7 @@ export interface InFlightOperationSpec {
   readonly taskId: string;
   readonly claimId: string;
   readonly attemptId: string;
+  readonly releasesWorkspaceLease?: boolean | undefined;
   readonly cancel: () => InFlightCancelOutcome;
 }
 
@@ -75,7 +76,7 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       const activeAttempts = journal.attempts.filter(a => a.status !== 'settled' && a.status !== 'closed' && a.status !== 'uncertain');
 
       if (
-        (hasActiveLease && activeEntries.length === 0) ||
+        (hasActiveLease && !activeEntries.some(([, item]) => item.releasesWorkspaceLease === true)) ||
         activeClaims.some(c => !coveredClaims.has(c.claimId)) ||
         activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
         (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId))
@@ -91,7 +92,7 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       };
 
       for (const attempt of journal.attempts) {
-        if (attempt.status === 'settled' && !pushRecord({ attemptId: attempt.attemptId, claimId: attempt.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'completed' })) {
+        if (attempt.status === 'settled' && !pushRecord({ attemptId: attempt.attemptId, claimId: attempt.claimId, taskId, epoch: journal.epoch, cancellationRequested: false, state: 'completed' })) {
           return { outcome: 'unavailable', value: [] };
         }
         if (attempt.status === 'uncertain' && !pushRecord({ attemptId: attempt.attemptId, claimId: attempt.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })) {
@@ -108,8 +109,8 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       }
 
       for (const [key, item] of activeEntries) {
-        outstanding.delete(key);
         const state = item.cancel();
+        outstanding.delete(key);
         if (!pushRecord({ attemptId: item.attemptId, claimId: item.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state })) {
           return { outcome: 'unavailable', value: [] };
         }

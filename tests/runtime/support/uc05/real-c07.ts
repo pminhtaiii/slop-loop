@@ -13,19 +13,8 @@ import { createRealTierInFlightTracker } from '../../../../src/runtime/real-tier
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { createTestRepositoryOutcomeReceiptV02 } from '../uc03/state-fixtures.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
-import { approvePlan, counters, createDomain } from './real-domain.ts';
+import { approvePlan, counters, createDomain, historyCounts } from './real-domain.ts';
 import type { RealObservation } from './real-results.ts';
-
-async function historySnapshot(d: Awaited<ReturnType<typeof createDomain>>) {
-  const first = await d.owners.approvalService.history(d.ids.taskId, 1);
-  const pages = [first];
-  for (let page = 2; page <= first.pageCount; page++) pages.push(await d.owners.approvalService.history(d.ids.taskId, page));
-  const entries = pages.flatMap(page => JSON.parse(page.content) as Record<string, unknown>[]);
-  return {
-    requests: new Set(entries.filter(row => row.kind === 'request').map(row => String(row.decisionId))).size,
-    resolutions: entries.filter(row => row.kind === 'resolution').length,
-  };
-}
 
 function waitForContainerRunning(containerName: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -175,7 +164,7 @@ export async function runC07(root: string): Promise<readonly RealObservation[]> 
 
     const stateAtPrompt = await d.owners.statePort.loadTask(d.ids.taskId);
     assert.ok(stateAtPrompt && stateAtPrompt.node === 'Patch');
-    const histBefore = await historySnapshot(d);
+    const histBefore = await historyCounts(d);
     const journalBefore = journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.ids.taskId));
     assert.ok(journalBefore);
     const callsBefore = assembly.runUsageCountersFor(d.ids.taskId, d.ids.runId)?.calls ?? 0;
@@ -283,7 +272,7 @@ export async function runC07(root: string): Promise<readonly RealObservation[]> 
     assert.equal(assembly.runUsageCountersFor(d.ids.taskId, d.ids.runId)?.calls ?? 0, callsBefore);
 
     const records = tracker.recordsFor(d.ids.taskId);
-    const histAfter = await historySnapshot(d);
+    const histAfter = await historyCounts(d);
     const counts = counters();
     counts.approvalPrompts = histAfter.requests - histBefore.requests;
     counts.operatorDecisions = histAfter.resolutions - histBefore.resolutions;

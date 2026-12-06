@@ -35,6 +35,7 @@ import { retainedPatchFor } from './real-tier-patch-gate.ts';
 import { applyAdmittedPatch } from './real-tier-patch-receiver.ts';
 import { realTierReviewerAdmission } from './real-tier-reviewer-admission.ts';
 import { realTierCompletionContext } from './real-tier-completion-context.ts';
+import { constrainedCommandAdmission, type ConstrainedCommandAdmission } from './real-tier-command-admission.ts';
 
 /** The one refusal an unbound producer makes: named, bounded, and with no effect. */
 export const TASK_UNBOUND = 'TASK_UNBOUND' as const;
@@ -203,6 +204,10 @@ export interface BoundCapabilities {
   readonly hostAuthority: UC03GraphPortsV02['hostAuthority'];
   readonly contextSource: UC03GraphPortsV02['contextSource'];
   readonly diff: RetainedDiff;
+  readonly constrainedCommandAdmission?: (
+    action: Parameters<typeof constrainedCommandAdmission>[3],
+    state: Parameters<typeof constrainedCommandAdmission>[4],
+  ) => Promise<ConstrainedCommandAdmission | undefined>;
 }
 
 /**
@@ -337,5 +342,6 @@ export async function buildBoundCapabilities(
     hostAuthority,
     contextSource,
     diff,
+    constrainedCommandAdmission: (action, state) => constrainedCommandAdmission(task, assembly, owners, action, state),
   };
 }

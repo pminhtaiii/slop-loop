@@ -35,11 +35,19 @@ import {
   readStoredTaskControl,
   readStoredRequest,
   readStoredHistory,
-  resolvePriorResolutionOutcome,
   taskDir,
   writeJsonAtomic,
 } from './approval-types.ts';
-import { committedEventId, directionReceiptId, directionResponse, requestCreatedResponse, requestEventId, requestReplacedResponse, resolutionResponse } from './approval-store-receipts.ts';
+import {
+  committedEventId,
+  directionReceiptId,
+  directionResponse,
+  requestCreatedResponse,
+  requestEventId,
+  requestReplacedResponse,
+  resolvePriorResolutionOutcome,
+  resolutionResponse,
+} from './approval-store-receipts.ts';
 import { appendEvent, appendEvents, readEvents } from './approval-events.ts';
 import { type ApprovalJournalControl, mutationTaskId, withApprovalJournal } from './approval-journal-control.ts';
 

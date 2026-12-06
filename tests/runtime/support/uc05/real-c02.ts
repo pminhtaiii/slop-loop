@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../../src/contracts/foundation/uc03.ts';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
 import { createHostAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
-import { constrainedCommandAdmission } from '../../../../src/runtime/real-tier-verify-admission.ts';
+import { constrainedCommandAdmission } from '../../../../src/runtime/real-tier-command-admission.ts';
 import { approvePlan, counters, createDomain } from './real-domain.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import type { RealObservation } from './real-results.ts';

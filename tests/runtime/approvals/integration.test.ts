@@ -782,7 +782,11 @@ test('C07 real-tier in-flight tracker distinguishes completed, cancelled, and un
   });
   assert.equal(pending.status, 'pending');
 
-  // Untracked active claims in the journal must still refuse cancellation fail-closed.
+  // Untracked active claims or unreleased workspace leases must fail closed before side effects.
+  const snapForLease = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapForLease);
+  const untrackedLease = tracker.requestCancellation(taskId, snapForLease, true);
+  assert.equal(untrackedLease.outcome, 'unavailable');
   const untracked = tracker.requestCancellation(
     taskId,
     {
@@ -811,8 +815,11 @@ test('C07 real-tier in-flight tracker distinguishes completed, cancelled, and un
 
   const records = tracker.recordsFor(taskId);
   assert.equal(records.filter(r => r.state === 'completed').length, 1);
+  assert.equal(records.find(r => r.state === 'completed')?.cancellationRequested, false);
   assert.equal(records.filter(r => r.state === 'cancelled').length, 1);
+  assert.equal(records.find(r => r.state === 'cancelled')?.cancellationRequested, true);
   assert.equal(records.filter(r => r.state === 'uncertain').length, 1);
+  assert.equal(records.find(r => r.state === 'uncertain')?.cancellationRequested, true);
 
   const snapAfterReject = journalSnapshotV02(port.getJournalSnapshot(taskId));
   assert.ok(snapAfterReject);

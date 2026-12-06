@@ -380,6 +380,13 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
     assert.equal(wrongVersion.safe.outcome, 'conflict');
     const foreignOperator = store.resolvePending({ expectedRequestVersion: 1, trustedOperator: { ...trustedOperator, channelRef: 'foreign-channel' }, trustedResponse });
     assert.equal(foreignOperator.safe.outcome, 'denied');
+    const matchingForeignReplay = store.resolvePending({
+      expectedRequestVersion: 1,
+      trustedOperator: { ...trustedOperator, channelRef: 'foreign-channel' },
+      trustedResponse: { ...trustedResponse, operatorChannelRef: 'foreign-channel' },
+    });
+    assert.equal(matchingForeignReplay.safe.outcome, 'denied');
+    assert.equal(matchingForeignReplay.safe.safeReasonCode, 'foreign-operator');
     assert.deepEqual(store.loadTaskControl(localTaskId), firstControl);
     assert.deepEqual(store.readHistory(localTaskId), firstHistory);
 

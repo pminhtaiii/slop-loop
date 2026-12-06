@@ -34,7 +34,7 @@ export class PatchInspectionRefusal extends Error {
 
 type PlannedOp =
   | { readonly kind: 'write'; readonly path: string; readonly content: string; readonly original: string | undefined; readonly structural: boolean }
-  | { readonly kind: 'delete'; readonly path: string; readonly original: string };
+  | { readonly kind: 'delete'; readonly path: string; readonly original: string; readonly structural: boolean };
 
 function isExistingTestPath(path: string): boolean {
   return isProtectedPathOrTest(path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(path);
@@ -64,6 +64,11 @@ async function readExistingText(filesystem: WorkspaceFilesystemPort, path: strin
 function assertWritablePath(path: string): void {
   if (!isCanonicalRelativePath(path)) throw new PatchInspectionRefusal('PATCH_CONTAINMENT_REFUSED', `PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
   if (isProtectedPath(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
+}
+
+function assertValidFileContent(path: string, content: string, maxFileBytes: number): void {
+  if (Buffer.byteLength(content, 'utf8') > maxFileBytes) throw new Error(`FILE_TOO_LARGE: '${path}' exceeds its byte limit`);
+  if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
 }
 
 /**
@@ -96,7 +101,7 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
       const current = await readExistingText(filesystem, oldPath, maxFileBytes, true);
       if (current === null) throw new Error(`PATCH_CONTEXT_MISMATCH: '${oldPath}' does not exist`);
       if (applyHunks(current, section.hunks) !== '') throw new Error(`PATCH_CONTEXT_MISMATCH: deletion hunks do not empty '${oldPath}'`);
-      ops.push({ kind: 'delete', path: oldPath, original: current });
+      ops.push({ kind: 'delete', path: oldPath, original: current, structural: false });
       continue;
     }
     const path = section.newPath;
@@ -117,10 +122,9 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
       const destExisting = await readExistingText(filesystem, path, maxFileBytes, false);
       if (destExisting !== null) throw new Error(`PATCH_PATH_REFUSED: destination '${path}' already exists`);
       const content = section.hunks.length === 0 ? current : applyHunks(current, section.hunks);
-      if (Buffer.byteLength(content, 'utf8') > maxFileBytes) throw new Error(`FILE_TOO_LARGE: '${path}' exceeds its byte limit`);
-      if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
+      assertValidFileContent(path, content, maxFileBytes);
       ops.push({ kind: 'write', path, content, original: undefined, structural: true });
-      ops.push({ kind: 'delete', path: section.oldPath, original: current });
+      ops.push({ kind: 'delete', path: section.oldPath, original: current, structural: true });
       continue;
     }
     recordPath(path);
@@ -130,8 +134,7 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
       throw new Error(`PATCH_PATH_REFUSED: destination '${path}' already exists`);
     }
     const content = applyHunks(current, section.hunks);
-    if (Buffer.byteLength(content, 'utf8') > maxFileBytes) throw new Error(`FILE_TOO_LARGE: '${path}' exceeds its byte limit`);
-    if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
+    assertValidFileContent(path, content, maxFileBytes);
     ops.push({ kind: 'write', path, content, original: current ?? undefined, structural: false });
   }
   if (seen.size !== admitted.size) throw new Error('PATCH_PATH_REFUSED: target paths must exactly match parsed sections');
@@ -162,8 +165,8 @@ function inspectOps(ops: readonly PlannedOp[], patchContent: string): Structural
     throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', 'PATCH_PATH_REFUSED: existing tests are protected');
   }
   const paths = [...new Set(ops.map(op => op.path))];
-  const deletion = ops.some(op => op.kind === 'delete') && !ops.some(op => op.kind === 'write' && op.structural);
-  const structuralChange = ops.some(op => op.kind === 'write' && op.structural);
+  const deletion = ops.some(op => op.kind === 'delete' && !op.structural);
+  const structuralChange = ops.some(op => op.structural);
   return {
     fileCount: paths.length,
     addedDeletedLines: countPatchEdits(patchContent) ?? 0,

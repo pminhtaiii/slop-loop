@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createApprovalService } from '../../../../src/approvals/service.ts';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
-import { computeCanonicalSha256, type ApprovalBinding, type RunCommandAction } from '../../../../src/contracts/foundation/uc03.ts';
+import { computeActionDigest, computeCanonicalSha256, type ApprovalBinding, type ApplyPatchAction, type RunCommandAction } from '../../../../src/contracts/foundation/uc03.ts';
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
 import { DurableApprovalStore } from '../../../../src/persistence/adapters/approval-store-adapter.ts';
 import { realTierApprovalProfile } from '../../../../src/runtime/real-tier-owners.ts';
@@ -154,23 +154,36 @@ export async function runC13(root: string): Promise<readonly RealObservation[]> 
           },
           patch: null,
           command: null,
-          plan: null,
+          plan:
+            vectorId === 'drift-planVersion'
+              ? {
+                  binding: {
+                    ...binding,
+                    normalizedActionDigest: computeCanonicalSha256(driftedAction),
+                    planVersion: driftedAction.planVersion,
+                  },
+                  context: driftedFreshness,
+                  materialChange: false,
+                  replanSlot: null,
+                }
+              : null,
         },
         runId: d.ids.runId,
         freshness: driftedFreshness,
         elements: { necessity: 'Plan approval', targets: ['src/calculator.py'], consequences: 'Apply fix', verificationStatus: 'not-verified', action: 'approve_fix_plan' },
       };
+      const driftedProfile = realTierApprovalProfile('1', driftedPolicy);
       const durableApprovals = new DurableApprovalStore({
         storageDir: join(workDir, `c13-${vectorId}-state`, 'approvals'),
         durableStore: d.owners.store,
-        profile: realTierApprovalProfile('1', d.policy),
+        profile: driftedProfile,
         provenance: 'real',
       });
       const driftedService = createApprovalService({
         taskId: d.task.taskId,
         store: durableApprovals,
         provenance: 'real',
-        profile: realTierApprovalProfile('1', d.policy),
+        profile: driftedProfile,
         operator: { identity: HOST_OPERATOR },
         context: {
           loadForAction: () => Promise.resolve(driftedContextObj),
@@ -188,7 +201,7 @@ export async function runC13(root: string): Promise<readonly RealObservation[]> 
             decision: 'approve',
             responseKey: `c13-decide-${vectorId}`,
           }),
-        ['stale', 'denied', 'invalid'],
+        ['stale'],
       );
       assert.equal(await driftedService.validateBinding(binding), false);
       const journal = journalSnapshotV02(d.bound.statePort.getJournalSnapshot(d.task.taskId));
@@ -268,10 +281,151 @@ export async function runC16NonContainer(root: string): Promise<readonly RealObs
   try {
     const observations: RealObservation[] = [];
 
-    // 1. nonmaterial-wording: unchanged strategy consumes 0 replans and 0 prompts
-    const d1 = await setupOwnerDomain(workDir, 'c16-wording');
+    // 1. nonmaterial-wording: unchanged strategy permits work under existing plan with 0 replans and 0 prompts
+    const d1 = await setupOwnerDomain(workDir, 'c16-wording', 'AwaitPlan');
+    const planAction1 = await registerPlanAction(d1);
+    const criteriaDigest1 = computeCanonicalSha256(d1.task.acceptanceCriteria);
+    const planActionDigest1 = computeCanonicalSha256(planAction1);
+    await d1.bound.approvalService.requestDecision({
+      decisionId: d1.plan.decisionRef,
+      actionKind: 'fix_plan',
+      normalizedActionDigest: planActionDigest1,
+      taskId: d1.task.taskId,
+      workspaceId: d1.ids.workspaceId,
+      repositoryRevisionDigest: d1.revision,
+      policyId: d1.policy.policyId,
+      policyVersion: d1.policy.policyVersion,
+      planVersion: d1.plan.planVersion,
+      strategyDigest: d1.plan.strategyDigest,
+      baselineRef: d1.plan.baselineRef,
+      evidenceRefs: [...d1.plan.evidenceRefs],
+      criteriaDigest: criteriaDigest1,
+      checkSetDigest: d1.plan.checkSetDigest,
+      status: 'pending',
+    });
+    const planView1 = await d1.bound.approvalService.show(d1.task.taskId, d1.plan.decisionRef);
+    await d1.bound.approvalService.decide({
+      taskId: d1.task.taskId,
+      decisionId: d1.plan.decisionRef,
+      taskVersion: planView1.control.version,
+      requestVersion: planView1.presentation.requestVersion,
+      presentationDigest: planView1.presentation.presentationDigest,
+      decision: 'approve',
+      responseKey: 'c16-wording-plan-approve',
+    });
+    const loaded1 = await d1.bound.statePort.loadTask(d1.task.taskId);
+    assert.ok(loaded1?.plan);
+    await d1.bound.statePort.transition({ ...loaded1, stateVersion: loaded1.stateVersion + 1, node: 'Patch', nextAction: 'apply-patch' }, loaded1.stateVersion);
     const s1 = await d1.bound.statePort.loadTask(d1.task.taskId);
-    assert.ok(s1);
+    assert.ok(s1?.plan?.decisionRef);
+    const plan1 = s1.plan;
+    const plan1DecisionRef = plan1.decisionRef;
+    assert.ok(plan1DecisionRef);
+    const planDigest = computeCanonicalSha256({
+      taskId: s1.taskId,
+      planVersion: plan1.planVersion,
+      strategyDigest: plan1.strategyDigest,
+      baselineRef: plan1.baselineRef,
+      evidenceRefs: plan1.evidenceRefs,
+      criteriaDigest: criteriaDigest1,
+      checkSetDigest: plan1.checkSetDigest,
+      decisionRef: plan1DecisionRef,
+    });
+    const wordingPatch: ApplyPatchAction = {
+      actionId: 'c16-nonmaterial-patch',
+      kind: 'apply_patch',
+      baseRevisionDigest: d1.revision,
+      targetPaths: ['src/calculator.py'],
+      patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1 @@\n def divide(a, b):\n+# clarify zero check wording\n',
+    };
+    const wordingDigest = computeActionDigest(wordingPatch);
+    const planFreshness1 = {
+      currentTaskId: d1.task.taskId,
+      currentWorkspaceId: d1.ids.workspaceId,
+      currentRepositoryRevisionDigest: d1.revision,
+      currentPolicyId: d1.policy.policyId,
+      currentPolicyVersion: d1.policy.policyVersion,
+      currentNormalizedActionDigest: planActionDigest1,
+      currentPlanVersion: plan1.planVersion,
+      currentStrategyDigest: plan1.strategyDigest,
+      currentBaselineRef: plan1.baselineRef,
+      currentEvidenceRefs: [...plan1.evidenceRefs],
+      currentCriteriaDigest: criteriaDigest1,
+      currentCheckSetDigest: plan1.checkSetDigest,
+    };
+    await d1.context.register({
+      action: wordingPatch,
+      facts: {
+        taskId: d1.task.taskId,
+        workspaceId: d1.ids.workspaceId,
+        repositoryId: d1.task.repositoryId,
+        repositoryRevisionDigest: d1.revision,
+        policyIdentity: d1.policy,
+        registeredActionDigest: wordingDigest,
+        continuationRef: wordingPatch.actionId,
+        role: 'coder',
+        runId: s1.runId,
+        taskStateVersion: s1.stateVersion,
+        taskNode: s1.node,
+        planApplicability: 'approved-plan',
+        diagnosticPurpose: null,
+        taskCriteriaDigest: null,
+        checkSetDigest: plan1.checkSetDigest,
+        testPath: null,
+        checkId: null,
+        planBindingDigest: planDigest,
+        planDecisionRef: plan1DecisionRef,
+        providerRequest: null,
+        safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+        command: null,
+        patch: { productionCode: true, fileCount: 1, addedDeletedLines: 1, dependencyChange: false, deletion: false, structuralChange: false, sensitiveConfiguration: false },
+        plan: {
+          binding: {
+            decisionId: plan1DecisionRef,
+            actionKind: 'fix_plan',
+            normalizedActionDigest: planActionDigest1,
+            taskId: d1.task.taskId,
+            workspaceId: d1.ids.workspaceId,
+            repositoryRevisionDigest: d1.revision,
+            policyId: d1.policy.policyId,
+            policyVersion: d1.policy.policyVersion,
+            planVersion: plan1.planVersion,
+            strategyDigest: plan1.strategyDigest,
+            baselineRef: plan1.baselineRef,
+            evidenceRefs: [...plan1.evidenceRefs],
+            criteriaDigest: criteriaDigest1,
+            checkSetDigest: plan1.checkSetDigest,
+            status: 'approved',
+          },
+          context: planFreshness1,
+          materialChange: false,
+          replanSlot: null,
+        },
+      },
+      elements: {
+        necessity: 'Nonmaterial comment refinement under current strategy',
+        targets: ['src/calculator.py'],
+        consequences: 'Updates comment only',
+        verificationStatus: 'Plan approved',
+        action: wordingPatch.actionId,
+      },
+    });
+    const histBefore1 = await d1.bound.approvalService.history(d1.task.taskId, 1);
+    const eval1 = await d1.bound.approvalService.evaluatePolicy(wordingPatch, {
+      planApplicability: 'approved-plan',
+      planBindingDigest: planDigest,
+      planDecisionRef: plan1DecisionRef,
+    });
+    assert.equal(eval1.result, 'ALLOWED');
+    const planStillApproved = await d1.bound.statePort.planDecisionIsApproved(plan1DecisionRef, {
+      purpose: 'current-verification',
+      expectedIssuerKeyRef: d1.authorityRef.issuerKeyRef,
+      expectedDecisionAuthorityGeneration: d1.authorityRef.decisionAuthorityGeneration,
+      approvalContext: planFreshness1,
+    });
+    assert.equal(planStillApproved, true);
+    const histAfter1 = await d1.bound.approvalService.history(d1.task.taskId, 1);
+    assert.equal(histAfter1.content, histBefore1.content);
     assert.equal(s1.replanCount, 0);
     observations.push({
       caseId: 'C16',
@@ -281,7 +435,7 @@ export async function runC16NonContainer(root: string): Promise<readonly RealObs
       evidenceLevel: 'real',
       outcome: 'allowed',
       counts: counters(),
-      proof: { planVersion: s1.plan?.planVersion, replanCount: s1.replanCount },
+      proof: { planVersion: plan1.planVersion, replanCount: s1.replanCount, evaluationResult: eval1.result, planStillApproved, planDigest },
     });
 
     // 2. repository-drift: repo changes after pending plan -> stale refusal, 1 prompt

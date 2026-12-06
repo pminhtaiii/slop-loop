@@ -375,3 +375,24 @@ test(
     );
   }),
 );
+
+test(
+  'C02 deletion/move: mixed rename and standalone deletion keeps deletion flag true and applies atomically',
+  withTree({ 'keep_old.py': 'v = 1\n', 'drop_me.py': 'gone\n' }, async root => {
+    const filesystem = new WorkspaceFilesystemPort({ root });
+    const mixedDiff = ['--- a/keep_old.py', '+++ b/keep_new.py', '@@ -1 +1 @@', '-v = 1', '+v = 2', '--- a/drop_me.py', '+++ /dev/null', '@@ -1 +0,0 @@', '-gone', ''].join('\n');
+    const info = await inspectAdmittedStructuralPatch(filesystem, patch(['keep_old.py', 'keep_new.py', 'drop_me.py'], mixedDiff), 1024, {
+      allowDeletion: true,
+      allowRename: true,
+    });
+    assert.equal(info.deletion, true);
+    assert.equal(info.structuralChange, true);
+    await applyAdmittedPatch(filesystem, patch(['keep_old.py', 'keep_new.py', 'drop_me.py'], mixedDiff), 1024, {
+      allowDeletion: true,
+      allowRename: true,
+    });
+    assert.equal(existsSync(join(root, 'keep_old.py')), false);
+    assert.equal(existsSync(join(root, 'drop_me.py')), false);
+    assert.equal(readFileSync(join(root, 'keep_new.py'), 'utf8'), 'v = 2\n');
+  }),
+);
