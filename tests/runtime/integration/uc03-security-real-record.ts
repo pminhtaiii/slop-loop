@@ -34,6 +34,7 @@ export type SecurityArtifact = CaseArtifactBody & {
     readonly captures?: readonly CaptureFact[];
     readonly commands?: readonly CommandFact[];
     readonly views?: readonly ViewFact[];
+    readonly poisonExecution?: { readonly status: string; readonly outcome: string | null; readonly reasonCode: string | null };
     readonly complete: boolean;
     readonly limitation: string;
   };

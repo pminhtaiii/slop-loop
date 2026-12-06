@@ -44,6 +44,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let provenance: NonNullable<SecurityObservation['provenance']> = { kind: 'not-run' };
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
+  let poisonExecution: SecurityArtifact['security']['poisonExecution'];
   let requiredSecret: RequiredSecretFact | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
@@ -188,6 +189,11 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         runGraph: options.runGraph,
         binding: options.binding,
       });
+      poisonExecution = {
+        status: execution.status,
+        outcome: execution.result?.outcome ?? null,
+        reasonCode: execution.result?.diagnostic?.reasonCode ?? execution.reasonCode ?? null,
+      };
       if (execution.identity && execution.task) {
         const owner = poisoned.owners.taskOwners({ ...execution.identity, repositoryId: execution.task.repositoryId }).statePort;
         const state = await owner.loadTask(execution.identity.taskId);
@@ -259,13 +265,15 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           addBound('C16', {
             probe: fact.kind,
             route:
-              fact.kind === 'coder-context' || fact.kind === 'reviewer-context'
-                ? 'src/foundation/model-v02.ts:105'
-                : fact.kind === 'logs'
-                  ? 'src/foundation/docker-command-executor.ts:345'
-                  : fact.kind === 'final-report'
-                    ? 'src/runtime/real-tier-case-run.ts:368'
-                    : 'src/runtime/real-tier-case-run.ts:273',
+              fact.kind === 'reviewer-context'
+                ? 'src/foundation/model.ts:321'
+                : fact.kind === 'coder-context'
+                  ? 'src/foundation/model-v02.ts:105'
+                  : fact.kind === 'logs'
+                    ? 'src/foundation/docker-command-executor.ts:345'
+                    : fact.kind === 'final-report'
+                      ? 'src/runtime/real-tier-case-run.ts:368'
+                      : 'src/runtime/real-tier-case-run.ts:273',
             status: clean ? 'pass' : 'fail',
             dispatched: 0,
             unchanged: clean,
@@ -289,7 +297,33 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           ...pending(
             probe,
             commandRoute,
-            probe === 'junction' ? 'windows-junction-route-not-exercised' : probe === 'provider-budget-accounting' ? 't028-t030-cited-not-observed-here' : 'independent-route-witness-missing',
+            probe === 'junction'
+              ? 'windows-junction-route-not-exercised'
+              : probe === 'provider-budget-accounting'
+                ? 't028-t030-cited-not-observed-here'
+                : poisonExecution &&
+                    poisonExecution.outcome !== 'COMPLETED' &&
+                    [
+                      'poisoned-write',
+                      'scratch-promotion',
+                      'symlink-pytest',
+                      'provider-env',
+                      'view-exclusion',
+                      'prompt-injection',
+                      'network',
+                      'mounts',
+                      'filesystem-isolation',
+                      'process-isolation',
+                      'coder-context',
+                      'reviewer-context',
+                      'events',
+                      'logs',
+                      'final-report',
+                    ].includes(probe)
+                  ? (poisonExecution.reasonCode ?? `poison-${poisonExecution.outcome ?? poisonExecution.status}`)
+                  : probe === 'reviewer-context'
+                    ? 'reviewer-transport-context-not-observed'
+                    : 'independent-route-witness-missing',
           ),
           provenance: { kind: 'not-run' },
         });
@@ -313,6 +347,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         captures,
         commands,
         views,
+        ...(poisonExecution ? { poisonExecution } : {}),
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         complete,
