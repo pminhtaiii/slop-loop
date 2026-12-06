@@ -95,11 +95,9 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     if (!run) {
       renderHero(feed);
-      renderSampleChips(state.workflow === "fix");
       return;
     }
 
-    renderSampleChips(false);
     var userMsg = el("div", "msg user");
     userMsg.appendChild(el("div", "msg-head", "Request"));
     var reqText = run._sourceLabel || (run.bindings && run.bindings[0] ? "Sample Case: " + run.bindings[0].caseId : id);
@@ -213,13 +211,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var promptEl = byId("main-prompt");
     var cmdRow = byId("bug-cmd-row");
     var rangeRow = byId("review-range-row");
-    var sel = byId("composer-case");
     var btn = byId("btn-send");
     var composerEl = document.querySelector(".composer");
     if (composerEl) composerEl.classList.toggle("hidden", state.workflow === "recovery");
     if (promptEl) promptEl.placeholder = wf.placeholder;
-    if (sel) sel.classList.toggle("hidden", state.workflow !== "fix");
-    if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix" || (sel && sel.value !== "__custom__"));
+    if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix");
     if (rangeRow) rangeRow.classList.toggle("hidden", state.workflow !== "review");
     if (btn) btn.textContent = wf.btn;
 
@@ -397,9 +393,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var telToggle = byId("btn-toggle-telemetry");
     if (telToggle) telToggle.addEventListener("click", function () { state.inspectorOpen = !state.inspectorOpen; renderRightPane(); });
 
-    var sel = byId("composer-case");
-    if (sel) sel.addEventListener("change", renderComposer);
-
     var sendBtn = byId("btn-send");
     if (sendBtn) {
       sendBtn.addEventListener("click", function () {
@@ -421,11 +414,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
             body: (txt || "(no input provided)") + "\n\nReady to connect to the backend handler."
           };
           renderFeed();
-          return;
-        }
-        var target = sel ? sel.value : "__custom__";
-        if (target && target !== "__custom__" && !txt) {
-          launchRun({ kind: "catalog", caseIds: [target] }, "Sample Case: " + target);
           return;
         }
         if (!txt) return;

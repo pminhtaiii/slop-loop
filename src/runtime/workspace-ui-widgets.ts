@@ -5,33 +5,19 @@
 
 export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
   function renderCatalog() {
-    var sel = byId("composer-case");
-    if (!sel) return;
-    var prev = sel.value;
-    clear(sel);
-    var customOpt = document.createElement("option");
-    customOpt.value = "__custom__";
-    customOpt.textContent = "Repository: " + (state.repositoryIds[0] || "python-repo") + " (Custom Bug)";
-    sel.appendChild(customOpt);
-    state.catalog.forEach(function (c) {
-      var cid = c.caseId || c.id;
-      var opt = document.createElement("option");
-      opt.value = cid;
-      opt.textContent = "Sample: " + cid + (c.title ? " — " + c.title : "");
-      sel.appendChild(opt);
-    });
-    if (prev) sel.value = prev;
+    var badge = byId("composer-repo-badge");
+    if (badge) badge.textContent = "repo: " + (state.repositoryIds[0] || "python-repo");
+    renderSampleChips(true);
   }
 
   function renderSampleChips(show) {
     var chips = byId("sample-chips");
     if (!chips) return;
     clear(chips);
-    chips.classList.toggle("hidden", !show);
     if (!show) return;
     state.catalog.forEach(function (c) {
       var cid = c.caseId || c.id;
-      var btn = el("button", "chip-btn", "Try " + cid + (c.title ? ": " + c.title : " repair case"));
+      var btn = el("button", "chip-btn", cid + (c.title ? " — " + c.title : ""));
       btn.type = "button";
       btn.addEventListener("click", function () {
         launchRun({ kind: "catalog", caseIds: [cid] }, "Sample Case: " + cid);

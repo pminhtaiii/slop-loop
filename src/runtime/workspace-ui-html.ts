@@ -70,13 +70,10 @@ export function renderWorkspaceUiHtml(): string {
             <input id="review-range" type="text" placeholder="Optional git range (e.g., HEAD~1..HEAD) — blank = current git diff / HEAD" />
           </div>
           <div class="composer-bar">
-            <div class="top-actions">
-              <select id="composer-case" aria-label="Target repository or sample case" style="width:auto;max-width:260px;"></select>
-            </div>
+            <span class="crumb mono" id="composer-repo-badge">repo: python-repo</span>
             <button type="button" class="btn primary" id="btn-send">Run Agent</button>
           </div>
         </div>
-        <div class="chip-row" id="sample-chips"></div>
       </div>
     </section>
 
@@ -110,6 +107,10 @@ export function renderWorkspaceUiHtml(): string {
           <summary>Usage &amp; Cost Details</summary>
           <div class="usage-row"><span class="crumb">Tokens Used</span><span class="mono" id="m-tokens">0</span></div>
           <div class="usage-row"><span class="crumb">Estimated Cost</span><span class="mono" id="m-cost">$0.00000</span></div>
+        </details>
+        <details class="usage-details">
+          <summary>Built-in Test Cases</summary>
+          <div class="chip-row" id="sample-chips" style="justify-content:flex-start;margin-top:8px;"></div>
         </details>
       </div>
 
