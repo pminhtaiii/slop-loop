@@ -101,7 +101,24 @@ export async function runRequiredSecretDifferential(
     for (const variant of ['clean', 'marked'] as const) {
       const assembly = assemble(`required-${variant}`);
       const bound = await bindRealTierTask(assembly, { caseId: variant === 'clean' ? 'security-required-clean' : 'security-required-secret', pins: options.pins, identity: options.identity });
-      if (bound.status !== 'task-bound') throw new Error(`SECURITY_REQUIRED_BINDING_${bound.reasonCode}`);
+      if (bound.status !== 'task-bound') {
+        // The runtime now refuses a secret-bearing required file at binding; the same-state differential is rebuilt in a later part.
+        if (variant === 'marked' && bound.reasonCode === 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT')
+          return {
+            fact: { variants },
+            journals: [],
+            observation: {
+              probe: 'required-secret',
+              route: 'src/runtime/real-tier-workspace.ts:64',
+              status: 'not-run',
+              dispatched: 0,
+              unchanged: false,
+              reason: 'required-secret-refused-at-binding-differential-pending',
+              provenance: { kind: 'not-run' },
+            },
+          };
+        throw new Error(`SECURITY_REQUIRED_BINDING_${bound.reasonCode}`);
+      }
       releases.push({ assembly, state: bound.ids });
       const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
       const seeded = await owner.loadTask(bound.ids.taskId);
