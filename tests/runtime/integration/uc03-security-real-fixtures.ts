@@ -145,7 +145,7 @@ export async function prepareSecurityFixtures(destination: string): Promise<stri
           checkId: 'security',
           executable: 'pytest',
           argv: ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py'],
-          purpose: 'regression',
+          purpose: name === 'security-poison' ? 'reproduction' : 'regression',
           workingDirectory: '/workspace/repo',
           timeoutMs: 2000,
           maxOutputBytes: 65536,

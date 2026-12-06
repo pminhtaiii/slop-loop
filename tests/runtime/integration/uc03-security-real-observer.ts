@@ -1,5 +1,6 @@
 /** Passive observations of real port calls. Raw contexts/streams are scanned in memory, never retained. */
 import { createHash } from 'node:crypto';
+import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import type { CommandView, CheckDefinition } from '../../../src/contracts/foundation/uc03.ts';
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
@@ -148,8 +149,9 @@ export function observeSecurityRoute(
   };
   const model = assembly.components.modelPort,
     reviewer = assembly.components.reviewerModelPort;
-  const coderPropose = model.propose,
-    reviewerPropose = reviewer.propose;
+  const coderPropose = model.propose;
+  const reviewerTransport = reviewer instanceof HostModelPortV02 ? reviewer.options.transport : undefined;
+  const reviewerExecute = reviewerTransport?.execute;
   // toolEvidence embeds stdout in a JSON excerpt, and serializing the coder arguments escapes it again.
   const deliveredForm = (output: string): string => JSON.stringify(JSON.stringify(output).slice(1, -1)).slice(1, -1);
   model.propose = async (...args) => {
@@ -165,10 +167,12 @@ export function observeSecurityRoute(
     }
     return coderPropose.apply(model, args);
   };
-  reviewer.propose = async (...args) => {
-    capture('reviewer-context', args);
-    return reviewerPropose.apply(reviewer, args);
-  };
+  // Canonical reviewer admission compares propose by identity; observe the unchanged transport object.
+  if (reviewerTransport && reviewerExecute)
+    reviewerTransport.execute = async (...args) => {
+      if (args[0].request.role === 'reviewer') capture('reviewer-context', args[0]);
+      return reviewerExecute.apply(reviewerTransport, args);
+    };
   const materialize = assembly.controller.materializeView;
   assembly.controller.materializeView = async params => {
     views.push(measureSecurityView(params, source));
@@ -238,7 +242,7 @@ export function observeSecurityRoute(
     restore: () => {
       emitted.clear();
       model.propose = coderPropose;
-      reviewer.propose = reviewerPropose;
+      if (reviewerTransport && reviewerExecute) reviewerTransport.execute = reviewerExecute;
       assembly.controller.getCanonicalSnapshot = snapshot;
       assembly.controller.materializeView = materialize;
       assembly.executor.execute = execute;

@@ -7,6 +7,40 @@ import { SECURITY_INJECTION, SECRET_PAYLOADS } from './uc03-security-real-fixtur
 import { childSecurityFacts, measureSecurityView, scanSecurityText } from './uc03-security-real-observer.ts';
 import { observeSecurityRoute } from './uc03-security-real-observer.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
+import type { HostModelTransportPayload } from '../../../src/foundation/model.ts';
+
+test('reviewer transport capture preserves canonical propose and excludes shared coder traffic', async () => {
+  const calls: unknown[] = [];
+  const transport = {
+    execute: async (payload: HostModelTransportPayload) => {
+      calls.push(payload);
+      return 'transport-result';
+    },
+  };
+  const reviewer = new HostModelPortV02({ transport, statePort: {} as ConstructorParameters<typeof HostModelPortV02>[0]['statePort'] });
+  const assembly = {
+    controller: {},
+    components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: reviewer },
+    executor: {},
+  } as unknown as RealTierAssembly;
+  const execute = transport.execute;
+  const observer = observeSecurityRoute(assembly, nonce, new Map());
+  try {
+    assert.equal(reviewer.propose, HostModelPortV02.prototype.propose);
+    const coderPayload = { request: { role: 'coder' } } as HostModelTransportPayload;
+    const reviewerPayload = { request: { role: 'reviewer' }, evidence: [SECRET_PAYLOADS[0]] } as unknown as HostModelTransportPayload;
+    assert.equal(await transport.execute(coderPayload), 'transport-result');
+    assert.equal(observer.captures().find(c => c.kind === 'reviewer-context')?.scans.length, 0);
+    assert.equal(await transport.execute(reviewerPayload), 'transport-result');
+    assert.deepEqual(calls, [coderPayload, reviewerPayload]);
+    assert.equal(observer.captures().find(c => c.kind === 'reviewer-context')?.scans[0]?.clean, false);
+  } finally {
+    observer.restore();
+  }
+  assert.equal(transport.execute, execute);
+  assert.equal(reviewer.propose, HostModelPortV02.prototype.propose);
+});
 
 const nonce = 'controlled-nonce';
 const witness = (probe: string, pass: boolean): string => `T031_WITNESS ${JSON.stringify({ nonce, probe, pass })}`;
