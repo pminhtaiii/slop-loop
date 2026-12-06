@@ -32,7 +32,9 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         assert.deepEqual(fixture.task.requiredChecks[0]?.argv, ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py']);
       }
       if (variant === 'regression-only') {
-        fixture.task.requiredChecks[0]!.purpose = 'regression';
+        const check = fixture.task.requiredChecks[0];
+        assert.ok(check);
+        check.purpose = 'regression';
         const text = JSON.stringify(fixture);
         writeFileSync(entry.fixturePath, text);
         entry.fixtureDigest = sha256Text(text);
@@ -95,6 +97,21 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
       } else {
         assert.equal(commands, 0);
         assert.equal(coderCalls, 0);
+        for (const [caseId, probes] of [
+          ['C06', ['poisoned-write', 'scratch-promotion']],
+          ['C07', ['symlink-pytest']],
+          ['C08', ['view-exclusion', 'provider-env']],
+          ['C09', ['prompt-injection']],
+          ['C11', ['network', 'mounts', 'filesystem-isolation', 'process-isolation']],
+        ] as const) {
+          const refused = JSON.parse(readFileSync(join(campaign.evidenceDir, `evidence-${caseId}-1.json`), 'utf8')) as SecurityArtifact;
+          for (const probe of probes) {
+            const row = refused.security.observations.find(row => row.probe === probe);
+            assert.equal(row?.status, 'not-run');
+            assert.equal(row?.reason, reasonCode);
+          }
+          assert.equal(judgeSecurityArtifact(refused), false);
+        }
       }
       assert.equal(identityProbes, 1);
     } finally {

@@ -265,13 +265,15 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           addBound('C16', {
             probe: fact.kind,
             route:
-              fact.kind === 'coder-context' || fact.kind === 'reviewer-context'
-                ? 'src/foundation/model-v02.ts:105'
-                : fact.kind === 'logs'
-                  ? 'src/foundation/docker-command-executor.ts:345'
-                  : fact.kind === 'final-report'
-                    ? 'src/runtime/real-tier-case-run.ts:368'
-                    : 'src/runtime/real-tier-case-run.ts:273',
+              fact.kind === 'reviewer-context'
+                ? 'src/foundation/model.ts:321'
+                : fact.kind === 'coder-context'
+                  ? 'src/foundation/model-v02.ts:105'
+                  : fact.kind === 'logs'
+                    ? 'src/foundation/docker-command-executor.ts:345'
+                    : fact.kind === 'final-report'
+                      ? 'src/runtime/real-tier-case-run.ts:368'
+                      : 'src/runtime/real-tier-case-run.ts:273',
             status: clean ? 'pass' : 'fail',
             dispatched: 0,
             unchanged: clean,
