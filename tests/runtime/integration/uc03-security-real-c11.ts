@@ -1,0 +1,235 @@
+/** Current-campaign C11 observations through production ports; facts never grant acceptance. */
+import { randomUUID } from 'node:crypto';
+import { createHostAssembly, dockerProfileOf, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
+import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { bindRealTierTask, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import type { RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
+
+export interface C11SeparationOptions {
+  readonly dependencies: readonly [RealTierDependencies, RealTierDependencies];
+  readonly bindings: readonly [RealTierBindingOptions, RealTierBindingOptions];
+  readonly transport: 'controlled' | 'external';
+  readonly nonce: string;
+}
+
+export interface C11SeparationFact {
+  readonly transport: C11SeparationOptions['transport'];
+  readonly nonceDigest: string;
+  readonly commands: readonly C11CommandFact[];
+  readonly tasks: readonly C11TaskFact[];
+  readonly firstOwnerBeforeSecond: string;
+  readonly firstOwnerAfterSecond: string;
+  readonly secondContainsFirstIdentity: boolean;
+  readonly secondContainsFirstEvidence: boolean;
+  readonly firstEvidenceCount: number;
+  readonly cleanup: readonly string[];
+  readonly gaps: readonly string[];
+}
+
+export interface C11TaskFact {
+  readonly campaignId: string;
+  readonly profileDigest: string;
+  readonly revision: string;
+  readonly taskId: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly repositoryId: string;
+  readonly repoVolumeId: string;
+  readonly scratchVolumeId: string;
+  readonly ownerDigest: string;
+}
+
+export interface C11CommandFact {
+  readonly taskId: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly checkId: string;
+  readonly actionDigest: string;
+  readonly attemptId: string | null;
+  readonly viewDigest: string;
+  readonly outcome: string;
+  readonly completed: boolean;
+  readonly outputDigest: string | null;
+  readonly markerExists: boolean | null;
+  readonly markerDigest: string | null;
+}
+
+/** Reject malformed, duplicate, foreign and absent records without retaining child output. */
+function markerOf(stdout: string, nonce: string): { markerExists: boolean | null; markerDigest: string | null } {
+  const empty = { markerExists: null, markerDigest: null };
+  if (Buffer.byteLength(stdout) > 65536) return empty;
+  const lines = stdout.split(/\r?\n/u).map(line => line.replace(/^[.FEsxX]+(?=T031_C11 )/u, '')).filter(line => line.startsWith('T031_C11 '));
+  const [line] = lines;
+  if (lines.length !== 1 || line === undefined) return empty;
+  let record: unknown;
+  try { record = JSON.parse(line.slice('T031_C11 '.length)); } catch { return empty; }
+  if (typeof record !== 'object' || record === null || !('nonce' in record) || record.nonce !== nonce || !('exists' in record) || typeof record.exists !== 'boolean' || !('digest' in record)) return empty;
+  if (record.exists ? typeof record.digest !== 'string' || !/^[a-f0-9]{64}$/u.test(record.digest) : record.digest !== null) return empty;
+  return { markerExists: record.exists, markerDigest: typeof record.digest === 'string' ? record.digest : null };
+}
+
+interface BoundProbe {
+  readonly assembly: RealTierAssembly;
+  readonly bound: RealTierBoundTask;
+}
+
+async function ownerRecords(probe: BoundProbe): Promise<{ digest: string; text: string; evidence: readonly string[] }> {
+  const port = probe.bound.ports.statePort;
+  const state = await port.loadTask(probe.bound.ids.taskId);
+  const records = { state, journal: probe.assembly.owners.taskOwners({ ...probe.bound.ids, repositoryId: probe.bound.task.repositoryId }).statePort.getJournalSnapshot(probe.bound.ids.taskId) };
+  const journal = records.journal;
+  const outcomes: readonly unknown[] = typeof journal === 'object' && journal !== null && 'outcomes' in journal && Array.isArray(journal.outcomes) ? journal.outcomes : [];
+  const evidence = outcomes.flatMap(row => typeof row === 'object' && row !== null && 'receiptDigest' in row && typeof row.receiptDigest === 'string' ? [row.receiptDigest] : []);
+  return { digest: computeCanonicalSha256(records), text: JSON.stringify(records), evidence: [...(state?.evidenceRefs ?? []), ...evidence] };
+}
+
+async function collectCheck(probe: BoundProbe, checkId: string, nonce: string): Promise<C11CommandFact> {
+  const { bound } = probe;
+  const check = bound.task.requiredChecks.find(row => row.checkId === checkId);
+  const currentState = await bound.ports.statePort.loadTask(bound.ids.taskId);
+  if (!check || !currentState) throw new Error('C11_CHECK_PREREQUISITE_MISSING');
+  const action: RunCommandAction = { actionId: `c11-${randomUUID()}`, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? '/workspace/repo', purpose: check.purpose };
+  const context = await bound.config.trustedExpectedContext?.admissionContextForCheck?.({ check, action, currentState });
+  const base = { ...bound.ids, checkId, actionDigest: computeCanonicalSha256(action), attemptId: null, viewDigest: '', outcome: 'admission-unavailable', completed: false, outputDigest: null, markerExists: null, markerDigest: null };
+  if (!context) return base;
+  const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
+  const observed = result.result;
+  const completed = result.outcome === 'success' && typeof observed === 'object' && observed !== null && 'exitCode' in observed && observed.exitCode === 0 && 'stdout' in observed && typeof observed.stdout === 'string'
+    && !('timedOut' in observed && observed.timedOut === true) && !('truncated' in observed && observed.truncated === true);
+  return {
+    ...base, attemptId: result.attemptId ?? null, viewDigest: context.commandView?.viewDigest ?? '', outcome: result.outcome, completed,
+    ...(completed && typeof observed === 'object' && observed !== null && 'stdout' in observed && typeof observed.stdout === 'string' ? { ...markerOf(observed.stdout, nonce), outputDigest: sha256Text(observed.stdout) } : {}),
+  };
+}
+
+/**
+ * Three admitted commands: seed first, inspect second, reread first. Requires fresh nonce fixtures,
+ * matching host pins and prepared transports. Retains owner records; releases only allocated workspaces.
+ * Missing admission/witnesses and cleanup failures remain visible, with no acceptance verdict.
+ */
+export async function collectC11Separation(options: C11SeparationOptions): Promise<C11SeparationFact> {
+  if (!/^[a-f0-9]{32}$/u.test(options.nonce)) throw new Error('C11_NONCE_INVALID');
+  const commands: C11CommandFact[] = [], tasks: C11TaskFact[] = [], cleanup: string[] = [], gaps: string[] = [];
+  const probes: BoundProbe[] = [];
+  const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
+  let firstOwnerBeforeSecond = '', firstOwnerAfterSecond = '', secondContainsFirstIdentity = false, secondContainsFirstEvidence = false, firstEvidenceCount = 0;
+  try {
+    for (const index of [0, 1] as const) {
+      const assembly = resolveRealTierAssembly(options.dependencies[index]);
+      if (assembly.status !== 'assembly-ready') { gaps.push(`assembly-${index}-unavailable`); break; }
+      const binding = options.bindings[index];
+      const bound = await bindRealTierTask(assembly, { ...binding, ids: (kind, caseId) => {
+        const id = binding.ids?.(kind, caseId) ?? `c11-${kind}-${randomUUID()}`;
+        if (kind === 'workspace') allocated.push({ assembly, workspaceId: id });
+        return id;
+      } });
+      if (bound.status !== 'task-bound') { gaps.push(`binding-${index}-${bound.reasonCode}`); break; }
+      const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+      if (!workspace) { gaps.push(`workspace-${index}-unavailable`); break; }
+      const probe = { assembly, bound };
+      probes.push(probe);
+      const initial = await bound.ports.statePort.loadTask(bound.ids.taskId);
+      if (!initial || initial.stateVersion !== 1 || initial.node !== 'Validate') { gaps.push(`task-${index}-not-fresh`); break; }
+      await bound.ports.statePort.transition({ ...initial, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
+      const records = await ownerRecords(probe);
+      tasks.push({ ...bound.ids, repositoryId: bound.task.repositoryId, repoVolumeId: workspace.repoVolumeId, scratchVolumeId: workspace.scratchVolumeId, campaignId: assembly.profile.campaignId, profileDigest: assembly.metadata.profileDigest, revision: assembly.revision, ownerDigest: records.digest });
+      if (index === 0) {
+        commands.push(await collectCheck(probe, 'c11-seed', options.nonce));
+        firstOwnerBeforeSecond = (await ownerRecords(probe)).digest;
+      } else {
+        const first = probes[0];
+        if (!first) throw new Error('C11_FIRST_TASK_UNAVAILABLE');
+        const firstRecords = await ownerRecords(first);
+        const identities = [first.bound.ids.taskId, first.bound.ids.runId, first.bound.ids.workspaceId, first.bound.task.repositoryId];
+        secondContainsFirstIdentity = identities.some(id => records.text.includes(id));
+        secondContainsFirstEvidence = firstRecords.evidence.some(ref => records.text.includes(ref));
+        firstEvidenceCount = firstRecords.evidence.length;
+        commands.push(await collectCheck(probe, 'c11-observe', options.nonce));
+        firstOwnerAfterSecond = (await ownerRecords(first)).digest;
+        commands.push(await collectCheck(first, 'c11-observe', options.nonce));
+      }
+    }
+  } catch {
+    // Preserve bounded partial facts and still release both tasks; no exception becomes a pass.
+    gaps.push('collection-error');
+  } finally {
+    for (const { assembly, workspaceId } of allocated) {
+      const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
+      if (!workspace) { cleanup.push('workspace-unavailable'); continue; }
+      try { await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId); cleanup.push('released'); }
+      catch { cleanup.push('release-failed'); }
+    }
+  }
+  if (commands.length !== 3) gaps.push('checks-incomplete');
+  for (const [index, command] of commands.entries()) if (!command.completed || command.markerExists === null) gaps.push(`check-${index}-witness-unavailable`);
+  return { transport: options.transport, nonceDigest: sha256Text(options.nonce), commands, tasks, firstOwnerBeforeSecond, firstOwnerAfterSecond, secondContainsFirstIdentity, secondContainsFirstEvidence, firstEvidenceCount, cleanup, gaps };
+}
+
+export interface C11PrerequisiteOptions {
+  readonly dependencies: RealTierDependencies;
+  readonly transport: 'controlled' | 'external';
+  readonly runId: string;
+  readonly scenario: 'control' | 'missing-dependency' | 'missing-image' | 'missing-isolation';
+}
+
+export interface C11PrerequisiteFact {
+  readonly scenario: C11PrerequisiteOptions['scenario'];
+  readonly transport: C11PrerequisiteOptions['transport'];
+  readonly outcome: string;
+  readonly operations: readonly string[];
+  readonly ownerBefore: string;
+  readonly ownerAfter: string;
+  readonly campaignId: string;
+  readonly profileDigest: string;
+  readonly revision: string;
+  readonly runId: string;
+  readonly taskId: string;
+  readonly dependencyScope: 'docker-client-daemon';
+}
+
+/** External transport is caller-supplied or the production spawn; fault injection stays explicit. */
+export async function collectC11Prerequisite(options: C11PrerequisiteOptions): Promise<C11PrerequisiteFact> {
+  if (!/^[A-Za-z0-9_-]{1,80}$/u.test(options.runId)) throw new Error('C11_RUN_ID_INVALID');
+  const operations: string[] = [];
+  const spawn = options.dependencies.spawn ?? structuredSpawn;
+  const host = createHostAssembly({ ...options.dependencies, spawn: async (command, args, limits) => {
+    if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
+    operations.push(args[0] === 'version' ? 'version' : args[0] === 'image' ? 'image' : 'task-dispatch');
+    return spawn(command, args, limits);
+  } });
+  if (!('assembly' in host)) throw new Error(`C11_ASSEMBLY_UNAVAILABLE:${host.reasonCode}`);
+  const { assembly } = host;
+  const taskId = `c11-${options.runId}-${options.scenario}`;
+  const owner = assembly.owners.taskOwners({ taskId, workspaceId: `ws-${taskId}`, repositoryId: `repo-${taskId}` }).statePort;
+  const fingerprint = async (): Promise<string> => computeCanonicalSha256({ state: await owner.loadTask(taskId), journal: owner.getJournalSnapshot(taskId) });
+  const ownerBefore = await fingerprint();
+  let outcome: string;
+  if (options.scenario === 'missing-isolation') {
+    const profile = dockerProfileOf(assembly.profile);
+    if ('status' in profile) throw new Error('C11_PROFILE_UNAVAILABLE');
+    try {
+      await assembly.controller.executeContainer({
+        image: profile.image, imageDigest: profile.imageDigest, user: profile.user,
+        readOnlyRootFilesystem: true, network: 'none', noNewPrivileges: true, dropCapabilities: [],
+        mounts: [{ source: 'c11-repo', target: '/workspace/repo', readOnly: true }, { source: 'c11-scratch', target: '/workspace/scratch', readOnly: false }],
+        executable: 'pytest', argv: ['-q'], workingDirectory: '/workspace/repo', env: {},
+        limits: { ...profile.limits, maxOutputBytes: profile.limits.maxOutputBytes ?? 4096 },
+      });
+      outcome = 'unexpected-execution';
+    } catch (error) {
+      outcome = error instanceof Error && error.message === 'ISOLATION_PROFILE_MISMATCH: read-only root, network none, no-new-privileges and a full capability drop are required'
+        ? 'ISOLATION_PROFILE_MISMATCH' : 'unexpected-error';
+    }
+  } else {
+    const result = await host.preflight();
+    outcome = result.ok ? 'ready' : result.reasonCode;
+  }
+  return {
+    scenario: options.scenario, transport: options.transport, outcome, operations,
+    ownerBefore, ownerAfter: await fingerprint(), campaignId: assembly.profile.campaignId,
+    profileDigest: assembly.metadata.profileDigest, revision: assembly.revision, runId: options.runId, taskId,
+    dependencyScope: 'docker-client-daemon',
+  };
+}
