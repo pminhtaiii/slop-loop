@@ -40,7 +40,7 @@ function buildTriagePrompt(request: ModelRequest): string {
     'You are a strict UC-01 issue triage classifier. Return ONLY a single JSON object (no markdown fences) matching one of:',
     '1) {"kind":"tool-request","request":{"kind":"read","path":"relative/path"}}',
     '2) {"kind":"tool-request","request":{"kind":"search","query":"symbol"}}',
-    '3) {"kind":"assessment","proposal":{"classification":{"value":"defect|feature|ambiguous|irrelevant|malicious","assertionIds":["a1"]},"severity":{"value":"P0|P1|P2|P3|undetermined","functionality":{"summary":"...","known":true,"evidenceIds":["..."]},"affectedUsers":{"summary":"...","known":true,"evidenceIds":["..."]},"workaround":{"summary":"...","known":true,"evidenceIds":["..."]},"assertionIds":["a1"]},"destination":{"value":"<catalog-id-or-undetermined>","assertionIds":["a1"]},"assertions":[{"id":"a1","text":"...","basis":"fact|inference|unknown","evidenceIds":["..."]}],"uncertainties":[],"evidenceIds":["..."],"questions":[]}}',
+    '3) {"kind":"assessment","proposal":{"classification":{"value":"<catalog-classification-id-or-undetermined>","assertionIds":["a1"]},"severity":{"value":"P0|P1|P2|P3|undetermined","functionality":{"summary":"...","known":true,"evidenceIds":["..."]},"affectedUsers":{"summary":"...","known":true,"evidenceIds":["..."]},"workaround":{"summary":"...","known":true,"evidenceIds":["..."]},"assertionIds":["a1"]},"destination":{"value":"<catalog-id-or-undetermined>","assertionIds":["a1"]},"assertions":[{"id":"a1","text":"...","basis":"fact|inference|unknown","evidenceIds":["..."]}],"uncertainties":[],"evidenceIds":["..."],"questions":[]}}',
     `Issue: ${JSON.stringify(request.invocation.issue)}`,
     `PriorQuestions: ${JSON.stringify(request.priorQuestions)}`,
     `Answers: ${JSON.stringify(request.invocation.answers ?? [])}`,
@@ -56,15 +56,71 @@ function extractJsonObject(text: string): unknown {
   return JSON.parse(candidate) as unknown;
 }
 
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false; reasonCode: string }> {
+  const contentLength = res.headers.get('content-length');
+  if (contentLength !== null) {
+    const parsedLength = Number(contentLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await res.body?.cancel();
+      return { ok: false, reasonCode: 'provider-output-too-large' };
+    }
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return { ok: false, reasonCode: 'provider-output-too-large' };
+    }
+    return { ok: true, text };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return { ok: false, reasonCode: 'provider-output-too-large' };
+      }
+      chunks.push(value);
+    }
+  }
+  return { ok: true, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+}
+
+export interface UC01ModelDeliveryReceipt {
+  readonly id: string;
+  readonly revision: string;
+  readonly provenance: 'real';
+  readonly evidenceRef: string;
+}
+
+const TRUSTED_MODEL_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'proposeAssessment'>, UC01ModelDeliveryReceipt>();
+
+export function getTrustedUC01ModelDelivery(adapter: Pick<AssessmentPorts, 'proposeAssessment'>): UC01ModelDeliveryReceipt | undefined {
+  return TRUSTED_MODEL_DELIVERIES.get(adapter);
+}
+
 export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<AssessmentPorts, 'proposeAssessment'> {
   const endpoint = options.endpoint ?? DEFAULT_OPENROUTER_ENDPOINT;
   const model = options.model ?? DEFAULT_OPENROUTER_MODEL;
   const fetcher = options.fetch ?? globalThis.fetch;
+  const endpointValid = URL.canParse(endpoint) && new URL(endpoint).protocol === 'https:';
 
-  return {
+  const adapter: Pick<AssessmentPorts, 'proposeAssessment'> = {
     async proposeAssessment(context, _admission, request): Promise<unknown> {
+      if (!endpointValid) {
+        return { kind: 'failure', status: 'denied', reasonCode: 'insecure-endpoint', eventRef: 'uc01-model' };
+      }
+      const remainingMs = context.deadlineEpochMs - Date.now();
+      if (remainingMs <= 0) {
+        return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc01-model' };
+      }
+      const timeoutMs = Math.max(1, Math.min(context.limits.perCallTimeoutMs, remainingMs));
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), context.limits.perCallTimeoutMs);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const res = await fetcher(endpoint, {
           method: 'POST',
@@ -85,15 +141,25 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
         if (!res.ok) {
           return { kind: 'failure', status: 'uncertain', reasonCode: `provider-http-${res.status}`, eventRef: 'uc01-model' };
         }
-        const payload = (await res.json()) as {
+        const bounded = await readBoundedResponseText(res, context.limits.outputBytes);
+        if (!bounded.ok) {
+          return { kind: 'failure', status: 'uncertain', reasonCode: bounded.reasonCode, eventRef: 'uc01-model' };
+        }
+        const payload = JSON.parse(bounded.text) as {
           content?: { type?: string; text?: string }[];
           choices?: { message?: { content?: string } }[];
           usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
         };
         const rawText = payload.content?.find(c => c.type === 'text')?.text ?? payload.choices?.[0]?.message?.content ?? '';
-        const inputTokens = payload.usage?.input_tokens ?? payload.usage?.prompt_tokens ?? 10;
-        const outputTokens = payload.usage?.output_tokens ?? payload.usage?.completion_tokens ?? 10;
-        const costUnits = priceUsage(options.pricing, inputTokens, outputTokens) ?? 1;
+        const inputTokens = payload.usage?.input_tokens ?? payload.usage?.prompt_tokens;
+        const outputTokens = payload.usage?.output_tokens ?? payload.usage?.completion_tokens;
+        if (typeof inputTokens !== 'number' || !Number.isSafeInteger(inputTokens) || inputTokens < 0 || typeof outputTokens !== 'number' || !Number.isSafeInteger(outputTokens) || outputTokens < 0) {
+          return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };
+        }
+        const costUnits = priceUsage(options.pricing, inputTokens, outputTokens);
+        if (costUnits === undefined || !Number.isSafeInteger(costUnits) || costUnits < 0) {
+          return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };
+        }
         const usage: Usage = {
           inputTokens,
           outputTokens,
@@ -114,4 +180,11 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       }
     },
   };
+  TRUSTED_MODEL_DELIVERIES.set(adapter, {
+    id: 'uc01-model-real',
+    revision: 'a'.repeat(40),
+    provenance: 'real',
+    evidenceRef: 'uc01-deepseek-openrouter',
+  });
+  return adapter;
 }

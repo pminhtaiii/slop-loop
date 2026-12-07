@@ -6,10 +6,17 @@ import test from 'node:test';
 import { createConsoleServer } from '../../../src/runtime/console-server.ts';
 import type { EvaluationService } from '../../../src/runtime/evaluation-service.ts';
 import { createUc01HttpService } from '../../../src/runtime/uc01-http.ts';
-import type { ModelRequest, OperationContext } from '../../../src/uc01/assessment-ports.ts';
+import type { OperationContext } from '../../../src/uc01/assessment-ports.ts';
 import { sha256Text, type Catalog, type Invocation, type Limits, type TrustedContext } from '../../../src/uc01/contracts.ts';
 import { priceUsage, type Pricing } from '../../../src/uc01/production-profile.ts';
-import { buildUC01IntakeEvidence, createUC01ProductionAssessor, createUC01RealModelAdapter, createUC01RealRepositoryAdapter } from '../../../src/uc01/real-adapters.ts';
+import {
+  buildUC01IntakeEvidence,
+  createUC01DurableAccountingAdapter,
+  createUC01PolicyGuardAdapter,
+  createUC01ProductionAssessor,
+  createUC01RealModelAdapter,
+  createUC01RealRepositoryAdapter,
+} from '../../../src/uc01/real-adapters.ts';
 
 const LIMITS: Limits = {
   modelCalls: 4,
@@ -108,24 +115,24 @@ test('T012 production assessor executes real repo read, durable accounting, and 
   const fx = makeFixtureRepo();
   try {
     let modelTurns = 0;
-    const modelAdapter = {
-      async proposeAssessment(_op: OperationContext, _adm: unknown, req: ModelRequest): Promise<unknown> {
+    const modelAdapter = createUC01RealModelAdapter({
+      apiKey: 'sk-int-test-key',
+      pricing: PRICING,
+      fetch: async (_url, init) => {
         modelTurns += 1;
-        const usage = {
-          inputTokens: 100,
-          outputTokens: 50,
-          totalTokens: 150,
-          costUnits: priceUsage(PRICING, 100, 50) ?? 2,
-          state: 'settled' as const,
-          reservationRef: req.reservationRef,
-        };
-        if (req.evidence.length < 2 && !req.invocation.answers?.length) {
-          return { kind: 'tool-request', request: { kind: 'read', path: 'src/auth.py' }, usage };
-        }
-        const evId = req.evidence[req.evidence.length - 1]?.evidence.id ?? req.evidence[0]?.evidence.id;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: string }[] };
+        const prompt = body.messages?.[0]?.content ?? '';
+        const evidenceJson = prompt.split('\nEvidence: ')[1] ?? '[]';
+        const answersJson = (prompt.split('\nAnswers: ')[1] ?? '[]').split('\nCatalog: ')[0] ?? '[]';
+        const evidence = JSON.parse(evidenceJson) as { evidence: { id: string } }[];
+        const answers = JSON.parse(answersJson) as unknown[];
+        const evId = evidence[evidence.length - 1]?.evidence.id ?? evidence[0]?.evidence.id ?? '';
         assert.ok(evId);
-        if (!req.invocation.answers?.length) {
-          return {
+        let payload: unknown;
+        if (evidence.length < 2 && answers.length === 0) {
+          payload = { kind: 'tool-request', request: { kind: 'read', path: 'src/auth.py' } };
+        } else if (answers.length === 0) {
+          payload = {
             kind: 'assessment',
             proposal: {
               classification: { value: 'defect', assertionIds: ['a1'] },
@@ -145,33 +152,39 @@ test('T012 production assessor executes real repo read, durable accounting, and 
               evidenceIds: [evId],
               questions: [{ id: 'q-scope', text: 'Does this affect all tenants?', affects: ['severity'], reason: 'Required to determine severity' }],
             },
-            usage,
+          };
+        } else {
+          payload = {
+            kind: 'assessment',
+            proposal: {
+              classification: { value: 'defect', assertionIds: ['a1'] },
+              severity: {
+                value: 'P0',
+                functionality: { summary: 'Login fails', known: true, evidenceIds: [evId] },
+                affectedUsers: { summary: 'All tenants confirmed', known: true, evidenceIds: [evId] },
+                workaround: { summary: 'None', known: true, evidenceIds: [evId] },
+                assertionIds: ['a1'],
+              },
+              destination: { value: 'uc03-repair', assertionIds: ['a2'] },
+              assertions: [
+                { id: 'a1', text: 'Confirmed P0 defect in auth.py', basis: 'fact', evidenceIds: [evId] },
+                { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
+              ],
+              uncertainties: [],
+              evidenceIds: [evId],
+              questions: [],
+            },
           };
         }
-        return {
-          kind: 'assessment',
-          proposal: {
-            classification: { value: 'defect', assertionIds: ['a1'] },
-            severity: {
-              value: 'P0',
-              functionality: { summary: 'Login fails', known: true, evidenceIds: [evId] },
-              affectedUsers: { summary: 'All tenants confirmed', known: true, evidenceIds: [evId] },
-              workaround: { summary: 'None', known: true, evidenceIds: [evId] },
-              assertionIds: ['a1'],
-            },
-            destination: { value: 'uc03-repair', assertionIds: ['a2'] },
-            assertions: [
-              { id: 'a1', text: 'Confirmed P0 defect in auth.py', basis: 'fact', evidenceIds: [evId] },
-              { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
-            ],
-            uncertainties: [],
-            evidenceIds: [evId],
-            questions: [],
-          },
-          usage,
-        };
+        return new Response(
+          JSON.stringify({
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            usage: { input_tokens: 100, output_tokens: 50 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       },
-    };
+    });
 
     const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
     const binding = {
@@ -196,6 +209,7 @@ test('T012 production assessor executes real repo read, durable accounting, and 
       ceiling,
       repoRoot: fx.repoRoot,
       storeRoot: fx.storeRoot,
+      policyOptions: { allow: () => ({ ok: true }) },
       modelAdapter,
       excerptStore: excerptStore1,
     });
@@ -233,6 +247,7 @@ test('T012 production assessor executes real repo read, durable accounting, and 
       ceiling,
       repoRoot: fx.repoRoot,
       storeRoot: fx.storeRoot,
+      policyOptions: { allow: () => ({ ok: true }) },
       modelAdapter,
       excerptStore: excerptStore2,
     });
@@ -283,13 +298,22 @@ test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and 
     repoRoot: fx.repoRoot,
     storeRoot: fx.storeRoot,
     catalog: CATALOG,
-    modelAdapter: {
-      async proposeAssessment(_op, _adm, req): Promise<unknown> {
-        const usage = { inputTokens: 20, outputTokens: 10, totalTokens: 30, costUnits: 1, state: 'settled' as const, reservationRef: req.reservationRef };
-        const evId = req.evidence[req.evidence.length - 1]?.evidence.id ?? req.evidence[0]?.evidence.id;
+    policyOptions: { allow: () => ({ ok: true }) },
+    modelAdapter: createUC01RealModelAdapter({
+      apiKey: 'sk-http-test-key',
+      pricing: PRICING,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: string }[] };
+        const prompt = body.messages?.[0]?.content ?? '';
+        const evidenceJson = prompt.split('\nEvidence: ')[1] ?? '[]';
+        const answersJson = (prompt.split('\nAnswers: ')[1] ?? '[]').split('\nCatalog: ')[0] ?? '[]';
+        const evidence = JSON.parse(evidenceJson) as { evidence: { id: string } }[];
+        const answers = JSON.parse(answersJson) as { questionId: string; text: string }[];
+        const evId = evidence[evidence.length - 1]?.evidence.id ?? evidence[0]?.evidence.id ?? '';
         assert.ok(evId);
-        if (!req.invocation.answers?.length) {
-          return {
+        let payload: unknown;
+        if (answers.length === 0) {
+          payload = {
             kind: 'assessment',
             proposal: {
               classification: { value: 'defect', assertionIds: ['a1'] },
@@ -306,33 +330,39 @@ test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and 
               evidenceIds: [evId],
               questions: [{ id: 'q1', text: 'Which environment?', affects: ['severity'], reason: 'Required to determine severity' }],
             },
-            usage,
+          };
+        } else {
+          payload = {
+            kind: 'assessment',
+            proposal: {
+              classification: { value: 'defect', assertionIds: ['a1'] },
+              severity: {
+                value: 'P0',
+                functionality: { summary: 'Prod down', known: true, evidenceIds: [evId] },
+                affectedUsers: { summary: 'All', known: true, evidenceIds: [evId] },
+                workaround: { summary: 'None', known: true, evidenceIds: [evId] },
+                assertionIds: ['a1'],
+              },
+              destination: { value: 'uc03-repair', assertionIds: ['a2'] },
+              assertions: [
+                { id: 'a1', text: 'Confirmed prod defect', basis: 'fact', evidenceIds: [evId] },
+                { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
+              ],
+              uncertainties: [],
+              evidenceIds: [evId],
+              questions: [],
+            },
           };
         }
-        return {
-          kind: 'assessment',
-          proposal: {
-            classification: { value: 'defect', assertionIds: ['a1'] },
-            severity: {
-              value: 'P0',
-              functionality: { summary: 'Prod down', known: true, evidenceIds: [evId] },
-              affectedUsers: { summary: 'All', known: true, evidenceIds: [evId] },
-              workaround: { summary: 'None', known: true, evidenceIds: [evId] },
-              assertionIds: ['a1'],
-            },
-            destination: { value: 'uc03-repair', assertionIds: ['a2'] },
-            assertions: [
-              { id: 'a1', text: 'Confirmed prod defect', basis: 'fact', evidenceIds: [evId] },
-              { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
-            ],
-            uncertainties: [],
-            evidenceIds: [evId],
-            questions: [],
-          },
-          usage,
-        };
+        return new Response(
+          JSON.stringify({
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            usage: { input_tokens: 20, output_tokens: 10 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       },
-    },
+    }),
   });
 
   const server = createConsoleServer({ service: stubService, catalog: [], operatorToken: token, uc01 });
@@ -358,8 +388,20 @@ test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and 
     assert.equal(startJson.result.status, 'needs-info', JSON.stringify(startJson.result.outcome));
     assert.equal(startJson.result.version, 1);
 
-    const getRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}`);
+    const getUnauthRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}`);
+    assert.equal(getUnauthRes.status, 403);
+
+    const getRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}`, {
+      headers: { 'x-operator-token': token },
+    });
     assert.equal(getRes.status, 200);
+
+    const malformedAnsRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}/answers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'x-operator-token': token },
+      body: JSON.stringify({ idempotencyKey: 'k2-bad', expectedVersion: 1, answers: [null, 'Production'] }),
+    });
+    assert.equal(malformedAnsRes.status, 400);
 
     const staleRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}/answers`, {
       method: 'POST',
@@ -422,12 +464,14 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       policyOptions: {
         allow: () => ({ ok: false, status: 'denied', reasonCode: 'policy-denied' }),
       },
-      modelAdapter: {
-        async proposeAssessment() {
+      modelAdapter: createUC01RealModelAdapter({
+        apiKey: 'sk-pol-test-key',
+        pricing: PRICING,
+        fetch: async () => {
           modelCalled = true;
-          return {};
+          return new Response('{}', { status: 200 });
         },
-      },
+      }),
     });
     assert.equal(composed.status, 'ready');
     const reportText = 'Test issue\n\nBody';
@@ -480,6 +524,107 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
     )) as { kind: string; usage: { totalTokens: number } };
     assert.equal(res.kind, 'tool-request');
     assert.equal(res.usage.totalTokens, 60);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('T012 interrupted reservation retains charge across restart and unregistered model adapter is denied', async () => {
+  const fx = makeFixtureRepo();
+  try {
+    const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
+    const binding = {
+      taskId: 'uc01-res-task',
+      runId: 'uc01-res-run-1',
+      repositoryId: 'repo-int',
+      workspaceId: 'ws-int',
+      repositorySnapshotDigest: fx.snapshotDigest,
+      configId: 'cfg-int',
+      configVersion: '1',
+      policyId: 'pol-int',
+      policyVersion: '1',
+      accountingRef: 'acct-int',
+    };
+
+    // 1. Unregistered arbitrary model adapter must be denied at composition
+    const denied = createUC01ProductionAssessor({
+      binding,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      policyOptions: { allow: () => ({ ok: true }) },
+      modelAdapter: {
+        async proposeAssessment() {
+          return {};
+        },
+      },
+    });
+    assert.equal(denied.status, 'denied');
+    if (denied.status === 'denied') {
+      assert.equal(denied.reasonCode, 'incompatible-production-dependencies');
+    }
+
+    // 2. Missing policy allow callback denies action
+    const guardNoPolicy = createUC01PolicyGuardAdapter();
+    const op: OperationContext = {
+      ...binding,
+      invocationId: 'inv-1',
+      operationId: 'op-1',
+      requestId: 'req-1',
+      deadlineEpochMs: Date.now() + 10000,
+      limits: LIMITS,
+    };
+    const deniedGuard = (await guardNoPolicy.guard(op, { kind: 'model', inputDigest: 'a'.repeat(64) })) as { kind: string; status: string; reasonCode: string };
+    assert.equal(deniedGuard.kind, 'failure');
+    assert.equal(deniedGuard.status, 'denied');
+    assert.equal(deniedGuard.reasonCode, 'policy-unavailable');
+
+    // 3. Interrupt after durable reservation before settlement, then restart over same storeRoot
+    const acct1 = createUC01DurableAccountingAdapter({ storeRoot: fx.storeRoot, maxTokensPerTask: 2000, maxCostPerTask: 100 });
+    const guard = createUC01PolicyGuardAdapter({ allow: () => ({ ok: true }) });
+    const adm = (await guard.guard(op, { kind: 'model', inputDigest: 'a'.repeat(64) })) as {
+      kind: 'admitted';
+      admissionRef: string;
+      requestId: string;
+      contextDigest: string;
+    };
+    const reserved = (await acct1.reserve(op, adm, ceiling)) as { kind: string; reservationRef: string };
+    assert.equal(reserved.kind, 'reserved');
+
+    // Restart with fresh accounting adapter over same storeRoot before settlement
+    const acct2 = createUC01DurableAccountingAdapter({ storeRoot: fx.storeRoot, maxTokensPerTask: 2000, maxCostPerTask: 100 });
+    // Duplicate reserve with same requestId must conflict
+    const dupReserve = (await acct2.reserve(op, adm, ceiling)) as { kind: string; status: string; reasonCode: string };
+    assert.equal(dupReserve.kind, 'failure');
+    assert.equal(dupReserve.status, 'conflict');
+
+    // A second request exceeding remaining allowance (2000 - 1500 = 500 < 1500) must be exhausted
+    const op2: OperationContext = { ...op, requestId: 'req-2', operationId: 'op-2' };
+    const adm2 = (await guard.guard(op2, { kind: 'model', inputDigest: 'b'.repeat(64) })) as {
+      kind: 'admitted';
+      admissionRef: string;
+      requestId: string;
+      contextDigest: string;
+    };
+    const exhausted = (await acct2.reserve(op2, adm2, ceiling)) as { kind: string; status: string };
+    assert.equal(exhausted.kind, 'failure');
+    assert.equal(exhausted.status, 'exhausted');
+
+    // Unknown usage settles as uncertain and retains full reservation
+    const settledUnknown = (await acct2.settle(op, reserved.reservationRef, {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costUnits: 0,
+      state: 'uncertain',
+      reservationRef: reserved.reservationRef,
+    })) as { kind: string; status: string; reasonCode: string };
+    assert.equal(settledUnknown.kind, 'failure');
+    assert.equal(settledUnknown.status, 'uncertain');
+    assert.equal(settledUnknown.reasonCode, 'usage-uncertain');
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

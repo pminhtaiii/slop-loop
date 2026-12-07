@@ -151,11 +151,22 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
 
   let port = 0;
   let tail: Promise<void> = Promise.resolve();
+  let triageTail: Promise<void> = Promise.resolve();
 
   /** One in-process chain: mutations never interleave, and a rejected mutation leaves the chain usable. */
   const serial = <T>(task: () => Promise<T>): Promise<T> => {
     const started = tail.then(task, task);
     tail = started.then(
+      () => undefined,
+      () => undefined,
+    );
+    return started;
+  };
+
+  /** Separate UC-01 triage mutation queue so provider waits never block experiment/approval mutations. */
+  const triageSerial = <T>(task: () => Promise<T>): Promise<T> => {
+    const started = triageTail.then(task, task);
+    triageTail = started.then(
       () => undefined,
       () => undefined,
     );
@@ -206,6 +217,14 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
   };
 
   const serialView = (res: ServerResponse, run: () => ConsoleOutcome): Promise<void> => respond(res, () => serial(() => attachControl(run)));
+
+  const readAllowed = (req: IncomingMessage, res: ServerResponse): boolean => {
+    if (!tokenOk(req.headers[TOKEN_HEADER])) {
+      send(res, 403, { ok: false, error: 'FORBIDDEN_TOKEN' });
+      return false;
+    }
+    return true;
+  };
 
   /** Denies a non-mutation, a missing/incorrect token, a cross/missing origin or a non-JSON body before any owner call. */
   const mutationAllowed = (req: IncomingMessage, res: ServerResponse): boolean => {
@@ -430,11 +449,12 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
     if (
       await dispatchConsoleUc01Route(segments, req.method ?? 'GET', uc01, {
         safeId,
+        readAllowed: () => readAllowed(req, res),
         mutationAllowed: () => mutationAllowed(req, res),
         readBody: () => readBody(req, res),
         respond: run => respond(res, run),
         send: (status, body) => send(res, status, body),
-        serial,
+        serial: triageSerial,
       })
     ) {
       return;

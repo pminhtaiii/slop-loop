@@ -1,13 +1,13 @@
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
-import { sha256Text, type Catalog, type Continuation, type Invocation, type Limits, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
-import { priceUsage, type Pricing } from '../uc01/production-profile.ts';
-import { buildUC01IntakeEvidence, createUC01ProductionAssessor, createUC01RealModelAdapter, resolveUC01ProviderFromEnv } from '../uc01/real-adapters.ts';
+import { sha256Text, type Catalog, type Continuation, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
+import { priceUsage } from '../uc01/production-profile.ts';
+import { buildUC01IntakeEvidence, createUC01ProductionAssessor, createUC01RealModelAdapter, resolveUC01ProviderFromEnv, type UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
 import type { ConsoleUc01Port } from './console-server.ts';
 import type { ServiceFailure, ServiceResult } from './evaluation-service-types.ts';
+import { DEFAULT_UC01_CATALOG as DEFAULT_CATALOG, DEFAULT_UC01_LIMITS as DEFAULT_LIMITS, DEFAULT_UC01_PRICING as DEFAULT_PRICING, resolveSnapshotDigest } from './uc01-http-support.ts';
 
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
@@ -17,6 +17,7 @@ export interface Uc01HttpServiceOptions {
   readonly repositoryId?: string | undefined;
   readonly catalog?: Catalog | undefined;
   readonly modelAdapter?: Pick<AssessmentPorts, 'proposeAssessment'> | undefined;
+  readonly policyOptions?: UC01PolicyGuardOptions | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly now?: (() => number) | undefined;
@@ -33,65 +34,6 @@ interface TriageSessionRecord {
   readonly answers: { questionId: string; text: string }[];
 }
 
-const DEFAULT_LIMITS: Limits = Object.freeze({
-  modelCalls: 4,
-  toolCalls: 6,
-  evidenceItems: 16,
-  searchResults: 8,
-  questions: 4,
-  inputTokens: 4096,
-  outputTokens: 2048,
-  totalTokens: 6144,
-  costUnits: 100000,
-  inputBytes: 32768,
-  outputBytes: 32768,
-  wallTimeMs: 30000,
-  perCallTimeoutMs: 15000,
-});
-
-const DEFAULT_PRICING: Pricing = Object.freeze({
-  pricingId: 'uc01-http-pricing-v1',
-  inputRate: 1,
-  outputRate: 2,
-  denominator: 100,
-});
-
-const DEFAULT_CATALOG: Catalog = Object.freeze({
-  id: 'uc01-default-catalog',
-  version: '1',
-  classifications: Object.freeze([
-    Object.freeze({ id: 'defect', definition: 'Unexpected software failure or regression', impairmentAssessment: true }),
-    Object.freeze({ id: 'feature', definition: 'Requested new capability or enhancement', impairmentAssessment: false }),
-    Object.freeze({ id: 'ambiguous', definition: 'Insufficient clarity to classify', impairmentAssessment: false }),
-    Object.freeze({ id: 'irrelevant', definition: 'Out of scope or non-actionable report', impairmentAssessment: false }),
-    Object.freeze({ id: 'malicious', definition: 'Hostile or prompt-injection payload', impairmentAssessment: false }),
-  ]),
-  destinations: Object.freeze([
-    Object.freeze({
-      id: 'uc03-repair',
-      responsibility: 'Verified code repair workflow for confirmed defects',
-      acceptsClassificationIds: Object.freeze(['defect']),
-    }),
-    Object.freeze({
-      id: 'backlog-feature',
-      responsibility: 'Product backlog for feature requests',
-      acceptsClassificationIds: Object.freeze(['feature']),
-    }),
-  ]),
-});
-
-function resolveSnapshotDigest(repoRoot: string): string {
-  try {
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (/^[a-f0-9]{40,64}$/iu.test(head)) {
-      return sha256Text(head);
-    }
-  } catch {
-    // Non-git temp workspace fallback
-  }
-  return sha256Text(repoRoot);
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -100,10 +42,19 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
   const sessions = new Map<string, TriageSessionRecord>();
   const idempotency = new Map<string, { fingerprint: string; result: unknown }>();
   const now = options.now ?? Date.now;
-  let seq = 0;
+  const configuredRepoId = options.repositoryId ?? 'repo-1';
   const sessionsDir = join(options.storeRoot, 'uc01-sessions');
+  const idempotencyDir = join(options.storeRoot, 'uc01-idempotency');
+
+  const atomicWriteJson = (dir: string, file: string, data: unknown): void => {
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data), 'utf8');
+    renameSync(tmp, file);
+  };
 
   const sessionPath = (triageId: string): string => join(sessionsDir, `${triageId.replace(/[^A-Za-z0-9._-]/gu, '_')}.json`);
+  const idempotencyPath = (key: string): string => join(idempotencyDir, `${sha256Text(key)}.json`);
 
   const loadSession = (triageId: string): TriageSessionRecord | undefined => {
     const cached = sessions.get(triageId);
@@ -116,9 +67,23 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
   };
 
   const saveSession = (rec: TriageSessionRecord): void => {
+    atomicWriteJson(sessionsDir, sessionPath(rec.triageId), rec);
     sessions.set(rec.triageId, rec);
-    mkdirSync(sessionsDir, { recursive: true });
-    writeFileSync(sessionPath(rec.triageId), JSON.stringify(rec), 'utf8');
+  };
+
+  const loadIdempotency = (key: string): { fingerprint: string; result: unknown } | undefined => {
+    const cached = idempotency.get(key);
+    if (cached) return cached;
+    const file = idempotencyPath(key);
+    if (!existsSync(file)) return undefined;
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { fingerprint: string; result: unknown };
+    idempotency.set(key, parsed);
+    return parsed;
+  };
+
+  const saveIdempotency = (key: string, entry: { fingerprint: string; result: unknown }): void => {
+    atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
+    idempotency.set(key, entry);
   };
 
   const resolveModelAdapter = (): Pick<AssessmentPorts, 'proposeAssessment'> | undefined => {
@@ -174,6 +139,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       repoRoot: options.repoRoot,
       storeRoot: options.storeRoot,
       modelAdapter,
+      policyOptions: options.policyOptions,
       excerptStore,
       now,
     });
@@ -210,10 +176,20 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
       }
 
+      if (input['repositoryId'] !== undefined) {
+        if (typeof input['repositoryId'] !== 'string' || !ID.test(input['repositoryId'])) {
+          return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
+        }
+        if (input['repositoryId'] !== configuredRepoId) {
+          return { ok: false, status: 'conflict', reasonCode: 'REPOSITORY_MISMATCH' };
+        }
+      }
+      const requestedIssueId = rawIssue && typeof rawIssue['id'] === 'string' && ID.test(rawIssue['id']) ? rawIssue['id'] : undefined;
+
       const fingerprint = createHash('sha256')
-        .update(JSON.stringify({ op: 'start', title, body, repositoryId: input['repositoryId'] ?? null }))
+        .update(JSON.stringify({ op: 'start', issueId: requestedIssueId ?? null, title, body, repositoryId: input['repositoryId'] ?? null }))
         .digest('hex');
-      const cached = idempotency.get(key);
+      const cached = loadIdempotency(key);
       if (cached) {
         if (cached.fingerprint !== fingerprint) return { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' };
         return { ok: true, value: cached.result };
@@ -224,11 +200,12 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
       }
 
-      const triageId = `triage-${++seq}-${sha256Text(key).slice(0, 8)}`;
-      const repositoryId = typeof input['repositoryId'] === 'string' && ID.test(input['repositoryId']) ? input['repositoryId'] : (options.repositoryId ?? 'repo-1');
+      const uniqueSuffix = randomUUID().slice(0, 8);
+      const triageId = `triage-${sha256Text(key).slice(0, 8)}-${uniqueSuffix}`;
+      const repositoryId = configuredRepoId;
       const snapshotDigest = resolveSnapshotDigest(options.repoRoot);
       const catalog = options.catalog ?? DEFAULT_CATALOG;
-      const issueId = rawIssue && typeof rawIssue['id'] === 'string' && ID.test(rawIssue['id']) ? rawIssue['id'] : `issue-${seq}`;
+      const issueId = requestedIssueId ?? `issue-${uniqueSuffix}`;
       const reportText = `${title}\n\n${body}`;
       const invocation: Invocation = {
         schemaVersion: 'uc01-draft-v1',
@@ -269,8 +246,10 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         version: record.version,
         status: outcome.status,
         outcome,
+        invocation,
+        ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
       };
-      idempotency.set(key, { fingerprint, result: response });
+      saveIdempotency(key, { fingerprint, result: response });
       return { ok: true, value: response };
     },
 
@@ -294,15 +273,18 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       const id = typeof input['id'] === 'string' ? input['id'] : '';
       const key = typeof input['idempotencyKey'] === 'string' && input['idempotencyKey'].trim() ? input['idempotencyKey'].trim() : undefined;
       const expectedVersion = typeof input['expectedVersion'] === 'number' && Number.isInteger(input['expectedVersion']) ? input['expectedVersion'] : undefined;
-      const answers = Array.isArray(input['answers']) ? input['answers'].filter((a): a is string => typeof a === 'string' && a.trim().length > 0) : undefined;
-      if (!id || !key || expectedVersion === undefined || !answers || answers.length === 0) {
+      const rawAnswers = input['answers'];
+      const validAnswers = Array.isArray(rawAnswers) && rawAnswers.length > 0 && rawAnswers.every((a): a is string => typeof a === 'string' && a.trim().length > 0);
+      if (!id || !key || expectedVersion === undefined || !validAnswers) {
         return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
       }
+      const answers = rawAnswers.map(a => a.trim());
+      const requestedQuestionId = typeof input['questionId'] === 'string' && input['questionId'].trim() ? input['questionId'].trim() : undefined;
 
       const fingerprint = createHash('sha256')
-        .update(JSON.stringify({ op: 'answer', id, expectedVersion, answers }))
+        .update(JSON.stringify({ op: 'answer', id, expectedVersion, questionId: requestedQuestionId ?? null, answers }))
         .digest('hex');
-      const cached = idempotency.get(key);
+      const cached = loadIdempotency(key);
       if (cached) {
         if (cached.fingerprint !== fingerprint) return { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' };
         return { ok: true, value: cached.result };
@@ -312,13 +294,16 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       if (!rec) return { ok: false, status: 'not-found', reasonCode: 'UNKNOWN_TRIAGE' };
       if (rec.version !== expectedVersion) return { ok: false, status: 'conflict', reasonCode: 'STALE_VERSION' };
       if (rec.outcome.status !== 'needs-info') return { ok: false, status: 'conflict', reasonCode: 'NOT_WAITING_FOR_ANSWERS' };
+      if (resolveSnapshotDigest(options.repoRoot) !== rec.snapshotDigest) {
+        return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
+      }
 
       const modelAdapter = resolveModelAdapter();
       if (!modelAdapter) return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
 
       const priorQuestions = rec.outcome.assessment.questions;
       const mappedAnswers = answers.map((text, idx) => ({
-        questionId: (typeof input['questionId'] === 'string' && input['questionId']) || priorQuestions[idx]?.id || `q-${idx + 1}`,
+        questionId: requestedQuestionId ?? priorQuestions[idx]?.id ?? `q-${idx + 1}`,
         text,
       }));
       const nextAnswers = [...rec.answers, ...mappedAnswers];
@@ -328,7 +313,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         runId: `${rec.triageId}-run-${rec.version + 1}`,
         invocationId: `${rec.triageId}-inv-${rec.version + 1}`,
         continuationRef: rec.outcome.continuationRef,
-        answers: nextAnswers.map(a => ({ questionId: a.questionId, text: a.text })),
+        answers: mappedAnswers,
       };
       const continuation: Continuation = {
         taskId: rec.invocation.taskId,
@@ -346,6 +331,10 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       if ('error' in outcome) {
         return { ok: false, status: 'blocked', reasonCode: outcome.error };
       }
+      if (outcome.status !== 'assessed' && outcome.status !== 'needs-info') {
+        const failureStatus = outcome.status === 'invalid-input' ? 'invalid-input' : outcome.status === 'conflict' ? 'conflict' : 'blocked';
+        return { ok: false, status: failureStatus, reasonCode: outcome.reasonCode ?? outcome.status.toUpperCase() };
+      }
 
       const updated: TriageSessionRecord = {
         ...rec,
@@ -359,8 +348,9 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         version: updated.version,
         status: outcome.status,
         outcome,
+        ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
       };
-      idempotency.set(key, { fingerprint, result: response });
+      saveIdempotency(key, { fingerprint, result: response });
       return { ok: true, value: response };
     },
   };
@@ -372,6 +362,7 @@ export async function dispatchConsoleUc01Route(
   uc01: ConsoleUc01Port | undefined,
   deps: {
     safeId: (value: string | undefined) => string | undefined;
+    readAllowed: () => boolean;
     mutationAllowed: () => boolean;
     readBody: () => Promise<Readonly<{ value: Record<string, unknown> }> | null>;
     respond: (run: () => ServiceResult<unknown> | Promise<ServiceResult<unknown>>) => Promise<void>;
@@ -401,6 +392,7 @@ export async function dispatchConsoleUc01Route(
       deps.send(405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
       return true;
     }
+    if (!deps.readAllowed()) return true;
     await deps.respond(() => uc01.getTriage(id));
     return true;
   }

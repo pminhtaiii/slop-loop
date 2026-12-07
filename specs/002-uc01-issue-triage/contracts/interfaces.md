@@ -113,8 +113,8 @@ The delegated receiving-owner agreement adopts [uc01-uc03-receiver-v1](../../001
 
 ## HTTP Console Endpoints (`console-server.ts`)
 
-Protected loopback endpoints exposed by `createConsoleServer` when `uc01` port is configured (inheriting `Host`, `Origin`, `x-operator-token`, 64 KiB body cap, and serialized mutations):
+Protected loopback endpoints exposed by `createConsoleServer` when `uc01` port is configured (inheriting `Host`, `Origin`, `x-operator-token`, 64 KiB body cap, serialized mutations, and `{ ok: true, result }` / `{ ok: false, error }` JSON envelopes):
 
-- `POST /api/uc01/triage`: Starts an issue triage run. Request body: `{ idempotencyKey: string, issue: { id?: string, title: string, body: string, url?: string }, repositoryId?: string }`. Returns `{ triageId, version, status, outcome, invocation, continuationRef? }`.
-- `GET /api/uc01/triage/:id`: Returns the stored triage session `{ triageId, version, status, outcome, answers }`.
-- `POST /api/uc01/triage/:id/answers`: Submits clarification answers and reassesses via `continuationRef`. Request body: `{ idempotencyKey: string, expectedVersion: number, questionId?: string, answers: string[] }`. Returns updated triage state.
+- `POST /api/uc01/triage`: Starts an issue triage run. Request body: `{ idempotencyKey: string, issue: { id?: string, title: string, body: string, url?: string }, repositoryId?: string }`. Returns `{ ok: true, result: { triageId, version, status, outcome, invocation, continuationRef? } }`.
+- `GET /api/uc01/triage/:id`: Requires `x-operator-token` and returns the stored triage session `{ ok: true, result: { triageId, version, status, outcome, answers } }`.
+- `POST /api/uc01/triage/:id/answers`: Submits clarification answers and reassesses via `continuationRef`. Request body: `{ idempotencyKey: string, expectedVersion: number, questionId?: string, answers: string[] }`. Returns `{ ok: true, result: { triageId, version, status, outcome, continuationRef? } }`.

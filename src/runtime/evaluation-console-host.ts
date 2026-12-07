@@ -1,8 +1,6 @@
 /** Same-process console composition over one already-validated UC-03 readiness object. */
 
-import { resolve } from 'node:path';
 import { createConsoleServer, type ConsoleAddress, type ConsoleApprovalPort, type ConsoleArtifact, type ConsoleUc01Port } from './console-server.ts';
-import { createUc01HttpService } from './uc01-http.ts';
 import { createEvaluationService, type EvaluationService, type ServiceControl } from './evaluation-service.ts';
 import { createUC03EvaluationGraph, type UC03EvaluationGraphRoute } from './evaluation-graph.ts';
 import { isAdmittedEvaluationProfile, type CatalogEntry, type EvaluationProfile } from './evaluation-profile.ts';
@@ -169,18 +167,12 @@ export async function createEvaluationConsoleHost(
     const token = assembly.operatorToken();
     if (typeof token !== 'string' || token.length < 16 || token.length > 512) return unavailable();
     const controlVersions = assembly.control.versions?.bind(assembly.control);
-    const uc01 =
-      assembly.uc01 ??
-      createUc01HttpService({
-        repoRoot: process.cwd(),
-        storeRoot: resolve(process.cwd(), '.slop-loop', 'store'),
-      });
     server = createConsoleServer({
       service,
       catalog: assembly.catalog,
       operatorToken: token,
       approval: assembly.approval,
-      uc01,
+      ...(assembly.uc01 === undefined ? {} : { uc01: assembly.uc01 }),
       ...(controlVersions === undefined ? {} : { controlVersions }),
       ...(assembly.artifacts === undefined ? {} : { artifacts: assembly.artifacts }),
       workflowReportLookup: {
