@@ -1,4 +1,5 @@
 import { preflight } from './pr-workflow-preflight.mjs';
+import { observeReviewPolicy, query } from './pr-workflow-review-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { publishCommand } from './pr-workflow-publish.mjs';
 import { recordVerificationReceipt, verificationSummary, verifyVerificationReceipt } from './verification-receipt.mjs';
@@ -45,12 +46,6 @@ function execute(binary, args, cwd, timeout = 30_000) {
   if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || result.stdout || `${binary} failed (${result.status})`);
   return result.stdout.trim();
 }
-
-const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
-  number url title body state isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision
-  reviews(last:100){pageInfo{hasPreviousPage} nodes{author{login __typename} state commit{oid}}}
-  reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated comments(first:1){nodes{url body}}}}
-}}}`;
 
 export async function runWorkflow(args, dependencies = {}) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return { usage };
@@ -219,6 +214,7 @@ export async function runWorkflow(args, dependencies = {}) {
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/commits/${head}/check-runs?per_page=100`);
     const result = assess({ head, pr, checks: pages.flatMap(page => page.check_runs), convention: record.conventionVersion, publicationMode: record.publicationMode });
     Object.assign(record, { pr: pr.number, url: pr.url, head, status: result.status, observation: result });
+    record.reviewPolicy = observeReviewPolicy({ git, head, pr });
     delete record.reason;
     if (targets) {
       try {
