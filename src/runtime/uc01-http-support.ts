@@ -7,6 +7,8 @@ import { isProtectedPathRef } from '../foundation/telemetry.ts';
 import { sha256Text, type Catalog, type Limits } from '../uc01/contracts.ts';
 import type { Pricing } from '../uc01/production-profile.ts';
 export {
+  acceptAssessedOutcome,
+  buildPriorAnswerEvidence,
   createUc01HttpStore,
   isPlainObject,
   wrapControlledRepoForFixture,

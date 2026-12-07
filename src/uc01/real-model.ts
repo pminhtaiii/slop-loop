@@ -5,13 +5,14 @@ import { priceUsage, type Pricing } from './production-profile.ts';
 const DEFAULT_OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/messages';
 const DEFAULT_OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free';
 const DEFAULT_DEEPSEEK_ENDPOINT = 'https://api.deepseek.com/anthropic/v1/messages';
-const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
+const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
 
 export interface UC01RealModelOptions {
   readonly apiKey: string;
   readonly endpoint?: string | undefined;
   readonly model?: string | undefined;
   readonly pricing: Pricing;
+  readonly maxOutputTokens?: number | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
@@ -98,10 +99,17 @@ export interface UC01ModelDeliveryReceipt {
 }
 
 const DEFAULT_PRODUCTION_FETCH = globalThis.fetch;
-const TRUSTED_MODEL_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'proposeAssessment'>, UC01ModelDeliveryReceipt>();
+const TRUSTED_MODEL_DELIVERIES = new WeakMap<
+  Pick<AssessmentPorts, 'proposeAssessment'>,
+  { readonly receipt: UC01ModelDeliveryReceipt; readonly proposeAssessment: AssessmentPorts['proposeAssessment'] }
+>();
 
 export function getTrustedUC01ModelDelivery(adapter: Pick<AssessmentPorts, 'proposeAssessment'>): UC01ModelDeliveryReceipt | undefined {
-  return TRUSTED_MODEL_DELIVERIES.get(adapter);
+  const entry = TRUSTED_MODEL_DELIVERIES.get(adapter);
+  if (!entry || !Object.isFrozen(adapter) || entry.proposeAssessment !== adapter.proposeAssessment) {
+    return undefined;
+  }
+  return entry.receipt;
 }
 
 export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<AssessmentPorts, 'proposeAssessment'> {
@@ -135,7 +143,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           },
           body: JSON.stringify({
             model,
-            max_tokens: Math.min(context.limits.outputTokens, 1024),
+            max_tokens: Math.max(1, Math.min(context.limits.outputTokens, options.maxOutputTokens ?? context.limits.outputTokens)),
             temperature: 0,
             messages: [{ role: 'user', content: buildTriagePrompt(request) }],
           }),
@@ -147,7 +155,11 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
         if (!bounded.ok) {
           return { kind: 'failure', status: 'uncertain', reasonCode: bounded.reasonCode, eventRef: 'uc01-model' };
         }
-        const payload = JSON.parse(bounded.text) as {
+        const payloadRaw: unknown = JSON.parse(bounded.text);
+        if (!payloadRaw || typeof payloadRaw !== 'object' || Array.isArray(payloadRaw)) {
+          return { kind: 'failure', status: 'uncertain', reasonCode: 'provider-request-failed', eventRef: 'uc01-model' };
+        }
+        const payload = payloadRaw as {
           content?: { type?: string; text?: string }[];
           choices?: { message?: { content?: string } }[];
           usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
@@ -170,9 +182,14 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           state: 'settled',
           reservationRef: request.reservationRef,
         };
-        const parsed = extractJsonObject(rawText);
-        if (!parsed || typeof parsed !== 'object') {
-          return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model' };
+        let parsed: unknown;
+        try {
+          parsed = extractJsonObject(rawText);
+        } catch {
+          return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model', usage };
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model', usage };
         }
         return { ...(parsed as Record<string, unknown>), usage };
       } catch {
@@ -182,12 +199,16 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       }
     },
   };
+  Object.freeze(adapter);
   if (!customFetch && fetcher === DEFAULT_PRODUCTION_FETCH) {
     TRUSTED_MODEL_DELIVERIES.set(adapter, {
-      id: 'uc01-model-real',
-      revision: 'a'.repeat(40),
-      provenance: 'real',
-      evidenceRef: 'uc01-deepseek-openrouter',
+      proposeAssessment: adapter.proposeAssessment,
+      receipt: {
+        id: 'uc01-model-real',
+        revision: 'a'.repeat(40),
+        provenance: 'real',
+        evidenceRef: 'uc01-deepseek-openrouter',
+      },
     });
   }
   return adapter;

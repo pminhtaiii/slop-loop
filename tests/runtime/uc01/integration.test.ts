@@ -114,7 +114,7 @@ test('T012 real repository adapter reads bounded evidence and blocks protected/e
   }
 });
 
-test('T012 production assessor executes real repo read, durable accounting, and continuation across restart', async () => {
+test('T012 controlled coverage: fixture assessor executes real repo read, durable accounting, and continuation across restart', async () => {
   const fx = makeFixtureRepo();
   try {
     let modelTurns = 0;
@@ -467,7 +467,7 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       },
     };
     const trustedModel = createUC01RealModelAdapter({ apiKey: 'sk-pol-test-key', pricing: PRICING });
-    const allowedComp = createUC01ProductionAssessor({
+    const callbackPolicyComp = createUC01ProductionAssessor({
       binding,
       catalogDigest: sha256Text(JSON.stringify(CATALOG)),
       limits: LIMITS,
@@ -481,7 +481,7 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       policyOptions: { allow: () => ({ ok: true }) },
       modelAdapter: trustedModel,
     });
-    assert.equal(allowedComp.status, 'ready');
+    assert.equal(callbackPolicyComp.status, 'denied');
     const deniedComp = createUC01ProductionAssessor({
       binding,
       catalogDigest: sha256Text(JSON.stringify(CATALOG)),
@@ -493,7 +493,6 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       excerptStore,
       verifySnapshot: async () => true,
       snapshotManifest: new Map(),
-      policyOptions: { allow: () => ({ ok: false, status: 'denied', reasonCode: 'policy-denied' }) },
       modelAdapter: trustedModel,
     });
     assert.equal(deniedComp.status, 'ready');
@@ -519,7 +518,7 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       });
       assert.equal(compOut.status, 'denied');
       if (compOut.status === 'denied') {
-        assert.equal(compOut.reasonCode, 'policy-denied');
+        assert.equal(compOut.reasonCode, 'policy-unavailable');
       }
     }
     let allowCalled = false;

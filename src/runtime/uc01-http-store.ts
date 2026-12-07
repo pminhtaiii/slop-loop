@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { ServiceResult } from './evaluation-service-types.ts';
 import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
 import { sha256Text, type Catalog, type Invocation, type Outcome } from '../uc01/contracts.ts';
 import type { UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
@@ -21,7 +22,7 @@ export interface TriageSessionRecord {
   readonly catalog: Catalog;
   readonly invocation: Invocation;
   outcome: Outcome;
-  readonly answers: { questionId: string; text: string }[];
+  readonly answers: { questionId: string; text: string; questionText?: string | undefined; assessmentId?: string | undefined }[];
   readonly lastOperationFingerprint?: string | undefined;
   readonly replayResults?: Readonly<Record<string, { readonly fingerprint: string; readonly result: unknown }>> | undefined;
 }
@@ -64,26 +65,96 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function buildPriorAnswerEvidence(issueId: string, answers: readonly TriageSessionRecord['answers'][number][]): readonly { id: string; sourceRef: string; content: string; digest: string }[] {
+  return answers.map((a, idx) => {
+    const qLabel = a.questionText ? `${a.questionId} (${a.questionText})` : a.questionId;
+    const aScope = a.assessmentId ? `[${a.assessmentId}] ` : '';
+    const content = `${aScope}Prior answer to ${qLabel}: ${a.text}`;
+    return {
+      id: `prior-ans-${idx + 1}`,
+      sourceRef: `${issueId}:${a.assessmentId ?? 'v0'}:${a.questionId}`,
+      content,
+      digest: sha256Text(content),
+    };
+  });
+}
+
+export function acceptAssessedOutcome(
+  rawOutcome: Outcome | { error: string },
+  key: string,
+  fingerprint: string,
+  triageId: string,
+  expectedVersion: number,
+  saveIdempotency: (key: string, entry: IdempotencyEntry) => void,
+): { ok: true; outcome: Extract<Outcome, { status: 'assessed' | 'needs-info' }> } | { ok: false; result: ServiceResult<unknown> } {
+  if ('error' in rawOutcome) {
+    saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
+    return { ok: false, result: { ok: false, status: 'blocked', reasonCode: rawOutcome.error } };
+  }
+  if (rawOutcome.status !== 'assessed' && rawOutcome.status !== 'needs-info') {
+    if (
+      rawOutcome.status === 'denied' ||
+      rawOutcome.status === 'invalid-input' ||
+      rawOutcome.status === 'pending-approval' ||
+      (rawOutcome.status === 'conflict' && rawOutcome.reasonCode === 'stale-snapshot')
+    ) {
+      saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
+    }
+    const status = rawOutcome.status === 'invalid-input' ? 'invalid-input' : rawOutcome.status === 'conflict' ? 'conflict' : 'blocked';
+    const reasonCode = rawOutcome.reasonCode === 'stale-snapshot' ? 'STALE_SNAPSHOT' : (rawOutcome.reasonCode ?? rawOutcome.status.toUpperCase());
+    return { ok: false, result: { ok: false, status, reasonCode } };
+  }
+  return { ok: true, outcome: rawOutcome };
+}
+
 export interface Uc01HttpStore {
   readonly loadSession: (triageId: string) => TriageSessionRecord | undefined;
   readonly saveSession: (rec: TriageSessionRecord) => void;
   readonly loadIdempotency: (key: string) => IdempotencyEntry | undefined;
   readonly saveIdempotency: (key: string, entry: IdempotencyEntry) => void;
   readonly recoverCommittedReplay: (key: string, cached: IdempotencyEntry) => unknown;
+  readonly withSessionLock: <T>(triageId: string, fn: () => Promise<T>) => Promise<T>;
 }
 
 export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
-  const sessions = new Map<string, TriageSessionRecord>();
-  const idempotency = new Map<string, IdempotencyEntry>();
   const sessionsDir = join(storeRoot, 'uc01-sessions');
   const idempotencyDir = join(storeRoot, 'uc01-idempotency');
 
+  const fsyncDirBestEffort = (dir: string): void => {
+    let dirFd: number | undefined;
+    try {
+      dirFd = openSync(dir, 'r');
+      fsyncSync(dirFd);
+    } catch {
+      // Directory fsync is unsupported on some platforms/filesystems (e.g. Windows EPERM/EISDIR).
+    } finally {
+      if (dirFd !== undefined) {
+        try {
+          closeSync(dirFd);
+        } catch {
+          // Ignore close error on best-effort directory sync.
+        }
+      }
+    }
+  };
+
   const atomicWriteJson = (dir: string, file: string, data: unknown): void => {
+    const dirCreated = !existsSync(dir);
     mkdirSync(dir, { recursive: true });
     const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
     try {
-      writeFileSync(tmp, JSON.stringify(data), 'utf8');
+      const fd = openSync(tmp, 'w');
+      try {
+        writeFileSync(fd, JSON.stringify(data), 'utf8');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmp, file);
+      fsyncDirBestEffort(dir);
+      if (dirCreated) {
+        fsyncDirBestEffort(dirname(dir));
+      }
     } catch (err) {
       if (existsSync(tmp)) {
         try {
@@ -100,8 +171,6 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
   const idempotencyPath = (key: string): string => join(idempotencyDir, `${sha256Text(key)}.json`);
 
   const loadSession = (triageId: string): TriageSessionRecord | undefined => {
-    const cached = sessions.get(triageId);
-    if (cached) return cached;
     const file = sessionPath(triageId);
     if (!existsSync(file)) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -124,19 +193,14 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     ) {
       throw new Error(`Corrupt triage session record: ${triageId}`);
     }
-    const rec = parsed as unknown as TriageSessionRecord;
-    sessions.set(triageId, rec);
-    return rec;
+    return parsed as unknown as TriageSessionRecord;
   };
 
   const saveSession = (rec: TriageSessionRecord): void => {
     atomicWriteJson(sessionsDir, sessionPath(rec.triageId), rec);
-    sessions.set(rec.triageId, rec);
   };
 
   const loadIdempotency = (key: string): IdempotencyEntry | undefined => {
-    const cached = idempotency.get(key);
-    if (cached) return cached;
     const file = idempotencyPath(key);
     if (!existsSync(file)) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -144,15 +208,13 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
       throw new Error('Corrupt idempotency receipt');
     }
     if (!('state' in parsed) && 'result' in parsed) {
-      const legacyEntry: IdempotencyEntry = {
+      return {
         state: 'committed',
         fingerprint: parsed['fingerprint'],
         triageId: typeof parsed['triageId'] === 'string' ? parsed['triageId'] : '',
         expectedVersion: typeof parsed['expectedVersion'] === 'number' ? parsed['expectedVersion'] : 0,
         result: parsed['result'],
       };
-      idempotency.set(key, legacyEntry);
-      return legacyEntry;
     }
     if (
       typeof parsed['triageId'] !== 'string' ||
@@ -161,14 +223,35 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     ) {
       throw new Error('Corrupt idempotency receipt');
     }
-    const entry = parsed as unknown as IdempotencyEntry;
-    idempotency.set(key, entry);
-    return entry;
+    return parsed as unknown as IdempotencyEntry;
   };
 
   const saveIdempotency = (key: string, entry: IdempotencyEntry): void => {
     atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
-    idempotency.set(key, entry);
+  };
+
+  const withSessionLock = async <T>(triageId: string, fn: () => Promise<T>): Promise<T> => {
+    mkdirSync(sessionsDir, { recursive: true });
+    const lockFile = `${sessionPath(triageId)}.lock`;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      try {
+        const fd = openSync(lockFile, 'wx');
+        closeSync(fd);
+        try {
+          return await fn();
+        } finally {
+          if (existsSync(lockFile)) {
+            unlinkSync(lockFile);
+          }
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw err;
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+    throw new Error(`Timed out acquiring session lock for ${triageId}`);
   };
 
   const tryRepairIdempotency = (key: string, entry: IdempotencyEntry): void => {
@@ -208,5 +291,5 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     return recovered;
   };
 
-  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay };
+  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock };
 }

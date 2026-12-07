@@ -19,6 +19,8 @@ import type { ConsoleUc01Port } from './console-server.ts';
 import type { ServiceResult } from './evaluation-service-types.ts';
 import { dispatchConsoleUc01Route } from './uc01-http-routes.ts';
 import {
+  acceptAssessedOutcome,
+  buildPriorAnswerEvidence,
   captureRepositorySnapshot,
   createUc01HttpStore,
   DEFAULT_UC01_CATALOG as DEFAULT_CATALOG,
@@ -39,7 +41,7 @@ export { dispatchConsoleUc01Route, type Uc01HttpServiceOptions };
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleUc01Port {
-  const { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay } = createUc01HttpStore(options.storeRoot);
+  const { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock } = createUc01HttpStore(options.storeRoot);
   const now = options.now ?? Date.now;
   const configuredRepoId = options.repositoryId ?? 'repo-1';
 
@@ -175,28 +177,6 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
     return composed.assessor.assessIssue(invocation, context);
   };
 
-  const acceptAssessedOutcome = (
-    rawOutcome: Outcome | { error: string },
-    key: string,
-    fingerprint: string,
-    triageId: string,
-    expectedVersion: number,
-  ): { ok: true; outcome: Extract<Outcome, { status: 'assessed' | 'needs-info' }> } | { ok: false; result: ServiceResult<unknown> } => {
-    if ('error' in rawOutcome) {
-      saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
-      return { ok: false, result: { ok: false, status: 'blocked', reasonCode: rawOutcome.error } };
-    }
-    if (rawOutcome.status !== 'assessed' && rawOutcome.status !== 'needs-info') {
-      if (rawOutcome.status === 'denied' || rawOutcome.status === 'invalid-input' || (rawOutcome.status === 'conflict' && rawOutcome.reasonCode === 'stale-snapshot')) {
-        saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
-      }
-      const status = rawOutcome.status === 'invalid-input' ? 'invalid-input' : rawOutcome.status === 'conflict' ? 'conflict' : 'blocked';
-      const reasonCode = rawOutcome.reasonCode === 'stale-snapshot' ? 'STALE_SNAPSHOT' : (rawOutcome.reasonCode ?? rawOutcome.status.toUpperCase());
-      return { ok: false, result: { ok: false, status, reasonCode } };
-    }
-    return { ok: true, outcome: rawOutcome };
-  };
-
   const checkIdempotencyReplay = (key: string, fingerprint: string): ServiceResult<unknown> | undefined => {
     const cached = loadIdempotency(key);
     if (!cached) return undefined;
@@ -213,9 +193,9 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       if (!isPlainObject(input)) return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
       const key = typeof input['idempotencyKey'] === 'string' && input['idempotencyKey'].trim() ? input['idempotencyKey'].trim() : undefined;
       const rawIssue = isPlainObject(input['issue']) ? input['issue'] : undefined;
-      const title = rawIssue && typeof rawIssue['title'] === 'string' ? rawIssue['title'].trim() : '';
-      const body = rawIssue && typeof rawIssue['body'] === 'string' ? rawIssue['body'].trim() : '';
-      if (!key || !title || !body) {
+      const title = rawIssue && typeof rawIssue['title'] === 'string' ? rawIssue['title'] : '';
+      const body = rawIssue && typeof rawIssue['body'] === 'string' ? rawIssue['body'] : '';
+      if (!key || !title.trim() || !body.trim()) {
         return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
       }
 
@@ -296,7 +276,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         continuationRef: undefined,
       };
 
-      const accepted = acceptAssessedOutcome(await runAssessment(invocation, repositoryId, snapshot, catalog, resolvedModel), key, fingerprint, triageId, 0);
+      const accepted = acceptAssessedOutcome(await runAssessment(invocation, repositoryId, snapshot, catalog, resolvedModel), key, fingerprint, triageId, 0, saveIdempotency);
       if (!accepted.ok) return accepted.result;
       const outcome = accepted.outcome;
 
@@ -365,93 +345,101 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       const replay = checkIdempotencyReplay(key, fingerprint);
       if (replay) return replay;
 
-      const rec = loadSession(id);
-      if (!rec) return { ok: false, status: 'not-found', reasonCode: 'UNKNOWN_TRIAGE' };
-      if (rec.version !== expectedVersion) return { ok: false, status: 'conflict', reasonCode: 'STALE_VERSION' };
-      if (rec.outcome.status !== 'needs-info') return { ok: false, status: 'conflict', reasonCode: 'NOT_WAITING_FOR_ANSWERS' };
-      let snapshot: CapturedRepositorySnapshot;
-      try {
-        snapshot = await captureRepositorySnapshot(options.repoRoot, options.storeRoot);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (err instanceof SnapshotLimitError || err instanceof SnapshotDriftError || code === 'ENOENT') {
+      return withSessionLock(id, async () => {
+        const replayAfterLock = checkIdempotencyReplay(key, fingerprint);
+        if (replayAfterLock) return replayAfterLock;
+        const rec = loadSession(id);
+        if (!rec) return { ok: false, status: 'not-found', reasonCode: 'UNKNOWN_TRIAGE' };
+        if (rec.version !== expectedVersion) return { ok: false, status: 'conflict', reasonCode: 'STALE_VERSION' };
+        if (rec.outcome.status !== 'needs-info') return { ok: false, status: 'conflict', reasonCode: 'NOT_WAITING_FOR_ANSWERS' };
+        let snapshot: CapturedRepositorySnapshot;
+        try {
+          snapshot = await captureRepositorySnapshot(options.repoRoot, options.storeRoot);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (err instanceof SnapshotLimitError || err instanceof SnapshotDriftError || code === 'ENOENT') {
+            return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
+          }
+          throw err;
+        }
+        if (snapshot.digest !== rec.snapshotDigest) {
           return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
         }
-        throw err;
-      }
-      if (snapshot.digest !== rec.snapshotDigest) {
-        return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
-      }
 
-      const resolvedModel = resolveModelAdapter();
-      if (!resolvedModel) return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
+        const resolvedModel = resolveModelAdapter();
+        if (!resolvedModel) return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
 
-      const priorQuestions = rec.outcome.assessment.questions;
-      const mappedAnswers = answers.map((text, idx) => ({
-        questionId: requestedQuestionId ?? priorQuestions[idx]?.id ?? `q-${idx + 1}`,
-        text,
-      }));
-      const nextAnswers = [...rec.answers, ...mappedAnswers];
-      const priorAnswerEvidence = rec.answers.map((a, idx) => {
-        const content = `Prior answer to ${a.questionId}: ${a.text}`;
-        return {
-          id: `prior-ans-${idx + 1}`,
-          sourceRef: `${rec.invocation.issue.id}:${a.questionId}`,
-          content,
-          digest: sha256Text(content),
+        const priorQuestions = rec.outcome.assessment.questions;
+        const currentAssessmentId = rec.outcome.assessment.assessmentId;
+        const mappedAnswers = answers.map((text, idx) => {
+          const questionId = requestedQuestionId ?? priorQuestions[idx]?.id ?? `q-${idx + 1}`;
+          const matchedQuestion = priorQuestions.find(q => q.id === questionId);
+          return {
+            questionId,
+            text,
+            questionText: matchedQuestion?.text,
+            assessmentId: currentAssessmentId,
+          };
+        });
+        const nextAnswers = [...rec.answers, ...mappedAnswers];
+        const priorAnswerEvidence = buildPriorAnswerEvidence(rec.invocation.issue.id, rec.answers);
+        const attemptId = randomUUID().slice(0, 8);
+        saveIdempotency(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
+
+        const nextInvocation: Invocation = {
+          ...rec.invocation,
+          runId: `${rec.triageId}-run-${rec.version + 1}-${attemptId}`,
+          invocationId: `${rec.triageId}-inv-${rec.version + 1}-${attemptId}`,
+          continuationRef: rec.outcome.continuationRef,
+          suppliedEvidence: [...rec.invocation.suppliedEvidence, ...priorAnswerEvidence],
+          answers: mappedAnswers.map(a => ({ questionId: a.questionId, text: a.text })),
         };
+        const continuation: Continuation = {
+          taskId: rec.invocation.taskId,
+          issueId: rec.invocation.issue.id,
+          reportDigest: rec.invocation.issue.reportDigest,
+          repositoryId: rec.repositoryId,
+          repositorySnapshotDigest: rec.snapshotDigest,
+          configId: 'uc01-console-config',
+          configVersion: '1',
+          priorAssessmentId: currentAssessmentId,
+          questions: rec.outcome.assessment.questions,
+        };
+
+        const accepted = acceptAssessedOutcome(
+          await runAssessment(nextInvocation, rec.repositoryId, snapshot, rec.catalog, resolvedModel, continuation),
+          key,
+          fingerprint,
+          rec.triageId,
+          expectedVersion,
+          saveIdempotency,
+        );
+        if (!accepted.ok) return accepted.result;
+        const outcome = accepted.outcome;
+
+        const latestBeforeSave = loadSession(id);
+        if (!latestBeforeSave || latestBeforeSave.version !== expectedVersion) {
+          return { ok: false, status: 'conflict', reasonCode: 'STALE_VERSION' };
+        }
+        const response = {
+          triageId: rec.triageId,
+          version: rec.version + 1,
+          status: outcome.status,
+          outcome,
+          ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
+        };
+        const updated: TriageSessionRecord = {
+          ...rec,
+          version: rec.version + 1,
+          outcome,
+          answers: nextAnswers,
+          lastOperationFingerprint: fingerprint,
+          replayResults: { ...rec.replayResults, [key]: { fingerprint, result: response } },
+        };
+        saveSession(updated);
+        saveIdempotency(key, { state: 'committed', fingerprint, triageId: updated.triageId, expectedVersion, result: response });
+        return { ok: true, value: response };
       });
-      const attemptId = randomUUID().slice(0, 8);
-      saveIdempotency(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
-
-      const nextInvocation: Invocation = {
-        ...rec.invocation,
-        runId: `${rec.triageId}-run-${rec.version + 1}-${attemptId}`,
-        invocationId: `${rec.triageId}-inv-${rec.version + 1}-${attemptId}`,
-        continuationRef: rec.outcome.continuationRef,
-        suppliedEvidence: [...rec.invocation.suppliedEvidence, ...priorAnswerEvidence],
-        answers: mappedAnswers,
-      };
-      const continuation: Continuation = {
-        taskId: rec.invocation.taskId,
-        issueId: rec.invocation.issue.id,
-        reportDigest: rec.invocation.issue.reportDigest,
-        repositoryId: rec.repositoryId,
-        repositorySnapshotDigest: rec.snapshotDigest,
-        configId: 'uc01-console-config',
-        configVersion: '1',
-        priorAssessmentId: rec.outcome.assessment.assessmentId,
-        questions: rec.outcome.assessment.questions,
-      };
-
-      const accepted = acceptAssessedOutcome(
-        await runAssessment(nextInvocation, rec.repositoryId, snapshot, rec.catalog, resolvedModel, continuation),
-        key,
-        fingerprint,
-        rec.triageId,
-        expectedVersion,
-      );
-      if (!accepted.ok) return accepted.result;
-      const outcome = accepted.outcome;
-
-      const response = {
-        triageId: rec.triageId,
-        version: rec.version + 1,
-        status: outcome.status,
-        outcome,
-        ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
-      };
-      const updated: TriageSessionRecord = {
-        ...rec,
-        version: rec.version + 1,
-        outcome,
-        answers: nextAnswers,
-        lastOperationFingerprint: fingerprint,
-        replayResults: { ...rec.replayResults, [key]: { fingerprint, result: response } },
-      };
-      saveSession(updated);
-      saveIdempotency(key, { state: 'committed', fingerprint, triageId: updated.triageId, expectedVersion, result: response });
-      return { ok: true, value: response };
     },
   };
 }

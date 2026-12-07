@@ -7,11 +7,7 @@ import { BudgetTracker } from '../persistence/accounting.ts';
 import { UC01AccountingAdapter } from '../persistence/adapters/uc01-adapter.ts';
 import { atomicWrite, DurableStore } from '../persistence/store.ts';
 import type { AssessmentPorts, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
-import { composeIssueAssessor, COMPOSITION_VERSION, type AdapterDelivery, type CompositionResult } from './compose.ts';
-import { sha256Text, type Assessment, type Limits, type Usage } from './contracts.ts';
-import type { Pricing, ProductionBinding, ProductionProfile } from './production-profile.ts';
-import { createUC01RealRepositoryAdapter } from './real-repository.ts';
-import { getTrustedUC01ModelDelivery } from './real-model.ts';
+import type { Assessment, Usage } from './contracts.ts';
 
 export { buildUC01IntakeEvidence, createUC01RealRepositoryAdapter, type UC01RealRepositoryOptions } from './real-repository.ts';
 export { createUC01RealModelAdapter, getTrustedUC01ModelDelivery, resolveUC01ProviderFromEnv, type UC01RealModelOptions } from './real-model.ts';
@@ -33,8 +29,16 @@ export interface UC01PolicyGuardOptions {
   readonly verifySnapshot?: (() => Promise<boolean>) | undefined;
 }
 
+const TRUSTED_POLICY_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'guard'>, { readonly guard: AssessmentPorts['guard'] }>();
+const TRUSTED_ACCOUNTING_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'reserve' | 'settle'>, { readonly reserve: AssessmentPorts['reserve']; readonly settle: AssessmentPorts['settle'] }>();
+const TRUSTED_CONT_DELIVERIES = new WeakMap<
+  Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'>,
+  { readonly bindContinuation: AssessmentPorts['bindContinuation']; readonly resolveContinuation: AssessmentPorts['resolveContinuation'] }
+>();
+const TRUSTED_TELEMETRY_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'emitSafeEvent'>, { readonly emitSafeEvent: AssessmentPorts['emitSafeEvent'] }>();
+
 export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {}): Pick<AssessmentPorts, 'guard'> {
-  return {
+  const adapter: Pick<AssessmentPorts, 'guard'> = Object.freeze({
     async guard(context, action): Promise<unknown> {
       if (isProtectedPayload(context) || isProtectedPayload(action)) {
         return { kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'uc05-policy' };
@@ -56,7 +60,11 @@ export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {
         contextDigest: computeCanonicalSha256(context).slice(7),
       };
     },
-  };
+  });
+  if (!options.allow) {
+    TRUSTED_POLICY_DELIVERIES.set(adapter, { guard: adapter.guard });
+  }
+  return adapter;
 }
 
 interface PersistedReservationRecord {
@@ -76,11 +84,13 @@ export interface UC01DurableAccountingOptions {
 
 export function createUC01DurableAccountingAdapter(options: UC01DurableAccountingOptions): Pick<AssessmentPorts, 'reserve' | 'settle'> {
   const store = new DurableStore(options.storeRoot);
-  const tracker = new BudgetTracker([
-    { scope: 'task', kind: 'tokens', limit: options.maxTokensPerTask ?? 500_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
-    { scope: 'task', kind: 'cost', limit: options.maxCostPerTask ?? 1_000_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
-  ]);
-  const adapter = new UC01AccountingAdapter(tracker, store, options.storeRoot);
+  const createFreshAccountingAdapter = (): UC01AccountingAdapter => {
+    const tracker = new BudgetTracker([
+      { scope: 'task', kind: 'tokens', limit: options.maxTokensPerTask ?? 500_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
+      { scope: 'task', kind: 'cost', limit: options.maxCostPerTask ?? 1_000_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
+    ]);
+    return new UC01AccountingAdapter(tracker, store, options.storeRoot);
+  };
   const now = options.now ?? Date.now;
   const receiptsDir = join(options.storeRoot, 'uc01-accounting');
 
@@ -89,10 +99,44 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
     return join(receiptsDir, `${digest}.json`);
   };
 
-  const loadReceipt = (reservationRef: string): PersistedReservationRecord | undefined => {
+  type LoadedReceipt = { kind: 'missing' } | { kind: 'malformed' } | { kind: 'ok'; receipt: PersistedReservationRecord };
+
+  const loadReceipt = (reservationRef: string): LoadedReceipt => {
     const file = receiptPath(reservationRef);
-    if (!existsSync(file)) return undefined;
-    return JSON.parse(readFileSync(file, 'utf8')) as PersistedReservationRecord;
+    if (!existsSync(file)) return { kind: 'missing' };
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      return { kind: 'malformed' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { kind: 'malformed' };
+    }
+    const rec = parsed as Record<string, unknown>;
+    const ceiling = rec['ceiling'];
+    if (
+      typeof rec['reservationRef'] !== 'string' ||
+      typeof rec['requestId'] !== 'string' ||
+      typeof rec['contextDigest'] !== 'string' ||
+      (rec['state'] !== 'pending' && rec['state'] !== 'reserved' && rec['state'] !== 'settling' && rec['state'] !== 'closed' && rec['state'] !== 'failed') ||
+      !ceiling ||
+      typeof ceiling !== 'object' ||
+      Array.isArray(ceiling)
+    ) {
+      return { kind: 'malformed' };
+    }
+    const c = ceiling as Record<string, unknown>;
+    if (
+      typeof c['inputTokens'] !== 'number' ||
+      typeof c['outputTokens'] !== 'number' ||
+      typeof c['totalTokens'] !== 'number' ||
+      typeof c['costUnits'] !== 'number' ||
+      typeof c['pricingId'] !== 'string'
+    ) {
+      return { kind: 'malformed' };
+    }
+    return { kind: 'ok', receipt: rec as unknown as PersistedReservationRecord };
   };
 
   const saveReceipt = async (rec: PersistedReservationRecord): Promise<void> => {
@@ -116,7 +160,7 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
     return !Number.isSafeInteger(current) || current < 0 || deadlineEpochMs <= current;
   };
 
-  return {
+  const acctAdapter: Pick<AssessmentPorts, 'reserve' | 'settle'> = Object.freeze({
     async reserve(context, admission, ceiling): Promise<unknown> {
       if (isDeadlineExceeded(context.deadlineEpochMs)) {
         return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
@@ -127,7 +171,11 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
       }
       const safeCtx = safeTaskContext(context);
       return store.withLockRetry(`uc01-acct-${safeCtx.taskId}`, async () => {
-        const existingReceipt = loadReceipt(context.requestId);
+        const loaded = loadReceipt(context.requestId);
+        if (loaded.kind === 'malformed') {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
+        }
+        const existingReceipt = loaded.kind === 'ok' ? loaded.receipt : undefined;
         const openInJournal = await hasOpenJournalReservation(safeCtx.taskId, context.requestId);
         if (openInJournal) {
           if (
@@ -172,7 +220,7 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
           });
           return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
         }
-        const res = await adapter.reserve(safeCtx, ceiling);
+        const res = await createFreshAccountingAdapter().reserve(safeCtx, ceiling);
         if (!res.ok) {
           await saveReceipt({
             reservationRef: context.requestId,
@@ -204,8 +252,12 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
       const contextDigest = computeCanonicalSha256(context).slice(7);
       const safeCtx = safeTaskContext(context);
       return store.withLockRetry(`uc01-acct-${safeCtx.taskId}`, async () => {
-        const receipt = loadReceipt(reservationRef);
-        if (!receipt || receipt.state === 'closed' || receipt.state === 'failed' || receipt.requestId !== context.requestId || receipt.contextDigest !== contextDigest) {
+        const loaded = loadReceipt(reservationRef);
+        if (loaded.kind !== 'ok') {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
+        }
+        const receipt = loaded.receipt;
+        if (receipt.state === 'closed' || receipt.state === 'failed' || receipt.requestId !== context.requestId || receipt.contextDigest !== contextDigest) {
           return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
         }
         if (receipt.state === 'pending' || receipt.state === 'settling') {
@@ -235,7 +287,7 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
           : usage;
         await saveReceipt({ ...receipt, state: 'settling' });
         try {
-          const settled = await adapter.settle(safeCtx, reservationRef, charge);
+          const settled = await createFreshAccountingAdapter().settle(safeCtx, reservationRef, charge);
           if (settled.kind !== 'settled' || settled.accountingRef !== context.accountingRef) {
             return { kind: 'failure', status: 'uncertain', reasonCode: 'settlement-uncertain', eventRef: 'uc04-accounting' };
           }
@@ -249,17 +301,18 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
         }
       });
     },
-  };
+  });
+  TRUSTED_ACCOUNTING_DELIVERIES.set(acctAdapter, { reserve: acctAdapter.reserve, settle: acctAdapter.settle });
+  return acctAdapter;
 }
 
 export function createUC01DurableContinuationAdapter(storeRoot: string): Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'> {
   const dir = join(storeRoot, 'uc01-continuations');
   const fileFor = (ref: string): string => join(dir, `${createHash('sha256').update(ref).digest('hex')}.json`);
 
-  return {
+  const contAdapter: Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'> = Object.freeze({
     async bindContinuation(context, assessment: Assessment): Promise<unknown> {
       mkdirSync(dir, { recursive: true });
-      const continuationRef = `uc01-cont-${context.taskId}-${sha256Text(JSON.stringify({ runId: context.runId, q: assessment.questions.map(q => q.id) })).slice(0, 12)}`;
       const continuation = {
         taskId: context.taskId,
         issueId: assessment.issueId,
@@ -271,7 +324,18 @@ export function createUC01DurableContinuationAdapter(storeRoot: string): Pick<As
         priorAssessmentId: assessment.assessmentId,
         questions: assessment.questions,
       };
-      await atomicWrite(fileFor(continuationRef), JSON.stringify(continuation));
+      const recordDigest = computeCanonicalSha256(continuation).slice(7);
+      const continuationRef = `uc01-cont-${context.taskId}-${recordDigest.slice(0, 12)}`;
+      const file = fileFor(continuationRef);
+      const encoded = JSON.stringify(continuation);
+      if (existsSync(file)) {
+        const existingRaw = readFileSync(file, 'utf8');
+        if (existingRaw !== encoded) {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'continuation-binding', eventRef: 'uc04-continuation' };
+        }
+        return { kind: 'bound', continuationRef };
+      }
+      await atomicWrite(file, encoded);
       return { kind: 'bound', continuationRef };
     },
 
@@ -283,161 +347,43 @@ export function createUC01DurableContinuationAdapter(storeRoot: string): Pick<As
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
       return { kind: 'resolved', continuation: parsed };
     },
-  };
+  });
+  TRUSTED_CONT_DELIVERIES.set(contAdapter, {
+    bindContinuation: contAdapter.bindContinuation,
+    resolveContinuation: contAdapter.resolveContinuation,
+  });
+  return contAdapter;
 }
 
 export function createUC01SafeTelemetryAdapter(sink?: (event: SafeEvent) => void): Pick<AssessmentPorts, 'emitSafeEvent'> {
-  return {
+  const telAdapter: Pick<AssessmentPorts, 'emitSafeEvent'> = Object.freeze({
     async emitSafeEvent(event: SafeEvent): Promise<unknown> {
       if (!isProtectedPayload(event)) {
         sink?.(event);
       }
       return { eventRef: event.eventId };
     },
-  };
-}
-
-export interface UC01ProductionAssessorOptions {
-  readonly binding: ProductionBinding;
-  readonly catalogDigest: string;
-  readonly limits: Limits;
-  readonly pricing: Pricing;
-  readonly ceiling: ReserveCeiling;
-  readonly repoRoot: string;
-  readonly storeRoot: string;
-  readonly modelAdapter: Pick<AssessmentPorts, 'proposeAssessment'>;
-  readonly policyOptions?: UC01PolicyGuardOptions | undefined;
-  readonly telemetrySink?: ((event: SafeEvent) => void) | undefined;
-  readonly excerptStore?: Map<string, string> | undefined;
-  readonly verifySnapshot?: (() => Promise<boolean>) | undefined;
-  readonly snapshotManifest?: ReadonlyMap<string, string> | undefined;
-  readonly snapshotHasOmittedFiles?: boolean | undefined;
-  readonly snapshotOmittedFiles?: ReadonlySet<string> | undefined;
-  readonly now?: (() => number) | undefined;
-}
-
-export function createUC01ProductionAssessor(options: UC01ProductionAssessorOptions): CompositionResult {
-  const profile: ProductionProfile = {
-    profileId: 'uc01-production-v1',
-    binding: options.binding,
-    catalogDigest: options.catalogDigest,
-    limits: options.limits,
-    pricing: options.pricing,
-  };
-  const effectiveVerifySnapshot = options.verifySnapshot ?? options.policyOptions?.verifySnapshot;
-  const policy = createUC01PolicyGuardAdapter(
-    options.policyOptions
-      ? { ...options.policyOptions, ...(effectiveVerifySnapshot === undefined ? {} : { verifySnapshot: effectiveVerifySnapshot }) }
-      : effectiveVerifySnapshot === undefined
-        ? undefined
-        : { verifySnapshot: effectiveVerifySnapshot },
-  );
-  const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now: options.now });
-  const repository = createUC01RealRepositoryAdapter({
-    repoRoot: options.repoRoot,
-    repositoryId: options.binding.repositoryId,
-    snapshotDigest: options.binding.repositorySnapshotDigest,
-    excerptStore: options.excerptStore,
-    verifySnapshot: effectiveVerifySnapshot,
-    snapshotManifest: options.snapshotManifest,
-    snapshotHasOmittedFiles: options.snapshotHasOmittedFiles,
-    snapshotOmittedFiles: options.snapshotOmittedFiles,
   });
-  const continuation = createUC01DurableContinuationAdapter(options.storeRoot);
-  const telemetry = createUC01SafeTelemetryAdapter(options.telemetrySink);
+  TRUSTED_TELEMETRY_DELIVERIES.set(telAdapter, { emitSafeEvent: telAdapter.emitSafeEvent });
+  return telAdapter;
+}
 
-  const modelDelivery = getTrustedUC01ModelDelivery(options.modelAdapter);
-  const hasVerifiedSnapshot = Boolean(effectiveVerifySnapshot && options.snapshotManifest);
+export { createUC01ProductionAssessor, type UC01ProductionAssessorOptions } from './real-production.ts';
 
-  const registry: readonly AdapterDelivery[] = [
-    {
-      id: 'uc05-policy-real',
-      component: 'policy',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
-      capabilities: ['bound-action-policy', 'current-snapshot', 'cumulative-operation-limits'],
-      evidenceRef: 'uc05-policy-v02',
-      adapter: policy,
-    },
-    {
-      id: 'uc04-accounting-real',
-      component: 'accounting',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
-      capabilities: ['durable-task-run-reservation', 'uncertain-ceiling-retained', 'restart-reconciliation'],
-      evidenceRef: 'uc04-durable-accounting',
-      adapter: accounting,
-    },
-    {
-      id: 'uc01-model-real',
-      component: 'model',
-      contractVersion: 'uc01-consumer-v1',
-      revision: modelDelivery?.revision ?? UC01_DEFAULT_REVISION,
-      provenance: modelDelivery?.provenance ?? 'mock',
-      capabilities: ['triage-role', 'bounded-provider-dispatch', 'usage-and-pricing'],
-      evidenceRef: modelDelivery?.evidenceRef ?? 'unregistered-model-adapter',
-      adapter: options.modelAdapter,
-    },
-    {
-      id: 'foundation-repo-real',
-      component: 'repository',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: hasVerifiedSnapshot ? 'real' : 'mock',
-      capabilities: ['guarded-read-search', 'verified-locators', 'protected-content'],
-      evidenceRef: hasVerifiedSnapshot ? 'foundation-guarded-read' : 'unverified-repository-snapshot',
-      adapter: repository,
-    },
-    {
-      id: 'uc04-continuation-real',
-      component: 'continuation',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
-      capabilities: ['durable-immutable-binding'],
-      evidenceRef: 'uc04-durable-continuation',
-      adapter: continuation,
-    },
-    {
-      id: 'foundation-telemetry-real',
-      component: 'telemetry',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
-      capabilities: ['sanitized-events'],
-      evidenceRef: 'foundation-safe-telemetry',
-      adapter: telemetry,
-    },
-    {
-      id: 'uc01-excerpts-real',
-      component: 'excerpts',
-      contractVersion: 'uc01-consumer-v1',
-      revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
-      capabilities: ['digest-bound-excerpts'],
-      evidenceRef: 'uc01-excerpt-admission',
-      adapter: repository,
-    },
-  ];
+export function isTrustedUC01PolicyAdapter(adapter: Pick<AssessmentPorts, 'guard'>): boolean {
+  return TRUSTED_POLICY_DELIVERIES.get(adapter)?.guard === adapter.guard && Object.isFrozen(adapter);
+}
 
-  return composeIssueAssessor(
-    {
-      version: COMPOSITION_VERSION,
-      selected: {
-        policy: 'uc05-policy-real',
-        accounting: 'uc04-accounting-real',
-        model: 'uc01-model-real',
-        repository: 'foundation-repo-real',
-        continuation: 'uc04-continuation-real',
-        telemetry: 'foundation-telemetry-real',
-        excerpts: 'uc01-excerpts-real',
-      },
-      profile,
-      ceiling: options.ceiling,
-    },
-    registry,
-    options.now,
-  );
+export function isTrustedUC01AccountingAdapter(adapter: Pick<AssessmentPorts, 'reserve' | 'settle'>): boolean {
+  const entry = TRUSTED_ACCOUNTING_DELIVERIES.get(adapter);
+  return Boolean(entry && entry.reserve === adapter.reserve && entry.settle === adapter.settle && Object.isFrozen(adapter));
+}
+
+export function isTrustedUC01ContinuationAdapter(adapter: Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'>): boolean {
+  const entry = TRUSTED_CONT_DELIVERIES.get(adapter);
+  return Boolean(entry && entry.bindContinuation === adapter.bindContinuation && entry.resolveContinuation === adapter.resolveContinuation && Object.isFrozen(adapter));
+}
+
+export function isTrustedUC01TelemetryAdapter(adapter: Pick<AssessmentPorts, 'emitSafeEvent'>): boolean {
+  return TRUSTED_TELEMETRY_DELIVERIES.get(adapter)?.emitSafeEvent === adapter.emitSafeEvent && Object.isFrozen(adapter);
 }

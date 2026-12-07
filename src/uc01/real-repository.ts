@@ -146,8 +146,16 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
     explicitFileDigest?: string,
     targetExcerptStore: Map<string, string> = excerptStore,
   ): unknown => {
-    const truncated = Buffer.byteLength(rawText, 'utf8') > maxBytes;
-    const boundedExcerpt = truncated ? Buffer.from(rawText, 'utf8').subarray(0, maxBytes).toString('utf8') : rawText;
+    const rawBuf = Buffer.from(rawText, 'utf8');
+    const truncated = rawBuf.byteLength > maxBytes;
+    let cutBytes = maxBytes;
+    while (truncated && cutBytes > 0 && ((rawBuf[cutBytes] ?? 0) & 0xc0) === 0x80) {
+      cutBytes -= 1;
+    }
+    const boundedExcerpt = truncated ? rawBuf.subarray(0, cutBytes).toString('utf8') : rawText;
+    if (!boundedExcerpt.trim()) {
+      return { kind: 'failure', status: 'denied', reasonCode: 'empty-excerpt', eventRef: 'foundation-read' };
+    }
     if (isProtectedPayload(boundedExcerpt)) {
       return { kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'foundation-read' };
     }
@@ -288,12 +296,33 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
           truncated = true;
           break;
         }
-        const startLine = Math.max(1, idx - 1);
-        const endLine = Math.min(lines.length, idx + 3);
+        const windowLines: number[] = [idx];
+        let totalWindowBytes = Buffer.byteLength(lines[idx] ?? '', 'utf8');
+        if (idx > 0) {
+          const prevBytes = Buffer.byteLength(lines[idx - 1] ?? '', 'utf8') + 1;
+          if (totalWindowBytes + prevBytes <= maxBytes) {
+            windowLines.unshift(idx - 1);
+            totalWindowBytes += prevBytes;
+          }
+        }
+        for (let next = idx + 1; next <= Math.min(lines.length - 1, idx + 2); next += 1) {
+          const nextBytes = Buffer.byteLength(lines[next] ?? '', 'utf8') + 1;
+          if (totalWindowBytes + nextBytes > maxBytes) break;
+          windowLines.push(next);
+          totalWindowBytes += nextBytes;
+        }
+        const startLine = (windowLines[0] ?? idx) + 1;
+        const endLine = (windowLines[windowLines.length - 1] ?? idx) + 1;
+        if (!isCanonicalRelativePath(opened.realRel) || startLine < 1 || endLine < startLine || !options.repositoryId.trim()) {
+          truncated = true;
+          continue;
+        }
         const snippet = lines.slice(startLine - 1, endLine).join('\n');
-        const finding = buildFinding(opened.realRel, snippet, startLine, Math.max(startLine, endLine), 1, maxBytes, fileDigest, stagedExcerpts);
+        const finding = buildFinding(opened.realRel, snippet, startLine, endLine, 1, maxBytes, fileDigest, stagedExcerpts);
         if (finding && typeof finding === 'object' && !('kind' in finding && (finding as { kind: unknown }).kind === 'failure')) {
           findings.push(finding);
+        } else {
+          truncated = true;
         }
       }
       for (const [k, v] of stagedExcerpts) {
