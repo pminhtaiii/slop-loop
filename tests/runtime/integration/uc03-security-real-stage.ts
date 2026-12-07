@@ -39,7 +39,11 @@ const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
 
 /** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
-export async function runSecurityStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions, context: { readonly collectC11?: () => Promise<C11Witness>; readonly namespaceTransport?: NamespaceTransport } = {}): Promise<readonly CaseOutcome[]> {
+export async function runSecurityStage(
+  assemble: (name: string) => RealTierAssembly,
+  options: CaseStageOptions,
+  context: { readonly collectC11?: () => Promise<C11Witness>; readonly namespaceTransport?: NamespaceTransport } = {},
+): Promise<readonly CaseOutcome[]> {
   if (!options.binding || !options.fetches) throw new Error('SECURITY_BINDING_REQUIRED');
   const binding = options.binding;
   const observations = new Map<SecurityCase, SecurityObservation[]>(SECURITY_CASES.map(id => [id, []]));

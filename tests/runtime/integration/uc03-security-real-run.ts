@@ -44,14 +44,18 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('SECURITY_ASSEMBLY_MISSING');
       const base = dependencies;
-      return runSecurityStage(name => {
-        const result = assemble({ ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
-        if (result.status !== 'assembly-ready') throw new Error('SECURITY_ASSEMBLY_UNAVAILABLE');
-        return result;
-      }, stage, {
-        collectC11: () => collectCurrentC11(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
-        namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
-      });
+      return runSecurityStage(
+        name => {
+          const result = assemble({ ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
+          if (result.status !== 'assembly-ready') throw new Error('SECURITY_ASSEMBLY_UNAVAILABLE');
+          return result;
+        },
+        stage,
+        {
+          collectC11: () => collectCurrentC11(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
+          namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
+        },
+      );
     },
   });
 }

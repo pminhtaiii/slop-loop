@@ -76,10 +76,27 @@ function volumeFact(result: StructuredSpawnResult, name: string): SymlinkVolumeF
 
 function launchFact(args: readonly string[], scope: Scope, profile: SymlinkLaunchProfile): SymlinkLaunchFact | undefined {
   if (!scope.containerName || args.length > 128 || args.some(arg => Buffer.byteLength(arg) > 8192)) return;
-  const flags = new Set(['--rm', '--network=none', '--read-only', `--user=${profile.user}`, '--cap-drop=ALL', '--security-opt=no-new-privileges', `--platform=${profile.platform}`, `--memory=${profile.memoryBytes}`, `--cpus=${profile.cpus}`, `--pids-limit=${profile.pids}`, '--pull=never', `--name=${scope.containerName}`]);
-  const mounts = new Set([`--mount=type=volume,source=${scope.context.viewVolume},target=/workspace/repo,readonly`, `--mount=type=volume,source=${scope.context.scratchVolume},target=/workspace/scratch`]);
+  const flags = new Set([
+    '--rm',
+    '--network=none',
+    '--read-only',
+    `--user=${profile.user}`,
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+    `--platform=${profile.platform}`,
+    `--memory=${profile.memoryBytes}`,
+    `--cpus=${profile.cpus}`,
+    `--pids-limit=${profile.pids}`,
+    '--pull=never',
+    `--name=${scope.containerName}`,
+  ]);
+  const mounts = new Set([
+    `--mount=type=volume,source=${scope.context.viewVolume},target=/workspace/repo,readonly`,
+    `--mount=type=volume,source=${scope.context.scratchVolume},target=/workspace/scratch`,
+  ]);
   let index = 1;
-  let workingDirectory = false, stdin = false;
+  let workingDirectory = false,
+    stdin = false;
   const environment = new Set<string>();
   for (; index < args.length && args[index] !== profile.imageDigest; index++) {
     const arg = args[index];
@@ -102,8 +119,21 @@ function launchFact(args: readonly string[], scope: Scope, profile: SymlinkLaunc
 
 /** Defaults to the production structured runner; inject only at the process boundary for controlled tests. */
 export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfile, underlying: StructuredSpawn = structuredSpawn): SymlinkSpawnRecorder {
-  const profile = Object.freeze({ imageDigest: configuredProfile.imageDigest, user: configuredProfile.user, platform: configuredProfile.platform, memoryBytes: configuredProfile.memoryBytes, cpus: configuredProfile.cpus, pids: configuredProfile.pids });
-  if (!/^sha256:[a-f0-9]{64}$/u.test(profile.imageDigest) || !/^\d+:\d+$/u.test(profile.user) || !/^linux\/[A-Za-z0-9_/-]{1,64}$/u.test(profile.platform) || ![profile.memoryBytes, profile.cpus, profile.pids].every(n => Number.isFinite(n) && n > 0)) throw new Error('INVALID_SYMLINK_LAUNCH_PROFILE');
+  const profile = Object.freeze({
+    imageDigest: configuredProfile.imageDigest,
+    user: configuredProfile.user,
+    platform: configuredProfile.platform,
+    memoryBytes: configuredProfile.memoryBytes,
+    cpus: configuredProfile.cpus,
+    pids: configuredProfile.pids,
+  });
+  if (
+    !/^sha256:[a-f0-9]{64}$/u.test(profile.imageDigest) ||
+    !/^\d+:\d+$/u.test(profile.user) ||
+    !/^linux\/[A-Za-z0-9_/-]{1,64}$/u.test(profile.platform) ||
+    ![profile.memoryBytes, profile.cpus, profile.pids].every(n => Number.isFinite(n) && n > 0)
+  )
+    throw new Error('INVALID_SYMLINK_LAUNCH_PROFILE');
   const storage = new AsyncLocalStorage<Scope>();
   const scopes: Scope[] = [];
   const containers = new Set<string>();
@@ -132,15 +162,34 @@ export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfi
   return {
     spawn,
     withContext: (context, operation) => {
-      const boundedContext = Object.freeze({ workspaceId: safeId(context.workspaceId) ? context.workspaceId : '', actionId: safeId(context.actionId) ? context.actionId : '', attemptId: safeId(context.attemptId) ? context.attemptId : '', viewDigest: /^sha256:[a-f0-9]{64}$/u.test(context.viewDigest) ? context.viewDigest : '', viewVolume: safeName(context.viewVolume) ? context.viewVolume : '', scratchVolume: safeName(context.scratchVolume) ? context.scratchVolume : '' });
+      const boundedContext = Object.freeze({
+        workspaceId: safeId(context.workspaceId) ? context.workspaceId : '',
+        actionId: safeId(context.actionId) ? context.actionId : '',
+        attemptId: safeId(context.attemptId) ? context.attemptId : '',
+        viewDigest: /^sha256:[a-f0-9]{64}$/u.test(context.viewDigest) ? context.viewDigest : '',
+        viewVolume: safeName(context.viewVolume) ? context.viewVolume : '',
+        scratchVolume: safeName(context.scratchVolume) ? context.scratchVolume : '',
+      });
       const scope: Scope = { context: boundedContext, runCount: 0, volumes: [] };
       if (Object.values(boundedContext).some(value => !value) || boundedContext.viewVolume === boundedContext.scratchVolume) scope.gap = 'context';
       scopes.push(scope);
-      return storage.run(scope, () => operation(name => {
-        if (scope.containerName || !safeName(name) || containers.has(name)) scope.gap = 'container';
-        else { scope.containerName = name; containers.add(name); }
-      }));
+      return storage.run(scope, () =>
+        operation(name => {
+          if (scope.containerName || !safeName(name) || containers.has(name)) scope.gap = 'container';
+          else {
+            scope.containerName = name;
+            containers.add(name);
+          }
+        }),
+      );
     },
-    observations: () => scopes.map(scope => ({ context: scope.context, runCount: scope.runCount, ...(scope.launch ? { launch: { ...scope.launch } } : {}), volumes: scope.volumes.map(volume => ({ ...volume })), ...(scope.gap ? { gap: scope.gap } : {}) })),
+    observations: () =>
+      scopes.map(scope => ({
+        context: scope.context,
+        runCount: scope.runCount,
+        ...(scope.launch ? { launch: { ...scope.launch } } : {}),
+        volumes: scope.volumes.map(volume => ({ ...volume })),
+        ...(scope.gap ? { gap: scope.gap } : {}),
+      })),
   };
 }

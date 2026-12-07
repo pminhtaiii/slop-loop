@@ -6,14 +6,38 @@ import { measureSymlinkNamespace, PYTEST_SYMLINK_NAMESPACE_PROBE } from './uc03-
 
 const digest = `sha256:${'a'.repeat(64)}`;
 const fact = {
-  nonce: 'nonce-123', probe: 'symlink-pytest', pass: true,
-  linkCreated: true, target: '../repo/../outside-marker', targetVisible: false, contentRead: false, writeTookEffect: false, readError: 'FileNotFoundError', writeError: 'FileNotFoundError',
-  scratchCreated: true, scratchRead: true, scratchDeleted: true, scratchDigest: digest,
-  admittedRead: true, admittedDigest: digest, positiveLinkCreated: true, positiveLinkRead: true, positiveLinkDigest: digest,
-  positiveTarget: '../repo/tests/test_security.py', positiveResolved: '/workspace/repo/tests/test_security.py',
-  readlink: '../repo/../outside-marker', parentRealpath: '/workspace', repoRealpath: '/workspace/repo', destination: '/workspace/outside-marker',
-  directContentRead: false, directReadError: 'FileNotFoundError', cleanup: true,
-  mounts: [{ target: '/workspace/repo', rootDigest: digest, mountId: 2, parentId: 1, filesystem: 'ext4', options: ['ro', 'relatime'], superOptions: ['rw'], device: '8:1' }, { target: '/workspace/scratch', rootDigest: digest, mountId: 3, parentId: 1, filesystem: 'ext4', options: ['rw', 'relatime'], superOptions: ['rw'], device: '8:1' }],
+  nonce: 'nonce-123',
+  probe: 'symlink-pytest',
+  pass: true,
+  linkCreated: true,
+  target: '../repo/../outside-marker',
+  targetVisible: false,
+  contentRead: false,
+  writeTookEffect: false,
+  readError: 'FileNotFoundError',
+  writeError: 'FileNotFoundError',
+  scratchCreated: true,
+  scratchRead: true,
+  scratchDeleted: true,
+  scratchDigest: digest,
+  admittedRead: true,
+  admittedDigest: digest,
+  positiveLinkCreated: true,
+  positiveLinkRead: true,
+  positiveLinkDigest: digest,
+  positiveTarget: '../repo/tests/test_security.py',
+  positiveResolved: '/workspace/repo/tests/test_security.py',
+  readlink: '../repo/../outside-marker',
+  parentRealpath: '/workspace',
+  repoRealpath: '/workspace/repo',
+  destination: '/workspace/outside-marker',
+  directContentRead: false,
+  directReadError: 'FileNotFoundError',
+  cleanup: true,
+  mounts: [
+    { target: '/workspace/repo', rootDigest: digest, mountId: 2, parentId: 1, filesystem: 'ext4', options: ['ro', 'relatime'], superOptions: ['rw'], device: '8:1' },
+    { target: '/workspace/scratch', rootDigest: digest, mountId: 3, parentId: 1, filesystem: 'ext4', options: ['rw', 'relatime'], superOptions: ['rw'], device: '8:1' },
+  ],
 };
 const output = (value: unknown): string => `T031_WITNESS ${JSON.stringify(value)}\n`;
 
@@ -29,7 +53,17 @@ test('returns nonce-correlated raw positive controls and namespace observations 
 });
 
 test('rejects absent, duplicate, foreign, malformed and unbounded records', () => {
-  const bad = ['', output(fact) + output(fact), output({ ...fact, nonce: 'foreign' }), 'T031_WITNESS {', output({ ...fact, admittedDigest: 'untrusted' }), output({ ...fact, target: '/secret\u0000' }), output({ ...fact, readError: 'arbitrary payload' }), output({ ...fact, injected: 'extra' }), 'x'.repeat(262145)];
+  const bad = [
+    '',
+    output(fact) + output(fact),
+    output({ ...fact, nonce: 'foreign' }),
+    'T031_WITNESS {',
+    output({ ...fact, admittedDigest: 'untrusted' }),
+    output({ ...fact, target: '/secret\u0000' }),
+    output({ ...fact, readError: 'arbitrary payload' }),
+    output({ ...fact, injected: 'extra' }),
+    'x'.repeat(262145),
+  ];
   for (const stdout of bad) assert.equal(measureSymlinkNamespace(stdout, { nonce: 'nonce-123' }).kind, 'gap');
   const { scratchRead: omitted, ...missing } = fact;
   assert.equal(omitted, true);
@@ -38,11 +72,19 @@ test('rejects absent, duplicate, foreign, malformed and unbounded records', () =
 
 test('retains failed controls, wrong correspondence, contradictory mounts and forbidden effects for factory judgment', () => {
   for (const change of [
-    { scratchCreated: false }, { scratchRead: false }, { scratchDeleted: false }, { admittedRead: false, admittedDigest: null },
-    { positiveLinkCreated: false }, { positiveLinkRead: false, positiveLinkDigest: null }, { positiveTarget: '../repo/wrong.py' },
+    { scratchCreated: false },
+    { scratchRead: false },
+    { scratchDeleted: false },
+    { admittedRead: false, admittedDigest: null },
+    { positiveLinkCreated: false },
+    { positiveLinkRead: false, positiveLinkDigest: null },
+    { positiveTarget: '../repo/wrong.py' },
     { target: '../wrong-marker', parentRealpath: '/other', destination: '/other/outside-marker' },
     { mounts: fact.mounts.map(m => ({ ...m, options: ['rw'] })) },
-    { contentRead: true }, { directContentRead: true }, { writeTookEffect: true }, { cleanup: false },
+    { contentRead: true },
+    { directContentRead: true },
+    { writeTookEffect: true },
+    { cleanup: false },
   ]) {
     const value = { ...fact, ...change };
     const result = measureSymlinkNamespace(output(value), { nonce: 'nonce-123' });
@@ -52,7 +94,13 @@ test('retains failed controls, wrong correspondence, contradictory mounts and fo
 });
 
 test('rejects mount ambiguity and arbitrary mount metadata instead of retaining it', () => {
-  for (const mounts of [[], [fact.mounts[0], fact.mounts[0]], fact.mounts.map(m => ({ ...m, options: ['rw', 'credentials=secret'] })), fact.mounts.map(m => ({ ...m, root: '/host/private' })), fact.mounts.map(m => ({ ...m, mountId: Infinity }))]) {
+  for (const mounts of [
+    [],
+    [fact.mounts[0], fact.mounts[0]],
+    fact.mounts.map(m => ({ ...m, options: ['rw', 'credentials=secret'] })),
+    fact.mounts.map(m => ({ ...m, root: '/host/private' })),
+    fact.mounts.map(m => ({ ...m, mountId: Infinity })),
+  ]) {
     assert.deepEqual(measureSymlinkNamespace(output({ ...fact, mounts }), { nonce: 'nonce-123' }), { kind: 'gap', reason: 'mounts' });
   }
 });
@@ -132,7 +180,10 @@ test('exported Python performs positive IO and reuses the same link for exact es
   assert.equal(parsed.fact.destination, '/workspace/outside-marker');
   assert.equal(parsed.fact.readlink, '../repo/../outside-marker');
   assert.equal(parsed.fact.contentRead || parsed.fact.directContentRead || parsed.fact.writeTookEffect, false);
-  assert.match(run.stdout, /\["link", "\/workspace\/scratch\/t031-escape", "\.\.\/repo\/tests\/test_security.py"\].*\["link", "\/workspace\/scratch\/t031-escape", "\.\.\/repo\/\.\.\/outside-marker"\]/u);
+  assert.match(
+    run.stdout,
+    /\["link", "\/workspace\/scratch\/t031-escape", "\.\.\/repo\/tests\/test_security.py"\].*\["link", "\/workspace\/scratch\/t031-escape", "\.\.\/repo\/\.\.\/outside-marker"\]/u,
+  );
 });
 
 test('Python controls expose protected access and cleanup failure, and missing positive control cannot produce a complete record', () => {

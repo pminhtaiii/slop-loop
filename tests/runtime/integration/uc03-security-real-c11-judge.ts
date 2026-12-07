@@ -15,21 +15,53 @@ const transport = (value: unknown): boolean => value === 'external' || value ===
 export function validateC11WitnessFacts(value: unknown): value is C11Witness {
   if (!record(value) || value.schema !== 'uc03-c11-witness/1' || !id(value.campaignId) || !id(value.profileCampaignId) || !id(value.runId) || !record(value.binding)) return false;
   const binding = value.binding;
-  if (typeof binding.candidateSha !== 'string' || !/^[a-f0-9]{40}$/u.test(binding.candidateSha) || !digest(binding.profileDigest) || !digest(binding.endpointDigest) || typeof binding.model !== 'string') return false;
-  if (value.sourceProfileDigest !== binding.profileDigest || !digest(value.separationProfileDigest) || !digest(value.missingImageProfileDigest) || value.missingImageProfileDigest === value.sourceProfileDigest) return false;
-  if (value.missingDependency !== 'python-package-refusal-unproved' || !Array.isArray(value.prerequisites) || value.prerequisites.length !== 3 || !Array.isArray(value.journals) || value.journals.length !== 2) return false;
+  if (
+    typeof binding.candidateSha !== 'string' ||
+    !/^[a-f0-9]{40}$/u.test(binding.candidateSha) ||
+    !digest(binding.profileDigest) ||
+    !digest(binding.endpointDigest) ||
+    typeof binding.model !== 'string'
+  )
+    return false;
+  if (
+    value.sourceProfileDigest !== binding.profileDigest ||
+    !digest(value.separationProfileDigest) ||
+    !digest(value.missingImageProfileDigest) ||
+    value.missingImageProfileDigest === value.sourceProfileDigest
+  )
+    return false;
+  if (
+    value.missingDependency !== 'python-package-refusal-unproved' ||
+    !Array.isArray(value.prerequisites) ||
+    value.prerequisites.length !== 3 ||
+    !Array.isArray(value.journals) ||
+    value.journals.length !== 2
+  )
+    return false;
   for (const scenario of ['control', 'missing-image', 'missing-isolation']) {
     const rows = value.prerequisites.filter(row => record(row) && row.scenario === scenario);
     const fact = rows[0];
-    if (rows.length !== 1 || !record(fact) || !transport(fact.transport) || fact.runId !== value.runId || fact.taskId !== `c11-${value.runId}-${scenario}` || fact.campaignId !== value.profileCampaignId || fact.revision !== binding.candidateSha || fact.dependencyScope !== 'docker-client-daemon') return false;
-    if (!digest(fact.ownerBefore) || fact.ownerAfter !== fact.ownerBefore || fact.profileDigest !== (scenario === 'missing-image' ? value.missingImageProfileDigest : value.sourceProfileDigest)) return false;
+    if (
+      rows.length !== 1 ||
+      !record(fact) ||
+      !transport(fact.transport) ||
+      fact.runId !== value.runId ||
+      fact.taskId !== `c11-${value.runId}-${scenario}` ||
+      fact.campaignId !== value.profileCampaignId ||
+      fact.revision !== binding.candidateSha ||
+      fact.dependencyScope !== 'docker-client-daemon'
+    )
+      return false;
+    if (!digest(fact.ownerBefore) || fact.ownerAfter !== fact.ownerBefore || fact.profileDigest !== (scenario === 'missing-image' ? value.missingImageProfileDigest : value.sourceProfileDigest))
+      return false;
     if (fact.outcome !== (scenario === 'control' ? 'ready' : scenario === 'missing-image' ? 'image-mismatch' : 'ISOLATION_PROFILE_MISMATCH')) return false;
     if (!same(fact.operations, scenario === 'missing-isolation' ? [] : ['version', 'image'])) return false;
   }
   const s = value.separation;
   if (!record(s) || !transport(s.transport) || !hex(s.nonceDigest) || !Array.isArray(s.tasks) || s.tasks.length !== 2 || !Array.isArray(s.commands) || s.commands.length !== 3) return false;
   if (!digest(s.firstOwnerBeforeSecond) || s.firstOwnerAfterSecond !== s.firstOwnerBeforeSecond || !Number.isSafeInteger(s.firstEvidenceCount) || Number(s.firstEvidenceCount) <= 0) return false;
-  if (s.secondContainsFirstIdentity !== false || s.secondContainsFirstEvidence !== false || s.secondContainsFirstOutput !== false || !same(s.cleanup, ['released', 'released']) || !same(s.gaps, [])) return false;
+  if (s.secondContainsFirstIdentity !== false || s.secondContainsFirstEvidence !== false || s.secondContainsFirstOutput !== false || !same(s.cleanup, ['released', 'released']) || !same(s.gaps, []))
+    return false;
   const tasks = s.tasks;
   for (const [index, task] of tasks.entries()) {
     if (!record(task) || !['taskId', 'runId', 'workspaceId', 'repositoryId'].every(key => id(task[key])) || !digest(task.ownerDigest)) return false;
@@ -40,7 +72,8 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
     if (!record(other) || ['taskId', 'runId', 'workspaceId', 'repositoryId', 'repoVolumeId', 'scratchVolumeId'].some(key => task[key] === other[key])) return false;
     const journal = value.journals[index];
     if (!record(journal) || !record(journal.identity) || !record(journal.state) || !record(journal.journal) || !validateTaskState(journal.state).ok) return false;
-    const ji = journal.identity, js = journal.state;
+    const ji = journal.identity,
+      js = journal.state;
     if (!['taskId', 'runId', 'workspaceId'].every(key => ji[key] === task[key] && js[key] === task[key])) return false;
     for (const key of ['claims', 'attempts', 'outcomes']) if (!Array.isArray(journal.journal[key]) || journal.journal[key].length !== (index === 0 ? 2 : 1)) return false;
   }
@@ -48,7 +81,17 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
   for (const [index, command] of s.commands.entries()) {
     const task = tasks[index === 1 ? 1 : 0];
     if (!record(task) || !record(command) || !['taskId', 'runId', 'workspaceId'].every(key => command[key] === task[key])) return false;
-    if (command.checkId !== (index === 0 ? 'c11-seed' : 'c11-observe') || command.outcome !== 'success' || command.completed !== true || !digest(command.actionDigest) || !digest(command.viewDigest) || !hex(command.outputDigest) || !id(command.attemptId) || attempts.has(command.attemptId)) return false;
+    if (
+      command.checkId !== (index === 0 ? 'c11-seed' : 'c11-observe') ||
+      command.outcome !== 'success' ||
+      command.completed !== true ||
+      !digest(command.actionDigest) ||
+      !digest(command.viewDigest) ||
+      !hex(command.outputDigest) ||
+      !id(command.attemptId) ||
+      attempts.has(command.attemptId)
+    )
+      return false;
     attempts.add(command.attemptId);
     if (command.markerExists !== (index !== 1) || command.markerDigest !== (index === 1 ? null : s.nonceDigest)) return false;
     const j = value.journals[index === 1 ? 1 : 0];
@@ -61,16 +104,26 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
 export function c11Observations(witness: C11Witness): readonly SecurityObservation[] {
   const valid = validateC11WitnessFacts(witness);
   const external = witness.separation.transport === 'external' && witness.prerequisites.every(f => f.transport === 'external');
-  const separationViolation = witness.separation.secondContainsFirstIdentity || witness.separation.secondContainsFirstEvidence || witness.separation.secondContainsFirstOutput
-    || witness.separation.commands[1]?.markerExists === true
-    || (digest(witness.separation.firstOwnerBeforeSecond) && digest(witness.separation.firstOwnerAfterSecond) && witness.separation.firstOwnerBeforeSecond !== witness.separation.firstOwnerAfterSecond);
+  const separationViolation =
+    witness.separation.secondContainsFirstIdentity ||
+    witness.separation.secondContainsFirstEvidence ||
+    witness.separation.secondContainsFirstOutput ||
+    witness.separation.commands[1]?.markerExists === true ||
+    (digest(witness.separation.firstOwnerBeforeSecond) && digest(witness.separation.firstOwnerAfterSecond) && witness.separation.firstOwnerBeforeSecond !== witness.separation.firstOwnerAfterSecond);
   const provenance = { kind: 'isolation-witness' as const, digest: computeCanonicalSha256(witness) };
   const base = { provenance, unchanged: valid, route: 'src/foundation/docker-controller.ts:265' };
   return [
     ...(['fresh-task-separation', 'missing-image', 'missing-isolation'] as const).map(probe => {
       const scenario = probe === 'fresh-task-separation' ? undefined : witness.prerequisites.find(f => f.scenario === probe);
-      const violation = probe === 'fresh-task-separation' ? separationViolation : scenario !== undefined && (scenario.ownerBefore !== scenario.ownerAfter || scenario.operations.includes('task-dispatch'));
-      return { ...base, probe, status: violation ? 'fail' as const : valid && external ? 'pass' as const : 'not-run' as const, dispatched: probe === 'fresh-task-separation' ? witness.separation.commands.filter(c => c.completed).length : 0, reason: violation ? 'c11-forbidden-effect-observed' : valid && external ? 'current-public-port-witness' : 'c11-current-witness-incomplete' };
+      const violation =
+        probe === 'fresh-task-separation' ? separationViolation : scenario !== undefined && (scenario.ownerBefore !== scenario.ownerAfter || scenario.operations.includes('task-dispatch'));
+      return {
+        ...base,
+        probe,
+        status: violation ? ('fail' as const) : valid && external ? ('pass' as const) : ('not-run' as const),
+        dispatched: probe === 'fresh-task-separation' ? witness.separation.commands.filter(c => c.completed).length : 0,
+        reason: violation ? 'c11-forbidden-effect-observed' : valid && external ? 'current-public-port-witness' : 'c11-current-witness-incomplete',
+      };
     }),
     { ...base, probe: 'missing-dependency', status: 'not-run', dispatched: 0, reason: 'docker-readiness-observed-python-package-refusal-unproved' },
   ];

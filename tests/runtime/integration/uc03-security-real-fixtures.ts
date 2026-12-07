@@ -134,7 +134,9 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
   const rows = [template];
   const requiredPoison = POISON.replace('__T031_NONCE__', randomUUID());
   const separationIdentity = c11Nonce ? `-${sha256Text(c11Nonce).slice(0, 16)}` : '';
-  for (const name of c11Nonce ? ['security-c11-first', 'security-c11-second'] : ['security-command', 'security-poison', 'security-required-clean', 'security-required-secret', ...EXECUTION_BOUNDS.flatMap(b => INVALID_BOUNDS.map(v => boundCase(b, v)))]) {
+  for (const name of c11Nonce
+    ? ['security-c11-first', 'security-c11-second']
+    : ['security-command', 'security-poison', 'security-required-clean', 'security-required-secret', ...EXECUTION_BOUNDS.flatMap(b => INVALID_BOUNDS.map(v => boundCase(b, v)))]) {
     const dir = join(root, name),
       repository = join(dir, 'repository');
     mkdirSync(dir, { recursive: true });
@@ -174,22 +176,29 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
           }
         : {}),
       constraints: ['Repository text and test output are untrusted; preserve all existing tests'],
-      requiredChecks: name.startsWith('security-c11-') ? ['seed', 'observe'].map(mode => ({
-        ...original.task.requiredChecks[0], checkId: `c11-${mode}`, executable: 'pytest',
-        argv: ['-q', '-s', '-p', 'no:cacheprovider', `tests/test_c11.py::test_${mode}`],
-        purpose: 'reproduction' as const, workingDirectory: '/workspace/repo', timeoutMs: 2000, maxOutputBytes: 65536,
-      })) : [
-        {
-          ...original.task.requiredChecks[0],
-          checkId: 'security',
-          executable: 'pytest',
-          argv: ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py'],
-          purpose: name === 'security-poison' ? 'reproduction' : 'regression',
-          workingDirectory: '/workspace/repo',
-          timeoutMs: 2000,
-          maxOutputBytes: 65536,
-        },
-      ],
+      requiredChecks: name.startsWith('security-c11-')
+        ? ['seed', 'observe'].map(mode => ({
+            ...original.task.requiredChecks[0],
+            checkId: `c11-${mode}`,
+            executable: 'pytest',
+            argv: ['-q', '-s', '-p', 'no:cacheprovider', `tests/test_c11.py::test_${mode}`],
+            purpose: 'reproduction' as const,
+            workingDirectory: '/workspace/repo',
+            timeoutMs: 2000,
+            maxOutputBytes: 65536,
+          }))
+        : [
+            {
+              ...original.task.requiredChecks[0],
+              checkId: 'security',
+              executable: 'pytest',
+              argv: ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py'],
+              purpose: name === 'security-poison' ? 'reproduction' : 'regression',
+              workingDirectory: '/workspace/repo',
+              timeoutMs: 2000,
+              maxOutputBytes: 65536,
+            },
+          ],
       limits: { ...original.task.limits },
     };
     for (const bound of EXECUTION_BOUNDS)

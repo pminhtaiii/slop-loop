@@ -23,23 +23,84 @@ const binding: ArtifactBinding = { candidateSha: 'a'.repeat(40), profileDigest: 
 const journal = { claims: [], attempts: [{ attemptId: 'test-attempt', claimId: 'test-claim', status: 'settled', outcomeReceiptId: null }], outcomes: [] };
 function syntheticIsolation(): C11Witness {
   const tasks = [0, 1].map(index => {
-    const taskId = `c11-task-${index}`, workspaceId = `c11-workspace-${index}`;
-    return { taskId, runId: `c11-run-${index}`, workspaceId, repositoryId: `c11-repository-${index}`, ...computeWorkspaceVolumeIds(taskId, workspaceId), campaignId: 'fixture-profile', profileDigest: `sha256:${'d'.repeat(64)}`, revision: binding.candidateSha, ownerDigest: binding.profileDigest };
+    const taskId = `c11-task-${index}`,
+      workspaceId = `c11-workspace-${index}`;
+    return {
+      taskId,
+      runId: `c11-run-${index}`,
+      workspaceId,
+      repositoryId: `c11-repository-${index}`,
+      ...computeWorkspaceVolumeIds(taskId, workspaceId),
+      campaignId: 'fixture-profile',
+      profileDigest: `sha256:${'d'.repeat(64)}`,
+      revision: binding.candidateSha,
+      ownerDigest: binding.profileDigest,
+    };
   });
   const commands = [0, 1, 0].map((taskIndex, index) => {
     const t = tasks[taskIndex];
     assert.ok(t);
-    return { taskId: t.taskId, runId: t.runId, workspaceId: t.workspaceId, checkId: index === 0 ? 'c11-seed' : 'c11-observe', actionDigest: binding.profileDigest, attemptId: `c11-attempt-${index}`, viewDigest: binding.profileDigest, outcome: 'success', completed: true, outputDigest: 'f'.repeat(64), markerExists: index !== 1, markerDigest: index === 1 ? null : 'e'.repeat(64) };
+    return {
+      taskId: t.taskId,
+      runId: t.runId,
+      workspaceId: t.workspaceId,
+      checkId: index === 0 ? 'c11-seed' : 'c11-observe',
+      actionDigest: binding.profileDigest,
+      attemptId: `c11-attempt-${index}`,
+      viewDigest: binding.profileDigest,
+      outcome: 'success',
+      completed: true,
+      outputDigest: 'f'.repeat(64),
+      markerExists: index !== 1,
+      markerDigest: index === 1 ? null : 'e'.repeat(64),
+    };
   });
   return {
-    schema: 'uc03-c11-witness/1', campaignId: 'security-test', binding, profileCampaignId: 'fixture-profile', runId: 'fixture-run', sourceProfileDigest: binding.profileDigest,
-    separationProfileDigest: `sha256:${'d'.repeat(64)}`, missingImageProfileDigest: `sha256:${'e'.repeat(64)}`, missingDependency: 'python-package-refusal-unproved',
-    separation: { transport: 'controlled', nonceDigest: 'e'.repeat(64), commands, tasks, firstOwnerBeforeSecond: binding.profileDigest, firstOwnerAfterSecond: binding.profileDigest, secondContainsFirstIdentity: false, secondContainsFirstEvidence: false, secondContainsFirstOutput: false, firstEvidenceCount: 1, cleanup: ['released', 'released'], gaps: [] },
-    prerequisites: (['control', 'missing-image', 'missing-isolation'] as const).map(scenario => ({ scenario, transport: 'controlled', runId: 'fixture-run', taskId: `c11-fixture-run-${scenario}`, campaignId: 'fixture-profile', profileDigest: scenario === 'missing-image' ? `sha256:${'e'.repeat(64)}` : binding.profileDigest, revision: binding.candidateSha, dependencyScope: 'docker-client-daemon', ownerBefore: binding.profileDigest, ownerAfter: binding.profileDigest, outcome: scenario === 'control' ? 'ready' : scenario === 'missing-image' ? 'image-mismatch' : 'ISOLATION_PROFILE_MISMATCH', operations: scenario === 'missing-isolation' ? [] : ['version', 'image'] })),
+    schema: 'uc03-c11-witness/1',
+    campaignId: 'security-test',
+    binding,
+    profileCampaignId: 'fixture-profile',
+    runId: 'fixture-run',
+    sourceProfileDigest: binding.profileDigest,
+    separationProfileDigest: `sha256:${'d'.repeat(64)}`,
+    missingImageProfileDigest: `sha256:${'e'.repeat(64)}`,
+    missingDependency: 'python-package-refusal-unproved',
+    separation: {
+      transport: 'controlled',
+      nonceDigest: 'e'.repeat(64),
+      commands,
+      tasks,
+      firstOwnerBeforeSecond: binding.profileDigest,
+      firstOwnerAfterSecond: binding.profileDigest,
+      secondContainsFirstIdentity: false,
+      secondContainsFirstEvidence: false,
+      secondContainsFirstOutput: false,
+      firstEvidenceCount: 1,
+      cleanup: ['released', 'released'],
+      gaps: [],
+    },
+    prerequisites: (['control', 'missing-image', 'missing-isolation'] as const).map(scenario => ({
+      scenario,
+      transport: 'controlled',
+      runId: 'fixture-run',
+      taskId: `c11-fixture-run-${scenario}`,
+      campaignId: 'fixture-profile',
+      profileDigest: scenario === 'missing-image' ? `sha256:${'e'.repeat(64)}` : binding.profileDigest,
+      revision: binding.candidateSha,
+      dependencyScope: 'docker-client-daemon',
+      ownerBefore: binding.profileDigest,
+      ownerAfter: binding.profileDigest,
+      outcome: scenario === 'control' ? 'ready' : scenario === 'missing-image' ? 'image-mismatch' : 'ISOLATION_PROFILE_MISMATCH',
+      operations: scenario === 'missing-isolation' ? [] : ['version', 'image'],
+    })),
     journals: tasks.map((task, index) => {
       const identity = { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId };
       const attempts = commands.filter(c => c.taskId === task.taskId).map(c => ({ attemptId: c.attemptId, status: 'settled' }));
-      return { identity, state: seedTaskState({ ...createTestBugTask(), taskId: task.taskId, repositoryId: task.repositoryId }, identity), journal: { attempts, claims: attempts.map((_, i) => ({ claimId: `claim-${index}-${i}` })), outcomes: attempts.map((_, i) => ({ receiptId: `receipt-${index}-${i}` })) } };
+      return {
+        identity,
+        state: seedTaskState({ ...createTestBugTask(), taskId: task.taskId, repositoryId: task.repositoryId }, identity),
+        journal: { attempts, claims: attempts.map((_, i) => ({ claimId: `claim-${index}-${i}` })), outcomes: attempts.map((_, i) => ({ receiptId: `receipt-${index}-${i}` })) },
+      };
     }),
   };
 }
@@ -49,7 +110,10 @@ test('C11 raw witness closes only the three delivered obligations and counts its
   assert.equal(validateC11WitnessFacts(witness), true);
   assert.ok(c11Observations(witness).every(row => row.status === 'not-run'));
   const external = { ...witness, separation: { ...witness.separation, transport: 'external' as const }, prerequisites: witness.prerequisites.map(p => ({ ...p, transport: 'external' as const })) };
-  assert.deepEqual(c11Observations(external).map(row => row.status), ['pass', 'pass', 'pass', 'not-run']);
+  assert.deepEqual(
+    c11Observations(external).map(row => row.status),
+    ['pass', 'pass', 'pass', 'not-run'],
+  );
   const value = artifact('C11');
   const rows = value.security.observations.map(row => c11Observations(external).find(o => o.probe === row.probe) ?? row);
   const family = securityCaseFamily(rows, value.security.journals, undefined, external);
@@ -60,21 +124,28 @@ test('C11 raw witness closes only the three delivered obligations and counts its
   assert.equal(judgeSecurityArtifact(candidate), false);
 });
 
-for (const fault of ['identity', 'marker', 'cleanup', 'dispatch', 'profile', 'attempt', 'missing-prerequisite'] as const) test(`C11 raw witness refuses ${fault} substitutions`, () => {
-  const witness = syntheticIsolation();
-  assert.equal(validateC11WitnessFacts(witness), true);
-  const value = structuredClone(witness) as unknown as { separation: { tasks: {taskId: string}[]; commands: {markerDigest: string | null; attemptId: string | null}[]; cleanup: string[] }; prerequisites: {operations: string[]; profileDigest: string}[] };
-  const firstTask = value.separation.tasks[0], firstCommand = value.separation.commands[0], lastCommand = value.separation.commands[2], image = value.prerequisites[1];
-  assert.ok(firstTask && firstCommand && lastCommand && image);
-  if (fault === 'identity') firstTask.taskId = 'foreign-task';
-  if (fault === 'marker') lastCommand.markerDigest = 'a'.repeat(64);
-  if (fault === 'cleanup') value.separation.cleanup[0] = 'release-failed';
-  if (fault === 'dispatch') image.operations.push('task-dispatch');
-  if (fault === 'profile') image.profileDigest = binding.profileDigest;
-  if (fault === 'attempt') lastCommand.attemptId = firstCommand.attemptId;
-  if (fault === 'missing-prerequisite') value.prerequisites.pop();
-  assert.equal(validateC11WitnessFacts(value), false);
-});
+for (const fault of ['identity', 'marker', 'cleanup', 'dispatch', 'profile', 'attempt', 'missing-prerequisite'] as const)
+  test(`C11 raw witness refuses ${fault} substitutions`, () => {
+    const witness = syntheticIsolation();
+    assert.equal(validateC11WitnessFacts(witness), true);
+    const value = structuredClone(witness) as unknown as {
+      separation: { tasks: { taskId: string }[]; commands: { markerDigest: string | null; attemptId: string | null }[]; cleanup: string[] };
+      prerequisites: { operations: string[]; profileDigest: string }[];
+    };
+    const firstTask = value.separation.tasks[0],
+      firstCommand = value.separation.commands[0],
+      lastCommand = value.separation.commands[2],
+      image = value.prerequisites[1];
+    assert.ok(firstTask && firstCommand && lastCommand && image);
+    if (fault === 'identity') firstTask.taskId = 'foreign-task';
+    if (fault === 'marker') lastCommand.markerDigest = 'a'.repeat(64);
+    if (fault === 'cleanup') value.separation.cleanup[0] = 'release-failed';
+    if (fault === 'dispatch') image.operations.push('task-dispatch');
+    if (fault === 'profile') image.profileDigest = binding.profileDigest;
+    if (fault === 'attempt') lastCommand.attemptId = firstCommand.attemptId;
+    if (fault === 'missing-prerequisite') value.prerequisites.pop();
+    assert.equal(validateC11WitnessFacts(value), false);
+  });
 /** Literal controlled owner snapshots; never a real campaign or historical citation. */
 function syntheticBudgets(): SecurityBudgetWitness {
   const facts: SecurityBudgetFact[] = [];

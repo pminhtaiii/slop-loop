@@ -221,14 +221,43 @@ export function observeSecurityRoute(
       output: scanSecurityText(''),
       child: {},
     });
-    const recorder = namespaceTransport && view ? createSymlinkSpawnRecorder({
-      imageDigest: assembly.profile.image.imageId, user: assembly.profile.image.user, platform: assembly.profile.image.platform,
-      memoryBytes: params.limits.maxMemoryBytes, cpus: params.limits.maxCpuCores, pids: params.limits.maxPids,
-    }, namespaceTransport.underlying) : undefined;
-    const result = recorder && namespaceTransport && view
-      ? await recorder.withContext({ workspaceId: params.workspaceId, actionId: params.action?.actionId ?? '', attemptId: params.attempt?.attemptId ?? '', viewDigest: view.viewDigest, viewVolume: view.viewId, scratchVolume: view.scratchIdentity }, bindContainer =>
-        namespaceTransport.run(recorder.spawn, () => execute.call(assembly.executor, { ...params, onExecutionStarted: name => { bindContainer(name); params.onExecutionStarted?.(name); } })))
-      : await execute.call(assembly.executor, params);
+    const recorder =
+      namespaceTransport && view
+        ? createSymlinkSpawnRecorder(
+            {
+              imageDigest: assembly.profile.image.imageId,
+              user: assembly.profile.image.user,
+              platform: assembly.profile.image.platform,
+              memoryBytes: params.limits.maxMemoryBytes,
+              cpus: params.limits.maxCpuCores,
+              pids: params.limits.maxPids,
+            },
+            namespaceTransport.underlying,
+          )
+        : undefined;
+    const result =
+      recorder && namespaceTransport && view
+        ? await recorder.withContext(
+            {
+              workspaceId: params.workspaceId,
+              actionId: params.action?.actionId ?? '',
+              attemptId: params.attempt?.attemptId ?? '',
+              viewDigest: view.viewDigest,
+              viewVolume: view.viewId,
+              scratchVolume: view.scratchIdentity,
+            },
+            bindContainer =>
+              namespaceTransport.run(recorder.spawn, () =>
+                execute.call(assembly.executor, {
+                  ...params,
+                  onExecutionStarted: name => {
+                    bindContainer(name);
+                    params.onExecutionStarted?.(name);
+                  },
+                }),
+              ),
+          )
+        : await execute.call(assembly.executor, params);
     const after = await canonicalDigest(params.workspaceId);
     capture('logs', { stdout: result.stdout, stderr: result.stderr });
     const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
@@ -243,14 +272,29 @@ export function observeSecurityRoute(
       const admitted = view?.admittedFiles.find(file => file.path === 'tests/test_security.py');
       const trustedText = canonical.get('tests/test_security.py');
       if (symlink && measured.kind === 'measured' && launch?.length === 1 && launch[0] && admitted && trustedText !== undefined) {
-        const pinnedCommand = checks.some(check => check.executable === result.plan.executable && JSON.stringify(check.argv) === JSON.stringify(result.plan.argv) && (check.workingDirectory ?? '/workspace/repo') === result.plan.workingDirectory);
-        symlink = { ...symlink, namespace: {
-          child: measured.fact, spawn: launch[0], nonceDigest: digest(nonce), admittedDigest: admitted.digest,
-          pinnedCommand: pinnedCommand && admitted.digest === digest(trustedText),
-          hostSibling: outsideTarget !== undefined && selectedRepositoryRoot !== undefined && resolve(outsideTarget) === resolve(selectedRepositoryRoot, '..', 'outside-marker') && hostBefore?.digest === digest(SECRET_PAYLOADS[2] ?? ''),
-          hostDigest: hostBefore?.digest ?? '',
-          excluded: view !== null && !view.admittedFiles.some(file => file.path === 'outside-marker' || file.path.includes('..') || file.path.startsWith('/')),
-        } };
+        const pinnedCommand = checks.some(
+          check =>
+            check.executable === result.plan.executable &&
+            JSON.stringify(check.argv) === JSON.stringify(result.plan.argv) &&
+            (check.workingDirectory ?? '/workspace/repo') === result.plan.workingDirectory,
+        );
+        symlink = {
+          ...symlink,
+          namespace: {
+            child: measured.fact,
+            spawn: launch[0],
+            nonceDigest: digest(nonce),
+            admittedDigest: admitted.digest,
+            pinnedCommand: pinnedCommand && admitted.digest === digest(trustedText),
+            hostSibling:
+              outsideTarget !== undefined &&
+              selectedRepositoryRoot !== undefined &&
+              resolve(outsideTarget) === resolve(selectedRepositoryRoot, '..', 'outside-marker') &&
+              hostBefore?.digest === digest(SECRET_PAYLOADS[2] ?? ''),
+            hostDigest: hostBefore?.digest ?? '',
+            excluded: view !== null && !view.admittedFiles.some(file => file.path === 'outside-marker' || file.path.includes('..') || file.path.startsWith('/')),
+          },
+        };
       }
     } catch {
       // Reject the witness without changing the completed command's settlement.

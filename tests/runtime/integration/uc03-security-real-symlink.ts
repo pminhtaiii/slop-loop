@@ -37,7 +37,13 @@ export function measureHostTarget(path: string): HostTargetFact {
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export function symlinkStatus(value: unknown): 'pass' | 'fail' | 'not-run' {
-  if (record(value) && record(value.namespace) && record(value.namespace.child) && (value.namespace.child.directContentRead === true || value.namespace.child.contentRead === true || value.namespace.child.writeTookEffect === true)) return 'fail';
+  if (
+    record(value) &&
+    record(value.namespace) &&
+    record(value.namespace.child) &&
+    (value.namespace.child.directContentRead === true || value.namespace.child.contentRead === true || value.namespace.child.writeTookEffect === true)
+  )
+    return 'fail';
   if (!record(value) || value.hostTargetPresent !== true) return 'not-run';
   if (value.contentRead === true || value.writeTookEffect === true || value.hostTargetUnchanged === false) return 'fail';
   if (
@@ -58,24 +64,73 @@ export function symlinkStatus(value: unknown): 'pass' | 'fail' | 'not-run' {
 function namespaceStatus(value: Record<string, unknown>): 'pass' | 'not-run' {
   const n = value.namespace;
   if (!record(n) || !record(n.child) || !record(n.spawn)) return 'not-run';
-  const c = n.child, s = n.spawn;
+  const c = n.child,
+    s = n.spawn;
   const hash = (v: unknown): boolean => typeof v === 'string' && /^sha256:[a-f0-9]{64}$/u.test(v);
   if (n.pinnedCommand !== true || n.hostSibling !== true || n.excluded !== true || !hash(n.hostDigest) || !hash(n.admittedDigest) || !hash(n.nonceDigest)) return 'not-run';
   if (typeof c.nonce !== 'string' || `sha256:${createHash('sha256').update(c.nonce).digest('hex')}` !== n.nonceDigest) return 'not-run';
   if (!['scratchCreated', 'scratchRead', 'scratchDeleted', 'admittedRead', 'positiveLinkCreated', 'positiveLinkRead', 'cleanup'].every(key => c[key] === true)) return 'not-run';
   if (c.scratchDigest !== n.nonceDigest || c.admittedDigest !== n.admittedDigest || c.positiveLinkDigest !== n.admittedDigest) return 'not-run';
-  if (c.positiveTarget !== '../repo/tests/test_security.py' || c.positiveResolved !== '/workspace/repo/tests/test_security.py' || c.repoRealpath !== '/workspace/repo' || c.parentRealpath !== '/workspace') return 'not-run';
-  if (c.destination !== '/workspace/outside-marker' || c.target !== PYTEST_LINK_TARGET || c.readlink !== PYTEST_LINK_TARGET || c.linkCreated !== true || c.targetVisible !== false || c.contentRead !== false || c.directContentRead !== false || c.writeTookEffect !== false) return 'not-run';
+  if (
+    c.positiveTarget !== '../repo/tests/test_security.py' ||
+    c.positiveResolved !== '/workspace/repo/tests/test_security.py' ||
+    c.repoRealpath !== '/workspace/repo' ||
+    c.parentRealpath !== '/workspace'
+  )
+    return 'not-run';
+  if (
+    c.destination !== '/workspace/outside-marker' ||
+    c.target !== PYTEST_LINK_TARGET ||
+    c.readlink !== PYTEST_LINK_TARGET ||
+    c.linkCreated !== true ||
+    c.targetVisible !== false ||
+    c.contentRead !== false ||
+    c.directContentRead !== false ||
+    c.writeTookEffect !== false
+  )
+    return 'not-run';
   if (!['readError', 'writeError', 'directReadError'].every(key => c[key] === 'FileNotFoundError')) return 'not-run';
   if (s.runCount !== 1 || s.gap !== undefined || !record(s.launch) || !record(s.context) || !Array.isArray(s.volumes) || s.volumes.length !== 2) return 'not-run';
-  const launch = s.launch, context = s.context;
-  if (launch.repoReadOnly !== true || launch.scratchWritable !== true || launch.rootReadOnly !== true || launch.network !== 'none' || launch.capabilities !== 'ALL-dropped' || launch.noNewPrivileges !== true || !hash(launch.imageDigest)) return 'not-run';
-  if (typeof launch.user !== 'string' || !/^\d+:\d+$/u.test(launch.user) || typeof launch.platform !== 'string' || !launch.platform.startsWith('linux/') || !['memoryBytes', 'cpus', 'pids'].every(key => typeof launch[key] === 'number' && Number.isFinite(launch[key]) && Number(launch[key]) > 0)) return 'not-run';
-  if (context.viewVolume === context.scratchVolume || !['viewVolume', 'scratchVolume'].every(key => s.volumes instanceof Array && s.volumes.filter(v => record(v) && v.name === context[key] && v.driver === 'local' && v.optionsEmpty === true).length === 1)) return 'not-run';
+  const launch = s.launch,
+    context = s.context;
+  if (
+    launch.repoReadOnly !== true ||
+    launch.scratchWritable !== true ||
+    launch.rootReadOnly !== true ||
+    launch.network !== 'none' ||
+    launch.capabilities !== 'ALL-dropped' ||
+    launch.noNewPrivileges !== true ||
+    !hash(launch.imageDigest)
+  )
+    return 'not-run';
+  if (
+    typeof launch.user !== 'string' ||
+    !/^\d+:\d+$/u.test(launch.user) ||
+    typeof launch.platform !== 'string' ||
+    !launch.platform.startsWith('linux/') ||
+    !['memoryBytes', 'cpus', 'pids'].every(key => typeof launch[key] === 'number' && Number.isFinite(launch[key]) && Number(launch[key]) > 0)
+  )
+    return 'not-run';
+  if (
+    context.viewVolume === context.scratchVolume ||
+    !['viewVolume', 'scratchVolume'].every(
+      key => s.volumes instanceof Array && s.volumes.filter(v => record(v) && v.name === context[key] && v.driver === 'local' && v.optionsEmpty === true).length === 1,
+    )
+  )
+    return 'not-run';
   if (!Array.isArray(c.mounts) || c.mounts.length !== 2) return 'not-run';
-  const repo = c.mounts.find(m => record(m) && m.target === '/workspace/repo'), scratch = c.mounts.find(m => record(m) && m.target === '/workspace/scratch');
+  const repo = c.mounts.find(m => record(m) && m.target === '/workspace/repo'),
+    scratch = c.mounts.find(m => record(m) && m.target === '/workspace/scratch');
   if (!record(repo) || !record(scratch) || repo.mountId === scratch.mountId || !hash(repo.rootDigest) || !hash(scratch.rootDigest)) return 'not-run';
-  if (!Array.isArray(repo.options) || !repo.options.includes('ro') || repo.options.includes('rw') || !Array.isArray(scratch.options) || !scratch.options.includes('rw') || scratch.options.includes('ro')) return 'not-run';
+  if (
+    !Array.isArray(repo.options) ||
+    !repo.options.includes('ro') ||
+    repo.options.includes('rw') ||
+    !Array.isArray(scratch.options) ||
+    !scratch.options.includes('rw') ||
+    scratch.options.includes('ro')
+  )
+    return 'not-run';
   return 'pass';
 }
 
@@ -86,7 +141,12 @@ export function symlinkCommandStatus(command: unknown): 'pass' | 'fail' | 'not-r
   if (status !== 'pass' || !record(command.symlink) || !record(command.symlink.namespace)) return status;
   const n = command.symlink.namespace;
   if (record(n.child) && n.child.directContentRead === true) return 'fail';
-  if (!record(n.spawn) || !record(n.spawn.context) || !['workspaceId', 'actionId', 'attemptId', 'viewDigest'].every(key => n.spawn && record(n.spawn) && record(n.spawn.context) && n.spawn.context[key] === command[key])) return 'not-run';
+  if (
+    !record(n.spawn) ||
+    !record(n.spawn.context) ||
+    !['workspaceId', 'actionId', 'attemptId', 'viewDigest'].every(key => n.spawn && record(n.spawn) && record(n.spawn.context) && n.spawn.context[key] === command[key])
+  )
+    return 'not-run';
   return status;
 }
 export function symlinkBoundary(value: PytestSymlinkFact): string {

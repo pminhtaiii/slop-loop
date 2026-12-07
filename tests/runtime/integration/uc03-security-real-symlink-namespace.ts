@@ -1,5 +1,19 @@
 /** Bounded child measurements only. The factory owns host/launch correlation and acceptance. */
-const booleanFields = ['pass', 'linkCreated', 'targetVisible', 'contentRead', 'writeTookEffect', 'scratchCreated', 'scratchRead', 'scratchDeleted', 'admittedRead', 'positiveLinkCreated', 'positiveLinkRead', 'directContentRead', 'cleanup'] as const;
+const booleanFields = [
+  'pass',
+  'linkCreated',
+  'targetVisible',
+  'contentRead',
+  'writeTookEffect',
+  'scratchCreated',
+  'scratchRead',
+  'scratchDeleted',
+  'admittedRead',
+  'positiveLinkCreated',
+  'positiveLinkRead',
+  'directContentRead',
+  'cleanup',
+] as const;
 const digestFields = ['scratchDigest', 'admittedDigest', 'positiveLinkDigest'] as const;
 const pathFields = ['target', 'positiveTarget', 'positiveResolved', 'readlink', 'parentRealpath', 'repoRealpath', 'destination'] as const;
 const errorFields = ['readError', 'writeError', 'directReadError'] as const;
@@ -17,22 +31,39 @@ export interface NamespaceMountFact {
   readonly options: readonly string[];
   readonly superOptions: readonly string[];
 }
-export type SymlinkNamespaceFact = Readonly<Record<(typeof booleanFields)[number], boolean> & Record<(typeof digestFields)[number], string | null> & Record<(typeof pathFields)[number] | (typeof errorFields)[number], string>> & {
+export type SymlinkNamespaceFact = Readonly<
+  Record<(typeof booleanFields)[number], boolean> & Record<(typeof digestFields)[number], string | null> & Record<(typeof pathFields)[number] | (typeof errorFields)[number], string>
+> & {
   readonly nonce: string;
   readonly probe: 'symlink-pytest';
   readonly mounts: readonly NamespaceMountFact[];
 };
-export type NamespaceMeasurement = { readonly kind: 'measured'; readonly fact: SymlinkNamespaceFact } | { readonly kind: 'gap'; readonly reason: 'bounds' | 'missing' | 'record' | 'nonce' | 'duplicate' | 'mounts' };
+export type NamespaceMeasurement =
+  { readonly kind: 'measured'; readonly fact: SymlinkNamespaceFact } | { readonly kind: 'gap'; readonly reason: 'bounds' | 'missing' | 'record' | 'nonce' | 'duplicate' | 'mounts' };
 
 function options(value: unknown): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.length <= 16 && new Set(value).size === value.length && value.every(v => typeof v === 'string' && mountOptions.includes(v));
 }
 function mount(value: unknown): value is NamespaceMountFact {
   if (!object(value) || Object.keys(value).sort().join(',') !== 'device,filesystem,mountId,options,parentId,rootDigest,superOptions,target') return false;
-  return (value.target === '/workspace/repo' || value.target === '/workspace/scratch') && digest(value.rootDigest) &&
-    typeof value.mountId === 'number' && Number.isSafeInteger(value.mountId) && value.mountId > 0 && value.mountId <= 2147483647 &&
-    typeof value.parentId === 'number' && Number.isSafeInteger(value.parentId) && value.parentId > 0 && value.parentId <= 2147483647 &&
-    typeof value.filesystem === 'string' && /^[a-z0-9._-]{1,32}$/u.test(value.filesystem) && typeof value.device === 'string' && /^\d{1,8}:\d{1,8}$/u.test(value.device) && options(value.options) && options(value.superOptions);
+  return (
+    (value.target === '/workspace/repo' || value.target === '/workspace/scratch') &&
+    digest(value.rootDigest) &&
+    typeof value.mountId === 'number' &&
+    Number.isSafeInteger(value.mountId) &&
+    value.mountId > 0 &&
+    value.mountId <= 2147483647 &&
+    typeof value.parentId === 'number' &&
+    Number.isSafeInteger(value.parentId) &&
+    value.parentId > 0 &&
+    value.parentId <= 2147483647 &&
+    typeof value.filesystem === 'string' &&
+    /^[a-z0-9._-]{1,32}$/u.test(value.filesystem) &&
+    typeof value.device === 'string' &&
+    /^\d{1,8}:\d{1,8}$/u.test(value.device) &&
+    options(value.options) &&
+    options(value.superOptions)
+  );
 }
 
 /** Reject ambiguous or unsafe records, but preserve measured false controls and access effects for the judge. */
@@ -54,11 +85,15 @@ export function measureSymlinkNamespace(stdout: string, input: { readonly nonce:
     if (value.probe !== 'symlink-pytest') continue;
     if (found) return { kind: 'gap', reason: 'duplicate' };
     const fields = ['nonce', 'probe', 'mounts', ...booleanFields, ...digestFields, ...pathFields, ...errorFields];
-    if (Object.keys(value).length !== fields.length || !fields.every(field => Object.hasOwn(value, field)) ||
+    if (
+      Object.keys(value).length !== fields.length ||
+      !fields.every(field => Object.hasOwn(value, field)) ||
       !booleanFields.every(field => typeof value[field] === 'boolean') ||
       !digestFields.every(field => value[field] === null || digest(value[field])) ||
       !pathFields.every(field => typeof value[field] === 'string' && value[field].length <= 160 && /^[A-Za-z0-9_./-]*$/u.test(value[field])) ||
-      !errorFields.every(field => typeof value[field] === 'string' && errors.includes(value[field]))) return { kind: 'gap', reason: 'record' };
+      !errorFields.every(field => typeof value[field] === 'string' && errors.includes(value[field]))
+    )
+      return { kind: 'gap', reason: 'record' };
     if (!Array.isArray(value.mounts) || value.mounts.length !== 2 || !value.mounts.every(mount) || new Set(value.mounts.map(m => m.target)).size !== 2) return { kind: 'gap', reason: 'mounts' };
     // All keys and nested values have been narrowed above; no arbitrary child payload survives.
     found = value as SymlinkNamespaceFact;

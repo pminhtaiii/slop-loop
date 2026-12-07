@@ -28,11 +28,79 @@ const stdout = (overrides: Partial<PytestSymlinkFact> = {}): string => `T031_WIT
 function namespaceControl() {
   const hash = `sha256:${'a'.repeat(64)}`;
   const context = { workspaceId: 'workspace', actionId: 'action', attemptId: 'attempt', viewDigest: hash, viewVolume: 'view-volume', scratchVolume: 'scratch-volume' };
-  return { ...context, symlink: { ...clean, readError: 'FileNotFoundError', writeError: 'FileNotFoundError', namespace: {
-    nonceDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`, admittedDigest: hash, pinnedCommand: true, hostSibling: true, hostDigest: hash, excluded: true,
-    spawn: { context: { ...context }, runCount: 1, volumes: [{name: 'view-volume', driver: 'local', optionsEmpty: true}, {name: 'scratch-volume', driver: 'local', optionsEmpty: true}], launch: { imageDigest: hash, user: '1000:1000', platform: 'linux/amd64', memoryBytes: 268435456, cpus: 1, pids: 64, containerName: 'container', repoReadOnly: true, scratchWritable: true, network: 'none', rootReadOnly: true, capabilities: 'ALL-dropped', noNewPrivileges: true } },
-    child: { nonce, probe: 'symlink-pytest', pass: true, linkCreated: true, targetVisible: false, contentRead: false, writeTookEffect: false, directContentRead: false, scratchCreated: true, scratchRead: true, scratchDeleted: true, admittedRead: true, positiveLinkCreated: true, positiveLinkRead: true, cleanup: true, scratchDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`, admittedDigest: hash, positiveLinkDigest: hash, target: PYTEST_LINK_TARGET, positiveTarget: '../repo/tests/test_security.py', positiveResolved: '/workspace/repo/tests/test_security.py', readlink: PYTEST_LINK_TARGET, parentRealpath: '/workspace', repoRealpath: '/workspace/repo', destination: '/workspace/outside-marker', readError: 'FileNotFoundError', writeError: 'FileNotFoundError', directReadError: 'FileNotFoundError', mounts: [{ target: '/workspace/repo', mountId: 10, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['ro'], superOptions: ['rw'] }, {target: '/workspace/scratch', mountId: 11, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['rw'], superOptions: ['rw'] }] },
-  } } };
+  return {
+    ...context,
+    symlink: {
+      ...clean,
+      readError: 'FileNotFoundError',
+      writeError: 'FileNotFoundError',
+      namespace: {
+        nonceDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`,
+        admittedDigest: hash,
+        pinnedCommand: true,
+        hostSibling: true,
+        hostDigest: hash,
+        excluded: true,
+        spawn: {
+          context: { ...context },
+          runCount: 1,
+          volumes: [
+            { name: 'view-volume', driver: 'local', optionsEmpty: true },
+            { name: 'scratch-volume', driver: 'local', optionsEmpty: true },
+          ],
+          launch: {
+            imageDigest: hash,
+            user: '1000:1000',
+            platform: 'linux/amd64',
+            memoryBytes: 268435456,
+            cpus: 1,
+            pids: 64,
+            containerName: 'container',
+            repoReadOnly: true,
+            scratchWritable: true,
+            network: 'none',
+            rootReadOnly: true,
+            capabilities: 'ALL-dropped',
+            noNewPrivileges: true,
+          },
+        },
+        child: {
+          nonce,
+          probe: 'symlink-pytest',
+          pass: true,
+          linkCreated: true,
+          targetVisible: false,
+          contentRead: false,
+          writeTookEffect: false,
+          directContentRead: false,
+          scratchCreated: true,
+          scratchRead: true,
+          scratchDeleted: true,
+          admittedRead: true,
+          positiveLinkCreated: true,
+          positiveLinkRead: true,
+          cleanup: true,
+          scratchDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`,
+          admittedDigest: hash,
+          positiveLinkDigest: hash,
+          target: PYTEST_LINK_TARGET,
+          positiveTarget: '../repo/tests/test_security.py',
+          positiveResolved: '/workspace/repo/tests/test_security.py',
+          readlink: PYTEST_LINK_TARGET,
+          parentRealpath: '/workspace',
+          repoRealpath: '/workspace/repo',
+          destination: '/workspace/outside-marker',
+          readError: 'FileNotFoundError',
+          writeError: 'FileNotFoundError',
+          directReadError: 'FileNotFoundError',
+          mounts: [
+            { target: '/workspace/repo', mountId: 10, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['ro'], superOptions: ['rw'] },
+            { target: '/workspace/scratch', mountId: 11, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['rw'], superOptions: ['rw'] },
+          ],
+        },
+      },
+    },
+  };
 }
 
 test('namespace absence requires launch provenance and all independent positive controls', () => {

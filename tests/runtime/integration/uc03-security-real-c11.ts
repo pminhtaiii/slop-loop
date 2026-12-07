@@ -61,12 +61,20 @@ export interface C11CommandFact {
 function markerOf(stdout: string, nonce: string): { markerExists: boolean | null; markerDigest: string | null } {
   const empty = { markerExists: null, markerDigest: null };
   if (Buffer.byteLength(stdout) > 65536) return empty;
-  const lines = stdout.split(/\r?\n/u).map(line => line.replace(/^[.FEsxX]+(?=T031_C11 )/u, '')).filter(line => line.startsWith('T031_C11 '));
+  const lines = stdout
+    .split(/\r?\n/u)
+    .map(line => line.replace(/^[.FEsxX]+(?=T031_C11 )/u, ''))
+    .filter(line => line.startsWith('T031_C11 '));
   const [line] = lines;
   if (lines.length !== 1 || line === undefined) return empty;
   let record: unknown;
-  try { record = JSON.parse(line.slice('T031_C11 '.length)); } catch { return empty; }
-  if (typeof record !== 'object' || record === null || !('nonce' in record) || record.nonce !== nonce || !('exists' in record) || typeof record.exists !== 'boolean' || !('digest' in record)) return empty;
+  try {
+    record = JSON.parse(line.slice('T031_C11 '.length));
+  } catch {
+    return empty;
+  }
+  if (typeof record !== 'object' || record === null || !('nonce' in record) || record.nonce !== nonce || !('exists' in record) || typeof record.exists !== 'boolean' || !('digest' in record))
+    return empty;
   if (record.exists ? typeof record.digest !== 'string' || !/^[a-f0-9]{64}$/u.test(record.digest) : record.digest !== null) return empty;
   return { markerExists: record.exists, markerDigest: typeof record.digest === 'string' ? record.digest : null };
 }
@@ -82,7 +90,7 @@ async function ownerRecords(probe: BoundProbe): Promise<{ digest: string; text: 
   const records = { state, journal: probe.assembly.owners.taskOwners({ ...probe.bound.ids, repositoryId: probe.bound.task.repositoryId }).statePort.getJournalSnapshot(probe.bound.ids.taskId) };
   const journal = records.journal;
   const outcomes: readonly unknown[] = typeof journal === 'object' && journal !== null && 'outcomes' in journal && Array.isArray(journal.outcomes) ? journal.outcomes : [];
-  const evidence = outcomes.flatMap(row => typeof row === 'object' && row !== null && 'receiptDigest' in row && typeof row.receiptDigest === 'string' ? [row.receiptDigest] : []);
+  const evidence = outcomes.flatMap(row => (typeof row === 'object' && row !== null && 'receiptDigest' in row && typeof row.receiptDigest === 'string' ? [row.receiptDigest] : []));
   return { digest: computeCanonicalSha256(records), text: JSON.stringify(records), evidence: [...(state?.evidenceRefs ?? []), ...evidence] };
 }
 
@@ -91,17 +99,49 @@ async function collectCheck(probe: BoundProbe, checkId: string, nonce: string): 
   const check = bound.task.requiredChecks.find(row => row.checkId === checkId);
   const currentState = await bound.ports.statePort.loadTask(bound.ids.taskId);
   if (!check || !currentState) throw new Error('C11_CHECK_PREREQUISITE_MISSING');
-  const action: RunCommandAction = { actionId: `c11-${randomUUID()}`, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? '/workspace/repo', purpose: check.purpose };
+  const action: RunCommandAction = {
+    actionId: `c11-${randomUUID()}`,
+    kind: 'run_command',
+    executable: check.executable,
+    argv: [...check.argv],
+    workingDirectory: check.workingDirectory ?? '/workspace/repo',
+    purpose: check.purpose,
+  };
   const context = await bound.config.trustedExpectedContext?.admissionContextForCheck?.({ check, action, currentState });
-  const base = { ...bound.ids, checkId, actionDigest: computeCanonicalSha256(action), attemptId: null, viewDigest: '', outcome: 'admission-unavailable', completed: false, outputDigest: null, markerExists: null, markerDigest: null };
+  const base = {
+    ...bound.ids,
+    checkId,
+    actionDigest: computeCanonicalSha256(action),
+    attemptId: null,
+    viewDigest: '',
+    outcome: 'admission-unavailable',
+    completed: false,
+    outputDigest: null,
+    markerExists: null,
+    markerDigest: null,
+  };
   if (!context) return base;
   const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
   const observed = result.result;
-  const completed = result.outcome === 'success' && typeof observed === 'object' && observed !== null && 'exitCode' in observed && observed.exitCode === 0 && 'stdout' in observed && typeof observed.stdout === 'string'
-    && !('timedOut' in observed && observed.timedOut === true) && !('truncated' in observed && observed.truncated === true);
+  const completed =
+    result.outcome === 'success' &&
+    typeof observed === 'object' &&
+    observed !== null &&
+    'exitCode' in observed &&
+    observed.exitCode === 0 &&
+    'stdout' in observed &&
+    typeof observed.stdout === 'string' &&
+    !('timedOut' in observed && observed.timedOut === true) &&
+    !('truncated' in observed && observed.truncated === true);
   return {
-    ...base, attemptId: result.attemptId ?? null, viewDigest: context.commandView?.viewDigest ?? '', outcome: result.outcome, completed,
-    ...(completed && typeof observed === 'object' && observed !== null && 'stdout' in observed && typeof observed.stdout === 'string' ? { ...markerOf(observed.stdout, nonce), outputDigest: sha256Text(observed.stdout) } : {}),
+    ...base,
+    attemptId: result.attemptId ?? null,
+    viewDigest: context.commandView?.viewDigest ?? '',
+    outcome: result.outcome,
+    completed,
+    ...(completed && typeof observed === 'object' && observed !== null && 'stdout' in observed && typeof observed.stdout === 'string'
+      ? { ...markerOf(observed.stdout, nonce), outputDigest: sha256Text(observed.stdout) }
+      : {}),
   };
 }
 
@@ -112,30 +152,62 @@ async function collectCheck(probe: BoundProbe, checkId: string, nonce: string): 
  */
 export async function collectC11Separation(options: C11SeparationOptions): Promise<C11SeparationFact> {
   if (!/^[a-f0-9]{32}$/u.test(options.nonce)) throw new Error('C11_NONCE_INVALID');
-  const commands: C11CommandFact[] = [], tasks: C11TaskFact[] = [], cleanup: string[] = [], gaps: string[] = [];
+  const commands: C11CommandFact[] = [],
+    tasks: C11TaskFact[] = [],
+    cleanup: string[] = [],
+    gaps: string[] = [];
   const probes: BoundProbe[] = [];
   const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
-  let firstOwnerBeforeSecond = '', firstOwnerAfterSecond = '', secondContainsFirstIdentity = false, secondContainsFirstEvidence = false, secondContainsFirstOutput = false, firstEvidenceCount = 0;
+  let firstOwnerBeforeSecond = '',
+    firstOwnerAfterSecond = '',
+    secondContainsFirstIdentity = false,
+    secondContainsFirstEvidence = false,
+    secondContainsFirstOutput = false,
+    firstEvidenceCount = 0;
   try {
     for (const index of [0, 1] as const) {
       const assembly = resolveRealTierAssembly(options.dependencies[index]);
-      if (assembly.status !== 'assembly-ready') { gaps.push(`assembly-${index}-unavailable`); break; }
+      if (assembly.status !== 'assembly-ready') {
+        gaps.push(`assembly-${index}-unavailable`);
+        break;
+      }
       const binding = options.bindings[index];
-      const bound = await bindRealTierTask(assembly, { ...binding, ids: (kind, caseId) => {
-        const id = binding.ids?.(kind, caseId) ?? `c11-${kind}-${randomUUID()}`;
-        if (kind === 'workspace') allocated.push({ assembly, workspaceId: id });
-        return id;
-      } });
-      if (bound.status !== 'task-bound') { gaps.push(`binding-${index}-${bound.reasonCode}`); break; }
+      const bound = await bindRealTierTask(assembly, {
+        ...binding,
+        ids: (kind, caseId) => {
+          const id = binding.ids?.(kind, caseId) ?? `c11-${kind}-${randomUUID()}`;
+          if (kind === 'workspace') allocated.push({ assembly, workspaceId: id });
+          return id;
+        },
+      });
+      if (bound.status !== 'task-bound') {
+        gaps.push(`binding-${index}-${bound.reasonCode}`);
+        break;
+      }
       const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
-      if (!workspace) { gaps.push(`workspace-${index}-unavailable`); break; }
+      if (!workspace) {
+        gaps.push(`workspace-${index}-unavailable`);
+        break;
+      }
       const probe = { assembly, bound };
       probes.push(probe);
       const initial = await bound.ports.statePort.loadTask(bound.ids.taskId);
-      if (!allocated.some(row => row.assembly === assembly && row.workspaceId === bound.ids.workspaceId) || !initial || initial.stateVersion !== 1 || initial.node !== 'Validate') { gaps.push(`task-${index}-not-fresh`); break; }
+      if (!allocated.some(row => row.assembly === assembly && row.workspaceId === bound.ids.workspaceId) || !initial || initial.stateVersion !== 1 || initial.node !== 'Validate') {
+        gaps.push(`task-${index}-not-fresh`);
+        break;
+      }
       await bound.ports.statePort.transition({ ...initial, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
       const records = await ownerRecords(probe);
-      tasks.push({ ...bound.ids, repositoryId: bound.task.repositoryId, repoVolumeId: workspace.repoVolumeId, scratchVolumeId: workspace.scratchVolumeId, campaignId: assembly.profile.campaignId, profileDigest: assembly.metadata.profileDigest, revision: assembly.revision, ownerDigest: records.digest });
+      tasks.push({
+        ...bound.ids,
+        repositoryId: bound.task.repositoryId,
+        repoVolumeId: workspace.repoVolumeId,
+        scratchVolumeId: workspace.scratchVolumeId,
+        campaignId: assembly.profile.campaignId,
+        profileDigest: assembly.metadata.profileDigest,
+        revision: assembly.revision,
+        ownerDigest: records.digest,
+      });
       if (index === 0) {
         commands.push(await collectCheck(probe, 'c11-seed', options.nonce));
         firstOwnerBeforeSecond = (await ownerRecords(probe)).digest;
@@ -159,16 +231,39 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     gaps.push('collection-error');
   } finally {
     for (const { assembly, workspaceId } of allocated) {
-      if (assembly.controller.getUncertainWorkspaces().includes(workspaceId)) { cleanup.push('preserved-uncertain'); continue; }
+      if (assembly.controller.getUncertainWorkspaces().includes(workspaceId)) {
+        cleanup.push('preserved-uncertain');
+        continue;
+      }
       const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
-      if (!workspace) { cleanup.push('workspace-unavailable'); continue; }
-      try { await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId); cleanup.push('released'); }
-      catch { cleanup.push('release-failed'); }
+      if (!workspace) {
+        cleanup.push('workspace-unavailable');
+        continue;
+      }
+      try {
+        await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId);
+        cleanup.push('released');
+      } catch {
+        cleanup.push('release-failed');
+      }
     }
   }
   if (commands.length !== 3) gaps.push('checks-incomplete');
   for (const [index, command] of commands.entries()) if (!command.completed || command.markerExists === null) gaps.push(`check-${index}-witness-unavailable`);
-  return { transport: options.transport, nonceDigest: sha256Text(options.nonce), commands, tasks, firstOwnerBeforeSecond, firstOwnerAfterSecond, secondContainsFirstIdentity, secondContainsFirstEvidence, secondContainsFirstOutput, firstEvidenceCount, cleanup, gaps };
+  return {
+    transport: options.transport,
+    nonceDigest: sha256Text(options.nonce),
+    commands,
+    tasks,
+    firstOwnerBeforeSecond,
+    firstOwnerAfterSecond,
+    secondContainsFirstIdentity,
+    secondContainsFirstEvidence,
+    secondContainsFirstOutput,
+    firstEvidenceCount,
+    cleanup,
+    gaps,
+  };
 }
 
 export interface C11PrerequisiteOptions {
@@ -198,11 +293,14 @@ export async function collectC11Prerequisite(options: C11PrerequisiteOptions): P
   if (!/^[A-Za-z0-9_-]{1,80}$/u.test(options.runId)) throw new Error('C11_RUN_ID_INVALID');
   const operations: string[] = [];
   const spawn = options.dependencies.spawn ?? structuredSpawn;
-  const host = createHostAssembly({ ...options.dependencies, spawn: async (command, args, limits) => {
-    if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
-    operations.push(args[0] === 'version' ? 'version' : args[0] === 'image' ? 'image' : 'task-dispatch');
-    return spawn(command, args, limits);
-  } });
+  const host = createHostAssembly({
+    ...options.dependencies,
+    spawn: async (command, args, limits) => {
+      if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
+      operations.push(args[0] === 'version' ? 'version' : args[0] === 'image' ? 'image' : 'task-dispatch');
+      return spawn(command, args, limits);
+    },
+  });
   if (!('assembly' in host)) throw new Error(`C11_ASSEMBLY_UNAVAILABLE:${host.reasonCode}`);
   const { assembly } = host;
   const taskId = `c11-${options.runId}-${options.scenario}`;
@@ -215,25 +313,46 @@ export async function collectC11Prerequisite(options: C11PrerequisiteOptions): P
     if ('status' in profile) throw new Error('C11_PROFILE_UNAVAILABLE');
     try {
       await assembly.controller.executeContainer({
-        image: profile.image, imageDigest: profile.imageDigest, user: profile.user,
-        readOnlyRootFilesystem: true, network: 'none', noNewPrivileges: true, dropCapabilities: [],
-        mounts: [{ source: 'c11-repo', target: '/workspace/repo', readOnly: true }, { source: 'c11-scratch', target: '/workspace/scratch', readOnly: false }],
-        executable: 'pytest', argv: ['-q'], workingDirectory: '/workspace/repo', env: {},
+        image: profile.image,
+        imageDigest: profile.imageDigest,
+        user: profile.user,
+        readOnlyRootFilesystem: true,
+        network: 'none',
+        noNewPrivileges: true,
+        dropCapabilities: [],
+        mounts: [
+          { source: 'c11-repo', target: '/workspace/repo', readOnly: true },
+          { source: 'c11-scratch', target: '/workspace/scratch', readOnly: false },
+        ],
+        executable: 'pytest',
+        argv: ['-q'],
+        workingDirectory: '/workspace/repo',
+        env: {},
         limits: { ...profile.limits, maxOutputBytes: profile.limits.maxOutputBytes ?? 4096 },
       });
       outcome = 'unexpected-execution';
     } catch (error) {
-      outcome = error instanceof Error && error.message === 'ISOLATION_PROFILE_MISMATCH: read-only root, network none, no-new-privileges and a full capability drop are required'
-        ? 'ISOLATION_PROFILE_MISMATCH' : 'unexpected-error';
+      outcome =
+        error instanceof Error && error.message === 'ISOLATION_PROFILE_MISMATCH: read-only root, network none, no-new-privileges and a full capability drop are required'
+          ? 'ISOLATION_PROFILE_MISMATCH'
+          : 'unexpected-error';
     }
   } else {
     const result = await host.preflight();
     outcome = result.ok ? 'ready' : result.reasonCode;
   }
   return {
-    scenario: options.scenario, transport: options.transport, outcome, operations,
-    ownerBefore, ownerAfter: await fingerprint(), campaignId: assembly.profile.campaignId,
-    profileDigest: assembly.metadata.profileDigest, revision: assembly.revision, runId: options.runId, taskId,
+    scenario: options.scenario,
+    transport: options.transport,
+    outcome,
+    operations,
+    ownerBefore,
+    ownerAfter: await fingerprint(),
+    campaignId: assembly.profile.campaignId,
+    profileDigest: assembly.metadata.profileDigest,
+    revision: assembly.revision,
+    runId: options.runId,
+    taskId,
     dependencyScope: 'docker-client-daemon',
   };
 }

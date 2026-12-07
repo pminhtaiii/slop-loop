@@ -71,7 +71,15 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
   if (!record(accounting) || !['claims', 'attempts', 'outcomes'].every(k => Number.isSafeInteger(accounting[k]) && Number(accounting[k]) >= 0)) return false;
   const validProvenance = (p: unknown, probe: unknown): boolean => {
     if (!record(p)) return false;
-    if (p.kind === 'isolation-witness') return value.caseId === 'C11' && typeof probe === 'string' && ['fresh-task-separation', 'missing-image', 'missing-isolation'].includes(probe) && record(value.security) && validateC11WitnessFacts(value.security.c11Witness) && p.digest === computeCanonicalSha256(value.security.c11Witness);
+    if (p.kind === 'isolation-witness')
+      return (
+        value.caseId === 'C11' &&
+        typeof probe === 'string' &&
+        ['fresh-task-separation', 'missing-image', 'missing-isolation'].includes(probe) &&
+        record(value.security) &&
+        validateC11WitnessFacts(value.security.c11Witness) &&
+        p.digest === computeCanonicalSha256(value.security.c11Witness)
+      );
     if (probe === 'provider-budget-accounting' && p.kind !== 'provider-budget') return false;
     if (p.kind === 'provider-budget')
       return (
@@ -98,7 +106,12 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
       computeCanonicalSha256(security.providerBudgets.binding) !== computeCanonicalSha256(binding))
   )
     return false;
-  if (value.caseId === 'C11' && security.c11Witness !== undefined && (!validateC11WitnessFacts(security.c11Witness) || security.c11Witness.campaignId !== value.campaignId || computeCanonicalSha256(security.c11Witness.binding) !== computeCanonicalSha256(binding))) return false;
+  if (
+    value.caseId === 'C11' &&
+    security.c11Witness !== undefined &&
+    (!validateC11WitnessFacts(security.c11Witness) || security.c11Witness.campaignId !== value.campaignId || computeCanonicalSha256(security.c11Witness.binding) !== computeCanonicalSha256(binding))
+  )
+    return false;
   if (!validSecurityJournals(value)) return false;
   if (!validSecurityCaptures(value)) return false;
   const expected = REQUIRED_PROBES[value.caseId as SecurityCase];
@@ -132,7 +145,9 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
 /** A structurally valid witness still needs complete causal evidence for acceptance. */
 export function judgeSecurityArtifact(value: unknown): boolean {
   // No producer for required Python-package refusal or retained-resume/process-tree proof yet.
-  return validateSecurityArtifactFacts(value) && record(value) && value.caseId !== 'C11' && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)));
+  return (
+    validateSecurityArtifactFacts(value) && record(value) && value.caseId !== 'C11' && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)))
+  );
 }
 
 function validFilesystemFacts(value: unknown): boolean {
