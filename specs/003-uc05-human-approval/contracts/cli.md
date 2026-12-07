@@ -1,6 +1,6 @@
 # Trusted Operator CLI: UC-05
 
-**Status**: Logical protocol agreed through T001; see [decisions](decisions.md). T007/T010 and separately authorized T018 supply list/show/inspect/history/decide/control parsing and actual subprocess outcome/exit checks through explicit mock composition. History read success confirms inspection only; approval never establishes execution success. Direct executable entry is unconfigured/unavailable; real UC-04 connection remains gated at T020. Signal/IPC snapshots are local mock evidence, not durable runtime restart. No project-wide CLI framework is introduced.
+**Status**: Logical protocol agreed through T001; see [decisions](decisions.md). T007/T010 and separately authorized T018 supply list/show/inspect/history/decide/control parsing and actual subprocess outcome/exit checks through explicit mock composition. History read success confirms inspection only; approval never establishes execution success. Standalone direct executable CLI entry remains unconfigured/unavailable, while T020 wires host-composed UC-04 durable adapters (`DurableApprovalStore` / `DurableStatePortV02`); `T021` (actual process restart) and `T022` remain gated. Signal/IPC snapshots are local mock evidence, not durable runtime restart. No project-wide CLI framework is introduced.
 
 ## Trust and commands
 
