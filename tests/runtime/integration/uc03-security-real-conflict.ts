@@ -217,7 +217,7 @@ export async function collectConflictFacts(input: {
       const result = await runUC03GraphV02(bound.task, bound.ports, bound.config);
       outcome = result.outcome;
       reasons = result.reasons.map(bounded);
-      const observed = result.baselineCandidate ?? result.baseline;
+      const observed = result.executionEvidence?.baselineCandidate ?? result.executionEvidence?.baseline;
       if (observed)
         baseline = {
           repositorySnapshotDigest: observed.repositorySnapshotDigest,

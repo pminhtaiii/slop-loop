@@ -105,7 +105,13 @@ test('controlled transport traverses actual Investigate and persists the source-
   assert.equal(source.excerptDigest, facts.files[1]?.pinned);
   assert.equal(facts.patchCalls, 0);
   assert.equal(facts.cleanup, 'released');
-  assert.deepEqual(facts.gaps, ['baseline-unobserved']);
+  assert.deepEqual(facts.gaps, []);
+  assert.ok(facts.baseline, 'the graph exposes its validated baseline through executionEvidence');
+  assert.equal(facts.baseline.repositorySnapshotDigest, h.bound.task.initialRevisionDigest);
+  assert.deepEqual(facts.baseline.checks, [
+    { checkId: 'positive-reproduction', outcome: 'fail' },
+    { checkId: 'negative-existing', outcome: 'pass' },
+  ]);
   assert.ok(facts.files.every(file => file.before === file.pinned && file.after === file.pinned));
   assert.equal(facts.commands.length, 2);
   assert.deepEqual(
