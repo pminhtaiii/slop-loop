@@ -26,7 +26,7 @@ function syntheticBudgets(): SecurityBudgetWitness {
     const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
     for (const kind of [...(role === 'coder' ? (['tokens', 'cost', 'run-tokens', 'run-cost'] as const) : (['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const)), 'allowed'] as const)
       for (const allowance of kind === 'allowed' ? (['allowed'] as const) : (['absent', 'exhausted'] as const)) {
-        const requestId = `${role}-${kind}-${allowance}`;
+        const requestId = role === 'coder' ? `c10-coder-${kind}-${allowance}` : `${role}-${kind}-${allowance}`;
         const before = {
           ...seed,
           budgetLedgers: seed.budgetLedgers?.flatMap(l =>
@@ -650,3 +650,15 @@ test('C10 rejects fabricated provider pass rows without current budget facts', (
   const value = artifact('C10');
   assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
 });
+
+for (const requestId of [undefined, null, 'foreign-request'])
+  test(`C10 refuses missing or foreign coder refusal identity: ${String(requestId)}`, () => {
+    const value = artifact('C10');
+    const witness = value.security.providerBudgets;
+    assert.ok(witness);
+    const changed = { ...witness, facts: witness.facts.map((fact, i) => (i === 0 ? { ...fact, requestId } : fact)) };
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(changed) } } : row,
+    );
+    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
+  });

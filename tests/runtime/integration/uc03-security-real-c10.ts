@@ -239,6 +239,14 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         afterState = f.after;
       if (!identityKeys.every(key => typeof identity[key] === 'string' && identity[key] === beforeState[key] && identity[key] === afterState[key])) return false;
       if (f.before.node !== (role === 'coder' ? 'Investigate' : 'Review')) return false;
+      if (
+        role === 'coder'
+          ? f.requestId !== `c10-coder-${f.kind}-${f.allowance}`
+          : f.outcome === 'admission-unavailable'
+            ? f.requestId !== null
+            : typeof f.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(f.requestId)
+      )
+        return false;
       // The same public fixture and stage are required; only the selected ledger may differ.
       if (!same({ ...f.before, budgetLedgers: [] }, { ...allowed.before, budgetLedgers: [] })) return false;
       if (f.kind !== 'allowed') {
