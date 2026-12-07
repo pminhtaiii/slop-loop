@@ -82,6 +82,9 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     reviewSeq: 0,
     uc04Status: null,
     uc04RecoverResult: null,
+    uc04TaskActionResult: null,
+    uc04StatusSeq: 0,
+    uc04ActionSeq: 0,
     error: null,
     pollTimer: null
   };
@@ -482,11 +485,15 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   }
 
   async function loadUc04Status() {
+    var seq = ++state.uc04StatusSeq;
     state.error = null;
     try {
-      state.uc04Status = await api("GET", "/api/uc04/status");
+      var res = await api("GET", "/api/uc04/status");
+      if (seq !== state.uc04StatusSeq) return;
+      state.uc04Status = res;
       setStatus("Connected", "ok");
     } catch (err) {
+      if (seq !== state.uc04StatusSeq) return;
       state.error = err.message;
     }
     renderAll();
@@ -508,5 +515,21 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.error = err.message;
     }
     renderAll();
+  }
+
+  async function runUc04TaskAction(taskId, action) {
+    var seq = ++state.uc04ActionSeq;
+    state.error = null;
+    state.uc04TaskActionResult = null;
+    try {
+      var res = await api("POST", "/api/uc04/tasks/" + encodeURIComponent(taskId) + "/" + action, {});
+      if (seq !== state.uc04ActionSeq) return;
+      state.uc04TaskActionResult = res;
+      await loadUc04Status();
+    } catch (err) {
+      if (seq !== state.uc04ActionSeq) return;
+      state.error = err.message;
+      renderAll();
+    }
   }
 `;
