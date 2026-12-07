@@ -1,7 +1,7 @@
 /**
  * T031: --prepare-fixtures <new-dir>; --campaign --evidence <dir>; --evidence <campaign-dir>.
  * Reuses T028 preflight/conformance and T030 supplied-plan preparation; never auto-approves.
- * One supplied-plan approval, then at most four real-model plan/action approval pauses.
+ * Supplied security and budget-control plans request separate approvals; poison-task pauses are additional.
  * CASE <C14|security-poison>: approval required for task <taskId>.
  *   action: <action>
  *   necessity: <necessity>
@@ -10,7 +10,7 @@
  *   verification: <verificationStatus>
  *   decision: <decisionId> v<requestVersion> <presentationDigest>
  * Type "approve" or "reject" (anything else aborts with no decision):
- * Script: approve once for the supplied plan; inspect and explicitly approve each poison-task pause.
+ * Script: inspect and explicitly approve or reject every supplied-plan and poison-task prompt.
  * Success: Decision recorded: approve. Conflict retries repeat the same prompt.
  * Refusal: The owner refused the decision: <reasonCode>.
  * Blank/EOF: No explicit decision was entered; the task stays paused.
