@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `to-spec` vendored with upstream source and commit metadata, and adapted to write the spec file and link optional research, data-model and contract notes
-- [ ] `to-tickets` refreshed to the upstream commit, with the local readiness adaptation and repository-file output path
-- [ ] `.agents/skills` holds both skills; ticket 01's `check:skills` passes (the local `.claude/skills` is a link)
-- [ ] A sample feature folder produced by following the skills is committed as a test fixture for ticket 03
+- [x] `to-spec` vendored with upstream source and commit metadata, and adapted to write the spec file and link optional research, data-model and contract notes
+- [x] `to-tickets` refreshed to the upstream commit, with the local readiness adaptation and repository-file output path
+- [x] `.agents/skills` holds both skills; ticket 01's `check:skills` passes (the local `.claude/skills` is a link)
+- [x] A sample feature folder produced by following the skills is committed as a test fixture for ticket 03
