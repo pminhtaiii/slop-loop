@@ -203,7 +203,7 @@ test('rechecks required checks and review policy after ready and bounds pending 
     const f = await fixture(t, options);
     await assert.rejects(f.run(), reason);
     assert.deepEqual(f.merged, []);
-    assert.ok(f.elapsed() <= 600_000);
+    assert.ok(f.elapsed() <= 2_700_000);
   }
 });
 

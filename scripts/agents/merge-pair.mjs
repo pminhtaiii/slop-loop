@@ -30,7 +30,7 @@ export async function runMergePair(args, dependencies = {}) {
   }
   if (!/^[1-9]\d*$/.test(values.pr ?? '') || values.pr !== values['authorized-pr']) throw new Error(`Per-PR authorization must name the requested public PR. ${usage}`);
   const root = resolve(values.root ?? resolve(dirname(fileURLToPath(import.meta.url)), '../..'));
-  const call = (binary, argv) => (dependencies.execute ?? execute)(binary, argv, root, 30_000);
+  const call = (binary, argv) => (dependencies.execute ?? execute)(binary, argv, root, binary === process.execPath ? 900_000 : 120_000);
   const git = (...argv) => call('git', argv);
   const gh = (...argv) => call('gh', argv);
   const json = (...argv) => JSON.parse(gh(...argv));
@@ -119,7 +119,7 @@ export async function runMergePair(args, dependencies = {}) {
       }
     }
     const now = dependencies.now ?? (() => performance.now());
-    const deadline = now() + 600_000;
+    const deadline = now() + 2_700_000; // runtime-tests CI regularly exceeds 10 minutes
     while (true) {
       status = workflow('status');
       validateStatus(status);
