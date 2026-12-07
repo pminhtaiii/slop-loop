@@ -1,24 +1,24 @@
 ---
 name: to-tickets
-description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the configured tracker (edges as text in one file per ticket locally, or native blocking links on a real tracker).
+description: Break a spec or conversation into repository ticket files with blocking edges and frontier-aware readiness.
 disable-model-invocation: true
 metadata:
-  source: https://github.com/mattpocock/skills/tree/49dd158d1076134a641b33efb035946536778336/skills/engineering/to-tickets
-  upstream-commit: 49dd158d1076134a641b33efb035946536778336
-  local-adaptation: dependency-aware-readiness
+  source: https://github.com/mattpocock/skills/tree/3e16bfae
+  upstream-commit: 3e16bfae
+  local-adaptation: repository-files-and-dependency-aware-readiness
 ---
 
 # To Tickets
 
 Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
 
-The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+Repository files are the source of truth. Read [planning workflow](../../../context/planning.md) for applicable review gates and the feature's `contracts/decisions.md` for authorization. Features 001-009 retain their existing Spec Kit workflow. Tracker mirrors are optional and use [issue tracker guidance](../../../docs/agents/issue-tracker.md) and the five [canonical triage labels](../../../docs/agents/triage-labels.md).
 
 ## Process
 
 ### 1. Gather context
 
-Work from whatever is already in the conversation context. If the user passes a reference (a spec path, an issue number or URL) as an argument, fetch it and read its full body and comments.
+Read `specs/<feature>/spec.md` and its linked research, data-model, contract and decision notes, using the current conversation for additional context. If the user supplies an issue reference, read its full body and comments as supporting input; retain repository files as the authoritative artifacts.
 
 ### 2. Explore the codebase (optional)
 
@@ -59,26 +59,34 @@ Ask the user:
 
 Iterate until the user approves the breakdown.
 
-### 5. Publish the tickets to the configured tracker
+### 5. Write the repository tickets
 
-For this repository, read [issue tracker guidance](../../../docs/agents/issue-tracker.md) and use GitHub CLI through the paired publisher below. After the breakdown is approved, publish without a second confirmation. Resolve the driving human from `gh api user`; never infer their login from the ticket author, model, Git author, or a previous session.
+After the user approves the breakdown, write one file per ticket under `specs/<feature>/tickets/NN-<slug>.md`, numbered from `01` in dependency order (blockers first). Use the local template below. Give every blocking edge an exact ticket number from this folder; use `None (can start immediately)` for roots. Preserve existing ticket identities and statuses when revising an approved breakdown; report changed dependencies for reassessment.
+
+The **Status** line in each ticket is the task-status ledger, with exactly four values:
+
+- `ready-for-agent`: all blockers are `done` and the brief is otherwise agent-ready.
+- `pending-dependencies`: at least one blocker is unfinished.
+- `in-progress`: an authorized implementer has started the ticket.
+- `done`: every acceptance criterion has passing applicable evidence.
+
+Work the **frontier**: tickets whose blockers are all `done`. Recheck blocker state before assigning readiness or starting work; after blockers complete, the authorized ticket workflow may promote the child to `ready-for-agent`. A shared component is a blocker only when required work cannot proceed through the agreed mock/stub contract; preserve independently implementable slices. Missing or unknown blockers require repair before readiness, rather than being treated as complete.
+
+Return the spec path, ticket paths, blocking graph and current frontier. Check that every user story is covered by a ticket with testable acceptance criteria, and send the files through the applicable two-reviewer planning gate before implementation. Readiness records dependency state; `contracts/decisions.md` separately owns implementation authorization.
+
+### 6. Mirror to the tracker only when requested
+
+Read the tracker and triage guidance linked above. Publish in dependency order using the paired publisher:
 
 ```powershell
 node scripts/agents/paired-issues.mjs publish --key <feature-ticket-stable-key> --title "<title>" --body-file <ticket.md> --label <canonical-label>
 ```
 
-Reuse the stable key on retries and later updates. Inspect existing paired markers/receipts before selecting keys; task IDs alone are not unique across features. The configured publisher assigns both issues to the authenticated human and adds the submission issue to the configured GitHub Project. Verify the returned URLs, assignees, and project membership; a partial publication needs retry with the same key. Preserve existing project status when updating a ticket.
+Reuse stable keys on retries and updates after inspecting existing paired markers/receipts. Resolve the driving human from `gh api user`; verify returned URLs, assignees and project membership, preserving existing project status. Use native blocking relationships, or body references when unavailable, and link children to an existing parent as the tracker guidance specifies. Keep local ticket numbers as the repository graph identities.
 
-Publish the approved tickets. **How** depends on the tracker `/setup-matt-pocock-skills` configured; the tickets are the same either way, only the shape of the blocking edges changes:
+Apply `ready-for-agent` only when all declared blockers are completed and the brief is otherwise agent-ready; leave that label off unfinished dependencies. `pending-dependencies`, `in-progress` and `done` are file statuses, never extra canonical triage labels. The five canonical labels remain `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`.
 
-- **Local files** → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below: one ticket per file, never a single combined file.
-- **A real issue tracker (GitHub, Linear, …)** → publish one issue per ticket in dependency order (blockers first) so each ticket's blocking edges can reference real identifiers. Use the platform's native blocking relationship where it has one; otherwise set each ticket's "Blocked by" to the blocking issues. If the source was an existing issue, make each ticket its sub-issue (tracker doc's operation). Apply `ready-for-agent` only when all declared blockers are completed and the brief is otherwise agent-ready. With unfinished blockers, publish the dependency links/body but leave that ready label off; do not invent a sixth canonical triage label. Preserve the user-approved breakdown and evaluate readiness from the actual frontier.
-
-Work the **frontier**: any ticket whose blockers are all done. Recheck blocker state before assigning readiness or starting work; after blockers complete, the authorized ticket workflow may promote the child to `ready-for-agent`. For a purely linear chain that means top to bottom. A shared component is a blocker only when required work cannot proceed through the agreed mock/stub contract; do not manufacture dependencies that prevent an independently implementable slice.
-
-Do NOT close or modify any parent issue.
-
-Hand off each paired stable key and both issue URLs to the implementer. During its resolving PR, verify every acceptance criterion and queue the exact key, public PR and evidence using [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). The completion job waits for both merged PRs and passing public exact-head CI before closing both issues and setting the project item to Done. Keep incomplete or dependency-blocked tickets open; publishing or merging a partial slice does not establish full ticket acceptance.
+Keep parent issues unchanged. Hand off each paired stable key and both URLs to the implementer. Verify every criterion before queuing the exact key, public PR and evidence through [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). Incomplete or dependency-blocked tickets remain open; a mirror or partial merge does not establish acceptance.
 
 <local-ticket-template>
 
@@ -88,7 +96,7 @@ Hand off each paired stable key and both issue URLs to the implementer. During i
 
 **Blocked by:** the numbers/titles of the tickets that gate this one, or "None (can start immediately)".
 
-**Status:** choose `ready-for-agent` only if all blockers are completed; otherwise use `pending-dependencies` as local file metadata, never as an additional tracker label.
+**Status:** ready-for-agent
 
 - [ ] Acceptance criterion 1
 - [ ] Acceptance criterion 2
@@ -99,7 +107,7 @@ Hand off each paired stable key and both issue URLs to the implementer. During i
 
 ## Parent
 
-A reference to the parent issue on the tracker (if the source was an existing issue, otherwise omit this section).
+The parent issue's title followed by its reference on the tracker (omit this section when absent).
 
 ## What to build
 
@@ -116,4 +124,4 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
 
 </issue-template>
 
-In either form, avoid specific file paths or code snippets: they go stale fast. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
+In either form, describe behavior rather than prescribing implementation file paths. Include source pointers and agreed verification seams needed for an implementer to find the approved contract. Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
