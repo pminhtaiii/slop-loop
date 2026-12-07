@@ -14,9 +14,9 @@ A summarize command then:
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] Next-run refuses with a named reason when the preflight fails, before any build or launch
-- [ ] The profile derivation reproduces what the hand-made T031 profiles did (campaign ID, state root, artifact root, catalog path)
-- [ ] Summarize writes the evidence-check and scan receipts and prints a stable table
-- [ ] Tests use a fake checkout, fake evidence and injected commands for Docker, build and scan
+- [x] Next-run refuses with a named reason when the preflight fails, before any build or launch
+- [x] The profile derivation reproduces what the hand-made T031 profiles did (campaign ID, state root, artifact root, catalog path)
+- [x] Summarize writes the evidence-check and scan receipts and prints a stable table
+- [x] Tests use a fake checkout, fake evidence and injected commands for Docker, build and scan
