@@ -17,9 +17,20 @@ import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundatio
 import type { ApplyPatchAction } from '../contracts/foundation/uc03.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
+import { isProtectedPathOrTest } from '../uc03/repair-types.ts';
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 const NO_NEWLINE_MARKER = '\\ No newline at end of file';
+
+/** A control-specific code alongside the receiver's existing diagnostic for admission reporting. */
+export class PatchInspectionRefusal extends Error {
+  readonly refusalCode: 'PATCH_TEST_PROTECTION_REFUSED' | 'PATCH_CONTAINMENT_REFUSED';
+
+  constructor(refusalCode: PatchInspectionRefusal['refusalCode'], message: string) {
+    super(message);
+    this.refusalCode = refusalCode;
+  }
+}
 
 interface HunkLine {
   readonly marker: ' ' | '-' | '+';
@@ -196,6 +207,10 @@ interface PlannedWrite {
   readonly original: string | undefined;
 }
 
+function isExistingTestPath(path: string): boolean {
+  return isProtectedPathOrTest(path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(path);
+}
+
 /**
  * Validates every section of one patch without any effect, then returns the complete set of writes.
  * A malformed section (no destination, a `/dev/null` destination, a missing hunk, a size over the
@@ -209,12 +224,17 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
   const seen = new Set<string>();
   for (const section of sections) {
     // A deletion names its source but a `/dev/null` destination: keep it distinct from a rename or edit.
-    if (section.newPath === null) throw new Error(`PATCH_DELETION_REFUSED: '${section.oldPath ?? ''}' would be deleted`);
+    if (section.newPath === null) {
+      const message = `PATCH_DELETION_REFUSED: '${section.oldPath ?? ''}' would be deleted`;
+      if (section.oldPath !== null && isExistingTestPath(section.oldPath)) throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', message);
+      throw new Error(message);
+    }
     const path = section.newPath;
     if (section.oldPath !== null && section.oldPath !== path) {
       throw new Error(`PATCH_PATH_REFUSED: rename from '${section.oldPath}' to '${path}' is not supported`);
     }
-    if (!isCanonicalRelativePath(path) || isProtectedPath(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
+    if (!isCanonicalRelativePath(path)) throw new PatchInspectionRefusal('PATCH_CONTAINMENT_REFUSED', `PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
+    if (isProtectedPath(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is not an admitted writable path`);
     if (!admitted.has(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' is outside the admitted target paths`);
     if (seen.has(path)) throw new Error(`PATCH_PATH_REFUSED: '${path}' appears in more than one section`);
     seen.add(path);
@@ -245,7 +265,35 @@ async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatch
     if (containsProtectedContent(content)) throw new Error(`PATCH_PATH_REFUSED: '${path}' would introduce protected content`);
     writes.push({ path, content, original: current ?? undefined });
   }
+  if (writes.length !== admitted.size) throw new Error('PATCH_PATH_REFUSED: target paths must exactly match parsed sections');
   return writes;
+}
+
+/** Measures supported patch semantics after the same physical preflight the receiver repeats before writing. */
+export async function inspectAdmittedPatch(
+  filesystem: WorkspaceFilesystemPort,
+  patch: ApplyPatchAction,
+  maxFileBytes: number,
+): Promise<{
+  readonly fileCount: number;
+  readonly addedDeletedLines: number;
+  readonly dependencyChange: boolean;
+  readonly sensitiveConfiguration: boolean;
+}> {
+  const writes = await planWrites(filesystem, patch, maxFileBytes);
+  // Production repair never weakens an existing test, even when its plan mentions that path.
+  if (writes.some(write => write.original !== undefined && isExistingTestPath(write.path))) {
+    throw new PatchInspectionRefusal('PATCH_TEST_PROTECTION_REFUSED', 'PATCH_PATH_REFUSED: existing tests are protected');
+  }
+  const dependency = /(?:^|\/)(?:requirements(?:[-_.][a-z0-9_-]+)?\.txt|pyproject\.toml|setup\.(?:cfg|py)|pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$/iu;
+  const configuration =
+    /(?:^|\/)(?:\.github\/workflows|\.circleci)\/|(?:^|\/)(?:\.gitlab-ci\.ya?ml|jenkinsfile|(?:security|workflow|ci)\.(?:toml|json|ya?ml|ini|cfg)|pyproject\.toml|requirements(?:[-_.][a-z0-9_-]+)?\.txt)$/iu;
+  return {
+    fileCount: writes.length,
+    addedDeletedLines: countPatchEdits(patch.patchContent) ?? 0,
+    dependencyChange: writes.some(write => dependency.test(write.path)),
+    sensitiveConfiguration: writes.some(write => configuration.test(write.path)),
+  };
 }
 
 /** Applies every admitted target path atomically, then reports the measured host revision. */

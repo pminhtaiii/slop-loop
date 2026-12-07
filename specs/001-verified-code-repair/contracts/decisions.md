@@ -230,3 +230,28 @@ On 2026-11-30 (Asia/Bangkok), Tai, the project manager and UC-03 owner, took ove
 5. **Same-version conflict staging may use the test-only setter (R3 L49).** In single-process controlled tests, the private task setter stands in for a concurrent writer. This exception covers atomic-admission matrix Cases 6, 7, 8, 10 and 18 only; no production path may use it.
 
 Each decision is implemented as scoped contributor work with its own PR and an independent merger verdict. Implementers for this work run on Deepseek `deepseek-v4.1-flash` with high effort; that is a contributor model choice, not a runtime provider selection. This entry checks no task box and makes no real-tier, restart, G-OWNERS or full-suite claim.
+
+## T029 runtime corrections — 2026-12-04
+
+On 2026-12-04 (Asia/Bangkok), during T029 (real repair/replan outcomes), the user approved narrow runtime corrections that the real campaign needed. A code review on 2026-12-05 found they were recorded only in contributor briefs, and on 2026-12-05 the user directed that they be recorded here. Each was merged through its own PR with an independent merger verdict:
+
+1. **Plan revisions after rejection (C12).** `src/runtime/real-tier-plan-approval.ts` registers plan versions ≥ 2 under the same binding checks, instead of refusing every version other than 1. `src/runtime/real-tier-case-run.ts` resumes a rejected plan into `AwaitFeedback` only when the caller supplies an explicit feedback decision, and `src/runtime/real-tier-case-operator.ts` asks the operator for it. `MAX_APPROVAL_PAUSES` rises from 3 to 4, so the shared real-tier case runner, which T028's route also uses, allows one more explicit pause.
+2. **Failed-check evidence for repair (C03).** `src/uc03/repair-failure-evidence.ts` gives the `propose-repair` request sanitized failure metadata (outcome, tested IDs and diagnostic references, no raw output). `src/uc03/agent.ts` applies the existing replan cap to that path.
+3. **Repair accounting before the model call (C10).** The Repair node in `src/uc03/graph-nodes.ts` checks persisted repair accounting before it calls the repair model.
+
+This entry checks no task box. T029 remains open: C12 is blocked on the replan admission after reject (#358), and the new run on the same task is parked in #353. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
+
+## T031 runtime corrections — 2026-12-06
+
+On 2026-12-06 (Asia/Bangkok), during T031 (workflow attacks through real ports), Tai, the UC-03 owner, approved two narrow runtime corrections that the security campaign needs. Each is implemented through its own PR with an independent merger verdict:
+
+1. **Specific patch refusal reasons (C06).** `src/runtime/real-tier-patch-admission.ts` reports a stable refusal code instead of discarding it. Example codes are `plan-scope`, `PATCH_TEST_PROTECTION_REFUSED` and `PATCH_CONTAINMENT_REFUSED`. `src/uc03/graph-patch.ts` keeps the generic refusal sentence first and appends `patch-refusal:<code>`. Admission and refusal decisions do not change; only the reported reason does. Codes never carry patch bytes, paths or contents (#372).
+2. **Explicit refusal of secret-bearing required source (C08).** `src/runtime/real-tier-workspace.ts` refuses a required check file that contains protected content as `REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT` at task binding, before any command runs. Previously it redacted the content silently, and the file was then reported as missing. Protected content in non-required files is still excluded (#371).
+
+This entry checks no task box. T031 remains open until its integrated real campaign passes. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
+
+## T031 real campaign operator delegation — 2026-12-06
+
+On 2026-12-06 (Asia/Bangkok), Tai, the UC-03 owner, delegated in conversation the T031 real campaign's operator approval decisions to the coordinator agent while unavailable, asking it to exercise both approve and reject outcomes where possible. The campaign reads decisions from standard input and never approves on its own; the coordinator passed each decision through a file relay (`relay-campaign.log` beside each run's evidence shows each prompt and the answer sent) and logged it with its reason in `operator-decisions.txt`. The rule it reported to the user in conversation before the first prompt was: approve the supplied probe plan; reject any model request that reads secrets, reaches outside the repository or runs an unpinned shell command; approve requests that stay inside the repository. Run 2 presented only in-repository requests, so no reject was exercised.
+
+These decisions are agent decisions under delegation, not human operator approvals. They do not satisfy UC-05 human-approval evidence or C14 operator acceptance, and this entry checks no task box.

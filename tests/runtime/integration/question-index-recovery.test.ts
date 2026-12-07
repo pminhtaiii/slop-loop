@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionIndex } from '../../../src/questions/index.ts';
 
 const digest = computeFileDigest;
@@ -607,6 +609,109 @@ test('replay does not require a second source scan reservation', async () => {
     const next = { ...source({ 'a.py': 'def second():\n    pass' }, 'other'), expectedGenerationId: saved.generation.generationId };
     assert.equal((await index.synchronize(next, control())).status, 'exhausted');
     assert.equal(ledger.snapshot().consumed.scannedBytes, consumed.scannedBytes);
+  } finally {
+    await index.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+function recomputeHeadIntegrity(database: DatabaseSync): string {
+  const hash = createHash('sha256');
+  const queries = [
+    'SELECT id,data FROM head ORDER BY id',
+    'SELECT path,data FROM files ORDER BY path',
+    'SELECT id,path,data FROM chunks ORDER BY id',
+    'SELECT chunk_id,fts_rowid,path FROM chunk_fts_ids ORDER BY chunk_id',
+  ];
+  for (const query of queries) {
+    hash.update(query);
+    for (const row of database.prepare(query).iterate()) hash.update(JSON.stringify(row)).update('\n');
+  }
+  const receipt = database.prepare('SELECT data FROM publication WHERE id=1').get();
+  if (receipt) hash.update('publication').update(String(receipt['data']));
+  return hash.digest('hex');
+}
+
+test('missing or mismatched passageFormatVersion fails index admission and forces full re-embedding', async () => {
+  const directory = await fixture();
+  let embedded = 0;
+  const options = configuration(directory, {
+    embedding: createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+      () => [1],
+      () => {
+        embedded++;
+        return [1, 0];
+      },
+    ),
+  });
+  let index = createQuestionIndex(options);
+  const initial = source({ 'a.py': 'def first():\n    pass' });
+  try {
+    const saved = await index.synchronize({ ...initial, expectedGenerationId: null }, control());
+    assert.equal(saved.status, 'ok');
+    if (saved.status !== 'ok') return;
+    assert.equal(saved.generation.passageFormatVersion, QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION);
+    assert.equal(embedded, 1);
+    await index.close();
+
+    // Downgrade persisted SQLite head to omit passageFormatVersion (legacy pre-versioned index)
+    const database = new DatabaseSync(options.databasePath);
+    try {
+      const headRow = database.prepare('SELECT data FROM head WHERE id=1').get();
+      assert.ok(headRow && typeof headRow['data'] === 'string');
+      const head = JSON.parse(headRow['data']) as Record<string, unknown>;
+      const legacyGeneration = { ...head };
+      delete legacyGeneration['passageFormatVersion'];
+      database.prepare('UPDATE head SET data=? WHERE id=1').run(JSON.stringify(legacyGeneration));
+      const pubRow = database.prepare('SELECT data FROM publication WHERE id=1').get();
+      if (pubRow && typeof pubRow['data'] === 'string') {
+        const pub = JSON.parse(pubRow['data']) as Record<string, unknown>;
+        database.prepare('UPDATE publication SET data=? WHERE id=1').run(JSON.stringify({ ...pub, generation: legacyGeneration }));
+      }
+      database.prepare('INSERT OR REPLACE INTO integrity VALUES(1,?)').run(recomputeHeadIntegrity(database));
+    } finally {
+      database.close();
+    }
+
+    embedded = 0;
+    index = createQuestionIndex(options);
+    // Unchanged source with legacy generation cannot reuse vectors and must re-embed cleanly
+    const rebuilt = await index.synchronize({ ...initial, expectedGenerationId: saved.generation.generationId }, control());
+    assert.equal(rebuilt.status, 'ok');
+    if (rebuilt.status !== 'ok') return;
+    assert.equal(rebuilt.generation.passageFormatVersion, QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION);
+    assert.notEqual(rebuilt.generation.generationId, saved.generation.generationId);
+    assert.equal(embedded, 1);
+    assert.equal(rebuilt.vectorWrites, 1);
+    await index.close();
+
+    // Mismatched passageFormatVersion also invalidates reuse and forces full re-embedding
+    const dbMismatch = new DatabaseSync(options.databasePath);
+    try {
+      const headRow = dbMismatch.prepare('SELECT data FROM head WHERE id=1').get();
+      assert.ok(headRow && typeof headRow['data'] === 'string');
+      const head = JSON.parse(headRow['data']) as Record<string, unknown>;
+      const staleGeneration = { ...head, passageFormatVersion: 'plain-text/0' };
+      dbMismatch.prepare('UPDATE head SET data=? WHERE id=1').run(JSON.stringify(staleGeneration));
+      const pubRow = dbMismatch.prepare('SELECT data FROM publication WHERE id=1').get();
+      if (pubRow && typeof pubRow['data'] === 'string') {
+        const pub = JSON.parse(pubRow['data']) as Record<string, unknown>;
+        dbMismatch.prepare('UPDATE publication SET data=? WHERE id=1').run(JSON.stringify({ ...pub, generation: staleGeneration }));
+      }
+      dbMismatch.prepare('INSERT OR REPLACE INTO integrity VALUES(1,?)').run(recomputeHeadIntegrity(dbMismatch));
+    } finally {
+      dbMismatch.close();
+    }
+
+    embedded = 0;
+    index = createQuestionIndex(options);
+    const rebuiltAfterMismatch = await index.synchronize({ ...initial, expectedGenerationId: rebuilt.generation.generationId }, control());
+    assert.equal(rebuiltAfterMismatch.status, 'ok');
+    if (rebuiltAfterMismatch.status !== 'ok') return;
+    assert.equal(rebuiltAfterMismatch.generation.passageFormatVersion, QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION);
+    assert.notEqual(rebuiltAfterMismatch.generation.generationId, rebuilt.generation.generationId);
+    assert.equal(embedded, 1);
   } finally {
     await index.close();
     await rm(directory, { recursive: true, force: true });

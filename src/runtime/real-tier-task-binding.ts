@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { BugTask, PolicyAuthorityRefV02, TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
-import { bindRealTierWorkspace } from './real-tier-workspace.ts';
+import { bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
 import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
 import { stateReadPolicyDigest } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import type { UC03GraphConfigV02, UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
@@ -236,7 +236,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
   let createdWorkspace = false;
   let bound: BoundCapabilities;
   try {
-    createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes);
+    createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes, task.requiredChecks);
     bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
       authorityRef,
       currentRevision: seeded.repositoryRevisionDigest,
@@ -249,8 +249,9 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     });
     // The one genuinely post-seed effect: capturing the retained initial tree (§7).
     await bound.diff.prepare();
-  } catch {
+  } catch (error) {
     if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
+    if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
     return refused('binding-unavailable', '$');
   }
 

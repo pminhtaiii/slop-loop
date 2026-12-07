@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ApprovalStore, StoreResponse } from '../../approvals/service-data.ts';
 import type { PortProvenance } from '../../contracts/foundation/uc03.ts';
@@ -10,7 +10,6 @@ import {
   type HumanResolution,
   type PolicyProfile,
   validateApprovalRequestRecord,
-  validateApprovalTaskControl,
   validateDeveloperDirection,
   validateHumanResolution,
   validatePolicyProfile,
@@ -32,13 +31,15 @@ import {
   initialControlMapping,
   initialControl,
   makeInitialControl,
-  makeResponse,
-  parseStoredHistory,
+  readStoredTaskControl,
+  readStoredRequest,
+  readStoredHistory,
   taskDir,
   writeJsonAtomic,
 } from './approval-types.ts';
 import { committedEventId, directionReceiptId, directionResponse, requestCreatedResponse, requestEventId, requestReplacedResponse, resolutionResponse } from './approval-store-receipts.ts';
 import { appendEvent, appendEvents, readEvents } from './approval-events.ts';
+import { type ApprovalJournalControl, mutationTaskId, withApprovalJournal } from './approval-journal-control.ts';
 
 /** Durable file-backed approval store adapter implementing UC-05 contracts. */
 export class DurableApprovalStore implements ApprovalStore {
@@ -77,51 +78,15 @@ export class DurableApprovalStore implements ApprovalStore {
   }
 
   private readTaskControl(taskId: string): StoreResponse<ApprovalTaskControl> {
-    if (!isSafeId(taskId)) return makeFailure<ApprovalTaskControl>('unknown', 1, 'denied', 'invalid-id');
-    const filePath = join(taskDir(this.storageDir, taskId), 'control.json');
-    if (!existsSync(filePath)) return makeFailure<ApprovalTaskControl>(taskId, 1, 'denied', 'control-not-found');
-    try {
-      const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-      const validation = validateApprovalTaskControl(raw);
-      if (!validation.ok) return makeFailure<ApprovalTaskControl>(taskId, 1, 'denied', 'invalid-stored-control');
-      return makeResponse(validation.value, 'ok', 'task-control-loaded', validation.value);
-    } catch {
-      return makeFailure<ApprovalTaskControl>(taskId, 1, 'unavailable', 'read-error');
-    }
+    return readStoredTaskControl(this.storageDir, taskId);
   }
 
-  /** Reads an approval request record by decisionId. */
   readRequest(decisionId: string): StoreResponse<ApprovalRequestRecord> {
-    if (!isSafeId(decisionId)) return makeFailure<ApprovalRequestRecord>('unknown', 1, 'denied', 'invalid-id', decisionId);
-    const filePath = join(decisionDir(this.storageDir, decisionId), 'request.json');
-    // UC-05 requires invalid/unknown-decision for a missing decision.
-    if (!existsSync(filePath)) return makeFailure<ApprovalRequestRecord>('unknown', 1, 'invalid', 'unknown-decision');
-
-    try {
-      const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-      const val = validateApprovalRequestRecord(raw);
-      if (!val.ok) return makeFailure<ApprovalRequestRecord>('unknown', 1, 'denied', 'invalid-stored-request', decisionId);
-      const req = val.value;
-      return makeResponse({ taskId: req.taskId, version: 1 }, 'ok', 'request-loaded', req, decisionId, req.requestVersion);
-    } catch {
-      return makeFailure<ApprovalRequestRecord>('unknown', 1, 'unavailable', 'read-error', decisionId);
-    }
+    return readStoredRequest(this.storageDir, decisionId);
   }
 
-  /** Reads resolution and direction history for a task. */
   readHistory(taskId: string): StoreResponse<StoredHistory> {
-    if (!isSafeId(taskId)) return makeFailure<StoredHistory>('unknown', 1, 'denied', 'invalid-id');
-    const filePath = join(taskDir(this.storageDir, taskId), 'history.json');
-    if (!existsSync(filePath)) {
-      return makeResponse({ taskId, version: 1 }, 'ok', 'empty-history', { resolutions: [], directions: [], assessments: [], claims: [] });
-    }
-
-    try {
-      const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-      return parseStoredHistory(raw, taskId);
-    } catch {
-      return makeFailure<StoredHistory>(taskId, 1, 'unavailable', 'read-error');
-    }
+    return readStoredHistory(this.storageDir, taskId);
   }
 
   /** Reads decision events for a task. */
@@ -131,6 +96,17 @@ export class DurableApprovalStore implements ApprovalStore {
 
   /** Creates a pending approval request and transitions task to waiting mode. */
   createPendingAndPause(input: unknown): StoreResponse<ApprovalRequestRecord> {
+    return withApprovalJournal(
+      this.durableStore,
+      this.provenance === 'real',
+      mutationTaskId(input, 'request', id => this.readRequest(id).value),
+      this.storageDir,
+      this.profile,
+      journal => this.createPendingAndPauseLocked(input, journal),
+    );
+  }
+
+  private createPendingAndPauseLocked(input: unknown, journal?: ApprovalJournalControl): StoreResponse<ApprovalRequestRecord> {
     if (!input || typeof input !== 'object') return makeFailure<ApprovalRequestRecord>('unknown', 1, 'denied', 'invalid-input');
 
     const payload = input as StorePayload;
@@ -171,6 +147,7 @@ export class DurableApprovalStore implements ApprovalStore {
     };
 
     const reqPath = join(decPath, 'request.json');
+    journal?.pause(request, payload.event);
     let eventRef: string | null;
     try {
       writeJsonAtomic(reqPath, request);
@@ -191,6 +168,17 @@ export class DurableApprovalStore implements ApprovalStore {
 
   /** Resolves a pending decision with trusted operator decision. */
   resolvePending(input: unknown): StoreResponse<HumanResolution> {
+    return withApprovalJournal(
+      this.durableStore,
+      this.provenance === 'real',
+      mutationTaskId(input, 'trustedResponse', id => this.readRequest(id).value),
+      this.storageDir,
+      this.profile,
+      journal => this.resolvePendingLocked(input, journal),
+    );
+  }
+
+  private resolvePendingLocked(input: unknown, journal?: ApprovalJournalControl): StoreResponse<HumanResolution> {
     if (!input || typeof input !== 'object') return makeFailure<HumanResolution>('unknown', 1, 'denied', 'invalid-input');
 
     const payload = input as StorePayload;
@@ -236,6 +224,7 @@ export class DurableApprovalStore implements ApprovalStore {
     }
 
     const nextMode = resolution.decision === 'approved' ? 'runnable' : 'rejected';
+    const commitJournal = journal?.resolution(request, resolution.decision === 'approved');
     const updatedControl: ApprovalTaskControl = {
       ...currentControl,
       version: currentControl.version + 1,
@@ -259,12 +248,25 @@ export class DurableApprovalStore implements ApprovalStore {
 
     writeJsonAtomic(join(taskDir(this.storageDir, request.taskId), 'control.json'), updatedControl);
 
+    commitJournal?.();
+
     // The receipt names the event the store committed: the replayed resolution's own event, never a new one.
     return resolutionResponse(updatedControl, resolution, priorResolution?.eventId ?? committedEventId(payload.event, this.profile), priorResolution !== undefined);
   }
 
   /** Records an operator direction to pause, resume, or end task execution. */
   recordDirection(input: unknown): StoreResponse<DeveloperDirection> {
+    return withApprovalJournal(
+      this.durableStore,
+      this.provenance === 'real',
+      mutationTaskId(input, 'direction', id => this.readRequest(id).value),
+      this.storageDir,
+      this.profile,
+      journal => this.recordDirectionLocked(input, journal),
+    );
+  }
+
+  private recordDirectionLocked(input: unknown, journal?: ApprovalJournalControl): StoreResponse<DeveloperDirection> {
     if (!input || typeof input !== 'object') return makeFailure<DeveloperDirection>('unknown', 1, 'denied', 'invalid-input');
 
     const payload = input as StorePayload;
@@ -311,6 +313,7 @@ export class DurableApprovalStore implements ApprovalStore {
     }
 
     const nextMode = direction.direction === 'end' ? 'ended' : 'runnable';
+    const commitJournal = journal?.direction(currentControl, direction);
     const updatedControl: ApprovalTaskControl = {
       ...currentControl,
       version: currentControl.version + 1,
@@ -334,12 +337,25 @@ export class DurableApprovalStore implements ApprovalStore {
 
     writeJsonAtomic(join(taskDir(this.storageDir, direction.taskId), 'control.json'), updatedControl);
 
+    commitJournal?.();
+
     // A replay acknowledges the stored direction's own event, never a freshly supplied id.
     return directionResponse(updatedControl, direction, directionReceiptId(this.storageDir, direction, priorDirection !== undefined, payload.event, this.profile));
   }
 
   /** Replaces a stale pending approval request with a refreshed request. */
   replaceStalePending(input: unknown): StoreResponse<ApprovalRequestRecord> {
+    return withApprovalJournal(
+      this.durableStore,
+      this.provenance === 'real',
+      mutationTaskId(input, 'replacement', id => this.readRequest(id).value),
+      this.storageDir,
+      this.profile,
+      journal => this.replaceStalePendingLocked(input, journal),
+    );
+  }
+
+  private replaceStalePendingLocked(input: unknown, journal?: ApprovalJournalControl): StoreResponse<ApprovalRequestRecord> {
     if (!input || typeof input !== 'object') return makeFailure<ApprovalRequestRecord>('unknown', 1, 'denied', 'invalid-input');
 
     const payload = input as StorePayload;
@@ -374,6 +390,8 @@ export class DurableApprovalStore implements ApprovalStore {
     };
 
     const repFile = join(decisionDir(this.storageDir, replacement.decisionId), 'request.json');
+    const pendingEvent = payload.events?.find(event => committedEventId(event, this.profile) === requestEventId(payload.events ?? [], replacement.decisionId, this.profile));
+    journal?.pause(replacement, pendingEvent, currentControl.pendingDecisionId ?? undefined);
     let eventRef: string | null;
     try {
       writeJsonAtomic(repFile, replacement);

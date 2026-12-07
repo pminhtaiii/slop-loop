@@ -11,6 +11,9 @@ import {
 import { computeSourceManifestDigest } from '../foundation/question-repository-primitives.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionIndexReadResult, QuestionIndexView, QuestionIndexRow } from './index.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from './embedding-passage.ts';
+import { validateFusionMode, validateFusionWeights, validateRrfK } from './retrieval-ranking.ts';
+import { MAX_RERANK_TOP_N, MIN_RERANK_TOP_N, validateRerankPolicy } from './retrieval-rerank.ts';
 import type { QuestionRetrievalOptions } from './retrieval-types.ts';
 
 export function sameBinding(a: RepositoryBindingV1, b: RepositoryBindingV1): boolean {
@@ -22,11 +25,26 @@ export function sameIdentity(a: QuestionIdentityV1, b: QuestionIdentityV1): bool
 export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetrievalOptions {
   const identity = validateQuestionIdentity(input?.identity),
     snapshot = validateSourceSnapshot(input?.snapshot),
-    limits = validateRetrievalResourceLimits(input?.limits);
+    limits = validateRetrievalResourceLimits(input?.limits),
+    fusionWeights = validateFusionWeights(input?.fusionWeights),
+    fusionMode = validateFusionMode(input?.fusionMode),
+    rrfK = validateRrfK(input?.rrfK),
+    rerankPolicy = validateRerankPolicy(input?.rerankPolicy);
   if (
     !identity.ok ||
     !snapshot.ok ||
     !limits.ok ||
+    !fusionWeights ||
+    !fusionMode ||
+    rrfK === undefined ||
+    !rerankPolicy ||
+    (input.rerankTopN !== undefined && (!Number.isSafeInteger(input.rerankTopN) || input.rerankTopN < MIN_RERANK_TOP_N || input.rerankTopN > MAX_RERANK_TOP_N)) ||
+    (input.reranker !== undefined &&
+      (typeof input.reranker?.score !== 'function' ||
+        typeof input.reranker.profile?.id !== 'string' ||
+        !input.reranker.profile.id.trim() ||
+        !Number.isSafeInteger(input.reranker.profile.maxTokens) ||
+        input.reranker.profile.maxTokens < 1)) ||
     !sameBinding(identity.value.binding, snapshot.value.binding) ||
     snapshot.value.manifestDigest !== computeSourceManifestDigest(snapshot.value.manifest) ||
     !input.generationId ||
@@ -59,6 +77,20 @@ export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetri
     snapshot: snapshot.value,
     limits: limits.value,
     scope: Object.freeze(scope),
+    fusionWeights,
+    fusionMode,
+    rrfK,
+    rerankPolicy,
+    ...(input.rerankTopN !== undefined ? { rerankTopN: input.rerankTopN } : {}),
+    ...(input.reranker !== undefined
+      ? {
+          reranker: Object.freeze({
+            profile: Object.freeze({ id: input.reranker.profile.id, maxTokens: input.reranker.profile.maxTokens }),
+            score: input.reranker.score.bind(input.reranker),
+            ...(typeof input.reranker.release === 'function' ? { release: input.reranker.release.bind(input.reranker) } : {}),
+          }),
+        }
+      : {}),
     repositoryLimits: Object.freeze({ ...input.repositoryLimits }),
     embedding: Object.freeze({ profile: Object.freeze({ ...input.embedding.profile }), count: input.embedding.count.bind(input.embedding), embed: input.embedding.embed.bind(input.embedding) }),
     index: Object.freeze({
@@ -84,6 +116,7 @@ export function admittedView(result: QuestionIndexReadResult, options: QuestionR
     generation.value.manifestDigest !== options.snapshot.manifestDigest ||
     generation.value.configDigest !== options.identity.configDigest ||
     generation.value.embeddingDigest !== options.embeddingDigest ||
+    generation.value.passageFormatVersion !== QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION ||
     generation.value.generationId !== options.generationId ||
     !Array.isArray(result.files) ||
     !Array.isArray(result.chunks)

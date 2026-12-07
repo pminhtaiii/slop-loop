@@ -1,6 +1,6 @@
 /** Guarded navigation, one registry for all final citations, and original-definition expansion hints. */
 import type { AdmittedSpanV1, QuestionClosedOutcomeV1, QuestionIndexedChunkV1, QuestionModelDecisionV1 } from '../contracts/questions/contracts.ts';
-import { validateDirectoryPage, validateRepositoryBinding, validateSearchPage } from '../contracts/questions/validation.ts';
+import { validateDirectoryPage, validateQuestionIndexedChunk, validateRepositoryBinding, validateSearchPage } from '../contracts/questions/validation.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { normalizeLexicalPath } from '../contracts/foundation/uc03.ts';
 import type { QuestionBudgetAccountingReceiptV1, QuestionBudgetRefusalCodeV1 } from './budget.ts';
@@ -8,6 +8,7 @@ import type { QuestionEvidenceRegistryV1 } from './evidence.ts';
 import type { QuestionInvestigationConfiguration } from './graph-types.ts';
 import { retrievalInterruption, trackRepositoryWork, withRetrievalControl } from './retrieval-control.ts';
 import type { QuestionRepositoryPort } from './repository.ts';
+import { createQuestionRetrieval, type QuestionRetrieval } from './retrieval.ts';
 import { sameBinding } from './retrieval-admission.ts';
 import type { QuestionNavigation, QuestionNavigationProjection } from './graph-navigation.ts';
 
@@ -213,4 +214,44 @@ function workReceipt(result: { readonly status: string; readonly reasonCode?: st
 
 export function budgetStop(status: string, reasonCode?: QuestionBudgetRefusalCodeV1): QuestionClosedOutcomeV1 {
   return questionStop(reasonCode ?? (status === 'blocked' ? 'accounting-unknown' : status === 'cancelled' ? 'cancelled' : 'scan-limit'));
+}
+
+/** Binds the index port with optional lexical search and constructs the run-scoped retrieval instance. */
+export function createInvestigationRetrieval(config: QuestionInvestigationConfiguration, chunks: Map<string, QuestionIndexedChunkV1>): QuestionRetrieval | undefined {
+  try {
+    return createQuestionRetrieval({
+      identity: config.identity,
+      snapshot: config.snapshot,
+      generationId: config.generationId,
+      embeddingDigest: config.embeddingDigest,
+      limits: config.profile.retrieval,
+      repositoryLimits: config.profile.repository,
+      repository: config.repository,
+      budget: config.budget,
+      embedding: config.embedding,
+      ...(config.scope !== undefined ? { scope: config.scope } : {}),
+      ...(config.staticLookup !== undefined ? { staticLookup: config.staticLookup } : {}),
+      ...(config.fusionWeights !== undefined ? { fusionWeights: config.fusionWeights } : {}),
+      ...(config.fusionMode !== undefined ? { fusionMode: config.fusionMode } : {}),
+      ...(config.rrfK !== undefined ? { rrfK: config.rrfK } : {}),
+      ...(config.reranker !== undefined ? { reranker: config.reranker } : {}),
+      ...(config.rerankTopN !== undefined ? { rerankTopN: config.rerankTopN } : {}),
+      ...(config.rerankPolicy !== undefined ? { rerankPolicy: config.rerankPolicy } : {}),
+      index: {
+        ...config.index,
+        async read(request, control) {
+          const result = await config.index.read(request, control);
+          if (result.status === 'ok' && Array.isArray(result.chunks) && result.chunks.length <= request.maxChunks) {
+            for (const row of result.chunks) {
+              const checked = validateQuestionIndexedChunk(row?.metadata);
+              if (checked.ok) chunks.set(checked.value.chunkId, checked.value);
+            }
+          }
+          return result;
+        },
+      },
+    });
+  } catch {
+    return undefined;
+  }
 }

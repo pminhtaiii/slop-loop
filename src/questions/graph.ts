@@ -9,16 +9,24 @@ import type {
   QuestionRetrievalResultV1,
   QuestionUsageV1,
 } from '../contracts/questions/contracts.ts';
-import { validateQuestionBudgetProfile, validateQuestionIdentity, validateQuestionIndexedChunk, validateSourceSnapshot } from '../contracts/questions/validation.ts';
+import { validateQuestionBudgetProfile, validateQuestionIdentity, validateSourceSnapshot } from '../contracts/questions/validation.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { createQuestionEvidenceRegistry } from './evidence.ts';
 import { createQuestionModelPort, type QuestionModelOutcomeV1 } from './model.ts';
 import { withRetrievalControl } from './retrieval-control.ts';
-import { createQuestionRetrieval } from './retrieval.ts';
 import { sameBinding } from './retrieval-admission.ts';
 import { createQuestionConversationNodes, hasValidStaticAbsenceConfig } from './graph-outcomes.ts';
-import { admitInvestigationBinding, budgetStop, definitionHint, investigateQuestionTool, investigationRepository, questionStop, repositoryStop } from './graph-investigation.ts';
+import {
+  admitInvestigationBinding,
+  budgetStop,
+  createInvestigationRetrieval,
+  definitionHint,
+  investigateQuestionTool,
+  investigationRepository,
+  questionStop,
+  repositoryStop,
+} from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
 import { prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
@@ -72,7 +80,11 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       listDirectory: options.repository.listDirectory.bind(options.repository),
       searchLiteral: options.repository.searchLiteral.bind(options.repository),
     }),
-    index: Object.freeze({ read: options.index.read.bind(options.index), validateCurrent: options.index.validateCurrent.bind(options.index) }),
+    index: Object.freeze({
+      read: options.index.read.bind(options.index),
+      validateCurrent: options.index.validateCurrent.bind(options.index),
+      ...(typeof options.index.searchLexical === 'function' ? { searchLexical: options.index.searchLexical.bind(options.index) } : {}),
+    }),
   });
   const model = createQuestionModelPort({ ...config.model, identity: config.identity, profile: config.profile, budget: config.budget, allowAbsence: config.staticLookup !== undefined });
   if (!model.ok) return { ok: false, reasonCode: 'invalid-config' };
@@ -83,37 +95,8 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
   const evidenceRegistry = registry.value;
   const chunks = new Map<string, QuestionIndexedChunkV1>();
   const linkedDefinitions = new Map<string, QuestionIndexedChunkV1>();
-  let retrieval;
-  try {
-    retrieval = createQuestionRetrieval({
-      identity: config.identity,
-      snapshot: config.snapshot,
-      generationId: config.generationId,
-      embeddingDigest: config.embeddingDigest,
-      limits: config.profile.retrieval,
-      repositoryLimits: config.profile.repository,
-      repository: config.repository,
-      budget: config.budget,
-      embedding: config.embedding,
-      ...(config.scope !== undefined ? { scope: config.scope } : {}),
-      ...(config.staticLookup !== undefined ? { staticLookup: config.staticLookup } : {}),
-      index: {
-        ...config.index,
-        async read(request, control) {
-          const result = await config.index.read(request, control);
-          if (result.status === 'ok' && Array.isArray(result.chunks) && result.chunks.length <= request.maxChunks) {
-            for (const row of result.chunks) {
-              const checked = validateQuestionIndexedChunk(row?.metadata);
-              if (checked.ok) chunks.set(checked.value.chunkId, checked.value);
-            }
-          }
-          return result;
-        },
-      },
-    });
-  } catch {
-    return { ok: false, reasonCode: 'invalid-config' };
-  }
+  const retrieval = createInvestigationRetrieval(config, chunks);
+  if (!retrieval) return { ok: false, reasonCode: 'invalid-config' };
   const source = retrieval;
   let started = false;
   const closedResult = (outcome: QuestionClosedOutcomeV1, usage: QuestionUsageV1): QuestionResultV1 =>

@@ -211,6 +211,7 @@ export interface QuestionIndexGenerationV1 {
   readonly manifestDigest: string;
   readonly configDigest: string;
   readonly embeddingDigest: string;
+  readonly passageFormatVersion?: string;
   readonly coverage: 'complete' | 'partial';
 }
 

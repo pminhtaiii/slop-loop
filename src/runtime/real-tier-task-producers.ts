@@ -31,6 +31,7 @@ import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import { mirrorRealTierWorkspace } from './real-tier-workspace.ts';
 import { patchAdmission } from './real-tier-patch-admission.ts';
+import { retainedPatchFor } from './real-tier-patch-gate.ts';
 import { applyAdmittedPatch } from './real-tier-patch-receiver.ts';
 import { realTierReviewerAdmission } from './real-tier-reviewer-admission.ts';
 import { realTierCompletionContext } from './real-tier-completion-context.ts';
@@ -286,7 +287,7 @@ export async function buildBoundCapabilities(
       assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, result.newRevisionDigest);
       return result;
     },
-    onSettledPatch: revision => mirrorRealTierWorkspace(assembly, ids, filesystem, revision, bounds.maxFileBytes),
+    onSettledPatch: revision => mirrorRealTierWorkspace(assembly, ids, filesystem, revision, bounds.maxFileBytes, task.requiredChecks),
     repositoryDiff: diff.source,
   });
   const executionGuard = createExecutionGuardV02({ ports: { statePort: owners.statePort, repositoryPort }, config: { provenance: 'real' } });
@@ -324,7 +325,8 @@ export async function buildBoundCapabilities(
     config: {
       trustedExpectedContext,
       coderAdmission: admissions.coderAdmission,
-      admissionContext: request => patchAdmission(assembly, task, owners.statePort, request),
+      admissionContext: request => patchAdmission(assembly, task, owners, filesystem, request),
+      retainedPatch: retainedPatchFor(owners),
       // The unbound reviewer admission and the owner completion context are the two seams #212 adds.
       reviewerAdmission: ({ task: requested, state, diff, evidence }) =>
         computeCanonicalSha256(requested) === computeCanonicalSha256(task) ? realTierReviewerAdmission(assembly, task, owners.statePort, { task, state, diff, evidence: evidence ?? [] }) : undefined,

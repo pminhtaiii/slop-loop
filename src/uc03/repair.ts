@@ -151,7 +151,9 @@ export async function executeRepair(input: RepairInput, ports: RepairPorts): Pro
   try {
     const permission = await ports.approvalPort.classify(admittedAction.value);
     if (permission === 'FORBIDDEN') return { outcome: 'DENIED', state, reasons: ['patch-action-forbidden'] };
-    if (permission !== 'ALLOWED') return stop('patch-action-approval-required');
+    if (permission !== 'ALLOWED' && !(permission === 'APPROVAL_REQUIRED' && isStatePortV02(ports.statePort) && ctx.admissionContext?.actionDecisionReceipt)) {
+      return stop('patch-action-approval-required');
+    }
   } catch { return stop('patch-policy-unavailable'); }
 
   const admissionContext = resolveRepairAdmissionContext(ports, ctx);

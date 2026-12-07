@@ -192,6 +192,7 @@ export interface UC03GraphConfigV02 {
   readonly trustedTransitionContext?: StateTransitionOptions['trusted'] | undefined;
   readonly completionContextFor?: UC03GraphConfig['completionContextFor'];
   readonly admissionContext?: UC03GraphConfig['admissionContext'];
+  readonly retainedPatch?: UC03GraphConfig['retainedPatch'];
 }
 
 /** Closed current host material and its pinned transport configuration; this conveys no owner authority. */

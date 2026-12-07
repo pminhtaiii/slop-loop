@@ -187,6 +187,7 @@ test('1. real-tier owners approval service resolves when context load takes ~2,5
     workspaceId: WORKSPACE_ID,
     repositoryId: REPOSITORY_ID,
     policyIdentity: IDENTITY,
+    authorityRef: { ...IDENTITY, issuerKeyRef: 'host-deadline-owner', decisionAuthorityGeneration: 1 },
     createContext: () => ({
       provenance: 'real',
       observe: async () => {

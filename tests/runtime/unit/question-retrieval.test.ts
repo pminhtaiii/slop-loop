@@ -6,6 +6,7 @@ import { computeFileDigest as digest } from '../../../src/foundation/docker-work
 import { computeSourceManifestDigest } from '../../../src/foundation/question-repository-primitives.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import { createQuestionRetrieval } from '../../../src/questions/retrieval.ts';
 import { createQuestionIndex, type QuestionIndexRow } from '../../../src/questions/index.ts';
 import type { QuestionRepositoryOperationControl } from '../../../src/foundation/repository-types.ts';
@@ -110,6 +111,7 @@ function fixture(names = ['zeta', 'eta', 'beta', 'gamma', 'delta', 'alpha', 'the
     manifestDigest: snapshot.manifestDigest,
     configDigest: identity.configDigest,
     embeddingDigest: digest('embedding'),
+    passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
     coverage: 'complete',
   };
   const rows: QuestionIndexRow[] = names.map((name, index) => {
@@ -997,4 +999,23 @@ test('a timed out absence page settles charged work and permits a new proof', { 
     await new Promise(resolve => setImmediate(resolve));
   }
   assert.equal(f.budget.snapshot().consumed.scannedBytes, 2);
+});
+
+test('retrieval rejects generations with missing or mismatched passageFormatVersion', async () => {
+  const f = fixture(['alpha']);
+  const legacyGeneration = Object.fromEntries(Object.entries(f.generation).filter(([key]) => key !== 'passageFormatVersion')) as typeof f.generation;
+  for (const generation of [legacyGeneration, { ...f.generation, passageFormatVersion: 'plain-text/0' }]) {
+    const retrieval = createQuestionRetrieval({
+      ...f.options,
+      index: {
+        ...f.options.index,
+        async read() {
+          const read = await f.options.index.read();
+          return read.status === 'ok' ? { ...read, generation } : read;
+        },
+      },
+    });
+    const ranked = await retrieval.rank({ schemaVersion: 'question-retrieval/1', identity: f.identity, generationId: 'generation', queryText: 'alpha', limits }, control());
+    assert.deepEqual(ranked, { schemaVersion: 'question-retrieval/1', status: 'stale', reasonCode: 'generation-incompatible' });
+  }
 });

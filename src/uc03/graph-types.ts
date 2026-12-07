@@ -118,12 +118,24 @@ export interface UC03PatchAdmissionRequest {
   readonly targetPaths: readonly string[];
   readonly actionId?: string | undefined;
   readonly failureEvidence?: readonly (VerificationResult | ReviewResult)[] | undefined;
+  /** Receives a stable, content-free code when admission returns undefined; never grants authority. */
+  readonly reportRefusal?: (code: string) => void;
 }
 
 export interface UC03RepositoryAdmission {
   readonly context: RepositoryAdmissionContextV02;
   readonly trustedContext: RepositoryAdmissionTrustedContextV02;
 }
+
+/** Host-only pending projection; it carries no executable admission or generated source bytes. */
+export interface UC03PatchPending {
+  readonly outcome: 'pending-approval';
+  readonly decisionId: string;
+}
+
+/** Exact retained proposal lookup runs before generation; missing prior context fails closed. */
+export type UC03RetainedPatch =
+  { readonly outcome: 'none' } | { readonly outcome: 'unavailable'; readonly reason: string } | UC03PatchPending | { readonly outcome: 'retained'; readonly request: UC03PatchAdmissionRequest };
 
 export type UC03TrustedCompletion = NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']>;
 
@@ -158,7 +170,9 @@ export type UC03CoderAdmissionResolver = (request: UC03CoderAdmissionRequest) =>
 
 export type UC03ReviewerAdmissionResolver = (request: UC03ReviewerAdmissionRequest) => Promise<UC03ReviewerAdmission | undefined> | UC03ReviewerAdmission | undefined;
 
-export type UC03PatchAdmissionResolver = (request: UC03PatchAdmissionRequest) => Promise<UC03RepositoryAdmission | undefined> | UC03RepositoryAdmission | undefined;
+export type UC03PatchAdmissionResolver = (
+  request: UC03PatchAdmissionRequest,
+) => Promise<UC03RepositoryAdmission | UC03PatchPending | undefined> | UC03RepositoryAdmission | UC03PatchPending | undefined;
 
 /**
  * Opt-in model generation for the real profile. Deliberately not a port: `CoderAgent` is host
@@ -181,6 +195,7 @@ export interface UC03GraphConfig {
   /** Live owner lookup takes precedence over the static compatibility record. */
   readonly completionContextFor?: UC03CompletionContextResolver | undefined;
   readonly admissionContext?: UC03RepositoryAdmission | UC03PatchAdmissionResolver | undefined;
+  readonly retainedPatch?: ((task: BugTask, state: TaskState) => Promise<UC03RetainedPatch>) | undefined;
   readonly reviewerAdmission?: UC03ReviewerAdmission | UC03ReviewerAdmissionResolver | undefined;
   readonly reviewContext?: UC03ReviewContextResolver | undefined;
   readonly reviewEvidence?: ReviewEvidencePortV1 | undefined;

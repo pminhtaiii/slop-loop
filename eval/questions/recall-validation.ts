@@ -3,6 +3,7 @@ import { isProtectedPath } from '../../src/contracts/foundation/uc03.ts';
 import type { QuestionRankedChunkV1 } from '../../src/contracts/questions/contracts.ts';
 import { isCanonicalRelativePath, MAX_QUESTION_CHUNK_LINES, MAX_QUESTION_CHUNK_NORMALIZED_BYTES } from '../../src/contracts/questions/validation/shared.ts';
 import { computeFileDigest, containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
+import { formatQuestionEmbeddingPassage } from '../../src/questions/embedding-passage.ts';
 import { computeSourceManifestDigest, lineArray } from '../../src/foundation/question-repository-primitives.ts';
 import { evaluationRecord, snapshotQuestionEvaluationData } from './runner-admission.ts';
 import {
@@ -92,7 +93,12 @@ function extractNormalizedExcerpt(content: string, startLine: number, endLine: n
   return { excerpt, bytes: Buffer.byteLength(excerpt, 'utf8') };
 }
 
-function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>, countTokens?: RetrievalPassageTokenCounter): QuestionGoldSpanV1 {
+export function validateGoldSpan(
+  input: unknown,
+  embeddingMaxTokens: number,
+  corpusByRevision?: ReadonlyMap<string, RetrievalCorpusRevision>,
+  countTokens?: RetrievalPassageTokenCounter,
+): QuestionGoldSpanV1 {
   const record = evaluationRecord(input, ['revisionDigest', 'path', 'fileDigest', 'startLine', 'endLine', 'requiredForFamily']);
   const revisionDigest = validateDigestValue(record['revisionDigest']);
   const path = record['path'];
@@ -110,7 +116,7 @@ function validateGoldSpan(input: unknown, embeddingMaxTokens: number, corpusByRe
     const sliced = extractNormalizedExcerpt(file.content, startLine, endLine);
     requireCheck(sliced && sliced.bytes > 0 && sliced.bytes <= MAX_QUESTION_CHUNK_NORMALIZED_BYTES);
     if (countTokens) {
-      const tokens = countTokens({ kind: 'passage', text: JSON.stringify({ path, startLine, endLine, symbol: null, excerpt: sliced.excerpt }) });
+      const tokens = countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path, excerpt: sliced.excerpt }) });
       requireCheck(Number.isSafeInteger(tokens) && tokens >= 1 && tokens <= embeddingMaxTokens);
     }
   }
@@ -343,7 +349,7 @@ export function verifyRankedChunks(
       if (!sliced) return 'out-of-file-hit';
       if (computeFileDigest(sliced.excerpt) !== hit.excerptDigest || sliced.bytes !== hit.normalizedByteLength) return 'source-bytes-mismatch';
       if (countTokens) {
-        const minTokens = countTokens({ kind: 'passage', text: JSON.stringify({ path: hit.path, startLine: hit.startLine, endLine: hit.endLine, symbol: null, excerpt: sliced.excerpt }) });
+        const minTokens = countTokens({ kind: 'passage', text: formatQuestionEmbeddingPassage({ path: hit.path, excerpt: sliced.excerpt }) });
         if (!Number.isSafeInteger(minTokens) || minTokens < 1 || hit.embeddingInputTokens < minTokens) return 'embedding-token-limit';
       }
     }

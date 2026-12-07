@@ -4,6 +4,7 @@ import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/questions/embedding-passage.ts';
 import type { QuestionRetrievalResultV1 } from '../../../src/contracts/questions/contracts.ts';
 
 const digest = (value: unknown) => questionEvaluationDigest(value);
@@ -150,6 +151,7 @@ async function graphRuntime(
       manifestDigest: snapshot.manifestDigest,
       configDigest: context.bindings.configDigest,
       embeddingDigest: digest('embedding'),
+      passageFormatVersion: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
       coverage: 'partial',
     };
     const index = {

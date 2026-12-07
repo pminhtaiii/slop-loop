@@ -70,31 +70,31 @@ function openJournal(baseDir: string, provenance?: 'mock' | 'real'): DurableStat
  * `loadAdmission` has bytes to read. It is closed and stays out of the control head, which must
  * remain runnable at the fixture version for continuation to claim.
  */
-async function seedRetainedAdmission(store: DurableStore): Promise<void> {
+async function seedRetainedAdmission(store: DurableStore, admission: ReturnType<typeof createTestRepositoryAdmissionContextV02> = context): Promise<void> {
   const state = new StatePortStore(store);
   const unsigned = {
     claimId: 'claim-retained-admission-001',
     claimDigest: '',
-    taskId: context.taskId,
-    runId: context.runId,
+    taskId: admission.taskId,
+    runId: admission.runId,
     subjectKind: 'repository-action' as const,
     planApplicability: 'approved-plan' as const,
-    preClaimTaskStateVersion: context.expectedTaskStateVersion,
-    preClaimControlVersion: 1,
-    postClaimControlVersion: 2,
-    epoch: context.expectedEpoch,
+    preClaimTaskStateVersion: admission.expectedTaskStateVersion,
+    preClaimControlVersion: admission.expectedControlVersion,
+    postClaimControlVersion: admission.expectedControlVersion + 1,
+    epoch: admission.expectedEpoch,
     status: 'claimed' as const,
     reservationRefs: ['res-repair-slot-001'],
   };
   const claim: StoredClaimV02 = {
     receipt: { ...unsigned, claimDigest: computeCanonicalSha256({ ...unsigned, claimDigest: undefined }) },
-    context,
-    taskSnapshot: createTestAdmissionTaskStateV02(context),
-    authorityRef: context.policyAuthorityRef,
-    trustedAdmissionContext: trustedContext,
+    context: admission,
+    taskSnapshot: createTestAdmissionTaskStateV02(admission),
+    authorityRef: admission.policyAuthorityRef,
+    trustedAdmissionContext: createTestRepositoryAdmissionTrustedContextV02(admission),
     status: 'closed',
   };
-  await state.writeClaim(context.taskId, claim);
+  await state.writeClaim(admission.taskId, claim);
 }
 
 /** The approval context the host observes: the fixture action, with a risky patch so policy asks. */
@@ -224,65 +224,78 @@ test('a forged journal that only declares provenance real stays paused', () =>
     assert.deepEqual(await publishAuthorityV02(context.taskId, forged, { authorityRef: authorityAfter(context.policyAuthorityRef) }), { outcome: 'paused', receipt: null });
   }));
 
-test('continuation over the real journal and the T042 store re-observes, revalidates and claims', () =>
-  withStore('uc05-t045-continuation-', async (baseDir, store) => {
-    const journal = openJournal(baseDir);
-    await journal.transition(createTestAdmissionTaskStateV02(context), 0);
-    await seedRetainedAdmission(store);
+for (const staleAdmission of [false, true])
+  test(staleAdmission ? 'approval does not refresh or rewrite an older retained admission' : 'continuation over the real journal and the T042 store re-observes, revalidates and claims', () =>
+    withStore('uc05-t045-continuation-', async (baseDir, store) => {
+      const journal = openJournal(baseDir);
+      await journal.transition(createTestAdmissionTaskStateV02(context), 0);
+      if (staleAdmission) await seedRetainedAdmission(store);
 
-    const approvals = new DurableApprovalStore({ storageDir: baseDir, durableStore: store, profile, provenance: 'real' });
-    const service = createApprovalService({
-      taskId: context.taskId,
-      profile,
-      store: approvals,
-      provenance: 'real',
-      context: { loadForAction: async () => approvalContext(), loadForDecision: async () => approvalContext() },
-      operator: { identity: { actorId: 'operator-1', channelRef: 'host-1', provenance: 'real' } },
-      now: () => '2026-11-15T00:00:00.000Z',
-    });
-    const binding = await service.requestDecision({
-      decisionId: DECISION_ID,
-      actionKind: 'action',
-      normalizedActionDigest: computeActionDigest(context.action),
-      taskId: context.taskId,
-      workspaceId: context.workspaceId,
-      repositoryRevisionDigest: context.canonicalRevision,
-      policyId: identity.policyId,
-      policyVersion: identity.policyVersion,
-      status: 'pending',
-    });
-    assert.equal(binding.status, 'pending');
-    const view = await service.show(context.taskId, DECISION_ID);
-    const decided = await service.decide({
-      taskId: context.taskId,
-      decisionId: DECISION_ID,
-      taskVersion: view.control.version,
-      requestVersion: 1,
-      presentationDigest: view.presentation.presentationDigest,
-      decision: 'approve',
-      responseKey: 'response-approve',
-    });
-    assert.equal(decided.outcome, 'ok');
+      const approvals = new DurableApprovalStore({ storageDir: baseDir, durableStore: store, profile, provenance: 'real' });
+      const service = createApprovalService({
+        taskId: context.taskId,
+        profile,
+        store: approvals,
+        provenance: 'real',
+        context: { loadForAction: async () => approvalContext(), loadForDecision: async () => approvalContext() },
+        operator: { identity: { actorId: 'operator-1', channelRef: 'host-1', provenance: 'real' } },
+        now: () => '2026-11-15T00:00:00.000Z',
+      });
+      const binding = await service.requestDecision({
+        decisionId: DECISION_ID,
+        actionKind: 'action',
+        normalizedActionDigest: computeActionDigest(context.action),
+        taskId: context.taskId,
+        workspaceId: context.workspaceId,
+        repositoryRevisionDigest: context.canonicalRevision,
+        policyId: identity.policyId,
+        policyVersion: identity.policyVersion,
+        status: 'pending',
+      });
+      assert.equal(binding.status, 'pending');
+      const view = await service.show(context.taskId, DECISION_ID);
+      const decided = await service.decide({
+        taskId: context.taskId,
+        decisionId: DECISION_ID,
+        taskVersion: view.control.version,
+        requestVersion: 1,
+        presentationDigest: view.presentation.presentationDigest,
+        decision: 'approve',
+        responseKey: 'response-approve',
+      });
+      assert.equal(decided.outcome, 'ok');
 
-    const before = journalSnapshotV02(journal.getJournalSnapshot(context.taskId));
-    assert.ok(before);
-    assert.equal(before.mode, 'runnable');
-    assert.equal(before.activeClaimId, null);
+      const before = journalSnapshotV02(journal.getJournalSnapshot(context.taskId));
+      assert.ok(before);
+      assert.equal(before.mode, 'runnable');
+      assert.equal(before.activeClaimId, null);
 
-    const result = await createApprovalContinuationV02({ taskId: context.taskId, profile, approval: service, recovery: journal, journal }).admit(DECISION_ID);
-    assert.equal(result.outcome, 'claimed');
-    assert.ok(result.claimId);
-    assert.equal(result.claimState?.claim.planDecisionRef, DECISION_ID);
-    assert.equal(result.claimState?.journalReceipt.preClaimControlVersion, context.expectedControlVersion);
-    assert.equal(result.claimState?.journalReceipt.preClaimTaskStateVersion, context.expectedTaskStateVersion);
+      if (staleAdmission) {
+        const retained = await journal.loadAdmission(DECISION_ID);
+        assert.ok(retained);
+        const result = await createApprovalContinuationV02({ taskId: context.taskId, profile, approval: service, recovery: journal, journal }).admit(DECISION_ID);
+        assert.equal(result.outcome, 'blocked');
+        assert.deepEqual(journalSnapshotV02(journal.getJournalSnapshot(context.taskId)), before, 'stale admission writes no claim or budget');
+        assert.deepEqual(await journal.loadAdmission(DECISION_ID), retained, 'historical admission remains immutable');
+        return;
+      }
+      // A host prepares the first retained admission from the current head after consent.
+      await seedRetainedAdmission(store, { ...context, expectedControlVersion: before.controlVersion, expectedEpoch: before.epoch });
+      const result = await createApprovalContinuationV02({ taskId: context.taskId, profile, approval: service, recovery: journal, journal }).admit(DECISION_ID);
+      assert.equal(result.outcome, 'claimed');
+      assert.ok(result.claimId);
+      assert.equal(result.claimState?.claim.planDecisionRef, DECISION_ID);
+      assert.equal(result.claimState?.journalReceipt.preClaimControlVersion, before.controlVersion);
+      assert.equal(result.claimState?.journalReceipt.preClaimTaskStateVersion, context.expectedTaskStateVersion);
 
-    const after = journalSnapshotV02(journal.getJournalSnapshot(context.taskId));
-    assert.ok(after);
-    assert.equal(after.activeClaimId, result.claimId);
-    assert.equal(after.controlVersion, before.controlVersion + 1, 'the journal advanced exactly one control version');
-    assert.equal(after.claims.length, before.claims.length + 1, 'the retained admission row is kept beside the new claim');
-    assert.deepEqual(after.attempts, [], 'continuation issues a claim, never an attempt');
-  }));
+      const after = journalSnapshotV02(journal.getJournalSnapshot(context.taskId));
+      assert.ok(after);
+      assert.equal(after.activeClaimId, result.claimId);
+      assert.equal(after.controlVersion, before.controlVersion + 1, 'the journal advanced exactly one control version');
+      assert.equal(after.claims.length, before.claims.length + 2, 'the retained admission row is kept beside the new claim');
+      assert.deepEqual(after.attempts, [], 'continuation issues a claim, never an attempt');
+    }),
+  );
 
 test('a stale decision is refused and writes no claim', () =>
   withStore('uc05-t045-stale-', async (baseDir, store) => {

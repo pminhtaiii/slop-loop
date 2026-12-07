@@ -28,6 +28,7 @@ import { createBaselineEvidenceAdapter } from './baseline-evidence-adapter.ts';
 import { createConsoleApprovalPort } from './console-approval-port.ts';
 import type { ConsoleApprovalPort } from './console-server.ts';
 import { createRealTierPlanContext, observedSyntheticPlan } from './real-tier-plan-context.ts';
+import { createQuiescentApprovalActivity, loadRejectedApprovalTask, type ApprovalWorkspaceActivity } from './real-tier-approval-control.ts';
 import { createRecoveryGate, type RecoveryGate } from './real-tier-recovery.ts';
 import type { UC03GraphPortsV02, MaterialReplanPortV02 } from '../uc03/graph-types-v02.ts';
 import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
@@ -77,6 +78,8 @@ export interface RealTierBoundOwners {
 }
 
 export interface RealTierOwnersOptions {
+  /** Actual workspace leases; absent leaves operator continuation unavailable. */
+  readonly workspaceManager?: ApprovalWorkspaceActivity | undefined;
   /** Directory that holds the durable store; the profile's `stateRoot` outside the checkout. */
   readonly stateRoot: string;
   /** Pinned revision every delivery declares, recorded by the operator in host.json. */
@@ -209,7 +212,12 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       profile,
       store: approvalStore,
       provenance: 'real',
-      context,
+      context: {
+        ...context,
+        loadForTask: id =>
+          id === binding.taskId ? loadRejectedApprovalTask(id, taskStatePort, approvalStore, operator, profile.policyIdentity) : Promise.reject(new ApprovalServiceError('unavailable')),
+      },
+      ...(options.workspaceManager === undefined ? {} : { activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager) }),
       operator: { identity: operator },
     });
     const owners: RealTierBoundOwners = {
