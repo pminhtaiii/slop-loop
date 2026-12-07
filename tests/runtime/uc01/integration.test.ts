@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createConsoleServer } from '../../../src/runtime/console-server.ts';
+import type { EvaluationService } from '../../../src/runtime/evaluation-service.ts';
+import { createUc01HttpService } from '../../../src/runtime/uc01-http.ts';
+import type { ModelRequest, OperationContext } from '../../../src/uc01/assessment-ports.ts';
+import { sha256Text, type Catalog, type Invocation, type Limits, type TrustedContext } from '../../../src/uc01/contracts.ts';
+import { priceUsage, type Pricing } from '../../../src/uc01/production-profile.ts';
+import { buildUC01IntakeEvidence, createUC01ProductionAssessor, createUC01RealModelAdapter, createUC01RealRepositoryAdapter } from '../../../src/uc01/real-adapters.ts';
+
+const LIMITS: Limits = {
+  modelCalls: 4,
+  toolCalls: 6,
+  evidenceItems: 16,
+  searchResults: 8,
+  questions: 4,
+  inputTokens: 4096,
+  outputTokens: 2048,
+  totalTokens: 6144,
+  costUnits: 100000,
+  inputBytes: 32768,
+  outputBytes: 32768,
+  wallTimeMs: 30000,
+  perCallTimeoutMs: 10000,
+};
+
+const PRICING: Pricing = {
+  pricingId: 'uc01-test-pricing-v1',
+  inputRate: 1,
+  outputRate: 2,
+  denominator: 100,
+};
+
+const CATALOG: Catalog = {
+  id: 'uc01-int-catalog',
+  version: '1',
+  classifications: [
+    { id: 'defect', definition: 'Software defect', impairmentAssessment: true },
+    { id: 'feature', definition: 'Feature request', impairmentAssessment: false },
+  ],
+  destinations: [{ id: 'uc03-repair', responsibility: 'Verified code repair workflow', acceptsClassificationIds: ['defect'] }],
+};
+
+function makeFixtureRepo(): { root: string; repoRoot: string; storeRoot: string; snapshotDigest: string } {
+  const root = mkdtempSync(join(tmpdir(), 'uc01-int-'));
+  const repoRoot = join(root, 'repo');
+  const storeRoot = join(root, 'store');
+  mkdirSync(join(repoRoot, 'src'), { recursive: true });
+  mkdirSync(storeRoot, { recursive: true });
+  writeFileSync(join(repoRoot, 'src', 'auth.py'), 'def login(user):\n    return user is not None\n', 'utf8');
+  writeFileSync(join(repoRoot, '.env'), 'SECRET_KEY=topsecret\n', 'utf8');
+  return { root, repoRoot, storeRoot, snapshotDigest: sha256Text('snapshot-v1') };
+}
+
+test('T012 real repository adapter reads bounded evidence and blocks protected/escape paths', async () => {
+  const fx = makeFixtureRepo();
+  try {
+    const repo = createUC01RealRepositoryAdapter({
+      repoRoot: fx.repoRoot,
+      repositoryId: 'repo-int',
+      snapshotDigest: fx.snapshotDigest,
+    });
+    const op: OperationContext = {
+      taskId: 't1',
+      runId: 'r1',
+      invocationId: 'i1',
+      repositoryId: 'repo-int',
+      workspaceId: 'ws',
+      repositorySnapshotDigest: fx.snapshotDigest,
+      configId: 'cfg',
+      configVersion: '1',
+      policyId: 'pol',
+      policyVersion: '1',
+      operationId: 'op1',
+      requestId: 'req1',
+      accountingRef: 'acct',
+      deadlineEpochMs: Date.now() + 10000,
+      limits: LIMITS,
+    };
+    const adm = { kind: 'admitted' as const, admissionRef: 'adm', requestId: 'req1', contextDigest: 'a'.repeat(64) };
+
+    const readOk = (await repo.readEvidence(op, adm, 'src/auth.py')) as { kind: string; finding: { source: { path: string }; provenance: string } };
+    assert.equal(readOk.kind, 'read');
+    assert.equal(readOk.finding.source.path, 'src/auth.py');
+    assert.equal(readOk.finding.provenance, 'real');
+
+    const envDenied = (await repo.readEvidence(op, adm, '.env')) as { kind: string; status: string };
+    assert.equal(envDenied.kind, 'failure');
+    assert.equal(envDenied.status, 'denied');
+
+    const escapeDenied = (await repo.readEvidence(op, adm, '../outside.txt')) as { kind: string; status: string };
+    assert.equal(escapeDenied.kind, 'failure');
+    assert.equal(escapeDenied.status, 'denied');
+
+    const searchOk = (await repo.searchEvidence(op, adm, 'login')) as { kind: string; findings: unknown[]; truncated: boolean };
+    assert.equal(searchOk.kind, 'search');
+    assert.equal(searchOk.findings.length, 1);
+    assert.equal(searchOk.truncated, false);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('T012 production assessor executes real repo read, durable accounting, and continuation across restart', async () => {
+  const fx = makeFixtureRepo();
+  try {
+    let modelTurns = 0;
+    const modelAdapter = {
+      async proposeAssessment(_op: OperationContext, _adm: unknown, req: ModelRequest): Promise<unknown> {
+        modelTurns += 1;
+        const usage = {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUnits: priceUsage(PRICING, 100, 50) ?? 2,
+          state: 'settled' as const,
+          reservationRef: req.reservationRef,
+        };
+        if (req.evidence.length < 2 && !req.invocation.answers?.length) {
+          return { kind: 'tool-request', request: { kind: 'read', path: 'src/auth.py' }, usage };
+        }
+        const evId = req.evidence[req.evidence.length - 1]?.evidence.id ?? req.evidence[0]?.evidence.id;
+        assert.ok(evId);
+        if (!req.invocation.answers?.length) {
+          return {
+            kind: 'assessment',
+            proposal: {
+              classification: { value: 'defect', assertionIds: ['a1'] },
+              severity: {
+                value: 'undetermined',
+                functionality: { summary: 'Login check returns wrong value', known: true, evidenceIds: [evId] },
+                affectedUsers: { summary: 'Scope unknown', known: false, evidenceIds: [] },
+                workaround: { summary: 'Unknown', known: false, evidenceIds: [] },
+                assertionIds: ['a1'],
+              },
+              destination: { value: 'undetermined', assertionIds: ['a2'] },
+              assertions: [
+                { id: 'a1', text: 'auth.py login has defect', basis: 'fact', evidenceIds: [evId] },
+                { id: 'a2', text: 'Scope unknown until reporter confirms', basis: 'unknown', evidenceIds: [] },
+              ],
+              uncertainties: ['Affected users count unknown'],
+              evidenceIds: [evId],
+              questions: [{ id: 'q-scope', text: 'Does this affect all tenants?', affects: ['severity'], reason: 'Required to determine severity' }],
+            },
+            usage,
+          };
+        }
+        return {
+          kind: 'assessment',
+          proposal: {
+            classification: { value: 'defect', assertionIds: ['a1'] },
+            severity: {
+              value: 'P0',
+              functionality: { summary: 'Login fails', known: true, evidenceIds: [evId] },
+              affectedUsers: { summary: 'All tenants confirmed', known: true, evidenceIds: [evId] },
+              workaround: { summary: 'None', known: true, evidenceIds: [evId] },
+              assertionIds: ['a1'],
+            },
+            destination: { value: 'uc03-repair', assertionIds: ['a2'] },
+            assertions: [
+              { id: 'a1', text: 'Confirmed P0 defect in auth.py', basis: 'fact', evidenceIds: [evId] },
+              { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
+            ],
+            uncertainties: [],
+            evidenceIds: [evId],
+            questions: [],
+          },
+          usage,
+        };
+      },
+    };
+
+    const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
+    const binding = {
+      taskId: 'uc01-int-task-1',
+      runId: 'uc01-int-run-1',
+      repositoryId: 'repo-int',
+      workspaceId: 'ws-int',
+      repositorySnapshotDigest: fx.snapshotDigest,
+      configId: 'cfg-int',
+      configVersion: '1',
+      policyId: 'pol-int',
+      policyVersion: '1',
+      accountingRef: 'acct-int',
+    };
+
+    const excerptStore1 = new Map<string, string>();
+    const first = createUC01ProductionAssessor({
+      binding,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      modelAdapter,
+      excerptStore: excerptStore1,
+    });
+    assert.equal(first.status, 'ready');
+
+    const reportText = 'Login fails\n\nUsers cannot log in';
+    const issue = { id: 'iss-1', title: 'Login fails', originalReport: reportText, reportDigest: sha256Text(reportText) };
+    const inv1: Invocation = {
+      schemaVersion: 'uc01-draft-v1',
+      taskId: binding.taskId,
+      runId: binding.runId,
+      invocationId: 'inv-1',
+      repositoryId: binding.repositoryId,
+      issue,
+      suppliedEvidence: [],
+      answers: [],
+      continuationRef: undefined,
+    };
+    const ctx1: TrustedContext = { ...binding, catalog: CATALOG, limits: LIMITS, evidenceRegistry: buildUC01IntakeEvidence(inv1, excerptStore1), continuation: undefined };
+
+    const out1 = await first.assessor.assessIssue(inv1, ctx1);
+    assert.equal(out1.status, 'needs-info', JSON.stringify(out1));
+    assert.equal(out1.assessment.provenance, 'real');
+    assert.ok(out1.continuationRef);
+    assert.equal(modelTurns, 2);
+
+    // Simulate process restart with a fresh assessor instance over the same storeRoot
+    const binding2 = { ...binding, runId: 'uc01-int-run-2' };
+    const excerptStore2 = new Map<string, string>();
+    const second = createUC01ProductionAssessor({
+      binding: binding2,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      modelAdapter,
+      excerptStore: excerptStore2,
+    });
+    assert.equal(second.status, 'ready');
+
+    const inv2: Invocation = {
+      schemaVersion: 'uc01-draft-v1',
+      taskId: binding2.taskId,
+      runId: binding2.runId,
+      invocationId: 'inv-2',
+      repositoryId: binding2.repositoryId,
+      issue,
+      suppliedEvidence: [],
+      continuationRef: out1.continuationRef,
+      answers: [{ questionId: 'q-scope', text: 'Yes, all tenants' }],
+    };
+    const ctx2: TrustedContext = {
+      ...binding2,
+      catalog: CATALOG,
+      limits: LIMITS,
+      evidenceRegistry: buildUC01IntakeEvidence(inv2, excerptStore2),
+      continuation: {
+        taskId: binding.taskId,
+        issueId: issue.id,
+        reportDigest: issue.reportDigest,
+        repositoryId: binding.repositoryId,
+        repositorySnapshotDigest: binding.repositorySnapshotDigest,
+        configId: binding.configId,
+        configVersion: binding.configVersion,
+        priorAssessmentId: out1.assessment.assessmentId,
+        questions: out1.assessment.questions,
+      },
+    };
+    const out2 = await second.assessor.assessIssue(inv2, ctx2);
+    assert.equal(out2.status, 'assessed', JSON.stringify(out2));
+    assert.equal(out2.assessment.severity.value, 'P0');
+    assert.equal(out2.assessment.destination.value, 'uc03-repair');
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and full triage flow', async () => {
+  const fx = makeFixtureRepo();
+  const token = 'test-operator-token-123456';
+  const stubService = {} as unknown as EvaluationService;
+  const uc01 = createUc01HttpService({
+    repoRoot: fx.repoRoot,
+    storeRoot: fx.storeRoot,
+    catalog: CATALOG,
+    modelAdapter: {
+      async proposeAssessment(_op, _adm, req): Promise<unknown> {
+        const usage = { inputTokens: 20, outputTokens: 10, totalTokens: 30, costUnits: 1, state: 'settled' as const, reservationRef: req.reservationRef };
+        const evId = req.evidence[req.evidence.length - 1]?.evidence.id ?? req.evidence[0]?.evidence.id;
+        assert.ok(evId);
+        if (!req.invocation.answers?.length) {
+          return {
+            kind: 'assessment',
+            proposal: {
+              classification: { value: 'defect', assertionIds: ['a1'] },
+              severity: {
+                value: 'undetermined',
+                functionality: { summary: 'Broken', known: true, evidenceIds: [evId] },
+                affectedUsers: { summary: 'Unknown', known: false, evidenceIds: [] },
+                workaround: { summary: 'None', known: false, evidenceIds: [] },
+                assertionIds: ['a1'],
+              },
+              destination: { value: 'undetermined', assertionIds: ['a1'] },
+              assertions: [{ id: 'a1', text: 'Reported defect', basis: 'fact', evidenceIds: [evId] }],
+              uncertainties: ['Need scope'],
+              evidenceIds: [evId],
+              questions: [{ id: 'q1', text: 'Which environment?', affects: ['severity'], reason: 'Required to determine severity' }],
+            },
+            usage,
+          };
+        }
+        return {
+          kind: 'assessment',
+          proposal: {
+            classification: { value: 'defect', assertionIds: ['a1'] },
+            severity: {
+              value: 'P0',
+              functionality: { summary: 'Prod down', known: true, evidenceIds: [evId] },
+              affectedUsers: { summary: 'All', known: true, evidenceIds: [evId] },
+              workaround: { summary: 'None', known: true, evidenceIds: [evId] },
+              assertionIds: ['a1'],
+            },
+            destination: { value: 'uc03-repair', assertionIds: ['a2'] },
+            assertions: [
+              { id: 'a1', text: 'Confirmed prod defect', basis: 'fact', evidenceIds: [evId] },
+              { id: 'a2', text: 'Matches UC-03 code repair responsibility.', basis: 'inference', evidenceIds: [evId] },
+            ],
+            uncertainties: [],
+            evidenceIds: [evId],
+            questions: [],
+          },
+          usage,
+        };
+      },
+    },
+  });
+
+  const server = createConsoleServer({ service: stubService, catalog: [], operatorToken: token, uc01 });
+  const addr = await server.listen(0);
+  const baseUrl = `http://${addr.host}:${addr.port}`;
+
+  try {
+    const unauth = await fetch(`${baseUrl}/api/uc01/triage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ idempotencyKey: 'k1', issue: { title: 'Bug', body: 'Broken' } }),
+    });
+    assert.equal(unauth.status, 403);
+
+    const startRes = await fetch(`${baseUrl}/api/uc01/triage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'x-operator-token': token },
+      body: JSON.stringify({ idempotencyKey: 'k1', issue: { title: 'Bug', body: 'Login broken' } }),
+    });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as { ok: boolean; result: { triageId: string; version: number; status: string; outcome: unknown } };
+    assert.equal(startJson.ok, true);
+    assert.equal(startJson.result.status, 'needs-info', JSON.stringify(startJson.result.outcome));
+    assert.equal(startJson.result.version, 1);
+
+    const getRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}`);
+    assert.equal(getRes.status, 200);
+
+    const staleRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}/answers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'x-operator-token': token },
+      body: JSON.stringify({ idempotencyKey: 'k2-stale', expectedVersion: 99, answers: ['Production'] }),
+    });
+    assert.equal(staleRes.status, 409);
+
+    const ansRes = await fetch(`${baseUrl}/api/uc01/triage/${startJson.result.triageId}/answers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'x-operator-token': token },
+      body: JSON.stringify({ idempotencyKey: 'k2', expectedVersion: 1, answers: ['Production'] }),
+    });
+    assert.equal(ansRes.status, 200);
+    const ansJson = (await ansRes.json()) as { ok: boolean; result: { status: string; version: number } };
+    assert.equal(ansJson.result.status, 'assessed');
+    assert.equal(ansJson.result.version, 2);
+
+    // Verify session survives service restart over the same storeRoot
+    const restartedUc01 = createUc01HttpService({ repoRoot: fx.repoRoot, storeRoot: fx.storeRoot, catalog: CATALOG });
+    const reloaded = await restartedUc01.getTriage(startJson.result.triageId);
+    assert.equal(reloaded.ok, true);
+    if (reloaded.ok) {
+      assert.equal((reloaded.value as { version: number; status: string }).version, 2);
+      assert.equal((reloaded.value as { version: number; status: string }).status, 'assessed');
+    }
+  } finally {
+    await server.close();
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('T012 policy guard denial blocks model dispatch and real model adapter parses provider JSON', async () => {
+  const fx = makeFixtureRepo();
+  try {
+    let modelCalled = false;
+    const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
+    const binding = {
+      taskId: 'uc01-pol-task',
+      runId: 'uc01-pol-run',
+      repositoryId: 'repo-int',
+      workspaceId: 'ws-int',
+      repositorySnapshotDigest: fx.snapshotDigest,
+      configId: 'cfg-int',
+      configVersion: '1',
+      policyId: 'pol-int',
+      policyVersion: '1',
+      accountingRef: 'acct-int',
+    };
+    const excerptStore = new Map<string, string>();
+    const composed = createUC01ProductionAssessor({
+      binding,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      excerptStore,
+      policyOptions: {
+        allow: () => ({ ok: false, status: 'denied', reasonCode: 'policy-denied' }),
+      },
+      modelAdapter: {
+        async proposeAssessment() {
+          modelCalled = true;
+          return {};
+        },
+      },
+    });
+    assert.equal(composed.status, 'ready');
+    const reportText = 'Test issue\n\nBody';
+    const inv: Invocation = {
+      schemaVersion: 'uc01-draft-v1',
+      taskId: binding.taskId,
+      runId: binding.runId,
+      invocationId: 'inv-pol',
+      repositoryId: binding.repositoryId,
+      issue: { id: 'iss-pol', title: 'Test issue', originalReport: reportText, reportDigest: sha256Text(reportText) },
+      suppliedEvidence: [],
+      answers: [],
+      continuationRef: undefined,
+    };
+    const out = await composed.assessor.assessIssue(inv, {
+      ...binding,
+      catalog: CATALOG,
+      limits: LIMITS,
+      evidenceRegistry: buildUC01IntakeEvidence(inv, excerptStore),
+      continuation: undefined,
+    });
+    assert.equal(out.status, 'denied');
+    assert.equal(modelCalled, false);
+
+    // Real model adapter over injected fetch
+    const model = createUC01RealModelAdapter({
+      apiKey: 'sk-test-key-1234',
+      pricing: PRICING,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            content: [{ type: 'text', text: '{"kind":"tool-request","request":{"kind":"read","path":"src/auth.py"}}' }],
+            usage: { input_tokens: 40, output_tokens: 20 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+    const op: OperationContext = {
+      ...binding,
+      invocationId: 'inv-m',
+      operationId: 'op-m',
+      requestId: 'req-m',
+      deadlineEpochMs: Date.now() + 5000,
+      limits: LIMITS,
+    };
+    const res = (await model.proposeAssessment(
+      op,
+      { kind: 'admitted', admissionRef: 'adm', requestId: 'req-m', contextDigest: 'a'.repeat(64) },
+      { role: 'triage', invocation: inv, evidence: [], priorQuestions: [], catalog: CATALOG, reservationRef: 'res-m' },
+    )) as { kind: string; usage: { totalTokens: number } };
+    assert.equal(res.kind, 'tool-request');
+    assert.equal(res.usage.totalTokens, 60);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});

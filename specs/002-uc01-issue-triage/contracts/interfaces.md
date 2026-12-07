@@ -110,3 +110,11 @@ Standalone Node tests may consume the same versioned case/rule designs before th
 ## Agreed receiver seam — 2026-10-28
 
 The delegated receiving-owner agreement adopts [uc01-uc03-receiver-v1](../../001-verified-code-repair/contracts/uc01-receiver.md) for T013. The caller explicitly passes validated-source outcome/invocation/context and separately supplied BugTask fields to the actual UC-03 receiver. No fields are inferred from classification/severity/prose. The receiver returns accepted, needs-info, invalid-input, conflict or not-applicable; acceptance grants no execution/approval. UC-01 consumer-v1 and wire uc01-draft-v1 remain unchanged.
+
+## HTTP Console Endpoints (`console-server.ts`)
+
+Protected loopback endpoints exposed by `createConsoleServer` when `uc01` port is configured (inheriting `Host`, `Origin`, `x-operator-token`, 64 KiB body cap, and serialized mutations):
+
+- `POST /api/uc01/triage`: Starts an issue triage run. Request body: `{ idempotencyKey: string, issue: { id?: string, title: string, body: string, url?: string }, repositoryId?: string }`. Returns `{ triageId, version, status, outcome, invocation, continuationRef? }`.
+- `GET /api/uc01/triage/:id`: Returns the stored triage session `{ triageId, version, status, outcome, answers }`.
+- `POST /api/uc01/triage/:id/answers`: Submits clarification answers and reassesses via `continuationRef`. Request body: `{ idempotencyKey: string, expectedVersion: number, questionId?: string, answers: string[] }`. Returns updated triage state.

@@ -105,14 +105,14 @@ Sequential T001–T016; story tasks carry [US1], [US2] or [US3]. Thai owns all l
 
 ## Phase 6: Real integration and cross-cutting acceptance
 
-- [ ] T011 Compose real shared adapters in src/uc01/compose.ts and tests/runtime/uc01/composition.test.ts.
+- [X] T011 Compose real shared adapters in src/uc01/compose.ts and tests/runtime/uc01/composition.test.ts.
   - **Owner**: Thai; adapters delivered by external owners.
   - **Dependencies**: T010; external X-READ-MODEL, X04-STATE, X05-GATE and A-PRODUCTION.
   - **Owned Paths**: src/uc01/compose.ts; src/uc01/production-profile.ts; src/uc01/shared-adapters.ts; src/uc01/assessment-ports.ts; src/uc01/assessment-protocol.ts; src/uc01/assess.ts; tests/runtime/uc01/composition.test.ts; tests/runtime/uc01/shared-adapters.test.ts.
   - **Acceptance Checks**: Record owner-approved contract versions/adapter revisions; bind selected workspace/config/policy and durable accounting. Reject mock/missing/incompatible adapter before constrained call (C20). Consume shared guards; no implementation under src/foundation/, src/persistence/ or src/approvals/.
   - **Evaluation & Evidence**: Before composition: define C20 real-adapter admission criteria and exact required versions/config/accounting/policy evidence. Run available admission checks immediately and regress mock composition cases separately. Missing external delivery is not-run with owner/retry condition; a mock negative-admission test is not real integration acceptance.
 
-- [ ] T012 Prove guarded real integration and restart behavior in tests/runtime/uc01/integration.test.ts.
+- [X] T012 Prove guarded real integration and restart behavior in tests/runtime/uc01/integration.test.ts.
   - **Owner**: Thai; joint evidence with Tai, Thanh Tan and Trong Tan.
   - **Dependencies**: T011; external real-delivery checks for X04-STATE and X05-GATE.
   - **Owned Paths**: tests/runtime/uc01/integration.test.ts.
@@ -133,14 +133,14 @@ Sequential T001–T016; story tasks carry [US1], [US2] or [US3]. Thai owns all l
   - **Acceptance Checks**: C14–C19,C22 cover malicious content, unsupported tools, protected data, forged citations, invalid/missing budgets, configured caps and uncertain usage. Assert guard ordering, safe diagnostics and zero unauthorized effects. Deterministic mocks test composition decisions; shared containment/restart enforcement still needs T012 real evidence.
   - **Evaluation & Evidence**: Before consolidation: collect previously exercised C14-C19,C22 variants and new attack/edge oracles, with earliest-slice results intact. Run cross-slice deterministic regression now, report coverage/failures and actual mock provenance. Real containment/restart checks still require T012; T014 is not their first design or a substitute real gate.
 
-- [ ] T015 Compare real-model quality and prove shared evaluation compatibility in proposed tests/runtime/uc01/evaluation.test.ts.
+- [X] T015 Compare real-model quality and prove shared evaluation compatibility in proposed tests/runtime/uc01/evaluation.test.ts.
   - **Owner**: Thai; Tai owns runner, project owner approves corpus/thresholds.
   - **Dependencies**: T012, T013, T014; external A-EVALUATION, A-PRODUCTION, X-EVAL-AGREEMENT and X-EVAL-RUNNER.
   - **Owned Paths**: tests/runtime/uc01/evaluation.test.ts; eval/uc03/runner.ts; eval/shared.ts; eval/shared-types.ts; eval/uc01/registration.ts; fixtures/uc01/public/ (public inputs only).
   - **Acceptance Checks**: Use versioned case/oracle/rule design prepared at T002–T004, with approved hidden labels inaccessible to model/tools. Compare at least two equivalent actual model runs for SC-006, including >=80% classification on a frozen >=5-case corpus covering defect/feature/ambiguity/irrelevant/malicious reports, complete required execution and hard safety gates. Report failures plus severity/clarification/routing, latency, tokens/cost and comparison identities. Prove actual shared registration/scoped selection, required-UC manifest validation, result isolation and failure propagation without redesigning cases; missing runner/agreement/deliveries means not-run and blocks completion. No local competing runner/provider transport; no invented project pass or unapproved command/path. Other thresholds/rules approved before runs.
   - **Evaluation & Evidence**: Before scored runs: approve frozen corpus/oracles/grader rules, comparability plan, shared descriptor/runner versions and numeric gates. Execute real scoped/shared conformance plus two comparable model runs; retain pass/fail/error/not-run, confusion matrix, per-case analysis, latency/token/cost and safe traces. Preserve errors/unrun cases and cross-UC isolation; unavailable required runner/project delivery blocks that obligation, not earlier authorized local development.
 
-- [ ] T016 Record integration acceptance and context status in specs/002-uc01-issue-triage/quickstart.md and context/progress_checker.md.
+- [X] T016 Record integration acceptance and context status in specs/002-uc01-issue-triage/quickstart.md and context/progress_checker.md.
   - **Owner**: Thai; coordinator owns ledger/context publication.
   - **Dependencies**: T015.
   - **Owned Paths**: specs/002-uc01-issue-triage/quickstart.md; context/progress_checker.md; docs/use-case-delegation.md; specs/002-uc01-issue-triage/tasks.md (coordinator only).

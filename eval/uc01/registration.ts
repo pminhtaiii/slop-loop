@@ -1,11 +1,11 @@
 import { gradeCase, validateGradingCase, validatePublicCase, type GradingCriteria, type PublicCase } from '../../src/uc01/contracts.ts';
-import { registerEvaluation, SHARED_EVALUATION_VERSION, type RegisteredEvaluation, type SharedExecutionContext } from '../shared.ts';
+import { registerEvaluation, SHARED_EVALUATION_VERSION, type RegisteredEvaluation, type SharedExecutionContext, type SharedExecutionContextV2 } from '../shared.ts';
 
 export type UC01EvaluationObservation = Readonly<{ outcome: unknown; context: unknown }>;
 export type UC01EvaluationAdapter = Readonly<{
   version: string;
   provenance: 'mock' | 'real';
-  execute: (input: PublicCase['input'], context: SharedExecutionContext) => Promise<UC01EvaluationObservation>;
+  execute: (input: PublicCase['input'], context: SharedExecutionContext | SharedExecutionContextV2) => Promise<UC01EvaluationObservation>;
 }>;
 /** Only the host calls registration with grading records. No oracle enters execute's input or context. */
 export function registerUC01Evaluation(

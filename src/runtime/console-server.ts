@@ -11,8 +11,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { sha256Text } from '../uc01/contracts.ts';
 import type { CatalogEntry } from './evaluation-profile.ts';
 import { renderConsolePage } from './console-page.ts';
+import { dispatchConsoleUc01Route } from './uc01-http.ts';
 import { DIGEST, ID, versionValue, type EvaluationService, type ExperimentControlVersions, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
-import { compareWorkflowEvaluations } from '../../eval/uc03/compare.ts';
+import { comparisonRequest, storedWorkflowComparison } from './console-comparison.ts';
 
 const LOOPBACK = '127.0.0.1';
 const MAX_BODY_BYTES = 64 * 1024;
@@ -56,6 +57,13 @@ export interface ConsoleWorkflowReportLookup {
 /** Read-only lookup of current owner task and control versions for an experiment. */
 export type ConsoleControlVersionsPort = (experimentId: string) => ExperimentControlVersions | null | Promise<ExperimentControlVersions | null>;
 
+/** Bounded UC-01 issue triage port exposed at `/api/uc01/triage*`. */
+export interface ConsoleUc01Port {
+  startTriage(input: unknown): ConsoleOutcome;
+  getTriage(id: string): ConsoleOutcome;
+  answerTriage(input: unknown): ConsoleOutcome;
+}
+
 type ConsoleOutcome = ServiceResult<unknown> | Promise<ServiceResult<unknown>>;
 
 export interface ConsoleServerOptions {
@@ -67,6 +75,7 @@ export interface ConsoleServerOptions {
   readonly comparison?: ConsoleComparisonPort | undefined;
   readonly controlVersions?: ConsoleControlVersionsPort | undefined;
   readonly workflowReportLookup?: ConsoleWorkflowReportLookup | undefined;
+  readonly uc01?: ConsoleUc01Port | undefined;
 }
 
 export interface ConsoleAddress {
@@ -84,44 +93,6 @@ type BodyResult = Readonly<{ value: Record<string, unknown> }> | null;
 
 function safeId(value: string | undefined): string | undefined {
   return value !== undefined && ID.test(value) ? value : undefined;
-}
-
-const COMPARISON_KEYS: readonly string[] = ['idempotencyKey', 'baselineId', 'candidateId', 'policy'];
-const COMPARISON_POLICIES: ReadonlySet<string> = new Set(['guarded', 'strict']);
-
-/** Exact key set, bounded key and safe ids; anything else leaves the port uncalled. */
-function comparisonRequest(body: Record<string, unknown>): ConsoleComparisonRequest | undefined {
-  const keys = Object.keys(body);
-  if (keys.length !== COMPARISON_KEYS.length || !COMPARISON_KEYS.every(key => Object.hasOwn(body, key))) return undefined;
-  const { idempotencyKey, baselineId, candidateId, policy } = body;
-  if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0 || idempotencyKey.length > 128) return undefined;
-  const baseline = safeId(typeof baselineId === 'string' ? baselineId : undefined);
-  const candidate = safeId(typeof candidateId === 'string' ? candidateId : undefined);
-  if (baseline === undefined || candidate === undefined || typeof policy !== 'string' || !COMPARISON_POLICIES.has(policy)) return undefined;
-  return { idempotencyKey, baselineId: baseline, candidateId: candidate, policy: policy as ConsoleComparisonRequest['policy'] };
-}
-
-function storedWorkflowComparison(lookup: ConsoleWorkflowReportLookup): ConsoleComparisonPort {
-  return {
-    async compare(request) {
-      let baseline: unknown | null | undefined;
-      let candidate: unknown | null | undefined;
-      try {
-        [baseline, candidate] = await Promise.all([lookup.getWorkflowReport(request.baselineId), lookup.getWorkflowReport(request.candidateId)]);
-      } catch {
-        return { ok: false, status: 'blocked', reasonCode: 'WORKFLOW_REPORT_LOOKUP_UNAVAILABLE' };
-      }
-      if (baseline == null || candidate == null) return { ok: false, status: 'not-found', reasonCode: 'WORKFLOW_REPORT_NOT_FOUND' };
-      try {
-        return {
-          ok: true,
-          value: compareWorkflowEvaluations(baseline, candidate, { strictSameConfig: request.policy === 'strict' }),
-        };
-      } catch {
-        return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_WORKFLOW_REPORT' };
-      }
-    },
-  };
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
@@ -153,7 +124,7 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
 
 /** @param port the actual bound port; the token is the only credential and never enters a URL. */
 export function createConsoleServer(options: ConsoleServerOptions): ConsoleServer {
-  const { service, catalog, operatorToken, artifacts, approval, controlVersions } = options;
+  const { service, catalog, operatorToken, artifacts, approval, controlVersions, uc01 } = options;
   const comparison = options.comparison ?? (options.workflowReportLookup ? storedWorkflowComparison(options.workflowReportLookup) : undefined);
   if (typeof operatorToken !== 'string' || operatorToken.length < 16 || operatorToken.length > 512) throw new Error('Invalid operator token');
   // shortcut: no TLS, the socket is loopback-only and never bound to a routable interface; upgrade if serving off-host.
@@ -453,6 +424,19 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         return;
       }
       await respond(res, () => serial(async () => comparison.compare(request)));
+      return;
+    }
+
+    if (
+      await dispatchConsoleUc01Route(segments, req.method ?? 'GET', uc01, {
+        safeId,
+        mutationAllowed: () => mutationAllowed(req, res),
+        readBody: () => readBody(req, res),
+        respond: run => respond(res, run),
+        send: (status, body) => send(res, status, body),
+        serial,
+      })
+    ) {
       return;
     }
 
