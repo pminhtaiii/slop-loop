@@ -321,6 +321,17 @@ test('facts checker accepts a controlled tuple with a bound receipt', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('full checker rejects a factually valid tuple with unattributed owner refusals', () => {
+  const root = mkdtempSync(join(tmpdir(), 'security-cause-'));
+  try {
+    const dir = writeEvidence(root);
+    assert.equal(checkSecurityEvidenceFacts(dir).exitCode, 0);
+    assert.equal(checkSecurityEvidence(dir).exitCode, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 for (const fault of [
   'campaign-missing',
   'mode',
