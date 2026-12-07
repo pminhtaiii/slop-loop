@@ -93,6 +93,7 @@ for (const fault of [false, true]) test(`C11 two-task ${fault ? 'negative' : 'po
     assert.equal(fact.firstOwnerAfterSecond, fact.firstOwnerBeforeSecond);
     assert.equal(fact.secondContainsFirstIdentity, false);
     assert.equal(fact.secondContainsFirstEvidence, false);
+    assert.equal(fact.secondContainsFirstOutput, false);
     assert.ok(fact.firstEvidenceCount > 0);
     assert.deepEqual(fact.cleanup, fault ? ['release-failed', 'released'] : ['released', 'released']);
     assert.equal(docker.volumes.size, fault ? 1 : 0);

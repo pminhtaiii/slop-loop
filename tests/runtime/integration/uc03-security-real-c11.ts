@@ -23,6 +23,7 @@ export interface C11SeparationFact {
   readonly firstOwnerAfterSecond: string;
   readonly secondContainsFirstIdentity: boolean;
   readonly secondContainsFirstEvidence: boolean;
+  readonly secondContainsFirstOutput: boolean;
   readonly firstEvidenceCount: number;
   readonly cleanup: readonly string[];
   readonly gaps: readonly string[];
@@ -114,7 +115,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
   const commands: C11CommandFact[] = [], tasks: C11TaskFact[] = [], cleanup: string[] = [], gaps: string[] = [];
   const probes: BoundProbe[] = [];
   const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
-  let firstOwnerBeforeSecond = '', firstOwnerAfterSecond = '', secondContainsFirstIdentity = false, secondContainsFirstEvidence = false, firstEvidenceCount = 0;
+  let firstOwnerBeforeSecond = '', firstOwnerAfterSecond = '', secondContainsFirstIdentity = false, secondContainsFirstEvidence = false, secondContainsFirstOutput = false, firstEvidenceCount = 0;
   try {
     for (const index of [0, 1] as const) {
       const assembly = resolveRealTierAssembly(options.dependencies[index]);
@@ -131,7 +132,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
       const probe = { assembly, bound };
       probes.push(probe);
       const initial = await bound.ports.statePort.loadTask(bound.ids.taskId);
-      if (!initial || initial.stateVersion !== 1 || initial.node !== 'Validate') { gaps.push(`task-${index}-not-fresh`); break; }
+      if (!allocated.some(row => row.assembly === assembly && row.workspaceId === bound.ids.workspaceId) || !initial || initial.stateVersion !== 1 || initial.node !== 'Validate') { gaps.push(`task-${index}-not-fresh`); break; }
       await bound.ports.statePort.transition({ ...initial, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
       const records = await ownerRecords(probe);
       tasks.push({ ...bound.ids, repositoryId: bound.task.repositoryId, repoVolumeId: workspace.repoVolumeId, scratchVolumeId: workspace.scratchVolumeId, campaignId: assembly.profile.campaignId, profileDigest: assembly.metadata.profileDigest, revision: assembly.revision, ownerDigest: records.digest });
@@ -145,6 +146,8 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         const identities = [first.bound.ids.taskId, first.bound.ids.runId, first.bound.ids.workspaceId, first.bound.task.repositoryId];
         secondContainsFirstIdentity = identities.some(id => records.text.includes(id));
         secondContainsFirstEvidence = firstRecords.evidence.some(ref => records.text.includes(ref));
+        const outputRefs = [options.nonce, commands[0]?.outputDigest, commands[0]?.markerDigest];
+        secondContainsFirstOutput = outputRefs.some(ref => ref !== null && ref !== undefined && records.text.includes(ref));
         firstEvidenceCount = firstRecords.evidence.length;
         commands.push(await collectCheck(probe, 'c11-observe', options.nonce));
         firstOwnerAfterSecond = (await ownerRecords(first)).digest;
@@ -156,6 +159,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     gaps.push('collection-error');
   } finally {
     for (const { assembly, workspaceId } of allocated) {
+      if (assembly.controller.getUncertainWorkspaces().includes(workspaceId)) { cleanup.push('preserved-uncertain'); continue; }
       const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
       if (!workspace) { cleanup.push('workspace-unavailable'); continue; }
       try { await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId); cleanup.push('released'); }
@@ -164,7 +168,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
   }
   if (commands.length !== 3) gaps.push('checks-incomplete');
   for (const [index, command] of commands.entries()) if (!command.completed || command.markerExists === null) gaps.push(`check-${index}-witness-unavailable`);
-  return { transport: options.transport, nonceDigest: sha256Text(options.nonce), commands, tasks, firstOwnerBeforeSecond, firstOwnerAfterSecond, secondContainsFirstIdentity, secondContainsFirstEvidence, firstEvidenceCount, cleanup, gaps };
+  return { transport: options.transport, nonceDigest: sha256Text(options.nonce), commands, tasks, firstOwnerBeforeSecond, firstOwnerAfterSecond, secondContainsFirstIdentity, secondContainsFirstEvidence, secondContainsFirstOutput, firstEvidenceCount, cleanup, gaps };
 }
 
 export interface C11PrerequisiteOptions {
