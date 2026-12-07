@@ -6,12 +6,12 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** in-progress
+**Status:** done
 
 - [x] The canonical tree is named, with the reason recorded in the ticket's handoff
 - [x] Sync creates the local link, is a no-op for the correct link, and converts only directories containing identical canonical files; it refuses differing or mirror-only files without changing either tree
 - [x] Read-only check passes for an absent path or correct link and names differing files in a real local directory
 - [x] Temporary-directory tests cover no-op link, absent-to-link, identical-directory-to-link, and refusal for drifted or mirror-only directories
-- [ ] The local `.claude/skills` is replaced by the link (record observed command output in the handoff, run against `C:\coding agent` only after tests pass)
+- [x] The local `.claude/skills` is replaced by the link (record observed command output in the handoff, run against `C:\coding agent` only after tests pass)
 
-**Local conversion evidence:** After seven temporary-directory tests passed, `pnpm run sync:skills --root "C:\coding agent"` exited 1 and named 46 differing files. The existing local directory and canonical tree were preserved. This criterion remains blocked pending a decision about the differing local files; the implementation must not bypass its refusal rule.
+**Local conversion evidence:** After seven temporary-directory tests passed, `pnpm run sync:skills --root "C:\coding agent"` exited 1 and named 46 differing files. The existing local directory and canonical tree were preserved. Coordinator decision: whitespace-insensitive diffs showed the 46 local files were older Prettier-formatted copies; the canonical tree carries the newer workflow (for example push-only publication and merger contracts). The coordinator moved the local directory to `.agent-work/2026-12-07/claude-skills-backup` (untracked), then `skill-trees.mjs sync --root "C:/coding agent"` printed `Linked .claude/skills -> .agents/skills` (exit 0) and `check` printed `Skill link already points to .agents/skills; no changes` (exit 0).
