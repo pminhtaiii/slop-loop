@@ -40,7 +40,7 @@ watch polls for at most ten minutes, stopping for fixes, human approval, or time
 Configured paired publication also opens a submission PR with the same source tree and separate submission ancestry.
 The helper never merges, force-pushes, or resolves review threads.`;
 
-function execute(binary, args, cwd, timeout = 30_000) {
+export function execute(binary, args, cwd, timeout = 30_000) {
   // 64 MB: the paginated pull-request history this helper reads is already past 2 MB.
   const result = spawnSync(binary, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || result.stdout || `${binary} failed (${result.status})`);
