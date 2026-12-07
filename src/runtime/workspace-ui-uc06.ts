@@ -116,10 +116,11 @@ function resolveDiffAndHead(
   gitRange: unknown,
 ): { readonly diff: string; readonly headRevision: string; readonly source: string } | { readonly error: string } {
   const headRevision = runGit(repoRoot, ['rev-parse', 'HEAD']).trim() || 'workspace-head';
+  const currentBranch = runGit(repoRoot, ['branch', '--show-current']).trim();
   if (typeof suppliedDiff === 'string' && suppliedDiff.trim().length > 0) {
     return { diff: suppliedDiff, headRevision, source: 'pasted-diff' };
   }
-  if (typeof gitRange === 'string' && gitRange.trim().length > 0) {
+  if (typeof gitRange === 'string' && gitRange.trim().length > 0 && gitRange.trim() !== currentBranch) {
     const trimmed = gitRange.trim();
     if (!SAFE_GIT_RANGE.test(trimmed)) {
       return { error: 'Invalid git range format.' };
@@ -467,6 +468,7 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
     if (report) tasks.push(report);
   }
   const reviews = readStoredReviews(ctx.storeRoot);
+  const currentBranch = runGit(ctx.repoRoot, ['branch', '--show-current']).trim();
   const rawBranches = runGit(ctx.repoRoot, ['branch', '--format=%(refname:short)'])
     .split(/\r?\n/)
     .map(b => b.trim())
@@ -485,6 +487,7 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
       tasks,
       reviewEvidenceCount: reviews.count,
       recentReviews: reviews.recent,
+      currentBranch,
       branches: rawBranches,
       files: rawFiles,
     },

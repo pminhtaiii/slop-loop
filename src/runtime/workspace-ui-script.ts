@@ -59,6 +59,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     customRepos: [],
     selectedRepo: "",
     selectedBranch: "workspace",
+    currentBranch: "",
     repoMenuOpen: false,
     branchMenuOpen: false,
     bugOptionsOpen: false,
@@ -253,10 +254,13 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
 
   function applyWorkspaceMeta(info) {
     if (!info || typeof info !== "object") return;
+    if (typeof info.currentBranch === "string" && info.currentBranch) {
+      state.currentBranch = info.currentBranch;
+    }
     if (Array.isArray(info.branches) && info.branches.length) {
       state.branches = info.branches;
       if (state.branches.indexOf(state.selectedBranch) === -1) {
-        state.selectedBranch = state.branches[0];
+        state.selectedBranch = state.currentBranch && state.branches.indexOf(state.currentBranch) !== -1 ? state.currentBranch : state.branches[0];
       }
     }
     if (Array.isArray(info.files) && info.files.length) {
@@ -452,7 +456,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     try {
       var trimmed = (promptText || "").trim();
       var looksLikeDiff = trimmed.indexOf("diff --git ") === 0 || (trimmed.indexOf("--- ") !== -1 && trimmed.indexOf("+++ ") !== -1 && trimmed.indexOf("@@ ") !== -1);
-      var chosenRange = (gitRange || "").trim() || (state.selectedBranch && state.selectedBranch !== "workspace" ? state.selectedBranch : undefined);
+      var chosenRange = (gitRange || "").trim() || (state.selectedBranch && state.selectedBranch !== "workspace" && state.selectedBranch !== state.currentBranch ? state.selectedBranch : undefined);
       var payload = looksLikeDiff
         ? { diff: trimmed }
         : { criteria: trimmed || undefined, gitRange: chosenRange };
