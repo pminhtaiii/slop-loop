@@ -39,7 +39,7 @@ The constitution remains an unratified placeholder. Governance comes from [AGENT
 | Shared contracts | Canonical schema 0.1.0 unchanged; companion logical contract agreed; T002 validators and test-only T004 ports are implemented | Real store, production composition and runtime conformance remain gated |
 | Durable control | Proposed UC-04 transactions and shared admission epochs | Real store, scheduler/model/executor composition before integration |
 | Evidence | Local mocks, CLI, real tools and restart have distinct levels | Required cases observed; unrun cases prevent VERIFIED claims |
-| Authorization | T001–T018 authorized in separate phases; shared baseline agreement and local Phase 3–7 seams recorded; T023–T027 are scoped corrections | Phase 8 T019–T022 separately authorized on 2026-10-22; T020–T022 retain external delivery gates; production execution, real adapters and actual restart remain separately gated |
+| Authorization | T001–T018 authorized in separate phases; shared baseline agreement and local Phase 3–7 seams recorded; T023–T027 are scoped corrections | Phase 8 T019–T022 separately authorized on 2026-10-22 (with subsequent 2026-12-01..05 UC-05 execution releases in `contracts/decisions.md`); T020 82-vector `real` integration is exercised locally while T021 (actual process restart) and T022 (full acceptance) remain separately gated |
 
 Recheck these gates after design changes; a clean planning audit does not satisfy external delivery or authorization gates.
 
