@@ -1,6 +1,6 @@
 # Data Model: UC-05
 
-**Status**: Logical companion contract version `uc05-approval/0.1-draft` agreed through T001; see [decisions](contracts/decisions.md). T002 validators, T004 in-memory state and authorized service/control/history/CLI consumers through T018 exercise local behavior. Optional owner activity observations are read-only metadata, not a new persisted schema or telemetry store. Canonical UC-03 remains 0.1.0; no database, migration or durable runtime state is implemented.
+**Status**: Logical companion contract version `uc05-approval/0.1-draft` agreed through T001; see [decisions](contracts/decisions.md). At the historical T018 mock/local baseline, T002 validators, T004 in-memory state, and service/control/history/CLI consumers exercised local behavior without durable storage. Subsequent T020 real-tier integration (see [tasks](tasks.md) and [decisions](contracts/decisions.md)) wires the shared UC-04 durable adapters (`DurableApprovalStore` / `DurableStatePortV02`), while canonical UC-03 remains `0.1.0` and optional owner activity observations stay read-only metadata (`T021` restart recovery and `T022` remain open).
 
 ## Records and ownership
 

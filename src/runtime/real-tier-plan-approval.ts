@@ -37,6 +37,7 @@ export function realTierPlanApproval(owners: RealTierBoundOwners): ApprovalPort 
         plan.strategyDigest !== binding.strategyDigest ||
         state.workspaceId !== binding.workspaceId ||
         state.repositoryRevisionDigest !== binding.repositoryRevisionDigest ||
+        plan.baselineRef !== binding.baselineRef ||
         computeCanonicalSha256(plan.evidenceRefs) !== computeCanonicalSha256(binding.evidenceRefs)
       )
         throw new Error('PLAN_REGISTRATION_REFUSED');

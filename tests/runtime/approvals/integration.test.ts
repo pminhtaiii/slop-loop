@@ -24,6 +24,17 @@ import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approv
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '../../../src/runtime/real-tier-approval-control.ts';
+import {
+  createTestAdmissionTaskStateV02 as buildAdmissionTaskState,
+  createTestExecutorIdentityV02 as buildExecutorIdentity,
+  createTestRepositoryCommandAdmissionContextV02 as buildRepoCommandCtx,
+  createTestRepositoryOutcomeReceiptV02 as buildRepoOutcomeReceipt,
+} from '../support/uc03/state-fixtures.ts';
+import { runC03, runC04, runC05, runC06 } from '../support/uc05/real-c03-c05.ts';
+import { runC13, runC14PrePlan, runC16NonContainer } from '../support/uc05/real-c13-c16.ts';
+import { runC21, runC22, runC23 } from '../support/uc05/real-c21-c23.ts';
+import { realCatalog, verifyRealCatalog } from '../support/uc05/real-results.ts';
 
 function snapshot(port: DurableStatePortV02, taskId: string) {
   const head = journalSnapshotV02(port.getJournalSnapshot(taskId));
@@ -300,6 +311,30 @@ test('actual service pending denies a guarded read, then exact approval restores
   assert.equal(await read(), 2);
 });
 
+test('an identical durable resolution retry preserves a later task-wide pending hold', async t => {
+  const d = await domain();
+  t.after(() => rmSync(d.root, { recursive: true, force: true }));
+  assert.equal(d.approvals.createPendingAndPause({ request: d.request, event: d.event }).safe.outcome, 'pending');
+  const response = resolution(d);
+  assert.equal(d.approvals.resolvePending(response).safe.outcome, 'ok');
+  const nextId = 'decision-uc05-later';
+  const request = { ...d.request, decisionId: nextId, submissionKey: 'submission-uc05-later', binding: { ...d.request.binding, decisionId: nextId } };
+  const event = { ...d.event, eventId: 'event-uc05-later', decisionId: nextId };
+  assert.equal(d.approvals.createPendingAndPause({ request, event }).safe.outcome, 'pending');
+  const head = snapshot(d.port, d.task.taskId);
+  const control = d.approvals.loadTaskControl(d.task.taskId);
+  const history = d.approvals.readHistory(d.task.taskId);
+  const events = d.approvals.readEvents(d.task.taskId);
+  const retry = d.approvals.resolvePending(response);
+  assert.equal(retry.safe.outcome, 'ok');
+  assert.equal(retry.safe.eventRef, response.trustedResponse.eventId);
+  assert.deepEqual(snapshot(d.port, d.task.taskId), head);
+  assert.deepEqual(d.approvals.loadTaskControl(d.task.taskId), control);
+  assert.deepEqual(d.approvals.readHistory(d.task.taskId), history);
+  assert.deepEqual(d.approvals.readEvents(d.task.taskId), events);
+  assert.equal((await d.fence.observeReadControl()).readAllowed, false);
+});
+
 test('the actual claim lock refuses approval with unchanged request, event, head and budget state', async t => {
   const d = await domain();
   t.after(() => rmSync(d.root, { recursive: true, force: true }));
@@ -557,3 +592,905 @@ for (const role of ['repository', 'coder', 'reviewer'] as const)
       } else assert.ok(claim.claimId, 'the same production owner can admit a distinct runnable task');
     }
   });
+
+test('T020 real owners: C03-C06, C13-C14(pre-plan), C16(non-container), C21-C23 pass 59 real vectors against realCatalog', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'uc05-real-owners-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const observations = [
+    ...(await runC03(root)),
+    ...(await runC04(root)),
+    ...(await runC05(root)),
+    ...(await runC06(root)),
+    ...(await runC13(root)),
+    ...(await runC14PrePlan(root)),
+    ...(await runC16NonContainer(root)),
+    ...(await runC21(root)),
+    ...(await runC22(root)),
+    ...(await runC23(root)),
+  ];
+  assert.equal(observations.length, 59);
+  const catalog = realCatalog(observations);
+  assert.equal(catalog.passed, 59);
+  assert.equal(catalog.failed, 0);
+  assert.equal(catalog.notRun, 45);
+  assert.equal(catalog.fullAcceptance, false);
+  verifyRealCatalog(observations);
+});
+
+test('C07 real-tier in-flight tracker distinguishes completed, cancelled, and uncertain operations on reject without rollback', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'uc05-c07-tracker-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new DurableStore(join(root, 'durable'));
+  await store.init();
+  const cmd1 = {
+    actionId: 'act-c07-completed',
+    kind: 'run_command' as const,
+    executable: 'pytest',
+    argv: ['-q', 'tests/test_calculator.py'],
+    workingDirectory: '/workspace/repo',
+  };
+  const ctx1 = buildRepoCommandCtx({
+    taskId: 'task-c07-tracker',
+    runId: 'run-c07-1',
+    action: cmd1,
+  });
+  const taskId = ctx1.taskId;
+  const baseTask = buildAdmissionTaskState(ctx1);
+  const seeded = {
+    ...baseTask,
+    budgetLedgers: [
+      ...(baseTask.budgetLedgers ?? []),
+      { scope: 'task' as const, kind: 'timeoutMs', limit: 60_000, consumed: 0, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 },
+    ],
+  };
+  const workspaceId = seeded.workspaceId;
+  const repositoryId = seeded.repositoryId;
+  const revision = seeded.repositoryRevisionDigest;
+  const authority = ctx1.policyAuthorityRef;
+  const policyIdentity = {
+    policyId: authority.policyId,
+    policyVersion: authority.policyVersion,
+    configId: authority.configId,
+    configVersion: authority.configVersion,
+  };
+  const port = new DurableStatePortV02({
+    store,
+    taskId,
+    approvalStorageDir: join(root, 'approvals'),
+    trustedOperator: operator,
+    initialControl: { controlVersion: ctx1.expectedControlVersion, epoch: ctx1.expectedEpoch, activeAuthorityRef: authority },
+  });
+  await port.transition(seeded, 0);
+
+  // 1. Settled (completed) operation.
+  const claim1 = await port.claim(ctx1);
+  assert.ok(claim1.claimId);
+  const actor1 = buildExecutorIdentity({ payloadDigest: ctx1.actionDigest });
+  const att1 = await port.beginAttempt(claim1.claimId, actor1);
+  assert.ok(att1.attemptId);
+  const out1 = buildRepoOutcomeReceipt(claim1, att1, ctx1, { receiptId: 'out-c07-1' });
+  const settled = await port.recordOutcome(out1);
+  assert.equal(settled.outcome, 'settled');
+
+  // 2. Uncertain operation left unresolved in the journal.
+  const snapAfter1 = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapAfter1);
+  const cmd2 = { ...cmd1, actionId: 'act-c07-uncertain' };
+  const ctx2 = buildRepoCommandCtx({
+    taskId,
+    runId: 'run-c07-1',
+    expectedControlVersion: snapAfter1.controlVersion,
+    expectedEpoch: snapAfter1.epoch,
+    action: cmd2,
+  });
+  const claim2 = await port.claim(ctx2);
+  assert.ok(claim2.claimId);
+  const actor2 = buildExecutorIdentity({ payloadDigest: ctx2.actionDigest });
+  const att2 = await port.beginAttempt(claim2.claimId, actor2);
+  assert.ok(att2.attemptId);
+  const out2 = buildRepoOutcomeReceipt(claim2, att2, ctx2, { receiptId: 'out-c07-2', outcome: 'uncertain' });
+  const uncertain = await port.recordOutcome(out2);
+  assert.equal(uncertain.outcome, 'uncertain');
+  assert.equal(uncertain.receiptId, 'out-c07-2');
+
+  // 3. Active cancellable host operation registered on the in-flight tracker.
+  const tracker = createRealTierInFlightTracker();
+  const abortController = new AbortController();
+  tracker.registerCancellable({
+    taskId,
+    claimId: 'claim-c07-cancellable',
+    attemptId: 'att-c07-cancellable',
+    cancel: () => {
+      abortController.abort();
+      return 'cancelled';
+    },
+  });
+
+  const action = { actionId: 'act-c07-pending', kind: 'run_command' as const, executable: 'pytest', argv: ['-q', 'tests/'], workingDirectory: '/workspace' };
+  const digest = computeActionDigest(action);
+  const profile = { ...DEFAULT_POLICY_PROFILE, policyIdentity };
+  const approvals = new DurableApprovalStore({ storageDir: join(root, 'approvals'), durableStore: store, profile, provenance: 'real' });
+  const observed = {
+    action,
+    runId: 'run-c07-1',
+    freshness: {
+      currentTaskId: taskId,
+      currentWorkspaceId: workspaceId,
+      currentRepositoryRevisionDigest: revision,
+      currentPolicyId: policyIdentity.policyId,
+      currentPolicyVersion: policyIdentity.policyVersion,
+      currentNormalizedActionDigest: digest,
+    },
+    elements: { action: 'Run tests', necessity: 'Verify repair', targets: ['tests/test_x.py'], consequences: 'Runs isolated check', verificationStatus: 'Not executed' },
+    facts: {
+      taskId,
+      repositoryId,
+      workspaceId,
+      repositoryRevisionDigest: revision,
+      policyIdentity,
+      registeredActionDigest: digest,
+      continuationRef: 'cont-c07',
+      role: 'coder',
+      safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+      command: { executableRef: 'tests', resolvedExecutable: 'pytest', workingDirectoryRef: 'repository-root', workingDirectory: '/workspace', constrainedCapability: 'constrained-tests' },
+      patch: null,
+      plan: null,
+    },
+  };
+  const activity = createQuiescentApprovalActivity(
+    taskId,
+    workspaceId,
+    port,
+    {
+      getWorkspace: id => (id === workspaceId ? ({ workspaceId, taskId } as never) : undefined),
+      hasActiveReaderLease: () => false,
+      hasActiveWriterLease: () => false,
+    },
+    tracker,
+  );
+  const service = createApprovalService({
+    taskId,
+    profile,
+    store: approvals,
+    provenance: 'real',
+    activity,
+    context: {
+      loadForAction: async () => observed,
+      loadForDecision: async () => observed,
+      loadForTask: async id => ({
+        taskId: id,
+        repositoryId,
+        workspaceId,
+        runId: 'run-c07-1',
+        safeScopeRef: action.actionId,
+        policyIdentity,
+      }),
+    },
+    operator: { identity: operator },
+    now: () => '2026-12-06T00:00:00.000Z',
+  });
+  const pending = await service.requestDecision({
+    decisionId: 'dec-c07-pending',
+    status: 'pending',
+    actionKind: 'action',
+    normalizedActionDigest: digest,
+    taskId,
+    workspaceId,
+    repositoryRevisionDigest: revision,
+    policyId: policyIdentity.policyId,
+    policyVersion: policyIdentity.policyVersion,
+  });
+  assert.equal(pending.status, 'pending');
+
+  // Untracked active claims or unreleased workspace leases must fail closed before side effects.
+  const snapForLease = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapForLease);
+  const untrackedLease = tracker.requestCancellation(taskId, snapForLease, true);
+  assert.equal(untrackedLease.outcome, 'unavailable');
+  const untracked = tracker.requestCancellation(
+    taskId,
+    {
+      epoch: 1,
+      activeClaimId: 'claim-untracked',
+      claims: [{ claimId: 'claim-untracked', status: 'attempting', attemptId: 'att-untracked' }],
+      attempts: [{ attemptId: 'att-untracked', claimId: 'claim-untracked', status: 'attempting', outcomeReceiptId: null }],
+    },
+    false,
+  );
+  assert.equal(untracked.outcome, 'unavailable');
+
+  const view = await service.show(taskId, pending.decisionId);
+  const rejected = await service.decide({
+    taskId,
+    decisionId: pending.decisionId,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'reject',
+    responseKey: 'c07-reject-1',
+  });
+  assert.equal(rejected.outcome, 'ok');
+  assert.equal((await service.list(taskId)).control.mode, 'rejected');
+  assert.equal(abortController.signal.aborted, true, 'cancellable in-flight operation must be aborted');
+
+  const records = tracker.recordsFor(taskId);
+  assert.equal(records.filter(r => r.state === 'completed').length, 1);
+  assert.equal(records.find(r => r.state === 'completed')?.cancellationRequested, false);
+  assert.equal(records.filter(r => r.state === 'cancelled').length, 1);
+  assert.equal(records.find(r => r.state === 'cancelled')?.cancellationRequested, true);
+  assert.equal(records.filter(r => r.state === 'uncertain').length, 1);
+  assert.equal(records.find(r => r.state === 'uncertain')?.cancellationRequested, true);
+
+  const snapAfterReject = journalSnapshotV02(port.getJournalSnapshot(taskId));
+  assert.ok(snapAfterReject);
+  assert.equal(snapAfterReject.activeClaimId, claim2.claimId, 'uncertain claim must not be released or rolled back');
+  assert.equal(snapAfterReject.attempts.find(a => a.attemptId === att2.attemptId)?.status, 'uncertain');
+  await assert.rejects(() => service.control({ taskId, taskVersion: view.control.version + 1, direction: 'resume', responseKey: 'c07-resume-1' }), { outcome: 'uncertain' });
+});
+
+test('C14 realTierPlanApproval refuses a plan binding with a stale baselineRef before host registration', async t => {
+  const { realTierPlanApproval } = await import('../../../src/runtime/real-tier-plan-approval.ts');
+  const { computeCanonicalSha256 } = await import('../../../src/contracts/foundation/uc03.ts');
+  const { createTestTaskState } = await import('../support/uc03/state-fixtures.ts');
+  const { createHostActionContext } = await import('../../../src/runtime/host-action-context.ts');
+  const { WorkspaceFilesystemPort } = await import('../../../src/foundation/host-filesystem-port.ts');
+  const { mkdirSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'uc05-c14-plan-baseline-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoRoot = join(root, 'repo');
+  mkdirSync(join(repoRoot, 'src'), { recursive: true });
+  writeFileSync(join(repoRoot, 'src/calculator.py'), 'def divide(a, b):\n    return a / b\n');
+  const fsPort = new WorkspaceFilesystemPort({ root: repoRoot });
+  const rev = await fsPort.getCurrentRevisionDigest();
+  const taskId = 'task-c14-baseline-ref';
+  const workspaceId = 'ws-c14-baseline-ref';
+  const repositoryId = 'repo-c14-baseline-ref';
+  const policyIdentity = { policyId: 'pol-c14', policyVersion: '1', configId: 'cfg-c14', configVersion: '1' };
+  const authorityRef = { ...policyIdentity, issuerKeyRef: 'host-c14', decisionAuthorityGeneration: 1 };
+  const store = new DurableStore(join(root, 'state'));
+  const planProfile = { ...DEFAULT_POLICY_PROFILE, policyIdentity };
+  const approvals = new DurableApprovalStore({ storageDir: join(root, 'approvals'), durableStore: store, provenance: 'real', profile: planProfile });
+  const port = new DurableStatePortV02({
+    store,
+    taskId,
+    approvalStorageDir: join(root, 'approvals'),
+    trustedOperator: operator,
+    initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: authorityRef },
+  });
+  const updatedBaselineRef = `uc04-baseline://${'b'.repeat(64)}`;
+  const staleBaselineRef = `uc04-baseline://${'a'.repeat(64)}`;
+  const planDecisionRef = 'plan-c14-updated';
+  const strategy = 'Guard zero divisor after baseline update';
+  const checkSetDigest = computeCanonicalSha256(['check-repro']);
+  const criteria = ['divide(1, 0) raises ValueError'];
+  const plan = {
+    planVersion: 1,
+    diagnosis: 'ZeroDivisionError reproduced after adding reproduction test',
+    suspectedCauseLocations: ['src/calculator.py:1'],
+    evidenceRefs: [updatedBaselineRef],
+    strategy,
+    scopedChanges: ['src/calculator.py'],
+    checkSetDigest,
+    baselineRef: updatedBaselineRef,
+    strategyDigest: computeCanonicalSha256(strategy),
+    decisionRef: planDecisionRef,
+  };
+  const baseState = createTestTaskState({
+    taskId,
+    workspaceId,
+    repositoryId,
+    runId: 'run-c14-1',
+    node: 'AwaitPlan',
+    stateVersion: 1,
+    repositoryRevisionDigest: rev,
+    acceptanceCriteria: criteria,
+    evidenceRefs: [updatedBaselineRef],
+    plan,
+    activeDecisionId: planDecisionRef,
+    nextAction: 'await-plan-approval',
+  });
+  assert.ok(baseState.taskContext);
+  const taskState = {
+    ...baseState,
+    taskContext: {
+      ...baseState.taskContext,
+      taskId,
+      repositoryId,
+      initialRevisionDigest: rev,
+      acceptanceCriteria: criteria,
+    },
+  };
+  await port.transition(taskState, 0);
+  const contextSource = createHostActionContext({ filesystem: fsPort, workspaceId, repositoryId, policyIdentity, ttlMs: 600_000 });
+  const service = createApprovalService({
+    taskId,
+    profile: planProfile,
+    store: approvals,
+    provenance: 'real',
+    context: {
+      loadForAction: async () => undefined,
+      loadForDecision: async () => undefined,
+    },
+    operator: { identity: operator },
+    now: () => '2026-12-07T00:00:00.000Z',
+  });
+  const approvalPort = realTierPlanApproval({ statePort: port, approvalService: service, contextSource } as never);
+  const staleBinding = {
+    decisionId: planDecisionRef,
+    actionKind: 'fix_plan' as const,
+    normalizedActionDigest: computeCanonicalSha256({
+      actionId: planDecisionRef,
+      kind: 'approve_fix_plan',
+      planVersion: plan.planVersion,
+      strategyDigest: plan.strategyDigest,
+      diagnosisEvidenceRefs: plan.evidenceRefs,
+      checkSetDigest: plan.checkSetDigest,
+    }),
+    taskId,
+    workspaceId,
+    repositoryRevisionDigest: rev,
+    policyId: policyIdentity.policyId,
+    policyVersion: policyIdentity.policyVersion,
+    planVersion: plan.planVersion,
+    strategyDigest: plan.strategyDigest,
+    baselineRef: staleBaselineRef,
+    evidenceRefs: plan.evidenceRefs,
+    criteriaDigest: computeCanonicalSha256(criteria),
+    checkSetDigest: plan.checkSetDigest,
+    status: 'pending' as const,
+  };
+  await assert.rejects(() => approvalPort.requestDecision(staleBinding), /PLAN_REGISTRATION_REFUSED/u);
+});
+
+test('C12 concurrent racing decisions across two real ApprovalService instances commit one winner without overwriting history', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'uc05-c12-race-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const taskId = 'task-c12-race';
+  const workspaceId = 'ws-c12-race';
+  const repositoryId = 'repo-c12-race';
+  const policyIdentity = { policyId: 'pol-c12', policyVersion: '1', configId: 'cfg-c12', configVersion: '1' };
+  const authorityRef = { ...policyIdentity, issuerKeyRef: 'host-c12', decisionAuthorityGeneration: 1 };
+  const revision = `sha256:${'d'.repeat(64)}`;
+  const store = new DurableStore(join(root, 'state'));
+  const raceProfile = { ...DEFAULT_POLICY_PROFILE, policyIdentity };
+  const storageDir = join(root, 'approvals');
+  const approvalsA = new DurableApprovalStore({ storageDir, durableStore: store, provenance: 'real', profile: raceProfile });
+  const approvalsB = new DurableApprovalStore({ storageDir, durableStore: store, provenance: 'real', profile: raceProfile });
+  const port = new DurableStatePortV02({
+    store,
+    taskId,
+    approvalStorageDir: storageDir,
+    trustedOperator: operator,
+    initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: authorityRef },
+  });
+  const { createTestTaskState } = await import('../support/uc03/state-fixtures.ts');
+  const baseState = createTestTaskState({
+    taskId,
+    workspaceId,
+    repositoryId,
+    runId: 'run-c12-1',
+    node: 'Patch',
+    stateVersion: 1,
+    repositoryRevisionDigest: revision,
+  });
+  assert.ok(baseState.taskContext);
+  await port.transition({ ...baseState, taskContext: { ...baseState.taskContext, taskId, repositoryId, initialRevisionDigest: revision } }, 0);
+  const action = { actionId: 'act-c12-race', kind: 'run_command' as const, executable: 'pytest', argv: ['-q', 'tests/'], workingDirectory: '/workspace' };
+  const digest = computeActionDigest(action);
+  const observed = {
+    action,
+    runId: 'run-c12-1',
+    freshness: {
+      currentTaskId: taskId,
+      currentWorkspaceId: workspaceId,
+      currentRepositoryRevisionDigest: revision,
+      currentPolicyId: policyIdentity.policyId,
+      currentPolicyVersion: policyIdentity.policyVersion,
+      currentNormalizedActionDigest: digest,
+    },
+    elements: { action: 'Run tests', necessity: 'Verify repair', targets: ['tests/test_x.py'], consequences: 'Runs isolated check', verificationStatus: 'Not executed' },
+    facts: {
+      taskId,
+      repositoryId,
+      workspaceId,
+      repositoryRevisionDigest: revision,
+      policyIdentity,
+      registeredActionDigest: digest,
+      continuationRef: 'cont-c12',
+      role: 'coder',
+      safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+      command: { executableRef: 'tests', resolvedExecutable: 'pytest', workingDirectoryRef: 'repository-root', workingDirectory: '/workspace', constrainedCapability: 'constrained-tests' },
+      patch: null,
+      plan: null,
+    },
+  };
+  let releaseBarrier: (() => void) | undefined;
+  const barrier = new Promise<void>(resolve => {
+    releaseBarrier = resolve;
+  });
+  let armed = false;
+  let inFlightLoads = 0;
+  const loadWithBarrier = async () => {
+    if (!armed) return observed;
+    inFlightLoads += 1;
+    if (inFlightLoads >= 4) releaseBarrier?.();
+    await barrier;
+    return observed;
+  };
+  const serviceA = createApprovalService({
+    taskId,
+    profile: raceProfile,
+    store: approvalsA,
+    provenance: 'real',
+    context: { loadForAction: async () => observed, loadForDecision: loadWithBarrier },
+    operator: { identity: operator },
+    now: () => '2026-12-07T00:00:00.000Z',
+  });
+  const serviceB = createApprovalService({
+    taskId,
+    profile: raceProfile,
+    store: approvalsB,
+    provenance: 'real',
+    context: { loadForAction: async () => observed, loadForDecision: loadWithBarrier },
+    operator: { identity: operator },
+    now: () => '2026-12-07T00:00:00.000Z',
+  });
+  const pending = await serviceA.requestDecision({
+    decisionId: 'dec-c12-race',
+    status: 'pending',
+    actionKind: 'action',
+    normalizedActionDigest: digest,
+    taskId,
+    workspaceId,
+    repositoryRevisionDigest: revision,
+    policyId: policyIdentity.policyId,
+    policyVersion: policyIdentity.policyVersion,
+  });
+  assert.equal(pending.status, 'pending');
+  const view = await serviceA.show(taskId, pending.decisionId);
+  armed = true;
+  const baseDecide = {
+    taskId,
+    decisionId: pending.decisionId,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+  };
+  const settled = await Promise.allSettled([
+    serviceA.decide({ ...baseDecide, decision: 'approve', responseKey: 'race-approve-key' }),
+    serviceB.decide({ ...baseDecide, decision: 'reject', responseKey: 'race-approve-key' }),
+    serviceB.decide({ ...baseDecide, decision: 'reject', responseKey: 'race-reject-key' }),
+    serviceA.decide({ ...baseDecide, decision: 'approve', responseKey: 'race-approve-key' }),
+  ]);
+  assert.equal(inFlightLoads, 4, 'all four racing contenders must overlap inside decide()');
+  const fulfilled = settled.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof serviceA.decide>>> => r.status === 'fulfilled');
+  const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(fulfilled.length, 2, 'approve winner and its identical-key duplicate must both succeed idempotently');
+  assert.equal(fulfilled[0]?.value.outcome, 'ok');
+  assert.equal(fulfilled[1]?.value.outcome, 'ok');
+  assert.equal(fulfilled[1]?.value.eventRef, fulfilled[0]?.value.eventRef, 'idempotent duplicate must return the original eventRef');
+  assert.equal(rejected.length, 2, 'both concurrent conflicting reject contenders must fail');
+  for (const failure of rejected) {
+    assert.equal((failure.reason as { outcome?: unknown }).outcome, 'conflict');
+  }
+  const history = approvalsA.readHistory(taskId);
+  assert.equal(history.safe.outcome, 'ok');
+  assert.equal(history.value?.resolutions.length, 1, 'concurrent race must record exactly one authoritative resolution');
+  assert.equal(history.value?.resolutions[0]?.decision, 'approved');
+  assert.equal(history.value?.resolutions[0]?.responseKey, 'race-approve-key');
+  assert.equal((await serviceA.list(taskId)).control.mode, 'runnable');
+});
+
+test('C07 real RepositoryCommandReceiver records indeterminate execution as uncertain and aborts in-flight DockerLifecycleController execution on cancellation', async t => {
+  const { DockerLifecycleController } = await import('../../../src/foundation/docker-controller.ts');
+  const { DockerWorkspaceManager } = await import('../../../src/foundation/docker-workspace-manager.ts');
+  const { createExecutionGuardV02 } = await import('../../../src/foundation/execution-guard.ts');
+  const { createGuardedReadCapability } = await import('../../../src/foundation/guarded-read-capability.ts');
+  const { WorkspaceFilesystemPort } = await import('../../../src/foundation/host-filesystem-port.ts');
+  const { createDurableAttemptStartRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff, createRefusingPatchRecoveryHandoff } =
+    await import('../../../src/foundation/durable-recovery-handoffs.ts');
+  const { createRepositoryReceiverV02 } = await import('../../../src/foundation/repository-tools.ts');
+  const { createStateReadFence, stateReadPolicyDigest } = await import('../../../src/persistence/adapters/state-port-v02-read-fence.ts');
+  const { admissionCommandView } = await import('../../../src/foundation/repository-admission.ts');
+  const { computeCanonicalSha256, computeCheckSetDigest } = await import('../../../src/contracts/foundation/uc03.ts');
+  const { evaluatePolicyV02 } = await import('../../../src/approvals/policy.ts');
+  const { seedTaskState } = await import('../../../src/runtime/real-tier-task-seed.ts');
+  const { executionProfileOf } = await import('../../../src/runtime/real-tier-execution-profile.ts');
+  const { mkdirSync } = await import('node:fs');
+
+  const root = mkdtempSync(join(tmpdir(), 'uc05-c07-real-exec-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repoRoot = join(root, 'repo');
+  mkdirSync(join(repoRoot, 'tests'), { recursive: true });
+  writeFileSync(join(repoRoot, 'tests/test_app.py'), 'def test_ok():\n    assert True\n');
+  const fsPort = new WorkspaceFilesystemPort({ root: repoRoot });
+  const revision = await fsPort.getCurrentRevisionDigest();
+
+  const imageDigest = `sha256:${'e'.repeat(64)}`;
+  const dockerProfile = {
+    profileId: 'uc05-c07-profile',
+    image: 'python:3.12-slim',
+    imageDigest,
+    user: '1000:1000',
+    readOnlyRootFilesystem: true,
+    network: 'none' as const,
+    limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+    mounts: [],
+  };
+
+  // Helper building a real owner + guard + receiver + executor + DockerLifecycleController with controlled spawn.
+  const buildScenario = async (
+    name: string,
+    mode: 'indeterminate' | 'cancel',
+  ): Promise<{
+    taskId: string;
+    workspaceId: string;
+    port: DurableStatePortV02;
+    manager: InstanceType<typeof DockerWorkspaceManager>;
+    tracker: ReturnType<typeof createRealTierInFlightTracker>;
+    runPromise: () => Promise<Awaited<ReturnType<ReturnType<typeof createExecutionGuardV02>['validateAndExecute']>>>;
+    started: Promise<string>;
+    killedContainers: string[];
+    removedContainers: string[];
+  }> => {
+    const taskId = `task-c07-${name}`;
+    const workspaceId = `ws-c07-${name}`;
+    const repositoryId = `repo-c07-${name}`;
+    const policyIdentity = { policyId: 'pol-c07', policyVersion: '1', configId: 'cfg-c07', configVersion: '1' };
+    const authorityRef = { ...policyIdentity, issuerKeyRef: 'host-c07', decisionAuthorityGeneration: 1 };
+    const store = new DurableStore(join(root, `state-${name}`));
+    const tracker = createRealTierInFlightTracker();
+    const killedContainers: string[] = [];
+    const removedContainers: string[] = [];
+    let resolveStarted: ((containerName: string) => void) | undefined;
+    const started = new Promise<string>(resolve => {
+      resolveStarted = resolve;
+    });
+    const wired: { manager?: InstanceType<typeof DockerWorkspaceManager> } = {};
+    const controller = new DockerLifecycleController({
+      profile: dockerProfile,
+      platform: 'linux/amd64',
+      resolveWorkspace: id => {
+        const ws = wired.manager?.getWorkspace(id);
+        const rev = wired.manager?.getCanonicalRevision(id);
+        return ws && rev ? { repoVolumeId: ws.repoVolumeId, canonicalRevisionDigest: rev } : undefined;
+      },
+      spawn: async (_cmd, args, opts) => {
+        if (args[0] === 'volume') {
+          if (args[1] === 'inspect') return { exitCode: 0, stdout: '[]', stderr: '', timedOut: false };
+          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+        }
+        if (args[0] === 'kill') {
+          if (args[1]) killedContainers.push(args[1]);
+          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+        }
+        if (args[0] === 'rm') {
+          const target = args.at(-1);
+          if (target) removedContainers.push(target);
+          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+        }
+        if (args.includes('python3')) {
+          if (opts.stdin !== undefined) return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+          const snapshot = JSON.stringify({
+            entries: [
+              {
+                path: 'tests/test_app.py',
+                kind: 'regular',
+                content: Buffer.from('def test_ok():\n    assert True\n', 'utf8').toString('base64'),
+              },
+            ],
+          });
+          return { exitCode: 0, stdout: snapshot, stderr: '', timedOut: false };
+        }
+        if (mode === 'indeterminate') {
+          return { exitCode: null, stdout: '', stderr: 'terminated without exit code', timedOut: false };
+        }
+        return await new Promise(resolve => {
+          const signal = opts.signal;
+          const finish = () => resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true });
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          signal?.addEventListener('abort', finish, { once: true });
+          setTimeout(() => resolve({ exitCode: 0, stdout: 'not-aborted', stderr: '', timedOut: false }), 1500);
+        });
+      },
+    });
+    const manager = new DockerWorkspaceManager({ controller });
+    wired.manager = manager;
+    await manager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: revision, profile: dockerProfile });
+    const executor = manager.createCommandExecutor(dockerProfile);
+    const check = {
+      checkId: 'check-c07',
+      executable: 'pytest',
+      argv: ['-q', 'tests/test_app.py'],
+      purpose: 'reproduction' as const,
+      workingDirectory: '/workspace/repo',
+      timeoutMs: 2_000,
+      maxOutputBytes: 65_536,
+    };
+    const bugTask = {
+      taskId,
+      repositoryId,
+      initialRevisionDigest: revision,
+      goal: 'Verify real executor cancellation and uncertain timeout',
+      observedBehavior: 'Long-running check',
+      expectedBehavior: 'Check completes or cancels cleanly',
+      reproduction: 'pytest -q tests/test_app.py',
+      acceptanceCriteria: ['test_app passes'],
+      constraints: [],
+      requiredChecks: [check],
+      limits: { timeoutMs: 2_000, maxOutputBytes: 65_536, maxCpuCores: 1, maxMemoryBytes: 512 * 1024 * 1024, maxPids: 64 },
+      budgetLimits: { maxReplanCount: 3, maxTokens: 100_000, maxCostUsd: 1, maxRepairAttempts: 3, maxReviewIterations: 3 },
+      configId: policyIdentity.configId,
+      configVersion: policyIdentity.configVersion,
+    };
+    const taskState = { ...seedTaskState(bugTask, { taskId, runId: `run-${name}`, workspaceId }), node: 'Investigate' as const, nextAction: 'investigate' };
+    const executionProfile = executionProfileOf(bugTask, dockerProfile.profileId, { taskId, workspaceId });
+    const port = new DurableStatePortV02({
+      store,
+      taskId,
+      approvalStorageDir: join(root, `approvals-${name}`),
+      trustedOperator: operator,
+      executionProfile: () => executionProfile,
+      initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: authorityRef },
+    });
+    await port.transition(taskState, 0);
+    const readFence = createStateReadFence(port, { taskId, workspaceId, repositoryId });
+    const guardedRead = createGuardedReadCapability({
+      capabilityId: `read-${taskId}`,
+      taskId,
+      workspaceId,
+      repositoryId,
+      expectedRevisionDigest: revision,
+      pinRevision: false,
+      policyDigest: stateReadPolicyDigest(taskId, authorityRef),
+      bounds: { maxPathLength: 256, maxQueryLength: 256 },
+      provenance: 'real',
+      owner: readFence,
+    });
+    const repositoryPort = createRepositoryReceiverV02({
+      guardCapability: guardedRead,
+      fsPort,
+      limits: { maxExcerptBytes: 16_384, maxResultCount: 16 },
+      expectedRevisionDigest: () => manager.getCanonicalRevision(workspaceId),
+      provenance: 'real',
+      workspaceRoot: repoRoot,
+      statePort: port,
+      taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(taskId) },
+      commandExecutor: executor,
+      workspaceManager: manager,
+      trustedCommandResourcePolicy: { isolationProfileRef: dockerProfile.profileId, limits: dockerProfile.limits },
+      adapterIdentity: executor.getAdapterIdentity(),
+      processIncarnation: executor.getProcessIncarnation(),
+      fencingGeneration: executor.getFencingGeneration() || 1,
+      unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(port),
+      attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(port),
+      patchRecoveryHandoff: createRefusingPatchRecoveryHandoff(),
+      onCommandInFlight: entry => tracker.registerCancellable({ ...entry, releasesWorkspaceLease: true }),
+      onExecutionStarted: name => resolveStarted?.(name),
+    });
+    const guard = createExecutionGuardV02({ ports: { statePort: port, repositoryPort }, config: { provenance: 'real' } });
+    const action = {
+      actionId: `cmd-${name}`,
+      kind: 'run_command' as const,
+      executable: 'pytest',
+      argv: ['-q', 'tests/test_app.py'],
+      workingDirectory: '/workspace/repo',
+      purpose: 'reproduction' as const,
+    };
+    const { view } = await manager.admitMeasuredCommandView({ workspaceId, expectedRevisionDigest: revision, requiredFiles: ['tests/test_app.py'] });
+    const issued = await manager.admitMeasuredCommandView({
+      workspaceId,
+      expectedRevisionDigest: revision,
+      requiredFiles: ['tests/test_app.py'],
+      trustedIsolationProfileRef: dockerProfile.profileId,
+      ownerView: {
+        canonicalRevision: view.canonicalRevisionDigest,
+        exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+        scratchIdentity: view.scratchIdentity,
+        admittedFiles: view.admittedFiles,
+        mountedReadOnly: true,
+        isolationProfileRef: dockerProfile.profileId,
+      },
+    });
+    assert.ok(issued.measured);
+    const policy = {
+      ...DEFAULT_POLICY_PROFILE,
+      policyIdentity,
+      commandRules: [{ ruleId: check.checkId, executableRef: 'pytest', argvPrefix: ['-q', 'tests/test_app.py'], workingDirectoryRef: 'repository-root', timeoutMs: 2_000, maxOutputBytes: 65_536 }],
+    };
+    const facts = {
+      taskId,
+      runId: taskState.runId,
+      workspaceId,
+      repositoryId,
+      repositoryRevisionDigest: revision,
+      taskStateVersion: taskState.stateVersion,
+      taskNode: 'Investigate' as const,
+      policyIdentity,
+      registeredActionDigest: computeActionDigest(action),
+      continuationRef: 'investigate-1',
+      role: 'coder' as const,
+      safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+      patch: null,
+      command: { executableRef: 'pytest', resolvedExecutable: 'pytest', workingDirectoryRef: 'repository-root', workingDirectory: '/workspace/repo', constrainedCapability: 'constrained-tests' },
+      plan: null,
+      planApplicability: 'pre-plan-diagnostic' as const,
+      diagnosticPurpose: 'reproduction',
+      taskCriteriaDigest: computeCanonicalSha256(['test_app passes']),
+      checkSetDigest: computeCheckSetDigest([check]),
+      testPath: 'tests/test_app.py',
+      checkId: check.checkId,
+      planBindingDigest: null,
+      planDecisionRef: null,
+      providerRequest: null,
+    };
+    const evaluated = evaluatePolicyV02(policy, action, facts, {
+      decisionAuthorityGeneration: authorityRef.decisionAuthorityGeneration,
+      planApplicability: 'pre-plan-diagnostic',
+      diagnosticPurpose: 'reproduction',
+      taskCriteriaDigest: computeCanonicalSha256(['test_app passes']),
+    });
+    assert.ok(evaluated.ok && evaluated.receipt.result === 'ALLOWED');
+    const evalReceipt = evaluated.receipt;
+    const evaluationBody = {
+      receiptId: evalReceipt.receiptId,
+      actionDigest: evalReceipt.actionDigest,
+      freshnessContextDigest: evalReceipt.freshnessContextDigest,
+      policyId: evalReceipt.policyId,
+      policyVersion: evalReceipt.policyVersion,
+      configId: evalReceipt.configId,
+      configVersion: evalReceipt.configVersion,
+      decisionAuthorityGeneration: evalReceipt.decisionAuthorityGeneration,
+      result: evalReceipt.result,
+    };
+    const context = {
+      schemaVersion: '0.2.0' as const,
+      subjectKind: 'repository-action' as const,
+      planApplicability: 'pre-plan-diagnostic' as const,
+      taskStateSchemaVersion: '0.2.0' as const,
+      controlSchemaVersion: '0.2.0' as const,
+      expectedTaskStateVersion: 1,
+      expectedControlVersion: 1,
+      expectedEpoch: 1,
+      taskId,
+      runId: taskState.runId,
+      workspaceId,
+      repositoryId,
+      runnableNode: 'Investigate' as const,
+      canonicalRevision: revision,
+      executionProfileId: dockerProfile.profileId,
+      action,
+      actionDigest: computeActionDigest(action),
+      policyAuthorityRef: authorityRef,
+      policyEvaluationReceipt: { ...evaluationBody, receiptDigest: computeCanonicalSha256(evaluationBody) },
+      diagnosticPurpose: 'reproduction' as const,
+      taskCriteriaDigest: computeCanonicalSha256(['test_app passes']),
+      checkSetDigest: computeCheckSetDigest([check]),
+      commandView: admissionCommandView(issued.view, issued.measured),
+      finiteBounds: { ...executionProfile.commandBounds, isolationProfileRef: dockerProfile.profileId },
+      reservationRefs: (['task', 'run'] as const).flatMap(scope =>
+        ['timeoutMs', 'maxOutputBytes', 'maxCpuSeconds', 'maxMemoryBytes', 'maxProcessCount'].map(kind => `${scope}-${kind}-${action.actionId}`),
+      ),
+      checkId: check.checkId,
+      testPath: 'tests/test_app.py',
+    };
+    const currentTask = await port.loadTask(taskId);
+    assert.ok(currentTask);
+    return {
+      taskId,
+      workspaceId,
+      port,
+      manager,
+      tracker,
+      started,
+      killedContainers,
+      removedContainers,
+      runPromise: () => guard.validateAndExecute(action, currentTask, context),
+    };
+  };
+
+  // Part A: Indeterminate execution through real ExecutionGuardV02 -> RepositoryCommandReceiver -> DockerLifecycleController records real 'uncertain' in DurableStatePortV02.
+  const indeterminate = await buildScenario('indeterminate', 'indeterminate');
+  const indeterminateOutcome = await indeterminate.runPromise();
+  assert.equal(indeterminateOutcome.outcome, 'uncertain-effect', JSON.stringify(indeterminateOutcome));
+  const indeterminateSnap = journalSnapshotV02(indeterminate.port.getJournalSnapshot(indeterminate.taskId));
+  assert.ok(indeterminateSnap);
+  assert.equal(
+    indeterminateSnap.activeClaimId,
+    'claim-cmd-indeterminate',
+    `indeterminate command must retain its uncertain claim in DurableStatePortV02: outcome=${JSON.stringify(indeterminateOutcome)} snap=${JSON.stringify(indeterminateSnap)}`,
+  );
+  assert.equal(indeterminateSnap.attempts.find(a => a.claimId === 'claim-cmd-indeterminate')?.status, 'uncertain');
+  assert.equal(indeterminate.manager.hasActiveReaderLease(indeterminate.workspaceId), true, 'uncertain command must retain workspace reader lease');
+  const uncertainCancel = indeterminate.tracker.requestCancellation(indeterminate.taskId, indeterminateSnap, true);
+  assert.equal(uncertainCancel.outcome, 'ok');
+  assert.equal(uncertainCancel.value.filter(r => r.state === 'uncertain').length, 1);
+
+  // Part B: Active in-flight DockerLifecycleController execution is registered with its real claimId/attemptId and cancelled via AbortSignal.
+  const cancellable = await buildScenario('cancel', 'cancel');
+  const inFlight = cancellable.runPromise();
+  const containerName = await cancellable.started;
+  assert.match(containerName, /^ctr-/u);
+  const liveSnap = journalSnapshotV02(cancellable.port.getJournalSnapshot(cancellable.taskId));
+  assert.ok(liveSnap);
+  assert.equal(liveSnap.activeClaimId, 'claim-cmd-cancel');
+  assert.equal(cancellable.tracker.listOutstanding(cancellable.taskId).length, 1);
+  assert.equal(cancellable.tracker.listOutstanding(cancellable.taskId)[0]?.claimId, 'claim-cmd-cancel');
+  assert.equal(cancellable.tracker.listOutstanding(cancellable.taskId)[0]?.attemptId, 'att-claim-cmd-cancel');
+
+  const cancelled = cancellable.tracker.requestCancellation(cancellable.taskId, liveSnap, cancellable.manager.hasActiveReaderLease(cancellable.workspaceId));
+  assert.equal(cancelled.outcome, 'ok');
+  assert.equal(cancelled.value.filter(r => r.state === 'cancelled' && r.claimId === 'claim-cmd-cancel').length, 1);
+  await inFlight;
+  assert.ok(cancellable.killedContainers.includes(containerName), 'cancelled execution must docker-kill its real container');
+  assert.ok(cancellable.removedContainers.includes(containerName), 'cancelled read-only container must be cleaned up');
+  assert.equal(cancellable.manager.hasActiveReaderLease(cancellable.workspaceId), false, 'cancelled read-only execution must release its workspace reader lease');
+});
+
+test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lease and pre-aborted structuredSpawn does not spawn', async t => {
+  const { structuredSpawn } = await import('../../../src/foundation/docker-spawn.ts');
+  const { DockerLifecycleController } = await import('../../../src/foundation/docker-controller.ts');
+  const preAborted = new AbortController();
+  preAborted.abort();
+  // A nonexistent executable proves structuredSpawn short-circuits before calling child_process.spawn.
+  const spawnResult = await structuredSpawn('nonexistent-binary-must-not-spawn', [], {
+    timeoutMs: 1_000,
+    maxOutputBytes: 1024,
+    signal: preAborted.signal,
+  });
+  assert.deepEqual(spawnResult, { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true, truncated: false });
+
+  const imageDigest = `sha256:${'f'.repeat(64)}`;
+  const dockerProfile = {
+    profileId: 'uc05-c07-fail-kill',
+    image: 'python:3.12-slim',
+    imageDigest,
+    user: '1000:1000',
+    readOnlyRootFilesystem: true,
+    network: 'none' as const,
+    limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+    mounts: [],
+  };
+  const removed: string[] = [];
+  const controller = new DockerLifecycleController({
+    profile: dockerProfile,
+    platform: 'linux/amd64',
+    resolveWorkspace: () => undefined,
+    spawn: async (_cmd, args) => {
+      if (args[0] === 'kill') return { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false };
+      if (args[0] === 'rm') {
+        const target = args.at(-1);
+        if (target) removed.push(target);
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+      }
+      return { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true };
+    },
+  });
+  const ac = new AbortController();
+  ac.abort();
+  const plan = {
+    image: dockerProfile.image,
+    imageDigest,
+    user: dockerProfile.user,
+    readOnlyRootFilesystem: true as const,
+    network: 'none' as const,
+    dropCapabilities: ['ALL'],
+    noNewPrivileges: true as const,
+    mounts: [
+      { source: 'vol-repo-1', target: '/workspace/repo', readOnly: true },
+      { source: 'vol-scratch-1', target: '/workspace/scratch', readOnly: false },
+    ],
+    executable: 'pytest',
+    argv: ['-q'],
+    workingDirectory: '/workspace/repo',
+    env: {},
+    limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+  };
+  await assert.rejects(() => controller.executeContainer(plan, { signal: ac.signal }), /INDETERMINATE_EXECUTION/u);
+  await controller.cleanup();
+  assert.equal(removed.length, 0, 'container with unconfirmed docker kill must remain uncertain and not be blindly removed');
+  void t;
+});
