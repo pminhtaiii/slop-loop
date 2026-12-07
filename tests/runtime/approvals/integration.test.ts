@@ -1429,3 +1429,68 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
   assert.ok(cancellable.removedContainers.includes(containerName), 'cancelled read-only container must be cleaned up');
   assert.equal(cancellable.manager.hasActiveReaderLease(cancellable.workspaceId), false, 'cancelled read-only execution must release its workspace reader lease');
 });
+
+test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lease and pre-aborted structuredSpawn does not spawn', async t => {
+  const { structuredSpawn } = await import('../../../src/foundation/docker-spawn.ts');
+  const { DockerLifecycleController } = await import('../../../src/foundation/docker-controller.ts');
+  const preAborted = new AbortController();
+  preAborted.abort();
+  // A nonexistent executable proves structuredSpawn short-circuits before calling child_process.spawn.
+  const spawnResult = await structuredSpawn('nonexistent-binary-must-not-spawn', [], {
+    timeoutMs: 1_000,
+    maxOutputBytes: 1024,
+    signal: preAborted.signal,
+  });
+  assert.deepEqual(spawnResult, { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true, truncated: false });
+
+  const imageDigest = `sha256:${'f'.repeat(64)}`;
+  const dockerProfile = {
+    profileId: 'uc05-c07-fail-kill',
+    image: 'python:3.12-slim',
+    imageDigest,
+    user: '1000:1000',
+    readOnlyRootFilesystem: true,
+    network: 'none' as const,
+    limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+    mounts: [],
+  };
+  const removed: string[] = [];
+  const controller = new DockerLifecycleController({
+    profile: dockerProfile,
+    platform: 'linux/amd64',
+    resolveWorkspace: () => undefined,
+    spawn: async (_cmd, args) => {
+      if (args[0] === 'kill') return { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false };
+      if (args[0] === 'rm') {
+        const target = args.at(-1);
+        if (target) removed.push(target);
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+      }
+      return { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true };
+    },
+  });
+  const ac = new AbortController();
+  ac.abort();
+  const plan = {
+    image: dockerProfile.image,
+    imageDigest,
+    user: dockerProfile.user,
+    readOnlyRootFilesystem: true as const,
+    network: 'none' as const,
+    dropCapabilities: ['ALL'],
+    noNewPrivileges: true as const,
+    mounts: [
+      { source: 'vol-repo-1', target: '/workspace/repo', readOnly: true },
+      { source: 'vol-scratch-1', target: '/workspace/scratch', readOnly: false },
+    ],
+    executable: 'pytest',
+    argv: ['-q'],
+    workingDirectory: '/workspace/repo',
+    env: {},
+    limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+  };
+  await assert.rejects(() => controller.executeContainer(plan, { signal: ac.signal }), /INDETERMINATE_EXECUTION/u);
+  await controller.cleanup();
+  assert.equal(removed.length, 0, 'container with unconfirmed docker kill must remain uncertain and not be blindly removed');
+  void t;
+});

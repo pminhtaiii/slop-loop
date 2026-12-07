@@ -1,6 +1,6 @@
 /** Real Docker-backed C07 journey: rejection fences new work and distinguishes completed, cancelled, and uncertain in-flight operations through real owners, guard, receiver, and executor. */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
@@ -20,16 +20,17 @@ function waitForContainerRunning(containerName: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + 10_000;
     const poll = () => {
-      const inspected = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', containerName], { encoding: 'utf8' });
-      if (inspected.status === 0 && inspected.stdout.trim() === 'true') {
-        resolve();
-        return;
-      }
-      if (Date.now() >= deadline) {
-        reject(new Error(`C07 real container '${containerName}' did not reach running state`));
-        return;
-      }
-      setTimeout(poll, 100);
+      execFile('docker', ['inspect', '-f', '{{.State.Running}}', containerName], { encoding: 'utf8' }, (error, stdout) => {
+        if (!error && stdout.trim() === 'true') {
+          resolve();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          reject(new Error(`C07 real container '${containerName}' did not reach running state`));
+          return;
+        }
+        setTimeout(poll, 100);
+      });
     };
     poll();
   });
@@ -175,7 +176,7 @@ export async function runC07(root: string): Promise<readonly RealObservation[]> 
   });
   const dUncertain = await createDomain(asmUncertain, root, 'c07-uncertain', {
     path: 'tests/test_calculator.py',
-    source: 'import time\n\ndef test_in_flight_drift():\n    time.sleep(1.5)\n',
+    source: 'import time\n\ndef test_in_flight_drift():\n    time.sleep(4)\n',
     node: 'Investigate',
     inFlightTracker: trackerUncertain,
     onExecutionStarted: name => {

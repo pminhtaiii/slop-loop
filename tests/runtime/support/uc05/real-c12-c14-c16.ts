@@ -162,8 +162,11 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       taskId: d.ids.taskId,
       store: foreignStore,
       provenance: 'real',
-      context: { loadForAction: () => Promise.resolve(undefined), loadForDecision: () => Promise.resolve(undefined) },
-      profile: realTierApprovalProfile(created.assembly.profile.approvalPolicy.profileVersion),
+      context: {
+        loadForAction: (id, action) => peerProvider.loadForAction(id, action),
+        loadForDecision: id => peerProvider.loadForDecision(id),
+      },
+      profile: peerProfile,
       operator: { identity: { actorId: 'foreign-actor', channelRef: 'foreign-channel', provenance: 'mock' } as unknown as TrustedOperatorIdentity },
     });
     let foreignOutcome: string | null = null;
@@ -173,7 +176,7 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       assert.ok(err instanceof ApprovalServiceError);
       foreignOutcome = err.outcome;
     }
-    assert.ok(foreignOutcome === 'invalid' || foreignOutcome === 'denied' || foreignOutcome === 'conflict' || foreignOutcome === 'unavailable');
+    assert.ok(foreignOutcome === 'denied' || foreignOutcome === 'conflict');
     let foreignDecisionOutcome: string | null = null;
     try {
       await d.owners.approvalService.decide({ ...decideInput, decisionId: 'foreign-decision-id', responseKey: 'c12-foreign-decision' });

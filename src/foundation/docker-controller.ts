@@ -292,18 +292,23 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
     const cancelled = result.cancelled === true || options?.signal?.aborted === true;
     // Killing the docker client does not stop the container, so stop it here; the record stays for cleanup.
-    if (result.timedOut || cancelled) await this.spawnProcess('docker', ['kill', record.name], VOLUME_OP_OPTIONS);
-    if (cancelled && !result.timedOut && repoMount.readOnly) {
+    const killResult = result.timedOut || cancelled ? await this.spawnProcess('docker', ['kill', record.name], VOLUME_OP_OPTIONS) : undefined;
+    const killConfirmed =
+      killResult !== undefined &&
+      !killResult.timedOut &&
+      (killResult.exitCode === 0 || (killResult.exitCode !== null && killResult.truncated !== true && /\b(no such container|is not running)\b/iu.test(killResult.stderr)));
+    if (cancelled && !result.timedOut && repoMount.readOnly && killConfirmed) {
       throw new Error(`COMMAND_CANCELLED: execution container '${record.name}' stopped on cancellation`);
     }
-    if (result.timedOut || result.exitCode === null) {
+    const unconfirmedCancel = cancelled && !killConfirmed;
+    if (result.timedOut || result.exitCode === null || unconfirmedCancel) {
       record.uncertain = true;
       // A plan mounting an unmaterialized volume has no owner; treat the effect scope as unknown
       // rather than assuming no workspace was touched.
       if (workspaceId !== undefined) this.uncertainWorkspaces.add(workspaceId);
       else this.unattributedUncertainty = true;
     }
-    if (!result.timedOut && result.exitCode === null) {
+    if (!result.timedOut && (result.exitCode === null || unconfirmedCancel)) {
       throw new Error('INDETERMINATE_EXECUTION: docker run ended without an exit code or timeout; the effect is uncertain');
     }
 
