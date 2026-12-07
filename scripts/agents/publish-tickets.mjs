@@ -1,20 +1,16 @@
 // Publishes repository ticket ledgers as stable issue pairs and reconciles their blocking edges.
-import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runPairedIssues } from './paired-issues.mjs';
+import { labels, runPairedIssues } from './paired-issues.mjs';
+import { execute } from './pr-workflow.mjs';
+import { validateTicketLedger } from './planning-ticket-ledger.mjs';
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const usage = 'Usage: node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <prefix> [--dry-run] [--root <checkout>]';
-const triageLabels = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
-
-function execute(binary, args, cwd, timeout = 30_000) {
-  const result = spawnSync(binary, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || result.stdout || `${binary} failed (${result.status})`);
-  return result.stdout.trim();
-}
+const triageLabels = Object.keys(labels);
+const MAX_KEY_PREFIX_LENGTH = 77;
 
 function parseArgs(args) {
   const values = {};
@@ -25,52 +21,28 @@ function parseArgs(args) {
     if (!value || (typeof value === 'string' && value.startsWith('--'))) throw new Error(usage);
     values[name] = value;
   }
-  if (!/^specs\/[a-z0-9][a-z0-9-]*$/.test(values.feature ?? '') || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(values['key-prefix'] ?? '') || values['key-prefix'].length > 77) throw new Error(usage);
+  if (!/^specs\/[a-z0-9][a-z0-9-]*$/.test(values.feature ?? '') || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(values['key-prefix'] ?? '') || values['key-prefix'].length > MAX_KEY_PREFIX_LENGTH)
+    throw new Error(usage);
   return values;
-}
-
-async function loadTickets(root, feature) {
-  const directory = resolve(root, feature, 'tickets');
-  const files = (await readdir(directory)).filter(file => /^\d{2}-.+\.md$/.test(file)).sort();
-  if (!files.length) throw new Error('No tickets/NN-*.md files found.');
-  const tickets = await Promise.all(
-    files.map(async file => {
-      const body = (await readFile(resolve(directory, file), 'utf8')).replaceAll('\r\n', '\n');
-      const nn = file.slice(0, 2);
-      const title = body.match(/^# (\d{2}): (.+)$/m);
-      const blocked = body.match(/^\*\*Blocked by:\*\*[^\S\n]*(.+)$/m)?.[1];
-      const status = body.match(/^\*\*Status:\*\*[^\S\n]*`?([a-z-]+)`?[^\S\n]*$/m)?.[1];
-      if (title?.[1] !== nn || !blocked || !['ready-for-agent', 'pending-dependencies', 'in-progress', 'done'].includes(status)) throw new Error(`Invalid ticket metadata: ${file}`);
-      const blockers = /^None\b/i.test(blocked) ? [] : [...new Set(blocked.match(/\b\d{2}\b/g) ?? [])];
-      if (!/^None\b/i.test(blocked) && !blockers.length) throw new Error(`Invalid blockers: ${file}`);
-      return { nn, title: title[2].trim(), body, status, blockers, file: relative(root, resolve(directory, file)).split(sep).join('/') };
-    }),
-  );
-  const byNumber = new Map(tickets.map(ticket => [ticket.nn, ticket]));
-  if (byNumber.size !== tickets.length) throw new Error('Duplicate ticket numbers.');
-  const ordered = [];
-  const visiting = new Set();
-  const visited = new Set();
-  function visit(nn) {
-    const ticket = byNumber.get(nn);
-    if (!ticket) throw new Error(`Unknown blocker: ${nn}`);
-    if (visiting.has(nn)) throw new Error(`Cyclic ticket dependencies: ${nn}`);
-    if (visited.has(nn)) return;
-    visiting.add(nn);
-    ticket.blockers.forEach(visit);
-    visiting.delete(nn);
-    visited.add(nn);
-    ordered.push(ticket);
-  }
-  tickets.forEach(ticket => visit(ticket.nn));
-  return ordered;
 }
 
 /** Publishes through the paired helper; dry-run validates the graph without executing commands or writing receipts. */
 export async function runPublishTickets(args, dependencies = {}) {
   const values = parseArgs(args);
   const root = resolve(values.root ?? defaultRoot);
-  const tickets = await loadTickets(root, values.feature);
+  const ledger = await validateTicketLedger(resolve(root, values.feature));
+  if (ledger.status !== 'passed') throw new Error(`Invalid ticket ledger: ${ledger.p0.map(item => `${item.code}: ${item.message}`).join('; ')}`);
+  const tickets = [];
+  const byId = new Map(ledger.tickets.map(ticket => [ticket.id, ticket]));
+  const visited = new Set();
+  const visit = id => {
+    if (visited.has(id)) return;
+    const ticket = byId.get(id);
+    ticket.blockers.forEach(visit);
+    visited.add(id);
+    tickets.push({ ...ticket, nn: ticket.id, file: `${values.feature}/${ticket.file}` });
+  };
+  ledger.tickets.forEach(ticket => visit(ticket.id));
   const done = new Set(tickets.filter(ticket => ticket.status === 'done').map(ticket => ticket.nn));
   const call = argv => (dependencies.execute ?? execute)('gh', argv, root, 30_000);
   const results = [];
@@ -80,7 +52,7 @@ export async function runPublishTickets(args, dependencies = {}) {
   try {
     for (const ticket of tickets) {
       const key = `${values['key-prefix']}-${ticket.nn}`;
-      const ready = ['done', 'in-progress'].includes(ticket.status) || ticket.blockers.every(nn => done.has(nn));
+      const ready = ticket.status === 'ready-for-agent' || (ticket.status === 'pending-dependencies' && ticket.blockers.every(nn => done.has(nn)));
       const summary = { key, file: ticket.file, primary: null, submission: null, label: ready ? 'ready-for-agent' : null, blockers: ticket.blockers };
       if (!values['dry-run']) {
         const bodyFile = resolve(scratch, key + '.md');
@@ -95,7 +67,7 @@ export async function runPublishTickets(args, dependencies = {}) {
             '--body-file',
             bodyFile,
             '--label',
-            summary.label ?? 'needs-triage',
+            summary.label ?? 'none',
             '--root',
             root,
           ],
@@ -118,12 +90,15 @@ export async function runPublishTickets(args, dependencies = {}) {
     if (!values['dry-run']) {
       for (const ticket of tickets) {
         for (const side of ['primary', 'submission']) {
-          if (!ticket.blockers.length) continue;
           const issue = published.get(ticket.nn)[side];
           const endpoint = `repos/${issue.repository}/issues/${issue.number}/dependencies/blocked_by`;
           const pages = JSON.parse(call(['api', '--paginate', '--slurp', '--method', 'GET', endpoint + '?per_page=100']));
           if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) throw new Error('Could not confirm complete blocked_by pagination.');
           const existing = new Set(pages.flat().map(edge => edge.id));
+          const desired = new Set(ticket.blockers.map(blocker => ids.get(`${blocker}/${side}`)));
+          for (const id of existing) {
+            if (!desired.has(id)) call(['api', '--method', 'DELETE', `${endpoint}/${id}`]);
+          }
           for (const blocker of ticket.blockers) {
             const id = ids.get(`${blocker}/${side}`);
             if (!existing.has(id)) {

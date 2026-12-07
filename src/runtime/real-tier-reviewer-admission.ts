@@ -25,11 +25,26 @@ import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { realTierApprovalProfile } from './real-tier-owners.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
+export type ReviewerAdmissionRefusal =
+  | 'task-state-invalid'
+  | 'plan-not-approved'
+  | 'owner-unavailable'
+  | 'decision-generation-mismatch'
+  | 'budget-state-unavailable'
+  | 'reviewer-iteration-unavailable'
+  | 'context-unavailable'
+  | 'token-budget-unavailable'
+  | 'cost-budget-unavailable'
+  | 'provider-admission-refused'
+  | 'owner-changed';
+
 export interface ReviewerAdmissionRequest {
   readonly task: BugTask;
   readonly state: TaskState;
   readonly diff: { readonly diff: string; readonly diffDigest: string; readonly changedFiles: readonly string[] };
   readonly evidence: readonly SourceEvidence[];
+  /** Reports one fixed refusal code; observer exceptions propagate. Admission reports nothing. */
+  readonly reportRefusal?: (reason: ReviewerAdmissionRefusal) => void;
 }
 
 /** The plan-bound reviewer proposal a Review turn may make once its plan is approved and verified. */
@@ -40,7 +55,10 @@ export function realTierReviewerAdmission(
   request: ReviewerAdmissionRequest,
 ): Promise<UC03ReviewerAdmission | undefined> | UC03ReviewerAdmission | undefined {
   const { state } = request;
-  if (state.taskId !== task.taskId || state.node !== 'Review') return undefined;
+  if (state.taskId !== task.taskId || state.node !== 'Review') {
+    request.reportRefusal?.('task-state-invalid');
+    return undefined;
+  }
   return resolveReviewerAdmission(assembly, task, port, request);
 }
 
@@ -48,19 +66,23 @@ async function resolveReviewerAdmission(
   assembly: RealTierAssembly,
   task: BugTask,
   port: DurableStatePortV02,
-  { state, diff, evidence }: ReviewerAdmissionRequest,
+  { state, diff, evidence, reportRefusal }: ReviewerAdmissionRequest,
 ): Promise<UC03ReviewerAdmission | undefined> {
+  const refuse = (reason: ReviewerAdmissionRefusal): undefined => {
+    reportRefusal?.(reason);
+    return undefined;
+  };
   const plan = state.plan;
   const decisionRef = plan?.decisionRef;
   const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
-  if (!plan || !decisionRef || !planBindingDigest) return undefined;
+  if (!plan || !decisionRef || !planBindingDigest) return refuse('plan-not-approved');
   const owner = await currentAuthority(port, state);
-  if (!owner) return undefined;
+  if (!owner) return refuse('owner-unavailable');
   // As in coder admission: an approval issued under an older authority generation cannot admit a review.
   const issued = port.readIssuedDecisionBinding(state.taskId, decisionRef);
-  if (!issued || issued.decisionAuthorityGeneration !== owner.decisionAuthorityGeneration) return undefined;
+  if (!issued || issued.decisionAuthorityGeneration !== owner.decisionAuthorityGeneration) return refuse('decision-generation-mismatch');
   const current = await port.loadTask(state.taskId);
-  if (!current?.budgetLedgers) return undefined;
+  if (!current?.budgetLedgers) return refuse('budget-state-unavailable');
   // A review may use only the review-iteration room this task has left; none left is a refusal.
   const iterationLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'iteration' || ledger.kind === 'review_iteration');
   const iterationRoom = Math.min(
@@ -69,14 +91,14 @@ async function resolveReviewerAdmission(
       : [task.budgetLimits.maxReviewIterations]),
   );
   const maxReviewerIterations = Math.min(assembly.profile.limits.reviewerIterations, task.budgetLimits.maxReviewIterations);
-  if (!Number.isSafeInteger(maxReviewerIterations) || maxReviewerIterations <= 0 || !Number.isSafeInteger(iterationRoom) || iterationRoom <= 0) return undefined;
+  if (!Number.isSafeInteger(maxReviewerIterations) || maxReviewerIterations <= 0 || !Number.isSafeInteger(iterationRoom) || iterationRoom <= 0) return refuse('reviewer-iteration-unavailable');
   // The reviewer request is minted over exactly the evidence projection the Review node dispatches.
   const contextDigest = reviewerContextDigest(task, diff.diff, evidence, state.repositoryRevisionDigest, {
     runId: state.runId,
     expectedTaskStateVersion: state.stateVersion,
     clarification: state.clarification,
   });
-  if (contextDigest === null) return undefined;
+  if (contextDigest === null) return refuse('context-unavailable');
   const { limits, pricing, runLimits } = assembly.profile;
   const costLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'cost');
   const tokenLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'tokens');
@@ -95,10 +117,10 @@ async function resolveReviewerAdmission(
   const maxInputCeiling = Math.min(limits.inputTokensPerRequest, runLimits.perRunInputTokens, task.budgetLimits.maxTokens);
   const maxOutputCeiling = Math.min(limits.outputTokensPerRequest, runLimits.perRunOutputTokens, task.budgetLimits.maxTokens);
   const fittedTokens = fitTokenReservation(remainingTokens, maxInputCeiling, maxOutputCeiling);
-  if (!fittedTokens) return undefined;
+  if (!fittedTokens) return refuse('token-budget-unavailable');
   const { maxInputTokens, maxOutputTokens, maxBillableTokens } = fittedTokens;
   const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
-  if (!(maxCostUsd > 0)) return undefined;
+  if (!(maxCostUsd > 0)) return refuse('cost-budget-unavailable');
   const providerRequestId = `reviewer-${randomUUID()}`;
   const providerRequest: ProviderRequest = {
     providerRequestId,
@@ -190,7 +212,8 @@ async function resolveReviewerAdmission(
     planBindingDigest,
     planDecisionRef: decisionRef,
   });
-  if (!result.ok || computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return undefined;
+  if (!result.ok) return refuse('provider-admission-refused');
+  if (computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return refuse('owner-changed');
   const providerIdentity = {
     ...assembly.providerIdentity,
     configId: ownerIdentity.configId,
