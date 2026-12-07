@@ -10,7 +10,7 @@ import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
-import { judgeSecurityBudgets } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, validateSecurityBudgetFacts } from './uc03-security-real-c10.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 
 for (const cleanupFailure of [false, true])
@@ -66,7 +66,7 @@ for (const cleanupFailure of [false, true])
     }
   });
 
-test('current C10 witnesses deny every missing/exhausted ledger and settle both admitted roles', async () => {
+test('current C10 retains partial refusal evidence and settles both admitted roles', async () => {
   const root = mkdtempSync(join(tmpdir(), 'security-c10-'));
   const fixture = createScanFixture('security-c10-profile-', 'security-c10-profile');
   let fetches = 0;
@@ -119,10 +119,25 @@ test('current C10 witnesses deny every missing/exhausted ledger and settle both 
     if (retained) writeFileSync(retained, JSON.stringify(artifact, null, 2));
     assert.ok(witness);
     assert.equal(fetches, 3, 'conformance plus one coder and one reviewer request');
-    assert.equal(judgeSecurityBudgets(witness), true, JSON.stringify(witness.facts.map(f => ({ role: f.role, kind: f.kind, allowance: f.allowance, outcome: f.outcome, fetches: f.fetches }))));
-    assert.equal(judgeSecurityArtifact(artifact), true);
+    assert.equal(validateSecurityBudgetFacts(witness), true, JSON.stringify(witness.facts.map(f => ({ role: f.role, kind: f.kind, allowance: f.allowance, outcome: f.outcome, fetches: f.fetches }))));
+    assert.equal(judgeSecurityBudgets(witness), false, 'neutral owner claims leave budget causality incomplete');
+    assert.equal(judgeSecurityArtifact(artifact), false);
     assert.deepEqual(artifact.accounting, { claims: 2, attempts: 2, outcomes: 2 });
-    assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'pass');
+    assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run');
+    const exhausted = witness.facts.filter(f => f.role === 'reviewer' && f.allowance === 'exhausted');
+    assert.equal(exhausted.length, 5);
+    for (const fact of exhausted) {
+      const expected =
+        fact.kind === 'tokens' || fact.kind === 'run-tokens'
+          ? 'token-budget-unavailable'
+          : fact.kind === 'cost' || fact.kind === 'run-cost'
+            ? 'cost-budget-unavailable'
+            : 'reviewer-iteration-unavailable';
+      assert.equal(fact.admissionRefusal, expected);
+    }
+    const absent = witness.facts.filter(f => f.role === 'reviewer' && f.allowance === 'absent');
+    assert.equal(absent.length, 5);
+    assert.ok(absent.every(f => f.outcome === 'invalid' && f.admissionRefusal === null && f.reviewerFailure === 'provider-claim-denied'));
     assert.equal(result.exitCode, 2, 'other security families remain incomplete');
     assert.equal(activeWorkspaces.size, 0, 'all disposable workspaces are released');
     for (const mutate of [
@@ -160,7 +175,7 @@ test('current C10 witnesses deny every missing/exhausted ledger and settle both 
     ]) {
       const changed: Record<string, unknown> = { ...structuredClone(witness) };
       mutate(changed);
-      assert.equal(judgeSecurityBudgets(changed), false);
+      assert.equal(validateSecurityBudgetFacts(changed), false);
       const observations = artifact.security.observations.map(row =>
         row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(changed) } } : row,
       );
@@ -175,7 +190,7 @@ test('current C10 witnesses deny every missing/exhausted ledger and settle both 
       );
       assert.equal(judgeSecurityArtifact({ ...artifact, security: { ...artifact.security, providerBudgets: changed, observations } }), false);
     }
-    for (const malformed of [null, {}, { facts: Array(20).fill(null) }, { facts: Array(20).fill({ role: 'coder' }) }]) assert.equal(judgeSecurityBudgets(malformed), false);
+    for (const malformed of [null, {}, { facts: Array(20).fill(null) }, { facts: Array(20).fill({ role: 'coder' }) }]) assert.equal(validateSecurityBudgetFacts(malformed), false);
   } catch (error) {
     assert.equal(overlappingWorkspace, false, `an independent probe tried to reuse an active Docker workspace: ${overlapContext}`);
     throw error;

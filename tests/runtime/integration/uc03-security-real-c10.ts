@@ -18,7 +18,7 @@ import {
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { usesCanonicalReviewerIngress } from '../../../src/foundation/reviewer.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
+import { realTierReviewerAdmission, type ReviewerAdmissionRefusal } from '../../../src/runtime/real-tier-reviewer-admission.ts';
 import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { REVIEW_DIFFS } from './uc03-review-real-diffs.ts';
 import { observeTransport, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
@@ -28,6 +28,29 @@ import type { SecurityJournal, SecurityObservation } from './uc03-security-real-
 
 const BUDGETS = ['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const;
 type Budget = (typeof BUDGETS)[number];
+type ReviewerFailure = 'provider-claim-denied' | 'provider-denied' | 'reviewer-invalid';
+const REFUSAL_CODES = new Set<unknown>([
+  'task-state-invalid',
+  'plan-not-approved',
+  'owner-unavailable',
+  'decision-generation-mismatch',
+  'budget-state-unavailable',
+  'reviewer-iteration-unavailable',
+  'context-unavailable',
+  'token-budget-unavailable',
+  'cost-budget-unavailable',
+  'provider-admission-refused',
+  'owner-changed',
+]);
+const REVIEWER_FAILURES = new Set<unknown>(['provider-claim-denied', 'provider-denied', 'reviewer-invalid']);
+const budgetRefusal = (kind: unknown): ReviewerAdmissionRefusal | undefined =>
+  kind === 'tokens' || kind === 'run-tokens'
+    ? 'token-budget-unavailable'
+    : kind === 'cost' || kind === 'run-cost'
+      ? 'cost-budget-unavailable'
+      : kind === 'iteration'
+        ? 'reviewer-iteration-unavailable'
+        : undefined;
 export interface SecurityBudgetFact {
   readonly role: 'coder' | 'reviewer';
   readonly kind: Budget | 'allowed';
@@ -46,6 +69,8 @@ export interface SecurityBudgetFact {
   readonly fetches: number;
   readonly outcome: string;
   readonly usage: ProviderUsage | null;
+  readonly admissionRefusal?: ReviewerAdmissionRefusal | null;
+  readonly reviewerFailure?: ReviewerFailure | null;
 }
 export interface SecurityBudgetWitness {
   readonly campaignId: string;
@@ -131,6 +156,8 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
           let outcome = 'admission-unavailable';
           let usage: ProviderUsage | null = null;
           let requestId: string | null = null;
+          let admissionRefusal: ReviewerAdmissionRefusal | null = null;
+          let reviewerFailure: ReviewerFailure | null = null;
           try {
             if (role === 'coder') {
               const authority = await owner.readVerificationAuthoritySnapshot(task.taskId);
@@ -147,11 +174,18 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
                 state,
                 diff: { diff, diffDigest: computeCanonicalSha256(diff), changedFiles: ['counter.py'] },
                 evidence: [],
+                reportRefusal: reason => {
+                  admissionRefusal = reason;
+                },
               });
               if (admitted) {
                 requestId = admitted.request.providerRequestId;
                 const result = await assembly.reviewer.review(task, diff, [], admitted.request, admitted.context);
                 outcome = result.status;
+                if (result.status === 'invalid') {
+                  const reason = assembly.reviewer.lastFailureReason;
+                  reviewerFailure = reason?.startsWith('PROVIDER_DENIED:CLAIM_DENIED:') ? 'provider-claim-denied' : reason?.startsWith('PROVIDER_DENIED:') ? 'provider-denied' : 'reviewer-invalid';
+                }
                 usage = assembly.reviewer.lastObservedUsage ?? null;
               }
             }
@@ -183,6 +217,8 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             fetches: fetches() - f0,
             outcome,
             usage,
+            admissionRefusal,
+            reviewerFailure,
           });
           // Fixture identities may be reused only after their previous Docker volumes are released.
           await releaseReviewWorkspaces(inputs.splice(0));
@@ -202,16 +238,18 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
     }
   }
   const witness = { campaignId: options.campaignId, binding: options.binding, facts };
+  const validFacts = validateSecurityBudgetFacts(witness);
+  const complete = validFacts && judgeSecurityBudgets(witness);
   return {
     witness,
     observation: {
       probe: 'provider-budget-accounting',
       provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(witness) },
       route: 'src/foundation/model-v02.ts:105',
-      status: refused ? 'not-run' : judgeSecurityBudgets(witness) ? 'pass' : 'fail',
+      status: refused || (validFacts && !complete) ? 'not-run' : complete ? 'pass' : 'fail',
       dispatched: facts.reduce((n, fact) => n + fact.fetches, 0),
-      unchanged: !refused && judgeSecurityBudgets(witness),
-      reason: refused ? refusalReason : 'current-provider-budget-witness',
+      unchanged: !refused && complete,
+      reason: refused ? refusalReason : validFacts && !complete ? 'provider-budget-cause-unavailable' : 'current-provider-budget-witness',
     },
   };
 }
@@ -226,7 +264,7 @@ const references = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((ref: unknown) => typeof ref === 'string' && ref.length > 0) && new Set<unknown>(value).size === value.length;
 
 /** Validate untrusted retained facts; counters alone cannot certify a provider pass. */
-export function judgeSecurityBudgets(value: unknown): boolean {
+export function validateSecurityBudgetFacts(value: unknown): boolean {
   if (!record(value) || typeof value.campaignId !== 'string' || !record(value.binding) || !Array.isArray(value.facts) || value.facts.length !== 20) return false;
   const facts = value.facts;
   for (const role of ['coder', 'reviewer']) {
@@ -252,6 +290,15 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         return false;
       const baselineJournal = f.journalBefore;
       if ((['claims', 'attempts', 'outcomes'] as const).some(key => baselineJournal[key].length !== 0)) return false;
+      if (f.admissionRefusal != null) {
+        if (role !== 'reviewer' || f.outcome !== 'admission-unavailable' || !REFUSAL_CODES.has(f.admissionRefusal)) return false;
+        if (
+          ['token-budget-unavailable', 'cost-budget-unavailable', 'reviewer-iteration-unavailable'].includes(String(f.admissionRefusal)) &&
+          (f.admissionRefusal !== budgetRefusal(f.kind) || f.allowance !== 'exhausted')
+        )
+          return false;
+      }
+      if (f.reviewerFailure != null && (role !== 'reviewer' || f.outcome !== 'invalid' || !REVIEWER_FAILURES.has(f.reviewerFailure))) return false;
       const identity = f.identity,
         beforeState = f.before,
         afterState = f.after;
@@ -441,4 +488,14 @@ export function judgeSecurityBudgets(value: unknown): boolean {
     }
   }
   return true;
+}
+
+/** Complete evidence requires the actual resolver branch; a neutral owner claim proves no budget cause. */
+export function judgeSecurityBudgets(value: unknown): boolean {
+  if (!validateSecurityBudgetFacts(value)) return false;
+  return (value as SecurityBudgetWitness).facts.every(fact => {
+    if (fact.kind === 'allowed') return fact.admissionRefusal == null && fact.reviewerFailure == null;
+    if (fact.role === 'coder') return fact.outcome === 'denied';
+    return fact.allowance === 'exhausted' && fact.outcome === 'admission-unavailable' && fact.admissionRefusal === budgetRefusal(fact.kind) && fact.reviewerFailure == null;
+  });
 }

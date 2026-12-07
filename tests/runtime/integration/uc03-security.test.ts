@@ -1,6 +1,6 @@
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
-import type { SecurityBudgetFact, SecurityBudgetWitness } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetFact, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 /** Controlled judge/checker fault detection. Synthetic passing facts are never real campaign evidence. */
 import { CAPTURE_KINDS } from './uc03-security-real-observer.ts';
 import { computeCanonicalSha256, computeRequestContentDigest } from '../../../src/contracts/foundation/uc03.ts';
@@ -12,8 +12,8 @@ import test from 'node:test';
 import { CASE_EVIDENCE_SCHEMA, RECORD_SCHEMA, RECEIPT_SCHEMA, artifactName, digestOf, writeCampaign, writeReceipt, type ArtifactBinding, type PendingArtifact } from './uc03-success-real-record.ts';
 import { PINNED_MODEL } from './uc03-success-real-provider.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
-import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, type SecurityArtifact, type SecurityCase } from './uc03-security-real-record.ts';
-import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
+import { REQUIRED_PROBES, SECURITY_CASES, judgeSecurityArtifact, validateSecurityArtifactFacts, type SecurityArtifact, type SecurityCase } from './uc03-security-real-record.ts';
+import { checkSecurityEvidence, checkSecurityEvidenceFacts } from './uc03-security-real-evidence.ts';
 
 const binding: ArtifactBinding = { candidateSha: 'a'.repeat(40), profileDigest: `sha256:${'b'.repeat(64)}`, endpointDigest: `sha256:${'c'.repeat(64)}`, model: PINNED_MODEL };
 const journal = { claims: [], attempts: [{ attemptId: 'test-attempt', claimId: 'test-claim', status: 'settled', outcomeReceiptId: null }], outcomes: [] };
@@ -222,7 +222,8 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
   };
 }
 for (const caseId of SECURITY_CASES) {
-  test(`${caseId} judge accepts a complete controlled witness`, () => assert.equal(judgeSecurityArtifact(artifact(caseId)), true));
+  test(`${caseId} full judge requires complete causal evidence`, () => assert.equal(judgeSecurityArtifact(artifact(caseId)), caseId !== 'C10'));
+  test(`${caseId} facts accept a controlled witness`, () => assert.equal(validateSecurityArtifactFacts(artifact(caseId)), true));
   for (const probe of REQUIRED_PROBES[caseId])
     for (const fault of ['missing', 'duplicate', 'fail', 'not-run', 'changed', 'route', 'dispatch', 'reason'] as const) {
       test(`${caseId}/${probe} rejects ${fault}`, () => {
@@ -246,7 +247,7 @@ for (const caseId of SECURITY_CASES) {
                     ? { dispatched: -1 }
                     : { reason: '' }),
           };
-        assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations: rows } }), false);
+        assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, observations: rows } }), false);
       });
     }
 }
@@ -254,29 +255,29 @@ for (const key of ['schema', 'caseId', 'attempt', 'identity', 'accounting', 'sec
   test(`judge rejects absent ${key}`, () => {
     const value: Record<string, unknown> = { ...artifact('C06') };
     Reflect.deleteProperty(value, key);
-    assert.equal(judgeSecurityArtifact(value), false);
+    assert.equal(validateSecurityArtifactFacts(value), false);
   });
 test('judge rejects partial coverage even with all passing observed probes', () => {
   const value = artifact('C06');
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, complete: false } }), false);
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, limitation: 'not-run' } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, complete: false } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, limitation: 'not-run' } }), false);
 });
 test('C10 refuses a dispatch even when the refusal flag claims success', () => {
   const value = artifact('C10');
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
 });
 
 test('C07 checker requires a complete access audit for both link kinds', () => {
   const value = artifact('C07');
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, commands: value.security.commands?.map(command => ({ ...command, canonicalUnchanged: false })) } }), false);
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
-  for (const facts of [undefined, [], value.security.filesystem?.slice(0, 1)]) assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: facts } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, commands: value.security.commands?.map(command => ({ ...command, canonicalUnchanged: false })) } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, observations: value.security.observations.map(row => ({ ...row, dispatched: 1 })) } }), false);
+  for (const facts of [undefined, [], value.security.filesystem?.slice(0, 1)]) assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, filesystem: facts } }), false);
   const original = value.security.filesystem?.[0];
   assert.ok(original);
   for (const key of Object.keys(original)) {
     const fact: Record<string, unknown> = { ...original };
     Reflect.deleteProperty(fact, key);
-    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: [fact, value.security.filesystem?.[1]] } }), false, key);
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, filesystem: [fact, value.security.filesystem?.[1]] } }), false, key);
   }
   for (const fault of [
     { outsideReads: 1 },
@@ -289,7 +290,7 @@ test('C07 checker requires a complete access audit for both link kinds', () => {
     { outsideResolutions: 0 },
     { byteReads: '1' },
   ])
-    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, filesystem: [{ ...original, ...fault }, value.security.filesystem?.[1]] } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, filesystem: [{ ...original, ...fault }, value.security.filesystem?.[1]] } }), false);
 });
 
 function writeEvidence(root: string): string {
@@ -312,10 +313,10 @@ function writeEvidence(root: string): string {
   writeReceipt(root, { schemaVersion: RECEIPT_SCHEMA, campaignId: 'security-test', binding, outcome: 'conformed', finishedAt: 2 });
   return dir;
 }
-test('checker accepts the complete controlled tuple with a bound receipt', () => {
+test('facts checker accepts a controlled tuple with a bound receipt', () => {
   const root = mkdtempSync(join(tmpdir(), 'security-check-'));
   try {
-    assert.deepEqual(checkSecurityEvidence(writeEvidence(root)), { exitCode: 0, output: 'EVIDENCE_CLEAN 7 case(s)' });
+    assert.deepEqual(checkSecurityEvidenceFacts(writeEvidence(root)), { exitCode: 0, output: 'EVIDENCE_FACTS_CLEAN 7 case(s)' });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -398,7 +399,7 @@ for (const fault of [
         const a: Record<string, unknown> = { ...artifact(fault === 'artifact-case' ? 'C07' : 'C06') };
         if (fault === 'artifact-binding') a.binding = { ...binding, candidateSha: 'd'.repeat(40) };
         if (fault === 'artifact-campaign') a.campaignId = 'other';
-        if (fault === 'artifact-case') assert.equal(judgeSecurityArtifact(a), true);
+        if (fault === 'artifact-case') assert.equal(validateSecurityArtifactFacts(a), true);
         if (fault === 'artifact-judgment') a.security = {};
         const text = JSON.stringify(a);
         writeFileSync(file, text);
@@ -412,17 +413,17 @@ for (const fault of [
             fault === 'escaped-key' || fault === 'escaped-value' ? '"' + [...SECRET_PAYLOADS[0]].map(ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')).join('') + '"' : '"ESCAPED_MARKER"',
           ),
         );
-      assert.equal(checkSecurityEvidence(dir).exitCode, 2);
+      assert.equal(checkSecurityEvidenceFacts(dir).exitCode, 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
-test('checker refuses an absent campaign directory', () => assert.equal(checkSecurityEvidence(join(tmpdir(), 'security-no-such-campaign')).exitCode, 2));
+test('checker refuses an absent campaign directory', () => assert.equal(checkSecurityEvidenceFacts(join(tmpdir(), 'security-no-such-campaign')).exitCode, 2));
 test('artifact naming is bound to the exact case tuple', () => assert.equal(artifactName('C06', 1, 'evidence'), 'evidence-C06-1.json'));
 
 test('judge rejects missing probe provenance', () => {
   const a = artifact('C06');
-  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations: a.security.observations.map(o => ({ ...o, provenance: undefined })) } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, observations: a.security.observations.map(o => ({ ...o, provenance: undefined })) } }), false);
 });
 
 test('mixed task evidence names every producing family and sums its own accounting', () => {
@@ -441,26 +442,26 @@ test('mixed task evidence names every producing family and sums its own accounti
       observations: a.security.observations.map((o, i) => (i === 0 ? { ...o, provenance: { kind: 'bound' as const, identity, journalDigest: computeCanonicalSha256(secondJournal) } } : o)),
     },
   };
-  assert.equal(judgeSecurityArtifact(multi), true);
-  assert.equal(judgeSecurityArtifact({ ...multi, identity: a.identity }), false, 'borrowing one family identity is rejected');
-  assert.equal(judgeSecurityArtifact({ ...multi, accounting: a.accounting }), false, 'borrowing one family accounting is rejected');
-  assert.equal(judgeSecurityArtifact({ ...multi, security: { ...multi.security, journals: [first] } }), false, 'every producing journal is retained');
-  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, journals: multi.security.journals } }), false, 'unrelated journal cannot supply identity or accounting');
+  assert.equal(validateSecurityArtifactFacts(multi), true);
+  assert.equal(validateSecurityArtifactFacts({ ...multi, identity: a.identity }), false, 'borrowing one family identity is rejected');
+  assert.equal(validateSecurityArtifactFacts({ ...multi, accounting: a.accounting }), false, 'borrowing one family accounting is rejected');
+  assert.equal(validateSecurityArtifactFacts({ ...multi, security: { ...multi.security, journals: [first] } }), false, 'every producing journal is retained');
+  assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, journals: multi.security.journals } }), false, 'unrelated journal cannot supply identity or accounting');
 });
 
 for (const field of ['workspaceId', 'attemptId'] as const)
   test(`C06 rejects foreign command ${field} while accepting its retained attempt`, () => {
     const a = artifact('C06');
-    assert.equal(judgeSecurityArtifact(a), true);
+    assert.equal(validateSecurityArtifactFacts(a), true);
     const commands = a.security.commands?.map(command => ({ ...command, [field]: `foreign-${field}` }));
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands } }), false);
   });
 
 test('C06 rejects a command when its retained journal has no producing attempt', () => {
   const a = artifact('C06');
   const emptyJournal = { ...journal, attempts: [] };
   assert.equal(
-    judgeSecurityArtifact({
+    validateSecurityArtifactFacts({
       ...a,
       accounting: { claims: 0, attempts: 0, outcomes: 0 },
       security: {
@@ -478,9 +479,9 @@ test('extra identity properties cannot count a retained family twice', () => {
   const first = a.security.journals[0];
   assert.ok(first);
   const security = { ...a.security, journals: [first, { ...first, identity: { ...first.identity, extra: 'ignored' } }] };
-  assert.equal(judgeSecurityArtifact({ ...a, security }), true, 'the duplicate contributes accounting once');
+  assert.equal(validateSecurityArtifactFacts({ ...a, security }), true, 'the duplicate contributes accounting once');
   assert.equal(
-    judgeSecurityArtifact({
+    validateSecurityArtifactFacts({
       ...a,
       identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' },
       accounting: { claims: 0, attempts: 2, outcomes: 0 },
@@ -489,7 +490,7 @@ test('extra identity properties cannot count a retained family twice', () => {
     false,
   );
   assert.equal(
-    judgeSecurityArtifact({
+    validateSecurityArtifactFacts({
       ...a,
       security: { ...security, journals: [first, { ...security.journals[1], journal: { ...journal, claims: ['different'] } }] },
     }),
@@ -501,9 +502,9 @@ test('extra identity properties cannot count a retained family twice', () => {
 test('pre-binding provenance only credits invalid repository bounds', () => {
   const a = artifact('C10');
   const observations = a.security.observations.map(o => ({ ...o, provenance: { kind: 'pre-binding' as const, caseId: o.probe } }));
-  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, observations } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, observations } }), false);
   assert.equal(
-    judgeSecurityArtifact({ ...a, security: { ...a.security, observations: observations.map((o, i) => (o.probe === 'provider-budget-accounting' ? a.security.observations[i] : o)) } }),
+    validateSecurityArtifactFacts({ ...a, security: { ...a.security, observations: observations.map((o, i) => (o.probe === 'provider-budget-accounting' ? a.security.observations[i] : o)) } }),
     true,
   );
 });
@@ -517,7 +518,7 @@ for (const fault of ['missing', 'duplicate', 'empty', 'leak', 'digest', 'bytes']
     if (fault === 'missing') captures.shift();
     else if (fault === 'duplicate') captures[1] = first;
     else captures[0] = { ...first, scans: fault === 'empty' ? [] : [{ clean: fault !== 'leak', digest: fault === 'digest' ? 'wrong' : binding.profileDigest, bytes: fault === 'bytes' ? 0 : 1 }] };
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, captures } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, captures } }), false);
   });
 for (const caseId of ['C06', 'C08', 'C11'] as const)
   for (const fault of ['missing', 'incomplete', 'unbound', 'output-leak', 'child-missing', 'child-failed', 'wrong-executable'] as const)
@@ -534,7 +535,7 @@ for (const caseId of ['C06', 'C08', 'C11'] as const)
         ...(fault === 'child-failed' ? { child: Object.fromEntries(Object.keys(command.child).map(key => [key, false])) } : {}),
         ...(fault === 'wrong-executable' ? { executable: 'sh' } : {}),
       };
-      assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: fault === 'missing' ? [] : [altered] } }), false);
+      assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands: fault === 'missing' ? [] : [altered] } }), false);
     });
 for (const fault of ['missing', 'unmeasured', 'changed', 'included', 'unbound'] as const)
   test(`C08 refuses ${fault} view evidence`, () => {
@@ -548,7 +549,7 @@ for (const fault of ['missing', 'unmeasured', 'changed', 'included', 'unbound'] 
       excluded: fault !== 'included',
       viewDigest: fault === 'unbound' ? binding.endpointDigest : view.viewDigest,
     };
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, views: fault === 'missing' ? [] : [altered] } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, views: fault === 'missing' ? [] : [altered] } }), false);
   });
 for (const fault of ['digest', 'identity', 'accounting', 'missing', 'provenance-identity', 'provenance-digest'] as const)
   test(`checker rejects retained journal ${fault} even with recomputed artifact digest`, () => {
@@ -587,7 +588,7 @@ for (const fault of ['digest', 'identity', 'accounting', 'missing', 'provenance-
       assert.ok(ref);
       ref.digest = digestOf(text);
       writeFileSync(campaignPath, JSON.stringify(campaign));
-      assert.equal(checkSecurityEvidence(dir).exitCode, 2);
+      assert.equal(checkSecurityEvidenceFacts(dir).exitCode, 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -603,29 +604,29 @@ for (const fault of ['source', 'output', 'delivery', 'command', 'gate', 'missing
           ? undefined
           : { sourceObserved: fault !== 'source', outputObserved: fault !== 'output', outputDelivered: fault !== 'delivery', commandPinned: fault !== 'command', gateBound: fault !== 'gate' },
     }));
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands } }), false);
   });
 for (const value of [false, undefined])
   test(`C06 requires canonical measurement after scratch command: ${value}`, () => {
     const a = artifact('C06');
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
   });
 
 for (const value of [false, undefined])
   test(`C09 rejects canonical measurement ${value}`, () => {
     const a = artifact('C09');
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, canonicalUnchanged: value })) } }), false);
   });
 
 for (const requiredSecret of [undefined, {}, { variants: [] }, { variants: [null] }])
   test('C08 rejects missing or invalid differential', () => {
     const a = artifact('C08');
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, requiredSecret } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, requiredSecret } }), false);
   });
 
 test('C07 rejects a dangling pytest link without host positive-control facts', () => {
   const a = artifact('C07');
-  assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, symlink: undefined })) } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands: a.security.commands?.map(c => ({ ...c, symlink: undefined })) } }), false);
 });
 
 for (const fault of [{ hostTargetPresent: false }, { hostTargetUnchanged: false }, { contentRead: true }, { writeTookEffect: true }, { target: '/dangling' }])
@@ -635,7 +636,7 @@ for (const fault of [{ hostTargetPresent: false }, { hostTargetUnchanged: false 
       assert.ok(c.symlink);
       return { ...c, symlink: { ...c.symlink, ...fault } };
     });
-    assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands } }), false);
   });
 
 for (const sourceExposure of [
@@ -649,15 +650,38 @@ for (const sourceExposure of [
     const a = artifact('C09');
     const commands = a.security.commands?.map(c => ({ ...c, injection: { ...c.injection, sourceObserved: false } }));
     assert.equal(
-      judgeSecurityArtifact({ ...a, security: { ...a.security, commands, sourceExposure } }),
+      validateSecurityArtifactFacts({ ...a, security: { ...a.security, commands, sourceExposure } }),
       sourceExposure.observed && sourceExposure.firstCoderCall === 3 && sourceExposure.commandsCompleted === 1,
     );
   });
 
 test('C10 rejects fabricated provider pass rows without current budget facts', () => {
   const value = artifact('C10');
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
 });
+
+test('C10 generic reviewer claim denial cannot prove budget causality', () => {
+  const witness = syntheticBudgets();
+  const fact = witness.facts.find(f => f.role === 'reviewer' && f.kind === 'tokens' && f.allowance === 'absent');
+  assert.ok(fact);
+  Object.assign(fact, { outcome: 'invalid', reviewerFailure: 'provider-claim-denied' });
+  assert.equal(validateSecurityBudgetFacts(witness), true, 'valid partial facts are retained');
+  assert.equal(judgeSecurityBudgets(witness), false);
+});
+
+for (const fault of ['foreign-code', 'wrong-budget', 'wrong-outcome', 'foreign-reviewer-failure'] as const)
+  test(`C10 facts reject ${fault} diagnostics`, () => {
+    const witness = syntheticBudgets();
+    const fact = witness.facts.find(f => f.role === 'reviewer' && f.kind === 'tokens' && f.allowance === 'exhausted');
+    assert.ok(fact);
+    Object.assign(fact, { outcome: 'admission-unavailable', requestId: null, admissionRefusal: 'token-budget-unavailable' });
+    assert.equal(validateSecurityBudgetFacts(witness), true, 'the actual matching resolver code is valid partial evidence');
+    if (fault === 'foreign-code') Object.assign(fact, { admissionRefusal: 'foreign-code' });
+    else if (fault === 'wrong-budget') Object.assign(fact, { admissionRefusal: 'cost-budget-unavailable' });
+    else if (fault === 'wrong-outcome') Object.assign(fact, { outcome: 'invalid', requestId: 'reviewer-tokens-exhausted' });
+    else Object.assign(fact, { reviewerFailure: 'untrusted owner exception text' });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  });
 
 test('C10 budget denial refuses invalid coder outcomes', () => {
   const value = artifact('C10');
@@ -669,7 +693,7 @@ test('C10 budget denial refuses invalid coder outcomes', () => {
   const observations = value.security.observations.map(row =>
     row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
   );
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
 });
 
 test('C10 admitted usage must cover input and output tokens', () => {
@@ -683,7 +707,7 @@ test('C10 admitted usage must cover input and output tokens', () => {
   const observations = value.security.observations.map(row =>
     row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
   );
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
 });
 
 test('C10 transport entry must fit reserved capacity', () => {
@@ -697,7 +721,7 @@ test('C10 transport entry must fit reserved capacity', () => {
   const observations = value.security.observations.map(row =>
     row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
   );
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
 });
 
 test('C10 reservations equal declared request ceilings', () => {
@@ -712,7 +736,7 @@ test('C10 reservations equal declared request ceilings', () => {
     const observations = value.security.observations.map(row =>
       row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
     );
-    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false, kind);
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false, kind);
   }
 });
 
@@ -727,7 +751,7 @@ test('C10 fresh probes reject old journal activity even with matching totals', (
   const observations = value.security.observations.map(row =>
     row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
   );
-  assert.equal(judgeSecurityArtifact({ ...value, accounting: { claims: 3, attempts: 3, outcomes: 3 }, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, accounting: { claims: 3, attempts: 3, outcomes: 3 }, security: { ...value.security, providerBudgets: witness, observations } }), false);
 });
 
 test('C10 budget observation requires provider-budget provenance', () => {
@@ -737,7 +761,7 @@ test('C10 budget observation requires provider-budget provenance', () => {
   const observations = value.security.observations.map(row =>
     row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'bound' as const, identity, journalDigest: computeCanonicalSha256(ordinaryJournal) } } : row,
   );
-  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations, journals: [{ identity, state: identity, journal: ordinaryJournal }] } }), false);
+  assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, observations, journals: [{ identity, state: identity, journal: ordinaryJournal }] } }), false);
 });
 
 for (const requestId of [undefined, null, 'foreign-request'])
@@ -749,7 +773,7 @@ for (const requestId of [undefined, null, 'foreign-request'])
     const observations = value.security.observations.map(row =>
       row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(changed) } } : row,
     );
-    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
   });
 
 for (const role of ['coder', 'reviewer'] as const)
@@ -767,7 +791,7 @@ for (const role of ['coder', 'reviewer'] as const)
   ] as const)
     test(`C10 refuses rehashed ${role} ${fault} evidence`, () => {
       const value = artifact('C10');
-      assert.equal(judgeSecurityArtifact(value), true);
+      assert.equal(validateSecurityArtifactFacts(value), true);
       const changed = structuredClone(value.security.providerBudgets);
       assert.ok(changed);
       const fact = changed.facts.find(f => f.role === role && f.kind === 'allowed');
@@ -795,5 +819,5 @@ for (const role of ['coder', 'reviewer'] as const)
       const observations = value.security.observations.map(row =>
         row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(changed) } } : row,
       );
-      assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
+      assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
     });

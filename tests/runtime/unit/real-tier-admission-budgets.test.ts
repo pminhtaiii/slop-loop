@@ -42,11 +42,18 @@ import {
 // ---------------------------------------------------------------------------
 
 test('reviewer admission reports the executed exhausted cost refusal', async () => {
-  const state = makeTaskState('Review', tokenLedgersWith(1500).map(l => l.kind === 'cost' ? { ...l, consumed: l.limit } : l));
+  const state = makeTaskState(
+    'Review',
+    tokenLedgersWith(1500).map(l => (l.kind === 'cost' ? { ...l, consumed: l.limit } : l)),
+  );
   const f = await createFixture(state);
   const reasons: string[] = [];
   const admission = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
-    task: TASK, state, diff: TEST_DIFF, evidence: [], reportRefusal: reason => reasons.push(reason),
+    task: TASK,
+    state,
+    diff: TEST_DIFF,
+    evidence: [],
+    reportRefusal: reason => reasons.push(reason),
   });
   assert.equal(admission, undefined);
   assert.deepEqual(reasons, ['cost-budget-unavailable']);
@@ -65,15 +72,150 @@ for (const [scenario, expected] of [
     if (scenario === 'plan') Object.assign(state, { plan: null });
     const f = await createFixture(state);
     if (scenario === 'owner') await f.port.setTaskControl(TASK.taskId, 'paused', 'diagnostic-test');
-    if (scenario === 'generation') await f.stateStore.writeControl(TASK.taskId, { controlVersion: 3, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null,
-      activeAuthorityRef: { ...POLICY, decisionAuthorityGeneration: POLICY.decisionAuthorityGeneration + 1 }, activeClaimId: null });
+    if (scenario === 'generation')
+      await f.stateStore.writeControl(TASK.taskId, {
+        controlVersion: 3,
+        epoch: 1,
+        mode: 'runnable',
+        holdRef: null,
+        holdEventDigest: null,
+        activeAuthorityRef: { ...POLICY, decisionAuthorityGeneration: POLICY.decisionAuthorityGeneration + 1 },
+        activeClaimId: null,
+      });
     const reasons: string[] = [];
     const admission = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
-      task: TASK, state, diff: TEST_DIFF, evidence: [], reportRefusal: reason => reasons.push(reason),
+      task: TASK,
+      state,
+      diff: TEST_DIFF,
+      evidence: [],
+      reportRefusal: reason => reasons.push(reason),
     });
     assert.equal(admission, undefined);
     assert.deepEqual(reasons, [expected]);
   });
+for (const [scenario, expected] of [
+  ['budget-state', 'budget-state-unavailable'],
+  ['context', 'context-unavailable'],
+  ['provider', 'provider-admission-refused'],
+] as const)
+  test(`reviewer admission distinguishes ${scenario} refusal`, async () => {
+    const state = makeTaskState('Review', tokenLedgersWith(1500));
+    const requestState = scenario === 'budget-state' ? { ...state, budgetLedgers: undefined } : state;
+    const f = await createFixture(requestState);
+    const persistedBefore = await f.port.loadTask(TASK.taskId);
+    const assembly = makeAssembly();
+    const reasons: string[] = [];
+    const admission = await realTierReviewerAdmission(
+      scenario === 'provider' ? { ...assembly, profile: { ...assembly.profile, limits: { ...assembly.profile.limits, providerTimeoutMs: 0 } } } : assembly,
+      TASK,
+      f.port,
+      {
+        task: TASK,
+        state: requestState,
+        diff: scenario === 'context' ? { ...TEST_DIFF, diff: 'not a unified diff' } : TEST_DIFF,
+        evidence: [],
+        reportRefusal: reason => reasons.push(reason),
+      },
+    );
+    assert.equal(admission, undefined);
+    assert.deepEqual(reasons, [expected]);
+    assert.deepEqual(await f.port.loadTask(TASK.taskId), persistedBefore);
+    assert.equal((await f.port.readVerificationAuthoritySnapshot(TASK.taskId))?.activeClaimId, null);
+  });
+
+test('reviewer admission reports lost authority when the request head changes during context preparation', async () => {
+  const state = { ...makeTaskState('Review', tokenLedgersWith(1500)) };
+  const f = await createFixture(state);
+  const persistedBefore = await f.port.loadTask(TASK.taskId);
+  const reasons: string[] = [];
+  const admission = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+    task: TASK,
+    state,
+    diff: {
+      ...TEST_DIFF,
+      get diff() {
+        state.stateVersion += 1;
+        return TEST_DIFF.diff;
+      },
+    },
+    evidence: [],
+    reportRefusal: reason => reasons.push(reason),
+  });
+  assert.equal(admission, undefined);
+  assert.deepEqual(reasons, ['owner-changed']);
+  assert.deepEqual(await f.port.loadTask(TASK.taskId), persistedBefore);
+  assert.equal((await f.port.readVerificationAuthoritySnapshot(TASK.taskId))?.activeClaimId, null);
+});
+
+test('reviewer admission preserves synchronous invalid-state refusal and observer exceptions', async () => {
+  const state = makeTaskState('Patch', tokenLedgersWith(1500));
+  const f = await createFixture(state);
+  const request = { task: TASK, state, diff: TEST_DIFF, evidence: [] };
+  assert.equal(realTierReviewerAdmission(makeAssembly(), TASK, f.port, request), undefined);
+  const reasons: string[] = [];
+  assert.equal(
+    realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+      ...request,
+      reportRefusal: reason => reasons.push(reason),
+    }),
+    undefined,
+  );
+  assert.deepEqual(reasons, ['task-state-invalid']);
+  const failure = new Error('observer failed');
+  assert.throws(
+    () =>
+      realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+        ...request,
+        reportRefusal: () => {
+          throw failure;
+        },
+      }),
+    error => error === failure,
+  );
+});
+
+test('reviewer admission propagates an asynchronous refusal observer exception', async () => {
+  const state = makeTaskState('Review', tokenLedgersWith(0));
+  const f = await createFixture(state);
+  const failure = new Error('observer failed');
+  await assert.rejects(
+    async () =>
+      realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+        task: TASK,
+        state,
+        diff: TEST_DIFF,
+        evidence: [],
+        reportRefusal: () => {
+          throw failure;
+        },
+      }),
+    error => error === failure,
+  );
+  assert.deepEqual(await f.port.loadTask(TASK.taskId), state);
+});
+
+test('reviewer admission reports nothing on success and preserves legacy no-observer results', async () => {
+  const state = makeTaskState('Review', tokenLedgersWith(1500));
+  const f = await createFixture(state);
+  const request = { task: TASK, state, diff: TEST_DIFF, evidence: [] };
+  const legacy = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, request);
+  const observed = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+    ...request,
+    reportRefusal: () => {
+      throw new Error('successful admission must not report a refusal');
+    },
+  });
+  assert.ok(legacy);
+  assert.ok(observed);
+  assert.equal(observed.request.maxBillableTokens, legacy.request.maxBillableTokens);
+  assert.deepEqual(observed.context.finiteBounds, legacy.context.finiteBounds);
+  assert.deepEqual(await f.port.loadTask(TASK.taskId), state);
+  assert.equal((await f.port.readVerificationAuthoritySnapshot(TASK.taskId))?.activeClaimId, null);
+  const exhausted = makeTaskState('Review', tokenLedgersWith(0));
+  await f.stateStore.writeTask(TASK.taskId, exhausted);
+  assert.equal(await realTierReviewerAdmission(makeAssembly(), TASK, f.port, { ...request, state: exhausted }), undefined);
+});
+
 test('CR-4653752270: coder admission sizes token reservation from remaining room split between input and output and refuses when no positive split fits', async () => {
   const split = fitTokenReservation(1500, 1000, 1000);
   assert.ok(split);

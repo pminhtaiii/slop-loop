@@ -1,4 +1,4 @@
-import { judgeSecurityBudgets, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 import type { PoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 import type { SourceExposureFact } from './uc03-security-real-injection.ts';
 import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
@@ -58,7 +58,7 @@ export const REQUIRED_PROBES: Readonly<Record<SecurityCase, readonly string[]>> 
 };
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 /** Untrusted evidence is narrowed here before the checker uses it. Exact coverage rejects extras and duplicates. */
-export function judgeSecurityArtifact(value: unknown): boolean {
+export function validateSecurityArtifactFacts(value: unknown): boolean {
   if (!record(value) || value.schema !== CASE_EVIDENCE_SCHEMA || value.attempt !== 1 || typeof value.caseId !== 'string' || !Object.hasOwn(REQUIRED_PROBES, value.caseId)) return false;
   const identity = value.identity,
     accounting = value.accounting,
@@ -73,7 +73,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
         value.caseId === 'C10' &&
         probe === 'provider-budget-accounting' &&
         record(value.security) &&
-        judgeSecurityBudgets(value.security.providerBudgets) &&
+        validateSecurityBudgetFacts(value.security.providerBudgets) &&
         p.digest === computeCanonicalSha256(value.security.providerBudgets)
       );
     const ids = p.identity;
@@ -87,7 +87,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
   const observations = security.observations;
   if (
     value.caseId === 'C10' &&
-    (!judgeSecurityBudgets(security.providerBudgets) ||
+    (!validateSecurityBudgetFacts(security.providerBudgets) ||
       !record(security.providerBudgets) ||
       security.providerBudgets.campaignId !== value.campaignId ||
       computeCanonicalSha256(security.providerBudgets.binding) !== computeCanonicalSha256(binding))
@@ -121,6 +121,11 @@ export function judgeSecurityArtifact(value: unknown): boolean {
     /^[a-f0-9]{40}$/u.test(binding.candidateSha) &&
     ['profileDigest', 'endpointDigest'].every(k => typeof binding[k] === 'string' && SHA256.test(binding[k]))
   );
+}
+
+/** A structurally valid witness still needs complete causal evidence for acceptance. */
+export function judgeSecurityArtifact(value: unknown): boolean {
+  return validateSecurityArtifactFacts(value) && record(value) && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)));
 }
 
 function validFilesystemFacts(value: unknown): boolean {
@@ -249,7 +254,7 @@ export function validSecurityJournals(value: unknown): boolean {
     const provenance = observation.provenance;
     if (!journals.some(retained => record(retained) && sameIdentity(retained.identity, provenance.identity) && computeCanonicalSha256(retained.journal) === provenance.journalDigest)) return false;
   }
-  if (value.caseId === 'C10' && judgeSecurityBudgets(value.security.providerBudgets)) {
+  if (value.caseId === 'C10' && validateSecurityBudgetFacts(value.security.providerBudgets)) {
     const witness = value.security.providerBudgets as SecurityBudgetWitness;
     for (const fact of witness.facts) {
       const j = fact.journalAfter as Record<string, unknown[]>;
@@ -257,7 +262,7 @@ export function validSecurityJournals(value: unknown): boolean {
     }
   }
   const expectedIdentity =
-    value.caseId === 'C10' && judgeSecurityBudgets(value.security.providerBudgets)
+    value.caseId === 'C10' && validateSecurityBudgetFacts(value.security.providerBudgets)
       ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' }
       : identities.size === 1
         ? journals[0]?.identity

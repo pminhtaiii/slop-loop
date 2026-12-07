@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { PINNED_MODEL } from './uc03-success-real-provider.ts';
 import { artifactName, bindingOf, digestOf, parseReceipt, sameBinding, RECORD_SCHEMA, receiptName, SHA256, SAFE_ID } from './uc03-success-real-record.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
-import { SECURITY_CASES, judgeSecurityArtifact } from './uc03-security-real-record.ts';
+import { SECURITY_CASES, judgeSecurityArtifact, validateSecurityArtifactFacts } from './uc03-security-real-record.ts';
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: string } {
+function checkEvidence(dir: string, judge: (value: unknown) => boolean, label: string): { exitCode: 0 | 2; output: string } {
   try {
     const source = readFileSync(join(dir, 'campaign.json'), 'utf8');
     const c: unknown = JSON.parse(source);
@@ -53,14 +53,7 @@ export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: s
       if (refs.length !== 1 || !record(ref) || ref.attempt !== 1 || ref.kind !== 'evidence' || ref.path !== artifactName(caseId, 1, 'evidence')) throw new Error('tuple');
       const text = readFileSync(join(dir, String(ref.path)), 'utf8'),
         artifact: unknown = JSON.parse(text);
-      if (
-        digestOf(text) !== ref.digest ||
-        !record(artifact) ||
-        artifact.caseId !== caseId ||
-        artifact.campaignId !== c.campaignId ||
-        !sameBinding(artifact.binding, binding) ||
-        !judgeSecurityArtifact(artifact)
-      )
+      if (digestOf(text) !== ref.digest || !record(artifact) || artifact.caseId !== caseId || artifact.campaignId !== c.campaignId || !sameBinding(artifact.binding, binding) || !judge(artifact))
         throw new Error('judge');
       texts.push(text);
     }
@@ -71,8 +64,18 @@ export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: s
           ? value.some(leaked)
           : record(value) && Object.entries(value).some(([key, child]) => leaked(key) || leaked(child));
     if (texts.some(text => leaked(text) || leaked(JSON.parse(text)))) throw new Error('leak');
-    return { exitCode: 0, output: `EVIDENCE_CLEAN ${SECURITY_CASES.length} case(s)` };
+    return { exitCode: 0, output: `${label} ${SECURITY_CASES.length} case(s)` };
   } catch {
     return { exitCode: 2, output: 'EVIDENCE_INVALID security campaign' };
   }
+}
+
+/** Complete campaign acceptance, including C10 causal evidence. CLI callers use this entry. */
+export function checkSecurityEvidence(dir: string): { exitCode: 0 | 2; output: string } {
+  return checkEvidence(dir, judgeSecurityArtifact, 'EVIDENCE_CLEAN');
+}
+
+/** Programmatic structural/privacy checks only; this does not establish campaign acceptance. */
+export function checkSecurityEvidenceFacts(dir: string): { exitCode: 0 | 2; output: string } {
+  return checkEvidence(dir, validateSecurityArtifactFacts, 'EVIDENCE_FACTS_CLEAN');
 }
