@@ -3,6 +3,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateTaskLedger } from './planning-task-ledger.mjs';
 import { generateReviewTemplate } from './planning-review-template.mjs';
+import { validateTicketLedger } from './planning-ticket-ledger.mjs';
 
 export { validateTaskLedger } from './planning-task-ledger.mjs';
 export { generateReviewTemplate } from './planning-review-template.mjs';
@@ -229,6 +230,8 @@ export function parseReviewFindings(markdownContent) {
 export async function runPlanningWorkflow({ action, featureDir, role = 'standards', reviewContent, reviewPath, noFindings = false, root = process.cwd() }) {
   if (action === 'validate') {
     if (!featureDir) throw new Error('validate action requires --dir <featureDir>');
+    const directory = resolve(root, featureDir);
+    if (await directoryExists(join(directory, 'tickets'))) return validateTicketLedger(directory);
     const artifactRes = await validateArtifacts({ featureDir, root });
     const tasksPath = join(resolve(root, featureDir), 'tasks.md');
     let taskRes = { valid: true, tasks: [], p0: [], p1: [] };
@@ -342,6 +345,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         console.log(result.prompt);
       } else if (action === 'validate' || action === 'status') {
         console.log(`[planning-workflow] Action: ${result.action} | Status: ${result.status}`);
+        if (result.readyFrontier) console.log(`Ready frontier: ${JSON.stringify(result.readyFrontier)}`);
         if (result.p0 && result.p0.length > 0) {
           console.log(`\nP0 Blockers (${result.p0.length}):`);
           result.p0.forEach(i => console.log(`  - [${i.code}] ${i.message} (${i.file || `line ${i.line}`})`));
