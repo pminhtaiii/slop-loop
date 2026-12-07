@@ -233,6 +233,8 @@ for (const unavailableImage of [false, true])
       if (initial.status !== 'assembly-ready') return;
       const digest = computeCanonicalSha256('c11-retention');
       const options = {
+        caseIds: ['C11'] as const,
+        repositoryRoot: f.REPO,
         campaignId: 'c11-retention',
         binding: { candidateSha: initial.revision, profileDigest: initial.metadata.profileDigest, endpointDigest: digest, model: 'controlled' },
         pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
