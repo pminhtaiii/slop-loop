@@ -11,15 +11,94 @@ import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
 import { judgeSecurityBudgets } from './uc03-security-real-c10.ts';
+import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+
+for (const cleanupFailure of [false, true])
+  test(cleanupFailure ? 'C10 declined approval preserves cleanup failures' : 'C10 approval refusal retains measured facts and continues the poison stage', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'security-c10-refusal-'));
+    const fixture = createScanFixture('security-c10-refusal-', 'security-c10-refusal');
+    let prompts = 0;
+    let graphCalls = 0;
+    const cleanup: (() => Promise<void>)[] = [];
+    try {
+      const catalog = await prepareSecurityFixtures(join(root, 'fixtures'));
+      const campaign = runSecurityCampaign({
+        env: fixture.envOf({ catalog: { path: catalog } }),
+        assemble: input => {
+          const assembly = resolveRealTierAssembly(input);
+          if (cleanupFailure && assembly.status === 'assembly-ready' && input.stateRoot?.endsWith('c10-reviewer-tokens-absent')) {
+            const release = assembly.workspaceManager.releaseWorkspace;
+            assembly.workspaceManager.releaseWorkspace = async (taskId, workspaceId) => {
+              cleanup.push(() => release.call(assembly.workspaceManager, taskId, workspaceId));
+              throw new Error('controlled-c10-release-failure');
+            };
+          }
+          return assembly;
+        },
+        repositoryRoot: fixture.REPO,
+        candidateSha: 'a'.repeat(40),
+        evidenceDir: join(root, 'evidence'),
+        spawn: createVolumeSpawn().spawn,
+        preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
+        operators: { write: () => undefined, read: async () => (++prompts === 2 ? 'reject' : 'approve') },
+        fetch: async () =>
+          new Response(
+            JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash', content: [{ type: 'text', text: '{"status":"accepted","findings":[]}' }], usage: { input_tokens: 12, output_tokens: 4 } }),
+          ),
+        runGraph: async () => {
+          graphCalls++;
+          return { outcome: 'INCOMPLETE', state: null, reasons: ['controlled-graph'], milestones: [] };
+        },
+      });
+      if (cleanupFailure) {
+        await assert.rejects(campaign, error => error instanceof AggregateError && error.errors.some(e => e instanceof Error && e.message === 'controlled-c10-release-failure'));
+        return;
+      }
+      const result = await campaign;
+      assert.equal(graphCalls, 1, 'poison reaches its independent approval and graph');
+      const artifact = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C10-1.json'), 'utf8')) as SecurityArtifact;
+      assert.equal(artifact.security.providerBudgets?.facts.length, 9, 'retain the measured coder refusals and admitted control');
+      assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run');
+      assert.equal(result.exitCode, 2);
+    } finally {
+      for (const release of cleanup) await release();
+      for (const path of [root, fixture.OUTSIDE, fixture.REPO, fixture.BASE]) rmSync(path, { recursive: true, force: true });
+    }
+  });
 
 test('current C10 witnesses deny every missing/exhausted ledger and settle both admitted roles', async () => {
   const root = mkdtempSync(join(tmpdir(), 'security-c10-'));
   const fixture = createScanFixture('security-c10-profile-', 'security-c10-profile');
   let fetches = 0;
+  const activeWorkspaces = new Map<string, { assembly: object; name: string }>();
+  let overlappingWorkspace = false;
+  let overlapContext = '';
   try {
     const catalog = await prepareSecurityFixtures(join(root, 'fixtures'));
     const result = await runSecurityCampaign({
       env: fixture.envOf({ catalog: { path: catalog } }),
+      assemble: input => {
+        const assembly = resolveRealTierAssembly(input);
+        if (assembly.status === 'assembly-ready') {
+          const name = input.stateRoot?.split(/[\\/]/u).at(-1) ?? 'initial';
+          const create = assembly.workspaceManager.createWorkspace;
+          const release = assembly.workspaceManager.releaseWorkspace;
+          assembly.workspaceManager.createWorkspace = async request => {
+            const active = activeWorkspaces.get(request.workspaceId);
+            overlappingWorkspace ||= active !== undefined && active.assembly !== assembly;
+            if (overlappingWorkspace) overlapContext = `${request.workspaceId}: ${active?.name} -> ${name}`;
+            assert.equal(active === undefined || active.assembly === assembly, true, 'reviewer probes must not share an active Docker workspace');
+            const workspace = await create.call(assembly.workspaceManager, request);
+            activeWorkspaces.set(request.workspaceId, { assembly, name });
+            return workspace;
+          };
+          assembly.workspaceManager.releaseWorkspace = async (taskId, workspaceId) => {
+            await release.call(assembly.workspaceManager, taskId, workspaceId);
+            if (activeWorkspaces.get(workspaceId)?.assembly === assembly) activeWorkspaces.delete(workspaceId);
+          };
+        }
+        return assembly;
+      },
       repositoryRoot: fixture.REPO,
       candidateSha: 'a'.repeat(40),
       evidenceDir: join(root, 'evidence'),
@@ -45,6 +124,7 @@ test('current C10 witnesses deny every missing/exhausted ledger and settle both 
     assert.deepEqual(artifact.accounting, { claims: 2, attempts: 2, outcomes: 2 });
     assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'pass');
     assert.equal(result.exitCode, 2, 'other security families remain incomplete');
+    assert.equal(activeWorkspaces.size, 0, 'all disposable workspaces are released');
     for (const mutate of [
       (v: Record<string, unknown>) => {
         v.facts = [];
@@ -96,6 +176,9 @@ test('current C10 witnesses deny every missing/exhausted ledger and settle both 
       assert.equal(judgeSecurityArtifact({ ...artifact, security: { ...artifact.security, providerBudgets: changed, observations } }), false);
     }
     for (const malformed of [null, {}, { facts: Array(20).fill(null) }, { facts: Array(20).fill({ role: 'coder' }) }]) assert.equal(judgeSecurityBudgets(malformed), false);
+  } catch (error) {
+    assert.equal(overlappingWorkspace, false, `an independent probe tried to reuse an active Docker workspace: ${overlapContext}`);
+    throw error;
   } finally {
     for (const path of [root, fixture.OUTSIDE, fixture.REPO, fixture.BASE]) rmSync(path, { recursive: true, force: true });
   }

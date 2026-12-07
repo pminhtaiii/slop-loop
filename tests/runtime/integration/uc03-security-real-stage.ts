@@ -162,6 +162,9 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           candidate.executor.execute = execute;
         }
       }
+    // Earlier patch probes use the same supplied fixture identity as C10 reviewer probes.
+    // Their measurements are retained; release their Docker volumes before the next assembly binds.
+    await releaseReviewWorkspaces(releases.splice(0));
     const budgets = await securityBudgetWitness(assemble, options);
     providerBudgets = budgets.witness;
     add('C10', budgets.observation);

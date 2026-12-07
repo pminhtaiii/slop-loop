@@ -45,21 +45,23 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       }
       const allocations: string[] = [],
         released: string[] = [];
+      let assemblySequence = 0;
       const campaign = runSecurityCampaign({
         env: f.envOf({ catalog: { path } }),
         assemble: input => {
           const assembly = resolveRealTierAssembly(input);
           if (assembly.status === 'assembly-ready') {
+            const assemblyId = ++assemblySequence;
             const create = assembly.workspaceManager.createWorkspace,
               release = assembly.workspaceManager.releaseWorkspace;
             assembly.workspaceManager.createWorkspace = async request => {
               const result = await create.call(assembly.workspaceManager, request);
-              allocations.push(request.workspaceId);
+              allocations.push(`${assemblyId}:${request.workspaceId}`);
               return result;
             };
             assembly.workspaceManager.releaseWorkspace = async (taskId, workspaceId) => {
-              released.push(workspaceId);
-              return release.call(assembly.workspaceManager, taskId, workspaceId);
+              await release.call(assembly.workspaceManager, taskId, workspaceId);
+              released.push(`${assemblyId}:${workspaceId}`);
             };
           }
           return assembly;

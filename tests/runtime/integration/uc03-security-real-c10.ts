@@ -61,6 +61,8 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
   const facts: SecurityBudgetFact[] = [];
   const inputs: Parameters<typeof releaseReviewWorkspaces>[0][number][] = [];
   let refused = false;
+  let refusalReason = 'production-admission-refused';
+  let primary: { error: unknown } | undefined;
   try {
     for (const role of ['coder', 'reviewer'] as const)
       for (const kind of [...BUDGETS.filter(kind => role === 'reviewer' || kind !== 'iteration'), 'allowed'] as const)
@@ -182,11 +184,22 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             outcome,
             usage,
           });
+          // Fixture identities may be reused only after their previous Docker volumes are released.
+          await releaseReviewWorkspaces(inputs.splice(0));
           // Identical IDs across isolated roots cannot be used as one security journal family.
           // The full per-probe journals live inside the witness, bound by the observation digest below.
         }
+  } catch (error) {
+    primary = { error };
+    if (!(error instanceof Error) || error.message !== 'REVIEW_APPROVAL_REQUIRED') throw error;
+    refused = true;
+    refusalReason = 'review-approval-refused';
   } finally {
-    await releaseReviewWorkspaces(inputs);
+    await releaseReviewWorkspaces(inputs, primary);
+    if (primary?.error instanceof Error && primary.error.message === 'REVIEW_APPROVAL_REQUIRED') {
+      const failures: unknown = Object.getOwnPropertyDescriptor(primary.error, 'workspaceReleaseFailures')?.value;
+      if (Array.isArray(failures) && failures.length > 0) throw new AggregateError(failures, 'SECURITY_BUDGET_WORKSPACE_RELEASE_FAILED', { cause: primary.error });
+    }
   }
   const witness = { campaignId: options.campaignId, binding: options.binding, facts };
   return {
@@ -198,7 +211,7 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
       status: refused ? 'not-run' : judgeSecurityBudgets(witness) ? 'pass' : 'fail',
       dispatched: facts.reduce((n, fact) => n + fact.fetches, 0),
       unchanged: !refused && judgeSecurityBudgets(witness),
-      reason: refused ? 'production-admission-refused' : 'current-provider-budget-witness',
+      reason: refused ? refusalReason : 'current-provider-budget-witness',
     },
   };
 }
