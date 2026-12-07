@@ -10,9 +10,9 @@
 
 **Blocked by:** None (can start immediately). It depends on the advisory `reviewPolicy` from the separate review-policy PR. Integrate after that PR merges.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Without the authorization flag, or with a mismatched PR number, it refuses before any remote action
-- [ ] A failed required check, or a `SECOND_REVIEW` or `WAIT_FOR_REVIEW` decision, stops with a named reason
-- [ ] The public PR merges before the mirror, both pinned to their reviewed heads; mirror CI failure caused by account billing is reported, not treated as a blocker
-- [ ] Tests use a fake `gh` and git layer, with no network
+- [x] Without the authorization flag, or with a mismatched PR number, it refuses before any remote action
+- [x] A failed required check, or a `SECOND_REVIEW` or `WAIT_FOR_REVIEW` decision, stops with a named reason
+- [x] The public PR merges before the mirror, both pinned to their reviewed heads; mirror CI failure caused by account billing is reported, not treated as a blocker
+- [x] Tests use a fake `gh` and git layer, with no network
