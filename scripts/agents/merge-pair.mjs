@@ -1,22 +1,17 @@
 // Executes the explicitly authorized public-first PR pair merge procedure.
-import { spawnSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { withLock } from './agent-store.mjs';
+import { readJson, withLock } from './agent-store.mjs';
+import { execute } from './pr-workflow.mjs';
 import { publicationTargets, withPublicationBody } from './publication-targets.mjs';
 import { featureBranch, validSummary } from './pr-conventions.mjs';
 
 const usage = 'Usage: node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same number> [--root <checkout>]';
 const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
-function execute(binary, args, cwd, timeout) {
-  const result = spawnSync(binary, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || result.stdout || `${binary} failed (${result.status})`);
-  return result.stdout.trim();
-}
-
 /** Requires matching --pr/--authorized-pr and retained local PR identity before any remote IO.
+ * The repeated flag guards against typos; authority comes from the coordinator's explicit
+ * per-PR merge instruction plus the retained pr-workflow record.
  * All subprocesses (including workflow status/publication) use the injected executor in tests.
  */
 export async function runMergePair(args, dependencies = {}) {
@@ -41,12 +36,18 @@ export async function runMergePair(args, dependencies = {}) {
   const branch = git('symbolic-ref', '--quiet', '--short', 'HEAD');
   if (!featureBranch.test(branch)) throw new Error('A feature branch is required.');
   const path = resolve(repo.primary, '.agent-work/pr-workflow', `${branch.slice(5)}.json`);
-  const record = JSON.parse(await readFile(path, 'utf8'));
-  if (record.schemaVersion !== 1 || record.branch !== branch || record.base !== 'development' || String(record.pr) !== values.pr)
-    throw new Error('Per-PR authorization does not match the retained public PR identity.');
+  const checkRecord = record => {
+    if (record.schemaVersion !== 1 || record.branch !== branch || record.base !== 'development' || String(record.pr) !== values.pr)
+      throw new Error('Per-PR authorization does not match the retained public PR identity.');
+  };
+  const initial = await readJson(path);
+  checkRecord(initial);
   const targets = await publicationTargets(repo, (binary, argv) => call(binary, argv));
-  if (!targets || targets.primary.repository !== record.repository) throw new Error('Configured pair does not match the retained public repository.');
+  if (!targets || targets.primary.repository !== initial.repository) throw new Error('Configured pair does not match the retained public repository.');
   return withLock(`${path}.merge-pair.lock`, async () => {
+    const record = await readJson(path);
+    checkRecord(record);
+    if (record.repository !== targets.primary.repository) throw new Error('Per-PR authorization repository changed.');
     const workflow = (...argv) => JSON.parse(call(process.execPath, [resolve(root, 'scripts/agents/pr-workflow.mjs'), ...argv, '--root', root]));
     const view = (number, repository) =>
       json('pr', 'view', String(number), '--repo', repository, '--json', 'number,state,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,title,body,mergeCommit');
@@ -130,13 +131,22 @@ export async function runMergePair(args, dependencies = {}) {
       if (now() >= deadline) throw new Error('Timed out waiting for final-head required checks, including pr-metadata after ready.');
       await (dependencies.sleep ?? (ms => new Promise(done => setTimeout(done, ms))))(Math.min(15_000, deadline - now()));
     }
-    const ci = checkRuns(mirror.repository, mirror.head).map(check => ({
-      name: check.name,
-      status: check.status,
-      conclusion: check.conclusion,
-      url: check.details_url,
-      reason: (check.output?.summary || check.output?.text || check.output?.title || '').slice(0, 2000),
-    }));
+    const ci = checkRuns(mirror.repository, mirror.head).map(check => {
+      const failed = check.conclusion && !['success', 'neutral', 'skipped'].includes(check.conclusion);
+      const annotations =
+        failed && check.output?.annotations_count > 0 ? json('api', '--paginate', '--slurp', `repos/${mirror.repository}/check-runs/${check.id}/annotations?per_page=100`).flat() : [];
+      const reason = [check.output?.summary, check.output?.text, check.output?.title, ...annotations.flatMap(item => [item.message, item.title, item.raw_details])].filter(Boolean).join('\n');
+      return {
+        name: check.name,
+        status: check.status,
+        conclusion: check.conclusion,
+        url: check.details_url,
+        reason: reason.slice(0, 2000),
+        billingFailure: Boolean(failed && /billing|spending limit|account locked/iu.test(reason)),
+      };
+    });
+    const failures = ci.filter(check => check.conclusion && !['success', 'neutral', 'skipped'].includes(check.conclusion) && !check.billingFailure);
+    if (failures.length) throw new Error(`Failed mirror checks: ${failures.map(check => `${check.name} (${check.conclusion})`).join(', ')}`);
     if (git('rev-parse', 'HEAD') !== head || git('symbolic-ref', '--quiet', '--short', 'HEAD') !== branch || git('status', '--porcelain', '--untracked-files=all'))
       throw new Error('Checkout changed before merge.');
     for (const entry of pair) inspect(entry, true);

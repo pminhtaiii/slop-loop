@@ -57,6 +57,21 @@ test('CLI writes git-bound candidate facts and replaces every criteria range in 
   assert.match(brief, /one verdict per criterion/);
 });
 
+test('changed files exclude base-side commits made after the candidate fork', t => {
+  const f = fixture(t);
+  f.git('checkout', '-b', 'advanced-base', 'brief-base');
+  writeFileSync(join(f.root, 'base-only.txt'), 'base advanced\n');
+  f.git('add', 'base-only.txt');
+  f.git('commit', '-m', 'advance base');
+  f.git('checkout', 'feat/candidate');
+  writeFileSync(f.criteria, '- Inspect <base>..<head>.');
+  const result = f.run('--base', 'advanced-base');
+  assert.equal(result.status, 0, result.stderr);
+  const brief = readFileSync(f.output, 'utf8');
+  assert.match(brief, /new file\.txt/);
+  assert.doesNotMatch(brief, /base-only\.txt/);
+});
+
 test('CLI warns about stale literal SHAs while preserving coordinator criteria and accepting current abbreviations', t => {
   const f = fixture(t);
   const stale = 'abcdef1234567890abcdef1234567890abcdef1234';
@@ -67,6 +82,15 @@ test('CLI warns about stale literal SHAs while preserving coordinator criteria a
   assert.match(result.stderr, /Warning: literal SHA abcdef1 /);
   assert.equal(result.stderr.trim().split('\n').length, 2);
   assert.ok(readFileSync(f.output, 'utf8').includes(stale));
+});
+
+test('SHA warnings ignore numeric dates and hex substrings inside words', t => {
+  const f = fixture(t);
+  writeFileSync(f.criteria, '- Review dated 20261207, number 1234567890123, word abcdef123xyz and stale abcdef123.');
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning: literal SHA abcdef123 /);
+  assert.equal(result.stderr.trim().split('\n').length, 1);
 });
 
 test('CLI excludes dirty files and handles detached HEAD with an empty committed range', t => {

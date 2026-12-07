@@ -30,7 +30,7 @@ function main() {
   const shortHead = git('rev-parse', '--short', head).trim();
   const base = git('rev-parse', '--verify', '--end-of-options', `${values.base}^{commit}`).trim();
   const branch = git('branch', '--show-current').trim() || '(detached HEAD)';
-  const files = git('diff', '--name-only', '-z', `${base}..${head}`, '--').split('\0').filter(Boolean);
+  const files = git('diff', '--name-only', '-z', `${base}...${head}`, '--').split('\0').filter(Boolean);
   const body = criteria.replaceAll('<base>..<head>', `${base}..${head}`);
   const brief = `# Merger brief
 
@@ -58,7 +58,7 @@ Return one verdict per criterion with observed evidence, candidate head and veri
   // Exclusive creation prevents accidentally replacing criteria, tracked files or an earlier brief.
   writeFileSync(values.output, brief, { flag: 'wx' });
   for (const sha of new Set(criteria.match(/\b[0-9a-f]{7,64}\b/gi) ?? [])) {
-    if (![head, base].some(actual => actual.startsWith(sha.toLowerCase()))) {
+    if (/[a-f]/i.test(sha) && ![head, base].some(actual => actual.startsWith(sha.toLowerCase()))) {
       console.error(`Warning: literal SHA ${sha} differs from candidate head and base; review the criteria.`);
     }
   }
