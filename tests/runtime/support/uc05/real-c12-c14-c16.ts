@@ -158,6 +158,54 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       profile: peerProfile,
       provenance: 'real',
     });
+    // Foreign decision / untrusted operator is denied without side effects:
+    // 1. Direct durable-store replay from a foreign operator channel hits `denied/foreign-operator`,
+    //    and untrusted provenance hits `denied/missing-trusted-operator`.
+    const foreignResponse = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      decisionId: pending.decisionId,
+      responseKey: 'c12-approve',
+      expectedRequestVersion: view.presentation.requestVersion,
+      operatorChannelRef: 'foreign-channel',
+      decision: 'approved',
+      safeReasonCode: 'developer-approved',
+      decidedAt: '2026-12-07T00:00:00.000Z',
+      eventId: computeCanonicalSha256({ type: 'response', taskId: d.ids.taskId, decisionId: pending.decisionId, responseKey: 'c12-approve' }),
+    };
+    const foreignEvent = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      eventId: foreignResponse.eventId,
+      taskId: d.ids.taskId,
+      runId: d.ids.runId,
+      decisionId: pending.decisionId,
+      directionId: null,
+      claimId: null,
+      type: 'human-resolution-recorded',
+      outcome: 'ok',
+      policyRef: policyId,
+      safeReasonCode: 'developer-approved',
+      timestamp: '2026-12-07T00:00:00.000Z',
+    };
+    const foreignReplay = foreignStore.resolvePending({
+      expectedControlVersion: view.control.version,
+      expectedRequestVersion: view.presentation.requestVersion,
+      trustedOperator: { actorId: 'foreign-actor', channelRef: 'foreign-channel', provenance: 'real' },
+      trustedResponse: foreignResponse,
+      event: foreignEvent,
+    });
+    assert.equal(foreignReplay.safe.outcome, 'denied');
+    assert.equal(foreignReplay.safe.safeReasonCode, 'foreign-operator');
+    const mockOperatorReplay = foreignStore.resolvePending({
+      expectedControlVersion: view.control.version,
+      expectedRequestVersion: view.presentation.requestVersion,
+      trustedOperator: { actorId: 'foreign-actor', channelRef: 'foreign-channel', provenance: 'mock' } as unknown as TrustedOperatorIdentity,
+      trustedResponse: foreignResponse,
+      event: foreignEvent,
+    });
+    assert.equal(mockOperatorReplay.safe.outcome, 'denied');
+    assert.equal(mockOperatorReplay.safe.safeReasonCode, 'invalid-resolution');
+
+    // 2. Service-level foreign operator fails closed when reading committed history from another channel.
     const foreignService = createApprovalService({
       taskId: d.ids.taskId,
       store: foreignStore,
@@ -176,7 +224,7 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       assert.ok(err instanceof ApprovalServiceError);
       foreignOutcome = err.outcome;
     }
-    assert.ok(foreignOutcome === 'denied' || foreignOutcome === 'conflict');
+    assert.equal(foreignOutcome, 'unavailable');
     let foreignDecisionOutcome: string | null = null;
     try {
       await d.owners.approvalService.decide({ ...decideInput, decisionId: 'foreign-decision-id', responseKey: 'c12-foreign-decision' });
@@ -212,7 +260,16 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
         evidenceLevel: 'real',
         outcome: 'conflict',
         counts,
-        proof: { firstEventRef: first.eventRef, duplicateEventRef: duplicate.eventRef, concurrentRaceOverlapped: overlapped, conflictOutcomes, foreignOutcome, foreignDecisionOutcome },
+        proof: {
+          firstEventRef: first.eventRef,
+          duplicateEventRef: duplicate.eventRef,
+          concurrentRaceOverlapped: overlapped,
+          conflictOutcomes,
+          foreignStoreOutcome: `${foreignReplay.safe.outcome}/${foreignReplay.safe.safeReasonCode}`,
+          mockOperatorOutcome: `${mockOperatorReplay.safe.outcome}/${mockOperatorReplay.safe.safeReasonCode}`,
+          foreignOutcome,
+          foreignDecisionOutcome,
+        },
       },
     ];
   } finally {
