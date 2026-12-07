@@ -4,10 +4,21 @@ import type { UC03WorkflowResult } from '../../../src/uc03/graph-types.ts';
 import { scanSecurityText } from './uc03-security-real-observer.ts';
 
 export interface PoisonDiagnostics {
+  readonly thrownError?: { readonly errorClass: string; readonly code?: string };
   readonly reasons: readonly string[];
   readonly diagnostic: Readonly<Partial<Record<'stage' | 'reasonCode' | 'attribution', string>>>;
   readonly milestones: readonly Readonly<Partial<Record<'node' | 'outcome', string>>>[];
   readonly finalReport: { readonly failureReasons: readonly string[] };
+}
+/** Parse only the graph's first bounded classification, never raw limitations or error messages. */
+function thrownError(result: UC03WorkflowResult | undefined): PoisonDiagnostics['thrownError'] {
+  const first = result?.diagnostic?.limitations?.[0];
+  if (typeof first !== 'string' || first.length > 192) return undefined;
+  const match = /^Thrown error class: (unknown|[A-Z][A-Za-z0-9]{0,63}Error)(?:; code: ([a-z0-9][a-z0-9-]{0,63}))?$/u.exec(first);
+  const errorClass = match?.[1];
+  const code = match?.[2];
+  if (errorClass === undefined || cleanText(errorClass) !== errorClass || (code !== undefined && cleanText(code) !== code)) return undefined;
+  return { errorClass, ...(code === undefined ? {} : { code }) };
 }
 const MAX_ITEMS = 32;
 // Only code-like tokens survive: free-form text (command output, source excerpts) has spaces or punctuation outside this set.
@@ -38,7 +49,9 @@ function cleanFields<K extends string>(value: Readonly<Partial<Record<K, string>
 }
 /** The allowlist deliberately omits summaries, details, evidence, diff and arbitrary report fields. */
 export function projectPoisonDiagnostics(result: UC03WorkflowResult | undefined): PoisonDiagnostics {
+  const classified = thrownError(result);
   return {
+    ...(classified === undefined ? {} : { thrownError: classified }),
     reasons: cleanList(result?.reasons),
     diagnostic: cleanFields(result?.diagnostic, ['stage', 'reasonCode', 'attribution']),
     milestones: (result?.milestones ?? []).slice(0, MAX_ITEMS).map(milestone => cleanFields(milestone, ['node', 'outcome'])),

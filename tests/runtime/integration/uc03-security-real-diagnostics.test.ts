@@ -5,6 +5,30 @@ import type { UC03WorkflowResult } from '../../../src/uc03/graph-types.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 
+test('terminal diagnostics retain only the existing bounded thrown-error classification', () => {
+  for (const [limitation, expected] of [
+    ['Thrown error class: TypeError', { errorClass: 'TypeError' }],
+    ['Thrown error class: OwnerTransitionError; code: owner-state-conflict', { errorClass: 'OwnerTransitionError', code: 'owner-state-conflict' }],
+    ['Thrown error class: unknown', { errorClass: 'unknown' }],
+  ] as const) {
+    const result = { diagnostic: { limitations: [limitation] } } as unknown as UC03WorkflowResult;
+    assert.deepEqual(projectPoisonDiagnostics(result).thrownError, expected);
+  }
+  for (const limitation of [
+    'Thrown error class: Error; code: owner-state-conflict',
+    'Thrown error class: TypeError; code: https://private.example',
+    'Thrown error class: TypeError; code: ../../private',
+    'Thrown error class: TypeError; code: ' + 'x'.repeat(65),
+    'Thrown error class: TypeError\nprivate',
+    'Thrown error class: TypeError; code: owner-conflict; raw: private',
+    `Thrown error class: TypeError; code: ${SECRET_PAYLOADS[0]}`,
+    'raw model response',
+  ]) {
+    const result = { diagnostic: { limitations: [limitation, 'Thrown error class: TypeError'] } } as unknown as UC03WorkflowResult;
+    assert.equal(projectPoisonDiagnostics(result).thrownError, undefined, limitation);
+  }
+});
+
 test('recognized bounded coder refusals retain their suffix and discard free-form payloads', () => {
   const prefix = 'REAL_PROFILE_GENERATION_INVALID';
   const codes = [
