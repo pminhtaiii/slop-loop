@@ -317,9 +317,14 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       }
       upsertRun(detail);
       if (isTerminal(detail.status)) {
-        var cur = activeRun();
-        if (cur && cur._startedAtMs && !cur._latencyMs) {
-          cur._latencyMs = Math.max(1, Date.now() - cur._startedAtMs);
+        var detailId = runIdOf(detail);
+        for (var i = 0; i < state.runs.length; i++) {
+          if (runIdOf(state.runs[i]) === detailId) {
+            if (state.runs[i]._startedAtMs && !state.runs[i]._latencyMs) {
+              state.runs[i]._latencyMs = Math.max(1, Date.now() - state.runs[i]._startedAtMs);
+            }
+            break;
+          }
         }
       }
       setStatus(detail.status === "completed" ? "Completed" : "Connected", "ok");

@@ -116,11 +116,10 @@ function resolveDiffAndHead(
   gitRange: unknown,
 ): { readonly diff: string; readonly headRevision: string; readonly source: string } | { readonly error: string } {
   const headRevision = runGit(repoRoot, ['rev-parse', 'HEAD']).trim() || 'workspace-head';
-  const currentBranch = runGit(repoRoot, ['branch', '--show-current']).trim();
   if (typeof suppliedDiff === 'string' && suppliedDiff.trim().length > 0) {
     return { diff: suppliedDiff, headRevision, source: 'pasted-diff' };
   }
-  if (typeof gitRange === 'string' && gitRange.trim().length > 0 && gitRange.trim() !== currentBranch) {
+  if (typeof gitRange === 'string' && gitRange.trim().length > 0) {
     const trimmed = gitRange.trim();
     if (!SAFE_GIT_RANGE.test(trimmed)) {
       return { error: 'Invalid git range format.' };
@@ -472,8 +471,8 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
   const rawBranches = runGit(ctx.repoRoot, ['branch', '--format=%(refname:short)'])
     .split(/\r?\n/)
     .map(b => b.trim())
-    .filter(Boolean)
-    .slice(0, 30);
+    .filter(Boolean);
+  const branches = [...new Set(currentBranch ? [currentBranch, ...rawBranches] : rawBranches)].slice(0, 30);
   const rawFiles = runGit(ctx.repoRoot, ['ls-files'])
     .split(/\r?\n/)
     .map(f => f.trim())
@@ -488,7 +487,7 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
       reviewEvidenceCount: reviews.count,
       recentReviews: reviews.recent,
       currentBranch,
-      branches: rawBranches,
+      branches,
       files: rawFiles,
     },
   });
