@@ -7,7 +7,7 @@ Planning artifacts are the source of truth for feature scope. Rushing into imple
 ## Deterministic Planning Pipeline
 
 ```text
-/to-spec -> /to-tickets -> validator -> two independent review lanes -> Plan Approved Gate
+/to-spec -> /to-tickets -> validator -> two independent review lanes -> Plan Approved Gate -> publish-tickets
  (spec.md)  (tickets/)                 (no unresolved P0/P1 findings)
 ```
 
@@ -18,13 +18,17 @@ New features use the following stages. Features 001–009 retain the legacy Spec
 3. **Validation**: Run `node scripts/agents/planning-workflow.mjs validate --dir specs/<feature>`. A `tickets/` directory selects ticket validation; the legacy `tasks.md` layout selects the existing task-ledger validator. Fix validation failures before review.
 4. **Independent Review and Approval**: Complete the Standards and Architecture and Testability and Edge Cases lanes on the same candidate, repair P0/P1 findings and revalidate affected inputs. Record the plan-approved gate only after automated validation and both lanes pass. This quality gate does not grant implementation authority; `contracts/decisions.md` and user approval govern release.
 
+After plan approval, publish tickets through `node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <stable-prefix>`; rerun with the same prefix after every Status change.
+
+A feature uses either `tickets/` or `tasks.md`, never both.
+
 The legacy pipeline for features 001–009 remains `/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> validator -> the same two independent review lanes -> Plan Approved Gate. It retains `plan.md`, research, data-model, contracts, quickstart and the `tasks.md` ledger.
 
 ---
 
 ## Artifact Standards
 
-New features use these repository artifacts; optional tracker mirrors are never the source of truth:
+New features use these repository artifacts; paired GitHub issue publication is mandatory and repository files remain the source of truth:
 
 | Artifact | Path | Purpose | Critical Requirements |
 |---|---|---|---|

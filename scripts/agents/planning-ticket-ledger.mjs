@@ -4,6 +4,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { statSync } from 'node:fs';
 
+export const TICKET_STATUSES = ['ready-for-agent', 'pending-dependencies', 'in-progress', 'done'];
+
 const requiredSections = ['Problem Statement', 'Solution', 'User Stories', 'Implementation Decisions', 'Testing Decisions', 'Out of Scope', 'Further Notes'];
 
 export async function validateTicketLedger(directory) {
@@ -20,7 +22,8 @@ export async function validateTicketLedger(directory) {
   }
   const tickets = [];
   const seen = new Set();
-  const entries = await readdir(join(directory, 'tickets'), { withFileTypes: true });
+  const ticketDirectory = join(directory, 'tickets');
+  const entries = statSync(ticketDirectory, { throwIfNoEntry: false })?.isDirectory() ? await readdir(ticketDirectory, { withFileTypes: true }) : [];
   for (const entry of entries.filter(entry => entry.isFile() && entry.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name))) {
     const file = `tickets/${entry.name}`;
     const id = entry.name.match(/^(\d{2,})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/)?.[1];
@@ -32,7 +35,7 @@ export async function validateTicketLedger(directory) {
     seen.add(Number(id));
     const content = await readFile(join(directory, 'tickets', entry.name), 'utf8');
     const status = content.match(/^\*\*Status:\*\*\s*([^\r\n]*)/m)?.[1].trim();
-    if (!['ready-for-agent', 'pending-dependencies', 'in-progress', 'done'].includes(status)) {
+    if (!TICKET_STATUSES.includes(status)) {
       p0.push({ code: 'INVALID_TICKET_STATUS', message: `Ticket ${id} requires one allowed Status`, file });
     }
     const blockedBy = content.match(/^\*\*Blocked by:\*\*\s*([^\r\n]*)/m)?.[1].trim();
@@ -44,7 +47,7 @@ export async function validateTicketLedger(directory) {
     } else {
       p0.push({ code: 'MALFORMED_BLOCKERS', message: `Ticket ${id} requires Blocked by: None or comma-separated ticket numbers`, file });
     }
-    tickets.push({ id, file, status, blockers });
+    tickets.push({ id, file, status, blockers, title: content.match(/^# \d+: ([^\r\n]+)\r?$/m)?.[1]?.trim() ?? id, body: content });
   }
   tickets.sort((a, b) => Number(a.id) - Number(b.id));
   if (!tickets.length) p0.push({ code: 'MISSING_TICKETS', message: 'Feature requires at least one ticket', file: 'tickets/' });
@@ -76,8 +79,6 @@ export async function validateTicketLedger(directory) {
     visited.add(id);
   };
   for (const ticket of tickets) visit(ticket.id);
-  const readyFrontier = tickets
-    .filter(ticket => ['ready-for-agent', 'pending-dependencies'].includes(ticket.status) && ticket.blockers.every(id => byId.get(id)?.status === 'done'))
-    .map(ticket => ticket.id);
+  const readyFrontier = tickets.filter(ticket => TICKET_STATUSES.slice(0, 2).includes(ticket.status) && ticket.blockers.every(id => byId.get(id)?.status === 'done')).map(ticket => ticket.id);
   return { action: 'validate', status: p0.length ? 'failed' : 'passed', p0, p1: [], p2: [], tickets, readyFrontier: p0.length ? [] : readyFrontier };
 }

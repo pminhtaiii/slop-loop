@@ -24,7 +24,7 @@ Check with the user that these seams match their expectations before writing the
 
 3. Write `specs/<feature>/spec.md` using the template below. Keep research, data-model and contract notes optional: when a decision needs supporting detail, write or reuse the relevant note and link it from the owning section of the spec with a relative Markdown link. Keep decisions readable in the spec itself.
 
-4. Return the spec path, linked supporting notes and any unresolved decisions. Hand off to `/to-tickets` for a user-approved breakdown and the applicable two-reviewer planning gate. GitHub issues are optional mirrors only; tracker publication requires an explicit request and follows [issue tracker guidance](../../../docs/agents/issue-tracker.md).
+4. Return the spec path, linked supporting notes and any unresolved decisions. Hand off to `/to-tickets` for a user-approved breakdown and the applicable two-reviewer planning gate. Paired GitHub issue publication is mandatory after plan approval through `/to-tickets` step 6 and follows [issue tracker guidance](../../../docs/agents/issue-tracker.md).
 
 <spec-template>
 
