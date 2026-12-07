@@ -12,9 +12,9 @@ The agent-context helpers accept a ticket file as a task source. `build-spec` is
 
 **Blocked by:** 02, 03
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] `implement-spec` vendored with upstream metadata and the adaptations above, identical in both trees
-- [ ] The agent-context helpers take a ticket file as the assignment source, with tests, and existing `tasks.md` assignments keep working
-- [ ] A dry run on ticket 02's sample feature computes the frontier and produces correct worker and merger briefs
-- [ ] `build-spec` carries a legacy note pointing new features to `/implement-spec`
+- [x] `implement-spec` vendored with upstream metadata and the adaptations above, identical in both trees
+- [x] The agent-context helpers take a ticket file as the assignment source, with tests, and existing `tasks.md` assignments keep working
+- [x] A dry run on ticket 02's sample feature computes the frontier and produces correct worker and merger briefs
+- [x] `build-spec` carries a legacy note pointing new features to `/implement-spec`
