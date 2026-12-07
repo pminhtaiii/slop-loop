@@ -12,7 +12,7 @@ metadata:
 
 Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
 
-Repository files are the source of truth. Read [planning workflow](../../../context/planning.md) for applicable review gates and the feature's `contracts/decisions.md` for authorization. Features 001-009 retain their existing Spec Kit workflow. Tracker mirrors are optional and use [issue tracker guidance](../../../docs/agents/issue-tracker.md) and the five [canonical triage labels](../../../docs/agents/triage-labels.md).
+Repository files are the source of truth. Read [planning workflow](../../../context/planning.md) for applicable review gates and the feature's `contracts/decisions.md` for authorization. Features 001-009 retain their existing Spec Kit workflow. Every ticket file must be published as a paired GitHub issue using [issue tracker guidance](../../../docs/agents/issue-tracker.md) and the five [canonical triage labels](../../../docs/agents/triage-labels.md).
 
 ## Process
 
@@ -61,7 +61,7 @@ Iterate until the user approves the breakdown.
 
 ### 5. Write the repository tickets
 
-After the user approves the breakdown, write one file per ticket under `specs/<feature>/tickets/NN-<slug>.md`, numbered from `01` in dependency order (blockers first). Use the local template below. Give every blocking edge an exact ticket number from this folder; use `None (can start immediately)` for roots. Preserve existing ticket identities and statuses when revising an approved breakdown; report changed dependencies for reassessment.
+After the user approves the breakdown, write one file per ticket under `specs/<feature>/tickets/NN-<slug>.md`, numbered from `01` in dependency order (blockers first), then immediately publish through step 6. Use the local template below. Give every blocking edge an exact ticket number from this folder; use `None (can start immediately)` for roots. Preserve existing ticket identities and statuses when revising an approved breakdown; report changed dependencies for reassessment.
 
 The **Status** line in each ticket is the task-status ledger, with exactly four values:
 
@@ -74,19 +74,19 @@ Work the **frontier**: tickets whose blockers are all `done`. Recheck blocker st
 
 Return the spec path, ticket paths, blocking graph and current frontier. Check that every user story is covered by a ticket with testable acceptance criteria, and send the files through the applicable two-reviewer planning gate before implementation. Readiness records dependency state; `contracts/decisions.md` separately owns implementation authorization.
 
-### 6. Mirror to the tracker only when requested
+### 6. Publish to GitHub
 
-Read the tracker and triage guidance linked above. Publish in dependency order using the paired publisher:
+Immediately after ticket files are written or revised, run this mandatory publication command without another confirmation:
 
 ```powershell
-node scripts/agents/paired-issues.mjs publish --key <feature-ticket-stable-key> --title "<title>" --body-file <ticket.md> --label <canonical-label>
+node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <feature-stable-prefix>
 ```
 
-Reuse stable keys on retries and updates after inspecting existing paired markers/receipts. Resolve the driving human from `gh api user`; verify returned URLs, assignees and project membership, preserving existing project status. Use native blocking relationships, or body references when unavailable, and link children to an existing parent as the tracker guidance specifies. Keep local ticket numbers as the repository graph identities.
+Retain the same prefix on retries and updates; each ticket's stable key is `<feature-stable-prefix>-<NN>`. Inspect existing paired markers/receipts before selecting a prefix. The command publishes in dependency order through the paired publisher, adds missing native `blocked_by` edges on both repositories, and prints JSON with each key, ticket file, both issue URLs, label and blockers. A partial publication requires retry with the same prefix. Verify returned URLs, assignees and configured project membership, preserving existing project status. Link children to an existing parent as the tracker guidance specifies; keep parent issues unchanged and local ticket numbers as repository graph identities.
 
-Apply `ready-for-agent` only when all declared blockers are completed and the brief is otherwise agent-ready; leave that label off unfinished dependencies. `pending-dependencies`, `in-progress` and `done` are file statuses, never extra canonical triage labels. The five canonical labels remain `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`.
+The command applies `ready-for-agent` only when every blocker's file Status is `done`, or the ticket itself is `done` or `in-progress`. Otherwise it leaves no triage label, including `needs-triage`. File statuses remain the ledger; publication does not grant implementation authorization.
 
-Keep parent issues unchanged. Hand off each paired stable key and both URLs to the implementer. Verify every criterion before queuing the exact key, public PR and evidence through [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). Incomplete or dependency-blocked tickets remain open; a mirror or partial merge does not establish acceptance.
+Hand each worker its paired stable key and both issue URLs from the successful JSON summary. Publication is complete only when every ticket has both URLs and its native dependency edges. Verify every criterion before queuing the exact key, public PR and evidence through [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). Close a pair only through the completion helper after both resolving PRs merge and its evidence gates pass. Incomplete or dependency-blocked tickets remain open; publication or a partial merge does not establish acceptance.
 
 <local-ticket-template>
 

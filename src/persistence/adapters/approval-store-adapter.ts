@@ -27,6 +27,7 @@ import {
   checkResolvePreconditions,
   decisionDir,
   isSafeId,
+  loadDirectionTaskControl,
   makeFailure,
   initialControlMapping,
   initialControl,
@@ -37,7 +38,16 @@ import {
   taskDir,
   writeJsonAtomic,
 } from './approval-types.ts';
-import { committedEventId, directionReceiptId, directionResponse, requestCreatedResponse, requestEventId, requestReplacedResponse, resolutionResponse } from './approval-store-receipts.ts';
+import {
+  committedEventId,
+  directionReceiptId,
+  directionResponse,
+  requestCreatedResponse,
+  requestEventId,
+  requestReplacedResponse,
+  resolvePriorResolutionOutcome,
+  resolutionResponse,
+} from './approval-store-receipts.ts';
 import { appendEvent, appendEvents, readEvents } from './approval-events.ts';
 import { type ApprovalJournalControl, mutationTaskId, withApprovalJournal } from './approval-journal-control.ts';
 
@@ -198,29 +208,27 @@ export class DurableApprovalStore implements ApprovalStore {
     }
     const currentControl = currentControlRes.value;
 
-    const preErr = checkResolvePreconditions(currentControl, request, payload);
-    if (preErr) {
-      const outcome = preErr === 'missing-trusted-operator' ? 'denied' : 'conflict';
-      return makeFailure<HumanResolution>(request.taskId, currentControl.version, outcome, preErr, decisionId, request.requestVersion);
-    }
-
+    if (!payload.trustedOperator) return makeFailure<HumanResolution>(request.taskId, currentControl.version, 'denied', 'missing-trusted-operator', decisionId, request.requestVersion);
     const validResponse = validateHumanResolution(payload.trustedResponse, {
       expectedDecisionId: request.decisionId,
       expectedRequestVersion: request.requestVersion,
       trustedOperator: payload.trustedOperator,
     });
     if (!validResponse.ok) return makeFailure<HumanResolution>(request.taskId, currentControl.version, 'denied', 'invalid-resolution', decisionId);
-    const resolution = validResponse.value;
-
     const historyRes = this.readHistory(request.taskId);
     if (historyRes.safe.outcome !== 'ok' || !historyRes.value) {
       return makeFailure<HumanResolution>(request.taskId, currentControl.version, 'unavailable', 'history-unavailable', decisionId);
     }
 
-    const priorResolution = historyRes.value.resolutions.find(r => r.decisionId === resolution.decisionId);
-    // A replay must match the stored decision too: the response key comes from the operator, so a retry could otherwise rewrite control under the committed event's identity.
-    if (priorResolution !== undefined && (priorResolution.responseKey !== resolution.responseKey || priorResolution.decision !== resolution.decision)) {
-      return makeFailure<HumanResolution>(request.taskId, currentControl.version, 'conflict', 'decision-not-pending', decisionId);
+    const priorResolution = historyRes.value.resolutions.find(r => r.decisionId === validResponse.value.decisionId);
+    const replayCheck = resolvePriorResolutionOutcome(currentControl, request, payload, validResponse.value, priorResolution);
+    if (replayCheck.kind === 'done') return replayCheck.response;
+    const resolution = replayCheck.resolution;
+
+    const preErr = checkResolvePreconditions(currentControl, request, payload);
+    if (preErr) {
+      const outcome = preErr === 'missing-trusted-operator' ? 'denied' : 'conflict';
+      return makeFailure<HumanResolution>(request.taskId, currentControl.version, outcome, preErr, decisionId, request.requestVersion);
     }
 
     const nextMode = resolution.decision === 'approved' ? 'runnable' : 'rejected';
@@ -275,17 +283,9 @@ export class DurableApprovalStore implements ApprovalStore {
     const taskId = typeof rawDir?.['taskId'] === 'string' ? rawDir['taskId'] : '';
     if (!isSafeId(taskId)) return makeFailure<DeveloperDirection>('unknown', 1, 'denied', 'invalid-id');
 
-    const controlReadRes = this.readTaskControl(taskId);
-    let currentControl: ApprovalTaskControl;
-    if (controlReadRes.safe.outcome === 'ok' && controlReadRes.value) {
-      currentControl = controlReadRes.value;
-    } else if (controlReadRes.safe.safeReasonCode === 'control-not-found') {
-      const mapping = initialControlMapping(this.durableStore, taskId, undefined);
-      if (mapping === null) return makeFailure<DeveloperDirection>(taskId, 1, 'denied', 'invalid-stored-task');
-      currentControl = makeInitialControl(taskId, mapping);
-    } else {
-      return makeFailure<DeveloperDirection>(taskId, 1, controlReadRes.safe.outcome, controlReadRes.safe.safeReasonCode);
-    }
+    const loadedControl = loadDirectionTaskControl(this.storageDir, this.durableStore, taskId);
+    if (!loadedControl.ok) return loadedControl.failure;
+    const currentControl = loadedControl.control;
 
     const preErr = checkDirectionPreconditions(currentControl, payload);
     if (preErr) {

@@ -35,6 +35,7 @@ import { retainedPatchFor } from './real-tier-patch-gate.ts';
 import { applyAdmittedPatch } from './real-tier-patch-receiver.ts';
 import { realTierReviewerAdmission } from './real-tier-reviewer-admission.ts';
 import { realTierCompletionContext } from './real-tier-completion-context.ts';
+import { constrainedCommandAdmission, type ConstrainedCommandAdmission } from './real-tier-command-admission.ts';
 
 /** The one refusal an unbound producer makes: named, bounded, and with no effect. */
 export const TASK_UNBOUND = 'TASK_UNBOUND' as const;
@@ -203,6 +204,10 @@ export interface BoundCapabilities {
   readonly hostAuthority: UC03GraphPortsV02['hostAuthority'];
   readonly contextSource: UC03GraphPortsV02['contextSource'];
   readonly diff: RetainedDiff;
+  readonly constrainedCommandAdmission?: (
+    action: Parameters<typeof constrainedCommandAdmission>[3],
+    state: Parameters<typeof constrainedCommandAdmission>[4],
+  ) => Promise<ConstrainedCommandAdmission | undefined>;
 }
 
 /**
@@ -225,6 +230,7 @@ export async function buildBoundCapabilities(
     maxQueryLength: number;
     maxFileBytes: number;
     retainedRoot: string;
+    onExecutionStarted?: ((containerName: string) => void) | undefined;
   }>,
 ): Promise<BoundCapabilities> {
   const expectedTestFiles = resolveExpectedTestFiles(task);
@@ -280,8 +286,14 @@ export async function buildBoundCapabilities(
     unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(owners.statePort),
     attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(owners.statePort),
     patchRecoveryHandoff: createRefusingPatchRecoveryHandoff(),
+    ...(owners.inFlightTracker
+      ? {
+          onCommandInFlight: entry => owners.inFlightTracker?.registerCancellable({ ...entry, releasesWorkspaceLease: true }),
+        }
+      : {}),
+    ...(bounds.onExecutionStarted ? { onExecutionStarted: bounds.onExecutionStarted } : {}),
     patchReceiver: async admittedPatch => {
-      const result = await applyAdmittedPatch(filesystem, admittedPatch, bounds.maxFileBytes);
+      const result = await applyAdmittedPatch(filesystem, admittedPatch, bounds.maxFileBytes, { allowDeletion: true, allowRename: true });
       // The manager's canonical revision is what `repository-outcome.ts` re-checks; advance it here,
       // then the settled-patch hook re-copies the host tree into the volume under the writer lease.
       assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, result.newRevisionDigest);
@@ -337,5 +349,6 @@ export async function buildBoundCapabilities(
     hostAuthority,
     contextSource,
     diff,
+    constrainedCommandAdmission: (action, state) => constrainedCommandAdmission(task, assembly, owners, action, state),
   };
 }

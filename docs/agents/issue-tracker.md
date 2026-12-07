@@ -10,6 +10,7 @@ Retain the key for later updates and use the returned URLs; issue numbers differ
 
 ## Conventions
 
+- **Ticket-file features**: always run `node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <prefix>` after writing or revising tickets to publish every paired issue and native blocking edge.
 - **Create or update a paired issue**: use `paired-issues.mjs publish` above. For explicitly single-target work use `gh issue create --repo <owner/repository> --title "..." --body-file <file>`.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
 - **List issues**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
