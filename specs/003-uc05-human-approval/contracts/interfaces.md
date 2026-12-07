@@ -1,6 +1,6 @@
 # Interfaces and Execution Protocol: UC-05
 
-**Status**: Logical companion version `uc05-approval/0.1-draft` agreed through T001; see [decisions](decisions.md). T001–T018 and T023–T028 corrections supply validators, mocks, policy/service/control/binding, bounded history/presentation/CLI and canonical-consumer checks. Phase 7 is separately authorized on 2026-10-22 (Asia/Saigon). Canonical UC-03 0.1.0 remains unchanged; Phase 8 T019–T022 is separately authorized on 2026-10-22; T020–T022 retain external dependencies, and real adapters, production composition, durability and actual restart remain unverified.
+**Status**: Logical companion version `uc05-approval/0.1-draft` agreed through T001; see [decisions](decisions.md). At the historical Phase 7/T019 local checkpoint, T001–T018 and T023–T028 corrections supplied validators, mocks, policy/service/control/binding, bounded history/presentation/CLI and canonical-consumer checks with T020–T022 blocked on external dependencies. Phase 7 was separately authorized on 2026-10-22 (Asia/Saigon), canonical UC-03 0.1.0 remains unchanged, and Phase 8 T019–T022 was separately authorized on 2026-10-22. Current T020 real-tier composition (82 `real` vectors) is recorded in [tasks](../tasks.md) and [decisions](decisions.md); `T021` (actual process restart) and `T022` remain gated and unverified.
 
 ## Canonical ApprovalPort compatibility
 

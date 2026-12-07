@@ -107,6 +107,13 @@ export interface ExecuteCommandParams {
   readonly context?: RepositoryAdmissionContextV02 | undefined;
   readonly attempt?: AttemptReceiptV02 | undefined;
   readonly preInvokeBarrier?: (() => Promise<void> | void) | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
+}
+
+export interface ContainerExecutionOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly onStarted?: ((containerName: string) => void) | undefined;
 }
 
 export interface DockerLifecycleController {
@@ -120,8 +127,8 @@ export interface DockerLifecycleController {
   getWorkspaceViewVolumes?(workspaceId: string): readonly string[];
   getCanonicalSnapshot?(workspaceId: string): Promise<CanonicalRepositorySnapshot>;
   materializeView?(params: MaterializeViewParams): Promise<void>;
-  executeContainer?(plan: DockerContainerPlan): Promise<ContainerExecutionOutput>;
-  executePlan?(plan: DockerContainerPlan): Promise<ContainerExecutionOutput>;
+  executeContainer?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
+  executePlan?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
   cleanup?(): Promise<void> | void;
 }
 

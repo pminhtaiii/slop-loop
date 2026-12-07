@@ -1,5 +1,5 @@
 /** Real action requests and exact, host-held patch continuation; no executor or competing store. */
-import { computeCanonicalSha256, type ApplyPatchAction } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type ActionDecisionReceiptV02, type ApplyPatchAction } from '../contracts/foundation/uc03.ts';
 import { computeActionDecisionReceiptDigest, type ActionDecisionReceipt } from '../contracts/approvals/contracts.ts';
 import type { PolicyFactsV02 } from '../approvals/policy.ts';
 import type { UC03GraphConfig, UC03PatchAdmissionRequest, UC03PatchPending } from '../uc03/graph-types.ts';
@@ -147,7 +147,7 @@ export async function admitPatchDecision(
 }
 
 /** Canonical repository admission carries the existing v0.2 action decision body, without the companion schema tag. */
-export function repositoryActionDecision(receipt: ActionDecisionReceipt): Record<string, unknown> {
+export function repositoryActionDecision(receipt: ActionDecisionReceipt): ActionDecisionReceiptV02 {
   const body = {
     decisionId: receipt.decisionId,
     actionDigest: receipt.actionDigest,
