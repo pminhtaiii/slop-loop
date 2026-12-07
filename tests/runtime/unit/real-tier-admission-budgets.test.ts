@@ -40,6 +40,40 @@ import {
 // ---------------------------------------------------------------------------
 // 1. (4653752270) Coder admission: token fitting to remaining room
 // ---------------------------------------------------------------------------
+
+test('reviewer admission reports the executed exhausted cost refusal', async () => {
+  const state = makeTaskState('Review', tokenLedgersWith(1500).map(l => l.kind === 'cost' ? { ...l, consumed: l.limit } : l));
+  const f = await createFixture(state);
+  const reasons: string[] = [];
+  const admission = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+    task: TASK, state, diff: TEST_DIFF, evidence: [], reportRefusal: reason => reasons.push(reason),
+  });
+  assert.equal(admission, undefined);
+  assert.deepEqual(reasons, ['cost-budget-unavailable']);
+});
+
+for (const [scenario, expected] of [
+  ['tokens', 'token-budget-unavailable'],
+  ['iterations', 'reviewer-iteration-unavailable'],
+  ['state', 'task-state-invalid'],
+  ['plan', 'plan-not-approved'],
+  ['owner', 'owner-unavailable'],
+  ['generation', 'decision-generation-mismatch'],
+] as const)
+  test(`reviewer admission reports ${scenario} without claiming another budget cause`, async () => {
+    const state = makeTaskState(scenario === 'state' ? 'Patch' : 'Review', scenario === 'iterations' ? iterationLedgersWith(2) : tokenLedgersWith(scenario === 'tokens' ? 0 : 1500));
+    if (scenario === 'plan') Object.assign(state, { plan: null });
+    const f = await createFixture(state);
+    if (scenario === 'owner') await f.port.setTaskControl(TASK.taskId, 'paused', 'diagnostic-test');
+    if (scenario === 'generation') await f.stateStore.writeControl(TASK.taskId, { controlVersion: 3, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null,
+      activeAuthorityRef: { ...POLICY, decisionAuthorityGeneration: POLICY.decisionAuthorityGeneration + 1 }, activeClaimId: null });
+    const reasons: string[] = [];
+    const admission = await realTierReviewerAdmission(makeAssembly(), TASK, f.port, {
+      task: TASK, state, diff: TEST_DIFF, evidence: [], reportRefusal: reason => reasons.push(reason),
+    });
+    assert.equal(admission, undefined);
+    assert.deepEqual(reasons, [expected]);
+  });
 test('CR-4653752270: coder admission sizes token reservation from remaining room split between input and output and refuses when no positive split fits', async () => {
   const split = fitTokenReservation(1500, 1000, 1000);
   assert.ok(split);

@@ -25,11 +25,25 @@ import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { realTierApprovalProfile } from './real-tier-owners.ts';
 import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
+export type ReviewerAdmissionRefusal =
+  | 'task-state-invalid'
+  | 'plan-not-approved'
+  | 'owner-unavailable'
+  | 'decision-generation-mismatch'
+  | 'budget-state-unavailable'
+  | 'reviewer-iteration-unavailable'
+  | 'context-unavailable'
+  | 'token-budget-unavailable'
+  | 'cost-budget-unavailable'
+  | 'provider-admission-refused'
+  | 'owner-changed';
+
 export interface ReviewerAdmissionRequest {
   readonly task: BugTask;
   readonly state: TaskState;
   readonly diff: { readonly diff: string; readonly diffDigest: string; readonly changedFiles: readonly string[] };
   readonly evidence: readonly SourceEvidence[];
+  readonly reportRefusal?: (reason: ReviewerAdmissionRefusal) => void;
 }
 
 /** The plan-bound reviewer proposal a Review turn may make once its plan is approved and verified. */
@@ -48,8 +62,12 @@ async function resolveReviewerAdmission(
   assembly: RealTierAssembly,
   task: BugTask,
   port: DurableStatePortV02,
-  { state, diff, evidence }: ReviewerAdmissionRequest,
+  { state, diff, evidence, reportRefusal }: ReviewerAdmissionRequest,
 ): Promise<UC03ReviewerAdmission | undefined> {
+  const refuse = (reason: ReviewerAdmissionRefusal): undefined => {
+    reportRefusal?.(reason);
+    return undefined;
+  };
   const plan = state.plan;
   const decisionRef = plan?.decisionRef;
   const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
@@ -98,7 +116,7 @@ async function resolveReviewerAdmission(
   if (!fittedTokens) return undefined;
   const { maxInputTokens, maxOutputTokens, maxBillableTokens } = fittedTokens;
   const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
-  if (!(maxCostUsd > 0)) return undefined;
+  if (!(maxCostUsd > 0)) return refuse('cost-budget-unavailable');
   const providerRequestId = `reviewer-${randomUUID()}`;
   const providerRequest: ProviderRequest = {
     providerRequestId,
