@@ -10,10 +10,10 @@ A new session can read the status file to see whether the run is alive, waiting 
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Rule-matched prompts are answered and logged as agent decisions; unmatched prompts wait, with their text in the status file
-- [ ] The status file is rewritten atomically on every event, with a heartbeat at least every 30 seconds, and captures the exit code
-- [ ] A pending prompt can be answered by a separate command, which works after the original session is gone
-- [ ] Credentials reach only the child, through the environment; they never appear in arguments, the log or the status file
-- [ ] Tests use a fake campaign child, with no real provider
+- [x] Rule-matched prompts are answered and logged as agent decisions; unmatched prompts wait, with their text in the status file
+- [x] The status file is rewritten atomically on every event, with a heartbeat at least every 30 seconds, and captures the exit code
+- [x] A pending prompt can be answered by a separate command, which works after the original session is gone
+- [x] Credentials reach only the child, through the environment; they never appear in arguments, the log or the status file
+- [x] Tests use a fake campaign child, with no real provider
