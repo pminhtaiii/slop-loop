@@ -2,7 +2,7 @@
 
 Use this reference when auditing a new feature's `spec.md`, `tickets/NN-<slug>.md`, `contracts/decisions.md` and linked supporting notes. Features 001–009 retain `spec.md`, `plan.md`, `tasks.md` and contracts. Severity meanings and the two reviewer lanes are defined in [the planning workflow](../../context/planning.md); source snapshot rules are in [review snapshots](../../context/workflow.md#review-snapshots).
 
-New work follows `/to-spec` -> `/to-tickets` -> validator -> two independent review lanes -> plan-approved gate. The artifact table and legacy task-ledger rules live in the planning workflow.
+New work follows `/to-spec` -> `/to-tickets` -> validator -> two independent review lanes -> plan-approved gate -> mandatory `publish-tickets.mjs` publication. Rerun publication with the same stable prefix after every ticket Status change. The artifact table and legacy task-ledger rules live in the planning workflow.
 
 ## Keep the checks distinct
 

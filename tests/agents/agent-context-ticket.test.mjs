@@ -25,7 +25,7 @@ test('sample dry run computes frontier and supplies worker and candidate-bound m
   const current = await sample(t);
   const result = run(current, ['assignment', '--ticket', ticket]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Ready frontier: 01\n/);
+  assert.match(result.stdout, /Ready frontier: \["01"\]\n/);
   assert.match(result.stdout, /Ticket: 01\n/);
   assert.match(result.stdout, /tdd/);
   assert.match(result.stdout, /fresh implementer/);
@@ -60,7 +60,7 @@ test('ticket source tracks sibling completion, rejects invalid graphs and preser
   await writeFile(first, before.replace('ready-for-agent', 'done'));
   const ready = run(current, ['task', '--ticket', child]);
   assert.equal(ready.status, 0, ready.stderr);
-  assert.match(ready.stdout, /Ready frontier: 02\n/);
+  assert.match(ready.stdout, /Ready frontier: \["02"\]\n/);
   assert.match(ready.stdout, /Dependency ready: yes/);
   assert.equal(await readFile(first, 'utf8'), before.replace('ready-for-agent', 'done'), 'context generation is read-only');
   await writeFile(first, before.replace('ready-for-agent', 'invented'));
