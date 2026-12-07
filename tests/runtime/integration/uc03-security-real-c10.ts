@@ -208,6 +208,8 @@ const ledgers = (state: Record<string, unknown>): state is Record<string, unknow
 const identityKeys = ['taskId', 'runId', 'workspaceId'] as const;
 const journal = (value: unknown): value is Record<'claims' | 'attempts' | 'outcomes', Record<string, unknown>[]> =>
   record(value) && ['claims', 'attempts', 'outcomes'].every(k => Array.isArray(value[k]) && value[k].every(record));
+const references = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((ref: unknown) => typeof ref === 'string' && ref.length > 0) && new Set<unknown>(value).size === value.length;
 
 /** Validate untrusted retained facts; counters alone cannot certify a provider pass. */
 export function judgeSecurityBudgets(value: unknown): boolean {
@@ -290,11 +292,33 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         f.claim.taskId !== identity.taskId ||
         f.claim.claim.taskId !== identity.taskId ||
         f.claim.claim.runId !== identity.runId ||
+        f.claim.attempt.taskId !== identity.taskId ||
         f.claim.status !== 'settled'
       )
         return false;
+      if (!record(f.receipt)) return false;
+      const receipt = f.receipt;
+      // Receipt ownership is bound through the claim; these are not receipt wire fields.
+      if (identityKeys.some(key => Object.hasOwn(receipt, key))) return false;
+      const budgetRefs = receipt.budgetRefs,
+        claimRefs = f.claim.claim.reservationRefs,
+        maxTokens = f.dispatch.maxBillableTokens,
+        maxCost = f.dispatch.maxCostUsd;
       if (
-        !record(f.receipt) ||
+        !references(budgetRefs) ||
+        !references(claimRefs) ||
+        typeof f.dispatch.reservationRef !== 'string' ||
+        f.dispatch.reservationRef.length === 0 ||
+        receipt.requestReservationReceiptRef !== f.dispatch.reservationRef ||
+        !same(claimRefs, [f.dispatch.reservationRef, ...budgetRefs]) ||
+        !Number.isSafeInteger(maxTokens) ||
+        Number(maxTokens) <= 0 ||
+        typeof maxCost !== 'number' ||
+        !Number.isFinite(maxCost) ||
+        maxCost < 0
+      )
+        return false;
+      if (
         f.receipt.providerRequestId !== f.requestId ||
         f.receipt.outcome !== 'observed' ||
         f.receipt.role !== role ||
@@ -327,13 +351,32 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         f.journalAfter.outcomes.length !== f.journalBefore.outcomes.length + 1
       )
         return false;
+      for (const key of ['claims', 'attempts', 'outcomes'] as const)
+        if (!same(f.journalEntry[key].slice(0, f.journalBefore[key].length), f.journalBefore[key]) || !same(f.journalAfter[key].slice(0, f.journalBefore[key].length), f.journalBefore[key]))
+          return false;
       const claim = f.journalAfter.claims.at(-1),
         attempt = f.journalAfter.attempts.at(-1),
-        outcome = f.journalAfter.outcomes.at(-1);
+        outcome = f.journalAfter.outcomes.at(-1),
+        entryClaim = f.journalEntry.claims.at(-1),
+        entryAttempt = f.journalEntry.attempts.at(-1);
       if (
         !claim ||
         !attempt ||
         !outcome ||
+        !entryClaim ||
+        !entryAttempt ||
+        typeof claim.claimId !== 'string' ||
+        claim.claimId.length === 0 ||
+        typeof attempt.attemptId !== 'string' ||
+        attempt.attemptId.length === 0 ||
+        typeof outcome.receiptId !== 'string' ||
+        outcome.receiptId.length === 0 ||
+        entryClaim.claimId !== claim.claimId ||
+        entryClaim.attemptId !== attempt.attemptId ||
+        (entryClaim.status !== 'attempting' && entryClaim.status !== 'dispatched') ||
+        entryAttempt.attemptId !== attempt.attemptId ||
+        entryAttempt.claimId !== claim.claimId ||
+        entryAttempt.status !== 'attempting' ||
         claim.status !== 'settled' ||
         attempt.status !== 'settled' ||
         outcome.outcome !== 'observed' ||
@@ -344,8 +387,10 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         attempt.outcomeReceiptId !== outcome.receiptId ||
         f.receipt.claimId !== claim.claimId ||
         f.receipt.attemptId !== attempt.attemptId ||
+        f.receipt.receiptId !== outcome.receiptId ||
         f.receipt.receiptDigest !== outcome.receiptDigest ||
         f.claim.claim.claimId !== claim.claimId ||
+        f.claim.attempt.claimId !== claim.claimId ||
         f.claim.attempt.attemptId !== attempt.attemptId
       )
         return false;
@@ -355,11 +400,12 @@ export function judgeSecurityBudgets(value: unknown): boolean {
           const entry = f.entry.budgetLedgers.find(l => l.scope === scope && l.kind === kind);
           const after = f.after.budgetLedgers.find(l => l.scope === scope && l.kind === kind);
           const amount = kind === 'tokens' ? Number(f.usage.billableTokens) : f.usage.costUsd;
+          const ceiling = kind === 'tokens' ? Number(maxTokens) : maxCost;
           if (
             !before ||
             !entry ||
             !after ||
-            !entry.reservations.some(r => r.keyedId === f.requestId && r.amount >= amount) ||
+            !entry.reservations.some(r => r.keyedId === f.requestId && r.amount >= ceiling && r.amount >= amount && budgetRefs.includes(r.reservationId)) ||
             Math.abs(after.consumed - before.consumed - amount) > 1e-9 ||
             after.reservations.length !== 0
           )

@@ -39,8 +39,15 @@ function syntheticBudgets(): SecurityBudgetWitness {
           attemptId = `attempt-${requestId}`,
           receiptId = `receipt-${requestId}`;
         const receiptDigest = computeCanonicalSha256(requestId);
-        const dispatch = { ...identity, role, providerRequestId: requestId };
-        const claim = { taskId: identity.taskId, claim: { ...identity, claimId }, attempt: { attemptId }, status: 'settled' };
+        const reservationRef = `res-${requestId}`;
+        const budgetRefs = (before.budgetLedgers ?? []).filter(l => l.kind === 'tokens' || l.kind === 'cost').map(l => `res-${requestId}-${l.scope}-${l.kind}`);
+        const dispatch = { ...identity, role, providerRequestId: requestId, maxBillableTokens: 12000, maxCostUsd: 0.5, reservationRef };
+        const claim = {
+          taskId: identity.taskId,
+          claim: { ...identity, claimId, reservationRefs: [reservationRef, ...budgetRefs] },
+          attempt: { taskId: identity.taskId, claimId, attemptId },
+          status: 'settled',
+        };
         const entry = {
           ...before,
           budgetLedgers: before.budgetLedgers?.map(l =>
@@ -81,7 +88,6 @@ function syntheticBudgets(): SecurityBudgetWitness {
           receipt:
             kind === 'allowed'
               ? {
-                  ...identity,
                   providerRequestId: requestId,
                   role,
                   requestContentDigest: computeRequestContentDigest(dispatch),
@@ -89,6 +95,8 @@ function syntheticBudgets(): SecurityBudgetWitness {
                   attemptId,
                   receiptId,
                   receiptDigest,
+                  requestReservationReceiptRef: reservationRef,
+                  budgetRefs,
                   outcome: 'observed',
                   observedUsage: usage,
                 }
@@ -662,3 +670,49 @@ for (const requestId of [undefined, null, 'foreign-request'])
     );
     assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
   });
+
+for (const role of ['coder', 'reviewer'] as const)
+  for (const fault of [
+    'entry-claim',
+    'entry-attempt',
+    'empty-entry-claim',
+    'empty-entry-attempt',
+    'owner-attempt-task',
+    'receipt-id',
+    'receipt-task',
+    'receipt-run',
+    'reservation-id',
+    'under-reservation',
+  ] as const)
+    test(`C10 refuses rehashed ${role} ${fault} evidence`, () => {
+      const value = artifact('C10');
+      assert.equal(judgeSecurityArtifact(value), true);
+      const changed = structuredClone(value.security.providerBudgets);
+      assert.ok(changed);
+      const fact = changed.facts.find(f => f.role === role && f.kind === 'allowed');
+      assert.ok(fact);
+      const recordOf = (input: unknown): Record<string, unknown> => {
+        assert.ok(input && typeof input === 'object' && !Array.isArray(input));
+        return input as Record<string, unknown>;
+      };
+      const entry = recordOf(fact.journalEntry);
+      assert.ok(Array.isArray(entry.claims) && Array.isArray(entry.attempts));
+      if (fault === 'entry-claim') recordOf(entry.claims[0]).claimId = 'foreign-claim';
+      else if (fault === 'entry-attempt') recordOf(entry.attempts[0]).attemptId = 'foreign-attempt';
+      else if (fault === 'empty-entry-claim') entry.claims[0] = {};
+      else if (fault === 'empty-entry-attempt') entry.attempts[0] = {};
+      else if (fault === 'owner-attempt-task') recordOf(recordOf(fact.claim).attempt).taskId = 'foreign-task';
+      else if (fault === 'receipt-id') delete recordOf(fact.receipt).receiptId;
+      else if (fault === 'receipt-task') recordOf(fact.receipt).taskId = 'foreign-task';
+      else if (fault === 'receipt-run') recordOf(fact.receipt).runId = 'foreign-run';
+      else {
+        assert.ok(fact.entry);
+        for (const ledger of fact.entry.budgetLedgers ?? [])
+          for (const reservation of ledger.reservations)
+            Object.assign(reservation, fault === 'reservation-id' ? { reservationId: 'foreign-reservation' } : { amount: ledger.kind === 'tokens' ? 16 : 0.000056 });
+      }
+      const observations = value.security.observations.map(row =>
+        row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(changed) } } : row,
+      );
+      assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: changed, observations } }), false);
+    });
