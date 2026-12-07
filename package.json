@@ -24,7 +24,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:runtime": "node scripts/ci/run-runtime-tests.mjs"
+    "test:runtime": "node scripts/ci/run-runtime-tests.mjs",
+    "ui": "node --experimental-strip-types src/cli/workspace-ui.ts --standalone --port 4173"
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
