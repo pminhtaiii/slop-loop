@@ -158,9 +158,8 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       profile: peerProfile,
       provenance: 'real',
     });
-    // Foreign decision / untrusted operator is denied without side effects:
     // 1. Direct durable-store replay from a foreign operator channel hits `denied/foreign-operator`,
-    //    and untrusted provenance hits `denied/missing-trusted-operator`.
+    //    and untrusted provenance hits `denied/invalid-resolution`.
     const foreignResponse = {
       schemaVersion: 'uc05-approval/0.1-draft',
       decisionId: pending.decisionId,
@@ -198,7 +197,7 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
     const mockOperatorReplay = foreignStore.resolvePending({
       expectedControlVersion: view.control.version,
       expectedRequestVersion: view.presentation.requestVersion,
-      trustedOperator: { actorId: 'foreign-actor', channelRef: 'foreign-channel', provenance: 'mock' } as unknown as TrustedOperatorIdentity,
+      trustedOperator: { actorId: 'foreign-actor', channelRef: 'foreign-channel', provenance: 'mock' },
       trustedResponse: foreignResponse,
       event: foreignEvent,
     });

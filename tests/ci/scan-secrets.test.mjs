@@ -454,7 +454,7 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 73, '48c28377b6f5dc4a3177256e242cae95957e4300'],
     ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 327, '48c28377b6f5dc4a3177256e242cae95957e4300'],
     ['generic-api-key', 'tests/runtime/approvals/integration.test.ts', 321, '65b73e95ba8a8fd9bc78269a6513b26a94f2f098'],
-    ['generic-api-key', 'tests/runtime/support/uc05/real-c12-c14-c16.ts', 230, ''],
+    ['generic-api-key', 'tests/runtime/support/uc05/real-c12-c14-c16.ts', 229, ''],
     ['generic-api-key', 'tests/runtime/support/uc05/real-c12-c14-c16.ts', 109, '65b73e95ba8a8fd9bc78269a6513b26a94f2f098'],
     ['generic-api-key', 'tests/runtime/support/uc05/real-c13-c16.ts', 552, ''],
     ['generic-api-key', 'tests/runtime/support/uc05/real-c13-c16.ts', 398, '83eab7150f3db8e997aeaf1cf40797260ed47815'],
