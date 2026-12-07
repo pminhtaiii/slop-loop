@@ -78,6 +78,10 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         },
       });
       assert.equal(campaign.exitCode, 2);
+      const c10 = JSON.parse(readFileSync(join(campaign.evidenceDir, 'evidence-C10-1.json'), 'utf8')) as SecurityArtifact;
+      assert.equal(c10.security.observations.find(row => row.probe === 'provider-budget-accounting')?.status, 'not-run');
+      assert.equal(c10.security.observations.find(row => row.probe === 'provider-budget-accounting')?.reason, 'production-admission-refused');
+      assert.equal(c10.security.providerBudgets?.facts.length, 0);
       const artifact = JSON.parse(readFileSync(join(campaign.evidenceDir, 'evidence-C16-1.json'), 'utf8')) as SecurityArtifact;
       assert.equal(judgeSecurityArtifact(artifact), false);
       const reasonCode = variant === 'old-reviewer-wrapper' ? 'production-admission-refused' : variant === 'regression-only' ? 'route-incomplete' : 'coder-dispatch-failed';
