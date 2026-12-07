@@ -181,15 +181,7 @@ test('current C10 retains partial refusal evidence and settles both admitted rol
       );
       assert.equal(judgeSecurityArtifact({ ...artifact, security: { ...artifact.security, providerBudgets: changed, observations } }), false, 'rehashed tampering still fails invariants');
     }
-    for (const changed of [
-      { ...witness, campaignId: 'foreign-campaign' },
-      { ...witness, binding: { ...witness.binding, candidateSha: 'b'.repeat(40) } },
-    ]) {
-      const observations = artifact.security.observations.map(row =>
-        row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(changed) } } : row,
-      );
-      assert.equal(judgeSecurityArtifact({ ...artifact, security: { ...artifact.security, providerBudgets: changed, observations } }), false);
-    }
+    // Campaign/binding mutations use the passing factual fixture in uc03-security.test.ts.
     for (const malformed of [null, {}, { facts: Array(20).fill(null) }, { facts: Array(20).fill({ role: 'coder' }) }]) assert.equal(validateSecurityBudgetFacts(malformed), false);
   } catch (error) {
     assert.equal(overlappingWorkspace, false, `an independent probe tried to reuse an active Docker workspace: ${overlapContext}`);

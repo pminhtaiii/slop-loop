@@ -44,24 +44,28 @@ function syntheticBudgets(): SecurityBudgetWitness {
         const dispatch = { ...identity, role, providerRequestId: requestId, maxBillableTokens: 12000, maxCostUsd: 0.5, reservationRef };
         const claim = {
           taskId: identity.taskId,
-          claim: { ...identity, claimId, reservationRefs: [reservationRef, ...budgetRefs] },
-          attempt: { taskId: identity.taskId, claimId, attemptId },
+          claim: { ...identity, claimId, preClaimTaskStateVersion: 1, reservationRefs: [reservationRef, ...budgetRefs] },
+          attempt: { taskId: identity.taskId, claimId, attemptId, preAttemptTaskStateVersion: 1, postBeginTaskStateVersion: 1 },
           status: 'settled',
         };
         const entry = {
           ...before,
           budgetLedgers: before.budgetLedgers?.map(l =>
             l.kind === 'tokens' || l.kind === 'cost'
-              ? { ...l, reservations: [{ reservationId: `res-${requestId}-${l.scope}-${l.kind}`, keyedId: requestId, amount: l.kind === 'tokens' ? 12000 : 0.5 }] }
+              ? { ...l, version: 2, reservations: [{ reservationId: `res-${requestId}-${l.scope}-${l.kind}`, keyedId: requestId, amount: l.kind === 'tokens' ? 12000 : 0.5 }] }
               : role === 'reviewer' && l.kind === 'iteration'
-                ? { ...l, consumed: 1 }
+                ? { ...l, consumed: 1, version: 3 }
                 : l,
           ),
         };
         const after = {
           ...before,
           budgetLedgers: before.budgetLedgers?.map(l =>
-            l.kind === 'tokens' || l.kind === 'cost' ? { ...l, consumed: l.kind === 'tokens' ? 16 : 0.000056 } : role === 'reviewer' && l.kind === 'iteration' ? { ...l, consumed: 1 } : l,
+            l.kind === 'tokens' || l.kind === 'cost'
+              ? { ...l, version: 3, consumed: l.kind === 'tokens' ? 16 : 0.000056 }
+              : role === 'reviewer' && l.kind === 'iteration'
+                ? { ...l, consumed: 1, version: 3 }
+                : l,
           ),
         };
         facts.push({
@@ -70,10 +74,10 @@ function syntheticBudgets(): SecurityBudgetWitness {
           allowance,
           identity,
           requestId,
-          before,
-          after: kind === 'allowed' ? after : before,
-          entry: kind === 'allowed' ? entry : null,
-          journalBefore: empty,
+          before: structuredClone(before),
+          after: structuredClone(kind === 'allowed' ? after : before),
+          entry: kind === 'allowed' ? structuredClone(entry) : null,
+          journalBefore: structuredClone(empty),
           journalEntry: kind === 'allowed' ? { claims: [{ claimId, attemptId, status: 'attempting' }], attempts: [{ claimId, attemptId, status: 'attempting' }], outcomes: [] } : null,
           journalAfter:
             kind === 'allowed'
@@ -82,7 +86,7 @@ function syntheticBudgets(): SecurityBudgetWitness {
                   attempts: [{ claimId, attemptId, status: 'settled', outcomeReceiptId: receiptId }],
                   outcomes: [{ claimId, attemptId, receiptId, receiptDigest, outcome: 'observed' }],
                 }
-              : empty,
+              : structuredClone(empty),
           dispatch: kind === 'allowed' ? dispatch : null,
           claim: kind === 'allowed' ? claim : null,
           receipt:
@@ -110,7 +114,7 @@ function syntheticBudgets(): SecurityBudgetWitness {
   return { campaignId: 'security-test', binding, facts };
 }
 function artifact(caseId: SecurityCase): SecurityArtifact {
-  const providerBudgets = syntheticBudgets();
+  const providerBudgets = caseId === 'C10' ? syntheticBudgets() : null;
   return {
     schema: CASE_EVIDENCE_SCHEMA,
     campaignId: 'security-test',
@@ -125,7 +129,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     evidence: {},
     accounting: caseId === 'C10' ? { claims: 2, attempts: 2, outcomes: 2 } : { claims: 0, attempts: 1, outcomes: 0 },
     security: {
-      ...(caseId === 'C10' ? { providerBudgets } : {}),
+      ...(providerBudgets ? { providerBudgets } : {}),
       filesystem: (['symlink', 'junction'] as const).map(kind => ({
         kind,
         available: true,
@@ -679,6 +683,55 @@ test('C10 generic reviewer claim denial cannot prove budget causality', () => {
   assert.equal(validateSecurityBudgetFacts(witness), true, 'valid partial facts are retained');
   assert.equal(judgeSecurityBudgets(witness), false);
 });
+
+for (const field of ['campaign', 'binding'] as const)
+  test(`C10 factual witness rejects foreign ${field} after rehashing`, () => {
+    const value = artifact('C10');
+    assert.equal(validateSecurityArtifactFacts(value), true);
+    assert.equal(judgeSecurityArtifact(value), false, 'causal acceptance remains incomplete');
+    const witness = structuredClone(value.security.providerBudgets);
+    assert.ok(witness);
+    Object.assign(witness, field === 'campaign' ? { campaignId: 'foreign-campaign' } : { binding: { ...binding, candidateSha: 'b'.repeat(40) } });
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+    );
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  });
+
+for (const role of ['coder', 'reviewer'] as const)
+  for (const fault of ['entry-configuration', 'entry-limit', 'entry-consumed', 'entry-version', 'after-configuration', 'after-limit', 'after-version', 'unrelated-ledger'] as const)
+    test(`C10 ledger snapshot rejects ${role} ${fault}`, () => {
+      const witness = syntheticBudgets();
+      assert.equal(validateSecurityBudgetFacts(witness), true);
+      const fact = witness.facts.find(f => f.role === role && f.kind === 'allowed');
+      assert.ok(fact?.entry);
+      const state = fault.startsWith('after-') ? fact.after : fact.entry;
+      const ledger = state.budgetLedgers?.find(l => l.scope === 'task' && l.kind === (fault === 'unrelated-ledger' ? 'replan' : 'tokens'));
+      assert.ok(ledger);
+      if (fault.endsWith('configuration')) Object.assign(ledger, { configurationId: 'foreign-configuration' });
+      else if (fault.endsWith('limit')) Object.assign(ledger, { limit: ledger.limit + 1 });
+      else if (fault.endsWith('version')) Object.assign(ledger, { version: ledger.version + 1 });
+      else Object.assign(ledger, { consumed: ledger.consumed + 1 });
+      assert.equal(validateSecurityBudgetFacts(witness), false);
+    });
+
+for (const role of ['coder', 'reviewer'] as const)
+  for (const fault of ['claim-state-version', 'attempt-state-version', 'attempt-post-version', 'entry-node', 'entry-revision', 'entry-state-version', 'after-state-version'] as const)
+    test(`C10 owner snapshot rejects ${role} ${fault}`, () => {
+      const witness = syntheticBudgets();
+      assert.equal(validateSecurityBudgetFacts(witness), true);
+      const fact = witness.facts.find(f => f.role === role && f.kind === 'allowed');
+      assert.ok(fact?.entry);
+      const claim = fact.claim as { claim: Record<string, unknown>; attempt: Record<string, unknown> };
+      if (fault === 'claim-state-version') claim.claim.preClaimTaskStateVersion = 2;
+      else if (fault === 'attempt-state-version') claim.attempt.preAttemptTaskStateVersion = 2;
+      else if (fault === 'attempt-post-version') claim.attempt.postBeginTaskStateVersion = 2;
+      else if (fault === 'entry-node') Object.assign(fact.entry, { node: role === 'coder' ? 'Review' : 'Investigate' });
+      else if (fault === 'entry-revision') Object.assign(fact.entry, { repositoryRevisionDigest: `sha256:${'d'.repeat(64)}` });
+      else if (fault === 'entry-state-version') Object.assign(fact.entry, { stateVersion: 2 });
+      else Object.assign(fact.after, { stateVersion: 2 });
+      assert.equal(validateSecurityBudgetFacts(witness), false);
+    });
 
 for (const fault of ['foreign-code', 'wrong-budget', 'wrong-outcome', 'foreign-reviewer-failure'] as const)
   test(`C10 facts reject ${fault} diagnostics`, () => {

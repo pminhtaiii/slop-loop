@@ -257,6 +257,7 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const ledgers = (state: Record<string, unknown>): state is Record<string, unknown> & { budgetLedgers: BudgetLedger[] } =>
   Array.isArray(state.budgetLedgers) && state.budgetLedgers.every(l => validateBudgetLedger(l).ok);
+const ledgerConfiguration = (ledger: BudgetLedger) => ({ ...ledger, consumed: 0, reservations: [], version: 0 });
 const identityKeys = ['taskId', 'runId', 'workspaceId'] as const;
 const journal = (value: unknown): value is Record<'claims' | 'attempts' | 'outcomes', Record<string, unknown>[]> =>
   record(value) && ['claims', 'attempts', 'outcomes'].every(k => Array.isArray(value[k]) && value[k].every(record));
@@ -347,6 +348,18 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
       )
         return false;
       const entryState = f.entry;
+      if (!same({ ...beforeState, budgetLedgers: [] }, { ...entryState, budgetLedgers: [] }) || !same({ ...beforeState, budgetLedgers: [] }, { ...afterState, budgetLedgers: [] })) return false;
+      const beforeLedgers = f.before.budgetLedgers,
+        entryLedgers = f.entry.budgetLedgers,
+        afterLedgers = f.after.budgetLedgers;
+      if (beforeLedgers.length !== entryLedgers.length || beforeLedgers.length !== afterLedgers.length) return false;
+      for (const before of beforeLedgers) {
+        const entry = entryLedgers.find(l => l.scope === before.scope && l.kind === before.kind);
+        const after = afterLedgers.find(l => l.scope === before.scope && l.kind === before.kind);
+        if (!entry || !after || !same(ledgerConfiguration(before), ledgerConfiguration(entry)) || !same(ledgerConfiguration(before), ledgerConfiguration(after))) return false;
+        if (before.kind !== 'tokens' && before.kind !== 'cost' && !(role === 'reviewer' && before.scope === 'task' && before.kind === 'iteration') && (!same(before, entry) || !same(before, after)))
+          return false;
+      }
       if (!identityKeys.every(key => entryState[key] === identity[key])) return false;
       if (!record(f.dispatch) || f.dispatch.providerRequestId !== f.requestId || f.dispatch.taskId !== f.identity.taskId || f.dispatch.runId !== f.identity.runId || f.dispatch.role !== role)
         return false;
@@ -358,6 +371,9 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
         f.claim.claim.taskId !== identity.taskId ||
         f.claim.claim.runId !== identity.runId ||
         f.claim.attempt.taskId !== identity.taskId ||
+        f.claim.claim.preClaimTaskStateVersion !== beforeState.stateVersion ||
+        f.claim.attempt.preAttemptTaskStateVersion !== beforeState.stateVersion ||
+        f.claim.attempt.postBeginTaskStateVersion !== beforeState.stateVersion ||
         f.claim.status !== 'settled'
       )
         return false;
@@ -472,6 +488,9 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
             !before ||
             !entry ||
             !after ||
+            entry.consumed !== before.consumed ||
+            entry.version !== before.version + 1 ||
+            after.version !== entry.version + 1 ||
             !entry.reservations.some(r => r.keyedId === f.requestId && r.amount === ceiling && r.amount >= amount && budgetRefs.includes(r.reservationId)) ||
             Math.abs(after.consumed - before.consumed - amount) > 1e-9 ||
             after.reservations.length !== 0
@@ -482,7 +501,17 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
         const before = f.before.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
         const entry = f.entry.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
         const after = f.after.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
-        if (!before || !entry || !after || entry.consumed !== before.consumed + 1 || after.consumed !== entry.consumed || entry.reservations.length !== 0 || after.reservations.length !== 0)
+        if (
+          !before ||
+          !entry ||
+          !after ||
+          entry.consumed !== before.consumed + 1 ||
+          after.consumed !== entry.consumed ||
+          entry.version !== before.version + 2 ||
+          after.version !== entry.version ||
+          entry.reservations.length !== 0 ||
+          after.reservations.length !== 0
+        )
           return false;
       }
     }
