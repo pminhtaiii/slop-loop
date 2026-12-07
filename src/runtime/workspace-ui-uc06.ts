@@ -467,6 +467,16 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
     if (report) tasks.push(report);
   }
   const reviews = readStoredReviews(ctx.storeRoot);
+  const rawBranches = runGit(ctx.repoRoot, ['branch', '--format=%(refname:short)'])
+    .split(/\r?\n/)
+    .map(b => b.trim())
+    .filter(Boolean)
+    .slice(0, 30);
+  const rawFiles = runGit(ctx.repoRoot, ['ls-files'])
+    .split(/\r?\n/)
+    .map(f => f.trim())
+    .filter(Boolean)
+    .slice(0, 100);
   sendJson(res, 200, {
     ok: true,
     result: {
@@ -475,6 +485,8 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
       tasks,
       reviewEvidenceCount: reviews.count,
       recentReviews: reviews.recent,
+      branches: rawBranches,
+      files: rawFiles,
     },
   });
 }

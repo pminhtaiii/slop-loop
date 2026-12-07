@@ -234,7 +234,17 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     if (mModel) mModel.textContent = (active && active.model) || state.modelName || "Controlled";
     if (mTokens) mTokens.textContent = String(totalTokens);
     if (mCost) mCost.textContent = "$" + totalCost.toFixed(5);
-    if (mLatency) mLatency.textContent = total ? "< 2.0s" : "—";
+    var durations = state.runs
+      .map(function (r) { return typeof r._latencyMs === "number" ? r._latencyMs : (r.usage && typeof r.usage.durationMs === "number" ? r.usage.durationMs : null); })
+      .filter(function (v) { return v !== null; })
+      .sort(function (a, b) { return a - b; });
+    var p95Text = "—";
+    if (durations.length) {
+      var idx = Math.min(durations.length - 1, Math.floor(durations.length * 0.95));
+      var ms = durations[idx];
+      p95Text = ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : ms + "ms";
+    }
+    if (mLatency) mLatency.textContent = p95Text;
     if (mApprovals) mApprovals.textContent = String(blocked);
 
     var baseSel = byId("cmp-base");

@@ -64,8 +64,8 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     bugOptionsOpen: false,
     atMenuOpen: false,
     repoSearch: "",
-    branches: ["workspace", "main", "development"],
-    workspaceFiles: ["src/auth.py", "src/parser.py", "src/worker.py", "tests/test_auth.py", "tests/test_parser.py", "pyproject.toml"],
+    branches: [],
+    workspaceFiles: [],
     checkSetIds: [],
     catalog: [],
     runs: [],
@@ -251,6 +251,19 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     return status === "completed" || status === "failed" || status === "incomplete" || status === "implemented-unverified";
   }
 
+  function applyWorkspaceMeta(info) {
+    if (!info || typeof info !== "object") return;
+    if (Array.isArray(info.branches) && info.branches.length) {
+      state.branches = info.branches;
+      if (state.branches.indexOf(state.selectedBranch) === -1) {
+        state.selectedBranch = state.branches[0];
+      }
+    }
+    if (Array.isArray(info.files) && info.files.length) {
+      state.workspaceFiles = info.files;
+    }
+  }
+
   async function loadCatalog() {
     try {
       var res = await api("GET", "/api/catalog");
@@ -268,11 +281,16 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
           state.activeId = saved.activeId || saved.ids[0] || null;
         }
       } catch (_) {}
+      api("GET", "/api/uc04/status").then(function (ucInfo) {
+        applyWorkspaceMeta(ucInfo);
+        renderAll();
+      }).catch(function () {});
       renderAll();
       if (state.activeId) await refreshActive();
     } catch (err) {
       try {
-        await api("GET", "/api/uc04/status");
+        var ucRes = await api("GET", "/api/uc04/status");
+        applyWorkspaceMeta(ucRes);
         state.error = null;
         setStatus("Ready", "ok");
       } catch (_) {
@@ -294,6 +312,12 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
         } catch (_) {}
       }
       upsertRun(detail);
+      if (isTerminal(detail.status)) {
+        var cur = activeRun();
+        if (cur && cur._startedAtMs && !cur._latencyMs) {
+          cur._latencyMs = Math.max(1, Date.now() - cur._startedAtMs);
+        }
+      }
       setStatus(detail.status === "completed" ? "Completed" : "Connected", "ok");
       renderAll();
       if (!isTerminal(detail.status)) schedulePoll();
@@ -320,6 +344,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
         source: source
       });
       var exp = created.experiment || created;
+      exp._startedAtMs = Date.now();
       if (label) exp._sourceLabel = label;
       upsertRun(exp);
       state.activeId = runIdOf(exp);
@@ -427,9 +452,10 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     try {
       var trimmed = (promptText || "").trim();
       var looksLikeDiff = trimmed.indexOf("diff --git ") === 0 || (trimmed.indexOf("--- ") !== -1 && trimmed.indexOf("+++ ") !== -1 && trimmed.indexOf("@@ ") !== -1);
+      var chosenRange = (gitRange || "").trim() || (state.selectedBranch && state.selectedBranch !== "workspace" ? state.selectedBranch : undefined);
       var payload = looksLikeDiff
         ? { diff: trimmed }
-        : { criteria: trimmed || undefined, gitRange: (gitRange || "").trim() || undefined };
+        : { criteria: trimmed || undefined, gitRange: chosenRange };
       var res = await api("POST", "/api/uc06/review", payload);
       if (reqSeq !== state.reviewSeq) return;
       state.reviewResult = res;

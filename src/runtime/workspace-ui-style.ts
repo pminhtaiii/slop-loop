@@ -268,6 +268,7 @@ body.has-bg .composer {
 [data-theme="paper"] body.has-bg .hero,
 [data-theme="paper"] body.has-bg .composer,
 [data-theme="paper"] body.has-bg .sidebar,
+[data-theme="paper"] body.has-bg .right-pane,
 [data-theme="paper"] body.has-bg .topbar,
 [data-theme="paper"] body.has-bg .msg {
   background: rgba(255, 255, 255, 0.82);
