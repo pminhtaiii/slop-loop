@@ -62,6 +62,7 @@ export function workflowSummary(record) {
     url: record.url,
     submission: record.submission,
     size: record.size,
+    reviewPolicy: record.reviewPolicy ?? null,
     reason: record.reason ?? record.observation?.reason,
     publicationMode: record.publicationMode ?? 'full',
     publicationReason: record.publicationReason,
