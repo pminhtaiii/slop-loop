@@ -27,7 +27,8 @@ async function fixture(t) {
   );
   const updates = [{ file: 'context/architecture.md', sha256: hash(source), edits: [{ oldText: 'Planned runtime.', newText: 'Implemented boundary; verification remains incomplete.' }] }];
   const plan = join(root, 'updates.json');
-  const run = (apply = false) => spawnSync(process.execPath, [fileURLToPath(cli), '--root', root, '--updates', plan, ...(apply ? ['--apply'] : [])], { encoding: 'utf8', windowsHide: true });
+  const run = (apply = false, env = process.env) =>
+    spawnSync(process.execPath, [fileURLToPath(cli), '--root', root, '--updates', plan, ...(apply ? ['--apply'] : [])], { encoding: 'utf8', windowsHide: true, env });
   return { root, source, updates, run, save: () => writeFile(plan, JSON.stringify({ updates })) };
 }
 
@@ -111,4 +112,15 @@ test('an empty update plan validates context and an existing updater lock is ret
   assert.equal(busy.status, 1);
   assert.match(busy.stderr, /busy/);
   assert.equal(await readFile(lock, 'utf8'), 'another writer');
+});
+
+test('context check timeout is overridable and restores timed-out edits', async t => {
+  const f = await fixture(t);
+  await f.save();
+  const result = f.run(true, { ...process.env, UPDATE_CONTEXT_CHECK_TIMEOUT_MS: '1' });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /ETIMEDOUT/);
+  assert.equal(await readFile(join(f.root, 'context/architecture.md'), 'utf8'), f.source);
+  const retry = f.run(true, { ...process.env, UPDATE_CONTEXT_CHECK_TIMEOUT_MS: '120000' });
+  assert.equal(retry.status, 0, retry.stderr);
 });

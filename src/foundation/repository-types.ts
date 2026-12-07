@@ -209,6 +209,10 @@ export interface ControlledRepositoryToolsOptions {
   readonly onSettledPatch?: ((revision: string) => Promise<void>) | undefined;
   readonly attemptStartRecoveryHandoff?: RepositoryAttemptStartRecoveryHandoffV02 | undefined;
   readonly unattemptedClaimClosureHandoff?: UnattemptedClaimClosureHandoffV02 | undefined;
+  readonly onCommandInFlight?:
+    | ((entry: { readonly taskId: string; readonly claimId: string; readonly attemptId: string; readonly cancel: () => 'cancelled' | 'completed' | 'uncertain' }) => (() => void) | undefined)
+    | undefined;
+  readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
   /** Absent means `inspectDiff` stays fail-closed: no baseline, no measurement. */
   readonly repositoryDiff?: RepositoryDiffSourceOptions | undefined;
   readonly neutralStub?: boolean | undefined;

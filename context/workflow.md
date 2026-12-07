@@ -1,22 +1,27 @@
 # Contributor Workflow
 
-`spec.md`, `plan.md` and `tasks.md` define approved Spec Kit scope. For authorized helper, documentation or maintenance work without a feature, follow the user's scope without inventing task IDs or planning artifacts. This contributor workflow is separate from the [product runtime](architecture.md).
+For new features, `spec.md`, `contracts/decisions.md` and `tickets/` define scope and authorization; ticket-file status is the task-status ledger. Features 001-009 retain Spec Kit with `spec.md`, `plan.md`, `tasks.md` and their decision records. For authorized helper, documentation or maintenance work without a feature, follow the user's scope without inventing task IDs or planning artifacts. This contributor workflow is separate from the [product runtime](architecture.md).
 
 ## Input readiness
 
-Before new edits, follow-up edits or new worker registration, run the [contributor preparation report](../docs/agents/orchestration-tools.md#contributor-preparation). It composes preflight freshness and dirty-path checks with live PR lifecycle status; resolve its blocked or next-branch result before assigning work. Follow [the PR workflow](../docs/agents/pr-workflow.md#branch-and-size) for blocked reports; preserve existing work. For a selected use case, run node scripts/agents/agent-context.mjs assignment --uc UC-03 with its canonical ID, then confirm the reported owner, prerequisites, and approved artifacts. NEEDS_PLANNING and REVIEW_REQUIRED are not implementation authorization. Before implementation, confirm the selected feature has spec.md, plan.md, and tasks.md. Run planning only when the user requests it or a concrete approved-contract gap blocks safe implementation, and target that gap; do not rerun planning for already-approved work. tasks.md is the only task-status ledger.
+Before new edits, follow-up edits or new worker registration, run the [contributor preparation report](../docs/agents/orchestration-tools.md#contributor-preparation). It composes preflight freshness and dirty-path checks with live PR lifecycle status; resolve its blocked or next-branch result before assigning work. Follow [the PR workflow](../docs/agents/pr-workflow.md#branch-and-size) for blocked reports; preserve existing work. For a selected use case, run node scripts/agents/agent-context.mjs assignment --uc UC-03 with its canonical ID, then confirm the reported owner, prerequisites, and approved artifacts. NEEDS_PLANNING and REVIEW_REQUIRED are not implementation authorization. Before implementation, read the selected feature's `spec.md`, `contracts/decisions.md` and ticket files; for features 001-009, read `plan.md` and `tasks.md` instead of tickets. Run planning only when the user requests it or a concrete approved-contract gap blocks safe implementation, and target that gap; do not rerun planning for already-approved work. New features use each ticket's Status (`ready-for-agent`, `pending-dependencies`, `in-progress` or `done`) as the ledger; features 001-009 keep `tasks.md`. Status records progress, not authorization.
 
 ## Active-task handoff
 
-Before editing, register the approved coordinator/worker scope and managed session through the [active-task lifecycle](../docs/agents/active-task-handoff.md). It governs shared ownership, verified worker handoff, contributor completion, interruption recovery and archive-before-clear. Keep feature status in `tasks.md` and session progress under ignored `.agent-work/`; [active_task.md](active_task.md) is the stable command page.
+Before editing, register the approved coordinator/worker scope and managed session through the [active-task lifecycle](../docs/agents/active-task-handoff.md). It governs shared ownership, verified worker handoff, contributor completion, interruption recovery and archive-before-clear. Keep feature status in ticket files for new features or `tasks.md` for 001-009, and session progress under ignored `.agent-work/`; [active_task.md](active_task.md) is the stable command page.
 
 ## Workflow pipeline
 
 ```text
-approved artifacts -> build-spec -> merger integration and behavioral verification -> speckit-converge -> one end-of-batch code-review (unless user opts out) -> context refresh -> contributor PR/CI
+new features: /to-spec -> /to-tickets -> validator -> two review lanes -> plan approval -> publish-tickets -> /implement-spec (TDD, merger verification, branch-wide code-review) -> context refresh -> contributor PR/CI
+001-009: approved Spec Kit artifacts -> /build-spec -> merger verification -> /speckit-converge -> end-of-batch code-review -> context refresh -> contributor PR/CI
 ```
 
-/build-spec owns task implementation and convergence. Planning is targeted to a genuine approved-contract gap or user request. The selected integrated batch receives one post-implementation review unless the user opts out.
+For new features, [/implement-spec](../.agents/skills/implement-spec/SKILL.md) owns ticket-frontier dispatch, merger verification and branch-wide review. `/build-spec` owns implementation and convergence for features 001-009. Planning is targeted to a genuine approved-contract gap or user request. The selected integrated batch receives one post-implementation review unless the user opts out.
+
+Ticket files are always published as paired GitHub issues through [/to-tickets step 6](../.agents/skills/to-tickets/SKILL.md); repository files remain the source of truth. Rerun publication with the same stable prefix after every ticket Status change.
+
+For campaign relay and run preparation, read [campaign relay](../docs/agents/campaign-relay.md) and [campaign run](../docs/agents/campaign-run.md); for paired merge and merger briefs, use `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]` and `node scripts/agents/merger-brief.mjs --checkout <path> --base <ref> --criteria <file> --output <file>`.
 
 ## Agent coordination
 
@@ -31,7 +36,7 @@ Before dispatch, classify each criterion as achievable, other-owner dependent or
 
 For every new worker worktree, use the [workspace guide](../docs/agents/workspace.md) reservation/bind operations; they own base freshness and checkout verification. Reserve pins an exact fetched `origin/development` SHA before creation, and dispatch stops on fetch or comparison failure. Before editing a reserved assignment, `edit-ready` requires a clean worktree at its exact creation SHA and records a readiness receipt bound to the owner, task, session, checkout, repository, branch, and base; `handoff` rejects missing or mismatched receipts. Readiness cannot be recorded retroactively after edits. This enforces the registered CLI lifecycle and does not prevent arbitrary filesystem writes. Existing-checkout `start` retains its compatibility path. Continuing an existing assigned checkout and merging worker or integration commits are separate operations and do not rewrite the creation base.
 
-Use the task helper to derive context from the canonical ledger:
+For new features, derive the frontier and worker briefs from ticket files through `/implement-spec`. For features 001-009, use the task helper to derive context from `tasks.md`:
 
 ```powershell
 node scripts/agents/agent-context.mjs handoff --tasks specs/<feature>/tasks.md [--root <checkout>]
@@ -85,13 +90,13 @@ Before each baseline or follow-up evaluation, use `agent-context.mjs snapshot --
 
 ## Step 1: Implement with TDD (`/build-spec`)
 
-Implement each ready task in a test-first vertical slice, following [testing.md](testing.md) and the existing-test protections in [tools_permissions.md](tools_permissions.md). Resolve unrelated harness failures before claiming a behavioral RED. Report actual commands and exit statuses, and leave failed or unintegrated tasks unchecked.
+Use `/implement-spec` for new ticket-based features and `/build-spec` for Spec Kit features 001-009. Implement each ready task in a test-first vertical slice, following [testing.md](testing.md) and the existing-test protections in [tools_permissions.md](tools_permissions.md). Resolve unrelated harness failures before claiming a behavioral RED. Report actual commands and exit statuses, and leave failed or unintegrated tasks unchecked.
 
 The spawned merger integrates one worker at a time, checking exact reserved creation base, ancestry, scope, owned paths, and handoff hashes. It invokes [verify-task](../.agents/skills/verify-task/SKILL.md) on the integrated candidate under the [merger contract](../docs/agents/task-verification.md#merger-integration-and-verification). Follow [local timeout escalation](../docs/agents/verification-evidence.md#local-timeout-escalation) when a local check times out without a concrete result; publish the coherent scoped revision with pending evidence and use exact-head CI instead of local retries. Required behavioral evidence gates task acceptance; refresh affected evidence after repairs and for the final batch. Reviewers retain separate semantic code review and spec/standards findings.
 
 ## Step 2: Converge (`/speckit-converge`)
 
-Assess the integrated implementation against the approved spec, plan, and task ledger. If actionable gaps are added as tasks, implement them through the same dependency and verification process, then rerun convergence until no actionable gaps remain.
+For features 001-009, assess the integrated implementation against the approved spec, plan, and task ledger. New features use `/implement-spec` to check approved spec coverage and ticket criteria before its branch-wide review. If actionable gaps are added as tasks, implement them through the same dependency and verification process, then rerun convergence until no actionable gaps remain.
 
 ## Step 3: Code review (`/code-review`)
 

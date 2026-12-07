@@ -7,6 +7,8 @@ metadata:
 
 # Build a local spec
 
+Legacy for features 001–009. New ticket-based features use `/implement-spec`; retain this workflow for existing Spec Kit features.
+
 Use this skill when the user asks to implement an existing local Spec Kit feature. The source of truth is the feature folder's `spec.md`, `plan.md`, and `tasks.md`. Build the whole authorized feature through implementation, convergence, and final code review on its existing feature branch.
 
 Implementation uses local Spec Kit artifacts. Do not read, create, update, or close GitHub issues or other tracker tickets. The user supplies the approved design as `spec.md`, `plan.md`, and `tasks.md`; execute that design without automatically rerunning planning, brainstorming, plan review, task generation, or a design-approval ceremony. Use planning only when the user requests it or a concrete approved-contract gap blocks safe implementation, and target that gap. If an artifact is missing or materially inconsistent, report the concrete gap and ask a targeted clarification. Keep `tasks.md` as the only task-status ledger; it does not expand authorized scope or bypass the implementation gates in `context/workflow.md`.

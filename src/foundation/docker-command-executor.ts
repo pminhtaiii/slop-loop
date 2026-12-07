@@ -311,7 +311,8 @@ export class StructuredCommandExecutor {
         assertAttemptIdentity(executionLease);
         this.consumedAttempts.add(attemptId);
       }
-      rawOutput = await execFn.call(this.controller, plan);
+      const execOpts = params.signal !== undefined || params.onExecutionStarted !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted } : undefined;
+      rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
     } finally {
       if (attemptId !== undefined) {
         this.inFlightAttempts.delete(attemptId);

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const usage = `Usage:
   node scripts/agents/agent-context.mjs assignment --uc UC-03 [--root <checkout>]
+  node scripts/agents/agent-context.mjs assignment --ticket <specs/feature/tickets/NN-slug.md> [--root <checkout>]
+  node scripts/agents/agent-context.mjs task --ticket <specs/feature/tickets/NN-slug.md> [--root <checkout>]
   node scripts/agents/agent-context.mjs handoff --tasks <tasks.md> [--root <checkout>]
   node scripts/agents/agent-context.mjs resume [--tasks <tasks.md>] [--authorization <path> ...] [--root <checkout>]
   node scripts/agents/agent-context.mjs task --tasks <tasks.md> --task T017 [--plan <plan.md>] [--root <checkout>]

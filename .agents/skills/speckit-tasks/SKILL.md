@@ -1,11 +1,16 @@
 ---
 name: "speckit-tasks"
-description: "Generate an actionable, dependency-ordered tasks.md for the feature based on available design artifacts."
+description: "Legacy for features 001-009 only. Generate an actionable, dependency-ordered tasks.md for the feature based on available design artifacts."
 compatibility: "Requires spec-kit project structure with .specify/ directory"
 metadata:
   author: "github-spec-kit"
   source: "templates/commands/tasks.md"
 ---
+
+## Legacy scope
+
+Use this skill only for existing features 001-009. For new features, use [to-spec](../to-spec/SKILL.md) for specification and implementation decisions, then [to-tickets](../to-tickets/SKILL.md) for the ticket ledger. Follow the [planning workflow](../../../context/planning.md) for validation and the two independent review lanes before the plan-approved gate.
+
 
 
 ## User Input

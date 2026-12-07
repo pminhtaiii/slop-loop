@@ -312,3 +312,19 @@ export function checkReplacePreconditions(currentControl: ApprovalTaskControl, r
   if (payload.expectedControlVersion !== undefined && currentControl.version !== payload.expectedControlVersion) return 'version-conflict';
   return null;
 }
+
+/** Loads an existing task control record or initializes one from durable task mapping. */
+export function loadDirectionTaskControl(
+  storageDir: string,
+  durableStore: DurableStore | undefined,
+  taskId: string,
+): { readonly ok: true; readonly control: ApprovalTaskControl } | { readonly ok: false; readonly failure: StoreResponse<DeveloperDirection> } {
+  const readRes = readStoredTaskControl(storageDir, taskId);
+  if (readRes.safe.outcome === 'ok' && readRes.value) return { ok: true, control: readRes.value };
+  if (readRes.safe.safeReasonCode === 'control-not-found') {
+    const mapping = initialControlMapping(durableStore, taskId, undefined);
+    if (mapping === null) return { ok: false, failure: makeFailure<DeveloperDirection>(taskId, 1, 'denied', 'invalid-stored-task') };
+    return { ok: true, control: makeInitialControl(taskId, mapping) };
+  }
+  return { ok: false, failure: makeFailure<DeveloperDirection>(taskId, 1, readRes.safe.outcome, readRes.safe.safeReasonCode) };
+}

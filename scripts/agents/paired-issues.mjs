@@ -7,14 +7,14 @@ import { atomicWrite, dataDirectory, readJson, repository, withLock } from './ag
 import { publicationTargets } from './publication-targets.mjs';
 import { authenticatedAssignee, loadIssueProject, syncProjectItem } from './issue-project.mjs';
 
-const labels = {
+export const labels = {
   'needs-triage': { color: 'fbca04', description: 'Maintainer needs to evaluate this issue.' },
   'needs-info': { color: 'd876e3', description: 'Waiting on the reporter for more information.' },
   'ready-for-agent': { color: '0e8a16', description: 'Fully specified and ready for an agent.' },
   'ready-for-human': { color: '0052cc', description: 'Requires human implementation.' },
   wontfix: { color: 'ffffff', description: 'Will not be actioned.' },
 };
-const usage = 'Usage: node scripts/agents/paired-issues.mjs publish --key <stable-slug> --title <title> --body-file <file> [--label <canonical-label>] [--root <checkout>]';
+const usage = 'Usage: node scripts/agents/paired-issues.mjs publish --key <stable-slug> --title <title> --body-file <file> [--label <canonical-label>|none] [--root <checkout>]';
 const sides = ['primary', 'submission'];
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -41,7 +41,7 @@ function parseArgs(args) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(values.key) || values.key.length > 80) throw new Error('Provide --key as a lowercase stable slug of at most 80 characters.');
   if (values.title !== values.title.trim() || values.title.length > 256 || /[\r\n\0]/.test(values.title))
     throw new Error('Issue title must contain 1-256 characters on one line without surrounding whitespace.');
-  if (values.label && !Object.hasOwn(labels, values.label)) throw new Error('Use one of the five canonical triage labels for --label.');
+  if (values.label && values.label !== 'none' && !Object.hasOwn(labels, values.label)) throw new Error('Use one of the five canonical triage labels for --label.');
   values.label ??= 'needs-triage';
   return values;
 }
@@ -223,14 +223,14 @@ export async function runPairedIssues(args, dependencies = {}) {
     );
     for (const side of sides) record.receipts[side] = ensureReceipt(record.receipts[side], found[side], side);
 
-    const availableLabels = Object.fromEntries(sides.map(side => [side, labelList(call, targets[side])]));
+    const availableLabels = values.label === 'none' ? {} : Object.fromEntries(sides.map(side => [side, labelList(call, targets[side])]));
     const labelInfo = labels[values.label];
     record.intent = { title: values.title, label: values.label, bodySha256: createHash('sha256').update(body).digest('hex') };
     record.updatedAt = new Date().toISOString();
     await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
 
     for (const side of sides) {
-      if (!availableLabels[side].some(label => label?.name === values.label)) {
+      if (values.label !== 'none' && !availableLabels[side].some(label => label?.name === values.label)) {
         call('gh', ['label', 'create', values.label, '--repo', targets[side].repository, '--color', labelInfo.color, '--description', labelInfo.description]);
       }
     }
@@ -240,9 +240,23 @@ export async function runPairedIssues(args, dependencies = {}) {
       let receipt = record.receipts[side];
       await withBodyFile(store, issueBody, async bodyPath => {
         if (receipt) {
-          call('gh', ['issue', 'edit', String(receipt.number), '--repo', target.repository, '--title', values.title, '--body-file', bodyPath, '--add-label', values.label]);
+          call('gh', [
+            'issue',
+            'edit',
+            String(receipt.number),
+            '--repo',
+            target.repository,
+            '--title',
+            values.title,
+            '--body-file',
+            bodyPath,
+            ...(values.label === 'none' ? [] : ['--add-label', values.label]),
+          ]);
         } else {
-          receipt = createReceipt(call('gh', ['issue', 'create', '--repo', target.repository, '--title', values.title, '--body-file', bodyPath, '--label', values.label]), target.repository);
+          receipt = createReceipt(
+            call('gh', ['issue', 'create', '--repo', target.repository, '--title', values.title, '--body-file', bodyPath, ...(values.label === 'none' ? [] : ['--label', values.label])]),
+            target.repository,
+          );
         }
       });
       record.receipts[side] = receipt;
