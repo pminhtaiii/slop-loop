@@ -1,110 +1,72 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { IssueAssessor } from '../uc01/assess.ts';
 import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
-import { sha256Text, type Catalog, type Continuation, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
+import { sha256Text, fixtureLimits, type Catalog, type Continuation, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
 import { priceUsage } from '../uc01/production-profile.ts';
-import { buildUC01IntakeEvidence, createUC01ProductionAssessor, createUC01RealModelAdapter, resolveUC01ProviderFromEnv, type UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
+import {
+  buildUC01IntakeEvidence,
+  createUC01DurableAccountingAdapter,
+  createUC01DurableContinuationAdapter,
+  createUC01PolicyGuardAdapter,
+  createUC01ProductionAssessor,
+  createUC01RealModelAdapter,
+  createUC01RealRepositoryAdapter,
+  createUC01SafeTelemetryAdapter,
+  getTrustedUC01ModelDelivery,
+  resolveUC01ProviderFromEnv,
+} from '../uc01/real-adapters.ts';
 import type { ConsoleUc01Port } from './console-server.ts';
-import type { ServiceFailure, ServiceResult } from './evaluation-service-types.ts';
-import { DEFAULT_UC01_CATALOG as DEFAULT_CATALOG, DEFAULT_UC01_LIMITS as DEFAULT_LIMITS, DEFAULT_UC01_PRICING as DEFAULT_PRICING, resolveSnapshotDigest } from './uc01-http-support.ts';
+import type { ServiceResult } from './evaluation-service-types.ts';
+import { dispatchConsoleUc01Route } from './uc01-http-routes.ts';
+import {
+  captureRepositorySnapshot,
+  createUc01HttpStore,
+  DEFAULT_UC01_CATALOG as DEFAULT_CATALOG,
+  DEFAULT_UC01_LIMITS as DEFAULT_LIMITS,
+  DEFAULT_UC01_PRICING as DEFAULT_PRICING,
+  isPlainObject,
+  resolveSnapshotDigest,
+  SnapshotDriftError,
+  SnapshotLimitError,
+  wrapControlledRepoForFixture,
+  type CapturedRepositorySnapshot,
+  type TriageSessionRecord,
+  type Uc01HttpServiceOptions,
+} from './uc01-http-support.ts';
+
+export { dispatchConsoleUc01Route, type Uc01HttpServiceOptions };
 
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
-export interface Uc01HttpServiceOptions {
-  readonly repoRoot: string;
-  readonly storeRoot: string;
-  readonly repositoryId?: string | undefined;
-  readonly catalog?: Catalog | undefined;
-  readonly modelAdapter?: Pick<AssessmentPorts, 'proposeAssessment'> | undefined;
-  readonly policyOptions?: UC01PolicyGuardOptions | undefined;
-  readonly env?: NodeJS.ProcessEnv | undefined;
-  readonly fetch?: typeof globalThis.fetch | undefined;
-  readonly now?: (() => number) | undefined;
-}
-
-interface TriageSessionRecord {
-  readonly triageId: string;
-  version: number;
-  readonly repositoryId: string;
-  readonly snapshotDigest: string;
-  readonly catalog: Catalog;
-  readonly invocation: Invocation;
-  outcome: Outcome;
-  readonly answers: { questionId: string; text: string }[];
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleUc01Port {
-  const sessions = new Map<string, TriageSessionRecord>();
-  const idempotency = new Map<string, { fingerprint: string; result: unknown }>();
+  const { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay } = createUc01HttpStore(options.storeRoot);
   const now = options.now ?? Date.now;
   const configuredRepoId = options.repositoryId ?? 'repo-1';
-  const sessionsDir = join(options.storeRoot, 'uc01-sessions');
-  const idempotencyDir = join(options.storeRoot, 'uc01-idempotency');
 
-  const atomicWriteJson = (dir: string, file: string, data: unknown): void => {
-    mkdirSync(dir, { recursive: true });
-    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data), 'utf8');
-    renameSync(tmp, file);
-  };
-
-  const sessionPath = (triageId: string): string => join(sessionsDir, `${triageId.replace(/[^A-Za-z0-9._-]/gu, '_')}.json`);
-  const idempotencyPath = (key: string): string => join(idempotencyDir, `${sha256Text(key)}.json`);
-
-  const loadSession = (triageId: string): TriageSessionRecord | undefined => {
-    const cached = sessions.get(triageId);
-    if (cached) return cached;
-    const file = sessionPath(triageId);
-    if (!existsSync(file)) return undefined;
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as TriageSessionRecord;
-    sessions.set(triageId, parsed);
-    return parsed;
-  };
-
-  const saveSession = (rec: TriageSessionRecord): void => {
-    atomicWriteJson(sessionsDir, sessionPath(rec.triageId), rec);
-    sessions.set(rec.triageId, rec);
-  };
-
-  const loadIdempotency = (key: string): { fingerprint: string; result: unknown } | undefined => {
-    const cached = idempotency.get(key);
-    if (cached) return cached;
-    const file = idempotencyPath(key);
-    if (!existsSync(file)) return undefined;
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { fingerprint: string; result: unknown };
-    idempotency.set(key, parsed);
-    return parsed;
-  };
-
-  const saveIdempotency = (key: string, entry: { fingerprint: string; result: unknown }): void => {
-    atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
-    idempotency.set(key, entry);
-  };
-
-  const resolveModelAdapter = (): Pick<AssessmentPorts, 'proposeAssessment'> | undefined => {
-    if (options.modelAdapter) return options.modelAdapter;
+  const resolveModelAdapter = (): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined => {
+    if (options.modelAdapter) {
+      return { adapter: options.modelAdapter, isControlled: !getTrustedUC01ModelDelivery(options.modelAdapter) };
+    }
     const resolved = resolveUC01ProviderFromEnv(options.env ?? process.env);
     if (!resolved) return undefined;
-    return createUC01RealModelAdapter({
-      apiKey: resolved.apiKey,
-      endpoint: resolved.endpoint,
-      model: resolved.model,
-      pricing: DEFAULT_PRICING,
-      fetch: options.fetch,
-    });
+    return {
+      adapter: createUC01RealModelAdapter({
+        apiKey: resolved.apiKey,
+        endpoint: resolved.endpoint,
+        model: resolved.model,
+        pricing: DEFAULT_PRICING,
+        fetch: options.fetch,
+      }),
+      isControlled: Boolean(options.fetch),
+    };
   };
 
   const runAssessment = async (
     invocation: Invocation,
     repositoryId: string,
-    snapshotDigest: string,
+    snapshot: CapturedRepositorySnapshot,
     catalog: Catalog,
-    modelAdapter: Pick<AssessmentPorts, 'proposeAssessment'>,
+    resolvedModel: { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean },
     continuation?: Continuation,
   ): Promise<Outcome | { error: string }> => {
     const ceilingTokensIn = 2048;
@@ -119,50 +81,131 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
     };
     const excerptStore = new Map<string, string>();
     const evidenceRegistry = buildUC01IntakeEvidence(invocation, excerptStore);
-    const composed = createUC01ProductionAssessor({
-      binding: {
-        taskId: invocation.taskId,
-        runId: invocation.runId,
+    const verifySnapshot = async (): Promise<boolean> => {
+      try {
+        const localValid = (await resolveSnapshotDigest(options.repoRoot, options.storeRoot)) === snapshot.digest;
+        if (!localValid) return false;
+        return options.policyOptions?.verifySnapshot ? await options.policyOptions.verifySnapshot() : true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (err instanceof SnapshotLimitError || err instanceof SnapshotDriftError || code === 'ENOENT') {
+          return false;
+        }
+        throw err;
+      }
+    };
+    const binding = {
+      taskId: invocation.taskId,
+      runId: invocation.runId,
+      repositoryId,
+      workspaceId: 'console-workspace',
+      repositorySnapshotDigest: snapshot.digest,
+      configId: 'uc01-console-config',
+      configVersion: '1',
+      policyId: 'uc01-console-policy',
+      policyVersion: '1',
+      accountingRef: `uc01-acct-${invocation.taskId}`,
+    };
+    const context: TrustedContext = {
+      ...binding,
+      catalog,
+      limits: DEFAULT_LIMITS,
+      evidenceRegistry,
+      continuation,
+    };
+    if (resolvedModel.isControlled) {
+      const policy = createUC01PolicyGuardAdapter(options.policyOptions ? { ...options.policyOptions, verifySnapshot } : { verifySnapshot });
+      const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now });
+      const repository = createUC01RealRepositoryAdapter({
+        repoRoot: options.repoRoot,
         repositoryId,
-        workspaceId: 'console-workspace',
-        repositorySnapshotDigest: snapshotDigest,
-        configId: 'uc01-console-config',
-        configVersion: '1',
-        policyId: 'uc01-console-policy',
-        policyVersion: '1',
-        accountingRef: `uc01-acct-${invocation.taskId}`,
-      },
+        snapshotDigest: snapshot.digest,
+        excerptStore,
+        verifySnapshot,
+        snapshotManifest: snapshot.manifest,
+        snapshotHasOmittedFiles: snapshot.hasOmittedFiles,
+        snapshotOmittedFiles: snapshot.omittedFiles,
+      });
+      const cont = createUC01DurableContinuationAdapter(options.storeRoot);
+      const telemetry = createUC01SafeTelemetryAdapter();
+      const controlledRepo = wrapControlledRepoForFixture(repository);
+      const ports: AssessmentPorts = {
+        ...policy,
+        ...accounting,
+        proposeAssessment: resolvedModel.adapter.proposeAssessment.bind(resolvedModel.adapter),
+        ...controlledRepo,
+        ...cont,
+        ...telemetry,
+        provenance: 'mock',
+      };
+      const controlledContext: TrustedContext = {
+        ...context,
+        limits: fixtureLimits,
+        evidenceRegistry: evidenceRegistry.map(entry => ({ ...entry, provenance: 'mock' as const })),
+      };
+      const controlledCeiling = {
+        inputTokens: 500,
+        outputTokens: 250,
+        totalTokens: 750,
+        costUnits: 750,
+        pricingId: 'uc01-fixture-token-units-v1',
+      };
+      return new IssueAssessor({ ports, excerpts: repository, now, profileId: 'uc01-fixture-v1', ceiling: controlledCeiling }).assessIssue(invocation, controlledContext);
+    }
+    const composed = createUC01ProductionAssessor({
+      binding,
       catalogDigest: sha256Text(JSON.stringify(catalog)),
       limits: DEFAULT_LIMITS,
       pricing: DEFAULT_PRICING,
       ceiling,
       repoRoot: options.repoRoot,
       storeRoot: options.storeRoot,
-      modelAdapter,
+      modelAdapter: resolvedModel.adapter,
       policyOptions: options.policyOptions,
       excerptStore,
+      verifySnapshot,
+      snapshotManifest: snapshot.manifest,
+      snapshotHasOmittedFiles: snapshot.hasOmittedFiles,
+      snapshotOmittedFiles: snapshot.omittedFiles,
       now,
     });
     if (composed.status !== 'ready') {
       return { error: composed.reasonCode };
     }
-    const context: TrustedContext = {
-      taskId: invocation.taskId,
-      runId: invocation.runId,
-      repositoryId,
-      workspaceId: 'console-workspace',
-      repositorySnapshotDigest: snapshotDigest,
-      configId: 'uc01-console-config',
-      configVersion: '1',
-      policyId: 'uc01-console-policy',
-      policyVersion: '1',
-      catalog,
-      limits: DEFAULT_LIMITS,
-      accountingRef: `uc01-acct-${invocation.taskId}`,
-      evidenceRegistry,
-      continuation,
-    };
     return composed.assessor.assessIssue(invocation, context);
+  };
+
+  const acceptAssessedOutcome = (
+    rawOutcome: Outcome | { error: string },
+    key: string,
+    fingerprint: string,
+    triageId: string,
+    expectedVersion: number,
+  ): { ok: true; outcome: Extract<Outcome, { status: 'assessed' | 'needs-info' }> } | { ok: false; result: ServiceResult<unknown> } => {
+    if ('error' in rawOutcome) {
+      saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
+      return { ok: false, result: { ok: false, status: 'blocked', reasonCode: rawOutcome.error } };
+    }
+    if (rawOutcome.status !== 'assessed' && rawOutcome.status !== 'needs-info') {
+      if (rawOutcome.status === 'denied' || rawOutcome.status === 'invalid-input' || (rawOutcome.status === 'conflict' && rawOutcome.reasonCode === 'stale-snapshot')) {
+        saveIdempotency(key, { state: 'retryable', fingerprint, triageId, expectedVersion });
+      }
+      const status = rawOutcome.status === 'invalid-input' ? 'invalid-input' : rawOutcome.status === 'conflict' ? 'conflict' : 'blocked';
+      const reasonCode = rawOutcome.reasonCode === 'stale-snapshot' ? 'STALE_SNAPSHOT' : (rawOutcome.reasonCode ?? rawOutcome.status.toUpperCase());
+      return { ok: false, result: { ok: false, status, reasonCode } };
+    }
+    return { ok: true, outcome: rawOutcome };
+  };
+
+  const checkIdempotencyReplay = (key: string, fingerprint: string): ServiceResult<unknown> | undefined => {
+    const cached = loadIdempotency(key);
+    if (!cached) return undefined;
+    if (cached.fingerprint !== fingerprint) return { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' };
+    if (cached.state !== 'retryable') {
+      const recovered = recoverCommittedReplay(key, cached);
+      return recovered !== undefined ? { ok: true, value: recovered } : { ok: false, status: 'blocked', reasonCode: 'PENDING_RETRY_UNCERTAIN' };
+    }
+    return undefined;
   };
 
   return {
@@ -184,29 +227,58 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
           return { ok: false, status: 'conflict', reasonCode: 'REPOSITORY_MISMATCH' };
         }
       }
-      const requestedIssueId = rawIssue && typeof rawIssue['id'] === 'string' && ID.test(rawIssue['id']) ? rawIssue['id'] : undefined;
+      if (rawIssue && rawIssue['id'] !== undefined) {
+        if (typeof rawIssue['id'] !== 'string' || !ID.test(rawIssue['id'])) {
+          return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
+        }
+      }
+      if (rawIssue && rawIssue['url'] !== undefined) {
+        if (typeof rawIssue['url'] !== 'string' || !URL.canParse(rawIssue['url'])) {
+          return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
+        }
+      }
+      const requestedIssueId = rawIssue && typeof rawIssue['id'] === 'string' ? rawIssue['id'] : undefined;
+      const issueUrl = rawIssue && typeof rawIssue['url'] === 'string' ? rawIssue['url'] : undefined;
 
       const fingerprint = createHash('sha256')
-        .update(JSON.stringify({ op: 'start', issueId: requestedIssueId ?? null, title, body, repositoryId: input['repositoryId'] ?? null }))
+        .update(
+          JSON.stringify({
+            op: 'start',
+            issueId: requestedIssueId ?? null,
+            ...(issueUrl !== undefined ? { issueUrl } : {}),
+            title,
+            body,
+            repositoryId: input['repositoryId'] ?? null,
+          }),
+        )
         .digest('hex');
-      const cached = loadIdempotency(key);
-      if (cached) {
-        if (cached.fingerprint !== fingerprint) return { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' };
-        return { ok: true, value: cached.result };
-      }
+      const replay = checkIdempotencyReplay(key, fingerprint);
+      if (replay) return replay;
 
-      const modelAdapter = resolveModelAdapter();
-      if (!modelAdapter) {
+      const resolvedModel = resolveModelAdapter();
+      if (!resolvedModel) {
         return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
       }
 
       const uniqueSuffix = randomUUID().slice(0, 8);
       const triageId = `triage-${sha256Text(key).slice(0, 8)}-${uniqueSuffix}`;
       const repositoryId = configuredRepoId;
-      const snapshotDigest = resolveSnapshotDigest(options.repoRoot);
+      let snapshot: CapturedRepositorySnapshot;
+      try {
+        snapshot = await captureRepositorySnapshot(options.repoRoot, options.storeRoot);
+      } catch (err) {
+        if (err instanceof SnapshotLimitError) {
+          return { ok: false, status: 'blocked', reasonCode: 'SNAPSHOT_TOO_LARGE' };
+        }
+        if (err instanceof SnapshotDriftError || (err as NodeJS.ErrnoException).code === 'ENOENT') {
+          return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
+        }
+        throw err;
+      }
+      saveIdempotency(key, { state: 'pending', fingerprint, triageId, expectedVersion: 0 });
       const catalog = options.catalog ?? DEFAULT_CATALOG;
       const issueId = requestedIssueId ?? `issue-${uniqueSuffix}`;
-      const reportText = `${title}\n\n${body}`;
+      const reportText = issueUrl ? `${title}\n\n${body}\n\nURL: ${issueUrl}` : `${title}\n\n${body}`;
       const invocation: Invocation = {
         schemaVersion: 'uc01-draft-v1',
         taskId: triageId,
@@ -224,32 +296,32 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         continuationRef: undefined,
       };
 
-      const outcome = await runAssessment(invocation, repositoryId, snapshotDigest, catalog, modelAdapter);
-      if ('error' in outcome) {
-        return { ok: false, status: 'blocked', reasonCode: outcome.error };
-      }
-
-      const record: TriageSessionRecord = {
-        triageId,
-        version: 1,
-        repositoryId,
-        snapshotDigest,
-        catalog,
-        invocation,
-        outcome,
-        answers: [],
-      };
-      saveSession(record);
+      const accepted = acceptAssessedOutcome(await runAssessment(invocation, repositoryId, snapshot, catalog, resolvedModel), key, fingerprint, triageId, 0);
+      if (!accepted.ok) return accepted.result;
+      const outcome = accepted.outcome;
 
       const response = {
         triageId,
-        version: record.version,
+        version: 1,
         status: outcome.status,
         outcome,
         invocation,
         ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
       };
-      saveIdempotency(key, { fingerprint, result: response });
+      const record: TriageSessionRecord = {
+        triageId,
+        version: 1,
+        repositoryId,
+        snapshotDigest: snapshot.digest,
+        catalog,
+        invocation,
+        outcome,
+        answers: [],
+        lastOperationFingerprint: fingerprint,
+        replayResults: { [key]: { fingerprint, result: response } },
+      };
+      saveSession(record);
+      saveIdempotency(key, { state: 'committed', fingerprint, triageId, expectedVersion: 0, result: response });
       return { ok: true, value: response };
     },
 
@@ -279,27 +351,40 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
       }
       const answers = rawAnswers.map(a => a.trim());
-      const requestedQuestionId = typeof input['questionId'] === 'string' && input['questionId'].trim() ? input['questionId'].trim() : undefined;
+      if (input['questionId'] !== undefined && (typeof input['questionId'] !== 'string' || !input['questionId'].trim())) {
+        return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
+      }
+      const requestedQuestionId = typeof input['questionId'] === 'string' ? input['questionId'].trim() : undefined;
+      if (requestedQuestionId !== undefined && answers.length !== 1) {
+        return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_REQUEST' };
+      }
 
       const fingerprint = createHash('sha256')
         .update(JSON.stringify({ op: 'answer', id, expectedVersion, questionId: requestedQuestionId ?? null, answers }))
         .digest('hex');
-      const cached = loadIdempotency(key);
-      if (cached) {
-        if (cached.fingerprint !== fingerprint) return { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' };
-        return { ok: true, value: cached.result };
-      }
+      const replay = checkIdempotencyReplay(key, fingerprint);
+      if (replay) return replay;
 
       const rec = loadSession(id);
       if (!rec) return { ok: false, status: 'not-found', reasonCode: 'UNKNOWN_TRIAGE' };
       if (rec.version !== expectedVersion) return { ok: false, status: 'conflict', reasonCode: 'STALE_VERSION' };
       if (rec.outcome.status !== 'needs-info') return { ok: false, status: 'conflict', reasonCode: 'NOT_WAITING_FOR_ANSWERS' };
-      if (resolveSnapshotDigest(options.repoRoot) !== rec.snapshotDigest) {
+      let snapshot: CapturedRepositorySnapshot;
+      try {
+        snapshot = await captureRepositorySnapshot(options.repoRoot, options.storeRoot);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (err instanceof SnapshotLimitError || err instanceof SnapshotDriftError || code === 'ENOENT') {
+          return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
+        }
+        throw err;
+      }
+      if (snapshot.digest !== rec.snapshotDigest) {
         return { ok: false, status: 'conflict', reasonCode: 'STALE_SNAPSHOT' };
       }
 
-      const modelAdapter = resolveModelAdapter();
-      if (!modelAdapter) return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
+      const resolvedModel = resolveModelAdapter();
+      if (!resolvedModel) return { ok: false, status: 'blocked', reasonCode: 'UC01_PROVIDER_UNCONFIGURED' };
 
       const priorQuestions = rec.outcome.assessment.questions;
       const mappedAnswers = answers.map((text, idx) => ({
@@ -307,12 +392,24 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         text,
       }));
       const nextAnswers = [...rec.answers, ...mappedAnswers];
+      const priorAnswerEvidence = rec.answers.map((a, idx) => {
+        const content = `Prior answer to ${a.questionId}: ${a.text}`;
+        return {
+          id: `prior-ans-${idx + 1}`,
+          sourceRef: `${rec.invocation.issue.id}:${a.questionId}`,
+          content,
+          digest: sha256Text(content),
+        };
+      });
+      const attemptId = randomUUID().slice(0, 8);
+      saveIdempotency(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
 
       const nextInvocation: Invocation = {
         ...rec.invocation,
-        runId: `${rec.triageId}-run-${rec.version + 1}`,
-        invocationId: `${rec.triageId}-inv-${rec.version + 1}`,
+        runId: `${rec.triageId}-run-${rec.version + 1}-${attemptId}`,
+        invocationId: `${rec.triageId}-inv-${rec.version + 1}-${attemptId}`,
         continuationRef: rec.outcome.continuationRef,
+        suppliedEvidence: [...rec.invocation.suppliedEvidence, ...priorAnswerEvidence],
         answers: mappedAnswers,
       };
       const continuation: Continuation = {
@@ -327,82 +424,34 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         questions: rec.outcome.assessment.questions,
       };
 
-      const outcome = await runAssessment(nextInvocation, rec.repositoryId, rec.snapshotDigest, rec.catalog, modelAdapter, continuation);
-      if ('error' in outcome) {
-        return { ok: false, status: 'blocked', reasonCode: outcome.error };
-      }
-      if (outcome.status !== 'assessed' && outcome.status !== 'needs-info') {
-        const failureStatus = outcome.status === 'invalid-input' ? 'invalid-input' : outcome.status === 'conflict' ? 'conflict' : 'blocked';
-        return { ok: false, status: failureStatus, reasonCode: outcome.reasonCode ?? outcome.status.toUpperCase() };
-      }
+      const accepted = acceptAssessedOutcome(
+        await runAssessment(nextInvocation, rec.repositoryId, snapshot, rec.catalog, resolvedModel, continuation),
+        key,
+        fingerprint,
+        rec.triageId,
+        expectedVersion,
+      );
+      if (!accepted.ok) return accepted.result;
+      const outcome = accepted.outcome;
 
+      const response = {
+        triageId: rec.triageId,
+        version: rec.version + 1,
+        status: outcome.status,
+        outcome,
+        ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
+      };
       const updated: TriageSessionRecord = {
         ...rec,
         version: rec.version + 1,
         outcome,
         answers: nextAnswers,
+        lastOperationFingerprint: fingerprint,
+        replayResults: { ...rec.replayResults, [key]: { fingerprint, result: response } },
       };
       saveSession(updated);
-      const response = {
-        triageId: updated.triageId,
-        version: updated.version,
-        status: outcome.status,
-        outcome,
-        ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
-      };
-      saveIdempotency(key, { fingerprint, result: response });
+      saveIdempotency(key, { state: 'committed', fingerprint, triageId: updated.triageId, expectedVersion, result: response });
       return { ok: true, value: response };
     },
   };
-}
-
-export async function dispatchConsoleUc01Route(
-  segments: readonly string[],
-  method: string,
-  uc01: ConsoleUc01Port | undefined,
-  deps: {
-    safeId: (value: string | undefined) => string | undefined;
-    readAllowed: () => boolean;
-    mutationAllowed: () => boolean;
-    readBody: () => Promise<Readonly<{ value: Record<string, unknown> }> | null>;
-    respond: (run: () => ServiceResult<unknown> | Promise<ServiceResult<unknown>>) => Promise<void>;
-    send: (status: number, body: { ok: false; error: string }) => void;
-    serial: <T>(task: () => Promise<T>) => Promise<T>;
-  },
-): Promise<boolean> {
-  if (segments[1] !== 'uc01' || segments[2] !== 'triage') return false;
-  if (!uc01) {
-    deps.send(503, { ok: false, error: 'UC01_UNAVAILABLE' });
-    return true;
-  }
-  if (segments.length === 3) {
-    if (!deps.mutationAllowed()) return true;
-    const body = await deps.readBody();
-    if (body === null) return true;
-    await deps.respond(() => deps.serial(async () => uc01.startTriage(body.value)));
-    return true;
-  }
-  const id = deps.safeId(segments[3]);
-  if (!id) {
-    deps.send(400, { ok: false, error: 'INVALID_ID' });
-    return true;
-  }
-  if (segments.length === 4) {
-    if (method !== 'GET') {
-      deps.send(405, { ok: false, error: 'METHOD_NOT_ALLOWED' });
-      return true;
-    }
-    if (!deps.readAllowed()) return true;
-    await deps.respond(() => uc01.getTriage(id));
-    return true;
-  }
-  if (segments.length === 5 && segments[4] === 'answers') {
-    if (!deps.mutationAllowed()) return true;
-    const body = await deps.readBody();
-    if (body === null) return true;
-    await deps.respond(() => deps.serial(async () => uc01.answerTriage({ ...body.value, id })));
-    return true;
-  }
-  void (undefined as ServiceFailure | undefined);
-  return false;
 }

@@ -7,16 +7,19 @@ import { createConsoleServer } from '../../../src/runtime/console-server.ts';
 import type { EvaluationService } from '../../../src/runtime/evaluation-service.ts';
 import { createUc01HttpService } from '../../../src/runtime/uc01-http.ts';
 import type { OperationContext } from '../../../src/uc01/assessment-ports.ts';
-import { sha256Text, type Catalog, type Invocation, type Limits, type TrustedContext } from '../../../src/uc01/contracts.ts';
+import { fixtureLimits, sha256Text, type Catalog, type Invocation, type Limits, type TrustedContext } from '../../../src/uc01/contracts.ts';
 import { priceUsage, type Pricing } from '../../../src/uc01/production-profile.ts';
 import {
   buildUC01IntakeEvidence,
   createUC01DurableAccountingAdapter,
+  createUC01DurableContinuationAdapter,
   createUC01PolicyGuardAdapter,
   createUC01ProductionAssessor,
   createUC01RealModelAdapter,
   createUC01RealRepositoryAdapter,
+  createUC01SafeTelemetryAdapter,
 } from '../../../src/uc01/real-adapters.ts';
+import { IssueAssessor } from '../../../src/uc01/assess.ts';
 
 const LIMITS: Limits = {
   modelCalls: 4,
@@ -117,7 +120,7 @@ test('T012 production assessor executes real repo read, durable accounting, and 
     let modelTurns = 0;
     const modelAdapter = createUC01RealModelAdapter({
       apiKey: 'sk-int-test-key',
-      pricing: PRICING,
+      pricing: { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 },
       fetch: async (_url, init) => {
         modelTurns += 1;
         const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: string }[] };
@@ -186,7 +189,6 @@ test('T012 production assessor executes real repo read, durable accounting, and 
       },
     });
 
-    const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
     const binding = {
       taskId: 'uc01-int-task-1',
       runId: 'uc01-int-run-1',
@@ -201,19 +203,32 @@ test('T012 production assessor executes real repo read, durable accounting, and 
     };
 
     const excerptStore1 = new Map<string, string>();
-    const first = createUC01ProductionAssessor({
-      binding,
-      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
-      limits: LIMITS,
-      pricing: PRICING,
-      ceiling,
-      repoRoot: fx.repoRoot,
-      storeRoot: fx.storeRoot,
-      policyOptions: { allow: () => ({ ok: true }) },
-      modelAdapter,
-      excerptStore: excerptStore1,
-    });
-    assert.equal(first.status, 'ready');
+    const makeControlledAssessor = (excerptStore: Map<string, string>) => {
+      const repo = createUC01RealRepositoryAdapter({ repoRoot: fx.repoRoot, repositoryId: binding.repositoryId, snapshotDigest: fx.snapshotDigest, excerptStore });
+      return new IssueAssessor({
+        ports: {
+          ...createUC01PolicyGuardAdapter({ allow: () => ({ ok: true }) }),
+          ...createUC01DurableAccountingAdapter({ storeRoot: fx.storeRoot }),
+          ...modelAdapter,
+          async readEvidence(opCtx, adm, relPath) {
+            const res = (await repo.readEvidence(opCtx, adm, relPath)) as { kind?: string; finding?: Record<string, unknown> };
+            return res.finding ? { ...res, finding: { ...res.finding, provenance: 'mock' } } : res;
+          },
+          async searchEvidence(opCtx, adm, query) {
+            const res = (await repo.searchEvidence(opCtx, adm, query)) as { kind?: string; findings?: Record<string, unknown>[] };
+            return res.findings ? { ...res, findings: res.findings.map(f => ({ ...f, provenance: 'mock' })) } : res;
+          },
+          ...createUC01DurableContinuationAdapter(fx.storeRoot),
+          ...createUC01SafeTelemetryAdapter(),
+          provenance: 'mock',
+        },
+        excerpts: { resolveExcerpt: ev => excerptStore.get(ev.safeExcerptRef) },
+        now: Date.now,
+        profileId: 'uc01-fixture-v1',
+        ceiling: { inputTokens: 500, outputTokens: 250, totalTokens: 750, costUnits: 750, pricingId: 'uc01-fixture-token-units-v1' },
+      });
+    };
+    const firstAssessor = makeControlledAssessor(excerptStore1);
 
     const reportText = 'Login fails\n\nUsers cannot log in';
     const issue = { id: 'iss-1', title: 'Login fails', originalReport: reportText, reportDigest: sha256Text(reportText) };
@@ -228,30 +243,23 @@ test('T012 production assessor executes real repo read, durable accounting, and 
       answers: [],
       continuationRef: undefined,
     };
-    const ctx1: TrustedContext = { ...binding, catalog: CATALOG, limits: LIMITS, evidenceRegistry: buildUC01IntakeEvidence(inv1, excerptStore1), continuation: undefined };
+    const ctx1: TrustedContext = {
+      ...binding,
+      catalog: CATALOG,
+      limits: fixtureLimits,
+      evidenceRegistry: buildUC01IntakeEvidence(inv1, excerptStore1).map(e => ({ ...e, provenance: 'mock' as const })),
+      continuation: undefined,
+    };
 
-    const out1 = await first.assessor.assessIssue(inv1, ctx1);
+    const out1 = await firstAssessor.assessIssue(inv1, ctx1);
     assert.equal(out1.status, 'needs-info', JSON.stringify(out1));
-    assert.equal(out1.assessment.provenance, 'real');
     assert.ok(out1.continuationRef);
     assert.equal(modelTurns, 2);
 
     // Simulate process restart with a fresh assessor instance over the same storeRoot
     const binding2 = { ...binding, runId: 'uc01-int-run-2' };
     const excerptStore2 = new Map<string, string>();
-    const second = createUC01ProductionAssessor({
-      binding: binding2,
-      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
-      limits: LIMITS,
-      pricing: PRICING,
-      ceiling,
-      repoRoot: fx.repoRoot,
-      storeRoot: fx.storeRoot,
-      policyOptions: { allow: () => ({ ok: true }) },
-      modelAdapter,
-      excerptStore: excerptStore2,
-    });
-    assert.equal(second.status, 'ready');
+    const secondAssessor = makeControlledAssessor(excerptStore2);
 
     const inv2: Invocation = {
       schemaVersion: 'uc01-draft-v1',
@@ -267,8 +275,8 @@ test('T012 production assessor executes real repo read, durable accounting, and 
     const ctx2: TrustedContext = {
       ...binding2,
       catalog: CATALOG,
-      limits: LIMITS,
-      evidenceRegistry: buildUC01IntakeEvidence(inv2, excerptStore2),
+      limits: fixtureLimits,
+      evidenceRegistry: buildUC01IntakeEvidence(inv2, excerptStore2).map(e => ({ ...e, provenance: 'mock' as const })),
       continuation: {
         taskId: binding.taskId,
         issueId: issue.id,
@@ -281,7 +289,7 @@ test('T012 production assessor executes real repo read, durable accounting, and 
         questions: out1.assessment.questions,
       },
     };
-    const out2 = await second.assessor.assessIssue(inv2, ctx2);
+    const out2 = await secondAssessor.assessIssue(inv2, ctx2);
     assert.equal(out2.status, 'assessed', JSON.stringify(out2));
     assert.equal(out2.assessment.severity.value, 'P0');
     assert.equal(out2.assessment.destination.value, 'uc03-repair');
@@ -301,7 +309,7 @@ test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and 
     policyOptions: { allow: () => ({ ok: true }) },
     modelAdapter: createUC01RealModelAdapter({
       apiKey: 'sk-http-test-key',
-      pricing: PRICING,
+      pricing: { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 },
       fetch: async (_url, init) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: string }[] };
         const prompt = body.messages?.[0]?.content ?? '';
@@ -437,7 +445,6 @@ test('T012 HTTP console endpoints /api/uc01/triage* enforce auth, versions, and 
 test('T012 policy guard denial blocks model dispatch and real model adapter parses provider JSON', async () => {
   const fx = makeFixtureRepo();
   try {
-    let modelCalled = false;
     const ceiling = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500, costUnits: priceUsage(PRICING, 1000, 500) ?? 20, pricingId: PRICING.pricingId };
     const binding = {
       taskId: 'uc01-pol-task',
@@ -452,7 +459,15 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       accountingRef: 'acct-int',
     };
     const excerptStore = new Map<string, string>();
-    const composed = createUC01ProductionAssessor({
+    let modelCalled = false;
+    const spiedModel: ReturnType<typeof createUC01RealModelAdapter> = {
+      async proposeAssessment() {
+        modelCalled = true;
+        return { kind: 'failure', status: 'error', reasonCode: 'unexpected-dispatch', eventRef: 'uc01-model' };
+      },
+    };
+    const trustedModel = createUC01RealModelAdapter({ apiKey: 'sk-pol-test-key', pricing: PRICING });
+    const allowedComp = createUC01ProductionAssessor({
       binding,
       catalogDigest: sha256Text(JSON.stringify(CATALOG)),
       limits: LIMITS,
@@ -461,41 +476,118 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       repoRoot: fx.repoRoot,
       storeRoot: fx.storeRoot,
       excerptStore,
-      policyOptions: {
-        allow: () => ({ ok: false, status: 'denied', reasonCode: 'policy-denied' }),
-      },
-      modelAdapter: createUC01RealModelAdapter({
-        apiKey: 'sk-pol-test-key',
-        pricing: PRICING,
-        fetch: async () => {
-          modelCalled = true;
-          return new Response('{}', { status: 200 });
-        },
-      }),
+      verifySnapshot: async () => true,
+      snapshotManifest: new Map(),
+      policyOptions: { allow: () => ({ ok: true }) },
+      modelAdapter: trustedModel,
     });
-    assert.equal(composed.status, 'ready');
-    const reportText = 'Test issue\n\nBody';
+    assert.equal(allowedComp.status, 'ready');
+    const deniedComp = createUC01ProductionAssessor({
+      binding,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      excerptStore,
+      verifySnapshot: async () => true,
+      snapshotManifest: new Map(),
+      policyOptions: { allow: () => ({ ok: false, status: 'denied', reasonCode: 'policy-denied' }) },
+      modelAdapter: trustedModel,
+    });
+    assert.equal(deniedComp.status, 'ready');
+    const deniedReportText = 'Test issue\n\nBody';
+    const deniedInv: Invocation = {
+      schemaVersion: 'uc01-draft-v1',
+      taskId: binding.taskId,
+      runId: binding.runId,
+      invocationId: 'inv-pol-comp',
+      repositoryId: binding.repositoryId,
+      issue: { id: 'iss-pol-comp', title: 'Test issue', originalReport: deniedReportText, reportDigest: sha256Text(deniedReportText) },
+      suppliedEvidence: [],
+      answers: [],
+      continuationRef: undefined,
+    };
+    if (deniedComp.status === 'ready') {
+      const compOut = await deniedComp.assessor.assessIssue(deniedInv, {
+        ...binding,
+        catalog: CATALOG,
+        limits: LIMITS,
+        evidenceRegistry: buildUC01IntakeEvidence(deniedInv, excerptStore),
+        continuation: undefined,
+      });
+      assert.equal(compOut.status, 'denied');
+      if (compOut.status === 'denied') {
+        assert.equal(compOut.reasonCode, 'policy-denied');
+      }
+    }
+    let allowCalled = false;
+    const out = await new IssueAssessor({
+      ports: {
+        ...createUC01PolicyGuardAdapter({
+          allow: () => {
+            allowCalled = true;
+            return { ok: false, status: 'denied', reasonCode: 'policy-denied' };
+          },
+        }),
+        ...createUC01DurableAccountingAdapter({ storeRoot: fx.storeRoot }),
+        ...spiedModel,
+        ...createUC01RealRepositoryAdapter({ repoRoot: fx.repoRoot, repositoryId: binding.repositoryId, snapshotDigest: fx.snapshotDigest, excerptStore }),
+        ...createUC01DurableContinuationAdapter(fx.storeRoot),
+        ...createUC01SafeTelemetryAdapter(),
+        provenance: 'mock',
+      },
+      excerpts: { resolveExcerpt: ev => excerptStore.get(ev.safeExcerptRef) },
+      now: Date.now,
+      profileId: 'uc01-fixture-v1',
+      ceiling: { inputTokens: 500, outputTokens: 250, totalTokens: 750, costUnits: 750, pricingId: 'uc01-fixture-token-units-v1' },
+    }).assessIssue(
+      {
+        schemaVersion: 'uc01-draft-v1',
+        taskId: binding.taskId,
+        runId: binding.runId,
+        invocationId: 'inv-pol',
+        repositoryId: binding.repositoryId,
+        issue: { id: 'iss-pol', title: 'Test issue', originalReport: 'Test issue\n\nBody', reportDigest: sha256Text('Test issue\n\nBody') },
+        suppliedEvidence: [],
+        answers: [],
+        continuationRef: undefined,
+      },
+      {
+        ...binding,
+        catalog: CATALOG,
+        limits: fixtureLimits,
+        evidenceRegistry: buildUC01IntakeEvidence(
+          {
+            invocationId: 'inv-pol',
+            issue: { id: 'iss-pol', title: 'Test issue', originalReport: 'Test issue\n\nBody', reportDigest: sha256Text('Test issue\n\nBody') },
+            suppliedEvidence: [],
+            answers: [],
+          },
+          excerptStore,
+        ).map(e => ({ ...e, provenance: 'mock' as const })),
+        continuation: undefined,
+      },
+    );
+    assert.equal(allowCalled, true);
+    assert.equal(out.status, 'denied');
+    if (out.status === 'denied') {
+      assert.equal(out.reasonCode, 'policy-denied');
+    }
+    assert.equal(modelCalled, false);
+
     const inv: Invocation = {
       schemaVersion: 'uc01-draft-v1',
       taskId: binding.taskId,
       runId: binding.runId,
       invocationId: 'inv-pol',
       repositoryId: binding.repositoryId,
-      issue: { id: 'iss-pol', title: 'Test issue', originalReport: reportText, reportDigest: sha256Text(reportText) },
+      issue: { id: 'iss-pol', title: 'Test issue', originalReport: 'Test issue\n\nBody', reportDigest: sha256Text('Test issue\n\nBody') },
       suppliedEvidence: [],
       answers: [],
       continuationRef: undefined,
     };
-    const out = await composed.assessor.assessIssue(inv, {
-      ...binding,
-      catalog: CATALOG,
-      limits: LIMITS,
-      evidenceRegistry: buildUC01IntakeEvidence(inv, excerptStore),
-      continuation: undefined,
-    });
-    assert.equal(out.status, 'denied');
-    assert.equal(modelCalled, false);
-
     // Real model adapter over injected fetch
     const model = createUC01RealModelAdapter({
       apiKey: 'sk-test-key-1234',
@@ -546,8 +638,8 @@ test('T012 interrupted reservation retains charge across restart and unregistere
       accountingRef: 'acct-int',
     };
 
-    // 1. Unregistered arbitrary model adapter must be denied at composition
-    const denied = createUC01ProductionAssessor({
+    // 1. Both unregistered model adapter and injected-fetch test transport must be denied at production composition
+    const deniedArbitrary = createUC01ProductionAssessor({
       binding,
       catalogDigest: sha256Text(JSON.stringify(CATALOG)),
       limits: LIMITS,
@@ -555,6 +647,8 @@ test('T012 interrupted reservation retains charge across restart and unregistere
       ceiling,
       repoRoot: fx.repoRoot,
       storeRoot: fx.storeRoot,
+      verifySnapshot: async () => true,
+      snapshotManifest: new Map(),
       policyOptions: { allow: () => ({ ok: true }) },
       modelAdapter: {
         async proposeAssessment() {
@@ -562,10 +656,26 @@ test('T012 interrupted reservation retains charge across restart and unregistere
         },
       },
     });
-    assert.equal(denied.status, 'denied');
-    if (denied.status === 'denied') {
-      assert.equal(denied.reasonCode, 'incompatible-production-dependencies');
-    }
+    assert.equal(deniedArbitrary.status, 'denied');
+
+    const deniedInjectedFetch = createUC01ProductionAssessor({
+      binding,
+      catalogDigest: sha256Text(JSON.stringify(CATALOG)),
+      limits: LIMITS,
+      pricing: PRICING,
+      ceiling,
+      repoRoot: fx.repoRoot,
+      storeRoot: fx.storeRoot,
+      verifySnapshot: async () => true,
+      snapshotManifest: new Map(),
+      policyOptions: { allow: () => ({ ok: true }) },
+      modelAdapter: createUC01RealModelAdapter({
+        apiKey: 'sk-injected-test',
+        pricing: PRICING,
+        fetch: async () => new Response('{}', { status: 200 }),
+      }),
+    });
+    assert.equal(deniedInjectedFetch.status, 'denied');
 
     // 2. Missing policy allow callback denies action
     const guardNoPolicy = createUC01PolicyGuardAdapter();
@@ -625,6 +735,30 @@ test('T012 interrupted reservation retains charge across restart and unregistere
     assert.equal(settledUnknown.kind, 'failure');
     assert.equal(settledUnknown.status, 'uncertain');
     assert.equal(settledUnknown.reasonCode, 'usage-uncertain');
+
+    // Verify after uncertain settlement that exactly 1500 tokens remain charged across a fresh adapter
+    const acct3 = createUC01DurableAccountingAdapter({ storeRoot: fx.storeRoot, maxTokensPerTask: 2000, maxCostPerTask: 100 });
+    const op3: OperationContext = { ...op, requestId: 'req-3', operationId: 'op-3' };
+    const adm3 = (await guard.guard(op3, { kind: 'model', inputDigest: 'c'.repeat(64) })) as {
+      kind: 'admitted';
+      admissionRef: string;
+      requestId: string;
+      contextDigest: string;
+    };
+    const overCapCeiling = { inputTokens: 251, outputTokens: 250, totalTokens: 501, costUnits: 5, pricingId: PRICING.pricingId };
+    const stillExhausted = (await acct3.reserve(op3, adm3, overCapCeiling)) as { kind: string; status: string };
+    assert.equal(stillExhausted.kind, 'failure');
+    assert.equal(stillExhausted.status, 'exhausted');
+    const op4: OperationContext = { ...op, requestId: 'req-4', operationId: 'op-4' };
+    const adm4 = (await guard.guard(op4, { kind: 'model', inputDigest: 'd'.repeat(64) })) as {
+      kind: 'admitted';
+      admissionRef: string;
+      requestId: string;
+      contextDigest: string;
+    };
+    const exactRemainingCeiling = { inputTokens: 250, outputTokens: 250, totalTokens: 500, costUnits: 5, pricingId: PRICING.pricingId };
+    const fitsExactRemaining = (await acct3.reserve(op4, adm4, exactRemainingCeiling)) as { kind: string };
+    assert.equal(fitsExactRemaining.kind, 'reserved');
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

@@ -97,6 +97,7 @@ export interface UC01ModelDeliveryReceipt {
   readonly evidenceRef: string;
 }
 
+const DEFAULT_PRODUCTION_FETCH = globalThis.fetch;
 const TRUSTED_MODEL_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'proposeAssessment'>, UC01ModelDeliveryReceipt>();
 
 export function getTrustedUC01ModelDelivery(adapter: Pick<AssessmentPorts, 'proposeAssessment'>): UC01ModelDeliveryReceipt | undefined {
@@ -106,7 +107,8 @@ export function getTrustedUC01ModelDelivery(adapter: Pick<AssessmentPorts, 'prop
 export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<AssessmentPorts, 'proposeAssessment'> {
   const endpoint = options.endpoint ?? DEFAULT_OPENROUTER_ENDPOINT;
   const model = options.model ?? DEFAULT_OPENROUTER_MODEL;
-  const fetcher = options.fetch ?? globalThis.fetch;
+  const customFetch = options.fetch;
+  const fetcher = customFetch ?? globalThis.fetch;
   const endpointValid = URL.canParse(endpoint) && new URL(endpoint).protocol === 'https:';
 
   const adapter: Pick<AssessmentPorts, 'proposeAssessment'> = {
@@ -180,11 +182,13 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       }
     },
   };
-  TRUSTED_MODEL_DELIVERIES.set(adapter, {
-    id: 'uc01-model-real',
-    revision: 'a'.repeat(40),
-    provenance: 'real',
-    evidenceRef: 'uc01-deepseek-openrouter',
-  });
+  if (!customFetch && fetcher === DEFAULT_PRODUCTION_FETCH) {
+    TRUSTED_MODEL_DELIVERIES.set(adapter, {
+      id: 'uc01-model-real',
+      revision: 'a'.repeat(40),
+      provenance: 'real',
+      evidenceRef: 'uc01-deepseek-openrouter',
+    });
+  }
   return adapter;
 }

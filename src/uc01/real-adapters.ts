@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { isProtectedPayload } from '../foundation/telemetry.ts';
 import { BudgetTracker } from '../persistence/accounting.ts';
 import { UC01AccountingAdapter } from '../persistence/adapters/uc01-adapter.ts';
-import { DurableStore } from '../persistence/store.ts';
+import { atomicWrite, DurableStore } from '../persistence/store.ts';
 import type { AssessmentPorts, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
 import { composeIssueAssessor, COMPOSITION_VERSION, type AdapterDelivery, type CompositionResult } from './compose.ts';
 import { sha256Text, type Assessment, type Limits, type Usage } from './contracts.ts';
@@ -14,7 +14,7 @@ import { createUC01RealRepositoryAdapter } from './real-repository.ts';
 import { getTrustedUC01ModelDelivery } from './real-model.ts';
 
 export { buildUC01IntakeEvidence, createUC01RealRepositoryAdapter, type UC01RealRepositoryOptions } from './real-repository.ts';
-export { createUC01RealModelAdapter, resolveUC01ProviderFromEnv, type UC01RealModelOptions } from './real-model.ts';
+export { createUC01RealModelAdapter, getTrustedUC01ModelDelivery, resolveUC01ProviderFromEnv, type UC01RealModelOptions } from './real-model.ts';
 
 export const UC01_DEFAULT_REVISION = 'a'.repeat(40);
 
@@ -30,6 +30,7 @@ export interface UC01PolicyDenial {
 
 export interface UC01PolicyGuardOptions {
   readonly allow?: (context: OperationContext, action: Readonly<{ kind: 'model' | 'read' | 'search'; inputDigest: string }>) => UC01PolicyDecision | UC01PolicyDenial;
+  readonly verifySnapshot?: (() => Promise<boolean>) | undefined;
 }
 
 export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {}): Pick<AssessmentPorts, 'guard'> {
@@ -40,6 +41,9 @@ export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {
       }
       if (!options.allow) {
         return { kind: 'failure', status: 'denied', reasonCode: 'policy-unavailable', eventRef: 'uc05-policy' };
+      }
+      if (options.verifySnapshot && !(await options.verifySnapshot())) {
+        return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'uc05-policy' };
       }
       const decision = options.allow(context, action);
       if (!decision.ok) {
@@ -91,9 +95,9 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
     return JSON.parse(readFileSync(file, 'utf8')) as PersistedReservationRecord;
   };
 
-  const saveReceipt = (rec: PersistedReservationRecord): void => {
+  const saveReceipt = async (rec: PersistedReservationRecord): Promise<void> => {
     mkdirSync(receiptsDir, { recursive: true });
-    writeFileSync(receiptPath(rec.reservationRef), JSON.stringify(rec), 'utf8');
+    await atomicWrite(receiptPath(rec.reservationRef), JSON.stringify(rec));
   };
 
   const safeTaskContext = (context: OperationContext): OperationContext => ({
@@ -107,104 +111,143 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
     return journal.ledgers.some(ledger => ledger.reservations.some(res => res.reservationId === ref || res.keyedId === ref));
   };
 
+  const isDeadlineExceeded = (deadlineEpochMs: number): boolean => {
+    const current = now();
+    return !Number.isSafeInteger(current) || current < 0 || deadlineEpochMs <= current;
+  };
+
   return {
     async reserve(context, admission, ceiling): Promise<unknown> {
-      const current = now();
-      if (!Number.isSafeInteger(current) || current < 0 || context.deadlineEpochMs <= current) {
+      if (isDeadlineExceeded(context.deadlineEpochMs)) {
         return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
       }
       const contextDigest = computeCanonicalSha256(context).slice(7);
       if (admission.kind !== 'admitted' || admission.requestId !== context.requestId || admission.contextDigest !== contextDigest) {
         return { kind: 'failure', status: 'conflict', reasonCode: 'accounting-binding', eventRef: 'uc04-accounting' };
       }
-      const existingReceipt = loadReceipt(context.requestId);
-      if (existingReceipt && existingReceipt.state !== 'failed') {
-        return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
-      }
       const safeCtx = safeTaskContext(context);
-      if (await hasOpenJournalReservation(safeCtx.taskId, context.requestId)) {
-        return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
-      }
-      saveReceipt({
-        reservationRef: context.requestId,
-        requestId: context.requestId,
-        contextDigest,
-        state: 'pending',
-        ceiling,
-      });
-      const res = await adapter.reserve(safeCtx, ceiling);
-      if (!res.ok) {
-        saveReceipt({
+      return store.withLockRetry(`uc01-acct-${safeCtx.taskId}`, async () => {
+        const existingReceipt = loadReceipt(context.requestId);
+        const openInJournal = await hasOpenJournalReservation(safeCtx.taskId, context.requestId);
+        if (openInJournal) {
+          if (
+            existingReceipt &&
+            existingReceipt.state === 'pending' &&
+            existingReceipt.requestId === context.requestId &&
+            existingReceipt.contextDigest === contextDigest &&
+            existingReceipt.ceiling.inputTokens === ceiling.inputTokens &&
+            existingReceipt.ceiling.outputTokens === ceiling.outputTokens &&
+            existingReceipt.ceiling.totalTokens === ceiling.totalTokens &&
+            existingReceipt.ceiling.costUnits === ceiling.costUnits &&
+            existingReceipt.ceiling.pricingId === ceiling.pricingId
+          ) {
+            if (isDeadlineExceeded(context.deadlineEpochMs)) {
+              return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
+            }
+            await saveReceipt({ ...existingReceipt, state: 'reserved' });
+            return { kind: 'reserved', reservationRef: existingReceipt.reservationRef, requestId: context.requestId };
+          }
+          return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
+        }
+        if (existingReceipt && existingReceipt.state !== 'failed' && existingReceipt.state !== 'pending') {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
+        }
+        if (isDeadlineExceeded(context.deadlineEpochMs)) {
+          return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
+        }
+        await saveReceipt({
           reservationRef: context.requestId,
           requestId: context.requestId,
           contextDigest,
-          state: 'failed',
+          state: 'pending',
           ceiling,
         });
-        return {
-          kind: 'failure',
-          status: res.reasonCode === 'call-budget-exhausted' ? 'exhausted' : 'uncertain',
-          reasonCode: res.reasonCode ?? 'reservation-failed',
-          eventRef: 'uc04-accounting',
-        };
-      }
-      const reservationRef = res.reservationRef ?? context.requestId;
-      saveReceipt({
-        reservationRef,
-        requestId: context.requestId,
-        contextDigest,
-        state: 'reserved',
-        ceiling,
+        if (isDeadlineExceeded(context.deadlineEpochMs)) {
+          await saveReceipt({
+            reservationRef: context.requestId,
+            requestId: context.requestId,
+            contextDigest,
+            state: 'failed',
+            ceiling,
+          });
+          return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc04-accounting' };
+        }
+        const res = await adapter.reserve(safeCtx, ceiling);
+        if (!res.ok) {
+          await saveReceipt({
+            reservationRef: context.requestId,
+            requestId: context.requestId,
+            contextDigest,
+            state: 'failed',
+            ceiling,
+          });
+          return {
+            kind: 'failure',
+            status: res.reasonCode === 'call-budget-exhausted' ? 'exhausted' : 'uncertain',
+            reasonCode: res.reasonCode ?? 'reservation-failed',
+            eventRef: 'uc04-accounting',
+          };
+        }
+        const reservationRef = res.reservationRef ?? context.requestId;
+        await saveReceipt({
+          reservationRef,
+          requestId: context.requestId,
+          contextDigest,
+          state: 'reserved',
+          ceiling,
+        });
+        return { kind: 'reserved', reservationRef, requestId: context.requestId };
       });
-      return { kind: 'reserved', reservationRef, requestId: context.requestId };
     },
 
     async settle(context, reservationRef, usage): Promise<unknown> {
-      const receipt = loadReceipt(reservationRef);
       const contextDigest = computeCanonicalSha256(context).slice(7);
-      if (!receipt || receipt.state === 'closed' || receipt.state === 'failed' || receipt.requestId !== context.requestId || receipt.contextDigest !== contextDigest) {
-        return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
-      }
       const safeCtx = safeTaskContext(context);
-      if (receipt.state === 'pending' || receipt.state === 'settling') {
-        const stillOpen = await hasOpenJournalReservation(safeCtx.taskId, reservationRef);
-        if (!stillOpen) {
-          saveReceipt({ ...receipt, state: 'closed' });
+      return store.withLockRetry(`uc01-acct-${safeCtx.taskId}`, async () => {
+        const receipt = loadReceipt(reservationRef);
+        if (!receipt || receipt.state === 'closed' || receipt.state === 'failed' || receipt.requestId !== context.requestId || receipt.contextDigest !== contextDigest) {
           return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
         }
-      }
-      const uncertain =
-        usage.state !== 'settled' ||
-        usage.reservationRef !== reservationRef ||
-        usage.totalTokens !== usage.inputTokens + usage.outputTokens ||
-        usage.inputTokens > receipt.ceiling.inputTokens ||
-        usage.outputTokens > receipt.ceiling.outputTokens ||
-        usage.totalTokens > receipt.ceiling.totalTokens ||
-        usage.costUnits > receipt.ceiling.costUnits;
-      const charge: Usage = uncertain
-        ? {
-            inputTokens: receipt.ceiling.inputTokens,
-            outputTokens: receipt.ceiling.outputTokens,
-            totalTokens: receipt.ceiling.totalTokens,
-            costUnits: receipt.ceiling.costUnits,
-            state: 'uncertain',
-            reservationRef,
+        if (receipt.state === 'pending' || receipt.state === 'settling') {
+          const stillOpen = await hasOpenJournalReservation(safeCtx.taskId, reservationRef);
+          if (!stillOpen) {
+            await saveReceipt({ ...receipt, state: 'closed' });
+            return { kind: 'failure', status: 'conflict', reasonCode: 'reservation-binding', eventRef: 'uc04-accounting' };
           }
-        : usage;
-      saveReceipt({ ...receipt, state: 'settling' });
-      try {
-        const settled = await adapter.settle(safeCtx, reservationRef, charge);
-        if (settled.kind !== 'settled' || settled.accountingRef !== context.accountingRef) {
+        }
+        const uncertain =
+          usage.state !== 'settled' ||
+          usage.reservationRef !== reservationRef ||
+          usage.totalTokens !== usage.inputTokens + usage.outputTokens ||
+          usage.inputTokens > receipt.ceiling.inputTokens ||
+          usage.outputTokens > receipt.ceiling.outputTokens ||
+          usage.totalTokens > receipt.ceiling.totalTokens ||
+          usage.costUnits > receipt.ceiling.costUnits;
+        const charge: Usage = uncertain
+          ? {
+              inputTokens: receipt.ceiling.inputTokens,
+              outputTokens: receipt.ceiling.outputTokens,
+              totalTokens: receipt.ceiling.totalTokens,
+              costUnits: receipt.ceiling.costUnits,
+              state: 'uncertain',
+              reservationRef,
+            }
+          : usage;
+        await saveReceipt({ ...receipt, state: 'settling' });
+        try {
+          const settled = await adapter.settle(safeCtx, reservationRef, charge);
+          if (settled.kind !== 'settled' || settled.accountingRef !== context.accountingRef) {
+            return { kind: 'failure', status: 'uncertain', reasonCode: 'settlement-uncertain', eventRef: 'uc04-accounting' };
+          }
+          await saveReceipt({ ...receipt, state: 'closed' });
+          if (uncertain) {
+            return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc04-accounting' };
+          }
+          return { kind: 'settled', accountingRef: settled.accountingRef };
+        } catch {
           return { kind: 'failure', status: 'uncertain', reasonCode: 'settlement-uncertain', eventRef: 'uc04-accounting' };
         }
-        saveReceipt({ ...receipt, state: 'closed' });
-        if (uncertain) {
-          return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc04-accounting' };
-        }
-        return { kind: 'settled', accountingRef: settled.accountingRef };
-      } catch {
-        return { kind: 'failure', status: 'uncertain', reasonCode: 'settlement-uncertain', eventRef: 'uc04-accounting' };
-      }
+      });
     },
   };
 }
@@ -228,7 +271,7 @@ export function createUC01DurableContinuationAdapter(storeRoot: string): Pick<As
         priorAssessmentId: assessment.assessmentId,
         questions: assessment.questions,
       };
-      writeFileSync(fileFor(continuationRef), JSON.stringify(continuation), 'utf8');
+      await atomicWrite(fileFor(continuationRef), JSON.stringify(continuation));
       return { kind: 'bound', continuationRef };
     },
 
@@ -266,6 +309,10 @@ export interface UC01ProductionAssessorOptions {
   readonly policyOptions?: UC01PolicyGuardOptions | undefined;
   readonly telemetrySink?: ((event: SafeEvent) => void) | undefined;
   readonly excerptStore?: Map<string, string> | undefined;
+  readonly verifySnapshot?: (() => Promise<boolean>) | undefined;
+  readonly snapshotManifest?: ReadonlyMap<string, string> | undefined;
+  readonly snapshotHasOmittedFiles?: boolean | undefined;
+  readonly snapshotOmittedFiles?: ReadonlySet<string> | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -277,18 +324,30 @@ export function createUC01ProductionAssessor(options: UC01ProductionAssessorOpti
     limits: options.limits,
     pricing: options.pricing,
   };
-  const policy = createUC01PolicyGuardAdapter(options.policyOptions);
+  const effectiveVerifySnapshot = options.verifySnapshot ?? options.policyOptions?.verifySnapshot;
+  const policy = createUC01PolicyGuardAdapter(
+    options.policyOptions
+      ? { ...options.policyOptions, ...(effectiveVerifySnapshot === undefined ? {} : { verifySnapshot: effectiveVerifySnapshot }) }
+      : effectiveVerifySnapshot === undefined
+        ? undefined
+        : { verifySnapshot: effectiveVerifySnapshot },
+  );
   const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now: options.now });
   const repository = createUC01RealRepositoryAdapter({
     repoRoot: options.repoRoot,
     repositoryId: options.binding.repositoryId,
     snapshotDigest: options.binding.repositorySnapshotDigest,
     excerptStore: options.excerptStore,
+    verifySnapshot: effectiveVerifySnapshot,
+    snapshotManifest: options.snapshotManifest,
+    snapshotHasOmittedFiles: options.snapshotHasOmittedFiles,
+    snapshotOmittedFiles: options.snapshotOmittedFiles,
   });
   const continuation = createUC01DurableContinuationAdapter(options.storeRoot);
   const telemetry = createUC01SafeTelemetryAdapter(options.telemetrySink);
 
   const modelDelivery = getTrustedUC01ModelDelivery(options.modelAdapter);
+  const hasVerifiedSnapshot = Boolean(effectiveVerifySnapshot && options.snapshotManifest);
 
   const registry: readonly AdapterDelivery[] = [
     {
@@ -326,9 +385,9 @@ export function createUC01ProductionAssessor(options: UC01ProductionAssessorOpti
       component: 'repository',
       contractVersion: 'uc01-consumer-v1',
       revision: UC01_DEFAULT_REVISION,
-      provenance: 'real',
+      provenance: hasVerifiedSnapshot ? 'real' : 'mock',
       capabilities: ['guarded-read-search', 'verified-locators', 'protected-content'],
-      evidenceRef: 'foundation-guarded-read',
+      evidenceRef: hasVerifiedSnapshot ? 'foundation-guarded-read' : 'unverified-repository-snapshot',
       adapter: repository,
     },
     {

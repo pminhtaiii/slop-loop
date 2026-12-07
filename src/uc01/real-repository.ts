@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
@@ -16,6 +17,10 @@ export interface UC01RealRepositoryOptions {
   readonly repositoryId: string;
   readonly snapshotDigest: string;
   readonly excerptStore?: Map<string, string> | undefined;
+  readonly verifySnapshot?: (() => Promise<boolean>) | undefined;
+  readonly snapshotManifest?: ReadonlyMap<string, string> | undefined;
+  readonly snapshotHasOmittedFiles?: boolean | undefined;
+  readonly snapshotOmittedFiles?: ReadonlySet<string> | undefined;
 }
 
 function collectSafeFiles(root: string, dir: string, out: string[]): boolean {
@@ -46,7 +51,7 @@ function collectSafeFiles(root: string, dir: string, out: string[]): boolean {
 function readBoundedContainedFile(
   repoRoot: string,
   relPath: string,
-): { ok: true; content: string; realRel: string } | { ok: false; failure: { kind: 'failure'; status: 'denied' | 'not-found'; reasonCode: string; eventRef: 'foundation-read' } } {
+): { ok: true; content: string; rawBytes: Buffer; realRel: string } | { ok: false; failure: { kind: 'failure'; status: 'denied' | 'not-found'; reasonCode: string; eventRef: 'foundation-read' } } {
   if (!isCanonicalRelativePath(relPath) || isProtectedPath(relPath) || isProtectedPathRef(relPath)) {
     return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'protected-read-path', eventRef: 'foundation-read' } };
   }
@@ -54,20 +59,52 @@ function readBoundedContainedFile(
   if (!absPath.startsWith(repoRoot + sep) && absPath !== repoRoot) {
     return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'path-escape', eventRef: 'foundation-read' } };
   }
-  const lstat = lstatSync(absPath, { throwIfNoEntry: false });
+  let lstat: ReturnType<typeof lstatSync> | undefined;
+  try {
+    lstat = lstatSync(absPath, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') {
+      return { ok: false, failure: { kind: 'failure', status: 'not-found', reasonCode: 'file-not-found', eventRef: 'foundation-read' } };
+    }
+    throw err;
+  }
   if (!lstat) {
     return { ok: false, failure: { kind: 'failure', status: 'not-found', reasonCode: 'file-not-found', eventRef: 'foundation-read' } };
   }
   if (lstat.isSymbolicLink()) {
     return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'symlink-not-allowed', eventRef: 'foundation-read' } };
   }
-  const realTarget = realpathSync(absPath);
+  if (!lstat.isFile()) {
+    return { ok: false, failure: { kind: 'failure', status: 'not-found', reasonCode: 'file-not-found', eventRef: 'foundation-read' } };
+  }
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(absPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { ok: false, failure: { kind: 'failure', status: 'not-found', reasonCode: 'file-not-found', eventRef: 'foundation-read' } };
+    }
+    throw err;
+  }
   const realRel = relative(repoRoot, realTarget).split(sep).join('/');
   if ((!realTarget.startsWith(repoRoot + sep) && realTarget !== repoRoot) || !isCanonicalRelativePath(realRel) || isProtectedPath(realRel) || isProtectedPathRef(realRel)) {
     return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'path-escape', eventRef: 'foundation-read' } };
   }
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
-  const fd = openSync(realTarget, flags);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(realTarget, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { ok: false, failure: { kind: 'failure', status: 'not-found', reasonCode: 'file-not-found', eventRef: 'foundation-read' } };
+    }
+    if (code === 'ELOOP') {
+      return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'symlink-not-allowed', eventRef: 'foundation-read' } };
+    }
+    throw err;
+  }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) {
@@ -76,14 +113,18 @@ function readBoundedContainedFile(
     if (stat.size > MAX_LOCATOR_FILE_BYTES) {
       return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'file-too-large', eventRef: 'foundation-read' } };
     }
-    const buffer = Buffer.allocUnsafe(stat.size);
+    const buffer = Buffer.allocUnsafe(MAX_LOCATOR_FILE_BYTES + 1);
     let offset = 0;
-    while (offset < stat.size) {
-      const bytesRead = readSync(fd, buffer, offset, stat.size - offset, offset);
+    while (offset < buffer.length) {
+      const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, offset);
       if (bytesRead <= 0) break;
       offset += bytesRead;
     }
-    return { ok: true, content: buffer.subarray(0, offset).toString('utf8'), realRel };
+    if (offset > MAX_LOCATOR_FILE_BYTES) {
+      return { ok: false, failure: { kind: 'failure', status: 'denied', reasonCode: 'file-too-large', eventRef: 'foundation-read' } };
+    }
+    const rawBytes = buffer.subarray(0, offset);
+    return { ok: true, content: rawBytes.toString('utf8'), rawBytes, realRel };
   } finally {
     closeSync(fd);
   }
@@ -95,14 +136,23 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
   const excerptStore = options.excerptStore ?? new Map<string, string>();
   let seq = 0;
 
-  const buildFinding = (relPath: string, rawText: string, startLine: number, endLine: number, resultCount: number, maxBytes: number, explicitFileDigest?: string): unknown => {
+  const buildFinding = (
+    relPath: string,
+    rawText: string,
+    startLine: number,
+    endLine: number,
+    resultCount: number,
+    maxBytes: number,
+    explicitFileDigest?: string,
+    targetExcerptStore: Map<string, string> = excerptStore,
+  ): unknown => {
     const truncated = Buffer.byteLength(rawText, 'utf8') > maxBytes;
     const boundedExcerpt = truncated ? Buffer.from(rawText, 'utf8').subarray(0, maxBytes).toString('utf8') : rawText;
     if (isProtectedPayload(boundedExcerpt)) {
       return { kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'foundation-read' };
     }
     const safeExcerptRef = `uc01-excerpt-${++seq}-${sha256Text(boundedExcerpt).slice(0, 12)}`;
-    excerptStore.set(safeExcerptRef, boundedExcerpt);
+    targetExcerptStore.set(safeExcerptRef, boundedExcerpt);
     const fileDigest = explicitFileDigest ?? sha256Text(rawText);
     return projectFoundationFinding(
       {
@@ -149,11 +199,38 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
 
   return {
     async readEvidence(context, _admission, relPath): Promise<unknown> {
+      if (options.verifySnapshot && !(await options.verifySnapshot())) {
+        return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-read' };
+      }
+      if (options.snapshotManifest && !options.snapshotManifest.has(relPath)) {
+        if (options.snapshotOmittedFiles?.has(relPath)) {
+          return { kind: 'failure', status: 'denied', reasonCode: 'file-too-large', eventRef: 'foundation-read' };
+        }
+        return { kind: 'failure', status: 'denied', reasonCode: 'path-not-in-snapshot', eventRef: 'foundation-read' };
+      }
       const opened = readBoundedContainedFile(repoRoot, relPath);
-      if (!opened.ok) return opened.failure;
+      if (!opened.ok) {
+        if (
+          (opened.failure.reasonCode === 'file-not-found' ||
+            opened.failure.reasonCode === 'file-too-large' ||
+            opened.failure.reasonCode === 'symlink-not-allowed' ||
+            opened.failure.reasonCode === 'path-escape') &&
+          options.snapshotManifest?.has(relPath)
+        ) {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-read' };
+        }
+        return opened.failure;
+      }
+      const fileDigest = createHash('sha256').update(opened.rawBytes).digest('hex');
+      if (options.snapshotManifest) {
+        const expectedDigest = options.snapshotManifest.get(relPath);
+        if (opened.realRel !== relPath || !expectedDigest || expectedDigest !== fileDigest) {
+          return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-read' };
+        }
+      }
       const lines = opened.content.split(/\r?\n/u);
       const maxBytes = Math.min(context.limits.inputBytes, MAX_READ_BYTES);
-      const finding = buildFinding(opened.realRel, opened.content, 1, Math.max(1, lines.length), 1, maxBytes);
+      const finding = buildFinding(opened.realRel, opened.content, 1, Math.max(1, lines.length), 1, maxBytes, fileDigest);
       if (finding && typeof finding === 'object' && 'kind' in finding && (finding as { kind: unknown }).kind === 'failure') {
         return finding;
       }
@@ -161,23 +238,48 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
     },
 
     async searchEvidence(context, _admission, query): Promise<unknown> {
+      if (options.verifySnapshot && !(await options.verifySnapshot())) {
+        return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-search' };
+      }
       if (typeof query !== 'string' || !query.trim() || isProtectedPayload(query)) {
         return { kind: 'failure', status: 'invalid-input', reasonCode: 'invalid-search-query', eventRef: 'foundation-search' };
       }
       const files: string[] = [];
-      let truncated = existsSync(repoRoot) ? collectSafeFiles(repoRoot, repoRoot, files) : false;
+      let truncated = Boolean(options.snapshotHasOmittedFiles);
+      if (options.snapshotManifest) {
+        for (const key of options.snapshotManifest.keys()) {
+          if (files.length >= MAX_SEARCH_FILES) {
+            truncated = true;
+            break;
+          }
+          files.push(key);
+        }
+      } else if (existsSync(repoRoot)) {
+        truncated = collectSafeFiles(repoRoot, repoRoot, files);
+      }
       const needle = query.trim().toLowerCase();
       const maxResults = context.limits.searchResults;
       const maxBytes = Math.min(context.limits.inputBytes, 2048);
       const findings: unknown[] = [];
+      const stagedExcerpts = new Map<string, string>();
 
       for (const relPath of files) {
         const opened = readBoundedContainedFile(repoRoot, relPath);
         if (!opened.ok) {
+          if (options.snapshotManifest) {
+            return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-search' };
+          }
           if (opened.failure.reasonCode === 'file-too-large') {
             truncated = true;
           }
           continue;
+        }
+        const fileDigest = createHash('sha256').update(opened.rawBytes).digest('hex');
+        if (options.snapshotManifest) {
+          const expectedDigest = options.snapshotManifest.get(relPath);
+          if (opened.realRel !== relPath || !expectedDigest || expectedDigest !== fileDigest) {
+            return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'foundation-search' };
+          }
         }
         const lines = opened.content.split(/\r?\n/u);
         const idx = lines.findIndex(line => line.toLowerCase().includes(needle));
@@ -189,10 +291,13 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
         const startLine = Math.max(1, idx - 1);
         const endLine = Math.min(lines.length, idx + 3);
         const snippet = lines.slice(startLine - 1, endLine).join('\n');
-        const finding = buildFinding(opened.realRel, snippet, startLine, Math.max(startLine, endLine), 1, maxBytes, sha256Text(opened.content));
+        const finding = buildFinding(opened.realRel, snippet, startLine, Math.max(startLine, endLine), 1, maxBytes, fileDigest, stagedExcerpts);
         if (finding && typeof finding === 'object' && !('kind' in finding && (finding as { kind: unknown }).kind === 'failure')) {
           findings.push(finding);
         }
+      }
+      for (const [k, v] of stagedExcerpts) {
+        excerptStore.set(k, v);
       }
       return { kind: 'search', findings, truncated };
     },
