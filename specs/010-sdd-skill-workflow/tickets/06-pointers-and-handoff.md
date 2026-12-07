@@ -4,8 +4,8 @@
 
 **Blocked by:** 04, 05
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] The always-loaded pointer files gain one short pointer each, with no duplicated workflow text
-- [ ] The workflow context and handoff doc describe ticket-file status as the ledger for new features
-- [ ] `node scripts/agents/update-context.mjs` validation passes
+- [x] The always-loaded pointer files gain one short pointer each, with no duplicated workflow text
+- [x] The workflow context and handoff doc describe ticket-file status as the ledger for new features
+- [x] `node scripts/agents/update-context.mjs` validation passes
