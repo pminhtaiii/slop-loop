@@ -1,3 +1,4 @@
+import { validateTicketLedger } from '../../scripts/agents/planning-ticket-ledger.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cp, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -153,4 +154,13 @@ test('CLI selects tickets over a coexisting tasks.md and validates the real feat
   const result = validate(fileURLToPath(new URL('../../specs/010-sdd-skill-workflow', import.meta.url)));
   assert.equal(result.exit, 0);
   assert.equal(result.tickets.length, 6);
+});
+
+test('missing tickets folder reports MISSING_TICKETS and an empty frontier', async t => {
+  const directory = await fixture(t);
+  await rm(join(directory, 'tickets'), { recursive: true });
+  const result = await validateTicketLedger(directory);
+  assert.equal(result.status, 'failed');
+  assert.ok(result.p0.some(issue => issue.code === 'MISSING_TICKETS'));
+  assert.deepEqual(result.readyFrontier, []);
 });

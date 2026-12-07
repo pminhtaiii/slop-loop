@@ -22,3 +22,5 @@ This feature is the first one written in the new format, before the adapted plan
 - Migrating features 001–009.
 - Using GitHub issues as the source of truth.
 - Any change to the merger contract, merge authority or CodeRabbit policy.
+
+2026-12-07: the user directed that ticket files are always published as paired GitHub issues (publish-tickets.mjs), closed through the completion helper when the resolving PR merges.

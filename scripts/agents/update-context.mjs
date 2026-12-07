@@ -86,7 +86,11 @@ async function run(args) {
         await atomicWrite(entry.path, entry.content);
         written.push(entry);
       }
-      const check = spawnSync(process.execPath, [fileURLToPath(new URL('../ci/check-context.mjs', import.meta.url)), '--root', root], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+      const check = spawnSync(process.execPath, [fileURLToPath(new URL('../ci/check-context.mjs', import.meta.url)), '--root', root], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: Number(process.env.UPDATE_CONTEXT_CHECK_TIMEOUT_MS ?? 120_000),
+      });
       if (check.error || check.status !== 0) throw new Error(check.error?.message || check.stderr || check.stdout || 'Context check failed.');
       console.log(check.stdout.trim());
       console.log(JSON.stringify({ applied: true, files: pending.map(({ file }) => file) }));

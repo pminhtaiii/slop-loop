@@ -28,4 +28,6 @@ Start here, then load only the documents triggered by the task. These pages desc
 | Verify an implemented worker task before handoff | [Task verification skill](../.agents/skills/verify-task/SKILL.md) maps approved spec/plan criteria to observed evidence. Worker self-verification does not replace independent review, integration or publication gates. |
 | Finish implementation and refresh context | Follow [context refresh](workflow.md#context-refresh) to update affected documents in their existing format and validate the edits. |
 
+For campaign relay and run preparation, read [campaign relay](../docs/agents/campaign-relay.md) and [campaign run](../docs/agents/campaign-run.md); for paired merge and merger briefs, use `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]` and `node scripts/agents/merger-brief.mjs --checkout <path> --base <ref> --criteria <file> --output <file>`.
+
 Issue tracking, triage labels, and domain-document conventions are documented in [issue tracker guidance](../docs/agents/issue-tracker.md), [triage labels](../docs/agents/triage-labels.md), and [domain documentation guidance](../docs/agents/domain.md).

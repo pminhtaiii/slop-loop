@@ -27,7 +27,7 @@ New features are planned with `/to-spec` (one spec file) and `/to-tickets` (one 
 
 ## Implementation Decisions
 
-- Artifacts are repository files. `contracts/decisions.md` remains the authorization record. Paired GitHub issues are optional mirrors, never the source of truth.
+- Artifacts are repository files. `contracts/decisions.md` remains the authorization record. Paired GitHub issue publication is mandatory; repository files remain the source of truth.
 - `/to-spec` replaces both `speckit-specify` and `speckit-plan` for new features. Research, data-model and contract notes become optional files linked from the spec.
 - `/to-tickets` keeps its local dependency-aware readiness adaptation. In repository-file mode it writes `specs/<feature>/tickets/NN-<slug>.md` instead of `.scratch/`.
 - A ticket's Status is one of `ready-for-agent`, `pending-dependencies`, `in-progress` or `done`.
