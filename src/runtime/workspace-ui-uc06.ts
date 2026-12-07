@@ -16,6 +16,7 @@ import { createDurableReviewEvidenceStore } from '../persistence/adapters/review
 import { inspectTaskStatus, type TaskStatusReport } from '../persistence/inspection.ts';
 import { DurableStore } from '../persistence/store.ts';
 import { validateReviewDiff } from '../uc06/validation.ts';
+import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
@@ -527,6 +528,9 @@ export async function tryHandleWorkspaceUc04Uc06Api(req: IncomingMessage, res: S
   }
   if (urlPath === '/api/uc04/recover' && method === 'POST') {
     await handleUc04Recover(req, res, ctx);
+    return true;
+  }
+  if (await tryHandleWorkspaceUc04TaskApi(req, res, urlPath, ctx)) {
     return true;
   }
   return false;

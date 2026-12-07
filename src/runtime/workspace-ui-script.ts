@@ -82,6 +82,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     reviewSeq: 0,
     uc04Status: null,
     uc04RecoverResult: null,
+    uc04TaskActionResult: null,
     error: null,
     pollTimer: null
   };
@@ -508,5 +509,17 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       state.error = err.message;
     }
     renderAll();
+  }
+
+  async function runUc04TaskAction(taskId, action) {
+    state.error = null;
+    state.uc04TaskActionResult = null;
+    try {
+      state.uc04TaskActionResult = await api("POST", "/api/uc04/tasks/" + encodeURIComponent(taskId) + "/" + action, {});
+      await loadUc04Status();
+    } catch (err) {
+      state.error = err.message;
+      renderAll();
+    }
   }
 `;

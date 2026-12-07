@@ -71,7 +71,25 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
       tasks.forEach(function (t) {
         var tRow = el("div", "msg");
         tRow.style.marginTop = "8px";
-        tRow.appendChild(el("div", "msg-head", t.taskId + " • " + t.status + " (v" + t.stateVersion + ")"));
+        var tHead = el("div", "msg-head");
+        tHead.appendChild(el("span", "mono", t.taskId + " • " + t.status + " (v" + t.stateVersion + ")"));
+        var tActs = el("div", "top-actions");
+        var pBtn = el("button", "btn sm", "Pause");
+        pBtn.type = "button";
+        pBtn.disabled = t.status === "paused" || t.status === "completed" || t.status === "failed";
+        pBtn.addEventListener("click", function () { runUc04TaskAction(t.taskId, "pause"); });
+        var rBtn = el("button", "btn sm primary", "Resume");
+        rBtn.type = "button";
+        rBtn.disabled = t.status === "completed" || t.status === "failed";
+        rBtn.addEventListener("click", function () { runUc04TaskAction(t.taskId, "resume"); });
+        var cBtn = el("button", "btn sm", "Compact");
+        cBtn.type = "button";
+        cBtn.addEventListener("click", function () { runUc04TaskAction(t.taskId, "compact"); });
+        tActs.appendChild(pBtn);
+        tActs.appendChild(rBtn);
+        tActs.appendChild(cBtn);
+        tHead.appendChild(tActs);
+        tRow.appendChild(tHead);
         tRow.appendChild(el("div", "crumb", "Steps: " + t.completedStepCount + "/" + t.totalStepCount + (t.isDeliberatelyPaused ? " • PAUSED" : "") + " • " + (t.goal || "")));
         recCard.appendChild(tRow);
       });
@@ -89,6 +107,10 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
         rRow.appendChild(el("div", "crumb mono", "digest: " + String(r.observationDigest || "").slice(0, 24) + "..."));
         recCard.appendChild(rRow);
       });
+    }
+    if (state.uc04TaskActionResult) {
+      recCard.appendChild(el("div", "msg-title", "Task Action: " + state.uc04TaskActionResult.taskId + " (" + state.uc04TaskActionResult.action + ")"));
+      recCard.appendChild(el("pre", "codebox", state.uc04TaskActionResult.output || ""));
     }
     if (state.uc04RecoverResult) {
       recCard.appendChild(el("div", "msg-title", "Recovered Observation (No Model Replay)"));

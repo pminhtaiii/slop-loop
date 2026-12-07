@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
+import { DurableStore } from '../../../src/persistence/store.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../../../src/runtime/workspace-ui-html.ts';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
 import { WORKSPACE_UI_UC_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-uc-view.ts';
@@ -257,6 +259,63 @@ describe('Workspace UI HTTP server & proxy', () => {
 
       const unknownUcRes = await fetch(`${ui.url}/api/uc06/review`, { method: 'GET' });
       assert.equal(unknownUcRes.status, 404);
+
+      const badTaskRes = await fetch(`${ui.url}/api/uc04/tasks/bad%20id/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(badTaskRes.status, 400);
+
+      const missingTaskRes = await fetch(`${ui.url}/api/uc04/tasks/missing-task-1/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(missingTaskRes.status, 404);
+
+      const store = new DurableStore(storeDir);
+      await store.init();
+      await store.saveTaskState({
+        schemaVersion: UC04_SCHEMA_VERSION,
+        taskId: 'uc04-ui-task-1',
+        runId: 'run-1',
+        repositoryId: 'slop-loop',
+        workspaceId: 'local-workspace',
+        taskType: 'bugfix',
+        stateVersion: 1,
+        goal: 'Verify UC-04 pause and compact from UI',
+        constraints: ['Read-only'],
+        acceptanceCriteria: ['Task pauses and compacts'],
+        status: 'running',
+        currentStepIndex: 0,
+        plan: [{ id: 'step-1', title: 'Inspect', description: 'Inspect repo', status: 'doing' }],
+        openRisks: [],
+        nextAction: 'Continue inspection',
+        budgetLedgers: [],
+        changedFiles: [],
+        workspaceBaseline: { commitHash: '0'.repeat(40), branch: 'development', isClean: true, trackedFilesHash: 'a'.repeat(64) },
+      });
+
+      const pauseRes = await fetch(`${ui.url}/api/uc04/tasks/uc04-ui-task-1/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(pauseRes.status, 200);
+      const pauseJson = (await pauseRes.json()) as { ok: boolean; result: { action: string; output: string } };
+      assert.equal(pauseJson.ok, true);
+      assert.equal(pauseJson.result.action, 'pause');
+
+      const compactRes = await fetch(`${ui.url}/api/uc04/tasks/uc04-ui-task-1/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(compactRes.status, 200);
+      const compactJson = (await compactRes.json()) as { ok: boolean; result: { action: string; output: string } };
+      assert.equal(compactJson.ok, true);
+      assert.ok(compactJson.result.output.includes('Compacted Task Context'));
     } finally {
       await ui.close();
       if (prevKey === undefined) delete process.env['OPENROUTER_API_KEY'];
