@@ -78,7 +78,9 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         },
         fetch: async () => {
           fetches++;
-          return new Response(JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash' }));
+          return new Response(
+            JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash', content: [{ type: 'text', text: '{"status":"accepted","findings":[]}' }], usage: { input_tokens: 12, output_tokens: 4 } }),
+          );
         },
         runGraph: async () => {
           if (decision === 'poison-pause') {
@@ -175,17 +177,17 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       );
       assert.deepEqual(
         result.records.filter(row => row.stage === 'case').map(row => row.outcome),
-        ['not-run', 'not-run', 'not-run', 'not-run', 'not-run', 'not-run', 'not-run'],
+        ['not-run', 'not-run', 'not-run', 'not-run', decision === 'approve' || decision === 'poison-pause' ? 'pass' : 'not-run', 'not-run', 'not-run'],
       );
-      assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run');
+      assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, decision === 'approve' || decision === 'poison-pause' ? 'pass' : 'not-run');
       assert.equal(result.records.find(row => row.caseId === 'C16')?.outcome, 'not-run');
-      assert.equal(fetches, 1, 'conformance double only');
+      assert.equal(fetches, decision === 'approve' || decision === 'poison-pause' ? 3 : 1, 'one conformance request and two admitted budget controls');
       assert.ok(
         retainedCopies.every(path => !existsSync(path)),
         'paused core copies released',
       );
       if (decision === 'poison-pause') assert.ok(retainedCopies.length > 0);
-      assert.equal(prompts, 1, 'one explicit supplied-plan approval');
+      assert.equal(prompts, decision === 'approve' || decision === 'poison-pause' ? 12 : 1, 'supplied plan plus eleven isolated reviewer C10 approvals');
       assert.equal(checkSecurityEvidence(result.evidenceDir).exitCode, 2);
     } finally {
       for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });

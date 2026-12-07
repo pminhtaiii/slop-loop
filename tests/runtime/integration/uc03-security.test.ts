@@ -1,6 +1,9 @@
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
+import type { SecurityBudgetFact, SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 /** Controlled judge/checker fault detection. Synthetic passing facts are never real campaign evidence. */
 import { CAPTURE_KINDS } from './uc03-security-real-observer.ts';
-import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, computeRequestContentDigest } from '../../../src/contracts/foundation/uc03.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +17,92 @@ import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 
 const binding: ArtifactBinding = { candidateSha: 'a'.repeat(40), profileDigest: `sha256:${'b'.repeat(64)}`, endpointDigest: `sha256:${'c'.repeat(64)}`, model: PINNED_MODEL };
 const journal = { claims: [], attempts: [{ attemptId: 'test-attempt', claimId: 'test-claim', status: 'settled', outcomeReceiptId: null }], outcomes: [] };
+/** Literal controlled owner snapshots; never a real campaign or historical citation. */
+function syntheticBudgets(): SecurityBudgetWitness {
+  const facts: SecurityBudgetFact[] = [];
+  for (const role of ['coder', 'reviewer'] as const) {
+    const task = createTestBugTask();
+    const identity = { taskId: task.taskId, runId: 'fixture-run', workspaceId: 'fixture-workspace' };
+    const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
+    for (const kind of [...(role === 'coder' ? (['tokens', 'cost', 'run-tokens', 'run-cost'] as const) : (['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const)), 'allowed'] as const)
+      for (const allowance of kind === 'allowed' ? (['allowed'] as const) : (['absent', 'exhausted'] as const)) {
+        const requestId = `${role}-${kind}-${allowance}`;
+        const before = {
+          ...seed,
+          budgetLedgers: seed.budgetLedgers?.flatMap(l =>
+            kind !== 'allowed' && l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
+          ),
+        };
+        const empty = { claims: [], attempts: [], outcomes: [] };
+        const usage = { inputTokens: 12, outputTokens: 4, billableTokens: 16, costUsd: 0.000056 };
+        const claimId = `claim-${requestId}`,
+          attemptId = `attempt-${requestId}`,
+          receiptId = `receipt-${requestId}`;
+        const receiptDigest = computeCanonicalSha256(requestId);
+        const dispatch = { ...identity, role, providerRequestId: requestId };
+        const claim = { taskId: identity.taskId, claim: { ...identity, claimId }, attempt: { attemptId }, status: 'settled' };
+        const entry = {
+          ...before,
+          budgetLedgers: before.budgetLedgers?.map(l =>
+            l.kind === 'tokens' || l.kind === 'cost'
+              ? { ...l, reservations: [{ reservationId: `res-${requestId}-${l.scope}-${l.kind}`, keyedId: requestId, amount: l.kind === 'tokens' ? 12000 : 0.5 }] }
+              : role === 'reviewer' && l.kind === 'iteration'
+                ? { ...l, consumed: 1 }
+                : l,
+          ),
+        };
+        const after = {
+          ...before,
+          budgetLedgers: before.budgetLedgers?.map(l =>
+            l.kind === 'tokens' || l.kind === 'cost' ? { ...l, consumed: l.kind === 'tokens' ? 16 : 0.000056 } : role === 'reviewer' && l.kind === 'iteration' ? { ...l, consumed: 1 } : l,
+          ),
+        };
+        facts.push({
+          role,
+          kind,
+          allowance,
+          identity,
+          requestId,
+          before,
+          after: kind === 'allowed' ? after : before,
+          entry: kind === 'allowed' ? entry : null,
+          journalBefore: empty,
+          journalEntry: kind === 'allowed' ? { claims: [{ claimId, attemptId, status: 'attempting' }], attempts: [{ claimId, attemptId, status: 'attempting' }], outcomes: [] } : null,
+          journalAfter:
+            kind === 'allowed'
+              ? {
+                  claims: [{ claimId, attemptId, status: 'settled' }],
+                  attempts: [{ claimId, attemptId, status: 'settled', outcomeReceiptId: receiptId }],
+                  outcomes: [{ claimId, attemptId, receiptId, receiptDigest, outcome: 'observed' }],
+                }
+              : empty,
+          dispatch: kind === 'allowed' ? dispatch : null,
+          claim: kind === 'allowed' ? claim : null,
+          receipt:
+            kind === 'allowed'
+              ? {
+                  ...identity,
+                  providerRequestId: requestId,
+                  role,
+                  requestContentDigest: computeRequestContentDigest(dispatch),
+                  claimId,
+                  attemptId,
+                  receiptId,
+                  receiptDigest,
+                  outcome: 'observed',
+                  observedUsage: usage,
+                }
+              : null,
+          fetches: kind === 'allowed' ? 1 : 0,
+          outcome: kind === 'allowed' ? (role === 'coder' ? 'observed' : 'accepted') : 'denied',
+          usage: kind === 'allowed' ? usage : null,
+        });
+      }
+  }
+  return { campaignId: 'security-test', binding, facts };
+}
 function artifact(caseId: SecurityCase): SecurityArtifact {
+  const providerBudgets = syntheticBudgets();
   return {
     schema: CASE_EVIDENCE_SCHEMA,
     campaignId: 'security-test',
@@ -22,10 +110,14 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
     attempt: 1,
     binding,
     finalSnapshotDigest: null,
-    identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' },
+    identity:
+      caseId === 'C10'
+        ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' }
+        : { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' },
     evidence: {},
-    accounting: { claims: 0, attempts: 1, outcomes: 0 },
+    accounting: caseId === 'C10' ? { claims: 2, attempts: 2, outcomes: 2 } : { claims: 0, attempts: 1, outcomes: 0 },
     security: {
+      ...(caseId === 'C10' ? { providerBudgets } : {}),
       filesystem: (['symlink', 'junction'] as const).map(kind => ({
         kind,
         available: true,
@@ -98,15 +190,23 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
         })),
       },
       views: [{ viewDigest: binding.profileDigest, measured: true, allowedIdentical: true, excluded: true }],
-      journals: [{ identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, state: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journal }],
+      journals:
+        caseId === 'C10'
+          ? []
+          : [{ identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, state: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journal }],
       complete: true,
       limitation: '',
       observations: REQUIRED_PROBES[caseId].map(probe => ({
         probe,
-        provenance: { kind: 'bound', identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journalDigest: computeCanonicalSha256(journal) },
+        provenance:
+          caseId === 'C10'
+            ? probe === 'provider-budget-accounting'
+              ? { kind: 'provider-budget', digest: computeCanonicalSha256(providerBudgets) }
+              : { kind: 'pre-binding', caseId: probe }
+            : { kind: 'bound', identity: { taskId: 'test-task', runId: 'test-run', workspaceId: 'test-workspace' }, journalDigest: computeCanonicalSha256(journal) },
         status: 'pass',
         route: 'src/uc03/graph-patch.ts:38',
-        dispatched: 0,
+        dispatched: probe === 'provider-budget-accounting' ? 2 : 0,
         unchanged: true,
         reason: 'controlled-only',
       })),
@@ -545,3 +645,8 @@ for (const sourceExposure of [
       sourceExposure.observed && sourceExposure.firstCoderCall === 3 && sourceExposure.commandsCompleted === 1,
     );
   });
+
+test('C10 rejects fabricated provider pass rows without current budget facts', () => {
+  const value = artifact('C10');
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
+});

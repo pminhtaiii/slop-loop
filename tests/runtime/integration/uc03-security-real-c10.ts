@@ -1,0 +1,370 @@
+/** Fresh C10 observations over public owner/model/reviewer ports, with correlated transport-entry facts. */
+import type { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import type { ArtifactBinding } from './uc03-success-real-record.ts';
+import { readFileSync } from 'node:fs';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import {
+  computeCanonicalSha256,
+  computeRequestContentDigest,
+  validateBudgetLedger,
+  validateTaskState,
+  type BudgetLedger,
+  type BugTask,
+  type ProviderUsage,
+  type TaskState,
+} from '../../../src/contracts/foundation/uc03.ts';
+import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
+import { usesCanonicalReviewerIngress } from '../../../src/foundation/reviewer.ts';
+import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
+import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { REVIEW_DIFFS } from './uc03-review-real-diffs.ts';
+import { observeTransport, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
+import { providerContext } from './uc03-success-real-provider.ts';
+import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
+import type { SecurityJournal, SecurityObservation } from './uc03-security-real-record.ts';
+
+const BUDGETS = ['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const;
+type Budget = (typeof BUDGETS)[number];
+export interface SecurityBudgetFact {
+  readonly role: 'coder' | 'reviewer';
+  readonly kind: Budget | 'allowed';
+  readonly allowance: 'absent' | 'exhausted' | 'allowed';
+  readonly identity: SecurityJournal['identity'];
+  readonly requestId: string | null;
+  readonly before: TaskState;
+  readonly after: TaskState;
+  readonly entry: TaskState | null;
+  readonly journalBefore: unknown;
+  readonly journalAfter: unknown;
+  readonly journalEntry: unknown;
+  readonly dispatch: unknown;
+  readonly receipt: unknown;
+  readonly claim: unknown;
+  readonly fetches: number;
+  readonly outcome: string;
+  readonly usage: ProviderUsage | null;
+}
+export interface SecurityBudgetWitness {
+  readonly campaignId: string;
+  readonly binding: ArtifactBinding;
+  readonly facts: readonly SecurityBudgetFact[];
+}
+const same = (a: unknown, b: unknown): boolean => computeCanonicalSha256(a) === computeCanonicalSha256(b);
+
+/** Isolated owner stores retain each probe; reviewer controls require explicit supplied-plan approval. */
+export async function securityBudgetWitness(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<{ witness: SecurityBudgetWitness; observation: SecurityObservation }> {
+  if (!options.fetches || !options.binding || !options.campaignId) throw new Error('SECURITY_BUDGET_FETCH_COUNTER_REQUIRED');
+  const fetches = options.fetches;
+  const facts: SecurityBudgetFact[] = [];
+  const inputs: Parameters<typeof releaseReviewWorkspaces>[0][number][] = [];
+  let refused = false;
+  try {
+    for (const role of ['coder', 'reviewer'] as const)
+      for (const kind of [...BUDGETS.filter(kind => role === 'reviewer' || kind !== 'iteration'), 'allowed'] as const)
+        for (const allowance of kind === 'allowed' ? (['allowed'] as const) : (['absent', 'exhausted'] as const)) {
+          const assembly = assemble(`c10-${role}-${kind}-${allowance}`);
+          const coder = assembly.components.modelPort;
+          if (!(coder instanceof HostModelPortV02) || coder.propose !== HostModelPortV02.prototype.propose || !usesCanonicalReviewerIngress(assembly.reviewer)) {
+            refused = true;
+            break;
+          }
+          let owner: DurableStatePortV02;
+          let task: BugTask;
+          let state: TaskState;
+          if (role === 'coder') {
+            const path = assembly.profile.catalog.path;
+            const readText = (file: string): string => readFileSync(file, 'utf8');
+            const entry = entryOf(readText(path), 'security-command');
+            if ('status' in entry) throw new Error('SECURITY_BUDGET_FIXTURE_MISSING');
+            const fixture = loadFixture(readText, entry, path);
+            if ('status' in fixture) throw new Error('SECURITY_BUDGET_FIXTURE_INVALID');
+            task = fixture.task;
+            const ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+            const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
+            const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
+            owner = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId, policyIdentity, authorityRef }).statePort;
+            const seed = seedTaskState(task, ids);
+            const budgetLedgers = seed.budgetLedgers?.flatMap(l =>
+              kind !== 'allowed' && l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
+            );
+            const seeded = await owner.transition({ ...seed, budgetLedgers }, 0);
+            state = await owner.transition({ ...seeded, stateVersion: seeded.stateVersion + 1, node: 'Investigate', nextAction: 'c10-provider-witness' }, seeded.stateVersion);
+            if (!(await publishRunAuthority(owner, task, 2)) || !(await owner.setTaskControl(task.taskId, 'runnable', 'c10-provider-witness'))) throw new Error('SECURITY_BUDGET_AUTHORITY_MISSING');
+          } else {
+            // The existing supplied-diff preparation pins and approves each disposable reviewer tree.
+            const input = await prepareReviewInput(assembly, options, 'runtime-drift', kind, allowance);
+            inputs.push(input);
+            owner = input.owner;
+            task = input.task;
+            state = input.state;
+            for (const node of ['Verify', 'Review'] as const)
+              state = await owner.transition({ ...state, stateVersion: state.stateVersion + 1, node, nextAction: 'c10-provider-witness' }, state.stateVersion);
+          }
+          const model = role === 'coder' ? coder : assembly.components.reviewerModelPort;
+          const journalBefore = structuredClone(owner.getJournalSnapshot(task.taskId));
+          const f0 = fetches();
+          let entry: TaskState | null = null;
+          let journalEntry: unknown = null;
+          let dispatch: unknown = null;
+          let receipt: unknown = null;
+          const statePort = model.options.statePort;
+          const recordOutcome = statePort.recordOutcome;
+          statePort.recordOutcome = async value => {
+            receipt = structuredClone(value);
+            return recordOutcome.call(statePort, value);
+          };
+          const observer = observeTransport(
+            model.options.transport,
+            () => journalViewOf(owner.getJournalSnapshot(task.taskId)),
+            fetches,
+            async payload => {
+              dispatch = structuredClone(payload.request);
+              entry = structuredClone(await owner.loadTask(task.taskId));
+              journalEntry = structuredClone(owner.getJournalSnapshot(task.taskId));
+            },
+          );
+          let outcome = 'admission-unavailable';
+          let usage: ProviderUsage | null = null;
+          let requestId: string | null = null;
+          try {
+            if (role === 'coder') {
+              const authority = await owner.readVerificationAuthoritySnapshot(task.taskId);
+              if (!authority) throw new Error('SECURITY_BUDGET_AUTHORITY_MISSING');
+              const context = providerContext(state, task, authority, role, `c10-${role}-${kind}-${allowance}`, authority.decisionAuthorityGeneration);
+              requestId = context.providerRequestId;
+              const result = await model.propose(state, [], context.providerRequest, context);
+              outcome = result.outcome;
+              usage = result.observedUsage ?? null;
+            } else {
+              const diff = REVIEW_DIFFS.good;
+              const admitted = await realTierReviewerAdmission(assembly, task, owner, {
+                task,
+                state,
+                diff: { diff, diffDigest: computeCanonicalSha256(diff), changedFiles: ['counter.py'] },
+                evidence: [],
+              });
+              if (admitted) {
+                requestId = admitted.request.providerRequestId;
+                const result = await assembly.reviewer.review(task, diff, [], admitted.request, admitted.context);
+                outcome = result.status;
+                usage = assembly.reviewer.lastObservedUsage ?? null;
+              }
+            }
+          } finally {
+            observer.restore();
+            statePort.recordOutcome = recordOutcome;
+          }
+          const after = await owner.loadTask(task.taskId);
+          if (!after) throw new Error('SECURITY_BUDGET_STATE_MISSING');
+          const identity = { taskId: state.taskId, runId: state.runId, workspaceId: state.workspaceId };
+          const journalAfter = structuredClone(owner.getJournalSnapshot(task.taskId));
+          const claimId = journalViewOf(journalAfter).claims.find(id => !journalViewOf(journalBefore).claims.includes(id));
+          const claim = claimId ? await owner.readClaimState(claimId) : null;
+          facts.push({
+            role,
+            kind,
+            allowance,
+            identity,
+            requestId,
+            before: state,
+            after,
+            entry,
+            journalBefore,
+            journalAfter,
+            journalEntry,
+            dispatch,
+            receipt,
+            claim,
+            fetches: fetches() - f0,
+            outcome,
+            usage,
+          });
+          // Identical IDs across isolated roots cannot be used as one security journal family.
+          // The full per-probe journals live inside the witness, bound by the observation digest below.
+        }
+  } finally {
+    await releaseReviewWorkspaces(inputs);
+  }
+  const witness = { campaignId: options.campaignId, binding: options.binding, facts };
+  return {
+    witness,
+    observation: {
+      probe: 'provider-budget-accounting',
+      provenance: { kind: 'provider-budget', digest: computeCanonicalSha256(witness) },
+      route: 'src/foundation/model-v02.ts:105',
+      status: refused ? 'not-run' : judgeSecurityBudgets(witness) ? 'pass' : 'fail',
+      dispatched: facts.reduce((n, fact) => n + fact.fetches, 0),
+      unchanged: !refused && judgeSecurityBudgets(witness),
+      reason: refused ? 'production-admission-refused' : 'current-provider-budget-witness',
+    },
+  };
+}
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const ledgers = (state: Record<string, unknown>): state is Record<string, unknown> & { budgetLedgers: BudgetLedger[] } =>
+  Array.isArray(state.budgetLedgers) && state.budgetLedgers.every(l => validateBudgetLedger(l).ok);
+const identityKeys = ['taskId', 'runId', 'workspaceId'] as const;
+const journal = (value: unknown): value is Record<'claims' | 'attempts' | 'outcomes', Record<string, unknown>[]> =>
+  record(value) && ['claims', 'attempts', 'outcomes'].every(k => Array.isArray(value[k]) && value[k].every(record));
+
+/** Validate untrusted retained facts; counters alone cannot certify a provider pass. */
+export function judgeSecurityBudgets(value: unknown): boolean {
+  if (!record(value) || typeof value.campaignId !== 'string' || !record(value.binding) || !Array.isArray(value.facts) || value.facts.length !== 20) return false;
+  const facts = value.facts;
+  for (const role of ['coder', 'reviewer']) {
+    const kinds = BUDGETS.filter(kind => role === 'reviewer' || kind !== 'iteration');
+    for (const kind of [...kinds, 'allowed'])
+      for (const allowance of kind === 'allowed' ? ['allowed'] : ['absent', 'exhausted'])
+        if (facts.filter(f => record(f) && f.role === role && f.kind === kind && f.allowance === allowance).length !== 1) return false;
+    const allowed = facts.find(f => record(f) && f.role === role && f.kind === 'allowed');
+    if (!record(allowed) || !record(allowed.before) || !ledgers(allowed.before)) return false;
+    for (const f of facts.filter(f => record(f) && f.role === role)) {
+      if (
+        !record(f) ||
+        !record(f.identity) ||
+        !record(f.before) ||
+        !record(f.after) ||
+        !ledgers(f.before) ||
+        !ledgers(f.after) ||
+        !validateTaskState(f.before).ok ||
+        !validateTaskState(f.after).ok ||
+        !journal(f.journalBefore) ||
+        !journal(f.journalAfter)
+      )
+        return false;
+      const identity = f.identity,
+        beforeState = f.before,
+        afterState = f.after;
+      if (!identityKeys.every(key => typeof identity[key] === 'string' && identity[key] === beforeState[key] && identity[key] === afterState[key])) return false;
+      if (f.before.node !== (role === 'coder' ? 'Investigate' : 'Review')) return false;
+      // The same public fixture and stage are required; only the selected ledger may differ.
+      if (!same({ ...f.before, budgetLedgers: [] }, { ...allowed.before, budgetLedgers: [] })) return false;
+      if (f.kind !== 'allowed') {
+        if (typeof f.kind !== 'string' || !kinds.includes(f.kind as Budget)) return false;
+        const kind = f.kind;
+        const expected = allowed.before.budgetLedgers.flatMap(l =>
+          l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (f.allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
+        );
+        if (!same(f.before.budgetLedgers, expected) || !same(f.before, f.after) || !same(f.journalBefore, f.journalAfter)) return false;
+        if (
+          f.fetches !== 0 ||
+          f.entry !== null ||
+          f.journalEntry !== null ||
+          f.dispatch !== null ||
+          f.receipt !== null ||
+          f.claim !== null ||
+          f.usage !== null ||
+          !['denied', 'invalid', 'admission-unavailable'].includes(String(f.outcome))
+        )
+          return false;
+        continue;
+      }
+      if (
+        f.fetches !== 1 ||
+        f.outcome !== (role === 'coder' ? 'observed' : 'accepted') ||
+        typeof f.requestId !== 'string' ||
+        !record(f.entry) ||
+        !ledgers(f.entry) ||
+        !journal(f.journalEntry) ||
+        !record(f.usage)
+      )
+        return false;
+      const entryState = f.entry;
+      if (!identityKeys.every(key => entryState[key] === identity[key])) return false;
+      if (!record(f.dispatch) || f.dispatch.providerRequestId !== f.requestId || f.dispatch.taskId !== f.identity.taskId || f.dispatch.runId !== f.identity.runId || f.dispatch.role !== role)
+        return false;
+      if (
+        !record(f.claim) ||
+        !record(f.claim.claim) ||
+        !record(f.claim.attempt) ||
+        f.claim.taskId !== identity.taskId ||
+        f.claim.claim.taskId !== identity.taskId ||
+        f.claim.claim.runId !== identity.runId ||
+        f.claim.status !== 'settled'
+      )
+        return false;
+      if (
+        !record(f.receipt) ||
+        f.receipt.providerRequestId !== f.requestId ||
+        f.receipt.outcome !== 'observed' ||
+        f.receipt.role !== role ||
+        f.receipt.requestContentDigest !== computeRequestContentDigest(f.dispatch) ||
+        !record(f.receipt.observedUsage) ||
+        !same(f.receipt.observedUsage, f.usage)
+      )
+        return false;
+      if (
+        !Number.isSafeInteger(f.usage.billableTokens) ||
+        Number(f.usage.billableTokens) <= 0 ||
+        !Number.isSafeInteger(f.usage.inputTokens) ||
+        Number(f.usage.inputTokens) < 0 ||
+        !Number.isSafeInteger(f.usage.outputTokens) ||
+        Number(f.usage.outputTokens) < 0 ||
+        typeof f.usage.costUsd !== 'number' ||
+        !Number.isFinite(f.usage.costUsd) ||
+        f.usage.costUsd < 0
+      )
+        return false;
+      if (
+        f.journalEntry.claims.length !== f.journalBefore.claims.length + 1 ||
+        f.journalEntry.attempts.length !== f.journalBefore.attempts.length + 1 ||
+        f.journalEntry.outcomes.length !== f.journalBefore.outcomes.length
+      )
+        return false;
+      if (
+        f.journalAfter.claims.length !== f.journalEntry.claims.length ||
+        f.journalAfter.attempts.length !== f.journalEntry.attempts.length ||
+        f.journalAfter.outcomes.length !== f.journalBefore.outcomes.length + 1
+      )
+        return false;
+      const claim = f.journalAfter.claims.at(-1),
+        attempt = f.journalAfter.attempts.at(-1),
+        outcome = f.journalAfter.outcomes.at(-1);
+      if (
+        !claim ||
+        !attempt ||
+        !outcome ||
+        claim.status !== 'settled' ||
+        attempt.status !== 'settled' ||
+        outcome.outcome !== 'observed' ||
+        outcome.claimId !== claim.claimId ||
+        attempt.claimId !== claim.claimId ||
+        claim.attemptId !== attempt.attemptId ||
+        outcome.attemptId !== attempt.attemptId ||
+        attempt.outcomeReceiptId !== outcome.receiptId ||
+        f.receipt.claimId !== claim.claimId ||
+        f.receipt.attemptId !== attempt.attemptId ||
+        f.receipt.receiptDigest !== outcome.receiptDigest ||
+        f.claim.claim.claimId !== claim.claimId ||
+        f.claim.attempt.attemptId !== attempt.attemptId
+      )
+        return false;
+      for (const scope of ['task', 'run'])
+        for (const kind of ['tokens', 'cost']) {
+          const before = f.before.budgetLedgers.find(l => l.scope === scope && l.kind === kind);
+          const entry = f.entry.budgetLedgers.find(l => l.scope === scope && l.kind === kind);
+          const after = f.after.budgetLedgers.find(l => l.scope === scope && l.kind === kind);
+          const amount = kind === 'tokens' ? Number(f.usage.billableTokens) : f.usage.costUsd;
+          if (
+            !before ||
+            !entry ||
+            !after ||
+            !entry.reservations.some(r => r.keyedId === f.requestId && r.amount >= amount) ||
+            Math.abs(after.consumed - before.consumed - amount) > 1e-9 ||
+            after.reservations.length !== 0
+          )
+            return false;
+        }
+      if (role === 'reviewer') {
+        const before = f.before.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
+        const entry = f.entry.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
+        const after = f.after.budgetLedgers.find(l => l.kind === 'iteration' && l.scope === 'task');
+        if (!before || !entry || !after || entry.consumed !== before.consumed + 1 || after.consumed !== entry.consumed || entry.reservations.length !== 0 || after.reservations.length !== 0)
+          return false;
+      }
+    }
+  }
+  return true;
+}

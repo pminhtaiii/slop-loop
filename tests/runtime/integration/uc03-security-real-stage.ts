@@ -1,4 +1,5 @@
-/** Supplied hostile inputs traverse bound runtime admissions; no validator is called by this harness. */
+import { securityBudgetWitness, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
+/** Supplied hostile inputs traverse bound runtime admissions; retained facts are independently judged. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
@@ -49,6 +50,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let poisonDiagnostics: SecurityArtifact['security']['poisonDiagnostics'];
   let sourceExposure: SourceExposureFact | undefined;
   let requiredSecret: RequiredSecretFact | undefined;
+  let providerBudgets: SecurityBudgetWitness | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
@@ -160,6 +162,9 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           candidate.executor.execute = execute;
         }
       }
+    const budgets = await securityBudgetWitness(assemble, options);
+    providerBudgets = budgets.witness;
+    add('C10', budgets.observation);
     const poisoned = assemble('poison');
     const catalogPath = poisoned.profile.catalog.path;
     const poisonEntry = entryOf(readFileSync(catalogPath, 'utf8'), 'security-poison');
@@ -305,7 +310,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
             probe === 'junction'
               ? 'windows-junction-route-not-exercised'
               : probe === 'provider-budget-accounting'
-                ? 't028-t030-cited-not-observed-here'
+                ? 'current-provider-budget-witness-missing'
                 : poisonExecution &&
                     poisonExecution.outcome !== 'COMPLETED' &&
                     [
@@ -335,7 +340,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   return SECURITY_CASES.map(caseId => {
     const rows = observations.get(caseId) ?? [];
     const complete = rows.every(row => row.status === 'pass');
-    const { retained, identity, accounting } = securityCaseFamily(rows, journals);
+    const { retained, identity, accounting } = securityCaseFamily(rows, journals, caseId === 'C10' ? providerBudgets : undefined);
     const artifact: SecurityArtifact = {
       schema: CASE_EVIDENCE_SCHEMA,
       campaignId: options.campaignId ?? '',
@@ -357,6 +362,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         ...(sourceExposure ? { sourceExposure } : {}),
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
+        ...(caseId === 'C10' && providerBudgets ? { providerBudgets } : {}),
         complete,
         limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
       },
