@@ -224,6 +224,11 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         commands.push(await collectCheck(probe, 'c11-observe', options.nonce));
         firstOwnerAfterSecond = (await ownerRecords(first)).digest;
         commands.push(await collectCheck(first, 'c11-observe', options.nonce));
+        // Check the second owner again after all commands have settled; preserve pre-command leaks too.
+        const after = await ownerRecords(probe);
+        secondContainsFirstIdentity ||= identities.some(id => after.text.includes(id));
+        secondContainsFirstEvidence ||= firstRecords.evidence.some(ref => after.text.includes(ref));
+        secondContainsFirstOutput ||= outputRefs.some(ref => ref !== null && ref !== undefined && after.text.includes(ref));
       }
     }
   } catch {

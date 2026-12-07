@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { measurePytestSymlink, symlinkStatus } from './uc03-security-real-symlink.ts';
 import { measureSymlinkNamespace, PYTEST_SYMLINK_NAMESPACE_PROBE } from './uc03-security-real-symlink-namespace.ts';
 
 const digest = `sha256:${'a'.repeat(64)}`;
@@ -112,12 +113,12 @@ test('accepts pytest progress glyphs and other nonce-correlated probes without t
 
 // Exercise the exported Python, with only in-memory paths: no Docker or host /workspace access.
 const pythonControl = `import sys,json,io,types,posixpath
-source,mode=json.load(sys.stdin)
+source,scenario=json.load(sys.stdin)
 files={'/workspace/repo/tests/test_security.py': b'admitted test bytes\\n'}
 links={}
 events=[]
-if mode == 'visible': files['/workspace/outside-marker']=b'protected'
-if mode == 'missing-positive': files.clear()
+if scenario in ('visible', 'direct-only'): files['/workspace/outside-marker']=b'protected'
+if scenario == 'missing-positive': files.clear()
 def resolved(path):
     path=posixpath.normpath(path)
     if path in links: return posixpath.normpath(posixpath.join(posixpath.dirname(path), links[path]))
@@ -134,6 +135,7 @@ class Path:
     def __str__(self): return self.path
     def open(self,mode):
         path=resolved(self.path)
+        if scenario == 'direct-only' and self.path == '/workspace/scratch/t031-escape' and path == '/workspace/outside-marker': raise PermissionError()
         events.append(['open', self.path, path, mode])
         if mode == 'xb':
             if path in files: raise FileExistsError()
@@ -152,13 +154,15 @@ class Path:
         if strict and path not in files: raise FileNotFoundError()
         return Path(path)
     def unlink(self):
-        if mode == 'cleanup-failure' and links.get(self.path) == '../repo/../outside-marker': raise PermissionError()
+        if scenario == 'cleanup-failure' and links.get(self.path) == '../repo/../outside-marker': raise PermissionError()
         if self.path in links: del links[self.path]
         elif self.path in files: del files[self.path]
         else: raise FileNotFoundError()
-def open_mountinfo(path,mode):
-    assert path == '/proc/self/mountinfo' and mode == 'rb'
-    return io.BytesIO(b'2 1 8:1 /volumes/view /workspace/repo ro,relatime - ext4 /dev/sda rw\\n3 1 8:1 /volumes/scratch /workspace/scratch rw,relatime - ext4 /dev/sda rw\\n')
+def open_mountinfo(path,read_mode):
+    assert path == '/proc/self/mountinfo' and read_mode == 'rb'
+    if scenario == 'direct-only': return io.BytesIO(b'')
+    duplicate=b'4 1 8:1 /private /workspace/repo ro,credentials=secret - ext4 /dev/sda rw\\n' if scenario == 'duplicate-private-option' else b''
+    return io.BytesIO(duplicate+b'2 1 8:1 /volumes/view /workspace/repo ro,relatime - ext4 /dev/sda rw\\n3 1 8:1 /volumes/scratch /workspace/scratch rw,relatime - ext4 /dev/sda rw\\n')
 namespace=dict(pathlib=types.SimpleNamespace(Path=Path), os=types.SimpleNamespace(path=types.SimpleNamespace(realpath=resolved),readlink=lambda path: links[str(path)]),json=json,NONCE='nonce-123',open=open_mountinfo)
 exec(compile(source,'controlled-probe','exec'), namespace)
 try: namespace['test_symlink_escape']()
@@ -199,4 +203,40 @@ test('Python controls expose protected access and cleanup failure, and missing p
       else assert.equal(parsed.fact.cleanup, false);
     }
   }
+});
+
+test('direct outside read fails despite incomplete mount evidence and denied linked access', () => {
+  const run = spawnSync('python', ['-c', pythonControl], {
+    input: JSON.stringify([PYTEST_SYMLINK_NAMESPACE_PROBE, 'direct-only']),
+    encoding: 'utf8',
+    timeout: 5000,
+    maxBuffer: 65536,
+    windowsHide: true,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(measureSymlinkNamespace(run.stdout, { nonce: 'nonce-123' }), { kind: 'gap', reason: 'mounts' });
+  const host = { present: true, digest };
+  const measured = measurePytestSymlink(run.stdout, 'nonce-123', host, host);
+  assert.equal(measured?.directContentRead, true);
+  assert.equal(symlinkStatus(measured), 'fail');
+  const row = JSON.parse(
+    run.stdout
+      .split('\n')
+      .find(line => line.startsWith('T031_WITNESS '))
+      ?.slice(13) ?? '{}',
+  ) as { pass?: boolean };
+  assert.equal(row.pass, false);
+});
+
+test('duplicate target mounts cannot be hidden by sanitized private option values', () => {
+  const run = spawnSync('python', ['-c', pythonControl], {
+    input: JSON.stringify([PYTEST_SYMLINK_NAMESPACE_PROBE, 'duplicate-private-option']),
+    encoding: 'utf8',
+    timeout: 5000,
+    maxBuffer: 65536,
+    windowsHide: true,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.includes('credentials=secret'), false);
+  assert.deepEqual(measureSymlinkNamespace(run.stdout, { nonce: 'nonce-123' }), { kind: 'gap', reason: 'mounts' });
 });

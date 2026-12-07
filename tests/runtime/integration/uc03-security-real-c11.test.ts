@@ -1,11 +1,15 @@
 /** Controlled collector wiring only: no daemon, provider, credentials or real campaign. */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
+import { validateC11WitnessFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
 import { collectC11Prerequisite, collectC11Separation } from './uc03-security-real-c11.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
@@ -49,8 +53,10 @@ test('C11 collector retains production preflight controls and specific zero-disp
   }
 });
 
-for (const fault of [false, true])
-  test(`C11 two-task ${fault ? 'negative' : 'positive'} collector observes admitted child residue and cleanup`, async () => {
+for (const mode of ['positive', 'negative', 'post-overlap'] as const)
+  test(`C11 two-task ${mode} collector observes admitted child residue and cleanup`, async () => {
+    const fault = mode === 'negative';
+    let polluteSecond: (() => Promise<void>) | undefined;
     const f = createScanFixture('c11-separation-', 'c11-separation');
     const root = mkdtempSync(join(tmpdir(), 'c11-separation-'));
     const nonce = '0123456789abcdef0123456789abcdef';
@@ -70,6 +76,7 @@ for (const fault of [false, true])
             const scratch = command.find(arg => arg.includes('target=/workspace/scratch'))?.match(/source=([^,]+)/u)?.[1];
             assert.ok(scratch);
             observed.push(command.at(-1) ?? '');
+            if (mode === 'post-overlap' && observed.length === 3) await polluteSecond?.();
             const volume = docker.volumes.get(scratch);
             assert.ok(volume);
             if (command.at(-1)?.endsWith('test_seed')) {
@@ -97,9 +104,35 @@ for (const fault of [false, true])
       if (assembly.status !== 'assembly-ready') return;
       const digest = computeCanonicalSha256('c11-separation');
       const binding = {
+        ids: (kind: 'run' | 'workspace', caseId: string) => `c11-${mode}-${kind}-${caseId}`,
         pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, assembly.revision])) },
         identity: { profileId: 'c11-separation', profileDigest: assembly.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
       };
+      if (mode === 'post-overlap') {
+        const fixture = (caseId: string) => {
+          const entry = entryOf(readFileSync(path, 'utf8'), caseId);
+          assert.ok(!('status' in entry));
+          const loaded = loadFixture(file => readFileSync(file, 'utf8'), entry, path);
+          assert.ok(!('status' in loaded));
+          return loaded;
+        };
+        const first = fixture('security-c11-first').task,
+          second = fixture('security-c11-second').task;
+        const firstOwner = assembly.owners.taskOwners({ taskId: first.taskId, workspaceId: binding.ids('workspace', 'security-c11-first'), repositoryId: first.repositoryId }).statePort;
+        const secondOwner = assembly.owners.taskOwners({ taskId: second.taskId, workspaceId: binding.ids('workspace', 'security-c11-second'), repositoryId: second.repositoryId }).statePort;
+        polluteSecond = async () => {
+          const snapshot = firstOwner.getJournalSnapshot(first.taskId);
+          assert.ok(typeof snapshot === 'object' && snapshot !== null && 'outcomes' in snapshot && Array.isArray(snapshot.outcomes));
+          const outcome = snapshot.outcomes[0];
+          assert.ok(typeof outcome === 'object' && outcome !== null && 'receiptDigest' in outcome && typeof outcome.receiptDigest === 'string');
+          const ref = outcome.receiptDigest;
+          const current = await secondOwner.loadTask(second.taskId);
+          assert.ok(ref && current);
+          // Controlled host fault injection: the normal owner rejects same-node transitions.
+          // Simulate contaminated persisted evidence; this is not a valid runtime owner operation.
+          await new StatePortStore(assembly.owners.store).writeTask(second.taskId, { ...current, stateVersion: current.stateVersion + 1, evidenceRefs: [...current.evidenceRefs, ref] });
+        };
+      }
       const fact = await collectC11Separation({
         dependencies: [dependencies, dependencies],
         bindings: [
@@ -126,7 +159,7 @@ for (const fault of [false, true])
       );
       assert.equal(fact.firstOwnerAfterSecond, fact.firstOwnerBeforeSecond);
       assert.equal(fact.secondContainsFirstIdentity, false);
-      assert.equal(fact.secondContainsFirstEvidence, false);
+      assert.equal(fact.secondContainsFirstEvidence, mode === 'post-overlap');
       assert.equal(fact.secondContainsFirstOutput, false);
       assert.ok(fact.firstEvidenceCount > 0);
       assert.deepEqual(fact.cleanup, fault ? ['release-failed', 'released'] : ['released', 'released']);
@@ -143,5 +176,94 @@ for (const fault of [false, true])
       assert.equal(fact.transport, 'controlled');
     } finally {
       for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+for (const unavailableImage of [false, true])
+  test(`C11 current composition retains completed records with later unavailable image: ${unavailableImage}`, async () => {
+    const f = createScanFixture('c11-retention-', 'c11-retention');
+    const docker = createVolumeSpawn();
+    let preparedRoot = '',
+      removed = false,
+      executions = 0;
+    try {
+      const catalog = await prepareSecurityFixtures(join(f.BASE, 'catalog'), '0123456789abcdef0123456789abcdef');
+      const dependencies = {
+        env: f.envOf({ catalog: { path: catalog } }),
+        revision: 'a'.repeat(40),
+        repositoryRoot: f.REPO,
+        fetch: async () => {
+          throw new Error('UNEXPECTED_PROVIDER');
+        },
+        spawn: async (...args: Parameters<typeof docker.spawn>) => {
+          const command = args[1];
+          const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+          if (command[0] === 'version') {
+            if (unavailableImage && !removed) {
+              const relative = readdirSync(preparedRoot, { recursive: true }).find(file => typeof file === 'string' && file.endsWith('missing-image-profile.json'));
+              assert.ok(typeof relative === 'string');
+              unlinkSync(join(preparedRoot, relative));
+              removed = true;
+            }
+            return ok('29.0.0');
+          }
+          if (command[0] === 'image') return ok(`sha256:${sha256Text('image')}`);
+          if (command.includes('pytest')) {
+            const source = (target: string) => command.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
+            const repository = source('/workspace/repo'),
+              scratchId = source('/workspace/scratch');
+            assert.ok(repository && scratchId);
+            const repo = docker.volumes.get(repository),
+              scratch = docker.volumes.get(scratchId);
+            assert.ok(repo && scratch);
+            const text = repo.get('tests/test_c11.py');
+            assert.ok(text);
+            const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
+            assert.ok(nonce);
+            if (command.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
+            const marker = scratch.get('t031-c11-marker');
+            executions++;
+            return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
+          }
+          return docker.spawn(...args);
+        },
+      };
+      const initial = resolveRealTierAssembly(dependencies);
+      assert.equal(initial.status, 'assembly-ready');
+      if (initial.status !== 'assembly-ready') return;
+      const digest = computeCanonicalSha256('c11-retention');
+      const options = {
+        campaignId: 'c11-retention',
+        binding: { candidateSha: initial.revision, profileDigest: initial.metadata.profileDigest, endpointDigest: digest, model: 'controlled' },
+        pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
+        identity: { profileId: 'c11-retention', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
+      };
+      preparedRoot = join(initial.profile.stateRoot, options.campaignId);
+      const witness = await collectCurrentC11(dependencies, initial, options, 'controlled');
+      assert.equal(executions, 3);
+      assert.equal(witness.separation.commands.length, 3);
+      assert.equal(witness.journals.length, 2);
+      assert.equal(docker.volumes.size, 0);
+      assert.equal(validateC11WitnessFacts(witness), !unavailableImage);
+      if (unavailableImage) {
+        assert.deepEqual(
+          witness.prerequisites.map(fact => fact.scenario),
+          ['control', 'missing-isolation'],
+        );
+        assert.deepEqual(witness.prerequisiteGaps, [{ scenario: 'missing-image', reason: 'collection-unavailable' }]);
+        assert.ok(c11Observations(witness).every(row => row.status === 'not-run'));
+      } else {
+        for (const fault of ['null', 'foreign-receipt']) {
+          const corrupted = structuredClone(witness);
+          const journal = corrupted.journals[0]?.journal as { outcomes: unknown[]; attempts: { outcomeReceiptId: string }[] };
+          const attempt = journal.attempts[0];
+          assert.ok(attempt);
+          if (fault === 'null') journal.outcomes[0] = null;
+          else attempt.outcomeReceiptId = 'foreign-receipt';
+          assert.equal(validateC11WitnessFacts(corrupted), false, fault);
+        }
+      }
+    } finally {
+      for (const path of [f.OUTSIDE, f.REPO, f.BASE]) rmSync(path, { recursive: true, force: true });
     }
   });

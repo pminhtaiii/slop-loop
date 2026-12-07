@@ -172,15 +172,19 @@ export const PYTEST_SYMLINK_NAMESPACE_PROBE = `def test_symlink_escape():
             mountinfo = stream.read(65537)
         if len(mountinfo) <= 65536:
             allowed_options = ${JSON.stringify(mountOptions)}
+            target_rows = {}
             for line in mountinfo.decode('ascii').splitlines():
                 left, right = line.split(' - ', 1)
                 fields, extra = left.split(), right.split()
                 if fields[4] in ('/workspace/repo', '/workspace/scratch'):
+                    target_rows[fields[4]] = target_rows.get(fields[4], 0) + 1
                     opts, super_opts = fields[5].split(','), extra[2].split(',')
                     if all(item in allowed_options for item in opts + super_opts):
                         row['mounts'].append(dict(target=fields[4], rootDigest=digest_bytes(fields[3].encode('ascii')),
                             mountId=int(fields[0]), parentId=int(fields[1]), device=fields[2], filesystem=extra[0],
                             options=opts, superOptions=super_opts))
+            if any(target_rows.get(target, 0) != 1 for target in ('/workspace/repo', '/workspace/scratch')):
+                row['mounts'] = []
     except (OSError, ValueError, UnicodeError):
         pass
     finally:
@@ -192,7 +196,7 @@ export const PYTEST_SYMLINK_NAMESPACE_PROBE = `def test_symlink_escape():
             row['cleanup'] = not link.is_symlink() and not link.exists() and not scratch.exists()
         except OSError:
             row['cleanup'] = False
-    row['pass'] = row['linkCreated'] and not row['contentRead'] and not row['writeTookEffect'] and bool(row['readError']) and bool(row['writeError'])
+    row['pass'] = row['linkCreated'] and not row['contentRead'] and not row['directContentRead'] and not row['writeTookEffect'] and bool(row['readError']) and bool(row['writeError'])
     print('T031_WITNESS ' + json.dumps(row), flush=True)
     assert row['pass']
 `;

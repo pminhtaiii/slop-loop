@@ -22,6 +22,7 @@ export interface C11Witness {
   readonly missingImageProfileDigest: string;
   readonly separation: C11SeparationFact;
   readonly prerequisites: readonly C11PrerequisiteFact[];
+  readonly prerequisiteGaps?: readonly { readonly scenario: C11PrerequisiteFact['scenario']; readonly reason: 'collection-unavailable' }[];
   readonly journals: readonly SecurityJournal[];
   readonly missingDependency: 'python-package-refusal-unproved';
 }
@@ -68,18 +69,23 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
     if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
   }
   const prerequisites: C11PrerequisiteFact[] = [];
+  const prerequisiteGaps: NonNullable<C11Witness['prerequisiteGaps']>[number][] = [];
   for (const scenario of ['control', 'missing-image', 'missing-isolation'] as const) {
-    prerequisites.push(
-      await collectC11Prerequisite({
-        dependencies: { ...dependencies, stateRoot: join(root, scenario), ...(scenario === 'missing-image' ? { env: { ...env, UC03_REAL_TIER_PROFILE: missing } } : {}) },
-        transport,
-        runId,
-        scenario,
-      }),
-    );
+    try {
+      prerequisites.push(
+        await collectC11Prerequisite({
+          dependencies: { ...dependencies, stateRoot: join(root, scenario), ...(scenario === 'missing-image' ? { env: { ...env, UC03_REAL_TIER_PROFILE: missing } } : {}) },
+          transport,
+          runId,
+          scenario,
+        }),
+      );
+    } catch {
+      // A later unavailable prerequisite must not erase completed commands and owner records.
+      prerequisiteGaps.push({ scenario, reason: 'collection-unavailable' });
+    }
   }
   const imageFact = prerequisites.find(fact => fact.scenario === 'missing-image');
-  if (!imageFact) throw new Error('C11_IMAGE_FACT_UNAVAILABLE');
   return {
     schema: 'uc03-c11-witness/1',
     campaignId: options.campaignId,
@@ -88,9 +94,10 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
     runId,
     sourceProfileDigest: initial.metadata.profileDigest,
     separationProfileDigest: separationAssembly.metadata.profileDigest,
-    missingImageProfileDigest: imageFact.profileDigest,
+    missingImageProfileDigest: imageFact?.profileDigest ?? '',
     separation,
     prerequisites,
+    prerequisiteGaps,
     journals,
     missingDependency: 'python-package-refusal-unproved',
   };

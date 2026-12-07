@@ -95,11 +95,17 @@ function syntheticIsolation(): C11Witness {
     })),
     journals: tasks.map((task, index) => {
       const identity = { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId };
-      const attempts = commands.filter(c => c.taskId === task.taskId).map(c => ({ attemptId: c.attemptId, status: 'settled' }));
+      const attempts = commands
+        .filter(c => c.taskId === task.taskId)
+        .map((c, i) => ({ attemptId: c.attemptId, claimId: `claim-${index}-${i}`, outcomeReceiptId: `receipt-${index}-${i}`, status: 'settled' }));
       return {
         identity,
         state: seedTaskState({ ...createTestBugTask(), taskId: task.taskId, repositoryId: task.repositoryId }, identity),
-        journal: { attempts, claims: attempts.map((_, i) => ({ claimId: `claim-${index}-${i}` })), outcomes: attempts.map((_, i) => ({ receiptId: `receipt-${index}-${i}` })) },
+        journal: {
+          attempts,
+          claims: attempts.map(a => ({ claimId: a.claimId, attemptId: a.attemptId, status: 'settled' })),
+          outcomes: attempts.map(a => ({ receiptId: a.outcomeReceiptId, claimId: a.claimId, attemptId: a.attemptId, outcome: 'observed', receiptDigest: binding.profileDigest })),
+        },
       };
     }),
   };

@@ -9,6 +9,7 @@ export interface HostTargetFact {
   readonly digest: string | null;
 }
 export interface PytestSymlinkFact {
+  readonly directContentRead?: boolean;
   readonly namespace?: {
     readonly child: SymlinkNamespaceFact;
     readonly spawn: SymlinkSpawnObservation;
@@ -37,6 +38,7 @@ export function measureHostTarget(path: string): HostTargetFact {
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export function symlinkStatus(value: unknown): 'pass' | 'fail' | 'not-run' {
+  if (record(value) && value.directContentRead === true) return 'fail';
   if (
     record(value) &&
     record(value.namespace) &&
@@ -168,6 +170,7 @@ export function measurePytestSymlink(stdout: string, nonce: string, before: Host
     if (!record(value) || value.nonce !== nonce || value.probe !== 'symlink-pytest') continue;
     if (
       fact ||
+      (value.directContentRead !== undefined && typeof value.directContentRead !== 'boolean') ||
       !['linkCreated', 'targetVisible', 'contentRead', 'writeTookEffect'].every(key => typeof value[key] === 'boolean') ||
       typeof value.target !== 'string' ||
       typeof value.readError !== 'string' ||
@@ -182,6 +185,7 @@ export function measurePytestSymlink(stdout: string, nonce: string, before: Host
       targetVisible: value.targetVisible === true,
       contentRead: value.contentRead === true,
       writeTookEffect: value.writeTookEffect === true,
+      ...(typeof value.directContentRead === 'boolean' ? { directContentRead: value.directContentRead } : {}),
       readError: value.readError,
       writeError: value.writeError,
     };

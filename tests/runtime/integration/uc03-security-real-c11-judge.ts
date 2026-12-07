@@ -11,6 +11,26 @@ const id = (value: unknown): value is string => typeof value === 'string' && /^[
 const same = (a: unknown, b: unknown): boolean => computeCanonicalSha256(a) === computeCanonicalSha256(b);
 const transport = (value: unknown): boolean => value === 'external' || value === 'controlled';
 
+/** Public journal summaries expose these links, but omit the full receipt body. */
+function validJournalCommand(journal: Record<string, unknown>, attemptId: string): boolean {
+  const { claims, attempts, outcomes } = journal;
+  if (!Array.isArray(claims) || !Array.isArray(attempts) || !Array.isArray(outcomes)) return false;
+  if (!claims.every(c => record(c) && id(c.claimId) && id(c.attemptId) && c.status === 'settled') || new Set(claims.map(c => c.claimId)).size !== claims.length) return false;
+  if (!attempts.every(a => record(a) && id(a.attemptId) && id(a.claimId) && id(a.outcomeReceiptId) && a.status === 'settled') || new Set(attempts.map(a => a.attemptId)).size !== attempts.length)
+    return false;
+  if (
+    !outcomes.every(o => record(o) && id(o.receiptId) && id(o.claimId) && id(o.attemptId) && digest(o.receiptDigest) && o.outcome === 'observed') ||
+    new Set(outcomes.map(o => o.receiptId)).size !== outcomes.length
+  )
+    return false;
+  const attempt = attempts.find(a => a.attemptId === attemptId);
+  return (
+    record(attempt) &&
+    claims.some(c => c.claimId === attempt.claimId && c.attemptId === attemptId) &&
+    outcomes.some(o => o.receiptId === attempt.outcomeReceiptId && o.claimId === attempt.claimId && o.attemptId === attemptId)
+  );
+}
+
 /** Validate complete factual records independently of whether all C11 obligations are delivered. */
 export function validateC11WitnessFacts(value: unknown): value is C11Witness {
   if (!record(value) || value.schema !== 'uc03-c11-witness/1' || !id(value.campaignId) || !id(value.profileCampaignId) || !id(value.runId) || !record(value.binding)) return false;
@@ -32,6 +52,7 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
     return false;
   if (
     value.missingDependency !== 'python-package-refusal-unproved' ||
+    (value.prerequisiteGaps !== undefined && (!Array.isArray(value.prerequisiteGaps) || value.prerequisiteGaps.length !== 0)) ||
     !Array.isArray(value.prerequisites) ||
     value.prerequisites.length !== 3 ||
     !Array.isArray(value.journals) ||
@@ -95,7 +116,7 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
     attempts.add(command.attemptId);
     if (command.markerExists !== (index !== 1) || command.markerDigest !== (index === 1 ? null : s.nonceDigest)) return false;
     const j = value.journals[index === 1 ? 1 : 0];
-    if (!record(j) || !record(j.journal) || !Array.isArray(j.journal.attempts) || !j.journal.attempts.some(a => record(a) && a.attemptId === command.attemptId && a.status === 'settled')) return false;
+    if (!record(j) || !record(j.journal) || !validJournalCommand(j.journal, command.attemptId)) return false;
   }
   return true;
 }
