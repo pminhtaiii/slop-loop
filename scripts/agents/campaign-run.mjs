@@ -1,14 +1,14 @@
 // Campaign preparation and retained evidence reporting; campaign execution belongs to the relay.
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJson } from './agent-store.mjs';
+import { campaignEntry as entry, object, validCredentialFiles, loadCredentials, redact } from './campaign-shared.mjs';
 
-const entry = 'dist/tests/runtime/integration/uc03-security-real-run.js';
 const self = fileURLToPath(import.meta.url);
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const save = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function execute(command, args, options) {
   // pnpm's Windows shim requires cmd; these arguments are fixed, never caller input.
@@ -22,8 +22,7 @@ function paths(config, name) {
   for (const key of ['checkout', 'runsRoot', 'retainedRoot', 'baseProfile', 'rulesFile']) {
     if (typeof config[key] !== 'string' || !isAbsolute(config[key])) throw new Error('invalid-config');
   }
-  if (!object(config.credentialFiles) || !Object.entries(config.credentialFiles).every(([key, path]) => /^[A-Z_][A-Z0-9_]*$/u.test(key) && typeof path === 'string' && isAbsolute(path)))
-    throw new Error('invalid-credentials');
+  if (!validCredentialFiles(config.credentialFiles, true)) throw new Error('invalid-credentials');
   const root = join(config.runsRoot, name);
   return {
     root,
@@ -47,11 +46,30 @@ function checked(run, reason, command, args, options) {
   return result;
 }
 
+function liveRelay(status) {
+  if (status.state === 'finished' || !Number.isSafeInteger(status.pid) || status.pid < 1) return false;
+  try {
+    process.kill(status.pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
 /** Preflight before effects, reserve an unused run directory, prepare T031 inputs, then start ticket 01's relay. */
 export async function nextRun(config, commit, name, { execute: run = execute } = {}) {
   const p = paths(config, name);
   if (!/^[a-fA-F0-9]{7,40}$/u.test(commit)) throw new Error('invalid-commit');
   if (existsSync(p.root) || existsSync(p.retained)) throw new Error('run-name-used');
+  if (existsSync(config.runsRoot)) {
+    for (const run of readdirSync(config.runsRoot, { withFileTypes: true })) {
+      if (!run.isDirectory()) continue;
+      const statusFile = join(config.runsRoot, run.name, 'relay', 'status.json');
+      if (existsSync(statusFile) && liveRelay(json(statusFile))) throw new Error('earlier-relay-alive');
+    }
+  }
   for (const path of Object.values(config.credentialFiles)) {
     if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('credential-file-missing');
   }
@@ -60,12 +78,13 @@ export async function nextRun(config, commit, name, { execute: run = execute } =
   if (!statSync(config.baseProfile, { throwIfNoEntry: false })?.isFile()) throw new Error('base-profile-missing');
   let profile;
   try {
-    profile = json(config.baseProfile);
+    profile = await readJson(config.baseProfile);
   } catch {
     throw new Error('invalid-base-profile');
   }
   if (!object(profile) || !object(profile.artifacts) || !object(profile.catalog)) throw new Error('invalid-base-profile');
   const options = { cwd: config.checkout, env: environment(config, p.profile), encoding: 'utf8', windowsHide: true };
+  if (checked(run, 'checkout-status-failed', 'git', ['status', '--porcelain'], options).stdout?.trim()) throw new Error('checkout-dirty');
   checked(run, 'docker-unavailable', 'docker', ['info', '--format', '{{.ServerVersion}}'], options);
   mkdirSync(config.runsRoot, { recursive: true });
   mkdirSync(p.root);
@@ -115,7 +134,7 @@ function table(evidence, evidenceFiles) {
     poison = [];
   for (const path of evidenceFiles) {
     const label = relative(evidence, path).replaceAll('\\', '/');
-    if (path.endsWith('campaign.json')) {
+    if (basename(path) === 'campaign.json') {
       const campaign = json(path);
       if (!Array.isArray(campaign.records)) throw new Error('invalid-campaign-records');
       for (const record of campaign.records) cases.push(row([record.caseId, record.stage, record.outcome, record.reasonCode]));
@@ -138,10 +157,10 @@ function receipt(result) {
 export async function summarize(config, name, { execute: run = execute } = {}) {
   const p = paths(config, name);
   if (existsSync(p.retained)) throw new Error('retained-run-exists');
-  const status = json(join(p.relayDir, 'status.json'));
+  const status = await readJson(join(p.relayDir, 'status.json'));
   if (status.state !== 'finished') throw new Error('relay-not-finished');
   const evidenceFiles = files(p.evidence);
-  const campaigns = evidenceFiles.filter(path => relative(dirname(path), path) === 'campaign.json');
+  const campaigns = evidenceFiles.filter(path => basename(path) === 'campaign.json');
   if (campaigns.length === 0) throw new Error('campaign-evidence-missing');
   // Reject links before recursively copying, so retained evidence stays self-contained.
   files(p.relayDir);
@@ -168,13 +187,7 @@ export async function summarize(config, name, { execute: run = execute } = {}) {
 function scanChild(retained) {
   const credentialFiles = JSON.parse(process.env.CAMPAIGN_SCAN_CREDENTIAL_FILES ?? 'null');
   if (!object(credentialFiles) || typeof retained !== 'string') throw new Error('invalid-credentials');
-  const credentials = {};
-  for (const [key, path] of Object.entries(credentialFiles)) {
-    if (!/^[A-Z_][A-Z0-9_]*$/u.test(key) || typeof path !== 'string') throw new Error('invalid-credentials');
-    const value = readFileSync(path, 'utf8').trim();
-    if (!value) throw new Error('empty-credential');
-    credentials[key] = value;
-  }
+  const credentials = loadCredentials(credentialFiles);
   const env = { ...process.env, ...credentials };
   delete env.CAMPAIGN_SCAN_CREDENTIAL_FILES;
   const result = execute(process.execPath, ['dist/src/cli/real-tier-scan.js', '--dir', retained], {
@@ -183,9 +196,9 @@ function scanChild(retained) {
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
   });
-  const redact = value => Object.values(credentials).reduce((output, secret) => output.replaceAll(secret, '[REDACTED]'), value ?? '');
-  process.stdout.write(redact(result.stdout));
-  process.stderr.write(redact(result.stderr));
+  const secrets = Object.values(credentials);
+  process.stdout.write(redact(result.stdout, secrets));
+  process.stderr.write(redact(result.stderr, secrets));
   if (result.error) process.stderr.write('scan-start-failed\n');
   process.exitCode = result.status ?? 2;
 }
@@ -214,6 +227,9 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(self)) {
       'invalid-credentials',
       'invalid-commit',
       'run-name-used',
+      'earlier-relay-alive',
+      'checkout-status-failed',
+      'checkout-dirty',
       'credential-file-missing',
       'checkout-missing',
       'rules-file-missing',

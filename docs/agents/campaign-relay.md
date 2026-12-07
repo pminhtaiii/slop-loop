@@ -39,7 +39,9 @@ must be 25–30000; `pollMs` defaults to 250 and must be 25–1000.
 Rules are an array, with `[]` leaving every prompt pending. Each rule has a unique
 ID, exact case and presentation fields, an answer, a reason, and the reference to
 the user's explicit approval of that rule. No shipped rule authorizes a model plan.
-The reference is an operator attestation, not independently verified authorization.
+A rule file needs real user approval before use. Record that approval as an
+object with non-empty `by`, `at`, and `quote` strings. This is an operator
+attestation, not independently verified authorization.
 
 ```json
 [
@@ -55,7 +57,11 @@ The reference is an operator attestation, not independently verified authorizati
     },
     "answer": "approve",
     "reason": "User approved this exact supplied-fixture presentation",
-    "userApproval": "Reference to the explicit user approval of this rule"
+    "userApproval": {
+      "by": "Approving user",
+      "at": "2026-12-07T10:00:00Z",
+      "quote": "I approve this exact supplied-fixture rule"
+    }
   }
 ]
 ```
@@ -64,7 +70,9 @@ Matching uses the complete canonical approval prompt layout from
 `src/runtime/real-tier-case-operator.ts`, including field order, with no regular
 expressions or executable rule code. Extra lines, changed fields, absent decision
 identity, conflicting matches, unknown layouts and feedback prompts stay pending.
-Rules load once at startup. A conflict retry stays pending for inspection.
+Rules match field text across runs; decision IDs, versions and digests are recorded
+from each presentation, rather than pinned by the rule. Rules load once at startup.
+A conflict retry stays pending for inspection.
 
 Read `relayDir/status.json` from a new session. It records relay PID, child PID,
 heartbeat, state (`starting`, `running`, `waiting`, `finished`), current case,
@@ -81,9 +89,17 @@ node scripts/agents/campaign-relay.mjs answer C:/campaign-evidence/relay-1/statu
 
 Approval prompts accept `approve` or `reject`; feedback prompts accept `revise` or
 `terminate`. Stale identifiers and competing answer submissions are refused.
-The command queues the answer; inspect status to confirm delivery. Both rule and
-separate-command answers are logged as **agent decisions**. The owner's subsequent
+The command queues the answer; inspect status to confirm delivery. Answer records
+use actor `human` for the answer command and `rule` for automatic matches. Every
+automatic decision includes its rule ID and the approval object. The log retains
+the `agent-decision` event name for compatibility. The owner's subsequent
 acceptance/refusal remains in campaign output; sending an answer does not establish
-human approval or owner acceptance. Do not delete or reuse the relay directory.
+owner acceptance. Malformed answer JSON is moved to `answer.json.invalid-<timestamp>`;
+status records `lastAnswerError: unreadable-answer` and keeps waiting for a corrected
+answer. Do not delete or reuse the relay directory.
+
+For `merge-pair`, `--authorized-pr` repeating `--pr` guards against typos. Merge
+authority comes from the coordinator's explicit per-PR merge instruction plus
+the retained pr-workflow record; the flag itself does not grant authority.
 
 Controlled verification: `node --test tests/agents/campaign-relay.test.mjs`.

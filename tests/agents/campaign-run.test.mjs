@@ -28,6 +28,46 @@ function fixture(t) {
   return { root, config };
 }
 
+test('next-run refuses a live unfinished earlier relay before commands or reservation', async t => {
+  const { config } = fixture(t);
+  writeFileSync(config.credentialFiles.PROVIDER_API_KEY, 'fake-only');
+  const relay = join(config.runsRoot, 'earlier', 'relay');
+  mkdirSync(relay, { recursive: true });
+  writeFileSync(join(relay, 'status.json'), JSON.stringify({ state: 'waiting', pid: process.pid }));
+  const calls = [];
+  await assert.rejects(
+    nextRun(config, 'abcdef0', 'next', {
+      execute: (...args) => {
+        calls.push(args);
+        return { status: 0, stdout: '' };
+      },
+    }),
+    /earlier-relay-alive/u,
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(existsSync(join(config.runsRoot, 'next')), false);
+});
+
+test('next-run refuses a dirty checkout before preparation even with a finished live relay', async t => {
+  const { config } = fixture(t);
+  writeFileSync(config.credentialFiles.PROVIDER_API_KEY, 'fake-only');
+  const relay = join(config.runsRoot, 'earlier', 'relay');
+  mkdirSync(relay, { recursive: true });
+  writeFileSync(join(relay, 'status.json'), JSON.stringify({ state: 'finished', pid: process.pid }));
+  const calls = [];
+  await assert.rejects(
+    nextRun(config, 'abcdef0', 'next', {
+      execute: (command, args) => {
+        calls.push([command, ...args]);
+        return { status: 0, stdout: command === 'git' && args[0] === 'status' ? ' M local.txt\n' : '' };
+      },
+    }),
+    /checkout-dirty/u,
+  );
+  assert.deepEqual(calls, [['git', 'status', '--porcelain']]);
+  assert.equal(existsSync(join(config.runsRoot, 'next')), false);
+});
+
 test('next-run refuses missing credential files before any build or launch', async t => {
   const { config } = fixture(t);
   const calls = [];
@@ -55,12 +95,15 @@ test('preflight refuses unavailable Docker, used names and non-file credentials 
     nextRun(config, 'abcdef0', 'r', {
       execute: (command, args) => {
         calls.push({ command, args });
-        return { status: 1 };
+        return { status: command === 'git' ? 0 : 1, stdout: '' };
       },
     }),
     /docker-unavailable/u,
   );
-  assert.deepEqual(calls, [{ command: 'docker', args: ['info', '--format', '{{.ServerVersion}}'] }]);
+  assert.deepEqual(calls, [
+    { command: 'git', args: ['status', '--porcelain'] },
+    { command: 'docker', args: ['info', '--format', '{{.ServerVersion}}'] },
+  ]);
   assert.equal(existsSync(join(config.runsRoot, 'r')), false);
   mkdirSync(join(config.runsRoot, 'r'), { recursive: true });
   await assert.rejects(nextRun(config, 'abcdef0', 'r', { execute: () => assert.fail('no command expected') }), /run-name-used/u);
@@ -94,6 +137,7 @@ test('summarize retains evidence and decisions, records exit 2, and reports case
   writeFileSync(join(root, 'relay', 'campaign.log'), 'agent-decision log');
   writeFileSync(join(root, 'relay', 'status.json'), JSON.stringify({ state: 'finished', answers: [{ caseId: 'C14', answer: 'approve', source: 'rule' }] }));
   writeFileSync(join(evidence, 'campaign.json'), JSON.stringify({ records: [{ stage: 'security', caseId: 'C14', outcome: 'fail', reasonCode: 'witness-missing' }] }));
+  writeFileSync(join(evidence, 'x-campaign.json'), JSON.stringify({ unrelated: true }));
   writeFileSync(
     join(evidence, 'evidence-C14-1.json'),
     JSON.stringify({
@@ -135,7 +179,7 @@ test('next-run prepares the pinned checkout and T031 profile then launches the r
   const result = await nextRun(config, 'a'.repeat(40), 'run-1', {
     execute: (command, args, options) => {
       calls.push({ command, args, options });
-      return { status: 0, stdout: 'ok', stderr: '' };
+      return { status: 0, stdout: command === 'git' && args[0] === 'status' ? '' : 'ok', stderr: '' };
     },
   });
   const runRoot = join(config.runsRoot, 'run-1');
@@ -148,17 +192,18 @@ test('next-run prepares the pinned checkout and T031 profile then launches the r
   assert.deepEqual(
     calls.map(call => call.args),
     [
+      ['status', '--porcelain'],
       ['info', '--format', '{{.ServerVersion}}'],
       ['checkout', '--detach', 'a'.repeat(40)],
       ['install', '--frozen-lockfile', '--offline'],
       ['run', 'build'],
       ['dist/tests/runtime/integration/uc03-security-real-run.js', '--prepare-fixtures', join(runRoot, 'fixtures')],
-      [calls[5].args[0], 'start', join(runRoot, 'relay-config.json')],
+      [calls[6].args[0], 'start', join(runRoot, 'relay-config.json')],
     ],
   );
-  assert.match(calls[5].args[0], /campaign-relay\.mjs$/u);
-  assert.equal(calls[5].options.env.UC03_REAL_TIER_PROFILE, join(runRoot, 'profile.json'));
-  assert.equal(calls[5].options.env.PROVIDER_API_KEY, undefined);
+  assert.match(calls[6].args[0], /campaign-relay\.mjs$/u);
+  assert.equal(calls[6].options.env.UC03_REAL_TIER_PROFILE, join(runRoot, 'profile.json'));
+  assert.equal(calls[6].options.env.PROVIDER_API_KEY, undefined);
   const relay = JSON.parse(readFileSync(result.relayConfig, 'utf8'));
   assert.deepEqual(relay.credentialFiles, config.credentialFiles);
   assert.equal(relay.evidence, join(runRoot, 'evidence'));
@@ -177,7 +222,7 @@ test('build failure stops fixture preparation and launch and keeps the run name 
     }),
     /build-failed/u,
   );
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.equal(existsSync(join(config.runsRoot, 'failed', 'relay-config.json')), false);
   await assert.rejects(nextRun(config, 'abcdef0', 'failed'), /run-name-used/u);
 });
