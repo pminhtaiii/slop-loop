@@ -39,6 +39,11 @@ Next-run accepts a 7–40 digit hexadecimal commit ID and a run name containing
 letters, digits, underscores or hyphens, starting with a letter or digit (up to
 100 characters). It refuses used run or retained names, missing credential files,
 missing checkout/rules/profile inputs, or unavailable Docker before preparation.
+It also refuses with `earlier-relay-alive` if an earlier run under `runsRoot` has
+a non-finished relay status and a live recorded PID, and with `checkout-dirty` if
+`git status --porcelain` in the configured checkout is non-empty. A failed status
+command reports `checkout-status-failed`. These checks precede checkout, builds,
+run-directory reservation and relay launch.
 Docker is checked with `docker info --format '{{.ServerVersion}}'`.
 
 After preflight, it reserves `<runsRoot>/<name>` and runs in the campaign checkout:
@@ -60,8 +65,8 @@ name for another attempt.
 Summarize requires relay state `finished` and a fresh retained destination. It
 copies the complete evidence and relay directories to `<retainedRoot>/<name>`,
 including `relay/campaign.log`. `decisions.json` contains the relay status's
-`answers` records, preserving their agent-decision provenance. No decision is
-relabeled as human approval.
+`answers` records, preserving their `human` or `rule` actor and any rule approval
+attestation. No decision is relabeled during retention.
 
 For every copied `campaign.json`, it runs the compiled security entry with
 `--evidence <retained campaign directory>` and records the result in the

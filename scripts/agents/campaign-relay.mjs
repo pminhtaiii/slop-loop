@@ -4,30 +4,29 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { atomicWrite } from './agent-store.mjs';
+import { campaignEntry, object, validCredentialFiles, loadCredentials, redact as redactSecrets } from './campaign-shared.mjs';
 
 const fields = ['action', 'necessity', 'targets', 'consequences', 'verification'];
 const approvalPrompt = 'Type "approve" or "reject" (anything else aborts with no decision):';
 const feedbackPrompt = 'Type "revise" or "terminate" (anything else leaves the task paused):';
 const text = value => typeof value === 'string' && value.length > 0;
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const choice = value => ['approve', 'reject', 'revise', 'terminate'].includes(value);
 
-function atomicWrite(path, value) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+async function writeStatus(path, content) {
   // Windows readers can briefly deny replacement. Keep the old complete file
-  // visible and retry the same candidate instead of truncating the destination.
+  // visible while the shared atomic writer retries replacement.
   for (let attempt = 0; ; attempt++) {
     try {
-      renameSync(temporary, path);
+      await atomicWrite(path, content);
       return;
     } catch (error) {
       if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === 100) {
-        unlinkSync(temporary);
         throw new Error('atomic-write-failed', { cause: error });
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      await delay(10);
     }
   }
 }
@@ -39,15 +38,16 @@ function configuration(file) {
     if (config[key] !== undefined && (!Number.isInteger(config[key]) || config[key] < 25 || config[key] > (key === 'heartbeatMs' ? 30000 : 1000))) throw new Error('invalid-interval');
   }
   if (config.entry !== undefined && !text(config.entry)) throw new Error('invalid-entry');
-  if (config.credentialFiles !== undefined && (!object(config.credentialFiles) || !Object.entries(config.credentialFiles).every(([key, path]) => /^[A-Z_][A-Z0-9_]*$/u.test(key) && text(path))))
-    throw new Error('invalid-credentials');
+  if (config.credentialFiles !== undefined && !validCredentialFiles(config.credentialFiles)) throw new Error('invalid-credentials');
   const rules = JSON.parse(readFileSync(config.rulesFile, 'utf8'));
   const ids = new Set();
   if (!Array.isArray(rules)) throw new Error('invalid-rules');
   for (const rule of rules) {
     if (
       !object(rule) ||
-      !['id', 'caseId', 'reason', 'userApproval'].every(key => text(rule[key])) ||
+      !['id', 'caseId', 'reason'].every(key => text(rule[key])) ||
+      !object(rule.userApproval) ||
+      !['by', 'at', 'quote'].every(key => text(rule.userApproval[key]) && rule.userApproval[key].trim().length > 0) ||
       !['approve', 'reject'].includes(rule.answer) ||
       !object(rule.prompt) ||
       Object.keys(rule.prompt).length !== fields.length ||
@@ -60,13 +60,13 @@ function configuration(file) {
   return { config, rules };
 }
 
-function run(config, rules) {
+async function run(config, rules) {
   const statusFile = join(config.relayDir, 'status.json');
   const logFile = join(config.relayDir, 'campaign.log');
   const answerFile = join(config.relayDir, 'answer.json');
   let credentials;
   let secrets = [];
-  const redact = value => secrets.reduce((result, secret) => result.replaceAll(secret, '[REDACTED]'), value);
+  const redact = value => redactSecrets(value, secrets);
   const sanitize = value => {
     if (typeof value === 'string') return redact(value);
     if (Array.isArray(value)) return value.map(sanitize);
@@ -85,20 +85,36 @@ function run(config, rules) {
     exitCode: null,
     signal: null,
   };
+  let writes = Promise.resolve();
+  let pendingWrites = 0;
+  let writeFailed = false;
+  let child;
   const save = () => {
+    if (writeFailed) return writes;
     status.heartbeat = new Date().toISOString();
-    atomicWrite(statusFile, sanitize(status));
+    const content = `${JSON.stringify(sanitize(status), null, 2)}\n`;
+    pendingWrites++;
+    // Serialize immutable snapshots so asynchronous replacements cannot regress status.
+    writes = writes
+      .then(() => {
+        if (!writeFailed) return writeStatus(statusFile, content);
+      })
+      .catch(() => {
+        writeFailed = true;
+        child?.kill();
+        process.stderr.write('campaign-relay: status-write-failed\n');
+        process.exitCode = 2;
+      })
+      .finally(() => {
+        pendingWrites--;
+      });
+    return writes;
   };
   const log = value => appendFileSync(logFile, redact(value), { mode: 0o600 });
-  save();
+  await save();
+  if (writeFailed) return;
   try {
-    credentials = Object.fromEntries(
-      Object.entries(config.credentialFiles ?? {}).map(([key, path]) => {
-        const value = readFileSync(path, 'utf8').trim();
-        if (!value) throw new Error('empty-credential');
-        return [key, value];
-      }),
-    );
+    credentials = loadCredentials(config.credentialFiles ?? {});
     secrets = Object.values(credentials);
   } catch {
     status.state = 'finished';
@@ -108,7 +124,7 @@ function run(config, rules) {
     process.exitCode = 2;
     return;
   }
-  const child = spawn(process.execPath, [config.entry ?? 'dist/tests/runtime/integration/uc03-security-real-run.js', '--campaign', '--evidence', config.evidence], {
+  child = spawn(process.execPath, [config.entry ?? campaignEntry, '--campaign', '--evidence', config.evidence], {
     cwd: config.checkout,
     env: { ...process.env, ...credentials },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -117,23 +133,25 @@ function run(config, rules) {
   let frame = null;
   let frameLines = [];
   let finished = false;
-  const answer = (pending, value, rule = null) => {
+  const answer = async (pending, value, rule = null) => {
     const record = {
       promptId: pending.promptId,
       decisionId: pending.decisionId,
       caseId: pending.caseId,
       answer: value,
-      actor: 'agent',
+      actor: rule ? 'rule' : 'human',
       source: rule ? 'rule' : 'separate-command',
       rule,
+      ruleId: rule?.id ?? null,
+      userApproval: rule?.userApproval ?? null,
       time: new Date().toISOString(),
     };
     status.answers.push(record);
     status.pendingPrompt = null;
     status.state = 'running';
     log(`\n[relay] agent-decision ${JSON.stringify(record)}\n`);
-    save();
-    child.stdin.write(`${value}\n`);
+    await save();
+    if (!writeFailed) child.stdin.write(`${value}\n`);
   };
   const onLine = line => {
     const header = /^CASE ([^:\s]+): (approval|feedback) required for task (.+)\.$/u.exec(line);
@@ -212,13 +230,17 @@ function run(config, rules) {
     status.error = 'child-input-failed';
     save();
   });
-  const heartbeat = setInterval(save, config.heartbeatMs ?? 10000);
+  // Pending event writes already carry a heartbeat; do not queue timer-only snapshots behind them.
+  const heartbeat = setInterval(() => {
+    if (pendingWrites === 0) save();
+  }, config.heartbeatMs ?? 10000);
   const poll = setInterval(() => {
     if (!status.pendingPrompt || !existsSync(answerFile)) return;
     let submitted;
     try {
       submitted = JSON.parse(readFileSync(answerFile, 'utf8'));
     } catch {
+      renameSync(answerFile, `${answerFile}.invalid-${Date.now()}`);
       status.lastAnswerError = 'unreadable-answer';
       save();
       return;
@@ -250,7 +272,7 @@ function run(config, rules) {
     });
 }
 
-function main(args) {
+async function main(args) {
   const [command, file, promptId, value] = args;
   if (command === 'answer' && args.length === 4 && text(promptId) && choice(value)) {
     const status = JSON.parse(readFileSync(file, 'utf8'));
@@ -275,10 +297,8 @@ function main(args) {
   process.stdout.write(`${JSON.stringify({ pid: relay.pid, statusFile: join(config.relayDir, 'status.json') })}\n`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch {
+main(process.argv.slice(2)).catch(() => {
   // Never print exception messages: JSON, filesystem and spawn errors can contain secrets.
   process.stderr.write('campaign-relay: refused; check configuration, rules and pending prompt\n');
   process.exitCode = 2;
-}
+});

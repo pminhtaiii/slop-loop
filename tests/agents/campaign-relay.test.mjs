@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,6 +9,7 @@ import test from 'node:test';
 
 const cli = resolve('scripts/agents/campaign-relay.mjs');
 const shape = { action: 'Apply supplied patch', necessity: 'Fix fixture', targets: 'fixture.py', consequences: 'Local changes', verification: 'pending' };
+const approval = { by: 'Fixture user', at: '2026-12-07T10:00:00Z', quote: 'Approve the supplied fixture rule' };
 const prompt = `CASE C14: approval required for task task-1.\n${Object.entries(shape)
   .map(([key, value]) => `  ${key}: ${value}`)
   .join('\n')}\n  decision: decision-1 v1 sha256:abc\nType "approve" or "reject" (anything else aborts with no decision):\n`;
@@ -68,13 +69,15 @@ rl.on('line', line => { console.log('received=' + line); process.exit(line === '
 }
 
 test('detached relay answers an exact rule as an agent decision and captures exit code', async t => {
-  const f = fixture(t, [{ id: 'supplied', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Approved fixture rule', userApproval: 'test-only approval' }]);
+  const f = fixture(t, [{ id: 'supplied', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Approved fixture rule', userApproval: approval }]);
   await f.start();
   const status = await waitFor(f.read, value => value?.state === 'finished');
   assert.equal(status.exitCode, 7);
   assert.equal(status.currentCase, 'C14');
-  assert.equal(status.answers[0].actor, 'agent');
+  assert.equal(status.answers[0].actor, 'rule');
   assert.equal(status.answers[0].rule.id, 'supplied');
+  assert.equal(status.answers[0].ruleId, 'supplied');
+  assert.deepEqual(status.answers[0].userApproval, approval);
   assert.equal(status.answers[0].decisionId, 'decision-1');
   assert.match(readFileSync(join(f.dir, 'relay', 'campaign.log'), 'utf8'), /agent-decision/);
 });
@@ -95,17 +98,47 @@ test('unmatched prompt survives its launcher, heartbeats atomically, and accepts
   const finished = await waitFor(f.read, value => value?.state === 'finished');
   assert.equal(finished.exitCode, 0);
   assert.equal(finished.answers[0].source, 'separate-command');
+  assert.equal(finished.answers[0].actor, 'human');
   assert.equal(finished.answers[0].rule, null);
 });
 
+test('malformed answer is moved aside while the relay waits for a corrected answer', async t => {
+  const f = fixture(t);
+  await f.start();
+  const waiting = await waitFor(f.read, value => value?.state === 'waiting');
+  const answerFile = join(f.dir, 'relay', 'answer.json');
+  writeFileSync(answerFile, '{invalid');
+  const invalid = await waitFor(f.read, value => value?.lastAnswerError === 'unreadable-answer');
+  assert.equal(invalid.state, 'waiting');
+  assert.equal(invalid.pendingPrompt.promptId, waiting.pendingPrompt.promptId);
+  assert.equal(existsSync(answerFile), false);
+  const quarantined = readdirSync(join(f.dir, 'relay')).filter(name => /^answer\.json\.invalid-\d+$/u.test(name));
+  assert.equal(quarantined.length, 1);
+  assert.equal(readFileSync(join(f.dir, 'relay', quarantined[0]), 'utf8'), '{invalid');
+  assert.equal(spawnSync(process.execPath, [cli, 'answer', join(f.dir, 'relay', 'status.json'), waiting.pendingPrompt.promptId, 'reject']).status, 0);
+  assert.equal((await waitFor(f.read, value => value?.state === 'finished')).exitCode, 0);
+});
+
 test('a prompt with extra plan text cannot match a rule for a different presentation', async t => {
-  const f = fixture(t, [{ id: 'supplied', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Fixture', userApproval: 'test-only' }]);
+  const f = fixture(t, [{ id: 'supplied', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Fixture', userApproval: approval }]);
   const file = join(f.dir, 'fake.mjs');
   writeFileSync(file, readFileSync(file, 'utf8').replace('  decision:', '  additional model plan: delete files\\n  decision:'));
   await f.start();
   const status = await waitFor(f.read, value => ['waiting', 'finished'].includes(value?.state));
   assert.equal(status.state, 'waiting');
   assert.equal(status.answers.length, 0);
+});
+
+test('approved field-text rules carry across decision identities and versions', async t => {
+  const f = fixture(t, [{ id: 'supplied', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Fixture', userApproval: approval }]);
+  const file = join(f.dir, 'fake.mjs');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('decision-1 v1 sha256:abc', 'decision-2 v2 sha256:def'));
+  await f.start();
+  const status = await waitFor(f.read, value => value?.state === 'finished');
+  assert.equal(status.exitCode, 7);
+  assert.equal(status.answers[0].decisionId, 'decision-2');
+  assert.equal(status.answers[0].ruleId, 'supplied');
+  assert.deepEqual(status.answers[0].userApproval, approval);
 });
 
 test('credential files reach only the child environment and split output is redacted', async t => {
@@ -144,6 +177,17 @@ test('rules without explicit user approval are refused before launching a child'
   const result = spawnSync(process.execPath, [cli, 'start', f.configFile]);
   assert.equal(result.status, 2);
   assert.equal(f.read(), null);
+});
+
+test('rule approval requires by, at and quote as non-empty strings', async t => {
+  for (const userApproval of ['self-asserted', {}, { ...approval, by: '' }, { ...approval, at: ' ' }, { ...approval, quote: 7 }]) {
+    const f = fixture(t, [{ id: 'unsafe', caseId: 'C14', prompt: shape, answer: 'approve', reason: 'Fixture', userApproval }]);
+    writeFileSync(f.configFile, JSON.stringify(f.config));
+    const result = spawnSync(process.execPath, [cli, 'start', f.configFile]);
+    if (result.status === 0) await waitFor(f.read, value => value?.state === 'finished');
+    assert.equal(result.status, 2);
+    assert.equal(f.read(), null);
+  }
 });
 
 test('credential loading failure is recorded safely without launching a child', async t => {
