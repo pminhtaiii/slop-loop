@@ -9,9 +9,9 @@ It fills the candidate section from git: branch, full and short head SHA, base S
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The generated candidate facts match `git rev-parse` and `git diff --name-only` for the checkout
-- [ ] Range placeholders in the criteria body are replaced; a literal SHA that differs from the head or base is reported as a warning
-- [ ] Output follows the existing merger-brief layout (Candidate, Role, Criteria, Output)
-- [ ] Tests use temporary git repositories
+- [x] The generated candidate facts match `git rev-parse` and `git diff --name-only` for the checkout
+- [x] Range placeholders in the criteria body are replaced; a literal SHA that differs from the head or base is reported as a warning
+- [x] Output follows the existing merger-brief layout (Candidate, Role, Criteria, Output)
+- [x] Tests use temporary git repositories
