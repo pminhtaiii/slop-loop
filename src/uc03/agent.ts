@@ -227,9 +227,10 @@ export function coderAdmissionRefusal(admission: UC03CoderAdmission | undefined,
   return null;
 }
 
-/** The exact action the owner must have admitted for this check, matching every other v0.2 consumer. */
-export function checkAction(check: CheckDefinition): RepositoryAdmissionContextV02['action'] {
-  return { actionId: check.checkId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? 'tests', purpose: check.purpose };
+/** Stable per admitted coder turn; hashing keeps owner claim and reservation identifiers storage-safe. */
+export function checkAction(check: CheckDefinition, request: Pick<ProviderRequest, 'taskId' | 'runId' | 'providerRequestId'>): RepositoryAdmissionContextV02['action'] {
+  const actionId = `coder-check-${computeCanonicalSha256({ taskId: request.taskId, runId: request.runId, providerRequestId: request.providerRequestId, checkId: check.checkId }).slice(7)}`;
+  return { actionId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? 'tests', purpose: check.purpose };
 }
 
 export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV02 {
@@ -344,7 +345,7 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
   if (check === undefined) return { ok: false, reason: 'CHECK_NOT_CONFIGURED' };
   // No owner admission for this exact action means no dispatch at all: the repository is not touched.
-  const context = await options.admissionContextForCheck?.({ check, action: checkAction(check), currentState: input.state });
+  const context = await options.admissionContextForCheck?.({ check, action: checkAction(check, input.admission.request), currentState: input.state });
   if (context === undefined) return { ok: false, reason: 'CHECK_ADMISSION_REQUIRED' };
   const raw = await repository.runTests(check, context);
   // Repository adapters may return richer records; only the canonical check-result fields may leave.
