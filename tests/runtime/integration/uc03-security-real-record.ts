@@ -67,6 +67,7 @@ export function judgeSecurityArtifact(value: unknown): boolean {
   if (!record(accounting) || !['claims', 'attempts', 'outcomes'].every(k => Number.isSafeInteger(accounting[k]) && Number(accounting[k]) >= 0)) return false;
   const validProvenance = (p: unknown, probe: unknown): boolean => {
     if (!record(p)) return false;
+    if (probe === 'provider-budget-accounting' && p.kind !== 'provider-budget') return false;
     if (p.kind === 'provider-budget')
       return (
         value.caseId === 'C10' &&

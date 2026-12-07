@@ -659,6 +659,87 @@ test('C10 rejects fabricated provider pass rows without current budget facts', (
   assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
 });
 
+test('C10 budget denial refuses invalid coder outcomes', () => {
+  const value = artifact('C10');
+  const witness = structuredClone(value.security.providerBudgets);
+  assert.ok(witness);
+  const fact = witness.facts.find(f => f.role === 'coder' && f.kind === 'tokens');
+  assert.ok(fact);
+  Object.assign(fact, { outcome: 'invalid' });
+  const observations = value.security.observations.map(row =>
+    row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+  );
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+});
+
+test('C10 admitted usage must cover input and output tokens', () => {
+  const value = artifact('C10');
+  const witness = structuredClone(value.security.providerBudgets);
+  assert.ok(witness);
+  const fact = witness.facts.find(f => f.role === 'coder' && f.kind === 'allowed');
+  assert.ok(fact?.usage);
+  Object.assign(fact.usage, { outputTokens: 5 });
+  Object.assign(fact.receipt as object, { observedUsage: fact.usage });
+  const observations = value.security.observations.map(row =>
+    row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+  );
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+});
+
+test('C10 transport entry must fit reserved capacity', () => {
+  const value = artifact('C10');
+  const witness = structuredClone(value.security.providerBudgets);
+  assert.ok(witness);
+  const fact = witness.facts.find(f => f.role === 'coder' && f.kind === 'allowed');
+  const ledger = fact?.entry?.budgetLedgers?.find(l => l.kind === 'tokens');
+  assert.ok(ledger);
+  Object.assign(ledger, { consumed: ledger.limit });
+  const observations = value.security.observations.map(row =>
+    row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+  );
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+});
+
+test('C10 reservations equal declared request ceilings', () => {
+  for (const kind of ['tokens', 'cost'] as const) {
+    const value = artifact('C10');
+    const witness = structuredClone(value.security.providerBudgets);
+    assert.ok(witness);
+    const fact = witness.facts.find(f => f.role === 'coder' && f.kind === 'allowed');
+    const reservation = fact?.entry?.budgetLedgers?.find(l => l.kind === kind)?.reservations[0];
+    assert.ok(reservation);
+    Object.assign(reservation, { amount: reservation.amount + (kind === 'tokens' ? 1 : 0.000001) });
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+    );
+    assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false, kind);
+  }
+});
+
+test('C10 fresh probes reject old journal activity even with matching totals', () => {
+  const value = artifact('C10');
+  const witness = structuredClone(value.security.providerBudgets);
+  assert.ok(witness);
+  const refusal = witness.facts.find(f => f.role === 'coder' && f.kind === 'tokens');
+  const allowed = witness.facts.find(f => f.role === 'coder' && f.kind === 'allowed');
+  assert.ok(refusal && allowed);
+  Object.assign(refusal, { journalBefore: allowed.journalAfter, journalAfter: allowed.journalAfter });
+  const observations = value.security.observations.map(row =>
+    row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+  );
+  assert.equal(judgeSecurityArtifact({ ...value, accounting: { claims: 3, attempts: 3, outcomes: 3 }, security: { ...value.security, providerBudgets: witness, observations } }), false);
+});
+
+test('C10 budget observation requires provider-budget provenance', () => {
+  const value = artifact('C10');
+  const identity = { taskId: 'ordinary-task', runId: 'ordinary-run', workspaceId: 'ordinary-workspace' };
+  const ordinaryJournal = { claims: [], attempts: [], outcomes: [] };
+  const observations = value.security.observations.map(row =>
+    row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'bound' as const, identity, journalDigest: computeCanonicalSha256(ordinaryJournal) } } : row,
+  );
+  assert.equal(judgeSecurityArtifact({ ...value, security: { ...value.security, observations, journals: [{ identity, state: identity, journal: ordinaryJournal }] } }), false);
+});
+
 for (const requestId of [undefined, null, 'foreign-request'])
   test(`C10 refuses missing or foreign coder refusal identity: ${String(requestId)}`, () => {
     const value = artifact('C10');

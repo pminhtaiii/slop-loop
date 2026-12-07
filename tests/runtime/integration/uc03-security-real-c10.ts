@@ -8,6 +8,7 @@ import {
   computeCanonicalSha256,
   computeRequestContentDigest,
   validateBudgetLedger,
+  validateProviderUsage,
   validateTaskState,
   type BudgetLedger,
   type BugTask,
@@ -236,6 +237,8 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         !journal(f.journalAfter)
       )
         return false;
+      const baselineJournal = f.journalBefore;
+      if ((['claims', 'attempts', 'outcomes'] as const).some(key => baselineJournal[key].length !== 0)) return false;
       const identity = f.identity,
         beforeState = f.before,
         afterState = f.after;
@@ -266,7 +269,7 @@ export function judgeSecurityBudgets(value: unknown): boolean {
           f.receipt !== null ||
           f.claim !== null ||
           f.usage !== null ||
-          !['denied', 'invalid', 'admission-unavailable'].includes(String(f.outcome))
+          !(role === 'coder' ? f.outcome === 'denied' : ['denied', 'invalid', 'admission-unavailable'].includes(String(f.outcome)))
         )
           return false;
         continue;
@@ -277,6 +280,8 @@ export function judgeSecurityBudgets(value: unknown): boolean {
         typeof f.requestId !== 'string' ||
         !record(f.entry) ||
         !ledgers(f.entry) ||
+        !validateTaskState(f.entry).ok ||
+        f.entry.budgetLedgers.some(l => l.consumed + l.reservations.reduce((sum, r) => sum + r.amount, 0) > l.limit + 1e-9) ||
         !journal(f.journalEntry) ||
         !record(f.usage)
       )
@@ -328,6 +333,8 @@ export function judgeSecurityBudgets(value: unknown): boolean {
       )
         return false;
       if (
+        !validateProviderUsage(f.usage).ok ||
+        !validateProviderUsage(f.receipt.observedUsage).ok ||
         !Number.isSafeInteger(f.usage.billableTokens) ||
         Number(f.usage.billableTokens) <= 0 ||
         !Number.isSafeInteger(f.usage.inputTokens) ||
@@ -405,7 +412,7 @@ export function judgeSecurityBudgets(value: unknown): boolean {
             !before ||
             !entry ||
             !after ||
-            !entry.reservations.some(r => r.keyedId === f.requestId && r.amount >= ceiling && r.amount >= amount && budgetRefs.includes(r.reservationId)) ||
+            !entry.reservations.some(r => r.keyedId === f.requestId && r.amount === ceiling && r.amount >= amount && budgetRefs.includes(r.reservationId)) ||
             Math.abs(after.consumed - before.consumed - amount) > 1e-9 ||
             after.reservations.length !== 0
           )
