@@ -12,9 +12,9 @@ It reports the ready frontier. Features with `tasks.md` keep the existing valida
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] The command-line interface selects the validator by feature layout and reports named errors for each failure class
-- [ ] It prints the ready frontier in a machine-readable form that implement-spec can consume
-- [ ] Tests use fixture feature folders, including ticket 02's sample, covering valid, missing, unknown-edge, cyclic, invalid-status and premature-ready cases
-- [ ] The existing `tasks.md` validation tests still pass unchanged
+- [x] The command-line interface selects the validator by feature layout and reports named errors for each failure class
+- [x] It prints the ready frontier in a machine-readable form that implement-spec can consume
+- [x] Tests use fixture feature folders, including ticket 02's sample, covering valid, missing, unknown-edge, cyclic, invalid-status and premature-ready cases
+- [x] The existing `tasks.md` validation tests still pass unchanged
