@@ -59,7 +59,7 @@ function parseArguments(argv) {
       if (files.length === 0) fail('--files requires at least one repo-relative path.');
       continue;
     }
-    if (!['--uc', '--tasks', '--task', '--plan', '--snapshot', '--session', '--root'].includes(option)) {
+    if (!['--uc', '--ticket', '--tasks', '--task', '--plan', '--snapshot', '--session', '--root'].includes(option)) {
       fail(`Unknown option or positional argument: ${option}`);
     }
     if (values.has(option)) fail(`${option} may be supplied once.`);
@@ -72,10 +72,10 @@ function parseArguments(argv) {
   }
 
   const allowed = {
-    assignment: ['--uc', '--root'],
+    assignment: ['--uc', '--ticket', '--root'],
     handoff: ['--tasks', '--root'],
     resume: ['--tasks', '--root'],
-    task: ['--tasks', '--task', '--plan', '--root'],
+    task: ['--tasks', '--task', '--plan', '--ticket', '--root'],
     batch: ['--tasks', '--session', '--root'],
     'review-ready': ['--tasks', '--session', '--root'],
     snapshot: ['--files', '--root'],
@@ -84,11 +84,15 @@ function parseArguments(argv) {
   for (const option of values.keys()) {
     if (!allowed.includes(option)) fail(`${option} is not valid for ${mode}.`);
   }
+  const ticketSource = values.has('--ticket');
+  if (ticketSource && ['--uc', '--tasks', '--task', '--plan'].some(option => values.has(option))) {
+    fail('--ticket cannot be combined with --uc, --tasks, --task or --plan.');
+  }
   for (const required of {
-    assignment: ['--uc'],
+    assignment: ticketSource ? [] : ['--uc'],
     handoff: ['--tasks'],
     resume: [],
-    task: ['--tasks', '--task'],
+    task: ticketSource ? [] : ['--tasks', '--task'],
     batch: ['--tasks'],
     'review-ready': ['--tasks'],
     snapshot: ['--files'],
@@ -96,10 +100,10 @@ function parseArguments(argv) {
   }[mode]) {
     if (!values.has(required)) fail(`${mode} requires ${required}.`);
   }
-  if (mode === 'task' && !/^T\d{3}$/.test(values.get('--task'))) {
+  if (mode === 'task' && !ticketSource && !/^T\d{3}$/.test(values.get('--task'))) {
     fail(`Invalid task ID ${values.get('--task')}; use a canonical ID such as T017.`);
   }
-  if (mode === 'assignment' && !/^UC-\d{2}$/.test(values.get('--uc'))) fail('Use a canonical use-case ID such as UC-03.');
+  if (mode === 'assignment' && !ticketSource && !/^UC-\d{2}$/.test(values.get('--uc'))) fail('Use a canonical use-case ID such as UC-03.');
   if (['batch', 'review-ready'].includes(mode) && scopes.length === 0) fail(`${mode} requires at least one --scope.`);
   return { mode, values, files, authorization, scopes, authorized, noReview };
 }
@@ -112,6 +116,10 @@ async function main() {
   }
   const values = args.values;
   const root = await resolveRoot(values.get('--root'));
+  if (values.has('--ticket')) {
+    const { ticketContext } = await import('./agent-context-ticket.mjs');
+    return ticketContext(root, values.get('--ticket'));
+  }
   if (args.mode === 'assignment') return assignment(root, values.get('--uc'));
   if (args.mode === 'handoff') return handoff(root, values.get('--tasks'));
   if (args.mode === 'resume') return resumeReport(root, values.get('--tasks'), args.authorization);
