@@ -10,6 +10,14 @@ The coordinator has standing limited authorization to commit scoped contributor 
 
 Every public review PR targets `development`; its configured submission partner targets `development`. Never push directly to `main` or `development`. The helper does not merge. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Authorization to open or merge another PR does not carry over; never bypass branch protections. Bot approval is optional, GitHub review approval is not a branch requirement, and there is no auto-merge.
 
+### Authorized pair merge command
+
+After per-PR user authorization: `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]`. Flags must match the retained PR before remote IO.
+
+It requires a clean checkout, refreshes from `origin/development` via `pr-workflow.mjs publish --mode push-only`, reuses workflow pair identity and review policy, and marks both PRs ready. It waits ten minutes for final-head public checks, including restarted `pr-metadata`. Failed checks or decisions other than `MERGE_AFTER_FIXES`/`MERGE_WITHOUT_REVIEW` stop with reasons. Mirror CI, including billing failures, is informational.
+
+It rechecks heads, merges public then mirror with `--merge --match-head-commit <full-sha>`, and reports merge commits. Mirror failure names the public merge; no retries. Test: `node --test tests/agents/merge-pair.test.mjs` (fake subprocesses, no network).
+
 ## Documentation eligibility preview
 
 Run `node scripts/agents/paired-merge-eligibility.mjs --root <checkout>` on a clean, already published feature checkout to inspect its retained pair. This standalone command reads both live PRs, their development bases and matching source trees, and the latest exact-head public required checks. It reobserves those inputs before returning eligibility. It creates no records, fetches no missing objects, changes no PR readiness, and has no merge or apply mode.
