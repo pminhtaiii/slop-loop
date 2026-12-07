@@ -19,7 +19,7 @@ Delegate hands-on implementation and debugging to fresh implementers. Communicat
 
 ## 1. Resolve the feature and integration branch
 
-Read `AGENTS.md`, `context/workflow.md`, `context/planning.md`, the selected `specs/<feature>/spec.md`, every ticket under `tickets/`, and `contracts/decisions.md`. Read linked research or contracts when the selected ticket depends on them. Confirm the applicable planning gate passed and the requested tickets are released. Missing or inconsistent approval sources block dispatch; report the concrete gap.
+Read `AGENTS.md`, `context/workflow.md`, `context/planning.md`, the selected `specs/<feature>/spec.md`, every ticket under `tickets/`, and `contracts/decisions.md`. Read linked research or contracts when the selected ticket depends on them. Confirm the pipeline completed in order: `/to-tickets` writes files, the validator passes, both review lanes run, plan approval is recorded, then mandatory `publish-tickets.mjs` publication succeeds. Confirm the requested tickets are released. Missing or inconsistent approval sources block dispatch; report the concrete gap.
 
 Preserve the user's existing feature branch as the integration branch. If a branch must be created, follow `docs/agents/pr-conventions.md`. Identify its exact base and tip before dispatch. Complete the contributor preparation, managed-session registration and factory manifest checks described in `context/workflow.md` and `docs/agents/orchestration-tools.md`. The coordinator pins the manifest and evidence digests; a passing dispatch check is required before a worker starts.
 
@@ -41,13 +41,13 @@ Reserve, create and bind each worktree through the [workspace guide](../../../do
 
 Generate the source brief with `agent-context.mjs assignment --ticket`. Complete it using this worker brief pattern before dispatch:
 
-- **Identity:** ticket file, feature/spec and decisions pointers, integration branch and pinned tip, worker branch, checkout and recorded creation base.
+- **Identity:** ticket file, ticket's stable paired key (`<prefix>-NN`) and both issue URLs from the successful publication summary, feature/spec and decisions pointers, integration branch and pinned tip, worker branch, checkout and recorded creation base.
 - **Scope:** approved ticket criteria, exact owned paths including generated outputs, known prerequisites and explicit exclusions for parallel workers.
 - **Read first:** ticket, spec's Implementation and Testing Decisions, decisions, code standard and relevant source pointers. Use `tdd` at the agreed public seam: red before green, one vertical slice at a time.
 - **Verification:** exact focused commands, required checks and evidence tier. Preserve acceptance criteria; report scope gaps to the coordinator.
 - **Handoff:** merge the integration branch tip into the ticket branch before reporting; commit locally and return head SHA, base, criteria evidence, command exits, changed paths and handoff file. Workers have no remote authority.
 
-Snapshot every declared source using `agent-context.mjs snapshot --files ...`, retain the snapshot in the session, and run `verify --snapshot <file>` before dispatch. The coordinator supplies any additional approved context instead of asking the worker to invent judging materials. Mark the assigned ticket `in-progress` through its registered owner. Keep ownership reserved until merger acceptance.
+Snapshot every declared source using `agent-context.mjs snapshot --files ...`, retain the snapshot in the session, and run `verify --snapshot <file>` before dispatch. The coordinator supplies any additional approved context instead of asking the worker to invent judging materials. Mark the assigned ticket `in-progress` through its registered owner, then have the coordinator rerun `publish-tickets.mjs --feature specs/<feature> --key-prefix <same-prefix>` to reconcile its paired issues. Keep ownership reserved until merger acceptance.
 
 ## 4. Integrate through the merger contract
 
@@ -61,7 +61,7 @@ The criteria file binds every ticket criterion and the applicable integration co
 
 Verify reusable source snapshots again at integration. Changed sources require refreshed context and reassessment. Require the passing final-candidate factory handoff check before consuming worker evidence. Record the merger's identity and candidate-bound criterion verdict. A failure returns to the coordinator for a bounded repair and merger recheck; workers and the coordinator cannot substitute their own acceptance.
 
-Only after all applicable criteria pass independent merger verification does the authorized ledger owner check the ticket's criteria and set **Status: done**. Keep rejected or partial work incomplete. Release ownership and recompute the frontier, starting newly available tickets until every released ticket is accepted. If unreleased tickets remain, report that gate; do not claim the entire feature is complete.
+Only after all applicable criteria pass independent merger verification does the authorized ledger owner check the ticket's criteria and set **Status: done**, then the coordinator reruns `publish-tickets.mjs` with the same feature and prefix. Rerun publication after every Status change. Keep rejected or partial work incomplete. Release ownership and recompute the frontier, starting newly available tickets until every released ticket is accepted. If unreleased tickets remain, report that gate; do not claim the entire feature is complete.
 
 ## 5. Review the completed integration branch
 
@@ -77,6 +77,6 @@ node scripts/agents/pr-workflow.mjs publish --mode push-only --base development 
 
 Open the draft early after the first accepted integration passes local publish gates; update it after the final review. Use the helper's title, paired publication and review-request behavior, preserving closing references and recording the current reports. Worker handoff alone is not contributor completion. Required CI and review evidence, readiness and human merge authority remain governed by the existing PR workflow.
 
-For optional tracker mirrors, follow [paired completion](../../../docs/agents/paired-publication.md#automatic-completion): verify every criterion and queue the exact paired stable key, public resolving PR and retained evidence. Repository ticket Status and paired issue completion are separate. A published PR alone does not close mirrored work.
+Paired ticket publication and completion are mandatory. Follow [paired completion](../../../docs/agents/paired-publication.md#automatic-completion): verify every criterion and retain the exact paired stable key, both issue URLs, public resolving PR and evidence. When a ticket's resolving PR merges, the coordinator closes its pair only through `complete-paired-issues.mjs --apply` with that evidence, or queues `issue-completion-job.mjs start` to wait for the required merges and evidence gates. This is the only way a pair closes. Repository ticket Status and paired issue completion remain separate; incomplete or dependency-blocked tickets stay open.
 
 Review affected context from observed code and verification evidence. Follow the context-refresh contract and run `node scripts/agents/update-context.mjs --updates <edits.json> --apply` before final handoff, including before publication when the PR workflow requires it. Preserve document formats; report evidence limits. Run `node scripts/ci/skill-trees.mjs check` for skill edits. Archive verified session evidence before clearing assignments or retiring implementer worktrees through the workspace guide. Return the integration head, ticket outcomes, verification/review evidence and publication state; leave gated or partial work explicitly incomplete.

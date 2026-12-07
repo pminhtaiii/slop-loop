@@ -13,13 +13,15 @@ Before editing, register the approved coordinator/worker scope and managed sessi
 ## Workflow pipeline
 
 ```text
-new features: /to-spec -> /to-tickets -> planning review -> /implement-spec (TDD, merger verification, branch-wide code-review) -> context refresh -> contributor PR/CI
+new features: /to-spec -> /to-tickets -> validator -> two review lanes -> plan approval -> publish-tickets -> /implement-spec (TDD, merger verification, branch-wide code-review) -> context refresh -> contributor PR/CI
 001-009: approved Spec Kit artifacts -> /build-spec -> merger verification -> /speckit-converge -> end-of-batch code-review -> context refresh -> contributor PR/CI
 ```
 
 For new features, [/implement-spec](../.agents/skills/implement-spec/SKILL.md) owns ticket-frontier dispatch, merger verification and branch-wide review. `/build-spec` owns implementation and convergence for features 001-009. Planning is targeted to a genuine approved-contract gap or user request. The selected integrated batch receives one post-implementation review unless the user opts out.
 
-Ticket files are always published as paired GitHub issues through [/to-tickets step 6](../.agents/skills/to-tickets/SKILL.md); repository files remain the source of truth.
+Ticket files are always published as paired GitHub issues through [/to-tickets step 6](../.agents/skills/to-tickets/SKILL.md); repository files remain the source of truth. Rerun publication with the same stable prefix after every ticket Status change.
+
+For campaign relay and run preparation, read [campaign relay](../docs/agents/campaign-relay.md) and [campaign run](../docs/agents/campaign-run.md); for paired merge and merger briefs, use `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]` and `node scripts/agents/merger-brief.mjs --checkout <path> --base <ref> --criteria <file> --output <file>`.
 
 ## Agent coordination
 

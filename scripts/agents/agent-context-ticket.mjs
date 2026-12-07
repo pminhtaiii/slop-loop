@@ -25,7 +25,7 @@ Integration branch: ${current.branch ?? '(detached; coordinator must identify th
 Integration head: ${current.head}
 Status: ${ticket.status}
 Blocked by: ${ticket.blockers.join(', ') || 'None'}
-Ready frontier: ${ledger.readyFrontier.join(', ') || '(empty)'}
+Ready frontier: ${JSON.stringify(ledger.readyFrontier)}
 Dependency ready: ${ledger.readyFrontier.includes(ticket.id) ? 'yes' : 'no'} (not implementation authorization)
 
 ## Read first
