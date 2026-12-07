@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { computeCanonicalSha256, type BudgetLedger, type ClaimReceiptV02, type RepositoryAdmissionContextV02 } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type RepositoryAdmissionContextV02 } from '../../../src/contracts/foundation/uc03.ts';
 import { createDurableAttemptStartRecoveryHandoff, createDurablePatchRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { ControlledRepositoryToolsV02 } from '../../../src/foundation/repository-tools.ts';
@@ -45,21 +45,6 @@ function makeWorkspaceManager(workspaceId: string, initialRevision: string, gene
       } as unknown as WorkspaceLease;
     },
   } as unknown as WorkspaceManager;
-}
-
-function makeBudgetLedgers(): readonly BudgetLedger[] {
-  return [
-    {
-      scope: 'task',
-      kind: 'patchCount',
-      limit: 3,
-      consumed: 0,
-      reservations: [],
-      unit: 'count',
-      configurationId: 'config-v1',
-      version: 1,
-    },
-  ];
 }
 
 function makeReadGuard(ctx: RepositoryAdmissionContextV02, expectedRevisionDigest: string) {
@@ -260,7 +245,6 @@ function runKilledPatchPhase(opts: {
         initialRev: opts.initialRev,
         context: opts.context,
         baseTask: { ...baseTask, repositoryRevisionDigest: opts.initialRev },
-        ledgers: makeBudgetLedgers(),
         publishEvidence: opts.publishEvidence,
       }),
     },
@@ -328,6 +312,8 @@ test('X04-X05-RESTART C19: reconciles old attempt once when durable evidence is 
     assert.equal(mirroredRevision, killed.patchedRevision);
     assert.equal(await restartedPort.readOpenOutcome(killed.attemptId), null);
     assert.equal(readFileSync(join(repoDir, 'src/app.py'), 'utf8'), 'def fix():\n    return 42\n');
+    await assert.rejects(restartedReceiver.recoverPatchOutcome(killed.attemptId));
+    assert.equal(restartedPatchCalls, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -386,9 +372,11 @@ test('X04-X05-RESTART C19: missing recovery evidence retains uncertain status an
     const stillOpen = await restartedPort.readOpenOutcome(killed.attemptId);
     assert.ok(stillOpen);
     assert.equal(stillOpen.status, 'uncertain');
+    assert.ok(beforeTask.budgetLedgers);
+    assert.ok(beforeTask.budgetLedgers.some(ledger => ledger.consumed > 0 || ledger.reservations.length > 0));
     const afterTask = await restartedPort.loadTask(baseCtx.taskId);
     assert.deepEqual(afterTask?.budgetLedgers, beforeTask.budgetLedgers);
-    void ({} as ClaimReceiptV02 satisfies ClaimReceiptV02);
+    assert.equal(readFileSync(join(repoDir, 'src/app.py'), 'utf8'), 'def fix():\n    return 42\n');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

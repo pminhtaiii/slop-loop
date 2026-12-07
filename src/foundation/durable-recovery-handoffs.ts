@@ -173,6 +173,9 @@ export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecover
         };
         return { receipt, validationContext };
       }
+      if (outcome.outcome !== 'uncertain') {
+        throw new Error(`PATCH_RECOVERY_UNSUPPORTED_OUTCOME: Unsupported open outcome '${String(outcome.outcome)}'`);
+      }
 
       const evidence = await statePort.readRecoveryEvidence(admission.taskId, outcome.receiptId);
       if (!evidence) {
