@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, symlink, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { runMergePair } from '../../scripts/agents/merge-pair.mjs';
 
 test('missing or mismatched per-PR authorization refuses before commands', async () => {
@@ -44,7 +45,11 @@ async function fixture(t, options = {}) {
       if (command === 'worktree list --porcelain -z') return `worktree ${root}\0HEAD ${head}\0branch refs/heads/${branch}\0\0`;
       if (command === 'symbolic-ref --quiet --short HEAD') return branch;
       if (command === 'remote get-url origin') return 'https://github.com/sample/public.git';
-      if (command === 'remote get-url submission') return 'https://github.com/sample/mirror.git';
+      if (command === 'remote get-url submission') {
+        if (options.replaceRecord)
+          writeFileSync(join(root, '.agent-work/pr-workflow/example-command.json'), JSON.stringify({ schemaVersion: 1, repository: 'sample/public', branch, base: 'development', pr: 43 }));
+        return 'https://github.com/sample/mirror.git';
+      }
       if (command === 'status --porcelain --untracked-files=all') return options.dirty ? ' M file' : '';
       if (command === 'rev-parse HEAD') return currentHead;
       if (args[0] === 'fetch') return '';
@@ -75,6 +80,7 @@ async function fixture(t, options = {}) {
     if (binary === 'gh') {
       const mirror = args.some(arg => arg.includes('sample/mirror'));
       if (args[0] === 'api') {
+        if (args.at(-1).includes('/annotations')) return JSON.stringify([[{ message: options.annotation }]]);
         const metadata = {
           id: ready && time >= (options.metadataDelay ?? 0) ? 2 : 1,
           name: 'pr-metadata',
@@ -83,7 +89,21 @@ async function fixture(t, options = {}) {
           status: 'completed',
           conclusion: ready && options.metadataFailure ? 'failure' : 'success',
         };
-        return JSON.stringify([{ check_runs: mirror ? [{ name: 'build', conclusion: 'failure', output: { summary: 'Account billing error: spending limit reached' } }] : [metadata] }]);
+        return JSON.stringify([
+          {
+            check_runs: mirror
+              ? [
+                  {
+                    id: 88,
+                    name: 'build',
+                    status: 'completed',
+                    conclusion: 'failure',
+                    output: { summary: options.mirrorFailure ?? 'Account billing error: spending limit reached', annotations_count: options.annotation ? 1 : 0 },
+                  },
+                ]
+              : [metadata],
+          },
+        ]);
       }
       if (args[1] === 'ready') {
         if (!mirror) ready = true;
@@ -131,6 +151,53 @@ async function fixture(t, options = {}) {
       }),
   };
 }
+
+test('authorization replaced while resolving the pair refuses under the lock before effects', async t => {
+  const f = await fixture(t, { replaceRecord: true });
+  await assert.rejects(f.run(), /authorization/);
+  assert.deepEqual(f.merged, []);
+  assert.equal(
+    f.calls.some(call => call[0] === 'gh' || call[1] === 'fetch' || call[0] === process.execPath),
+    false,
+  );
+});
+
+test('linked or non-regular authorization records refuse before remote IO', async t => {
+  for (const linked of [false, true]) {
+    await t.test(linked ? 'file symlink' : 'directory', async t => {
+      const f = await fixture(t);
+      const path = join(f.root, '.agent-work/pr-workflow/example-command.json');
+      await rename(path, `${path}.original`);
+      if (linked) {
+        try {
+          await symlink(`${path}.original`, path, 'file');
+        } catch (error) {
+          if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+          t.skip('Windows does not permit creating file symlinks');
+          return;
+        }
+      } else await mkdir(path);
+      await assert.rejects(f.run(), /regular file/);
+      assert.equal(
+        f.calls.some(call => call[0] === 'gh' || call[1] === 'fetch'),
+        false,
+      );
+    });
+  }
+});
+
+test('non-billing mirror failures block before either merge', async t => {
+  const f = await fixture(t, { mirrorFailure: 'Tests failed: assertion mismatch' });
+  await assert.rejects(f.run(), /Failed mirror checks: build/);
+  assert.deepEqual(f.merged, []);
+});
+
+test('a mirror account-locked annotation permits the merge and is reported', async t => {
+  const f = await fixture(t, { mirrorFailure: 'Workflow could not start', annotation: 'Account locked; contact support' });
+  const result = await f.run();
+  assert.equal(result.status, 'MERGED');
+  assert.match(result.mirror.ci[0].reason, /Account locked/);
+});
 
 test('merges public before mirror with full reviewed heads and reports billing failures and merge commits', async t => {
   const f = await fixture(t);

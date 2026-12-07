@@ -1,5 +1,11 @@
 # Scope and authorization decisions
 
+## 2026-12-07 — Paired Draft PR publication and contributor workflow release
+
+The user explicitly authorized opening the paired Draft PRs and completing the repository workflow before handoff: "Tôi cho phép việc mở cặp Draft PR, hãy hoàn thành toàn bộ theo đúng quy trình của dự án, hoàn thành chuẩn quy trình rồi thì mới bàn giao lại cho tôi." This extends the earlier commit/push release to paired draft publication, applicable CI/review/repair and contributor handoff. Preserve existing paired identity, source-tree synchronization and evidence gates. It does not authorize merge, real LLM calls, G-LIVE/G-QUALITY, new retrieval experiments or official product acceptance. Earlier publication restrictions below remain historical records of their checkpoints.
+
+The subsequent user instruction narrows this handoff to finishing the paired Draft PR creation: "Dừng lại ở việc mở hoàn tất cặp Draft PR là được rồi. Theo dõi CI và xử lý review của CodeRabbit thì để tôi." Stop after both synchronized drafts exist, return their links, and leave CI/CodeRabbit observation and repairs to the user. Publish with `--skip-review-request`; do not claim the later CI/app-linked contributor completion gate has passed.
+
 ## 2026-12-07 — Scoped commit and push authorization
 
 The user explicitly stated "Tôi cho phép commit / push" while continuing this implementation. This supersedes the earlier commit/push restriction for approved UC-02 work on `feat/rag-runtime-integration` after applicable verification/review gates. It does not authorize opening PRs, merging protected branches, live LLM calls, quality evaluation or changing Q1–Q14/locked retrieval criteria. Preserve paired-publication policy where applicable; never infer PR or merge authority from this scoped authorization. Earlier restrictions below record the authority in force at those historical checkpoints.

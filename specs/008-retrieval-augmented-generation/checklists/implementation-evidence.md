@@ -1,5 +1,9 @@
 # Runtime integration implementation evidence
 
+## Latest publication boundary
+
+The 2026-12-07 user release now permits paired Draft PR creation, followed by an explicit stop after both synchronized drafts exist. The user retains CI and CodeRabbit follow-up; publication uses `--skip-review-request`. Earlier permission statements below describe their historical checkpoints. Merge, live/provider quality and official acceptance remain gated, and this bounded publication handoff does not assert the later CI/app-linked contributor completion gate.
+
 ## Candidate and evidence scope
 
 2026-12-06/07, branch `feat/rag-runtime-integration`, base `00b65447cbc2da2356b7a276a6060b67c93eac7a`. Seven non-overlapping development commits after the earlier `e01bb78a` base added UC-03 evidence and Workspace UI/proxy. Runtime verification used frozen uncommitted candidate `4c66471b643d8e54c06d5b2f6130ec5ee3c7c319998b1f374c5dfca8437c0aff`; corrected contributor-tooling verification used `c0e39acf6c4dbad8d1e5456633b244e2455e238a09b43b9285fdd457daf70482`. The sole code difference is the supported pnpm offline-install test invocation, with all assertions retained. The 189-file runtime snapshot remained unchanged. Later task/context/review records require their own candidate association; neither base HEAD nor an earlier pass proves those later documents current.

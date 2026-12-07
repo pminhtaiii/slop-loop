@@ -3,10 +3,21 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeCanonicalSha256, computeCheckSetDigest, type BugTask, type FixPlan, type RunCommandAction } from '../../../../src/contracts/foundation/uc03.ts';
+import {
+  computeCanonicalSha256,
+  computeCheckSetDigest,
+  computeClarificationAnswerDigest,
+  computeClarificationQuestionDigest,
+  computeClarificationQuestionId,
+  type BugTask,
+  type FixPlan,
+  type RunCommandAction,
+  type TaskState,
+} from '../../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../../src/foundation/host-filesystem-port.ts';
 import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-v02-read-fence.ts';
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
+import type { RealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
 import { createHostAssembly, type RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
 import { buildBoundCapabilities, type BoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
@@ -57,10 +68,11 @@ export function counters(): { -readonly [K in keyof RealCounts]: number } {
   };
 }
 
-function taskOf(assembly: RealTierAssembly, revision: string, taskId: string): BugTask {
+function taskOf(assembly: RealTierAssembly, revision: string, taskId: string, timeoutOverrideMs?: number): BugTask {
   const limits = assembly.profile.limits;
   const approval = realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion);
-  const timeoutMs = Math.min(limits.commandTimeoutMs, approval.operationDeadlineMs);
+  const timeoutMs =
+    timeoutOverrideMs !== undefined ? Math.min(limits.commandTimeoutMs, approval.operationDeadlineMs, timeoutOverrideMs) : Math.min(limits.commandTimeoutMs, approval.operationDeadlineMs);
   const maxOutputBytes = Math.min(limits.outputBytes, approval.maxActionBytes);
   return {
     taskId,
@@ -100,7 +112,99 @@ export interface RealDomain {
   readonly plan: FixPlan;
 }
 
-export async function createDomain(assembly: RealTierAssembly, root: string, vectorId: string, fixture?: { readonly path: string; readonly source: string }): Promise<RealDomain> {
+/** Counts distinct approval request decisionIds and resolution entries in the task's approval history. */
+export async function historyCounts(d: RealDomain): Promise<{ readonly requests: number; readonly resolutions: number }> {
+  const first = await d.owners.approvalService.history(d.ids.taskId, 1);
+  const pages = [first];
+  for (let page = 2; page <= first.pageCount; page++) pages.push(await d.owners.approvalService.history(d.ids.taskId, page));
+  const entries = pages.flatMap(page => JSON.parse(page.content) as Record<string, unknown>[]);
+  return {
+    requests: new Set(entries.filter(entry => entry.kind === 'request').map(entry => String(entry.decisionId))).size,
+    resolutions: entries.filter(entry => entry.kind === 'resolution').length,
+  };
+}
+
+/** Advances an Investigate task to an updated mirrored repository revision via a canonical NeedsInfo round-trip. */
+export async function advanceInvestigateRevision(d: RealDomain, newRevision: string, evidenceRefs: readonly string[], questionText: string, answerText: string): Promise<TaskState> {
+  const current = await d.owners.statePort.loadTask(d.ids.taskId);
+  assert.ok(current && current.node === 'Investigate');
+  const round = (current.clarification?.round ?? 0) + 1;
+  const questions = [{ questionId: `item-${round}`, text: questionText }];
+  const questionId = computeClarificationQuestionId({
+    taskId: current.taskId,
+    runId: current.runId,
+    round,
+    questions,
+    evidenceRefs: [...evidenceRefs],
+  });
+  const mergedEvidence = [...new Set([...current.evidenceRefs, ...evidenceRefs])];
+  const questionDigest = computeClarificationQuestionDigest({
+    taskId: current.taskId,
+    runId: current.runId,
+    askedAtStateVersion: current.stateVersion,
+    round,
+    questionId,
+    questions,
+    evidenceRefs: [...evidenceRefs],
+  });
+  const clarification = {
+    questionId,
+    questionDigest,
+    askedAtStateVersion: current.stateVersion,
+    round,
+    questions,
+    evidenceRefs: [...evidenceRefs],
+  };
+  const needsInfo = await d.owners.statePort.transition(
+    {
+      ...current,
+      stateVersion: current.stateVersion + 1,
+      node: 'NeedsInfo',
+      evidenceRefs: mergedEvidence,
+      clarification,
+      nextAction: 'await-clarification',
+    },
+    current.stateVersion,
+  );
+  const answerItems = [{ questionId: `item-${round}`, text: answerText }];
+  const recorderRef = 'host-operator';
+  const answerDigest = computeClarificationAnswerDigest({ questionDigest, recorderRef, items: answerItems });
+  return d.owners.statePort.transition(
+    {
+      ...needsInfo,
+      stateVersion: needsInfo.stateVersion + 1,
+      node: 'Investigate',
+      repositoryRevisionDigest: newRevision,
+      evidenceRefs: mergedEvidence,
+      clarification: {
+        ...clarification,
+        answer: {
+          answerDigest,
+          answeredAtStateVersion: needsInfo.stateVersion,
+          recorderRef,
+          items: answerItems,
+        },
+      },
+      nextAction: 'investigate',
+    },
+    needsInfo.stateVersion,
+  );
+}
+
+export async function createDomain(
+  assembly: RealTierAssembly,
+  root: string,
+  vectorId: string,
+  fixture?: {
+    readonly path: string;
+    readonly source: string;
+    readonly node?: 'Investigate' | 'AwaitPlan';
+    readonly scopedChanges?: readonly string[];
+    readonly inFlightTracker?: RealTierInFlightTracker | undefined;
+    readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
+    readonly commandTimeoutMs?: number | undefined;
+  },
+): Promise<RealDomain> {
   const repositoryRoot = join(root, vectorId);
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   mkdirSync(join(repositoryRoot, 'tests'), { recursive: true });
@@ -111,7 +215,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
   const revision = await filesystem.getCurrentRevisionDigest();
   const taskId = `uc05-c01-${vectorId}-${randomUUID().slice(0, 8)}`;
   const ids = { taskId, runId: `run-${taskId}`, workspaceId: `workspace-${taskId}` };
-  const originalTask = taskOf(assembly, revision, taskId);
+  const originalTask = taskOf(assembly, revision, taskId, fixture?.commandTimeoutMs);
   const task = fixture ? { ...originalTask, goal: `Update ${fixture.path}`, acceptanceCriteria: [`Apply the inspected change to ${fixture.path}`] } : originalTask;
   const policy = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
   const authorityRef = { ...policy, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
@@ -122,6 +226,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
     authorityRef,
     executionProfile: (taskId, workspaceId) => executionProfileOf(task, assembly.profile.image.label, { taskId, workspaceId }),
     createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity: policy, ttlMs: 600_000 }),
+    ...(fixture?.inFlightTracker === undefined ? {} : { inFlightTracker: fixture.inFlightTracker }),
   });
   const strategy = fixture ? `Apply the inspected change to ${fixture.path}` : 'Reject a zero divisor before division';
   const plan: FixPlan = {
@@ -130,7 +235,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
     suspectedCauseLocations: [fixture ? `${fixture.path}:1` : 'src/calculator.py:1'],
     evidenceRefs: [computeCanonicalSha256(fixture?.source ?? SOURCE)],
     strategy,
-    scopedChanges: [fixture?.path ?? 'src/calculator.py'],
+    scopedChanges: fixture?.scopedChanges ? [...fixture.scopedChanges] : [fixture?.path ?? 'src/calculator.py'],
     checkSetDigest: computeCheckSetDigest(task.requiredChecks),
     baselineRef: revision,
     strategyDigest: computeCanonicalSha256(strategy),
@@ -138,7 +243,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
   };
   const initial = seedTaskState(task, ids);
   await owners.statePort.transition(
-    vectorId === 'ordinary-patch' || fixture !== undefined
+    vectorId === 'ordinary-patch' || (fixture !== undefined && fixture.node !== 'Investigate')
       ? { ...initial, node: 'AwaitPlan', plan, activeDecisionId: plan.decisionRef, evidenceRefs: plan.evidenceRefs, nextAction: 'await-plan-approval' }
       : { ...initial, node: 'Investigate', nextAction: 'investigate' },
     0,
@@ -154,6 +259,7 @@ export async function createDomain(assembly: RealTierAssembly, root: string, vec
       maxQueryLength: 256,
       maxFileBytes: task.limits.maxOutputBytes,
       retainedRoot: join(root, 'retained'),
+      ...(fixture?.onExecutionStarted === undefined ? {} : { onExecutionStarted: fixture.onExecutionStarted }),
     });
     await bound.diff.prepare();
     return { task, ids, filesystem, revision, repositoryRoot, owners, bound, plan };

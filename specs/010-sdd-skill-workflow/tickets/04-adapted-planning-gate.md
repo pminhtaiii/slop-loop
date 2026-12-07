@@ -10,9 +10,9 @@ The P0/P1/P2 severity table stays. Spec Kit planning skills are labelled legacy,
 
 **Blocked by:** 03
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] The planning workflow and planning-review documents describe the new pipeline and its artifact table, with the `tasks.md` path kept for legacy features
-- [ ] The review-lane briefs or templates check the spec and ticket rules above
-- [ ] `speckit-specify`, `speckit-plan` and `speckit-tasks` carry a legacy note pointing new work to the new skills, in both trees
-- [ ] Context consistency checks pass after the edits
+- [x] The planning workflow and planning-review documents describe the new pipeline and its artifact table, with the `tasks.md` path kept for legacy features
+- [x] The review-lane briefs or templates check the spec and ticket rules above
+- [x] `speckit-specify`, `speckit-plan` and `speckit-tasks` carry a legacy note pointing new work to the new skills, in both trees
+- [x] Context consistency checks pass after the edits
