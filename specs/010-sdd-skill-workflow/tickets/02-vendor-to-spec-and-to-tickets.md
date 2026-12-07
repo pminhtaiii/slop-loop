@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** ready-for-agent
 
 - [ ] `to-spec` vendored with upstream source and commit metadata, and adapted to write the spec file and link optional research, data-model and contract notes
 - [ ] `to-tickets` refreshed to the upstream commit, with the local readiness adaptation and repository-file output path
-- [ ] Both trees are identical (ticket 01's check passes)
+- [ ] `.agents/skills` holds both skills; ticket 01's `check:skills` passes (the local `.claude/skills` is a link)
 - [ ] A sample feature folder produced by following the skills is committed as a test fixture for ticket 03
