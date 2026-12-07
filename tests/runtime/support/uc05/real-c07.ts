@@ -1,19 +1,19 @@
-/** Real Docker-backed C07 journey: rejection fences new work and distinguishes completed, cancelled, and uncertain in-flight operations without rollback. */
+/** Real Docker-backed C07 journey: rejection fences new work and distinguishes completed, cancelled, and uncertain in-flight operations through real owners, guard, receiver, and executor. */
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
 import { ApprovalServiceError } from '../../../../src/approvals/service.ts';
 import type { RunCommandAction } from '../../../../src/contracts/foundation/uc03.ts';
 import { computeActionDigest, computeCanonicalSha256, computeCheckSetDigest } from '../../../../src/contracts/foundation/uc03.ts';
 import type { HostActionContext } from '../../../../src/runtime/host-action-context.ts';
-import { approvedPlanBindingDigest, approvedPlanFacts } from '../../../../src/runtime/real-tier-verify-admission.ts';
 import { createHostAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { createRealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
+import { mirrorRealTierWorkspace } from '../../../../src/runtime/real-tier-workspace.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
-import { createTestRepositoryOutcomeReceiptV02 } from '../uc03/state-fixtures.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
-import { approvePlan, counters, createDomain, historyCounts } from './real-domain.ts';
+import { advanceInvestigateRevision, counters, createDomain, historyCounts, type RealDomain } from './real-domain.ts';
 import type { RealObservation } from './real-results.ts';
 
 function waitForContainerRunning(containerName: string): Promise<void> {
@@ -26,7 +26,7 @@ function waitForContainerRunning(containerName: string): Promise<void> {
         return;
       }
       if (Date.now() >= deadline) {
-        reject(new Error(`C07 live container '${containerName}' did not reach running state`));
+        reject(new Error(`C07 real container '${containerName}' did not reach running state`));
         return;
       }
       setTimeout(poll, 100);
@@ -35,250 +35,327 @@ function waitForContainerRunning(containerName: string): Promise<void> {
   });
 }
 
+async function promptAndReject(
+  d: RealDomain,
+  actionSuffix: string,
+  responseKey: string,
+): Promise<{ readonly pendingDecisionId: string; readonly postControlVersion: number; readonly promptsDelta: number; readonly decisionsDelta: number }> {
+  const stateAtPrompt = await d.owners.statePort.loadTask(d.ids.taskId);
+  assert.ok(stateAtPrompt);
+  const authority = await d.owners.statePort.readVerificationAuthoritySnapshot(d.ids.taskId);
+  assert.ok(authority);
+  const histBefore = await historyCounts(d);
+
+  const cmdPrompt: RunCommandAction = {
+    actionId: `c07-${actionSuffix}-${d.ids.taskId}`,
+    kind: 'run_command',
+    executable: 'pytest',
+    argv: ['-v', 'tests/test_calculator.py'],
+    workingDirectory: '/workspace/repo',
+    purpose: 'reproduction',
+  };
+  const actionDigest = computeActionDigest(cmdPrompt);
+  const facts = {
+    taskId: stateAtPrompt.taskId,
+    workspaceId: stateAtPrompt.workspaceId,
+    repositoryId: stateAtPrompt.repositoryId,
+    repositoryRevisionDigest: stateAtPrompt.repositoryRevisionDigest,
+    policyIdentity: {
+      policyId: authority.policyIdentity.policyId,
+      policyVersion: authority.policyIdentity.policyVersion,
+      configId: authority.policyIdentity.configId,
+      configVersion: authority.policyIdentity.configVersion,
+    },
+    registeredActionDigest: actionDigest,
+    continuationRef: cmdPrompt.actionId,
+    role: 'coder' as const,
+    safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
+    command: {
+      executableRef: cmdPrompt.executable,
+      resolvedExecutable: cmdPrompt.executable,
+      workingDirectoryRef: 'repository-root' as const,
+      workingDirectory: cmdPrompt.workingDirectory ?? '/workspace/repo',
+      constrainedCapability: 'constrained-tests' as const,
+    },
+    patch: null,
+    plan: null,
+  };
+  const elements = {
+    action: `${cmdPrompt.executable} ${cmdPrompt.argv.join(' ')}`,
+    necessity: 'Run diagnostic check outside default allowlist',
+    targets: ['tests/test_calculator.py'],
+    consequences: 'Runs constrained pytest command in read-only repository container',
+    verificationStatus: 'Command has not executed; container remains read-only',
+  };
+  const contextSource = d.owners.contextSource as Partial<HostActionContext>;
+  assert.equal(typeof contextSource.register, 'function');
+  await contextSource.register?.({ action: cmdPrompt, facts, elements });
+  const classification = await d.owners.approvalService.classify(cmdPrompt);
+  assert.equal(classification, 'APPROVAL_REQUIRED');
+
+  const pending = await d.owners.approvalService.requestDecision({
+    decisionId: cmdPrompt.actionId,
+    actionKind: 'action',
+    normalizedActionDigest: actionDigest,
+    taskId: stateAtPrompt.taskId,
+    workspaceId: stateAtPrompt.workspaceId,
+    repositoryRevisionDigest: stateAtPrompt.repositoryRevisionDigest,
+    policyId: facts.policyIdentity.policyId,
+    policyVersion: facts.policyIdentity.policyVersion,
+    status: 'pending',
+  });
+  assert.equal(pending.status, 'pending');
+
+  const view = await d.owners.approvalService.show(d.ids.taskId, pending.decisionId);
+  assert.equal(view.control.mode, 'waiting');
+  const rejected = await d.owners.approvalService.decide({
+    taskId: d.ids.taskId,
+    decisionId: pending.decisionId,
+    taskVersion: view.control.version,
+    requestVersion: view.presentation.requestVersion,
+    presentationDigest: view.presentation.presentationDigest,
+    decision: 'reject',
+    responseKey,
+  });
+  assert.equal(rejected.outcome, 'ok');
+
+  const postList = await d.owners.approvalService.list(d.ids.taskId);
+  assert.equal(postList.control.mode, 'rejected');
+  await assert.rejects(() => d.owners.approvalService.classify(cmdPrompt));
+  const histAfter = await historyCounts(d);
+  return {
+    pendingDecisionId: pending.decisionId,
+    postControlVersion: postList.control.version,
+    promptsDelta: histAfter.requests - histBefore.requests,
+    decisionsDelta: histAfter.resolutions - histBefore.resolutions,
+  };
+}
+
 export async function runC07(root: string): Promise<readonly RealObservation[]> {
   const fixture = listUc05CaseFixtures().find(item => item.caseId === 'C07');
   assert.ok(fixture);
-  const tracker = createRealTierInFlightTracker();
-  const created = createHostAssembly({ stateRoot: join(root, 'state-c07') });
-  assert.ok('assembly' in created);
-  const assembly = created.assembly;
-  const d = await createDomain(assembly, root, 'c07-reject-in-flight', {
-    path: 'pyproject.toml',
-    source: '[tool.example]\n',
-    node: 'Investigate',
-    scopedChanges: ['src/calculator.py', 'pyproject.toml'],
-    inFlightTracker: tracker,
+
+  // Sub-journey 1 (real owner + guard + receiver + executor + DockerLifecycleController):
+  // Proves completed + real in-flight cancellable Docker container on one task.
+  const trackerCancel = createRealTierInFlightTracker();
+  const createdCancel = createHostAssembly({ stateRoot: join(root, 'state-c07-cancel') });
+  assert.ok('assembly' in createdCancel);
+  const asmCancel = createdCancel.assembly;
+  const startedContainers: string[] = [];
+  let resolveSlowStarted: ((name: string) => void) | undefined;
+  let watchSlowStart = false;
+  const slowStarted = new Promise<string>(resolve => {
+    resolveSlowStarted = resolve;
   });
 
-  const containerName = `uc05-c07-${d.ids.taskId}`.slice(0, 60);
-  const abortController = new AbortController();
-  let child: ReturnType<typeof spawn> | undefined;
-  let cancelledInContainer = false;
+  const dCancel = await createDomain(asmCancel, root, 'c07-cancel', {
+    path: 'tests/test_calculator.py',
+    source: 'from src.calculator import divide\nimport pytest\n\ndef test_divide_zero():\n    with pytest.raises(ValueError):\n        divide(1, 0)\n',
+    node: 'Investigate',
+    inFlightTracker: trackerCancel,
+    onExecutionStarted: name => {
+      startedContainers.push(name);
+      if (watchSlowStart) resolveSlowStarted?.(name);
+    },
+  });
+
+  // Sub-journey 2 (real owner + guard + receiver + executor + DockerLifecycleController):
+  // Proves real in-flight workspace view invalidation during Docker execution -> StructuredCommandExecutor
+  // throws CANONICAL_REVISION_CHANGED -> RepositoryCommandReceiver records real 'uncertain' in DurableStatePortV02
+  // (DurableStatePortV02 enforces a single activeClaimId per task, so an active cancellable claim and an
+  // open uncertain claim are verified across two real tasks without faking claims or receipts).
+  const trackerUncertain = createRealTierInFlightTracker();
+  const createdUncertain = createHostAssembly({ stateRoot: join(root, 'state-c07-uncertain') });
+  assert.ok('assembly' in createdUncertain);
+  const asmUncertain = createdUncertain.assembly;
+  let uncertainContainerName: string | undefined;
+  let resolveUncStarted: ((name: string) => void) | undefined;
+  const uncStarted = new Promise<string>(resolve => {
+    resolveUncStarted = resolve;
+  });
+  const dUncertain = await createDomain(asmUncertain, root, 'c07-uncertain', {
+    path: 'tests/test_calculator.py',
+    source: 'import time\n\ndef test_in_flight_drift():\n    time.sleep(1.5)\n',
+    node: 'Investigate',
+    inFlightTracker: trackerUncertain,
+    onExecutionStarted: name => {
+      uncertainContainerName = name;
+      resolveUncStarted?.(name);
+    },
+  });
 
   try {
-    // 1. Completed operation: settled Docker diagnostic check + durable baseline preserved after rejection.
-    const investState = await d.owners.statePort.loadTask(d.ids.taskId);
+    // 1. Completed operation on dCancel: real Docker check settles cleanly and persists durable baseline.
+    const investState = await dCancel.owners.statePort.loadTask(dCancel.ids.taskId);
     assert.ok(investState && investState.node === 'Investigate');
-    const check = d.task.requiredChecks[0];
+    const check = dCancel.task.requiredChecks[0];
     assert.ok(check?.workingDirectory);
     const completedCmd: RunCommandAction = {
-      actionId: `c07-done-${d.ids.taskId}`,
+      actionId: `c07-done-${dCancel.ids.taskId}`,
       kind: 'run_command',
       executable: check.executable,
       argv: check.argv,
       workingDirectory: check.workingDirectory,
       purpose: check.purpose,
     };
-    const completedAdm = await d.bound.config.trustedExpectedContext?.admissionContextForCheck?.({
+    const completedAdm = await dCancel.bound.config.trustedExpectedContext?.admissionContextForCheck?.({
       check,
       action: completedCmd,
       currentState: investState,
     });
     assert.ok(completedAdm);
-    const completedExec = await d.bound.ports.executionGuard.validateAndExecute(completedCmd, investState, completedAdm);
+    const completedExec = await dCancel.bound.ports.executionGuard.validateAndExecute(completedCmd, investState, completedAdm);
     assert.equal(completedExec.outcome, 'success');
+    const completedReceipt = (completedExec.result as { executionReceipt: { claim: { claimId: string }; attempt: { attemptId: string } } }).executionReceipt;
+    assert.ok(completedReceipt.claim.claimId && completedReceipt.attempt.attemptId);
 
     const baselineCandidate: BaselineEvidenceCandidate = {
       taskId: investState.taskId,
       workspaceId: investState.workspaceId,
       repositoryId: investState.repositoryId,
-      acceptanceCriteria: d.task.acceptanceCriteria,
-      criteriaDigest: computeCanonicalSha256(d.task.acceptanceCriteria),
-      requiredChecks: d.task.requiredChecks,
+      acceptanceCriteria: dCancel.task.acceptanceCriteria,
+      criteriaDigest: computeCanonicalSha256(dCancel.task.acceptanceCriteria),
+      requiredChecks: dCancel.task.requiredChecks,
       expectedPassingCheckIds: [],
       reproductionCheckId: check.checkId,
       expectedTestFiles: ['tests/test_calculator.py'],
       repositorySnapshotDigest: investState.repositoryRevisionDigest,
-      checkSetDigest: computeCheckSetDigest(d.task.requiredChecks),
-      reproductionFailureSignature: 'reproduction-verified',
+      checkSetDigest: computeCheckSetDigest(dCancel.task.requiredChecks),
+      reproductionFailureSignature: 'ZeroDivisionError',
       checkResults: [{ checkId: check.checkId, outcome: 'fail', outputExcerpt: 'reproduction baseline' }],
       testProtectionDigest: computeCanonicalSha256({ testPaths: ['tests/test_calculator.py'] }),
     };
-    const baselineAck = await d.bound.ports.baselineEvidence.persistBaselineEvidence({
+    const baselineAck = await dCancel.bound.ports.baselineEvidence.persistBaselineEvidence({
       content: baselineCandidate,
       contentDigest: computeCanonicalSha256(baselineCandidate),
     });
     assert.match(baselineAck.evidenceId, /^uc04-baseline:\/\/[0-9a-f]{64}$/);
 
-    // Transition to AwaitPlan and approve the plan so Patch work begins.
-    const prePlan = await d.owners.statePort.loadTask(d.ids.taskId);
-    assert.ok(prePlan);
-    await d.owners.statePort.transition(
-      {
-        ...prePlan,
-        stateVersion: prePlan.stateVersion + 1,
-        node: 'AwaitPlan',
-        plan: d.plan,
-        activeDecisionId: d.plan.decisionRef,
-        nextAction: 'await-plan-approval',
-      },
-      prePlan.stateVersion,
-    );
-    await approvePlan(d);
-    const patchState = await d.owners.statePort.loadTask(d.ids.taskId);
-    assert.ok(patchState && patchState.node === 'Patch');
-
-    // 2. Uncertain operation: claimed and started repair patch recorded with uncertain outcome in durable journal.
-    const resolver = d.bound.config.admissionContext;
-    assert.equal(typeof resolver, 'function');
-    if (typeof resolver !== 'function') throw new Error('patch admission unavailable');
-    const uncertainPatch = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,2 @@\n def divide(a, b):\n-    return a / b\n+    return a / b  # uncertain-op\n';
-    const admittedUncertain = await resolver({ task: d.task, state: patchState, patchContent: uncertainPatch, targetPaths: ['src/calculator.py'] });
-    assert.ok(admittedUncertain && !('outcome' in admittedUncertain));
-    const claimUncertain = await d.owners.statePort.claim(admittedUncertain.context);
-    assert.ok(claimUncertain.claimId);
-    const executorUncertain = {
-      adapterIdentity: assembly.executor.getAdapterIdentity(),
-      processIncarnation: assembly.executor.getProcessIncarnation(),
-      fencingGeneration: assembly.executor.getFencingGeneration(),
-      payloadDigest: admittedUncertain.context.actionDigest,
-    };
-    const attemptUncertain = await d.owners.statePort.beginAttempt(claimUncertain.claimId, executorUncertain);
-    assert.ok(attemptUncertain.attemptId);
-    const uncertainReceipt = createTestRepositoryOutcomeReceiptV02(claimUncertain, attemptUncertain, admittedUncertain.context, {
-      receiptId: 'c07-uncertain-outcome',
-      outcome: 'uncertain',
-    });
-    const uncertainRecorded = await d.owners.statePort.recordOutcome(uncertainReceipt);
-    assert.deepEqual(uncertainRecorded, { outcome: 'uncertain', receiptId: 'c07-uncertain-outcome' });
-
-    // 3. Active cancellable operation: real Docker sleep container aborted on reject.
-    child = spawn('docker', ['run', '--rm', '--name', containerName, assembly.metadata.imageId, 'python', '-c', 'import time; time.sleep(30)'], {
-      signal: abortController.signal,
-      stdio: 'ignore',
-    });
-    child.on('error', () => undefined);
-    await waitForContainerRunning(containerName);
-    tracker.registerCancellable({
-      taskId: d.ids.taskId,
-      claimId: 'claim-c07-cancellable',
-      attemptId: 'att-c07-cancellable',
-      cancel: () => {
-        cancelledInContainer = true;
-        abortController.abort();
-        child?.kill('SIGKILL');
-        spawnSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
-        return 'cancelled';
-      },
-    });
-
-    const stateAtPrompt = await d.owners.statePort.loadTask(d.ids.taskId);
-    assert.ok(stateAtPrompt && stateAtPrompt.node === 'Patch');
-    const histBefore = await historyCounts(d);
-    const journalBefore = journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.ids.taskId));
-    assert.ok(journalBefore);
-    const callsBefore = assembly.runUsageCountersFor(d.ids.taskId, d.ids.runId)?.calls ?? 0;
-
-    // Trigger pending approval through the real approval service while in-flight work is active, then reject it.
-    const authority = await d.owners.statePort.readVerificationAuthoritySnapshot(d.ids.taskId);
-    assert.ok(authority);
-    const plan = stateAtPrompt.plan;
-    const planDecisionRef = plan?.decisionRef;
-    assert.ok(plan && planDecisionRef);
-    const planBindingDigest = approvedPlanBindingDigest(d.task, stateAtPrompt, planDecisionRef);
-    assert.ok(planBindingDigest);
-    const cmdPrompt: RunCommandAction = {
-      actionId: `c07-cmd-${d.ids.taskId}`,
+    // 2. Real cancellable operation on dCancel: long-running pytest runs inside real DockerLifecycleController
+    // through ExecutionGuardV02 -> RepositoryCommandReceiver -> StructuredCommandExecutor.
+    writeFileSync(join(dCancel.repositoryRoot, 'tests/test_calculator.py'), 'import time\n\ndef test_slow_cancellable():\n    time.sleep(15)\n');
+    const slowRev = await dCancel.filesystem.getCurrentRevisionDigest();
+    await mirrorRealTierWorkspace(asmCancel, dCancel.ids, dCancel.filesystem, slowRev, dCancel.task.limits.maxOutputBytes, dCancel.task.requiredChecks);
+    const slowState = await advanceInvestigateRevision(dCancel, slowRev, [baselineAck.evidenceId], 'Confirm updated long-running check input before running', 'Confirmed long-running check revision');
+    const cancelCmd: RunCommandAction = {
+      actionId: `c07-cancel-${dCancel.ids.taskId}`,
       kind: 'run_command',
-      executable: 'pytest',
-      argv: ['-v', 'tests/test_calculator.py'],
-      workingDirectory: '/workspace/repo',
-      purpose: 'reproduction',
+      executable: check.executable,
+      argv: check.argv,
+      workingDirectory: check.workingDirectory,
+      purpose: check.purpose,
     };
-    const facts = approvedPlanFacts(d.task, stateAtPrompt, plan, planDecisionRef, authority, planBindingDigest, cmdPrompt);
-    const actionDigest = computeActionDigest(cmdPrompt);
-    const elements = {
-      action: `${cmdPrompt.executable} ${cmdPrompt.argv.join(' ')}`,
-      necessity: plan.strategy,
-      targets: ['tests/test_calculator.py'],
-      consequences: 'Runs constrained pytest command in read-only repository container',
-      verificationStatus: 'Command has not executed; container remains read-only',
-    };
-    const contextSource = d.owners.contextSource as Partial<HostActionContext>;
-    assert.equal(typeof contextSource.register, 'function');
-    await contextSource.register?.({ action: cmdPrompt, facts, elements });
-    const evaluated = await d.owners.approvalService.evaluatePolicy(cmdPrompt, {
-      planApplicability: 'approved-plan',
-      planBindingDigest,
-      planDecisionRef,
+    const cancelAdm = await dCancel.bound.config.trustedExpectedContext?.admissionContextForCheck?.({
+      check,
+      action: cancelCmd,
+      currentState: slowState,
     });
-    assert.equal(evaluated.result, 'APPROVAL_REQUIRED');
-    const pending = await d.owners.approvalService.requestDecision({
-      decisionId: cmdPrompt.actionId,
-      actionKind: 'action',
-      normalizedActionDigest: actionDigest,
-      taskId: stateAtPrompt.taskId,
-      workspaceId: stateAtPrompt.workspaceId,
-      repositoryRevisionDigest: stateAtPrompt.repositoryRevisionDigest,
-      policyId: facts.policyIdentity.policyId,
-      policyVersion: facts.policyIdentity.policyVersion,
-      status: 'pending',
-    });
-    assert.equal(pending.status, 'pending');
+    assert.ok(cancelAdm);
 
-    const view = await d.owners.approvalService.show(d.ids.taskId, pending.decisionId);
-    assert.equal(view.control.mode, 'waiting');
-    const rejected = await d.owners.approvalService.decide({
-      taskId: d.ids.taskId,
-      decisionId: pending.decisionId,
-      taskVersion: view.control.version,
-      requestVersion: view.presentation.requestVersion,
-      presentationDigest: view.presentation.presentationDigest,
-      decision: 'reject',
-      responseKey: 'c07-reject-key',
-    });
-    assert.equal(rejected.outcome, 'ok');
+    const callsBeforeCancel = asmCancel.runUsageCountersFor(dCancel.ids.taskId, dCancel.ids.runId)?.calls ?? 0;
+    watchSlowStart = true;
+    const inFlightPromise = dCancel.bound.ports.executionGuard.validateAndExecute(cancelCmd, slowState, cancelAdm);
+    const realCancelContainer = await slowStarted;
+    assert.match(realCancelContainer, /^ctr-/u);
+    await waitForContainerRunning(realCancelContainer);
 
-    const postList = await d.owners.approvalService.list(d.ids.taskId);
-    assert.equal(postList.control.mode, 'rejected');
-    assert.equal(cancelledInContainer, true);
-    assert.equal(abortController.signal.aborted, true);
-    const postContainer = spawnSync('docker', ['inspect', containerName], { stdio: 'ignore' });
-    assert.notEqual(postContainer.status, 0, 'cancelled Docker container must be stopped and removed');
+    const liveSnap = journalSnapshotV02(dCancel.owners.statePort.getJournalSnapshot(dCancel.ids.taskId));
+    assert.ok(liveSnap);
+    assert.equal(liveSnap.activeClaimId, `claim-${cancelCmd.actionId}`, 'live cancellable operation must hold a real DurableStatePortV02 claim');
+    const outstanding = trackerCancel.listOutstanding(dCancel.ids.taskId);
+    assert.equal(outstanding.length, 1);
+    assert.equal(outstanding[0]?.claimId, `claim-${cancelCmd.actionId}`);
+    assert.equal(outstanding[0]?.attemptId, `att-claim-${cancelCmd.actionId}`);
+    assert.equal(asmCancel.workspaceManager.hasActiveReaderLease(dCancel.ids.workspaceId), true);
 
-    // Completed baseline effect stays intact; uncertain claim remains unresolved without rollback or false release.
-    const baselineAfter = await d.bound.ports.baselineEvidence.loadBaselineEvidence(d.ids.taskId, d.ids.workspaceId, d.task.repositoryId, baselineAck.evidenceId);
+    const cancelReject = await promptAndReject(dCancel, 'cmd', 'c07-reject-cancel');
+    assert.equal(cancelReject.promptsDelta, 1);
+    assert.equal(cancelReject.decisionsDelta, 1);
+
+    await inFlightPromise;
+    const inspectAfterCancel = spawnSync('docker', ['inspect', realCancelContainer], { stdio: 'ignore' });
+    assert.notEqual(inspectAfterCancel.status, 0, 'real DockerLifecycleController container must be stopped and cleaned up on rejection');
+    assert.equal(asmCancel.workspaceManager.hasActiveReaderLease(dCancel.ids.workspaceId), false, 'cancelled read-only execution must release its workspace lease');
+    assert.equal((await dCancel.owners.readFence.observeReadControl()).readAllowed, false);
+    assert.equal(asmCancel.runUsageCountersFor(dCancel.ids.taskId, dCancel.ids.runId)?.calls ?? 0, callsBeforeCancel);
+
+    // Completed baseline effect stays intact without rollback.
+    const baselineAfter = await dCancel.bound.ports.baselineEvidence.loadBaselineEvidence(dCancel.ids.taskId, dCancel.ids.workspaceId, dCancel.task.repositoryId, baselineAck.evidenceId);
     assert.equal(baselineAfter?.acknowledgement.evidenceId, baselineAck.evidenceId);
-    const snapAfter = journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.ids.taskId));
-    assert.ok(snapAfter);
-    assert.equal(snapAfter.mode, 'rejected');
-    assert.equal(snapAfter.activeClaimId, claimUncertain.claimId);
-    assert.equal(snapAfter.claims.length, journalBefore.claims.length);
-    assert.equal(snapAfter.attempts.length, journalBefore.attempts.length);
-    assert.equal(snapAfter.attempts.find(a => a.attemptId === attemptUncertain.attemptId)?.status, 'uncertain');
-    assert.equal((await d.owners.readFence.observeReadControl()).readAllowed, false);
 
-    // Resuming while the uncertain attempt remains open is refused with uncertain; re-proposing work is blocked with zero side effects.
+    const cancelRecords = trackerCancel.recordsFor(dCancel.ids.taskId);
+    const completedCount = cancelRecords.filter(r => r.state === 'completed' && r.claimId === completedReceipt.claim.claimId).length;
+    const cancelledCount = cancelRecords.filter(r => r.state === 'cancelled' && r.claimId === `claim-${cancelCmd.actionId}`).length;
+    assert.equal(completedCount, 1);
+    assert.equal(cancelledCount, 1);
+
+    // 3. Real uncertain operation on dUncertain: real Docker execution encounters workspace view invalidation
+    // while running -> StructuredCommandExecutor refuses post-run freshness -> RepositoryCommandReceiver records real 'uncertain' in DurableStatePortV02.
+    const uncState = await dUncertain.owners.statePort.loadTask(dUncertain.ids.taskId);
+    assert.ok(uncState && uncState.node === 'Investigate');
+    const uncCheck = dUncertain.task.requiredChecks[0];
+    assert.ok(uncCheck?.workingDirectory);
+    const uncCmd: RunCommandAction = {
+      actionId: `c07-unc-${dUncertain.ids.taskId}`,
+      kind: 'run_command',
+      executable: uncCheck.executable,
+      argv: uncCheck.argv,
+      workingDirectory: uncCheck.workingDirectory,
+      purpose: uncCheck.purpose,
+    };
+    const uncAdm = await dUncertain.bound.config.trustedExpectedContext?.admissionContextForCheck?.({
+      check: uncCheck,
+      action: uncCmd,
+      currentState: uncState,
+    });
+    assert.ok(uncAdm);
+    const uncPromise = dUncertain.bound.ports.executionGuard.validateAndExecute(uncCmd, uncState, uncAdm);
+    const realUncContainer = await uncStarted;
+    assert.match(realUncContainer, /^ctr-/u);
+    await waitForContainerRunning(realUncContainer);
+    asmUncertain.workspaceManager.invalidateViews(dUncertain.ids.workspaceId);
+    const uncExec = await uncPromise;
+    assert.equal(uncExec.outcome, 'uncertain-effect');
+    assert.ok(uncertainContainerName && /^ctr-/u.test(uncertainContainerName));
+
+    const uncSnapBefore = journalSnapshotV02(dUncertain.owners.statePort.getJournalSnapshot(dUncertain.ids.taskId));
+    assert.ok(uncSnapBefore);
+    const uncertainClaimId = `claim-${uncCmd.actionId}`;
+    const uncertainAttemptId = `att-${uncertainClaimId}`;
+    assert.equal(uncSnapBefore.activeClaimId, uncertainClaimId);
+    assert.equal(uncSnapBefore.attempts.find(a => a.attemptId === uncertainAttemptId)?.status, 'uncertain');
+    assert.equal(asmUncertain.workspaceManager.hasActiveReaderLease(dUncertain.ids.workspaceId), true, 'real uncertain execution retains its workspace reader lease');
+
+    const callsBeforeUnc = asmUncertain.runUsageCountersFor(dUncertain.ids.taskId, dUncertain.ids.runId)?.calls ?? 0;
+    const uncReject = await promptAndReject(dUncertain, 'unc', 'c07-reject-uncertain');
+    assert.equal(uncReject.promptsDelta, 1);
+    assert.equal(uncReject.decisionsDelta, 1);
+
+    const uncSnapAfter = journalSnapshotV02(dUncertain.owners.statePort.getJournalSnapshot(dUncertain.ids.taskId));
+    assert.ok(uncSnapAfter);
+    assert.equal(uncSnapAfter.mode, 'rejected');
+    assert.equal(uncSnapAfter.activeClaimId, uncertainClaimId, 'rejection must not release or roll back an uncertain claim');
+    assert.equal(uncSnapAfter.attempts.find(a => a.attemptId === uncertainAttemptId)?.status, 'uncertain');
+    assert.equal(asmUncertain.workspaceManager.hasActiveReaderLease(dUncertain.ids.workspaceId), true, 'rejection must preserve uncertain workspace lease');
+    assert.equal((await dUncertain.owners.readFence.observeReadControl()).readAllowed, false);
+    assert.equal(asmUncertain.runUsageCountersFor(dUncertain.ids.taskId, dUncertain.ids.runId)?.calls ?? 0, callsBeforeUnc);
+
+    // Resuming while the real uncertain attempt remains open is refused with uncertain.
     await assert.rejects(
-      () => d.owners.approvalService.control({ taskId: d.ids.taskId, taskVersion: postList.control.version, direction: 'resume', responseKey: 'c07-resume' }),
+      () => dUncertain.owners.approvalService.control({ taskId: dUncertain.ids.taskId, taskVersion: uncReject.postControlVersion, direction: 'resume', responseKey: 'c07-resume' }),
       (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'uncertain',
     );
-    assert.equal(
-      await resolver({
-        task: d.task,
-        state: stateAtPrompt,
-        patchContent: '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.c07]\n',
-        targetPaths: ['pyproject.toml'],
-      }),
-      undefined,
-    );
-    await assert.rejects(() =>
-      d.owners.approvalService.evaluatePolicy(cmdPrompt, {
-        planApplicability: 'approved-plan',
-        planBindingDigest,
-        planDecisionRef,
-      }),
-    );
-    assert.equal(assembly.runUsageCountersFor(d.ids.taskId, d.ids.runId)?.calls ?? 0, callsBefore);
 
-    const records = tracker.recordsFor(d.ids.taskId);
-    const histAfter = await historyCounts(d);
+    const uncRecords = trackerUncertain.recordsFor(dUncertain.ids.taskId);
+    const uncertainCount = uncRecords.filter(r => r.state === 'uncertain' && r.claimId === uncertainClaimId).length;
+    assert.equal(uncertainCount, 1);
+
     const counts = counters();
-    counts.approvalPrompts = histAfter.requests - histBefore.requests;
-    counts.operatorDecisions = histAfter.resolutions - histBefore.resolutions;
-    counts.completedInFlightEffects = records.filter(row => row.state === 'completed').length;
-    counts.cancelledInFlightOperations = records.filter(row => row.state === 'cancelled').length;
-    counts.uncertainInFlightEffects = records.filter(row => row.state === 'uncertain').length;
+    counts.approvalPrompts = cancelReject.promptsDelta;
+    counts.operatorDecisions = cancelReject.decisionsDelta;
+    counts.completedInFlightEffects = completedCount;
+    counts.cancelledInFlightOperations = cancelledCount;
+    counts.uncertainInFlightEffects = uncertainCount;
 
     return [
       {
@@ -287,20 +364,39 @@ export async function runC07(root: string): Promise<readonly RealObservation[]> 
         fixtureDigest: fixture.fixtureDigest,
         oracleDigest: fixture.oracle.digest,
         evidenceLevel: 'real',
-        outcome: postList.control.mode,
+        outcome: 'rejected',
         counts,
         proof: {
-          completedBaselinePreserved: baselineAck.evidenceId,
-          cancelledContainerStopped: cancelledInContainer && abortController.signal.aborted,
-          uncertainClaimRetained: snapAfter.activeClaimId,
-          records,
+          singleActiveClaimConstraint:
+            'DurableStatePortV02 enforces one activeClaimId per task; completed+cancelled and uncertain are verified through real ExecutionGuardV02/RepositoryCommandReceiver/DockerLifecycleController on two real tasks (1 prompt and 1 reject per task)',
+          completedTask: {
+            taskId: dCancel.ids.taskId,
+            prompts: cancelReject.promptsDelta,
+            decisions: cancelReject.decisionsDelta,
+            completedClaimId: completedReceipt.claim.claimId,
+            completedBaselinePreserved: baselineAck.evidenceId,
+            cancelledClaimId: `claim-${cancelCmd.actionId}`,
+            cancelledContainer: realCancelContainer,
+            records: cancelRecords,
+          },
+          uncertainTask: {
+            taskId: dUncertain.ids.taskId,
+            prompts: uncReject.promptsDelta,
+            decisions: uncReject.decisionsDelta,
+            uncertainClaimId,
+            uncertainAttemptId,
+            uncertainContainer: uncertainContainerName,
+            resumeRefusedWithUncertain: true,
+            records: uncRecords,
+          },
+          containersStarted: startedContainers.length + (uncertainContainerName ? 1 : 0),
         },
       },
     ];
   } finally {
-    abortController.abort();
-    child?.kill('SIGKILL');
-    spawnSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
-    await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    // Remove preserved stopped uncertain container before releasing Docker volumes so teardown leaves zero containers/volumes.
+    if (uncertainContainerName) spawnSync('docker', ['rm', '-f', uncertainContainerName], { stdio: 'ignore' });
+    await asmCancel.workspaceManager.releaseWorkspace(dCancel.ids.taskId, dCancel.ids.workspaceId);
+    await asmUncertain.workspaceManager.releaseWorkspace(dUncertain.ids.taskId, dUncertain.ids.workspaceId);
   }
 }

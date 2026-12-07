@@ -32,8 +32,10 @@ function emit(catalog: ReturnType<typeof realCatalog>, status: 'passed' | 'faile
     host: { platform: process.platform, arch: process.arch, node: process.version },
     sourceInputs: [
       'tests/runtime/approvals/real-integration.ts',
+      'tests/runtime/support/uc05/fixtures.ts',
       'tests/runtime/support/uc05/real-domain.ts',
       'tests/runtime/support/uc05/real-c02.ts',
+      'tests/runtime/support/uc05/real-c07.ts',
       'tests/runtime/support/uc05/real-c09.ts',
       'tests/runtime/support/uc05/real-c08.ts',
       'tests/runtime/support/uc05/real-c10.ts',

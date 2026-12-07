@@ -52,13 +52,23 @@ export const structuredSpawn: StructuredSpawn = (command, args, options) =>
     const stderr = capture(child.stderr, limit);
 
     let timedOut = false;
+    let cancelled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stopChild = () => {
       // shortcut: kills only the direct child; a Windows .cmd shim's grandchild survives, add a tree kill when docker is launched through a shim.
       child.kill();
       killTimer = setTimeout(() => child.kill('SIGKILL'), SIGKILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopChild();
     }, options.timeoutMs);
+    const onAbort = () => {
+      cancelled = true;
+      stopChild();
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
 
     child.on('spawn', () => {
       // A child that exits before reading a large stdin emits EPIPE; the close handler reports the exit code.
@@ -68,17 +78,20 @@ export const structuredSpawn: StructuredSpawn = (command, args, options) =>
     child.on('close', code => {
       clearTimeout(timer);
       clearTimeout(killTimer);
+      options.signal?.removeEventListener('abort', onAbort);
       resolve({
         exitCode: code,
         stdout: capturedText(stdout, limit),
         stderr: capturedText(stderr, limit),
         timedOut,
+        ...(cancelled ? { cancelled: true } : {}),
         truncated: stdout.received > limit || stderr.received > limit,
       });
     });
     child.on('error', error => {
       clearTimeout(timer);
       clearTimeout(killTimer);
+      options.signal?.removeEventListener('abort', onAbort);
       reject(new Error(`SPAWN_FAILED: could not start '${command}': ${error.message}`, { cause: error }));
     });
   });

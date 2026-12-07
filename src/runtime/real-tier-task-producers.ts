@@ -230,6 +230,7 @@ export async function buildBoundCapabilities(
     maxQueryLength: number;
     maxFileBytes: number;
     retainedRoot: string;
+    onExecutionStarted?: ((containerName: string) => void) | undefined;
   }>,
 ): Promise<BoundCapabilities> {
   const expectedTestFiles = resolveExpectedTestFiles(task);
@@ -285,6 +286,12 @@ export async function buildBoundCapabilities(
     unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(owners.statePort),
     attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(owners.statePort),
     patchRecoveryHandoff: createRefusingPatchRecoveryHandoff(),
+    ...(owners.inFlightTracker
+      ? {
+          onCommandInFlight: entry => owners.inFlightTracker?.registerCancellable({ ...entry, releasesWorkspaceLease: true }),
+        }
+      : {}),
+    ...(bounds.onExecutionStarted ? { onExecutionStarted: bounds.onExecutionStarted } : {}),
     patchReceiver: async admittedPatch => {
       const result = await applyAdmittedPatch(filesystem, admittedPatch, bounds.maxFileBytes, { allowDeletion: true, allowRename: true });
       // The manager's canonical revision is what `repository-outcome.ts` re-checks; advance it here,

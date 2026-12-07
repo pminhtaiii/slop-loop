@@ -77,6 +77,8 @@ export interface RealTierBoundOwners {
   readonly console: ConsoleApprovalPort;
   /** The one observed-action source this task's approval service observes; reused on every rebind. */
   readonly contextSource: RealContextSource;
+  /** Optional host in-flight tracker wired to this task's approval activity. */
+  readonly inFlightTracker?: RealTierInFlightTracker | undefined;
 }
 
 export interface RealTierOwnersOptions {
@@ -211,6 +213,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
             approvalStore,
             created,
           );
+    const inFlightTracker = binding.inFlightTracker ?? options.inFlightTracker;
     const approvalService = createApprovalService({
       taskId: binding.taskId,
       profile,
@@ -224,7 +227,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       ...(options.workspaceManager === undefined
         ? {}
         : {
-            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, binding.inFlightTracker ?? options.inFlightTracker),
+            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker),
           }),
       operator: { identity: operator },
     });
@@ -235,6 +238,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       approvalService,
       console: createConsoleApprovalPort(approvalService, () => binding.taskId),
       contextSource,
+      ...(inFlightTracker === undefined ? {} : { inFlightTracker }),
     };
     bound.set(binding.taskId, owners);
     return owners;

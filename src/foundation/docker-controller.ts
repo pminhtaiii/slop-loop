@@ -6,6 +6,7 @@ import { assertPlan, assertVolumeName, parseSnapshotEntries, runArguments, SNAPS
 import { confirmedContainerRemoval, mirrorRepositoryVolume, runRepositoryHelper } from './docker-repository-mirror.ts';
 import type {
   CanonicalRepositorySnapshot,
+  ContainerExecutionOptions,
   ContainerExecutionOutput,
   DockerContainerPlan,
   DockerLifecycleController as DockerLifecycleControllerPort,
@@ -18,6 +19,7 @@ export interface StructuredSpawnOptions {
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
   readonly stdin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface StructuredSpawnResult {
@@ -25,6 +27,8 @@ export interface StructuredSpawnResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
+  /** True when stopped by an explicit caller AbortSignal. */
+  readonly cancelled?: boolean | undefined;
   /** True when the captured output hit maxOutputBytes. */
   readonly truncated?: boolean | undefined;
 }
@@ -258,7 +262,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     this.volumeOwners.set(view.scratchIdentity, view.workspaceId);
   }
 
-  async executeContainer(plan: DockerContainerPlan): Promise<ContainerExecutionOutput> {
+  async executeContainer(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput> {
     const limits = this.assertPlan(plan);
     const repoMount = plan.mounts[0];
     const scratchMount = plan.mounts[1];
@@ -266,6 +270,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
     const workspaceId = this.volumeOwners.get(repoMount.source) ?? this.volumeOwners.get(scratchMount.source);
     const record = this.trackContainer('execution');
+    options?.onStarted?.(record.name);
 
     const started = performance.now();
     const result = await this.spawnProcess(
@@ -281,12 +286,16 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
         env: plan.env,
         tail: [plan.executable, ...plan.argv],
       }),
-      { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes },
+      { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, ...(options?.signal === undefined ? {} : { signal: options.signal }) },
     );
     const durationMs = Math.round(performance.now() - started);
 
+    const cancelled = result.cancelled === true || options?.signal?.aborted === true;
     // Killing the docker client does not stop the container, so stop it here; the record stays for cleanup.
-    if (result.timedOut) await this.spawnProcess('docker', ['kill', record.name], VOLUME_OP_OPTIONS);
+    if (result.timedOut || cancelled) await this.spawnProcess('docker', ['kill', record.name], VOLUME_OP_OPTIONS);
+    if (cancelled && !result.timedOut && repoMount.readOnly) {
+      throw new Error(`COMMAND_CANCELLED: execution container '${record.name}' stopped on cancellation`);
+    }
     if (result.timedOut || result.exitCode === null) {
       record.uncertain = true;
       // A plan mounting an unmaterialized volume has no owner; treat the effect scope as unknown

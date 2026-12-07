@@ -74,9 +74,10 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       const uncertainClaimIds = new Set(journal.claims.filter(c => c.status === 'uncertain').map(c => c.claimId));
       const activeClaims = journal.claims.filter(c => c.status !== 'settled' && c.status !== 'closed' && c.status !== 'uncertain');
       const activeAttempts = journal.attempts.filter(a => a.status !== 'settled' && a.status !== 'closed' && a.status !== 'uncertain');
+      const leaseHeldByUncertainClaim = activeEntries.length === 0 && journal.activeClaimId !== null && uncertainClaimIds.has(journal.activeClaimId);
 
       if (
-        (hasActiveLease && !activeEntries.some(([, item]) => item.releasesWorkspaceLease === true)) ||
+        (hasActiveLease && !leaseHeldByUncertainClaim && !activeEntries.some(([, item]) => item.releasesWorkspaceLease === true)) ||
         activeClaims.some(c => !coveredClaims.has(c.claimId)) ||
         activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
         (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId))
