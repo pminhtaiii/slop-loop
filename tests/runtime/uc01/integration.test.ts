@@ -482,7 +482,14 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       modelAdapter: trustedModel,
     });
     assert.equal(callbackPolicyComp.status, 'denied');
-    const deniedComp = createUC01ProductionAssessor({
+    const prodPolicy = createUC01PolicyGuardAdapter();
+    const deniedGuardDirect = (await prodPolicy.guard(
+      { ...binding, invocationId: 'inv-pol-direct', operationId: 'op-pol-direct', requestId: 'req-pol-direct', deadlineEpochMs: Date.now() + 30000, limits: LIMITS },
+      { kind: 'model', inputDigest: 'a'.repeat(64) },
+    )) as { kind: string; status: string; reasonCode: string };
+    assert.equal(deniedGuardDirect.kind, 'failure');
+    assert.equal(deniedGuardDirect.reasonCode, 'policy-unavailable');
+    const prodComp = createUC01ProductionAssessor({
       binding,
       catalogDigest: sha256Text(JSON.stringify(CATALOG)),
       limits: LIMITS,
@@ -491,11 +498,11 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       repoRoot: fx.repoRoot,
       storeRoot: fx.storeRoot,
       excerptStore,
-      verifySnapshot: async () => true,
+      verifySnapshot: async () => false,
       snapshotManifest: new Map(),
       modelAdapter: trustedModel,
     });
-    assert.equal(deniedComp.status, 'ready');
+    assert.equal(prodComp.status, 'ready');
     const deniedReportText = 'Test issue\n\nBody';
     const deniedInv: Invocation = {
       schemaVersion: 'uc01-draft-v1',
@@ -508,18 +515,15 @@ test('T012 policy guard denial blocks model dispatch and real model adapter pars
       answers: [],
       continuationRef: undefined,
     };
-    if (deniedComp.status === 'ready') {
-      const compOut = await deniedComp.assessor.assessIssue(deniedInv, {
+    if (prodComp.status === 'ready') {
+      const compOut = await prodComp.assessor.assessIssue(deniedInv, {
         ...binding,
         catalog: CATALOG,
         limits: LIMITS,
         evidenceRegistry: buildUC01IntakeEvidence(deniedInv, excerptStore),
         continuation: undefined,
       });
-      assert.equal(compOut.status, 'denied');
-      if (compOut.status === 'denied') {
-        assert.equal(compOut.reasonCode, 'policy-unavailable');
-      }
+      assert.equal(compOut.status, 'conflict');
     }
     let allowCalled = false;
     const out = await new IssueAssessor({

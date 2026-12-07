@@ -149,6 +149,11 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           }),
         });
         if (!res.ok) {
+          try {
+            await res.body?.cancel();
+          } catch {
+            // Preserve the HTTP status failure code if body cancellation fails.
+          }
           return { kind: 'failure', status: 'uncertain', reasonCode: `provider-http-${res.status}`, eventRef: 'uc01-model' };
         }
         const bounded = await readBoundedResponseText(res, context.limits.outputBytes);
@@ -162,14 +167,37 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
         const payload = payloadRaw as {
           content?: { type?: string; text?: string }[];
           choices?: { message?: { content?: string } }[];
-          usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
+          usage?: {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+            prompt_tokens?: number;
+            completion_tokens?: number;
+          };
         };
         const rawText = payload.content?.find(c => c.type === 'text')?.text ?? payload.choices?.[0]?.message?.content ?? '';
-        const inputTokens = payload.usage?.input_tokens ?? payload.usage?.prompt_tokens;
+        const uncachedInputTokens = payload.usage?.input_tokens ?? payload.usage?.prompt_tokens;
+        const cacheReadTokens = payload.usage?.cache_read_input_tokens ?? 0;
+        const cacheCreationTokens = payload.usage?.cache_creation_input_tokens ?? 0;
         const outputTokens = payload.usage?.output_tokens ?? payload.usage?.completion_tokens;
-        if (typeof inputTokens !== 'number' || !Number.isSafeInteger(inputTokens) || inputTokens < 0 || typeof outputTokens !== 'number' || !Number.isSafeInteger(outputTokens) || outputTokens < 0) {
+        if (
+          typeof uncachedInputTokens !== 'number' ||
+          !Number.isSafeInteger(uncachedInputTokens) ||
+          uncachedInputTokens < 0 ||
+          typeof cacheReadTokens !== 'number' ||
+          !Number.isSafeInteger(cacheReadTokens) ||
+          cacheReadTokens < 0 ||
+          typeof cacheCreationTokens !== 'number' ||
+          !Number.isSafeInteger(cacheCreationTokens) ||
+          cacheCreationTokens < 0 ||
+          typeof outputTokens !== 'number' ||
+          !Number.isSafeInteger(outputTokens) ||
+          outputTokens < 0
+        ) {
           return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };
         }
+        const inputTokens = uncachedInputTokens + cacheReadTokens + cacheCreationTokens;
         const costUnits = priceUsage(options.pricing, inputTokens, outputTokens);
         if (costUnits === undefined || !Number.isSafeInteger(costUnits) || costUnits < 0) {
           return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };

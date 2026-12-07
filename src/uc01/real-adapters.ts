@@ -6,7 +6,7 @@ import { isProtectedPayload } from '../foundation/telemetry.ts';
 import { BudgetTracker } from '../persistence/accounting.ts';
 import { UC01AccountingAdapter } from '../persistence/adapters/uc01-adapter.ts';
 import { atomicWrite, DurableStore } from '../persistence/store.ts';
-import type { AssessmentPorts, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
+import type { AssessmentPorts, OperationContext, ReserveCeiling } from './assessment-ports.ts';
 import type { Assessment, Usage } from './contracts.ts';
 
 export { buildUC01IntakeEvidence, createUC01RealRepositoryAdapter, type UC01RealRepositoryOptions } from './real-repository.ts';
@@ -35,7 +35,6 @@ const TRUSTED_CONT_DELIVERIES = new WeakMap<
   Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'>,
   { readonly bindContinuation: AssessmentPorts['bindContinuation']; readonly resolveContinuation: AssessmentPorts['resolveContinuation'] }
 >();
-const TRUSTED_TELEMETRY_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'emitSafeEvent'>, { readonly emitSafeEvent: AssessmentPorts['emitSafeEvent'] }>();
 
 export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {}): Pick<AssessmentPorts, 'guard'> {
   const adapter: Pick<AssessmentPorts, 'guard'> = Object.freeze({
@@ -64,6 +63,36 @@ export function createUC01PolicyGuardAdapter(options: UC01PolicyGuardOptions = {
   if (!options.allow) {
     TRUSTED_POLICY_DELIVERIES.set(adapter, { guard: adapter.guard });
   }
+  return adapter;
+}
+
+export function createUC01ProductionPolicyAdapter(options: { readonly verifySnapshot?: (() => Promise<boolean>) | undefined } = {}): Pick<AssessmentPorts, 'guard'> {
+  const adapter: Pick<AssessmentPorts, 'guard'> = Object.freeze({
+    async guard(context, action): Promise<unknown> {
+      if (isProtectedPayload(context) || isProtectedPayload(action)) {
+        return { kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'uc05-policy' };
+      }
+      if (!context.taskId.trim() || !context.runId.trim() || !context.requestId.trim() || !context.policyId.trim()) {
+        return { kind: 'failure', status: 'denied', reasonCode: 'policy-binding-invalid', eventRef: 'uc05-policy' };
+      }
+      if (!/^[a-f0-9]{64}$/u.test(action.inputDigest) || (action.kind !== 'model' && action.kind !== 'read' && action.kind !== 'search')) {
+        return { kind: 'failure', status: 'denied', reasonCode: 'policy-action-invalid', eventRef: 'uc05-policy' };
+      }
+      if (context.deadlineEpochMs <= Date.now()) {
+        return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc05-policy' };
+      }
+      if (!options.verifySnapshot || !(await options.verifySnapshot())) {
+        return { kind: 'failure', status: 'conflict', reasonCode: 'stale-snapshot', eventRef: 'uc05-policy' };
+      }
+      return {
+        kind: 'admitted',
+        admissionRef: `uc05-adm-${context.requestId}`,
+        requestId: context.requestId,
+        contextDigest: computeCanonicalSha256(context).slice(7),
+      };
+    },
+  });
+  TRUSTED_POLICY_DELIVERIES.set(adapter, { guard: adapter.guard });
   return adapter;
 }
 
@@ -355,20 +384,7 @@ export function createUC01DurableContinuationAdapter(storeRoot: string): Pick<As
   return contAdapter;
 }
 
-export function createUC01SafeTelemetryAdapter(sink?: (event: SafeEvent) => void): Pick<AssessmentPorts, 'emitSafeEvent'> {
-  const telAdapter: Pick<AssessmentPorts, 'emitSafeEvent'> = Object.freeze({
-    async emitSafeEvent(event: SafeEvent): Promise<unknown> {
-      if (!isProtectedPayload(event)) {
-        sink?.(event);
-      }
-      return { eventRef: event.eventId };
-    },
-  });
-  TRUSTED_TELEMETRY_DELIVERIES.set(telAdapter, { emitSafeEvent: telAdapter.emitSafeEvent });
-  return telAdapter;
-}
-
-export { createUC01ProductionAssessor, type UC01ProductionAssessorOptions } from './real-production.ts';
+export { createUC01ProductionAssessor, createUC01SafeTelemetryAdapter, isTrustedUC01TelemetryAdapter, type UC01ProductionAssessorOptions } from './real-production.ts';
 
 export function isTrustedUC01PolicyAdapter(adapter: Pick<AssessmentPorts, 'guard'>): boolean {
   return TRUSTED_POLICY_DELIVERIES.get(adapter)?.guard === adapter.guard && Object.isFrozen(adapter);
@@ -382,8 +398,4 @@ export function isTrustedUC01AccountingAdapter(adapter: Pick<AssessmentPorts, 'r
 export function isTrustedUC01ContinuationAdapter(adapter: Pick<AssessmentPorts, 'bindContinuation' | 'resolveContinuation'>): boolean {
   const entry = TRUSTED_CONT_DELIVERIES.get(adapter);
   return Boolean(entry && entry.bindContinuation === adapter.bindContinuation && entry.resolveContinuation === adapter.resolveContinuation && Object.isFrozen(adapter));
-}
-
-export function isTrustedUC01TelemetryAdapter(adapter: Pick<AssessmentPorts, 'emitSafeEvent'>): boolean {
-  return TRUSTED_TELEMETRY_DELIVERIES.get(adapter)?.emitSafeEvent === adapter.emitSafeEvent && Object.isFrozen(adapter);
 }

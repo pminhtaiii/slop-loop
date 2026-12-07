@@ -10,6 +10,7 @@ export {
   acceptAssessedOutcome,
   buildPriorAnswerEvidence,
   createUc01HttpStore,
+  resolveUc01ModelAdapter,
   isPlainObject,
   wrapControlledRepoForFixture,
   type IdempotencyEntry,

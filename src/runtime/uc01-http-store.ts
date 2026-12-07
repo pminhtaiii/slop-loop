@@ -2,15 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ServiceResult } from './evaluation-service-types.ts';
-import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
+import { createUC01RealModelAdapter, getTrustedUC01ModelDelivery, resolveUC01ProviderFromEnv } from '../uc01/real-model.ts';
+import type { Pricing } from '../uc01/production-profile.ts';
 import { sha256Text, type Catalog, type Invocation, type Outcome } from '../uc01/contracts.ts';
 import type { UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
 
 export interface IdempotencyEntry {
-  readonly state: 'pending' | 'committed' | 'retryable';
+  readonly state: 'claimed' | 'pending' | 'committed' | 'retryable';
   readonly fingerprint: string;
   readonly triageId: string;
   readonly expectedVersion: number;
+  readonly pid?: number | undefined;
   readonly result?: unknown;
 }
 
@@ -65,6 +67,25 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
+export function resolveUc01ModelAdapter(options: Uc01HttpServiceOptions, defaultPricing: Pricing): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined {
+  if (options.modelAdapter) {
+    return { adapter: options.modelAdapter, isControlled: !getTrustedUC01ModelDelivery(options.modelAdapter) };
+  }
+  const resolved = resolveUC01ProviderFromEnv(options.env ?? process.env);
+  if (!resolved) return undefined;
+  return {
+    adapter: createUC01RealModelAdapter({
+      apiKey: resolved.apiKey,
+      endpoint: resolved.endpoint,
+      model: resolved.model,
+      pricing: defaultPricing,
+      fetch: options.fetch,
+    }),
+    isControlled: Boolean(options.fetch),
+  };
+}
+
 export function buildPriorAnswerEvidence(issueId: string, answers: readonly TriageSessionRecord['answers'][number][]): readonly { id: string; sourceRef: string; content: string; digest: string }[] {
   return answers.map((a, idx) => {
     const qLabel = a.questionText ? `${a.questionId} (${a.questionText})` : a.questionId;
@@ -114,6 +135,7 @@ export interface Uc01HttpStore {
   readonly saveIdempotency: (key: string, entry: IdempotencyEntry) => void;
   readonly recoverCommittedReplay: (key: string, cached: IdempotencyEntry) => unknown;
   readonly withSessionLock: <T>(triageId: string, fn: () => Promise<T>) => Promise<T>;
+  readonly claimIdempotency: (key: string, fingerprint: string, triageId: string, expectedVersion: number) => Promise<{ ok: true } | { ok: false; result: ServiceResult<unknown> }>;
 }
 
 export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
@@ -219,7 +241,7 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     if (
       typeof parsed['triageId'] !== 'string' ||
       typeof parsed['expectedVersion'] !== 'number' ||
-      (parsed['state'] !== 'pending' && parsed['state'] !== 'committed' && parsed['state'] !== 'retryable')
+      (parsed['state'] !== 'claimed' && parsed['state'] !== 'pending' && parsed['state'] !== 'committed' && parsed['state'] !== 'retryable')
     ) {
       throw new Error('Corrupt idempotency receipt');
     }
@@ -230,13 +252,26 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
   };
 
-  const withSessionLock = async <T>(triageId: string, fn: () => Promise<T>): Promise<T> => {
-    mkdirSync(sessionsDir, { recursive: true });
-    const lockFile = `${sessionPath(triageId)}.lock`;
+  const isPidAlive = (pid: number): boolean => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+    }
+  };
+
+  const withLockFile = async <T>(dir: string, lockFile: string, fn: () => Promise<T>): Promise<T> => {
+    mkdirSync(dir, { recursive: true });
     for (let attempt = 0; attempt < 200; attempt += 1) {
       try {
         const fd = openSync(lockFile, 'wx');
-        closeSync(fd);
+        try {
+          writeFileSync(fd, JSON.stringify({ pid: process.pid }), 'utf8');
+        } finally {
+          closeSync(fd);
+        }
         try {
           return await fn();
         } finally {
@@ -248,11 +283,46 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
           throw err;
         }
+        if (existsSync(lockFile)) {
+          try {
+            const raw = JSON.parse(readFileSync(lockFile, 'utf8')) as { pid?: unknown };
+            if (typeof raw.pid === 'number' && !isPidAlive(raw.pid)) {
+              unlinkSync(lockFile);
+              continue;
+            }
+          } catch {
+            // Lock file is unreadable or mid-write; wait and retry.
+          }
+        }
         await new Promise(resolve => setTimeout(resolve, 25));
       }
     }
-    throw new Error(`Timed out acquiring session lock for ${triageId}`);
+    throw new Error(`Timed out acquiring lock: ${lockFile}`);
   };
+
+  const withSessionLock = <T>(triageId: string, fn: () => Promise<T>): Promise<T> => withLockFile(sessionsDir, `${sessionPath(triageId)}.lock`, fn);
+
+  const claimIdempotency = (key: string, fingerprint: string, triageId: string, expectedVersion: number): Promise<{ ok: true } | { ok: false; result: ServiceResult<unknown> }> =>
+    withLockFile(idempotencyDir, `${idempotencyPath(key)}.lock`, async () => {
+      const cached = loadIdempotency(key);
+      if (cached) {
+        if (cached.fingerprint !== fingerprint) {
+          return { ok: false, result: { ok: false, status: 'conflict', reasonCode: 'CONFLICTING_REPLAY' } };
+        }
+        if (cached.state === 'committed' || cached.state === 'pending') {
+          const recovered = recoverCommittedReplay(key, cached);
+          return {
+            ok: false,
+            result: recovered !== undefined ? { ok: true, value: recovered } : { ok: false, status: 'blocked', reasonCode: 'PENDING_RETRY_UNCERTAIN' },
+          };
+        }
+        if (cached.state === 'claimed' && typeof cached.pid === 'number' && isPidAlive(cached.pid)) {
+          return { ok: false, result: { ok: false, status: 'blocked', reasonCode: 'PENDING_RETRY_UNCERTAIN' } };
+        }
+      }
+      saveIdempotency(key, { state: 'claimed', fingerprint, triageId, expectedVersion, pid: process.pid });
+      return { ok: true };
+    });
 
   const tryRepairIdempotency = (key: string, entry: IdempotencyEntry): void => {
     try {
@@ -291,5 +361,5 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     return recovered;
   };
 
-  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock };
+  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock, claimIdempotency };
 }

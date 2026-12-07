@@ -1,3 +1,4 @@
+import { isProtectedPayload } from '../foundation/telemetry.ts';
 import type { AssessmentPorts, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
 import { composeIssueAssessor, COMPOSITION_VERSION, type AdapterDelivery, type CompositionResult } from './compose.ts';
 import type { Limits } from './contracts.ts';
@@ -8,14 +9,32 @@ import {
   createUC01DurableAccountingAdapter,
   createUC01DurableContinuationAdapter,
   createUC01PolicyGuardAdapter,
-  createUC01SafeTelemetryAdapter,
+  createUC01ProductionPolicyAdapter,
   isTrustedUC01AccountingAdapter,
   isTrustedUC01ContinuationAdapter,
   isTrustedUC01PolicyAdapter,
-  isTrustedUC01TelemetryAdapter,
   UC01_DEFAULT_REVISION,
   type UC01PolicyGuardOptions,
 } from './real-adapters.ts';
+
+const TRUSTED_TELEMETRY_DELIVERIES = new WeakMap<Pick<AssessmentPorts, 'emitSafeEvent'>, { readonly emitSafeEvent: AssessmentPorts['emitSafeEvent'] }>();
+
+export function createUC01SafeTelemetryAdapter(sink?: (event: SafeEvent) => void): Pick<AssessmentPorts, 'emitSafeEvent'> {
+  const telAdapter: Pick<AssessmentPorts, 'emitSafeEvent'> = Object.freeze({
+    async emitSafeEvent(event: SafeEvent): Promise<unknown> {
+      if (!isProtectedPayload(event)) {
+        sink?.(event);
+      }
+      return { eventRef: event.eventId };
+    },
+  });
+  TRUSTED_TELEMETRY_DELIVERIES.set(telAdapter, { emitSafeEvent: telAdapter.emitSafeEvent });
+  return telAdapter;
+}
+
+export function isTrustedUC01TelemetryAdapter(adapter: Pick<AssessmentPorts, 'emitSafeEvent'>): boolean {
+  return TRUSTED_TELEMETRY_DELIVERIES.get(adapter)?.emitSafeEvent === adapter.emitSafeEvent && Object.isFrozen(adapter);
+}
 
 export interface UC01ProductionAssessorOptions {
   readonly binding: ProductionBinding;
@@ -45,13 +64,9 @@ export function createUC01ProductionAssessor(options: UC01ProductionAssessorOpti
     pricing: options.pricing,
   };
   const effectiveVerifySnapshot = options.verifySnapshot ?? options.policyOptions?.verifySnapshot;
-  const policy = createUC01PolicyGuardAdapter(
-    options.policyOptions
-      ? { ...options.policyOptions, ...(effectiveVerifySnapshot === undefined ? {} : { verifySnapshot: effectiveVerifySnapshot }) }
-      : effectiveVerifySnapshot === undefined
-        ? undefined
-        : { verifySnapshot: effectiveVerifySnapshot },
-  );
+  const policy = options.policyOptions?.allow
+    ? createUC01PolicyGuardAdapter({ ...options.policyOptions, ...(effectiveVerifySnapshot === undefined ? {} : { verifySnapshot: effectiveVerifySnapshot }) })
+    : createUC01ProductionPolicyAdapter({ verifySnapshot: effectiveVerifySnapshot });
   const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now: options.now });
   const repository = createUC01RealRepositoryAdapter({
     repoRoot: options.repoRoot,

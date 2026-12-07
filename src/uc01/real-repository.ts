@@ -23,10 +23,20 @@ export interface UC01RealRepositoryOptions {
   readonly snapshotOmittedFiles?: ReadonlySet<string> | undefined;
 }
 
-function collectSafeFiles(root: string, dir: string, out: string[]): boolean {
+const MAX_SEARCH_DIRS = 512;
+const MAX_SEARCH_ENTRIES = 4096;
+
+function collectSafeFiles(root: string, dir: string, out: string[], state = { dirsVisited: 0, entriesVisited: 0 }): boolean {
+  state.dirsVisited += 1;
+  if (state.dirsVisited > MAX_SEARCH_DIRS) {
+    return true;
+  }
   const entries = readdirSync(dir, { withFileTypes: true });
-  let skipped = false;
   for (const entry of entries) {
+    state.entriesVisited += 1;
+    if (state.entriesVisited > MAX_SEARCH_ENTRIES) {
+      return true;
+    }
     if (entry.isSymbolicLink()) continue;
     if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.slop-loop') continue;
     const full = join(dir, entry.name);
@@ -35,8 +45,8 @@ function collectSafeFiles(root: string, dir: string, out: string[]): boolean {
     if (entry.isDirectory()) {
       const realDir = existsSync(full) ? realpathSync(full) : '';
       if (!realDir || (!realDir.startsWith(root + sep) && realDir !== root)) continue;
-      if (collectSafeFiles(root, realDir, out)) {
-        skipped = true;
+      if (collectSafeFiles(root, realDir, out, state)) {
+        return true;
       }
     } else if (entry.isFile()) {
       if (out.length >= MAX_SEARCH_FILES) {
@@ -45,7 +55,7 @@ function collectSafeFiles(root: string, dir: string, out: string[]): boolean {
       out.push(rel);
     }
   }
-  return skipped;
+  return false;
 }
 
 function readBoundedContainedFile(
@@ -296,28 +306,55 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
           truncated = true;
           break;
         }
-        const windowLines: number[] = [idx];
-        let totalWindowBytes = Buffer.byteLength(lines[idx] ?? '', 'utf8');
-        if (idx > 0) {
-          const prevBytes = Buffer.byteLength(lines[idx - 1] ?? '', 'utf8') + 1;
-          if (totalWindowBytes + prevBytes <= maxBytes) {
-            windowLines.unshift(idx - 1);
-            totalWindowBytes += prevBytes;
-          }
-        }
-        for (let next = idx + 1; next <= Math.min(lines.length - 1, idx + 2); next += 1) {
-          const nextBytes = Buffer.byteLength(lines[next] ?? '', 'utf8') + 1;
-          if (totalWindowBytes + nextBytes > maxBytes) break;
-          windowLines.push(next);
-          totalWindowBytes += nextBytes;
-        }
-        const startLine = (windowLines[0] ?? idx) + 1;
-        const endLine = (windowLines[windowLines.length - 1] ?? idx) + 1;
-        if (!isCanonicalRelativePath(opened.realRel) || startLine < 1 || endLine < startLine || !options.repositoryId.trim()) {
+        const matchedLine = lines[idx] ?? '';
+        const matchCharPos = matchedLine.toLowerCase().indexOf(needle);
+        const matchEndChar = matchCharPos >= 0 ? matchCharPos + needle.length : 0;
+        const matchText = matchedLine.slice(Math.max(0, matchCharPos), matchEndChar);
+        if (Buffer.byteLength(matchText, 'utf8') > maxBytes) {
           truncated = true;
           continue;
         }
-        const snippet = lines.slice(startLine - 1, endLine).join('\n');
+        let startLine = idx + 1;
+        let endLine = idx + 1;
+        let snippet = matchedLine;
+        if (Buffer.byteLength(matchedLine, 'utf8') > maxBytes) {
+          const lineBuf = Buffer.from(matchedLine, 'utf8');
+          const matchStartByte = Buffer.byteLength(matchedLine.slice(0, Math.max(0, matchCharPos)), 'utf8');
+          const matchEndByte = matchStartByte + Buffer.byteLength(matchText, 'utf8');
+          const halfWindow = Math.floor(maxBytes / 2);
+          let winStart = Math.max(0, Math.min(matchStartByte, Math.floor((matchStartByte + matchEndByte) / 2) - halfWindow));
+          let winEnd = Math.min(lineBuf.byteLength, winStart + maxBytes);
+          if (winEnd < matchEndByte) {
+            winEnd = matchEndByte;
+            winStart = Math.max(0, winEnd - maxBytes);
+          }
+          while (winStart < winEnd && ((lineBuf[winStart] ?? 0) & 0xc0) === 0x80) winStart += 1;
+          while (winEnd > winStart && winEnd < lineBuf.byteLength && ((lineBuf[winEnd] ?? 0) & 0xc0) === 0x80) winEnd -= 1;
+          snippet = lineBuf.subarray(winStart, winEnd).toString('utf8');
+        } else {
+          const windowLines: number[] = [idx];
+          let totalWindowBytes = Buffer.byteLength(matchedLine, 'utf8');
+          if (idx > 0) {
+            const prevBytes = Buffer.byteLength(lines[idx - 1] ?? '', 'utf8') + 1;
+            if (totalWindowBytes + prevBytes <= maxBytes) {
+              windowLines.unshift(idx - 1);
+              totalWindowBytes += prevBytes;
+            }
+          }
+          for (let next = idx + 1; next <= Math.min(lines.length - 1, idx + 2); next += 1) {
+            const nextBytes = Buffer.byteLength(lines[next] ?? '', 'utf8') + 1;
+            if (totalWindowBytes + nextBytes > maxBytes) break;
+            windowLines.push(next);
+            totalWindowBytes += nextBytes;
+          }
+          startLine = (windowLines[0] ?? idx) + 1;
+          endLine = (windowLines[windowLines.length - 1] ?? idx) + 1;
+          snippet = lines.slice(startLine - 1, endLine).join('\n');
+        }
+        if (!isCanonicalRelativePath(opened.realRel) || startLine < 1 || endLine < startLine || !options.repositoryId.trim() || !snippet.toLowerCase().includes(needle)) {
+          truncated = true;
+          continue;
+        }
         const finding = buildFinding(opened.realRel, snippet, startLine, endLine, 1, maxBytes, fileDigest, stagedExcerpts);
         if (finding && typeof finding === 'object' && !('kind' in finding && (finding as { kind: unknown }).kind === 'failure')) {
           findings.push(finding);
