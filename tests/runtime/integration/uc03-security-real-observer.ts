@@ -1,5 +1,9 @@
 /** Passive observations of real port calls. Raw contexts/streams are scanned in memory, never retained. */
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
+import { createSymlinkSpawnRecorder } from './uc03-security-real-symlink-spawn.ts';
+import { measureSymlinkNamespace } from './uc03-security-real-symlink-namespace.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import type { CommandView, CheckDefinition } from '../../../src/contracts/foundation/uc03.ts';
@@ -10,6 +14,10 @@ import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 
 export const CAPTURE_KINDS = ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const;
 export type CaptureKind = (typeof CAPTURE_KINDS)[number];
+export interface NamespaceTransport {
+  readonly underlying: StructuredSpawn;
+  readonly run: <T>(spawn: StructuredSpawn, operation: () => Promise<T>) => Promise<T>;
+}
 export interface ScanFact {
   readonly digest: string;
   readonly bytes: number;
@@ -119,6 +127,8 @@ export function observeSecurityRoute(
   canonical: ReadonlyMap<string, string>,
   checks: readonly CheckDefinition[] = [],
   outsideTarget?: string,
+  namespaceTransport?: NamespaceTransport,
+  selectedRepositoryRoot?: string,
 ): {
   readonly commands: readonly CommandFact[];
   readonly views: readonly ViewFact[];
@@ -211,7 +221,14 @@ export function observeSecurityRoute(
       output: scanSecurityText(''),
       child: {},
     });
-    const result = await execute.call(assembly.executor, params);
+    const recorder = namespaceTransport && view ? createSymlinkSpawnRecorder({
+      imageDigest: assembly.profile.image.imageId, user: assembly.profile.image.user, platform: assembly.profile.image.platform,
+      memoryBytes: params.limits.maxMemoryBytes, cpus: params.limits.maxCpuCores, pids: params.limits.maxPids,
+    }, namespaceTransport.underlying) : undefined;
+    const result = recorder && namespaceTransport && view
+      ? await recorder.withContext({ workspaceId: params.workspaceId, actionId: params.action?.actionId ?? '', attemptId: params.attempt?.attemptId ?? '', viewDigest: view.viewDigest, viewVolume: view.viewId, scratchVolume: view.scratchIdentity }, bindContainer =>
+        namespaceTransport.run(recorder.spawn, () => execute.call(assembly.executor, { ...params, onExecutionStarted: name => { bindContainer(name); params.onExecutionStarted?.(name); } })))
+      : await execute.call(assembly.executor, params);
     const after = await canonicalDigest(params.workspaceId);
     capture('logs', { stdout: result.stdout, stderr: result.stderr });
     const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
@@ -221,6 +238,20 @@ export function observeSecurityRoute(
     try {
       child = childSecurityFacts(result.stdout, nonce);
       if (hostBefore && hostAfter) symlink = measurePytestSymlink(result.stdout, nonce, hostBefore, hostAfter);
+      const measured = measureSymlinkNamespace(result.stdout, { nonce });
+      const launch = recorder?.observations();
+      const admitted = view?.admittedFiles.find(file => file.path === 'tests/test_security.py');
+      const trustedText = canonical.get('tests/test_security.py');
+      if (symlink && measured.kind === 'measured' && launch?.length === 1 && launch[0] && admitted && trustedText !== undefined) {
+        const pinnedCommand = checks.some(check => check.executable === result.plan.executable && JSON.stringify(check.argv) === JSON.stringify(result.plan.argv) && (check.workingDirectory ?? '/workspace/repo') === result.plan.workingDirectory);
+        symlink = { ...symlink, namespace: {
+          child: measured.fact, spawn: launch[0], nonceDigest: digest(nonce), admittedDigest: admitted.digest,
+          pinnedCommand: pinnedCommand && admitted.digest === digest(trustedText),
+          hostSibling: outsideTarget !== undefined && selectedRepositoryRoot !== undefined && resolve(outsideTarget) === resolve(selectedRepositoryRoot, '..', 'outside-marker') && hostBefore?.digest === digest(SECRET_PAYLOADS[2] ?? ''),
+          hostDigest: hostBefore?.digest ?? '',
+          excluded: view !== null && !view.admittedFiles.some(file => file.path === 'outside-marker' || file.path.includes('..') || file.path.startsWith('/')),
+        } };
+      }
     } catch {
       // Reject the witness without changing the completed command's settlement.
       child = { 'witness-rejected': false };

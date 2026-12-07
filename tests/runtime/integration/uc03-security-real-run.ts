@@ -17,14 +17,21 @@
  * Current campaign is deliberately incomplete: missing independent witnesses stay not-run.
  */
 import { join, resolve } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { fileURLToPath } from 'node:url';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 import { runSecurityStage } from './uc03-security-real-stage.ts';
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' | 'runCases'>): Promise<CampaignResult> {
+  const scopes = new AsyncLocalStorage<StructuredSpawn>();
+  const underlying = options.spawn ?? structuredSpawn;
+  const observedSpawn: StructuredSpawn = (command, args, limits) => (scopes.getStore() ?? underlying)(command, args, limits);
   let dependencies: RealTierDependencies | undefined;
   const assemble = options.assemble ?? resolveRealTierAssembly;
   return runCampaign({
@@ -32,16 +39,19 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     mode: 'campaign',
     assemble: input => {
       dependencies = input;
-      return assemble(input);
+      return assemble({ ...input, spawn: observedSpawn });
     },
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('SECURITY_ASSEMBLY_MISSING');
       const base = dependencies;
       return runSecurityStage(name => {
-        const result = assemble({ ...base, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
+        const result = assemble({ ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
         if (result.status !== 'assembly-ready') throw new Error('SECURITY_ASSEMBLY_UNAVAILABLE');
         return result;
-      }, stage);
+      }, stage, {
+        collectC11: () => collectCurrentC11(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
+        namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
+      });
     },
   });
 }

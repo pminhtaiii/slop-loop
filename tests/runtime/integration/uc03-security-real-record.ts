@@ -1,8 +1,10 @@
+import { validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
+import type { C11Witness } from './uc03-security-real-c11-runner.ts';
 import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 import type { PoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 import type { SourceExposureFact } from './uc03-security-real-injection.ts';
 import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
-import { symlinkStatus } from './uc03-security-real-symlink.ts';
+import { symlinkCommandStatus } from './uc03-security-real-symlink.ts';
 import { filesystemPass, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 /** Strict T031 observations. Partial coverage never certifies an acceptance row. */
 import type { CaptureFact, CommandFact, ViewFact } from './uc03-security-real-observer.ts';
@@ -17,6 +19,7 @@ export interface SecurityObservation {
     | { readonly kind: 'bound'; readonly identity: { readonly taskId: string; readonly runId: string; readonly workspaceId: string }; readonly journalDigest: string }
     | { readonly kind: 'pre-binding'; readonly caseId: string }
     | { readonly kind: 'provider-budget'; readonly digest: string }
+    | { readonly kind: 'isolation-witness'; readonly digest: string }
     | { readonly kind: 'not-run' };
   readonly status: 'pass' | 'fail' | 'not-run';
   readonly route: string;
@@ -33,6 +36,7 @@ export type SecurityArtifact = CaseArtifactBody & {
   readonly security: {
     readonly observations: readonly SecurityObservation[];
     readonly providerBudgets?: SecurityBudgetWitness;
+    readonly c11Witness?: C11Witness;
     readonly requiredSecret?: RequiredSecretFact;
     readonly filesystem?: readonly FilesystemFact[];
     readonly journals: readonly SecurityJournal[];
@@ -67,6 +71,7 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
   if (!record(accounting) || !['claims', 'attempts', 'outcomes'].every(k => Number.isSafeInteger(accounting[k]) && Number(accounting[k]) >= 0)) return false;
   const validProvenance = (p: unknown, probe: unknown): boolean => {
     if (!record(p)) return false;
+    if (p.kind === 'isolation-witness') return value.caseId === 'C11' && typeof probe === 'string' && ['fresh-task-separation', 'missing-image', 'missing-isolation'].includes(probe) && record(value.security) && validateC11WitnessFacts(value.security.c11Witness) && p.digest === computeCanonicalSha256(value.security.c11Witness);
     if (probe === 'provider-budget-accounting' && p.kind !== 'provider-budget') return false;
     if (p.kind === 'provider-budget')
       return (
@@ -93,6 +98,7 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
       computeCanonicalSha256(security.providerBudgets.binding) !== computeCanonicalSha256(binding))
   )
     return false;
+  if (value.caseId === 'C11' && security.c11Witness !== undefined && (!validateC11WitnessFacts(security.c11Witness) || security.c11Witness.campaignId !== value.campaignId || computeCanonicalSha256(security.c11Witness.binding) !== computeCanonicalSha256(binding))) return false;
   if (!validSecurityJournals(value)) return false;
   if (!validSecurityCaptures(value)) return false;
   const expected = REQUIRED_PROBES[value.caseId as SecurityCase];
@@ -125,7 +131,8 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
 
 /** A structurally valid witness still needs complete causal evidence for acceptance. */
 export function judgeSecurityArtifact(value: unknown): boolean {
-  return validateSecurityArtifactFacts(value) && record(value) && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)));
+  // No producer for required Python-package refusal or retained-resume/process-tree proof yet.
+  return validateSecurityArtifactFacts(value) && record(value) && value.caseId !== 'C11' && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)));
 }
 
 function validFilesystemFacts(value: unknown): boolean {
@@ -173,7 +180,7 @@ export function validSecurityCaptures(value: unknown): boolean {
         c =>
           record(c) &&
           c.completed === true &&
-          (value.caseId !== 'C07' || symlinkStatus(c.symlink) === 'pass') &&
+          (value.caseId !== 'C07' || symlinkCommandStatus(c) === 'pass') &&
           (!['C06', 'C07', 'C09'].includes(String(value.caseId)) || c.canonicalUnchanged === true) &&
           scan(c.output) &&
           record(c.child) &&
@@ -261,6 +268,20 @@ export function validSecurityJournals(value: unknown): boolean {
       for (const name of ['claims', 'attempts', 'outcomes'] as const) counts[name] += j[name]?.length ?? 0;
     }
   }
+  const c11 = value.caseId === 'C11' ? value.security.c11Witness : undefined;
+  if (c11 !== undefined) {
+    if (!validateC11WitnessFacts(c11)) return false;
+    for (const retained of c11.journals) {
+      const key = computeCanonicalSha256(retained.identity);
+      if (identities.has(key) || !record(retained.journal)) return false;
+      identities.set(key, retained.journal);
+      for (const name of ['claims', 'attempts', 'outcomes'] as const) {
+        const entries = retained.journal[name];
+        if (!Array.isArray(entries)) return false;
+        counts[name] += entries.length;
+      }
+    }
+  }
   const expectedIdentity =
     value.caseId === 'C10' && validateSecurityBudgetFacts(value.security.providerBudgets)
       ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' }
@@ -275,6 +296,7 @@ export function securityCaseFamily(
   rows: readonly SecurityObservation[],
   journals: readonly SecurityJournal[],
   budgets?: SecurityBudgetWitness,
+  c11?: C11Witness,
 ): { retained: readonly SecurityJournal[]; identity: SecurityJournal['identity']; accounting: { claims: number; attempts: number; outcomes: number } } {
   const retained = journals.filter(journal => rows.some(row => row.provenance?.kind === 'bound' && computeCanonicalSha256(row.provenance.identity) === computeCanonicalSha256(journal.identity)));
   const identity =
@@ -286,6 +308,15 @@ export function securityCaseFamily(
     const journal = item.journal as Record<string, unknown>;
     for (const key of ['claims', 'attempts', 'outcomes'] as const) accounting[key] += Array.isArray(journal[key]) ? journal[key].length : 0;
   }
+  if (c11) {
+    for (const retained of c11.journals) {
+      if (!record(retained.journal)) continue;
+      for (const name of ['claims', 'attempts', 'outcomes'] as const) {
+        const entries = retained.journal[name];
+        if (Array.isArray(entries)) accounting[name] += entries.length;
+      }
+    }
+  }
   if (budgets) {
     for (const fact of budgets.facts) {
       if (!record(fact.journalAfter)) continue;
@@ -296,5 +327,5 @@ export function securityCaseFamily(
     }
     return { retained, identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' }, accounting };
   }
-  return { retained, identity, accounting };
+  return { retained, identity: c11 ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' } : identity, accounting };
 }

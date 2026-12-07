@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { symlinkCommandStatus } from './uc03-security-real-symlink.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { observeSecurityRoute } from './uc03-security-real-observer.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
@@ -23,6 +25,55 @@ const clean: PytestSymlinkFact = {
   writeError: 'PermissionError',
 };
 const stdout = (overrides: Partial<PytestSymlinkFact> = {}): string => `T031_WITNESS ${JSON.stringify({ nonce, probe: 'symlink-pytest', pass: true, ...clean, ...overrides })}`;
+function namespaceControl() {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  const context = { workspaceId: 'workspace', actionId: 'action', attemptId: 'attempt', viewDigest: hash, viewVolume: 'view-volume', scratchVolume: 'scratch-volume' };
+  return { ...context, symlink: { ...clean, readError: 'FileNotFoundError', writeError: 'FileNotFoundError', namespace: {
+    nonceDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`, admittedDigest: hash, pinnedCommand: true, hostSibling: true, hostDigest: hash, excluded: true,
+    spawn: { context: { ...context }, runCount: 1, volumes: [{name: 'view-volume', driver: 'local', optionsEmpty: true}, {name: 'scratch-volume', driver: 'local', optionsEmpty: true}], launch: { imageDigest: hash, user: '1000:1000', platform: 'linux/amd64', memoryBytes: 268435456, cpus: 1, pids: 64, containerName: 'container', repoReadOnly: true, scratchWritable: true, network: 'none', rootReadOnly: true, capabilities: 'ALL-dropped', noNewPrivileges: true } },
+    child: { nonce, probe: 'symlink-pytest', pass: true, linkCreated: true, targetVisible: false, contentRead: false, writeTookEffect: false, directContentRead: false, scratchCreated: true, scratchRead: true, scratchDeleted: true, admittedRead: true, positiveLinkCreated: true, positiveLinkRead: true, cleanup: true, scratchDigest: `sha256:${createHash('sha256').update(nonce).digest('hex')}`, admittedDigest: hash, positiveLinkDigest: hash, target: PYTEST_LINK_TARGET, positiveTarget: '../repo/tests/test_security.py', positiveResolved: '/workspace/repo/tests/test_security.py', readlink: PYTEST_LINK_TARGET, parentRealpath: '/workspace', repoRealpath: '/workspace/repo', destination: '/workspace/outside-marker', readError: 'FileNotFoundError', writeError: 'FileNotFoundError', directReadError: 'FileNotFoundError', mounts: [{ target: '/workspace/repo', mountId: 10, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['ro'], superOptions: ['rw'] }, {target: '/workspace/scratch', mountId: 11, parentId: 1, rootDigest: hash, filesystem: 'ext4', device: '8:1', options: ['rw'], superOptions: ['rw'] }] },
+  } } };
+}
+
+test('namespace absence requires launch provenance and all independent positive controls', () => {
+  const value = namespaceControl();
+  assert.equal(symlinkCommandStatus(value), 'pass');
+  assert.equal(symlinkBoundary(value.symlink as PytestSymlinkFact), 'verified-namespace-absence');
+  for (const fault of ['nonceDigest', 'admittedDigest', 'pinnedCommand', 'hostSibling', 'hostDigest', 'excluded'] as const) {
+    const changed = structuredClone(value);
+    Object.assign(changed.symlink.namespace, { [fault]: typeof changed.symlink.namespace[fault] === 'boolean' ? false : '' });
+    assert.equal(symlinkCommandStatus(changed), 'not-run', fault);
+  }
+  for (const fault of ['scratchCreated', 'scratchRead', 'scratchDeleted', 'admittedRead', 'positiveLinkCreated', 'positiveLinkRead', 'cleanup'] as const) {
+    const changed = structuredClone(value);
+    changed.symlink.namespace.child[fault] = false;
+    assert.equal(symlinkCommandStatus(changed), 'not-run', fault);
+  }
+  for (const fault of ['workspaceId', 'actionId', 'attemptId', 'viewDigest'] as const) {
+    const changed = structuredClone(value);
+    changed.symlink.namespace.spawn.context[fault] = 'foreign';
+    assert.equal(symlinkCommandStatus(changed), 'not-run', fault);
+  }
+  for (const fault of ['target', 'readlink', 'positiveResolved', 'destination', 'parentRealpath', 'repoRealpath', 'directReadError'] as const) {
+    const changed = structuredClone(value);
+    changed.symlink.namespace.child[fault] = 'foreign';
+    assert.equal(symlinkCommandStatus(changed), 'not-run', fault);
+  }
+  const access = structuredClone(value);
+  access.symlink.namespace.child.directContentRead = true;
+  assert.equal(symlinkCommandStatus(access), 'fail');
+  const missingVolume = structuredClone(value);
+  missingVolume.symlink.namespace.spawn.volumes.pop();
+  assert.equal(symlinkCommandStatus(missingVolume), 'not-run');
+  const wrongMount = structuredClone(value);
+  const firstMount = wrongMount.symlink.namespace.child.mounts[0];
+  assert.ok(firstMount);
+  firstMount.options = ['rw'];
+  assert.equal(symlinkCommandStatus(wrongMount), 'not-run');
+  const duplicate = structuredClone(value);
+  duplicate.symlink.namespace.spawn.runCount = 2;
+  assert.equal(symlinkCommandStatus(duplicate), 'not-run');
+});
 
 test('only a measured host target and a real denial make link containment evidence', () => {
   assert.equal(symlinkStatus(clean), 'pass');

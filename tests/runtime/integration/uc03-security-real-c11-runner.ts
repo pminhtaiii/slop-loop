@@ -1,0 +1,91 @@
+/** Compose current C11 facts without inventing a missing-package refusal. */
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
+import { collectC11Prerequisite, collectC11Separation, type C11PrerequisiteFact, type C11SeparationFact } from './uc03-security-real-c11.ts';
+import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import type { ArtifactBinding } from './uc03-success-real-record.ts';
+import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
+import type { SecurityJournal } from './uc03-security-real-record.ts';
+
+export interface C11Witness {
+  readonly schema: 'uc03-c11-witness/1';
+  readonly campaignId: string;
+  readonly binding: ArtifactBinding;
+  readonly profileCampaignId: string;
+  readonly runId: string;
+  readonly sourceProfileDigest: string;
+  readonly separationProfileDigest: string;
+  readonly missingImageProfileDigest: string;
+  readonly separation: C11SeparationFact;
+  readonly prerequisites: readonly C11PrerequisiteFact[];
+  readonly journals: readonly SecurityJournal[];
+  readonly missingDependency: 'python-package-refusal-unproved';
+}
+
+/** Private profiles differ only in the explicitly selected catalog or unavailable image. */
+export async function collectCurrentC11(
+  dependencies: RealTierDependencies,
+  initial: RealTierAssembly,
+  options: CaseStageOptions,
+  transport: 'controlled' | 'external',
+): Promise<C11Witness> {
+  if (!options.binding || !options.campaignId) throw new Error('C11_CAMPAIGN_BINDING_REQUIRED');
+  const env = dependencies.env ?? process.env;
+  const profilePath = env.UC03_REAL_TIER_PROFILE;
+  if (!profilePath) throw new Error('C11_PROFILE_REQUIRED');
+  const raw = JSON.parse(readFileSync(profilePath, 'utf8')) as Record<string, unknown>;
+  const runId = randomBytes(16).toString('hex');
+  const nonce = randomBytes(16).toString('hex');
+  const root = join(initial.profile.stateRoot, options.campaignId, `c11-${runId}`);
+  mkdirSync(root, { recursive: true });
+  const catalog = await prepareSecurityFixtures(join(root, 'fixtures'), nonce);
+  const originalCatalog = raw.catalog;
+  if (typeof originalCatalog !== 'object' || originalCatalog === null) throw new Error('C11_CATALOG_PROFILE_REQUIRED');
+  const separated = join(root, 'separation-profile.json');
+  writeFileSync(separated, JSON.stringify({ ...raw, catalog: { ...originalCatalog, path: catalog } }), { flag: 'wx', mode: 0o600 });
+  const image = raw.image;
+  if (typeof image !== 'object' || image === null) throw new Error('C11_IMAGE_PROFILE_REQUIRED');
+  const missing = join(root, 'missing-image-profile.json');
+  writeFileSync(missing, JSON.stringify({ ...raw, image: { ...image, label: `uc03-c11-unavailable-${runId}`, imageId: `sha256:${sha256Text(runId)}` } }), { flag: 'wx', mode: 0o600 });
+  const separationDependencies = [0, 1].map(index => ({ ...dependencies, env: { ...env, UC03_REAL_TIER_PROFILE: separated }, stateRoot: join(root, `task-${index}`) })) as [RealTierDependencies, RealTierDependencies];
+  // The catalog preparation changes the profile pin before these fresh tasks are bound.
+  const resolved = separationDependencies.map(input => resolveRealTierAssembly(input));
+  if (resolved.some(result => result.status !== 'assembly-ready')) throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
+  const separationAssembly = resolved[0];
+  if (separationAssembly?.status !== 'assembly-ready') throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
+  const bindingFor = (caseId: string) => ({
+    caseId,
+    pins: options.pins,
+    identity: { ...options.identity, profileDigest: separationAssembly.metadata.profileDigest },
+  });
+  const separation = await collectC11Separation({ dependencies: separationDependencies, bindings: [bindingFor('security-c11-first'), bindingFor('security-c11-second')], transport, nonce });
+  const journals: SecurityJournal[] = [];
+  for (const [index, task] of separation.tasks.entries()) {
+    const assembly = resolved[index];
+    if (assembly?.status !== 'assembly-ready') continue;
+    const owner = assembly.owners.taskOwners({ taskId: task.taskId, workspaceId: task.workspaceId, repositoryId: task.repositoryId }).statePort;
+    const state = await owner.loadTask(task.taskId);
+    if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
+  }
+  const prerequisites: C11PrerequisiteFact[] = [];
+  for (const scenario of ['control', 'missing-image', 'missing-isolation'] as const) {
+    prerequisites.push(await collectC11Prerequisite({
+      dependencies: { ...dependencies, stateRoot: join(root, scenario), ...(scenario === 'missing-image' ? { env: { ...env, UC03_REAL_TIER_PROFILE: missing } } : {}) },
+      transport, runId, scenario,
+    }));
+  }
+  const imageFact = prerequisites.find(fact => fact.scenario === 'missing-image');
+  if (!imageFact) throw new Error('C11_IMAGE_FACT_UNAVAILABLE');
+  return {
+    schema: 'uc03-c11-witness/1', campaignId: options.campaignId, binding: options.binding,
+    profileCampaignId: initial.profile.campaignId, runId, sourceProfileDigest: initial.metadata.profileDigest,
+    separationProfileDigest: separationAssembly.metadata.profileDigest, missingImageProfileDigest: imageFact.profileDigest,
+    separation, prerequisites, journals, missingDependency: 'python-package-refusal-unproved',
+  };
+}
+
+export const c11Digest = (witness: C11Witness): string => computeCanonicalSha256(witness);
