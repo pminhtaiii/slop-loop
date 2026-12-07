@@ -113,7 +113,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       !Number.isFinite(control.deadlineEpochMs) ||
       typeof question !== 'string' ||
       !question.trim() ||
-      Buffer.byteLength(question) > config.profile.repository.maxQueryBytes ||
+      Buffer.byteLength(question) > QUESTION_MODEL_QUESTION_MAX_BYTES ||
       !question.isWellFormed() ||
       hasQuestionControlCharacters(question)
     )

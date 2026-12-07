@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
+import { questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 
 export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
@@ -218,6 +219,15 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
 
     if (urlPath.startsWith('/api/')) {
+      const normalizedPath = URL.parse(urlPath, 'http://127.0.0.1')?.pathname;
+      if (normalizedPath === '/api/uc02' || normalizedPath?.startsWith('/api/uc02/')) {
+        const address = server.address();
+        const refusal = questionProxyRefusal(req, address && typeof address === 'object' ? address.port : 0);
+        if (refusal) {
+          sendJsonError(res, refusal.status, refusal.code, 'UC-02 request policy refused.');
+          return;
+        }
+      }
       if (resolvedTarget === 'standalone') {
         sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
         return;

@@ -48,9 +48,11 @@ export interface QuestionIndexOptions {
   /** Independent host refresh budget; query accounting belongs to the caller. */
   readonly budget: QuestionBudgetLedger;
   /** Checks the real admitted lease and current workspace/policy; metadata alone cannot grant authority. */
-  readonly authorize: (snapshot: SourceSnapshotV1) => Promise<boolean>;
+  readonly authorize: (snapshot: SourceSnapshotV1, control: QuestionRepositoryOperationControl) => Promise<boolean>;
 }
 export interface QuestionIndex {
+  /** Bounded owner-authorized metadata discovery before CAS synchronization; it grants no serving authority. */
+  inspectCurrent?(snapshot: SourceSnapshotV1, control: QuestionRepositoryOperationControl): Promise<{ readonly status: 'ok'; readonly generationId: string | null } | QuestionIndexFailure>;
   /** A caller-known operationId permits authorized reconciliation after a lost commit reply.
    * Receipts are retained only for the current head; a superseded operation is stale. */
   synchronize(

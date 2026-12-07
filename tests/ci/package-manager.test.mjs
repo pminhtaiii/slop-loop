@@ -74,7 +74,7 @@ test('npm run lint and npm test are refused with the required manager before scr
 });
 
 test('pnpm can install with the package manager requirement', () => {
-  const result = runManager('pnpm', 'install --dry-run --lockfile=false --ignore-scripts --offline');
+  const result = runManager('pnpm', 'install --lockfile=false --ignore-scripts --offline');
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
 });

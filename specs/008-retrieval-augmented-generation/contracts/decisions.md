@@ -1,5 +1,30 @@
 # Scope and authorization decisions
 
+## 2026-12-07 — Scoped commit and push authorization
+
+The user explicitly stated "Tôi cho phép commit / push" while continuing this implementation. This supersedes the earlier commit/push restriction for approved UC-02 work on `feat/rag-runtime-integration` after applicable verification/review gates. It does not authorize opening PRs, merging protected branches, live LLM calls, quality evaluation or changing Q1–Q14/locked retrieval criteria. Preserve paired-publication policy where applicable; never infer PR or merge authority from this scoped authorization. Earlier restrictions below record the authority in force at those historical checkpoints.
+
+### 2026-12-06 — Q10 Frontend amendment during implementation
+
+The user relayed and explicitly adopted the Frontend owner's correction: base path `/api/uc02` replaces `/api/v1/questions` for shared-proxy compatibility; every POST must validate allowed Origin and JSON Content-Type, refusing cross-origin/missing-origin and `text/plain` before effects. Use existing UC-04/UC-06 protection patterns where present. Implement P1 Ask Codebase endpoints (capabilities, create session/task, turns, poll), then P2 compact/close/cancel, then all P3 list/view/rebind/switch endpoints. Ordering does not reduce scope. Ask/follow-up still return 202 + operationId only after durable receipt storage; GET operation never retriggers retrieval or LLM. Synchronize contracts, source, tests and Frontend guide. All other Q1–Q14 decisions and no-commit/no-publish/live restrictions remain unchanged. Targeted planning delta review applies to the amended HTTP contract/T033, not a restart of already-approved independent implementation.
+
+## 2026-12-06 — Runtime integration, durable sessions, HTTP and shared evaluation release
+
+Authority: the user's request for `feat/rag-runtime-integration`, explicit agreement to Q1–Q8, Q9–Q14 and the evaluation-track explanation, followed by "Bắt đầu thực hiện tiếp công việc đi." This releases design amendments/reviews and T027–T035, then T017/T018, at source/controlled-test tier. Preserve all prior decisions, measurements, inventories, judging criteria and task IDs. Create the requested local branch from fetched development; the inspected base advanced from `4f41521e` to `8be375ba` through UC-03 security tests only.
+
+Approved decisions:
+
+- Q1/Q4/Q5: additive UC-04-owned versioned question persistence using current filesystem/lock primitives, with durable identities/context/budget/reservations/results; restore for inspection and require explicit continuation; source references require current-run re-admission.
+- Q2/Q9: support dirty/untracked source only with stable owner-guaranteed acquisition. Cooperative locks do not freeze external editors. Missing immutable admission fails closed with no copy/hash workaround or automatic retry.
+- Q3: question-specific Anthropic-compatible provider adapter, reusing protocol helpers without repair state; exact-provider/host-certified counting and explicit pricing. Only controlled transport calls are authorized; actual endpoint/model/pricing/certification admission remains G-LIVE.
+- Product configuration: large is the official product default based on existing large limits; keep all `QUESTION_FIXTURE_PROFILES`, other profiles and Mục 5 locked retrieval behavior unchanged. No retrieval tuning, model/hyperparameter/dataset/gold/criterion changes or unconditional five-dataset re-experiment.
+- Q6/Q7/Q10: loopback/same-origin HTTP using built-ins, auth on all reads/writes, 202 + durable operation polling, registered repo/profile IDs, approved routes in `http-api.md`, 512 KiB wire body and independent 65,536-byte question admission while literal search remains 256 bytes.
+- Q11/Q12/Q13: durable idempotency lookup before version admission; original receipt on exact retry; explicit new task/switch alone creates allowance; write-ahead reservations, conservative unknown elapsed/usage, no provider replay, host-only bound authoritative reconciliation.
+- Q14: no automatic TTL or HTTP deletion; finite mandatory storage quotas, host cleanup preserving unresolved accounting and replay protection. Sanitized necessary conversation/results plus source refs only; source bytes remain protected under source owner.
+- Q8 and follow-up agreement: integrate original 36 behavior cases, separate new runtime/HTTP/recovery inventory, executable registrations for five current retrieval suites plus legacy V1, existing profile comparisons and future live/held-out report paths. Default controlled run selects behavior + integration; benchmarks/comparison are explicit. Reuse graders and preserve pending/not-run, denominators, usage and tiers; live/quality remains not-run. See `shared-evaluation.md`.
+
+The user explicitly forbids commit, push, opening PRs and merge until separately approved, overriding standing contributor publication authority. Use immutable uncommitted snapshots for independent planning/merger/review; keep local source/test acceptance distinct from published linked-PR completion. This release adds no target execution/mutation authority and no live LLM or live semantic-judge call. G-PLAN requires current independent reviews; earlier reviews do not certify this amendment.
+
 ## 2026-12-04 — Locked UC-02 default retrieval configuration (Mục 5)
 
 Following the un-tuned one-shot Step 6 evaluation on the independent Golden Dataset `uc02-retrieval-golden-v2` (`0.9688` Macro Recall@5 on `multilingual-e5-small` vs `0.8750` on `multilingual-e5-base`, `4/4` unanswerable, `refreshVerified: true`), the user officially approved locking the default UC-02 retrieval pipeline (`Mục 5`) at `source/controlled-test tier` with zero further tuning on Golden Dataset v2:

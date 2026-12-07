@@ -2,7 +2,7 @@
 
 ## Entry and ownership
 
-Internal library only; no UI/CLI/service selected. Host `openSession`, `submitQuestion`, `continueTask`, `startTask`, `switchRepository`, `compactSession`, `cancelTask`, `closeSession` use validated inputs. Model cannot invoke lifecycle/configuration methods. One in-flight turn per session; concurrent submission returns busy without effects. Runtime contracts/validators live in `src/contracts/questions/`; model, graph, budget, session, evidence and presentation implementations in `src/questions/`.
+Initial delivery was an internal library. The 2026-12-06 amendment adds the [host](runtime-integration.md), [durable sessions](durable-sessions.md) and [HTTP API](http-api.md) while retaining the existing library surface. Host `openSession`, `submitQuestion`, `continueTask`, `startTask`, `switchRepository`, `compactSession`, `cancelTask`, `closeSession` use validated inputs. Model cannot invoke lifecycle/configuration methods. One in-flight turn per session; concurrent submission returns busy without effects. Runtime contracts/validators live in `src/contracts/questions/`; model, graph, budget, session, evidence and presentation implementations in `src/questions/`.
 
 Question identity: `{sessionId, taskId, runId, questionId, binding, configDigest}`. `submitQuestion` creates an explicitly new task; `continueTask` references the exact current task and pending clarification/turn ID when applicable. Clarification answers are user data, not authorization. An unqualified follow-up referring to multiple prior tasks requests clarification. Task/run IDs never derive authority from model text.
 
@@ -46,7 +46,7 @@ Render validated citations from canonical host path and inclusive coordinates as
 
 After stale-repository, user/host must explicitly rebind a new run to the current revision, clear source registry for active use and retain task ledger. No automatic restart. A follow-up on answered work continues same task unless user explicitly starts a distinct task. Repository switch cancels/settles active work first, opens a new task with fresh binding and excludes old source excerpts/claims from active model context. Safe prior user intent can remain labeled by task/repo; cross-repo comparative analysis is outside v1.
 
-Product sessions are in-memory and expire on host close/restart. Reconstructed model text cannot resume accounting or evidence. Compaction projects bounded intent, constraints, unresolved clarification and source references; authoritative ledger/evidence/identities stay outside summary. If conversation cannot fit without losing unresolved intent, ask a bounded clarification rather than guessing. Owner/accounting errors block, never grant authority.
+The original library sessions are in-memory and expire on host close/restart. The amended durable product host restores validated owner records under [durable-sessions.md](durable-sessions.md); serialized library snapshots or reconstructed model text cannot resume accounting or evidence. Compaction projects bounded intent, constraints, unresolved clarification and source references; authoritative ledger/evidence/identities stay outside summary. If conversation cannot fit without losing unresolved intent, ask a bounded clarification rather than guessing. Owner/accounting errors block, never grant authority.
 
 ## Required checks
 

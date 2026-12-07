@@ -1,6 +1,7 @@
 /** Validates advisory session metadata and reissues prior source coordinates through the current run's registry. */
 import type { AdmittedSpanV1, QuestionBudgetProfileV1, QuestionClosedOutcomeV1, QuestionIdentityV1, SourceSnapshotV1 } from '../contracts/questions/contracts.ts';
 import { validateRepositoryBinding } from '../contracts/questions/validation.ts';
+import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 import { isCanonicalRelativePath, isRecord, validateDigest, validateId, validateLineRange } from '../contracts/questions/validation/shared.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionEvidenceRegistryV1 } from './evidence.ts';
@@ -72,7 +73,7 @@ export function prepareQuestionContinuation(input: unknown, identity: QuestionId
     !binding.ok ||
     !sameBinding(binding.value, identity.binding) ||
     taskId !== identity.taskId ||
-    !safeSessionText(intent, profile.repository.maxQueryBytes) ||
+    !safeSessionText(intent, QUESTION_MODEL_QUESTION_MAX_BYTES) ||
     !checkedConstraints ||
     (pendingClarification !== null && !safeSessionText(pendingClarification, profile.runtime.maxConversationBytes)) ||
     !Array.isArray(conversation)

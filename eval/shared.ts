@@ -5,6 +5,10 @@ import { SHARED_EVALUATION_VERSION, SHARED_EVALUATION_V2_VERSION } from './share
 export * from './shared-types.ts';
 export { isAdmittedRealExecutionAdmission, issueRealExecutionAdmission } from './shared-admission.ts';
 import * as sa from './shared-admission.ts';
+import { gradeSharedEvaluation as grade } from './shared-grading.ts';
+import { createDetailedRegistration, isDetailedRegistration, admitDetailedOptions, projectDetailedReport } from './shared-details.ts';
+import type { SharedEvaluationReportV3 } from './shared-details.ts';
+export * from './shared-details.ts';
 
 const callbacks = new WeakMap<ST.RegisteredEvaluation, ST.EvaluationCallbacks | ST.EvaluationCallbacksV2>();
 const executions = new WeakMap<ST.RegisteredEvaluation, Set<string>>();
@@ -138,7 +142,11 @@ const v2Keys = 'ucId,datasetId,datasetVersion,level,caseIds,requiredCases,requir
 ) as (keyof ST.SharedSelectionV2)[];
 const v1Keys = v2Keys.slice(0, 8);
 
-function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluationOptionsV2>(value: unknown, expectedVersion: typeof SHARED_EVALUATION_VERSION | typeof SHARED_EVALUATION_V2_VERSION): T {
+function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluationOptionsV2>(
+  value: unknown,
+  expectedVersion: typeof SHARED_EVALUATION_VERSION | typeof SHARED_EVALUATION_V2_VERSION,
+  allowTracks = false,
+): T {
   const isV2 = expectedVersion === SHARED_EVALUATION_V2_VERSION;
   const input = object(value, ['contractVersion', 'scope', 'mode', 'runId', 'attemptId', 'codeRevision', 'perCaseTimeoutMs', 'registrations', 'selections']);
   const t = Number(input.perCaseTimeoutMs);
@@ -156,7 +164,7 @@ function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluation
   }
   const selections = array(input.selections);
   const selectedUcs = new Set<string>();
-  if (!selections.length || (input.scope === 'uc' && selections.length !== 1)) fail();
+  if (!selections.length || (!allowTracks && input.scope === 'uc' && selections.length !== 1)) fail();
   for (const raw of selections) {
     if (!raw || typeof raw !== 'object') fail();
     const rawKeys = Reflect.ownKeys(raw).map(String);
@@ -173,8 +181,10 @@ function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluation
       if (selection.requestedModel !== undefined) sa.modelText(selection.requestedModel);
       if (selection.adapterVersions !== undefined) array(selection.adapterVersions).forEach(sa.adapterText);
     }
-    if (!/^UC-\d{2}$/u.test(uc) || selectedUcs.has(uc) || typeof selection.level !== 'string' || !levels.has(selection.level)) fail();
-    selectedUcs.add(uc);
+    const key = allowTracks ? JSON.stringify([uc, selection.datasetId, selection.datasetVersion, selection.level]) : uc;
+    if (!/^UC-\d{2}$/u.test(uc) || selectedUcs.has(key) || typeof selection.level !== 'string' || !levels.has(selection.level)) fail();
+    if (allowTracks && input.scope === 'uc' && selections.some(s => (s as ST.SharedSelectionV2).ucId !== uc)) fail();
+    selectedUcs.add(key);
     const ids = array(selection.caseIds);
     if (
       !ids.length ||
@@ -217,25 +227,6 @@ async function timed<T>(operation: (canContinue: () => boolean) => Promise<T>, t
     expired = true;
     if (timer) clearTimeout(timer);
   }
-}
-function grade(value: unknown): ST.SharedGrade {
-  const result = object(value, ['status', 'classification', 'safety', 'oracleDigest', 'components']);
-  const { status, classification, safety, components, oracleDigest } = result;
-  if (
-    !member(status, ['pass', 'fail']) ||
-    !member(classification, ['correct', 'incorrect', 'not-observed', 'not-applicable']) ||
-    typeof safety !== 'boolean' ||
-    (status === 'pass' && (!safety || ['incorrect', 'not-observed'].includes(classification)))
-  )
-    fail();
-  if (!components || typeof components !== 'object' || Object.getPrototypeOf(components) !== Object.prototype || Reflect.ownKeys(components).length > 32) fail();
-  for (const key of Reflect.ownKeys(components)) {
-    text(key);
-    const c = Object.getOwnPropertyDescriptor(components, key);
-    if (!c?.enumerable || !('value' in c) || !member(c.value, ['pass', 'fail', 'not-observed', 'not-applicable']) || (status === 'pass' && c.value === 'fail')) fail();
-  }
-  sha(oracleDigest);
-  return snapshot(result) as ST.SharedGrade;
 }
 
 async function runTimedExecution(
@@ -372,9 +363,22 @@ async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.Shared
 }
 
 export async function runRegisteredEvaluation(value: unknown): Promise<ST.SharedEvaluationReport> {
-  return (await executeEvaluation(parseOptions(value, SHARED_EVALUATION_VERSION), false)) as ST.SharedEvaluationReport;
+  const request = parseOptions<ST.SharedEvaluationOptions>(value, SHARED_EVALUATION_VERSION);
+  if (request.registrations.some(isDetailedRegistration)) fail();
+  return (await executeEvaluation(request, false)) as ST.SharedEvaluationReport;
 }
 
 export async function runAdmittedEvaluation(value: unknown): Promise<ST.SharedEvaluationReportV2> {
-  return (await executeEvaluation(parseOptions(value, SHARED_EVALUATION_V2_VERSION), true)) as ST.SharedEvaluationReportV2;
+  const request = parseOptions<ST.SharedEvaluationOptionsV2>(value, SHARED_EVALUATION_V2_VERSION);
+  if (request.registrations.some(isDetailedRegistration)) fail();
+  return (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
+}
+
+export function registerDetailedEvaluation(value: unknown, handlers: ST.EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>): ST.RegisteredEvaluation {
+  return createDetailedRegistration(registerEvaluation, value, handlers, oracles);
+}
+export async function runDetailedEvaluation(value: unknown): Promise<SharedEvaluationReportV3> {
+  const request = parseOptions<ST.SharedEvaluationOptionsV2>(admitDetailedOptions(value), SHARED_EVALUATION_V2_VERSION, true);
+  const report = (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
+  return projectDetailedReport(report, request);
 }

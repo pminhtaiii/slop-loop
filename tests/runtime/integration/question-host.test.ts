@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createControlledQuestionHostFixture } from '../support/questions/host-fixture.ts';
+import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
+import { createQuestionHost } from '../../../src/runtime/question-host.ts';
+import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
+
+function requestFor(f: Awaited<ReturnType<typeof createControlledQuestionHostFixture>>, runId = 'run1'): QuestionSessionRunRequest {
+  const budget = createQuestionBudgetLedger(f.profile, { pricing: f.host.pricing });
+  assert.ok(budget.ok);
+  return {
+    identity: { sessionId: 'session', taskId: 'task', runId, questionId: 'question-' + runId, binding: f.binding, configDigest: f.host.configurationDigest(f.profile) },
+    question: 'Explain recover',
+    profile: f.profile,
+    budget: budget.value,
+    context: { taskId: 'task', binding: f.binding, intent: 'Explain recover', constraints: [], pendingClarification: null, conversation: [] },
+    sourceReferences: [],
+  };
+}
+const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 });
+
+test('product host composes guarded source, persistent retrieval, reranking and actual controlled provider wire into cited answer', async () => {
+  const f = await createControlledQuestionHostFixture();
+  try {
+    const ledger = createQuestionBudgetLedger(f.profile, { pricing: f.host.pricing });
+    assert.ok(ledger.ok);
+    const identity = { sessionId: 'session', taskId: 'task', runId: 'run1', questionId: 'question1', binding: f.binding, configDigest: f.host.configurationDigest(f.profile) };
+    const result = await f.host.run(
+      {
+        identity,
+        question: 'Explain recover',
+        profile: f.profile,
+        budget: ledger.value,
+        context: { taskId: 'task', binding: f.binding, intent: 'Explain recover', constraints: [], pendingClarification: null, conversation: [] },
+        sourceReferences: [],
+      },
+      { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 },
+    );
+    assert.equal(result.result.kind, 'answered', JSON.stringify(result.result));
+    if (result.result.kind === 'answered') assert.ok(result.result.citations.some(row => row.path === 'recovery.py'));
+    assert.equal(f.counts().fetchCalls, 1);
+    assert.ok(f.counts().rerankCalls > 0);
+    assert.equal(ledger.value.snapshot().consumed.modelCalls, 1);
+    assert.equal(ledger.value.snapshot().consumed.indexedChunks, 0);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test('a fresh host reopens the on-disk index with no unchanged corpus embeddings and stable configuration', async () => {
+  const first = await createControlledQuestionHostFixture();
+  try {
+    assert.equal((await first.host.run(requestFor(first), control())).result.kind, 'answered');
+    assert.ok(first.counts().passageEmbeds > 0);
+    const digest = first.host.configurationDigest(first.profile);
+    await first.host.close();
+    const second = await createControlledQuestionHostFixture({ root: first.root });
+    try {
+      assert.equal(second.host.configurationDigest(second.profile), digest);
+      const result = await second.host.run(requestFor(second, 'run2'), control());
+      assert.equal(result.result.kind, 'answered', JSON.stringify(result.result));
+      assert.equal(second.counts().passageEmbeds, 0);
+      assert.equal(second.counts().queryEmbeds, 1);
+    } finally {
+      await second.dispose();
+    }
+  } finally {
+    await first.dispose();
+  }
+});
+
+test('composed provider clarification is structured and source revocation before delivery suppresses claims', async () => {
+  const clarify = await createControlledQuestionHostFixture({
+    decision: () => ({ kind: 'clarify', question: 'Which recovery mechanism?', explanation: 'Two meanings remain.', unresolvedReferents: ['recovery'] }),
+  });
+  try {
+    const result = await clarify.host.run(requestFor(clarify), control());
+    assert.equal(result.result.kind, 'awaiting-clarification');
+    assert.equal(clarify.counts().fetchCalls, 1);
+  } finally {
+    await clarify.dispose();
+  }
+  let revoke: () => void = () => undefined;
+  const changed = await createControlledQuestionHostFixture({ onFetch: () => revoke() });
+  revoke = () => changed.revoke();
+  try {
+    const result = await changed.host.run(requestFor(changed), control());
+    assert.notEqual(result.result.kind, 'answered');
+    assert.equal('claims' in result.result, false);
+    assert.equal(changed.counts().fetchCalls, 1);
+  } finally {
+    await changed.dispose();
+  }
+});
+
+test('invalid host/task admission and a closed host start no provider or embedding activity', async () => {
+  const f = await createControlledQuestionHostFixture();
+  try {
+    await assert.rejects(createQuestionHost({ ...f.hostOptions, indexRoot: f.targetRoot }), /INDEX_LOCATION_INVALID/u);
+    await assert.rejects(
+      createQuestionHost({ ...f.hostOptions, provider: { ...f.provider, pricing: { inputMicrosPerMillionTokens: Number.NaN, outputMicrosPerMillionTokens: 0 } } }),
+      /PROVIDER_INVALID/u,
+    );
+    const { embedding, reranker, ...artifactOptions } = f.hostOptions;
+    assert.ok(embedding && reranker);
+    await assert.rejects(
+      createQuestionHost({ ...artifactOptions, artifacts: { embedding: { directory: f.targetRoot, digest: '0'.repeat(64) }, reranker: { directory: f.targetRoot, digest: '0'.repeat(64) } } }),
+      /MODEL_LOCATION_INVALID/u,
+    );
+    const request = requestFor(f);
+    const wrongLedger = createQuestionBudgetLedger(f.profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
+    assert.ok(wrongLedger.ok);
+    assert.equal((await f.host.run({ ...request, budget: wrongLedger.value }, control())).result.kind, 'failed');
+    assert.equal((await f.host.run({ ...request, identity: { ...request.identity, configDigest: 'sha256:' + 'f'.repeat(64) } }, control())).result.kind, 'failed');
+    await f.host.close();
+    assert.equal((await f.host.run(request, control())).result.kind, 'blocked');
+    assert.equal(f.counts().fetchCalls, 0);
+    assert.equal(f.counts().passageEmbeds, 0);
+    assert.equal(f.counts().released, 1);
+  } finally {
+    await f.dispose();
+  }
+});

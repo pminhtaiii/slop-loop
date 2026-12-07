@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import type { QuestionBudgetAccountingReceiptV1 } from '../../../src/questions/budget.ts';
+import { captureQuestionBudget, reconcileQuestionBudget, type QuestionBudgetCheckpoint } from '../../../src/questions/budget-recovery.ts';
 
 const validRuntime = {
   maxToolCalls: 5,
@@ -43,6 +44,95 @@ const validRetrieval = {
   maxIndexDeadlineMs: 1_000,
   maxRetrievalDeadlineMs: 500,
 } as const;
+
+test('durable ledger persists reservation before adapter effects and restores charges without replay or replenishment', async () => {
+  const records: QuestionBudgetCheckpoint[] = [];
+  const pricing = { inputMicrosPerMillionTokens: 100, outputMicrosPerMillionTokens: 200 };
+  const made = createQuestionBudgetLedger(validProfile(), {
+    pricing,
+    now: () => 10,
+    durability: {
+      persist: async record => {
+        records.push(record);
+      },
+    },
+  });
+  assert.ok(made.ok);
+  const call = made.value.reserveModelCall(100);
+  assert.ok(call.ok);
+  await call.value.execute(
+    async () => {
+      assert.equal(records.at(-1)?.reservations.at(-1)?.status, 'running');
+      return { inputTokens: 80, outputTokens: 12 };
+    },
+    usage => ({ kind: 'model-usage', usage: { status: 'complete', ...usage } }),
+  );
+  const saved = captureQuestionBudget(made.value);
+  assert.ok(saved);
+  assert.equal(saved.consumed.billableTokens, 92);
+  const restored = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 1000000, durability: { restore: saved, persist: async () => undefined } });
+  assert.ok(restored.ok);
+  assert.deepEqual(restored.value.snapshot().consumed, made.value.snapshot().consumed);
+  assert.equal(restored.value.snapshot().consumed.modelCalls, 1);
+  const next = restored.value.reserveModelCall(100);
+  assert.ok(next.ok);
+  assert.notEqual(next.value.id, call.value.id);
+  next.value.releaseBeforeDispatch();
+});
+
+test('durable uncertain dispatch keeps its exact reservation after restore and only bound owner reconciliation settles it once', async () => {
+  let running: QuestionBudgetCheckpoint | undefined;
+  const pricing = { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 };
+  const made = createQuestionBudgetLedger(validProfile(), {
+    pricing,
+    now: () => 10,
+    durability: {
+      persist: async record => {
+        running = record;
+      },
+    },
+  });
+  assert.ok(made.ok);
+  const call = made.value.reserveModelCall(100);
+  assert.ok(call.ok);
+  await assert.rejects(
+    call.value.execute(
+      async () => {
+        throw new Error('controlled disconnect');
+      },
+      () => ({ kind: 'model-usage', usage: { status: 'unknown', reasonCode: 'timeout' } }),
+    ),
+  );
+  assert.ok(running);
+  const restored = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 1000000, durability: { restore: running, persist: async () => undefined } });
+  assert.ok(restored.ok);
+  assert.equal(restored.value.snapshot().status, 'blocked');
+  assert.equal(restored.value.reserveModelCall(100).ok, false);
+  assert.equal(restored.value.snapshot().reserved.billableTokens, 600);
+  const receipt = { kind: 'model-usage', usage: { status: 'complete', inputTokens: 90, outputTokens: 10 } } as const;
+  assert.equal((await reconcileQuestionBudget(restored.value, call.value.id, receipt, 50)).ok, true);
+  assert.equal(restored.value.snapshot().consumed.billableTokens, 100);
+  assert.equal((await reconcileQuestionBudget(restored.value, call.value.id, receipt, 50)).ok, true);
+  assert.equal(restored.value.snapshot().consumed.billableTokens, 100);
+  assert.equal((await reconcileQuestionBudget(restored.value, call.value.id, { ...receipt, usage: { ...receipt.usage, outputTokens: 11 } }, 50)).ok, false);
+});
+
+test('durable checkpoints use integer conservative active-time bounds with a fractional monotonic clock', async () => {
+  let tick = 10;
+  const made = createQuestionBudgetLedger(validProfile(), { pricing, now: () => tick, durability: { persist: async () => undefined } });
+  assert.ok(made.ok);
+  const call = made.value.reserveModelCall(100);
+  assert.ok(call.ok);
+  tick = 11.5;
+  await call.value.execute(
+    async () => null,
+    () => ({ kind: 'model-usage', usage: { status: 'complete', inputTokens: 80, outputTokens: 12 } }),
+  );
+  const saved = captureQuestionBudget(made.value);
+  assert.ok(saved);
+  assert.ok(saved.reservations.every(row => Number.isSafeInteger(row.maxElapsedMs)));
+  assert.ok(createQuestionBudgetLedger(validProfile(), { pricing, durability: { restore: saved, persist: async () => undefined } }).ok);
+});
 
 function validProfile(runtimeOverrides: Partial<Record<keyof typeof validRuntime, number>> = {}, retrievalOverrides: Partial<Record<keyof typeof validRetrieval, number>> = {}) {
   return {

@@ -48,7 +48,7 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
     if (closed || revoked) return unavailable();
     if (control.signal.aborted) return failure('cancelled', 'cancelled');
     if (Date.now() >= control.deadlineEpochMs) return failure('exhausted', 'deadline');
-    const authorized = await waitForIndexControl(options.authorize(snapshot), control);
+    const authorized = await waitForIndexControl(options.authorize(snapshot, control), control);
     if (closed || revoked) return unavailable();
     if (control.signal.aborted) return failure('cancelled', 'cancelled');
     if (Date.now() >= control.deadlineEpochMs) return failure('exhausted', 'deadline');
@@ -151,6 +151,14 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
   });
   const synchronize = refresh.synchronize;
   return Object.freeze({
+    async inspectCurrent(snapshot: SourceSnapshotV1, control: QuestionRepositoryOperationControl) {
+      const denied = await guard(snapshot, control);
+      if (denied) return denied;
+      const result = await rpc({ kind: 'current' }, control);
+      if (result.status !== 'ok') return result;
+      if (result.generation && !validateQuestionIndexGeneration(result.generation).ok) return unavailable();
+      return { status: 'ok' as const, generationId: result.generation?.generationId ?? null };
+    },
     synchronize,
     read,
     searchLexical,

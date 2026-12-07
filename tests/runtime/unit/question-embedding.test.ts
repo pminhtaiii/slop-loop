@@ -5,6 +5,33 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createControlledQuestionEmbedding, loadLocalQuestionEmbedding } from '../../../src/questions/embedding.ts';
 
+test('embedding release is idempotent and rejects new or late inference results without changing model parameters', async () => {
+  let calls = 0,
+    releases = 0;
+  const pending = Promise.withResolvers<readonly number[]>();
+  const embedding = createControlledQuestionEmbedding(
+    { id: 'fixture-release/1', dimension: 2, maxTokens: 4 },
+    () => [1],
+    async () => {
+      calls++;
+      return pending.promise;
+    },
+    () => {
+      releases++;
+    },
+  );
+  const first = embedding.embed({ kind: 'query', text: 'help' });
+  assert.equal(calls, 1);
+  await embedding.release?.();
+  await embedding.release?.();
+  pending.resolve([1, 0]);
+  assert.deepEqual(await first, { status: 'unavailable' });
+  assert.deepEqual(embedding.count({ kind: 'query', text: 'help' }), { status: 'unavailable' });
+  assert.deepEqual(await embedding.embed({ kind: 'query', text: 'help' }), { status: 'unavailable' });
+  assert.equal(calls, 1);
+  assert.equal(releases, 1);
+});
+
 test('counts prefix, body and special tokens before dispatch and normalizes output', async () => {
   const serialized: string[] = [];
   let calls = 0;

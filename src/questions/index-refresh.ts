@@ -96,6 +96,7 @@ export function createIndexRefresh(
       async context => {
         const bounded = {
           ...control,
+          work: tracked.meter,
           signal: AbortSignal.any([control.signal, context.signal]),
           deadlineEpochMs: Math.floor(Math.min(control.deadlineEpochMs, Date.now() + context.remainingMs, Date.now() + limits.maxIndexDeadlineMs)),
         };
