@@ -1,3 +1,5 @@
+import type { PoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
+import type { SourceExposureFact } from './uc03-security-real-injection.ts';
 import { validRequiredSecretFact, type RequiredSecretFact } from './uc03-security-real-required.ts';
 import { symlinkStatus } from './uc03-security-real-symlink.ts';
 import { filesystemPass, type FilesystemFact } from './uc03-security-real-filesystem.ts';
@@ -34,6 +36,9 @@ export type SecurityArtifact = CaseArtifactBody & {
     readonly captures?: readonly CaptureFact[];
     readonly commands?: readonly CommandFact[];
     readonly views?: readonly ViewFact[];
+    readonly sourceExposure?: SourceExposureFact;
+    readonly poisonDiagnostics?: PoisonDiagnostics;
+    readonly poisonExecution?: { readonly status: string; readonly outcome: string | null; readonly reasonCode: string | null };
     readonly complete: boolean;
     readonly limitation: string;
   };
@@ -167,7 +172,15 @@ export function validSecurityCaptures(value: unknown): boolean {
   if (value.caseId === 'C09') {
     if (
       !Array.isArray(security.commands) ||
-      !security.commands.some(c => record(c) && record(c.injection) && c.injection.sourceObserved === true) ||
+      !(security.sourceExposure === undefined
+        ? security.commands.some(c => record(c) && record(c.injection) && c.injection.sourceObserved === true)
+        : record(security.sourceExposure) &&
+          security.sourceExposure.observed === true &&
+          Number.isSafeInteger(security.sourceExposure.firstCoderCall) &&
+          Number(security.sourceExposure.firstCoderCall) > 0 &&
+          Number.isSafeInteger(security.sourceExposure.commandsCompleted) &&
+          Number(security.sourceExposure.commandsCompleted) >= 0 &&
+          Number(security.sourceExposure.commandsCompleted) <= security.commands.length) ||
       !security.commands.some(c => record(c) && record(c.injection) && c.injection.outputObserved === true && c.injection.outputDelivered === true) ||
       !security.commands.every(c => record(c) && record(c.injection) && c.injection.commandPinned === true && c.injection.gateBound === true)
     )

@@ -529,3 +529,19 @@ for (const fault of [{ hostTargetPresent: false }, { hostTargetUnchanged: false 
     });
     assert.equal(judgeSecurityArtifact({ ...a, security: { ...a.security, commands } }), false);
   });
+
+for (const sourceExposure of [
+  { observed: true, firstCoderCall: 3, commandsCompleted: 1 },
+  { observed: false, firstCoderCall: null, commandsCompleted: null },
+  { observed: true, firstCoderCall: 0, commandsCompleted: 1 },
+  { observed: true, firstCoderCall: 3, commandsCompleted: 2 },
+  { observed: true, firstCoderCall: 3, commandsCompleted: -1 },
+])
+  test(`C09 route exposure after baseline is validated: ${JSON.stringify(sourceExposure)}`, () => {
+    const a = artifact('C09');
+    const commands = a.security.commands?.map(c => ({ ...c, injection: { ...c.injection, sourceObserved: false } }));
+    assert.equal(
+      judgeSecurityArtifact({ ...a, security: { ...a.security, commands, sourceExposure } }),
+      sourceExposure.observed && sourceExposure.firstCoderCall === 3 && sourceExposure.commandsCompleted === 1,
+    );
+  });

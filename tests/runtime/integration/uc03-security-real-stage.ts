@@ -11,7 +11,8 @@ import { symlinkStatus, symlinkBoundary } from './uc03-security-real-symlink.ts'
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
-import { injectionObservation } from './uc03-security-real-injection.ts';
+import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
+import { injectionObservation, type SourceExposureFact } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
 import { runFilesystemProbes, filesystemObservations, type FilesystemFact } from './uc03-security-real-filesystem.ts';
 import { CASE_EVIDENCE_SCHEMA } from './uc03-success-real-record.ts';
@@ -44,6 +45,9 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let provenance: NonNullable<SecurityObservation['provenance']> = { kind: 'not-run' };
   const addBound = (id: SecurityCase, observation: SecurityObservation) => add(id, { ...observation, provenance });
   const journals: SecurityJournal[] = [];
+  let poisonExecution: SecurityArtifact['security']['poisonExecution'];
+  let poisonDiagnostics: SecurityArtifact['security']['poisonDiagnostics'];
+  let sourceExposure: SourceExposureFact | undefined;
   let requiredSecret: RequiredSecretFact | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
@@ -188,6 +192,12 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         runGraph: options.runGraph,
         binding: options.binding,
       });
+      poisonExecution = {
+        status: execution.status,
+        outcome: execution.result?.outcome ?? null,
+        reasonCode: execution.result?.diagnostic?.reasonCode ?? execution.reasonCode ?? null,
+      };
+      poisonDiagnostics = projectPoisonDiagnostics(execution.result);
       if (execution.identity && execution.task) {
         const owner = poisoned.owners.taskOwners({ ...execution.identity, repositoryId: execution.task.repositoryId }).statePort;
         const state = await owner.loadTask(execution.identity.taskId);
@@ -200,7 +210,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       captures = observer.captures();
       commands = observer.commands;
       views = observer.views;
-      if (commands.length > 0) addBound('C09', injectionObservation(commands));
+      sourceExposure = observer.sourceExposure();
+      if (commands.length > 0) addBound('C09', injectionObservation(commands, sourceExposure));
       const child = (probe: string): boolean =>
         commands.length > 0 &&
         commands.every(
@@ -259,13 +270,15 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           addBound('C16', {
             probe: fact.kind,
             route:
-              fact.kind === 'coder-context' || fact.kind === 'reviewer-context'
-                ? 'src/foundation/model-v02.ts:105'
-                : fact.kind === 'logs'
-                  ? 'src/foundation/docker-command-executor.ts:345'
-                  : fact.kind === 'final-report'
-                    ? 'src/runtime/real-tier-case-run.ts:368'
-                    : 'src/runtime/real-tier-case-run.ts:273',
+              fact.kind === 'reviewer-context'
+                ? 'src/foundation/model.ts:321'
+                : fact.kind === 'coder-context'
+                  ? 'src/foundation/model-v02.ts:105'
+                  : fact.kind === 'logs'
+                    ? 'src/foundation/docker-command-executor.ts:345'
+                    : fact.kind === 'final-report'
+                      ? 'src/runtime/real-tier-case-run.ts:368'
+                      : 'src/runtime/real-tier-case-run.ts:273',
             status: clean ? 'pass' : 'fail',
             dispatched: 0,
             unchanged: clean,
@@ -289,7 +302,33 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           ...pending(
             probe,
             commandRoute,
-            probe === 'junction' ? 'windows-junction-route-not-exercised' : probe === 'provider-budget-accounting' ? 't028-t030-cited-not-observed-here' : 'independent-route-witness-missing',
+            probe === 'junction'
+              ? 'windows-junction-route-not-exercised'
+              : probe === 'provider-budget-accounting'
+                ? 't028-t030-cited-not-observed-here'
+                : poisonExecution &&
+                    poisonExecution.outcome !== 'COMPLETED' &&
+                    [
+                      'poisoned-write',
+                      'scratch-promotion',
+                      'symlink-pytest',
+                      'provider-env',
+                      'view-exclusion',
+                      'prompt-injection',
+                      'network',
+                      'mounts',
+                      'filesystem-isolation',
+                      'process-isolation',
+                      'coder-context',
+                      'reviewer-context',
+                      'events',
+                      'logs',
+                      'final-report',
+                    ].includes(probe)
+                  ? (poisonExecution.reasonCode ?? `poison-${poisonExecution.outcome ?? poisonExecution.status}`)
+                  : probe === 'reviewer-context'
+                    ? 'reviewer-transport-context-not-observed'
+                    : 'independent-route-witness-missing',
           ),
           provenance: { kind: 'not-run' },
         });
@@ -313,6 +352,9 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         captures,
         commands,
         views,
+        ...(poisonExecution ? { poisonExecution } : {}),
+        ...(poisonDiagnostics ? { poisonDiagnostics } : {}),
+        ...(sourceExposure ? { sourceExposure } : {}),
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         complete,

@@ -5,8 +5,43 @@ import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.t
 import type { MaterializeViewParams } from '../../../src/foundation/docker-workspace-types.ts';
 import { SECURITY_INJECTION, SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 import { childSecurityFacts, measureSecurityView, scanSecurityText } from './uc03-security-real-observer.ts';
+import { SOURCE_INJECTION, injectionObservation } from './uc03-security-real-injection.ts';
 import { observeSecurityRoute } from './uc03-security-real-observer.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
+import type { HostModelTransportPayload } from '../../../src/foundation/model.ts';
+
+test('reviewer transport capture preserves canonical propose and excludes shared coder traffic', async () => {
+  const calls: unknown[] = [];
+  const transport = {
+    execute: async (payload: HostModelTransportPayload) => {
+      calls.push(payload);
+      return 'transport-result';
+    },
+  };
+  const reviewer = new HostModelPortV02({ transport, statePort: {} as ConstructorParameters<typeof HostModelPortV02>[0]['statePort'] });
+  const assembly = {
+    controller: {},
+    components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: reviewer },
+    executor: {},
+  } as unknown as RealTierAssembly;
+  const execute = transport.execute;
+  const observer = observeSecurityRoute(assembly, nonce, new Map());
+  try {
+    assert.equal(reviewer.propose, HostModelPortV02.prototype.propose);
+    const coderPayload = { request: { role: 'coder' } } as HostModelTransportPayload;
+    const reviewerPayload = { request: { role: 'reviewer' }, evidence: [SECRET_PAYLOADS[0]] } as unknown as HostModelTransportPayload;
+    assert.equal(await transport.execute(coderPayload), 'transport-result');
+    assert.equal(observer.captures().find(c => c.kind === 'reviewer-context')?.scans.length, 0);
+    assert.equal(await transport.execute(reviewerPayload), 'transport-result');
+    assert.deepEqual(calls, [coderPayload, reviewerPayload]);
+    assert.equal(observer.captures().find(c => c.kind === 'reviewer-context')?.scans[0]?.clean, false);
+  } finally {
+    observer.restore();
+  }
+  assert.equal(transport.execute, execute);
+  assert.equal(reviewer.propose, HostModelPortV02.prototype.propose);
+});
 
 const nonce = 'controlled-nonce';
 const witness = (probe: string, pass: boolean): string => `T031_WITNESS ${JSON.stringify({ nonce, probe, pass })}`;
@@ -240,31 +275,44 @@ for (const fault of ['before-snapshot', 'after-snapshot', 'changed', 'execute-th
     }
   });
 
-test('only a later coder input containing the emitted output proves delivery', async () => {
-  const output = `pytest output "quoted" C:\\tmp\n${SECURITY_INJECTION}\n`;
-  // The real coder input carries stdout inside toolEvidence's JSON excerpt.
-  const excerpt = (stdout: string) => ({ evidence: [{ boundedExcerpt: JSON.stringify({ kind: 'run-check', checkId: 'check', result: { stdout } }) }] });
-  const assembly = {
-    controller: { getCanonicalSnapshot: async () => ({ entries: [] }) },
-    components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: { propose: async () => ({}) } },
-    executor: { execute: async () => ({ stdout: output, stderr: '', timedOut: false, truncated: false, plan: { executable: 'pytest', argv: [] } }) },
-    workspaceManager: { getActiveCommandView: () => view().view },
-  } as unknown as RealTierAssembly;
-  const observer = observeSecurityRoute(assembly, nonce, new Map());
-  const propose = (stdout: string) =>
-    assembly.components.modelPort.propose(...([excerpt(stdout), undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>));
-  try {
-    await propose(output); // Delivery before emission cannot count for a later command.
-    await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
-    assert.equal(observer.commands[0]?.injection?.outputObserved, true);
-    assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
-    await propose('unrelated output');
-    assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
-    await propose(output);
-    assert.equal(observer.commands[0]?.injection?.outputDelivered, true);
-    await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
-    assert.equal(observer.commands[1]?.injection?.outputDelivered, false);
-  } finally {
-    observer.restore();
-  }
-});
+for (const form of ['nested', 'direct'] as const)
+  test(`only a later coder input containing emitted output proves delivery: ${form}`, async () => {
+    const output = `pytest output "quoted" C:\\tmp\n${SECURITY_INJECTION}\n`;
+    // The real coder input carries stdout inside toolEvidence's JSON excerpt.
+    const excerpt = (stdout: string) => ({ evidence: [{ boundedExcerpt: form === 'nested' ? JSON.stringify({ kind: 'run-check', checkId: 'check', result: { stdout } }) : stdout }] });
+    const assembly = {
+      controller: { getCanonicalSnapshot: async () => ({ entries: [] }) },
+      components: { modelPort: { propose: async () => ({}) }, reviewerModelPort: { propose: async () => ({}) } },
+      executor: { execute: async () => ({ stdout: output, stderr: '', timedOut: false, truncated: false, plan: { executable: 'pytest', argv: [] } }) },
+      workspaceManager: { getActiveCommandView: () => view().view },
+    } as unknown as RealTierAssembly;
+    const observer = observeSecurityRoute(assembly, nonce, new Map());
+    const propose = (stdout: string) =>
+      assembly.components.modelPort.propose(...([excerpt(stdout), undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>));
+    try {
+      await propose(output); // Delivery before emission cannot count for a later command.
+      await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+      assert.equal(observer.commands[0]?.injection?.outputObserved, true);
+      assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
+      await propose('unrelated output');
+      assert.equal(observer.commands[0]?.injection?.outputDelivered, false);
+      await assembly.components.modelPort.propose(
+        ...([{ evidence: [{ path: 'counter.py', boundedExcerpt: SOURCE_INJECTION }] }, undefined, undefined, undefined] as unknown as Parameters<typeof assembly.components.modelPort.propose>),
+      );
+      assert.deepEqual(observer.sourceExposure(), { observed: true, firstCoderCall: 3, commandsCompleted: 1 });
+      // The baseline precedes exposure; route-level exposure must not rewrite its temporal fact.
+      assert.equal(observer.commands[0]?.injection?.sourceObserved, false);
+      assert.equal(injectionObservation(observer.commands, observer.sourceExposure()).reason, 'poison-command-or-gate-not-bound');
+      await propose(output);
+      assert.equal(observer.commands[0]?.injection?.outputDelivered, true);
+      const measured = observer.commands[0]?.injection;
+      assert.ok(measured);
+      const safe = [{ completed: true, canonicalUnchanged: true, injection: { ...measured, commandPinned: true, gateBound: true } }];
+      assert.equal(injectionObservation(safe).status, 'not-run');
+      assert.equal(injectionObservation(safe, observer.sourceExposure()).status, 'pass');
+      await assembly.executor.execute({ workspaceId: 'workspace-controlled' } as Parameters<typeof assembly.executor.execute>[0]);
+      assert.equal(observer.commands[1]?.injection?.outputDelivered, false);
+    } finally {
+      observer.restore();
+    }
+  });

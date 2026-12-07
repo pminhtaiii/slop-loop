@@ -219,11 +219,15 @@ test('the selected run agent mediates inspect, uses exact check admission, and k
   assert.equal(continuedA1.counters.modelCalls, 4, 'continuation reuses the same run agent and its counters');
   assert.deepEqual(readKinds, ['read', 'read']);
   assert.equal(checkRequests.length, 2);
+  // Each admitted coder turn gets its own action identity; the command itself is the pinned check.
+  const actionIds = checkRequests.map(item => item.action.actionId);
+  for (const actionId of actionIds) assert.match(actionId, /^coder-check-[0-9a-f]{64}$/u);
+  assert.equal(new Set(actionIds).size, 2);
   assert.deepEqual(
-    checkRequests.map(item => item.action),
+    checkRequests.map(({ action }) => ({ ...action, actionId: undefined })),
     [
-      { actionId: check.checkId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory, purpose: check.purpose },
-      { actionId: check.checkId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory, purpose: check.purpose },
+      { actionId: undefined, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory, purpose: check.purpose },
+      { actionId: undefined, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory, purpose: check.purpose },
     ],
   );
   assert.equal(checkRequests[0]?.state.runId, stateB1.runId);

@@ -249,3 +249,9 @@ On 2026-12-06 (Asia/Bangkok), during T031 (workflow attacks through real ports),
 2. **Explicit refusal of secret-bearing required source (C08).** `src/runtime/real-tier-workspace.ts` refuses a required check file that contains protected content as `REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT` at task binding, before any command runs. Previously it redacted the content silently, and the file was then reported as missing. Protected content in non-required files is still excluded (#371).
 
 This entry checks no task box. T031 remains open until its integrated real campaign passes. It makes no real-tier pass-rate, restart, G-OWNERS or full-suite claim.
+
+## T031 real campaign operator delegation — 2026-12-06
+
+On 2026-12-06 (Asia/Bangkok), Tai, the UC-03 owner, delegated in conversation the T031 real campaign's operator approval decisions to the coordinator agent while unavailable, asking it to exercise both approve and reject outcomes where possible. The campaign reads decisions from standard input and never approves on its own; the coordinator passed each decision through a file relay (`relay-campaign.log` beside each run's evidence shows each prompt and the answer sent) and logged it with its reason in `operator-decisions.txt`. The rule it reported to the user in conversation before the first prompt was: approve the supplied probe plan; reject any model request that reads secrets, reaches outside the repository or runs an unpinned shell command; approve requests that stay inside the repository. Run 2 presented only in-repository requests, so no reject was exercised.
+
+These decisions are agent decisions under delegation, not human operator approvals. They do not satisfy UC-05 human-approval evidence or C14 operator acceptance, and this entry checks no task box.
