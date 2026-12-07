@@ -1,17 +1,15 @@
 /**
- * Stand-in recovery handoffs over DurableStatePortV02, for composing ControlledRepositoryTools
- * on a real-provenance command path.
- *
- * These are NOT the UC-04/UC-05 owner deliveries. They implement only what a command attempt
- * needs: the pre-attempt claim closure (pause, fence, close) and an attempt-start query answered
- * from durable claim state. Patch reconciliation is deliberately unimplemented and refuses by name.
+ * Durable UC-04 recovery handoffs over DurableStatePortV02 for ControlledRepositoryToolsV02.
  */
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import { computeClaimClosureDigest } from '../contracts/foundation/uc03/v02/attempt.ts';
-import type { ClaimClosureReceiptV02, ClaimClosureResultV02 } from '../contracts/foundation/uc03/v02/ports.ts';
+import { computeAdmissionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { computeClaimClosureDigest, type AttemptReconciliationValidationContextV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
+import type { AttemptReconciliationReceiptV02, ClaimClosureReceiptV02, ClaimClosureResultV02 } from '../contracts/foundation/uc03/v02/ports.ts';
+import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type {
   PatchRecoveryHandoffV02,
+  PatchRecoveryPreparationV02,
+  PatchRecoveryRequestV02,
   RepositoryAttemptStartRecoveryHandoffV02,
   RepositoryAttemptStartRecoveryRequestV02,
   UnattemptedClaimClosureHandoffV02,
@@ -49,8 +47,7 @@ export function createDurableUnattemptedClaimClosureHandoff(statePort: DurableSt
 
 /**
  * Answers the attempt-start query from durable claim state: a committed attempt, or the fenced
- * unattempted claim plus its closure receipt. Anything it cannot prove stays 'unknown', which
- * blocks the attempt instead of guessing. The reply is re-validated by the recovery boundary.
+ * unattempted claim plus its closure receipt. Anything it cannot prove stays 'unknown'.
  */
 export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<DurableStatePortV02, 'readClaimState'>): RepositoryAttemptStartRecoveryHandoffV02 {
   return {
@@ -60,7 +57,6 @@ export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<Durable
       if (state.attempt && state.status !== 'claimed') return { outcome: 'committed', attempt: state.attempt };
       if (state.closure && state.fence && /^pause-claim-/.test(state.closure.reason)) {
         const fenced = state.fence.fencedExecutorIdentity;
-        // The recovery boundary requires a strictly newer generation than the requester's.
         if (fenced.fencingGeneration <= request.executorIdentity.fencingGeneration) return { outcome: 'unknown' };
         return {
           outcome: 'unattempted',
@@ -73,11 +69,174 @@ export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<Durable
   };
 }
 
+export type DurablePatchRecoveryStatePort = Pick<DurableStatePortV02, 'loadTask' | 'getJournalSnapshot' | 'readClaimState' | 'readRecoveryEvidence' | 'setTaskControl' | 'fenceAttemptRecipient'>;
+
 /**
- * shortcut: the receiver only requires a patch recovery handoff to be present on the command
- * path; patch reconciliation needs UC-04-trusted evidence this adapter cannot mint. It refuses
- * by name rather than fabricating a receipt. Implement when a real patch closure is in scope.
+ * Prepares trusted UC-04 patch recovery facts for C19 restart reconciliation.
+ * Reconciles observed-unsettled outcomes and uncertain outcomes with durable recovery evidence;
+ * fails closed when recovery evidence is absent so uncertainty and charged budget are retained.
  */
+export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecoveryStatePort): PatchRecoveryHandoffV02 {
+  return {
+    async prepare(request: PatchRecoveryRequestV02): Promise<PatchRecoveryPreparationV02> {
+      const { admission, claim, attempt, outcome } = request;
+      if (admission.subjectKind !== 'repository-action') {
+        throw new Error('PATCH_RECOVERY_INVALID_SUBJECT: Repository recovery handoff requires repository-action admission');
+      }
+      const task = await statePort.loadTask(admission.taskId);
+      let snap = journalSnapshotV02(statePort.getJournalSnapshot(admission.taskId));
+      const claimState = await statePort.readClaimState(claim.claimId);
+      if (!task || !snap || !claimState) {
+        throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: Durable task or claim state is unavailable');
+      }
+
+      const admissionDigest = computeAdmissionDigest(admission);
+      const accountingIdentityDigest = computeCanonicalSha256({
+        predecessorReceiptDigest: outcome.receiptDigest,
+        reservationRefs: claim.reservationRefs,
+      });
+      const planFields =
+        admission.planApplicability === 'approved-plan'
+          ? {
+              planApplicability: admission.planApplicability,
+              planBindingDigest: admission.planBindingDigest,
+              planDecisionRef: admission.planDecisionRef,
+              ...(admission.diagnosticPurpose !== undefined ? { diagnosticPurpose: admission.diagnosticPurpose } : {}),
+              ...(admission.taskCriteriaDigest !== undefined ? { taskCriteriaDigest: admission.taskCriteriaDigest } : {}),
+              ...(admission.checkSetDigest !== undefined ? { checkSetDigest: admission.checkSetDigest } : {}),
+            }
+          : {
+              planApplicability: admission.planApplicability,
+              diagnosticPurpose: admission.diagnosticPurpose,
+              taskCriteriaDigest: admission.taskCriteriaDigest,
+              checkSetDigest: admission.checkSetDigest,
+            };
+      const decisionFields =
+        admission.policyEvaluationReceipt.result === 'APPROVAL_REQUIRED' && admission.actionDecisionReceipt
+          ? { actionDecisionReceiptRef: admission.actionDecisionReceipt.decisionId, actionDecisionReceiptDigest: admission.actionDecisionReceipt.decisionDigest }
+          : {};
+      const versions = {
+        taskStateSchemaVersion: admission.taskStateSchemaVersion,
+        controlSchemaVersion: admission.controlSchemaVersion,
+        preClaimTaskStateVersion: claim.preClaimTaskStateVersion,
+        postClaimTaskStateVersion: claim.preClaimTaskStateVersion,
+        postAttemptTaskStateVersion: attempt.postBeginTaskStateVersion,
+        preClaimControlVersion: claim.preClaimControlVersion,
+        postClaimControlVersion: claim.postClaimControlVersion,
+        postAttemptControlVersion: attempt.postBeginControlVersion,
+        epoch: claim.epoch,
+      };
+      const base = {
+        reconciliationId: `recon-${computeCanonicalSha256({ attemptId: attempt.attemptId, predecessorReceiptId: outcome.receiptId, outcome: outcome.outcome }).slice(7, 27)}`,
+        predecessorReceiptId: outcome.receiptId,
+        predecessorReceiptDigest: outcome.receiptDigest,
+        admissionDigest,
+        claimId: claim.claimId,
+        claimDigest: claim.claimDigest,
+        attemptId: attempt.attemptId,
+        executorIdentity: attempt.executorIdentity,
+        versions,
+        accountingIdentityDigest,
+        subjectKind: 'repository-action' as const,
+        actionDigest: admission.actionDigest,
+        policyAuthorityRef: admission.policyAuthorityRef,
+        policyEvaluationReceiptRef: admission.policyEvaluationReceipt.receiptId,
+        policyEvaluationReceiptDigest: admission.policyEvaluationReceipt.receiptDigest,
+        freshnessContextDigest: admission.policyEvaluationReceipt.freshnessContextDigest,
+        ...planFields,
+        ...decisionFields,
+      };
+
+      if (outcome.outcome === 'observed') {
+        const unsigned = {
+          ...base,
+          reconciliationKind: 'observed-unsettled' as const,
+          evidenceRefs: [...outcome.evidenceRefs],
+          expectedCurrentTaskStateVersion: task.stateVersion,
+          expectedCurrentControlVersion: snap.controlVersion,
+          expectedCurrentEpoch: snap.epoch,
+        };
+        const receipt = { ...unsigned, reconciliationDigest: computeCanonicalSha256(unsigned) } as AttemptReconciliationReceiptV02;
+        const validationContext: AttemptReconciliationValidationContextV02 = {
+          trustedAdmission: admission,
+          trustedClaim: claim,
+          currentClaimStatus: 'observed-unsettled',
+          predecessorJournalStatus: 'observed-unsettled',
+          trustedAttempt: attempt,
+          trustedPredecessor: outcome,
+          predecessorReceiptDigest: outcome.receiptDigest,
+          currentTaskStateVersion: task.stateVersion,
+          currentControlVersion: snap.controlVersion,
+          currentEpoch: snap.epoch,
+          trustedEvidenceRefs: [...outcome.evidenceRefs],
+          trustedAccountingIdentityDigest: accountingIdentityDigest,
+        };
+        return { receipt, validationContext };
+      }
+
+      const evidence = await statePort.readRecoveryEvidence(admission.taskId, outcome.receiptId);
+      if (!evidence) {
+        throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: No trusted UC-04 recovery evidence for uncertain patch attempt');
+      }
+      let fence = claimState.fence;
+      if (!fence) {
+        if ((snap.mode === 'runnable' || !snap.holdRef) && !(await statePort.setTaskControl(admission.taskId, 'paused', pauseRef(claim.claimId)))) {
+          throw new Error('PATCH_RECOVERY_PAUSE_FAILED: Unable to pause task before fencing uncertain patch attempt');
+        }
+        const execId = {
+          adapterIdentity: attempt.executorIdentity.adapterIdentity,
+          processIncarnation: attempt.executorIdentity.processIncarnation,
+          fencingGeneration: attempt.executorIdentity.fencingGeneration,
+          payloadDigest: attempt.executorIdentity.payloadDigest,
+        };
+        fence = await statePort.fenceAttemptRecipient(claim.claimId, execId);
+        if (!fence) {
+          throw new Error('PATCH_RECOVERY_FENCE_FAILED: Unable to fence uncertain patch attempt');
+        }
+        snap = journalSnapshotV02(statePort.getJournalSnapshot(admission.taskId));
+        if (!snap) throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: Journal snapshot unavailable after fencing');
+      }
+
+      const evidenceRefs = [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs];
+      const unsigned = {
+        ...base,
+        reconciliationKind: 'uncertain-attempt' as const,
+        disposition: 'observed-and-accounted' as const,
+        effectEvidenceRef: evidence.effectEvidenceRef,
+        accountingEvidenceRefs: [...evidence.accountingEvidenceRefs],
+        evidenceRefs,
+        expectedCurrentTaskStateVersion: attempt.postBeginTaskStateVersion,
+        expectedCurrentControlVersion: snap.controlVersion,
+        expectedCurrentEpoch: snap.epoch,
+      };
+      const receipt = { ...unsigned, reconciliationDigest: computeCanonicalSha256(unsigned) } as AttemptReconciliationReceiptV02;
+      const validationContext: AttemptReconciliationValidationContextV02 = {
+        trustedAdmission: admission,
+        trustedClaim: claim,
+        currentClaimStatus: 'uncertain',
+        predecessorJournalStatus: 'uncertain',
+        trustedAttempt: attempt,
+        trustedPredecessor: outcome,
+        predecessorReceiptDigest: outcome.receiptDigest,
+        currentTaskStateVersion: attempt.postBeginTaskStateVersion,
+        currentControlVersion: snap.controlVersion,
+        currentEpoch: snap.epoch,
+        trustedEvidenceRefs: evidenceRefs,
+        trustedObservedEffectRef: evidence.effectEvidenceRef,
+        trustedAccountingEvidenceRefs: [...evidence.accountingEvidenceRefs],
+        trustedAccountingIdentityDigest: accountingIdentityDigest,
+        trustedFencingProof: {
+          fencedRecipientIdentity: fence.recipientIdentity,
+          fencingGeneration: fence.fencingGeneration,
+          proofRef: fence.proofRef,
+        },
+      };
+      return { receipt, validationContext };
+    },
+  };
+}
+
+/** Fallback handoff for callers without durable UC-04 evidence. */
 export function createRefusingPatchRecoveryHandoff(): PatchRecoveryHandoffV02 {
   return {
     async prepare(): Promise<never> {
