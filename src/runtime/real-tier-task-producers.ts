@@ -19,7 +19,7 @@ import { computeCanonicalSha256, computeCheckSetDigest, isProtectedPath } from '
 import type { BugTask, PolicyAuthorityRefV02 } from '../contracts/foundation/uc03.ts';
 import { createGuardedReadCapability } from '../foundation/guarded-read-capability.ts';
 import { createExecutionGuardV02 } from '../foundation/execution-guard.ts';
-import { createDurableAttemptStartRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff, createRefusingPatchRecoveryHandoff } from '../foundation/durable-recovery-handoffs.ts';
+import { createDurableAttemptStartRecoveryHandoff, createDurablePatchRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff } from '../foundation/durable-recovery-handoffs.ts';
 import { createRepositoryReceiverV02 } from '../foundation/repository-tools.ts';
 import { createTrustedHostSnapshot } from './trusted-host-snapshot.ts';
 import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts';
@@ -285,7 +285,7 @@ export async function buildBoundCapabilities(
     fencingGeneration: assembly.executor.getFencingGeneration() || 1,
     unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(owners.statePort),
     attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(owners.statePort),
-    patchRecoveryHandoff: createRefusingPatchRecoveryHandoff(),
+    patchRecoveryHandoff: createDurablePatchRecoveryHandoff(owners.statePort),
     ...(owners.inFlightTracker
       ? {
           onCommandInFlight: entry => owners.inFlightTracker?.registerCancellable({ ...entry, releasesWorkspaceLease: true }),
