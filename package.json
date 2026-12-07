@@ -18,6 +18,8 @@
     "build": "tsc",
     "check:dependency-install": "node scripts/ci/check-dependency-install.mjs",
     "check:staged-size": "node scripts/ci/check-staged-file-size.mjs",
+    "check:skills": "node scripts/ci/skill-trees.mjs check",
+    "sync:skills": "node scripts/ci/skill-trees.mjs sync",
     "validate:runtime": "node scripts/ci/check-runtime.mjs",
     "test:contributors": "node scripts/ci/run-contributor-tests.mjs",
     "typecheck": "tsc --noEmit",

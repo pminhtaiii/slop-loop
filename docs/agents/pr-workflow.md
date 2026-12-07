@@ -10,6 +10,14 @@ The coordinator has standing limited authorization to commit scoped contributor 
 
 Every public review PR targets `development`; its configured submission partner targets `development`. Never push directly to `main` or `development`. The helper does not merge. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Authorization to open or merge another PR does not carry over; never bypass branch protections. Bot approval is optional, GitHub review approval is not a branch requirement, and there is no auto-merge.
 
+### Authorized pair merge command
+
+After per-PR user authorization: `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]`. Flags must match the retained PR before remote IO.
+
+It requires a clean checkout, refreshes from `origin/development` via `pr-workflow.mjs publish --mode push-only`, reuses workflow pair identity and review policy, and marks both PRs ready. It waits ten minutes for final-head public checks, including restarted `pr-metadata`. Failed checks or decisions other than `MERGE_AFTER_FIXES`/`MERGE_WITHOUT_REVIEW` stop with reasons. Mirror CI, including billing failures, is informational.
+
+It rechecks heads, merges public then mirror with `--merge --match-head-commit <full-sha>`, and reports merge commits. Mirror failure names the public merge; no retries. Test: `node --test tests/agents/merge-pair.test.mjs` (fake subprocesses, no network).
+
 ## Documentation eligibility preview
 
 Run `node scripts/agents/paired-merge-eligibility.mjs --root <checkout>` on a clean, already published feature checkout to inspect its retained pair. This standalone command reads both live PRs, their development bases and matching source trees, and the latest exact-head public required checks. It reobserves those inputs before returning eligibility. It creates no records, fetches no missing objects, changes no PR readiness, and has no merge or apply mode.
@@ -49,6 +57,8 @@ CI code lanes bootstrap the packageManager-pinned pnpm through the npm registry 
 Refresh the body after each repair so its summary and evidence describe the latest head. `publish` is the authorized remote-write path for this pilot.
 
 After publishing a new head, the helper requests CodeRabbit with `@coderabbitai review`. Pass `--skip-review-request` when the user requests publication without an automatic review request; this does not change the gates, paired draft PRs, or readiness requirements. By default, a head-specific marker and retained accounting prevent duplicate requests when the same publication is resumed. This also works when CodeRabbit skips automatic reviews for the repository. Review service rate limits or missing bot approval do not block readiness.
+
+`status` also returns advisory `reviewPolicy` merge-timing advice for the coordinator: `decision`, current `reviewableLines` (added plus deleted against the immediate base, excluding generated lockfiles), `firstReview` (`{ head, findings, minor, nonMinor }` or `null`), `secondReviewNeeded`, and a short `reason`. It counts CodeRabbit's actionable inline thread roots in the first completed review, including resolved/outdated findings; replies and other authors are excluded. Minor, Nitpick and Trivial labels count as minor; unknown or missing labels count as non-minor. At up to 1,000 reviewable lines, up to five findings mean `MERGE_AFTER_FIXES`; more than five mean `SECOND_REVIEW`. Above 1,000 lines, only zero findings or at most two all-minor findings mean `MERGE_AFTER_FIXES`; otherwise the advice is `SECOND_REVIEW`. Without a completed review (including pending or rate-limited review), advice is `MERGE_WITHOUT_REVIEW` at up to 1,000 lines and `WAIT_FOR_REVIEW` above that boundary. When an additional review is required, the next completed review changes advice to `MERGE_AFTER_FIXES` if it adds no new actionable findings; otherwise `SECOND_REVIEW` remains with advice to fix them. No third review is required. Truncated review history requires manual assessment, as the returned reason explains. This policy changes neither readiness nor required checks, exit codes, or human merge authority.
 
 The GitHub Actions workflow named **Contributor checks** runs context consistency, dependency install and `pnpm run test:contributors` on Ubuntu. Runtime CI runs `pnpm run validate:runtime`, which checks that every runtime source test has one emitted counterpart before executing the compiled suite. These jobs validate contributor tooling and documentation; they do not establish that the planned product runtime is implemented.
 
