@@ -110,3 +110,11 @@ Standalone Node tests may consume the same versioned case/rule designs before th
 ## Agreed receiver seam — 2026-10-28
 
 The delegated receiving-owner agreement adopts [uc01-uc03-receiver-v1](../../001-verified-code-repair/contracts/uc01-receiver.md) for T013. The caller explicitly passes validated-source outcome/invocation/context and separately supplied BugTask fields to the actual UC-03 receiver. No fields are inferred from classification/severity/prose. The receiver returns accepted, needs-info, invalid-input, conflict or not-applicable; acceptance grants no execution/approval. UC-01 consumer-v1 and wire uc01-draft-v1 remain unchanged.
+
+## HTTP Console Endpoints (`console-server.ts`)
+
+Protected loopback endpoints exposed by `createConsoleServer` only when an explicit `uc01` port is supplied by host composition (stock assemblies without an explicit UC-01 port return `503 UC01_UNAVAILABLE`). `POST` mutations inherit `Host`, `Origin`, `x-operator-token`, 64 KiB body cap, and serialized mutations; `GET` enforces `Host` and `x-operator-token` (no `Origin` check). All responses use `{ ok: true, result }` / `{ ok: false, error }` JSON envelopes:
+
+- `POST /api/uc01/triage`: Starts an issue triage run. Request body: `{ idempotencyKey: string, issue: { id?: string, title: string, body: string, url?: string }, repositoryId?: string }`. When `issue.url` is provided, it is validated as a URL, bound in the idempotency fingerprint, and preserved in `originalReport`. Returns `{ ok: true, result: { triageId, version, status, outcome, invocation, continuationRef? } }`.
+- `GET /api/uc01/triage/:id`: Requires `x-operator-token` and returns the stored triage session `{ ok: true, result: { triageId, version, status, outcome, answers } }`.
+- `POST /api/uc01/triage/:id/answers`: Submits clarification answers and reassesses via `continuationRef`. Request body: `{ idempotencyKey: string, expectedVersion: number, questionId?: string, answers: string[] }`. When `questionId` is provided, it binds to a single-element `answers` submission; otherwise `answers` map positionally to `assessment.questions`. Returns `{ ok: true, result: { triageId, version, status, outcome, continuationRef? } }`.
