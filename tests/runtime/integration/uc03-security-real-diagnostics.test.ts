@@ -5,6 +5,42 @@ import type { UC03WorkflowResult } from '../../../src/uc03/graph-types.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 
+test('recognized bounded coder refusals retain their suffix and discard free-form payloads', () => {
+  const prefix = 'REAL_PROFILE_GENERATION_INVALID';
+  const codes = [
+    'TOOL_ERROR',
+    'CHECK_NOT_CONFIGURED',
+    'CHECK_ADMISSION_REQUIRED',
+    'CHECK_RESULT_INVALID:INVALID_TYPE',
+    'PROPOSAL_INVALID:UNKNOWN_FIELD',
+    'MODEL_ERROR',
+    'REPAIR_BUDGET_EXHAUSTED',
+    'MODEL_CALL_BUDGET_EXHAUSTED',
+    'ACTIVE_TIME_BUDGET_EXHAUSTED',
+    'REPLAN_BUDGET_EXHAUSTED',
+  ];
+  const reasons = codes.map(code => `${prefix}: ${code}`);
+  const result = { reasons, finalReport: { failureReasons: reasons } } as unknown as UC03WorkflowResult;
+  assert.deepEqual(projectPoisonDiagnostics(result).reasons, reasons);
+  assert.deepEqual(projectPoisonDiagnostics(result).finalReport.failureReasons, reasons);
+  const unsafe = [
+    SECRET_PAYLOADS[0],
+    'password=private',
+    'return total + 1',
+    'def count_through(n):',
+    '1 passed in 0.01s',
+    'TOOL_ERROR output',
+    'TOOL_ERROR\nsource',
+    'CHECK_RESULT_INVALID:' + 'A'.repeat(65),
+    'UNRECOGNIZED',
+    'MODEL_UNCERTAIN:arbitrary-text',
+  ];
+  for (const suffix of unsafe) {
+    const projected = projectPoisonDiagnostics({ reasons: [`${prefix}: ${suffix}`] } as unknown as UC03WorkflowResult);
+    assert.deepEqual(projected.reasons, [prefix]);
+  }
+});
+
 test('terminal reasons survive while marker-bearing fields and raw payloads are dropped', () => {
   const result = {
     reasons: ['patch-refusal:PATCH_TEST_PROTECTION_REFUSED', `refused ${SECRET_PAYLOADS[0]}`, 'password=private', 'x'.repeat(513), 'diff --git a/a b/a\n+raw patch'],

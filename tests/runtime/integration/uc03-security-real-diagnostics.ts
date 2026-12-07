@@ -12,9 +12,12 @@ export interface PoisonDiagnostics {
 const MAX_ITEMS = 32;
 // Only code-like tokens survive: free-form text (command output, source excerpts) has spaces or punctuation outside this set.
 const CODE_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/u;
+// Agent refusal vocabulary only: never retain exception messages or opaque uncertain-operation refs.
+const CODER_REFUSAL =
+  /^REAL_PROFILE_GENERATION_INVALID: (?:TOOL_ERROR|CHECK_NOT_CONFIGURED|CHECK_ADMISSION_REQUIRED|(?:CHECK_RESULT_INVALID|PROPOSAL_INVALID):[A-Z_]{1,64}|MODEL_ERROR|(?:REPAIR|MODEL_CALL|ACTIVE_TIME|REPLAN)_BUDGET_EXHAUSTED)$/u;
 function cleanText(value: string): string | undefined {
   // Free-form reasons keep only a leading `CODE:` prefix; the message after it may quote command output.
-  const token = CODE_TOKEN.test(value) ? value : /^([A-Z][A-Z0-9_]{2,127}):/u.exec(value)?.[1];
+  const token = CODE_TOKEN.test(value) || (value.length <= 128 && CODER_REFUSAL.test(value)) ? value : /^([A-Z][A-Z0-9_]{2,127}):/u.exec(value)?.[1];
   if (token === undefined || !scanSecurityText(token).clean || sanitizeDiagnostic(token, { maxBytes: 512 }).redacted) return undefined;
   return token;
 }
