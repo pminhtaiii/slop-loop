@@ -1,8 +1,8 @@
 /** C01 exercises production owner, read fence, admissions, receiver and Docker executor. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   computeCanonicalSha256,
   computeCheckSetDigest,
@@ -20,11 +20,15 @@ import { createHostActionContext } from '../../../../src/runtime/host-action-con
 import type { RealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
 import { createHostAssembly, type RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
+import { prepareRealTierTask } from '../../../../src/runtime/real-tier-task-binding.ts';
 import { buildBoundCapabilities, type BoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../../src/runtime/real-tier-task-seed.ts';
 import { bindRealTierWorkspace } from '../../../../src/runtime/real-tier-workspace.ts';
+import { createWorkingCopyRoot } from '../../../../src/runtime/real-tier-working-copy.ts';
 import { realTierApprovalProfile, type RealTierBoundOwners } from '../../../../src/runtime/real-tier-owners.ts';
 import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
+import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../../src/uc03/graph-types-v02.ts';
+import { sha256Text } from '../../../../src/uc01/contracts.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import type { RealCounts, RealObservation } from './real-results.ts';
 
@@ -32,6 +36,12 @@ const SOURCE = 'def divide(a, b):\n    return a / b\n';
 const TEST = 'from src.calculator import divide\n\ndef test_divide():\n    assert divide(10, 2) == 5\n';
 const PATCH = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,4 @@\n def divide(a, b):\n+    if b == 0:\n+        raise ValueError("divisor")\n     return a / b\n';
 const PATCHED = 'def divide(a, b):\n    if b == 0:\n        raise ValueError("divisor")\n    return a / b\n';
+
+/** Keep supplied fixtures inside the configured catalog boundary; callers remove the returned run root. */
+export function createDomainRoot(assembly: RealTierAssembly, prefix: string): string {
+  const parent = createWorkingCopyRoot(dirname(assembly.profile.catalog.path));
+  return realpathSync(mkdtempSync(join(parent.path, prefix)));
+}
 
 /** Observed counter initializers, independent of the fixture's expected counters. */
 export function counters(): { -readonly [K in keyof RealCounts]: number } {
@@ -206,19 +216,45 @@ export async function createDomain(
     readonly commandTimeoutMs?: number | undefined;
   },
 ): Promise<RealDomain> {
-  const repositoryRoot = join(root, vectorId);
-  mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
-  mkdirSync(join(repositoryRoot, 'tests'), { recursive: true });
-  writeFileSync(join(repositoryRoot, 'src/calculator.py'), SOURCE);
-  writeFileSync(join(repositoryRoot, 'tests/test_calculator.py'), TEST);
-  if (fixture) writeFileSync(join(repositoryRoot, fixture.path), fixture.source);
-  const filesystem = new WorkspaceFilesystemPort({ root: repositoryRoot });
-  const revision = await filesystem.getCurrentRevisionDigest();
+  const sourceRoot = join(root, vectorId);
+  mkdirSync(join(sourceRoot, 'src'), { recursive: true });
+  mkdirSync(join(sourceRoot, 'tests'), { recursive: true });
+  writeFileSync(join(sourceRoot, 'src/calculator.py'), SOURCE);
+  writeFileSync(join(sourceRoot, 'tests/test_calculator.py'), TEST);
+  if (fixture) writeFileSync(join(sourceRoot, fixture.path), fixture.source);
+  const sourceRevision = await new WorkspaceFilesystemPort({ root: sourceRoot }).getCurrentRevisionDigest();
   const taskId = `uc05-c01-${vectorId}-${randomUUID().slice(0, 8)}`;
-  const ids = { taskId, runId: `run-${taskId}`, workspaceId: `workspace-${taskId}` };
-  const originalTask = taskOf(assembly, revision, taskId, fixture?.commandTimeoutMs);
-  const task = fixture ? { ...originalTask, goal: `Update ${fixture.path}`, acceptanceCriteria: [`Apply the inspected change to ${fixture.path}`] } : originalTask;
-  const policy = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
+  const originalTask = taskOf(assembly, sourceRevision, taskId, fixture?.commandTimeoutMs);
+  const sourceTask = fixture ? { ...originalTask, goal: `Update ${fixture.path}`, acceptanceCriteria: [`Apply the inspected change to ${fixture.path}`] } : originalTask;
+  const policy = { policyId: sourceTask.configId, policyVersion: sourceTask.configVersion, configId: sourceTask.configId, configVersion: sourceTask.configVersion };
+  const fixturePath = join(root, `${taskId}.fixture.json`);
+  const document = JSON.stringify({ task: sourceTask, repositoryRoot: sourceRoot });
+  writeFileSync(fixturePath, document);
+  const catalogPath = join(root, `${taskId}.catalog.json`);
+  writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: vectorId, fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: sourceRevision.slice(7) }] }));
+  // The test driver supplies task inputs; admission, isolated-copy preparation and owner publication are real.
+  const prepared = await prepareRealTierTask(assembly, {
+    caseId: vectorId,
+    pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },
+    identity: {
+      profileId: assembly.profile.campaignId,
+      profileDigest: assembly.metadata.profileDigest,
+      configDigest: computeCanonicalSha256(policy),
+      pricingDigest: computeCanonicalSha256(assembly.profile.pricing),
+    },
+    ids: kind => `${kind}-${taskId}`,
+    policyIdentity: policy,
+    actionTtlMs: 600_000,
+    maxFileBytes: sourceTask.limits.maxOutputBytes,
+    workingCopyRoot: root,
+    retainedRoot: join(root, 'retained'),
+    readTextFile: path => readFileSync(path === assembly.profile.catalog.path ? catalogPath : path, 'utf8'),
+  });
+  assert.equal(prepared.status, 'task-prepared', prepared.status === 'unavailable' ? prepared.reasonCode : '');
+  assert.ok(prepared.status === 'task-prepared');
+  const { task, ids, repositoryRoot } = prepared;
+  const revision = task.initialRevisionDigest;
+  const filesystem = new WorkspaceFilesystemPort({ root: repositoryRoot });
   const authorityRef = { ...policy, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
   const owners = assembly.owners.taskOwners({
     ...ids,

@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -14,6 +13,7 @@ import { realCatalog, verifyRealCatalog, type RealObservation } from '../support
 import { runC19Restart } from '../support/uc05/restart-c19.ts';
 import { runControlRestartVectors } from '../support/uc05/restart-controls.ts';
 import { runRemainingRestartVectors } from '../support/uc05/restart-remaining.ts';
+import { createDomainRoot } from '../support/uc05/real-domain.ts';
 
 const [flag, destination] = process.argv.slice(2);
 assert.ok(flag === '--out' && destination && process.argv.length === 4, 'Usage: full-integration --out <report.json>');
@@ -87,7 +87,7 @@ for (let index = 1; index <= 2; index++) {
   writeFileSync(`${prefix}-observations.json`, JSON.stringify(realReport.observations));
   const actual = observationsFromFile(`${prefix}-observations.json`);
   assert.equal(actual.length, 82);
-  const root = mkdtempSync(join(tmpdir(), 'uc05-complete-'));
+  const root = createDomainRoot(host.assembly, 'uc05-complete-');
   try {
     const controls = await runControlRestartVectors(join(root, 'controls'));
     const terminal = await terminalObservations(join(root, 'terminal'), `${prefix}-terminal.json`);

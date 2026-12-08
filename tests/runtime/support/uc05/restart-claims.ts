@@ -11,6 +11,7 @@ import { createHostAssembly, dockerProfileOf, type RealTierAssembly } from '../.
 import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
 import { buildBoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
+import { recoverRealTierWorkspaceOwner } from '../../../../src/runtime/real-tier-workspace-owner.ts';
 import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-v02-read-fence.ts';
 import { approvePlan, createDomain, type RealDomain } from './real-domain.ts';
 import type { UC03RepositoryAdmission } from '../../../../src/uc03/graph-types.ts';
@@ -45,6 +46,7 @@ async function snapshot(d: Pick<RealDomain, 'owners' | 'ids' | 'filesystem'>) {
 
 async function restore(assembly: RealTierAssembly, saved: Saved, root: string): Promise<RealDomain> {
   const filesystem = new WorkspaceFilesystemPort({ root: saved.repositoryRoot });
+  await recoverRealTierWorkspaceOwner(assembly, saved.ids);
   const policy = { policyId: saved.task.configId, policyVersion: saved.task.configVersion, configId: saved.task.configId, configVersion: saved.task.configVersion };
   const authorityRef = { ...policy, issuerKeyRef: `host-${saved.task.configId}`, decisionAuthorityGeneration: 1 };
   const owners = assembly.owners.taskOwners({

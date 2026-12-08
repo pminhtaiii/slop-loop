@@ -1,12 +1,10 @@
 /** Manual real-tier UC05 acceptance: CI never selects this non-*.test entry point. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHostAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
-import { runC01 } from '../support/uc05/real-domain.ts';
+import { createDomainRoot, runC01 } from '../support/uc05/real-domain.ts';
 import { runC02 } from '../support/uc05/real-c02.ts';
 import { runC09 } from '../support/uc05/real-c09.ts';
 import { runC08 } from '../support/uc05/real-c08.ts';
@@ -76,7 +74,7 @@ if (!isSupportedSnapshotPlatform(process.platform)) {
     emit(realCatalog([]), 'not-run', ready.reasonCode);
     process.exitCode = 3;
   } else {
-    const root = mkdtempSync(join(tmpdir(), 'uc05-real-c01-'));
+    const root = createDomainRoot(created.assembly, 'uc05-real-c01-');
     try {
       const c01 = await runC01(root);
       const c02 = await runC02(root);

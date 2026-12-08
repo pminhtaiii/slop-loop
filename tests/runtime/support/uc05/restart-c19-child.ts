@@ -11,6 +11,7 @@ import { createHostActionContext } from '../../../../src/runtime/host-action-con
 import { createHostAssembly, dockerProfileOf } from '../../../../src/runtime/real-tier-assembly.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
 import { buildBoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
+import { recoverRealTierWorkspaceOwner } from '../../../../src/runtime/real-tier-workspace-owner.ts';
 import type { SeededTaskIds } from '../../../../src/runtime/real-tier-task-seed.ts';
 import { approvePlan, createDomain } from './real-domain.ts';
 import { c19Journal } from './restart-c19.ts';
@@ -79,10 +80,10 @@ if (phase === 'effect') {
   const setup = JSON.parse(readFileSync(setupFile, 'utf8')) as Setup;
   const { task, ids } = setup;
   const filesystem = new WorkspaceFilesystemPort({ root: setup.repositoryRoot });
+  await recoverRealTierWorkspaceOwner(assembly, ids);
   const profile = dockerProfileOf(assembly.profile);
   assert.ok(!('status' in profile));
   await assembly.workspaceManager.resumeWorkspace({ workspace: setup.workspace, profile, expectedRevisionDigest: setup.revision });
-  assembly.workspaceManager.setFencingGeneration(ids.workspaceId, 2);
   const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
   const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
   const owners = assembly.owners.taskOwners({

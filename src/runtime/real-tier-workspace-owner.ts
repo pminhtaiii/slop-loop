@@ -1,4 +1,4 @@
-/** Immutable initial recipient in the selected store. No release, transfer or restart authority. */
+/** Immutable initial workspace owner and explicitly fenced succession after confirmed process death. */
 import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
@@ -6,7 +6,7 @@ import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy
 import { atomicWrite, isSafeStorageId } from '../persistence/store.ts';
 import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
 import { DEFAULT_CONTROL } from '../persistence/adapters/state-port-v02-types.ts';
-import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
+import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot, type WorkingCopyRoot } from './real-tier-working-copy.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 
@@ -21,16 +21,134 @@ function regular(path: string): boolean {
   return true;
 }
 
+interface ExecutorOwner {
+  readonly adapter: string;
+  readonly incarnation: string;
+  readonly generation: number;
+  readonly pid: number;
+}
+interface WorkspaceOwner {
+  readonly schemaVersion: number;
+  readonly store: WorkingCopyRoot;
+  readonly ids: SeededTaskIds;
+  readonly repositoryId: string;
+  readonly preparation: string;
+  readonly profile: string;
+  readonly hostRevision: string;
+  readonly image: RealTierAssembly['profile']['image'];
+  readonly volumes: ReturnType<typeof computeWorkspaceVolumeIds>;
+  readonly executor: ExecutorOwner;
+}
+interface Succession {
+  readonly predecessorDigest: string;
+  readonly executor: ExecutorOwner;
+}
+function executorOwner(value: unknown): value is ExecutorOwner {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Object.keys(record).length === 4 &&
+    typeof record['adapter'] === 'string' &&
+    !!record['adapter'] &&
+    typeof record['incarnation'] === 'string' &&
+    !!record['incarnation'] &&
+    typeof record['generation'] === 'number' &&
+    Number.isSafeInteger(record['generation']) &&
+    record['generation'] > 0 &&
+    typeof record['pid'] === 'number' &&
+    Number.isSafeInteger(record['pid']) &&
+    record['pid'] > 0
+  );
+}
+function readContent(path: string): unknown {
+  if (!lstatSync(dirname(path), { throwIfNoEntry: false }) || !regular(path)) return null;
+  if (lstatSync(path).size > 65536) return refuse();
+  const record: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  if (
+    !record ||
+    typeof record !== 'object' ||
+    Array.isArray(record) ||
+    !('content' in record) ||
+    !record.content ||
+    typeof record.content !== 'object' ||
+    Array.isArray(record.content) ||
+    !('digest' in record) ||
+    record.digest !== computeCanonicalSha256(record.content)
+  )
+    return refuse();
+  return record.content;
+}
+async function publishContent(path: string, content: unknown): Promise<void> {
+  const serialized = JSON.stringify({ content, digest: computeCanonicalSha256(content) });
+  if (Buffer.byteLength(serialized) > 65536) refuse();
+  createWorkingCopyRoot(dirname(path));
+  await atomicWrite(path, serialized);
+  if (computeCanonicalSha256(readContent(path)) !== computeCanonicalSha256(content)) refuse();
+}
+function initialOwner(content: unknown, expected: WorkspaceOwner): WorkspaceOwner {
+  if (!content || typeof content !== 'object' || !('executor' in content) || !executorOwner(content.executor)) return refuse();
+  if (computeCanonicalSha256(content) !== computeCanonicalSha256({ ...expected, executor: content.executor })) return refuse();
+  // The remaining shape is exactly the trusted binding above; only the validated actor differs.
+  return content as WorkspaceOwner;
+}
+function successor(content: unknown, initial: WorkspaceOwner): { readonly current: ExecutorOwner; readonly chain: readonly Succession[] } {
+  if (content === null) return { current: initial.executor, chain: [] };
+  if (!content || typeof content !== 'object' || Array.isArray(content) || !('initialDigest' in content) || !('chain' in content)) return refuse();
+  const initialDigest = computeCanonicalSha256(initial);
+  if (Object.keys(content).length !== 2 || content.initialDigest !== initialDigest || !Array.isArray(content.chain) || content.chain.length === 0) return refuse();
+  let current = initial.executor;
+  let predecessorDigest = initialDigest;
+  for (const entry of content.chain as unknown[]) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).length !== 2 || !('predecessorDigest' in entry) || !('executor' in entry)) return refuse();
+    if (
+      !executorOwner(entry.executor) ||
+      entry.predecessorDigest !== predecessorDigest ||
+      entry.executor.adapter !== current.adapter ||
+      entry.executor.incarnation === current.incarnation ||
+      entry.executor.generation !== current.generation + 1
+    )
+      return refuse();
+    current = entry.executor;
+    predecessorDigest = computeCanonicalSha256({ initialDigest, ...entry });
+  }
+  // Every link's predecessor and actor were checked against the immutable initial owner.
+  return { current, chain: content.chain as Succession[] };
+}
+function confirmedDead(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    // EPERM, PID reuse and unknown host failures are not proof that the prior process stopped.
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+/** Explicitly transfers only workspace ownership after confirmed death. Keeps initial owner bytes,
+ * task/control/claim/accounting records and uncertain effects unchanged. A same-actor retry reuses
+ * its committed generation; live, foreign, legacy or malformed ownership refuses before effects.
+ */
+export async function recoverRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<number> {
+  const generation = await accessOwner(assembly, ids, 'recover');
+  assembly.executor.setFencingGeneration(generation);
+  assembly.workspaceManager.setFencingGeneration(ids.workspaceId, generation);
+  return generation;
+}
+
 /** Reserve before allocation, or assert the existing exact issuing executor before mirror effects.
  * Task/control reads and publication share the existing owner lock. Storage errors are translated
  * without raw filesystem content; a failed/uncertain publication never grants allocation or deletes.
  */
 export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds, publish = false): Promise<void> {
+  await accessOwner(assembly, ids, publish ? 'publish' : 'require');
+}
+
+async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode: 'publish' | 'require' | 'recover'): Promise<number> {
   try {
     if (![ids.taskId, ids.runId, ids.workspaceId].every(isSafeStorageId)) refuse();
     const store = assembly.owners.store;
     workingCopyRoot(store.baseDir);
-    await withWorkingCopyRecord(store, ids.taskId, async mapping => {
+    return await withWorkingCopyRecord(store, ids.taskId, async mapping => {
       if (
         !mapping ||
         computeCanonicalSha256(mapping.ids) !== computeCanonicalSha256(ids) ||
@@ -46,7 +164,7 @@ export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, 
       const incarnation = assembly.executor.getProcessIncarnation();
       const generation = assembly.executor.getFencingGeneration();
       if (!adapter || !incarnation || !Number.isSafeInteger(generation) || generation < 1) refuse();
-      const expected = {
+      const expected: WorkspaceOwner = {
         schemaVersion: 1,
         store: workingCopyRoot(store.baseDir),
         ids: { ...ids },
@@ -56,11 +174,11 @@ export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, 
         hostRevision: assembly.revision,
         image: assembly.profile.image,
         volumes: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
-        executor: { adapter, incarnation, generation },
+        executor: { adapter, incarnation, generation, pid: process.pid },
       };
       const storage = new StatePortStore(store, ids.taskId);
       // Same lock resource as StatePortStore.locked, with existing bounded dead-owner recovery.
-      await store.withLockRetry(`uc03v02-${ids.taskId}`, async () => {
+      return await store.withLockRetry(`uc03v02-${ids.taskId}`, async () => {
         const taskPath = storage.statePath(ids.taskId, 'task.json');
         const controlPath = storage.statePath(ids.taskId, 'control.json');
         if (!regular(taskPath)) refuse();
@@ -81,27 +199,35 @@ export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, 
         )
           refuse();
         const path = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
-        if (lstatSync(dirname(path), { throwIfNoEntry: false })) {
-          if (regular(path)) {
-            const record: unknown = JSON.parse(readFileSync(path, 'utf8'));
-            if (
-              !record ||
-              typeof record !== 'object' ||
-              Array.isArray(record) ||
-              !('content' in record) ||
-              !('digest' in record) ||
-              record.digest !== computeCanonicalSha256(record.content) ||
-              computeCanonicalSha256(record.content) !== computeCanonicalSha256(expected)
-            )
-              refuse();
-            return;
-          }
+        const content = readContent(path);
+        const recoveryPath = join(store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
+        if (content === null) {
+          if (mode !== 'publish' || control.mode !== 'runnable' || control.activeClaimId !== null || readContent(recoveryPath) !== null) refuse();
+          await publishContent(path, expected);
+          return generation;
         }
-        if (!publish || control.mode !== 'runnable' || control.activeClaimId !== null) refuse();
-        createWorkingCopyRoot(dirname(path));
-        await atomicWrite(path, JSON.stringify({ content: expected, digest: computeCanonicalSha256(expected) }));
-        // Read back before permitting any allocation; an uncertain reply remains refused.
-        if (!regular(path) || readFileSync(path, 'utf8') !== JSON.stringify({ content: expected, digest: computeCanonicalSha256(expected) })) refuse();
+        const initial = initialOwner(content, expected);
+        const { current, chain } = successor(readContent(recoveryPath), initial);
+        if (mode !== 'recover') {
+          if (computeCanonicalSha256(current) !== computeCanonicalSha256(expected.executor)) refuse();
+          return current.generation;
+        }
+        if (assembly.workspaceManager.hasActiveWriterLease(ids.workspaceId) || assembly.workspaceManager.hasActiveReaderLease(ids.workspaceId)) refuse();
+        if (current.adapter === adapter && current.incarnation === incarnation && current.pid === process.pid) {
+          if (generation > current.generation || assembly.workspaceManager.getFencingGeneration(ids.workspaceId) > current.generation) refuse();
+          return current.generation;
+        }
+        if (current.adapter !== adapter || !confirmedDead(current.pid)) refuse();
+        const nextGeneration = current.generation + 1;
+        if (!Number.isSafeInteger(nextGeneration) || generation > nextGeneration || assembly.workspaceManager.getFencingGeneration(ids.workspaceId) > nextGeneration) refuse();
+        const initialDigest = computeCanonicalSha256(initial);
+        const prior = chain.at(-1);
+        const predecessorDigest = prior ? computeCanonicalSha256({ initialDigest, ...prior }) : initialDigest;
+        await publishContent(recoveryPath, {
+          initialDigest,
+          chain: [...chain, { predecessorDigest, executor: { adapter, incarnation, generation: nextGeneration, pid: process.pid } }],
+        });
+        return nextGeneration;
       });
     });
   } catch {
