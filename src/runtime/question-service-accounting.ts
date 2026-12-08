@@ -1,9 +1,8 @@
 /** Trusted accounting-owner entry point. Deliberately absent from the conversational HTTP service. */
 import type { QuestionStore } from '../persistence/adapters/question-store.ts';
-import { isProcessAlive } from '../persistence/lock.ts';
 import { createQuestionBudgetLedger, type QuestionBudgetAccountingReceiptV1 } from '../questions/budget.ts';
 import { budgetRecordDigest, captureQuestionBudget, reconcileQuestionBudget } from '../questions/budget-recovery.ts';
-import { validateStoredQuestionSession } from './question-service-state.ts';
+import { questionOperationOwnerActive, validateStoredQuestionSession } from './question-service-state.ts';
 import type { QuestionRuntimeHost, QuestionServiceResult } from './question-service-types.ts';
 
 export interface QuestionAccountingReconciliation {
@@ -53,7 +52,7 @@ export async function reconcileQuestionServiceAccounting(
       checkpoint.budget.pricingDigest !== request.pricingDigest
     )
       return refuse('ACCOUNTING_BINDING_MISMATCH');
-    if (record.operations.some(row => row.taskId === task.taskId && (row.status === 'accepted' || row.status === 'running') && isProcessAlive(row.ownerPid))) return refuse('OPERATION_ACTIVE');
+    if (record.operations.some(row => row.taskId === task.taskId && (row.status === 'accepted' || row.status === 'running') && questionOperationOwnerActive(row))) return refuse('OPERATION_ACTIVE');
     if (!Number.isSafeInteger(request.elapsedMs) || request.elapsedMs < 0) return refuse('accounting-unknown');
     const target = checkpoint.budget.reservations.find(row => row.id === request.reservationId);
     if (target?.settlementDigest) {

@@ -203,9 +203,10 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
       }
       if (control.signal.aborted) return beforeFetch('cancelled');
       if (!control.hasTime() || !Number.isFinite(control.remainingMs) || control.remainingMs <= 0) return beforeFetch('timeout');
-      const remaining = Math.min(control.remainingMs, control.deadlineEpochMs === undefined ? Infinity : control.deadlineEpochMs - Date.now(), 2147483647);
+      const now = Date.now();
+      const deadline = Math.min(control.deadlineEpochMs ?? Infinity, now + Math.min(control.remainingMs, 2147483647));
+      const remaining = deadline - now;
       if (!Number.isFinite(remaining) || remaining <= 0) return beforeFetch('timeout');
-      const deadline = Date.now() + remaining;
       const abort = new AbortController();
       const forwardAbort = () => abort.abort();
       control.signal.addEventListener('abort', forwardAbort, { once: true });

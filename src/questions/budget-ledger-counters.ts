@@ -418,8 +418,11 @@ export function planIndexBatch(profile: QuestionBudgetProfileV1, input: unknown,
   counters['indexedFiles'] = replayOnly ? 0 : availFiles;
   counters['indexedChunks'] = replayOnly ? 0 : availChunks;
   counters['indexDiskBytes'] = bounds.diskBytes;
-  counters['scannedFiles'] = replayOnly ? 0 : availScanFiles;
-  counters['scannedBytes'] = replayOnly ? 0 : availScanBytes;
+  // Publication checks may traverse the binding before and after the CAS.
+  const checkFiles = availableForReplayFallback ? Math.min(2, availableForReplayFallback.scannedFiles - availScanFiles) : 0;
+  const checkBytes = availableForReplayFallback ? Math.min(2 * 4096, availableForReplayFallback.scannedBytes - availScanBytes) : 0;
+  counters['scannedFiles'] = (replayOnly ? 0 : availScanFiles) + checkFiles;
+  counters['scannedBytes'] = (replayOnly ? 0 : availScanBytes) + checkBytes;
   return plan(
     'retrieval-index',
     counters,

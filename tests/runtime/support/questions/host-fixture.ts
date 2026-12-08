@@ -15,6 +15,7 @@ import { QUESTION_PRODUCT_PROFILES } from '../../../../src/questions/config.ts';
 import type { QuestionIdentityV1, SourceSnapshotV1, QuestionBudgetProfileV1, RepositoryBindingV1 } from '../../../../src/contracts/questions/contracts.ts';
 import type { QuestionRepositoryOperationControl, TrustedFilesystemPort } from '../../../../src/foundation/repository-types.ts';
 
+export const CONTROLLED_HOST_CONFIG_IDENTITY = 'controlled-question-host/1';
 export const hostDigest = (value: string): string => 'sha256:' + createHash('sha256').update(value).digest('hex');
 export interface ControlledHostFixtureOptions {
   readonly root?: string;

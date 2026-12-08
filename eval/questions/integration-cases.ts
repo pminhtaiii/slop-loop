@@ -24,6 +24,7 @@ interface HttpReply {
 interface LifecyclePort {
   request(path: string, input?: unknown, key?: string): Promise<HttpReply>;
   drain(): Promise<void>;
+  takeIssued(): readonly string[];
   readonly signal?: AbortSignal | undefined;
 }
 const integrationRecord = (value: unknown): Record<string, unknown> => {
@@ -45,7 +46,7 @@ export async function executeQuestionLifecycle(port: LifecyclePort, identity: { 
     if (port.signal?.aborted) throw new Error('Evaluation cancelled');
     await port.drain();
     const receipt = integrationRecord(response.value);
-    return { status: response.status, receipt, operation: (await port.request('/operations/' + String(receipt['operationId']))).value };
+    return { status: response.status, receipt, issued: port.takeIssued(), operation: (await port.request('/operations/' + String(receipt['operationId']))).value };
   };
   const compact = await run(base + '/compact', { expectedSessionVersion: 2 }, 'compact');
   const rebind = await run(base + '/tasks/' + identity.taskId + '/rebind', { expectedSessionVersion: 3, expectedTurnId: identity.turnId, question: 'Inspect recover again' }, 'rebind');
@@ -82,8 +83,8 @@ export function inspectQuestionLifecycle(observation: unknown, first: Record<str
   ]);
   checks['switchCreatesTask'] = switchResult['identity'] ? integrationRecord(switchResult['identity'])['taskId'] !== firstTask : false;
   checks['switchChangesRepository'] = firstBinding === 'python' && switchBinding === 'python-secondary' && switchResultBinding === 'python-secondary';
-  checks['rebindAnswered'] = validIntegrationAnswer(integrationRecord(rebind['result']), 'recovery.py');
-  checks['switchAnswered'] = validIntegrationAnswer(switchResult, 'secondary.py');
+  checks['rebindAnswered'] = validIntegrationAnswer(integrationRecord(rebind['result']), integrationRecord(o['rebind'])['issued'], 'recovery.py');
+  checks['switchAnswered'] = validIntegrationAnswer(switchResult, integrationRecord(o['switched'])['issued'], 'secondary.py');
   checks['cancelled'] = integrationRecord(integrationRecord(integrationRecord(o['cancelled'])['operation'])['result'])['status'] === 'cancelled';
   checks['closed'] = integrationRecord(integrationRecord(integrationRecord(o['closed'])['operation'])['result'])['status'] === 'closed';
   checks['closeDeniesWork'] = integrationRecord(o['rejected'])['status'] === 409 && integrationRecord(integrationRecord(o['session'])['value'])['closed'] === true;
@@ -160,7 +161,7 @@ export function inspectQuestionCrashObservations(observation: Record<string, unk
     const noHold = b['accountingStatus'] === 'settled' && COUNTER_KEYS.every(k => record(b['reserved'])[k] === 0);
     if (['reservation', 'dispatch', 'response'].includes(stage))
       checks[stage + '-pending'] = op['status'] === 'accounting-pending' && b['accountingStatus'] === 'pending' && Number(record(b['reserved'])['billableTokens']) > 0;
-    else if (stage === 'accepted') checks[stage + '-interrupted'] = op['status'] === 'interrupted' && noHold;
+    else if (stage === 'accepted') checks[stage + '-interrupted'] = op['status'] === 'interrupted' && noHold && record(b['consumed'])['billableTokens'] === 0;
     else checks[stage + '-charged'] = record(b['consumed'])['billableTokens'] === 11 && noHold;
     if (['result', 'completed'].includes(stage)) checks[stage + '-result'] = op['status'] === 'completed' && record(op['result'])['kind'] === 'insufficient-evidence';
   }
@@ -181,7 +182,12 @@ const EXPECTED_BODIES: Readonly<Record<'recovery.py' | 'secondary.py', string>> 
   'secondary.py': 'def secondary():\n    return "switched"\n',
 };
 
-export function validIntegrationAnswer(value: Record<string, unknown>, expectedPath: 'recovery.py' | 'secondary.py' = 'recovery.py'): boolean {
+/** Retain only a fingerprint of the issued citation and its full turn/revision identity. */
+export function integrationCitationDigest(identity: unknown, span: Record<string, unknown>): string {
+  return canonicalDigest('PublicCase', [identity, span['evidenceId'], span['range'], span['path'], span['originalByteDigest'], span['excerptDigest']] as Json);
+}
+
+export function validIntegrationAnswer(value: Record<string, unknown>, issued: unknown, expectedPath: 'recovery.py' | 'secondary.py' = 'recovery.py'): boolean {
   const citations = value['citations'],
     claims = value['claims'];
   const original = 'sha256:' + createHash('sha256').update(EXPECTED_BODIES[expectedPath]).digest('hex');
@@ -198,6 +204,9 @@ export function validIntegrationAnswer(value: Record<string, unknown>, expectedP
         typeof citation['evidenceId'] === 'string' &&
         citation['evidenceId'].trim().length > 0 &&
         citation['path'] === expectedPath &&
+        typeof citation['excerptDigest'] === 'string' &&
+        Array.isArray(issued) &&
+        issued.includes(integrationCitationDigest(value['identity'], citation)) &&
         citation['originalByteDigest'] === original &&
         Number.isSafeInteger(range['startLine']) &&
         Number(range['startLine']) >= 1 &&

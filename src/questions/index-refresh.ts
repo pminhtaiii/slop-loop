@@ -34,6 +34,7 @@ export function createIndexRefresh(
   let activeAttempt: string | undefined;
   async function synchronize(request: Parameters<QuestionIndex['synchronize']>[0], control: QuestionRepositoryOperationControl): Promise<QuestionIndexSyncResult> {
     const expectedGenerationId = request?.expectedGenerationId;
+    const readmit = request?.readmitCurrent === true && request.operationId === undefined;
     const operationId = request?.operationId ?? randomUUID();
     const snapshot = admittedSnapshot(request?.snapshot);
     if (
@@ -91,6 +92,12 @@ export function createIndexRefresh(
     let work: QuestionBudgetWorkV1 = { indexedFiles: 0, indexedChunks: 0, indexDiskBytes: 0, scannedFiles: 0, scannedBytes: 0 };
     const maximum = reservation.value.maximumWork;
     const tracked = trackIndexWork(maximum.scannedFiles ?? 0, maximum.scannedBytes ?? 0, control.work);
+    const availableBytes = tracked.meter.remaining('scannedBytes');
+    const buildMeter = trackIndexWork(
+      Math.min(fileBound, Math.max(0, tracked.meter.remaining('scannedFiles') - 2)),
+      Math.min(scannedBytes, Math.max(0, availableBytes - Math.min(8192, Math.ceil(availableBytes / 8)))),
+      tracked.meter,
+    ).meter;
     let chargedGeneration: string | undefined;
     const execution = await reservation.value.execute(
       async context => {
@@ -104,9 +111,12 @@ export function createIndexRefresh(
           const current = await rpc({ kind: 'inspect', maxChunks: limits.maxChunks }, bounded);
           if (current.status !== 'ok') return current;
           if (!validView(current, options, !current.generation || compatible(current.generation, snapshot, options))) return unavailable();
-          const replay = current.lexicalReady === false ? 'none' : publicationMatches(current, operationId, expectedGenerationId, snapshot, options);
+          const useCurrentReceipt = readmit && current.generation?.coverage === 'complete' && current.generation.generationId === expectedGenerationId && current.publication;
+          const receiptId = useCurrentReceipt ? useCurrentReceipt.operationId : operationId;
+          const receiptPredecessor = useCurrentReceipt ? useCurrentReceipt.expectedGenerationId : expectedGenerationId;
+          const replay = current.lexicalReady === false ? 'none' : publicationMatches(current, receiptId, receiptPredecessor, snapshot, options);
           if (replay === 'invalid') return unavailable();
-          if (replay === 'mismatch') return failure('stale', 'binding-mismatch');
+          if (replay === 'mismatch' && !useCurrentReceipt) return failure('stale', 'binding-mismatch');
           if (replay === 'match' && current.generation) {
             const after = await guard(snapshot, bounded);
             if (after) return after;
@@ -117,7 +127,7 @@ export function createIndexRefresh(
               lifecycle.closed() ||
               lifecycle.revoked() ||
               confirmed.generation?.generationId !== current.generation.generationId ||
-              publicationMatches(confirmed, operationId, expectedGenerationId, snapshot, options) !== 'match'
+              publicationMatches(confirmed, receiptId, receiptPredecessor, snapshot, options) !== 'match'
             )
               return failure('stale', 'binding-mismatch');
             chargedGeneration = current.generation.generationId;
@@ -146,13 +156,13 @@ export function createIndexRefresh(
           const maxBytes = Math.min(snapshot.admissionLimits.maxBytes, maximum.scannedBytes ?? 0);
           for (const source of sources) {
             if (!changed.has(source.file.path)) continue;
-            const before = await guard(snapshot, bounded);
+            const before = await guard(snapshot, { ...bounded, work: buildMeter });
             if (before) return before;
             if ((work.indexedFiles ?? 0) >= maxFiles) return failure('exhausted', 'scan-limit');
             if (writes >= maxChunks || (work.scannedBytes ?? 0) + source.maxSourceBytes > maxBytes) return failure('exhausted', 'scan-limit');
             const built = await buildQuestionChunks({ ...source, maxChunks: Math.min(source.maxChunks, maxChunks - writes) }, options.embedding, {
               ...bounded,
-              work: tracked.meter,
+              work: buildMeter,
             });
             if (built.file.omissionReasons.includes('budget-exhausted')) return failure(bounded.signal.aborted ? 'cancelled' : 'exhausted', bounded.signal.aborted ? 'cancelled' : 'scan-limit');
             if (built.file.omissionReasons.includes('stale-binding')) return failure('stale', 'binding-mismatch');
@@ -160,7 +170,7 @@ export function createIndexRefresh(
             const rows: QuestionIndexRow[] = [];
             const lexicalTokens: { readonly chunkId: string; readonly tokens: string }[] = [];
             for (const chunk of built.chunks) {
-              const check = await guard(snapshot, bounded);
+              const check = await guard(snapshot, { ...bounded, work: buildMeter });
               if (check) return check;
               const vector = await waitForIndexControl(options.embedding.embed(chunk.embeddingInput, bounded.signal), bounded);
               if ('reasonCode' in vector) return vector;

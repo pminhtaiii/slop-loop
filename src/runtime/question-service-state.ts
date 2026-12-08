@@ -158,8 +158,20 @@ export function synchronizeQuestionServiceCore(record: StoredQuestionSession, co
   }
 }
 
-export function effectiveQuestionOperation(record: StoredQuestionSession, op: QuestionOperationRecord, ownerId: string): QuestionOperationRecord {
-  if ((op.status === 'accepted' || op.status === 'running') && op.ownerId !== ownerId && !isProcessAlive(op.ownerPid)) {
+// Positive evidence from a job whose final persistence failed. A live PID alone
+// cannot distinguish this case from a still-running peer service.
+const exitedJobs = new Set<string>();
+export function markQuestionJobExited(id: string): void {
+  exitedJobs.add(id);
+}
+export function forgetQuestionJobExit(id: string): void {
+  exitedJobs.delete(id);
+}
+export function questionOperationOwnerActive(op: QuestionOperationRecord): boolean {
+  return isProcessAlive(op.ownerPid) && !(op.ownerPid === process.pid && exitedJobs.has(op.operationId));
+}
+export function effectiveQuestionOperation(record: StoredQuestionSession, op: QuestionOperationRecord): QuestionOperationRecord {
+  if ((op.status === 'accepted' || op.status === 'running') && !questionOperationOwnerActive(op)) {
     const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint;
     if (task?.result && op.runId !== null && op.turnId !== null && op.runId === task.result.identity.runId && op.turnId === task.turnId)
       return { ...op, status: 'completed', reasonCode: null, result: task.result };
@@ -214,4 +226,15 @@ export function questionOperationView(record: StoredQuestionSession, op: Questio
     configDigest: task?.configDigest ?? null,
     evidenceTier: host.tier === 'host' ? 'host-unverified' : 'controlled',
   };
+}
+
+export function projectInterruptedJobs(record: StoredQuestionSession): string[] {
+  const recovered: string[] = [];
+  const operations = record.operations.map(op => {
+    const next = effectiveQuestionOperation(record, op);
+    if (next !== op) recovered.push(op.operationId);
+    return next;
+  });
+  record.operations.splice(0, operations.length, ...operations);
+  return recovered;
 }

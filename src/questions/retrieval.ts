@@ -13,10 +13,9 @@ import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { createQuestionEvidenceRegistry } from './evidence.ts';
 import type { QuestionIndexedChunkV1 } from '../contracts/questions/contracts.ts';
 import type { QuestionPresentationResultV1 } from './presentation.ts';
-import type { QuestionRetrievalAdmission } from './retrieval-types.ts';
 import { retrievalInterruption, withRetrievalControl } from './retrieval-control.ts';
 import { createAbsenceAuthority } from './retrieval-absence.ts';
-import type { QuestionRetrieval, QuestionRetrievalOptions } from './retrieval-types.ts';
+import type { QuestionRetrievalAdmission, QuestionRetrieval, QuestionRetrievalOptions } from './retrieval-types.ts';
 export type { QuestionRetrieval, QuestionRetrievalOptions, QuestionRetrievalAdmission, QuestionAbsenceResult } from './retrieval-types.ts';
 
 const failed = (status: QuestionIndexFailure['status'], reasonCode: QuestionIndexFailure['reasonCode']): QuestionIndexFailure => Object.freeze({ status, reasonCode });
@@ -30,7 +29,7 @@ function response(failure: QuestionIndexFailure): QuestionRetrievalResultV1 {
   return Object.freeze({ schemaVersion: 'question-retrieval/1', ...failure });
 }
 
-/** A fresh instance represents one host-selected question run; caller must retain the same task ledger. */
+/** One retrieval instance per turn, sharing its task ledger. */
 export function createQuestionRetrieval(input: QuestionRetrievalOptions): QuestionRetrieval {
   const options = retrievalOptions(input);
   const lifecycle = new AbortController();
@@ -106,7 +105,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
   });
   if (!registryResult.ok) throw new TypeError('Invalid retrieval evidence context');
   const registry = registryResult.value;
-  async function rank(raw: unknown, control: QuestionRepositoryOperationControl): Promise<QuestionRetrievalResultV1> {
+  async function rank(raw: unknown, control: QuestionRepositoryOperationControl, overflowPolicy?: 'bounded-prefix'): Promise<QuestionRetrievalResultV1> {
     const checked = validateQuestionRetrievalRequest(raw);
     if (
       !checked.ok ||
@@ -137,7 +136,16 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
             const before = stopped(bounded);
             if (before) return response(before);
             if (closed) return response(failed('unavailable', 'store-unavailable'));
-            const counted = options.embedding.count({ kind: 'query', text: checked.value.queryText }, bounded.signal);
+            let semanticQuery = checked.value.queryText;
+            let counted = options.embedding.count({ kind: 'query', text: semanticQuery }, bounded.signal);
+            while (counted.status === 'overflow' && overflowPolicy === 'bounded-prefix') {
+              const points = Array.from(semanticQuery.trim());
+              if (points.length < 2) break;
+              semanticQuery = points.slice(0, Math.ceil(points.length / 2)).join('');
+              const interruption = stopped(bounded);
+              if (interruption) return response(interruption);
+              counted = options.embedding.count({ kind: 'query', text: semanticQuery }, bounded.signal);
+            }
             if (counted.status !== 'ok')
               return response(
                 failed(
@@ -188,7 +196,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
             }
             const afterLexical = stopped(bounded);
             if (afterLexical) return response(afterLexical);
-            const embedded = await options.embedding.embed({ kind: 'query', text: checked.value.queryText }, bounded.signal);
+            const embedded = await options.embedding.embed({ kind: 'query', text: semanticQuery }, bounded.signal);
             if (embedded.status !== 'ok')
               return response(
                 failed(
@@ -225,7 +233,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
             if (options.reranker && ranking.ranked.length > 0) {
               const reranked = await rerankQuestionCandidates({
                 candidates: ranking.ranked,
-                queryText: checked.value.queryText,
+                queryText: semanticQuery,
                 reranker: options.reranker,
                 repository: options.repository,
                 repositoryLimits: options.repositoryLimits,

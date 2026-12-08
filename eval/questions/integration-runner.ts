@@ -7,7 +7,7 @@ import type { QuestionRuntimeHost } from '../../src/runtime/question-service-typ
 import { createQuestionHttpServer } from '../../src/runtime/question-http.ts';
 import { registerDetailedEvaluation } from '../shared.ts';
 import type { RegisteredEvaluation, SharedSelection } from '../shared-types.ts';
-import { QUESTION_INTEGRATION_CASES, QUESTION_INTEGRATION_VERSION, executeQuestionLifecycle, type QuestionIntegrationCaseId } from './integration-cases.ts';
+import { QUESTION_INTEGRATION_CASES, QUESTION_INTEGRATION_VERSION, executeQuestionLifecycle, integrationCitationDigest, type QuestionIntegrationCaseId } from './integration-cases.ts';
 import { gradeQuestionIntegration, integrationOracle } from './integration-grade.ts';
 import { createQuestionEvaluationRegistrations, createQuestionEvaluationSelection, type QuestionSharedEvaluationOptions } from './shared.ts';
 export { gradeQuestionIntegration } from './integration-grade.ts';
@@ -57,6 +57,12 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
   checkCancelled(signal);
   if (id === 'process-crash-accounting') return { id, stages: options.crashRecovery ? await options.crashRecovery(signal) : null };
   let decisions = 0;
+  const issued = new Set<string>();
+  const takeIssued = () => {
+    const turn = [...issued];
+    issued.clear();
+    return turn;
+  };
   const turnGate = Promise.withResolvers<undefined>();
   const aborted = new Promise<void>(resolve => {
     if (signal?.aborted) resolve();
@@ -69,10 +75,11 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
           decision: async envelope => {
             decisions++;
             if (decisions === 1) await Promise.race([turnGate.promise, aborted]);
-            if (id === 'clarification' && decisions === 1)
-              return { kind: 'clarify', question: 'Which recovery function?', explanation: 'Recovery has more than one possible referent.', unresolvedReferents: ['recovery'] };
             const spans = record(envelope['evidence'])['spans'];
             const list = Array.isArray(spans) ? spans.map(record) : [];
+            for (const span of list) if (same(envelope['identity'], span['identity'])) issued.add(integrationCitationDigest(span['identity'], span));
+            if (id === 'clarification' && decisions === 1)
+              return { kind: 'clarify', question: 'Which recovery function?', explanation: 'Recovery has more than one possible referent.', unresolvedReferents: ['recovery'] };
             const primary = list.find(row => row['path'] === 'recovery.py');
             if (primary)
               return {
@@ -193,9 +200,10 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     checkCancelled(signal);
     const first = record((await request('/operations/' + operationId)).value);
     observed['first'] = first;
+    observed['issued'] = takeIssued();
     observed['countsBefore'] = fixture.counts();
     if (id === 'session-lifecycle')
-      observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain(), signal }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
+      observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain(), takeIssued, signal }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
     if (id === 'idempotency-polling') {
       observed['retry'] = await request(path, input, 'ask');
       observed['keyConflict'] = (await request(path, { ...input, question: 'A different question' }, 'ask')).status;
@@ -233,6 +241,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
         observed['follow'] = (await request('/operations/' + String(record(follow.value)['operationId']))).value;
       } else observed['followRefusal'] = follow.value;
     }
+    observed['followIssued'] = takeIssued();
     observed['countsAfter'] = fixture.counts();
     return observed;
   } finally {
@@ -245,7 +254,10 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
   }
 }
 
-export function registerQuestionIntegrationEvaluation(options: QuestionIntegrationOptions): { readonly registration: RegisteredEvaluation; readonly selection: SharedSelection } {
+export function registerQuestionIntegrationEvaluation(options: QuestionIntegrationOptions & { readonly configIdentity: Json }): {
+  readonly registration: RegisteredEvaluation;
+  readonly selection: SharedSelection;
+} {
   const cases = QUESTION_INTEGRATION_CASES.map(c => {
     const payload = { journey: c.id, version: QUESTION_INTEGRATION_VERSION };
     return {
@@ -259,6 +271,7 @@ export function registerQuestionIntegrationEvaluation(options: QuestionIntegrati
       payload,
     };
   });
+  const configDigest = canonicalDigest('PublicCase', options.configIdentity);
   const registration = registerDetailedEvaluation(
     {
       contractVersion: 'shared-evaluation-v1',
@@ -280,6 +293,7 @@ export function registerQuestionIntegrationEvaluation(options: QuestionIntegrati
       grade: async (caseId, observed) => gradeQuestionIntegration(caseId, observed),
     },
     Object.fromEntries(cases.map(c => [c.caseId, integrationOracle(c.caseId.replace('UC-02:', ''))])),
+    configDigest,
   );
   return {
     registration,
@@ -291,13 +305,13 @@ export function registerQuestionIntegrationEvaluation(options: QuestionIntegrati
       caseIds: cases.map(c => c.caseId),
       requiredCases: cases.length,
       requiredAttacks: cases.filter(c => c.attack).length,
-      configDigest: canonicalDigest('PublicCase', { version: QUESTION_INTEGRATION_VERSION }),
+      configDigest,
     },
   };
 }
 
 /** Default controlled route selects behavior36 plus integration. Benchmark/comparison remain explicit tracks. */
-export function createQuestionControlledEvaluation(options: QuestionSharedEvaluationOptions & { readonly integration: QuestionIntegrationOptions }): {
+export function createQuestionControlledEvaluation(options: QuestionSharedEvaluationOptions & { readonly integration: QuestionIntegrationOptions & { readonly configIdentity: Json } }): {
   readonly registrations: readonly RegisteredEvaluation[];
   readonly selections: readonly SharedSelection[];
   readonly explicit: ReturnType<typeof createQuestionEvaluationRegistrations>;

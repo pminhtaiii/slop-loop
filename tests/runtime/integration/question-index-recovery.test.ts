@@ -225,6 +225,31 @@ test('refresh keeps its predecessor captured before asynchronous authority appro
   }
 });
 
+test('refresh distinguishes a refused authority scan from a stale binding after the last allowed scan', async () => {
+  const directory = await fixture();
+  for (const refused of [true, false]) {
+    const index = createQuestionIndex(
+      configuration(directory, {
+        async authorize(_snapshot, bounded) {
+          if (!bounded.work) return true;
+          const remaining = bounded.work.remaining('scannedFiles');
+          bounded.work.charge({ scannedFiles: remaining + (refused ? 1 : 0) });
+          return false;
+        },
+      }),
+    );
+    try {
+      assert.deepEqual(
+        await index.synchronize({ ...source({}), expectedGenerationId: null }, control()),
+        refused ? { status: 'exhausted', reasonCode: 'scan-limit' } : { status: 'stale', reasonCode: 'binding-mismatch' },
+      );
+    } finally {
+      await index.close();
+    }
+  }
+  await rm(directory, { recursive: true, force: true });
+});
+
 test('unchanged source with transient unavailable coverage is retried', async () => {
   const directory = await fixture();
   const index = createQuestionIndex(configuration(directory));
@@ -240,7 +265,7 @@ test('unchanged source with transient unavailable coverage is retried', async ()
     if (first.status !== 'ok') return;
     assert.equal(first.generation.coverage, 'partial');
     unavailable = false;
-    const retry = await index.synchronize({ ...initial, expectedGenerationId: first.generation.generationId }, control());
+    const retry = await index.synchronize({ ...initial, readmitCurrent: true, expectedGenerationId: first.generation.generationId }, control());
     assert.equal(retry.status, 'ok');
     if (retry.status !== 'ok') return;
     assert.equal(retry.generation.coverage, 'complete');

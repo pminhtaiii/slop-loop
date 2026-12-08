@@ -52,7 +52,7 @@ export type QuestionAbsenceResult =
   | { readonly status: 'insufficient'; readonly reasonCode: 'not-static' | 'incomplete-coverage' | 'matches-found' }
   | QuestionIndexFailure;
 export interface QuestionRetrieval {
-  rank(request: unknown, control: QuestionRepositoryOperationControl): Promise<QuestionRetrievalResultV1>;
+  rank(request: unknown, control: QuestionRepositoryOperationControl, overflowPolicy?: 'bounded-prefix'): Promise<QuestionRetrievalResultV1>;
   admit(observation: unknown, chunkId: string, control: QuestionRepositoryOperationControl): Promise<QuestionRetrievalAdmission>;
   /** Delivers claims only through the same registry that issued admitted spans, with current-generation final checks. */
   present(proposal: unknown, control: QuestionRepositoryOperationControl): Promise<QuestionPresentationResultV1>;

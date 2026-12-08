@@ -21,6 +21,7 @@ function fixture(
     ['dirty.py', 'def dirty():\r\n    return 7\r\n'],
     ['untracked.py', 'value = 9\n'],
   ]),
+  rejectClose = false,
 ) {
   const binding = { repositoryId: 'python', workspaceId: 'workspace', revisionDigest: digest('dirty-and-untracked'), policyDigest: digest('policy') };
   const manifest = [...texts].map(([path, text]) => ({ path, originalByteDigest: digest(text) })).sort((a, b) => a.path.localeCompare(b.path));
@@ -59,6 +60,7 @@ function fixture(
       },
       async close() {
         closes++;
+        if (rejectClose) throw new Error('cleanup failed');
       },
     };
   };
@@ -209,12 +211,17 @@ test('manifest tampering, mismatched bytes, protected content and binary source 
   for (const kind of ['manifest', 'bytes', 'protected', 'binary'] as const)
     await t.test(kind, async () => {
       const f =
-        kind === 'protected' ? fixture(new Map([['source.py', 'password = "my-production-secret"\n']])) : kind === 'binary' ? fixture(new Map([['source.py', 'source\u0000binary']])) : fixture();
+        kind === 'protected' ? fixture(new Map([['source.py', 'password = "my-production-secret"\n']])) : kind === 'binary' ? fixture(new Map([['source.py', 'source\u0000binary']]), true) : fixture();
       if (kind === 'manifest') Object.assign(f.snapshot, { manifestDigest: digest('wrong-manifest') });
       if (kind === 'bytes') f.texts.set('dirty.py', 'def dirty():\n    return 999\n');
       const registry = createQuestionSourceRegistry({ repositories: [f.registration] });
       const result = await registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, control());
       assert.notEqual(result.status, 'ok');
+      if (kind === 'binary') {
+        assert.ok(result.status === 'unavailable');
+        assert.equal(result.reasonCode, 'binary');
+        assert.equal(result.cleanupFailure?.reasonCode, 'cleanup-unconfirmed');
+      }
       assert.equal(f.counts().closes, 1);
       assert.equal(f.counts().liveReads, 0);
       assert.ok(f.budget.snapshot().consumed.scannedBytes > 0);
@@ -355,8 +362,11 @@ test('an uncooperative source owner cannot keep admission open beyond its deadli
     ],
   });
   let closes = 0;
+  const failures: string[] = [];
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
-  const admission = registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, { ...control(), deadlineEpochMs: Date.now() + 20 });
+  const admission = registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, { ...control(), deadlineEpochMs: Date.now() + 20 }, outcome =>
+    failures.push(outcome.reasonCode),
+  );
   try {
     await entered.promise;
     t.mock.timers.tick(25);
@@ -371,12 +381,14 @@ test('an uncooperative source owner cannot keep admission open beyond its deadli
       },
       async close() {
         closes++;
+        throw new Error('late cleanup failed');
       },
     });
     await admission;
     await new Promise<void>(resolve => setImmediate(resolve));
   }
   assert.equal(closes, 1);
+  assert.deepEqual(failures, ['cleanup-unconfirmed']);
   assert.equal(f.counts().reads, 0);
 });
 

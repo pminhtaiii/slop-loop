@@ -146,6 +146,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         const observation = await source.rank(
           { schemaVersion: 'question-retrieval/1', identity: config.identity, generationId: config.generationId, queryText: question, limits: config.profile.retrieval },
           control,
+          'bounded-prefix',
         );
         const after = stop(observation.status !== 'complete' && observation.status !== 'empty' ? repositoryStop(observation) : undefined);
         if (after) return { ...close(after, state), retrieval: observation };

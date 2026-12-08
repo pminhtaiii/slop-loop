@@ -11,13 +11,12 @@ import type {
   QuestionRepositoryBindingPort,
   QuestionRepositoryOperationControl,
   QuestionRepositoryReadLimits,
-  QuestionRepositoryWork,
-  QuestionRepositoryWorkMeter,
   TrustedFilesystemPort,
   TrustedQuestionRepositorySnapshotPort,
 } from '../foundation/repository-types.ts';
 import type { QuestionBudgetLedger } from '../questions/budget.ts';
 import type { QuestionChunkSource } from '../questions/chunks.ts';
+import { trackRepositoryWork } from '../questions/retrieval-control.ts';
 import { waitForIndexControl } from '../questions/index-client.ts';
 import { createQuestionRepositoryPort, type QuestionRepositoryPort } from '../questions/repository.ts';
 
@@ -50,7 +49,8 @@ export interface QuestionSourceAdmission {
   readonly budget: QuestionBudgetLedger;
 }
 
-export type QuestionSourceFailure = ToolFailure | { readonly status: 'unavailable'; readonly reasonCode: 'snapshot-unavailable' };
+export type QuestionSourceCleanupFailure = Readonly<{ repositoryId: string; reasonCode: 'cleanup-unconfirmed'; errors: readonly unknown[] }>;
+export type QuestionSourceFailure = (ToolFailure | { readonly status: 'unavailable'; readonly reasonCode: 'snapshot-unavailable' }) & { readonly cleanupFailure?: QuestionSourceCleanupFailure };
 export type QuestionSourceResult = { readonly status: 'ok'; readonly source: QuestionAdmittedSource } | QuestionSourceFailure;
 
 export interface QuestionSourceRegistry {
@@ -58,7 +58,7 @@ export interface QuestionSourceRegistry {
   /** Host-only replacement invalidates every admission using the previous registration. */
   replace(registration: QuestionSourceRegistration): void;
   revoke(repositoryId: string): void;
-  admit(input: QuestionSourceAdmission, control: QuestionRepositoryOperationControl): Promise<QuestionSourceResult>;
+  admit(input: QuestionSourceAdmission, control: QuestionRepositoryOperationControl, onCleanupFailure?: (failure: QuestionSourceCleanupFailure) => void): Promise<QuestionSourceResult>;
 }
 
 const failure = (status: 'invalid' | 'unavailable' | 'denied' | 'stale'): ToolFailure =>
@@ -92,31 +92,6 @@ function readLimits(profile: QuestionBudgetProfileV1): QuestionRepositoryReadLim
   });
 }
 
-function workMeter(
-  maximum: Readonly<QuestionRepositoryWork>,
-  upstream?: QuestionRepositoryWorkMeter,
-): {
-  readonly work: Required<QuestionRepositoryWork>;
-  readonly meter: QuestionRepositoryWorkMeter;
-} {
-  const work = { scannedFiles: 0, scannedBytes: 0, returnedBytes: 0 };
-  return {
-    work,
-    meter: {
-      remaining(key) {
-        return Math.min((maximum[key] ?? 0) - work[key], upstream?.remaining(key) ?? Number.MAX_SAFE_INTEGER);
-      },
-      charge(input) {
-        const keys = ['scannedFiles', 'scannedBytes', 'returnedBytes'] as const;
-        if (keys.some(key => !Number.isSafeInteger(input[key] ?? 0) || (input[key] ?? 0) < 0 || (input[key] ?? 0) > (maximum[key] ?? 0) - work[key])) return false;
-        if (upstream && !upstream.charge(input)) return false;
-        for (const key of keys) work[key] += input[key] ?? 0;
-        return true;
-      },
-    },
-  };
-}
-
 function fileType(path: string): QuestionChunkSource['file']['fileType'] {
   if (path.endsWith('.py')) return /(^|\/)(tests?|test_[^/]*)(\/|$)/u.test(path) ? 'python-test' : 'python-source';
   return /\.(md|rst|txt)$/iu.test(path) || !path.includes('.') ? 'documentation' : 'configuration';
@@ -147,7 +122,7 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
     if (registrations.has(registration.repositoryId)) throw new TypeError('Duplicate question source registration');
     registrations.set(registration.repositoryId, registration);
   }
-  async function admit(input: QuestionSourceAdmission, control: QuestionRepositoryOperationControl): Promise<QuestionSourceResult> {
+  async function admit(input: QuestionSourceAdmission, control: QuestionRepositoryOperationControl, onCleanupFailure?: (failure: QuestionSourceCleanupFailure) => void): Promise<QuestionSourceResult> {
     if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['repositoryId', 'identity', 'profile', 'indexProfile', 'budget'].includes(key)) || !validControl(control))
       return failure('invalid');
     const registration = typeof input.repositoryId === 'string' ? registrations.get(input.repositoryId) : undefined;
@@ -164,7 +139,7 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
     if (typeof input.budget?.reserveSnapshotAdmission !== 'function') return failure('invalid');
     const reservation = input.budget.reserveSnapshotAdmission();
     if (!reservation.ok) return reservation.reasonCode === 'cancelled' ? { status: 'cancelled', reasonCode: 'cancelled' } : { status: 'exhausted', reasonCode: 'scan-limit' };
-    const tracked = workMeter(reservation.value.maximumWork, control.work);
+    const tracked = trackRepositoryWork(reservation.value.maximumWork, control.work);
     let closed = false;
     let release: (() => Promise<void>) | undefined;
     const current = () => !closed && registrations.get(registration.repositoryId) === registration;
@@ -178,6 +153,20 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
         { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 1000 },
       );
       if (confirmed !== true) throw new Error('QUESTION_SOURCE_CLEANUP_UNCONFIRMED');
+    };
+    const closeRefusedLease = async (): Promise<QuestionSourceCleanupFailure | undefined> => {
+      try {
+        await close();
+        return undefined;
+      } catch (error) {
+        const outcome = { repositoryId: registration.repositoryId, reasonCode: 'cleanup-unconfirmed' as const, errors: [error] };
+        try {
+          onCleanupFailure?.(outcome);
+        } catch {
+          // Cleanup observers cannot replace the admission refusal.
+        }
+        return outcome;
+      }
     };
     const bindingPort: QuestionRepositoryBindingPort = {
       async checkBinding(expected, bounded) {
@@ -200,7 +189,7 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
           await cleanup();
         };
       }
-      if (!current()) await close();
+      if (!current()) await closeRefusedLease();
       return current() ? value : { status: 'denied' };
     };
     const snapshotPort: TrustedQuestionRepositorySnapshotPort = {
@@ -319,21 +308,20 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
           });
           return { status: 'ok', source } as const;
         },
-        () => ({ kind: 'work', work: tracked.work }),
+        () => ({ kind: 'work', work: tracked.consumed }),
       );
       const execution = await waitForIndexControl(pendingExecution, control);
       if ('status' in execution) {
         input.budget.cancel();
-        await close();
-        return execution.status === 'cancelled' ? { status: 'cancelled', reasonCode: 'cancelled' } : { status: 'exhausted', reasonCode: 'deadline' };
-      }
-      result = execution.ok ? execution.value : execution.reasonCode === 'cancelled' ? { status: 'cancelled', reasonCode: 'cancelled' } : { status: 'exhausted', reasonCode: 'deadline' };
+        result = execution.status === 'cancelled' ? { status: 'cancelled', reasonCode: 'cancelled' } : { status: 'exhausted', reasonCode: 'deadline' };
+      } else result = execution.ok ? execution.value : execution.reasonCode === 'cancelled' ? { status: 'cancelled', reasonCode: 'cancelled' } : { status: 'exhausted', reasonCode: 'deadline' };
     } catch {
       result = failure('unavailable');
     }
     if (result.status !== 'ok' || !current()) {
-      await close();
-      return result.status === 'ok' ? failure('denied') : result;
+      const refusal = result.status === 'ok' ? failure('denied') : result;
+      const cleanupFailure = await closeRefusedLease();
+      return cleanupFailure ? { ...refusal, cleanupFailure } : refusal;
     }
     return result;
   }

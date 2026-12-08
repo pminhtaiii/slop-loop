@@ -262,3 +262,65 @@ test('service recovers idle failed admissions, preserves committed results on ob
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a live peer fences a running job and durably recovers its receipt once the job exits', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-exited-')));
+  const raw = await createQuestionStore({ root: join(root, 'store'), targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+  const entered = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  let offline = false;
+  const store: typeof raw = { ...raw, compareAndSet: (...args) => (offline ? Promise.resolve({ ok: false, reasonCode: 'quota-exhausted' }) : raw.compareAndSet(...args)) };
+  const options = { store, host: recoveryHost(root), maxOperationsPerSession: 3, maxTasksPerSession: 5, maxOperationMs: 10000 };
+  const peer = createQuestionService(options);
+  const service = createQuestionService({
+    ...options,
+    async checkpoint(stage, core) {
+      if (stage === 'ledger' && core?.task?.budget.reserved.billableTokens) {
+        entered.resolve(undefined);
+        await release.promise;
+        throw new Error('storage unavailable');
+      }
+    },
+  });
+  try {
+    const created = await service.command({ kind: 'create-session', idempotencyKey: 'session', input: {} });
+    assert.ok(created.ok);
+    const sessionId = (created.value as { sessionId: string }).sessionId;
+    const ask = { kind: 'start-task' as const, sessionId, idempotencyKey: 'ask', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain flow' } };
+    const receipt = await service.command(ask);
+    assert.ok(receipt.ok);
+    await entered.promise;
+    const cancel = { kind: 'cancel' as const, sessionId, idempotencyKey: 'cancel', input: { expectedSessionVersion: 2 } };
+    assert.deepEqual(await peer.command(cancel), { ok: false, status: 'busy', reasonCode: 'SESSION_OWNED' });
+    offline = true;
+    release.resolve(undefined);
+    await service.drain();
+    const persisted = async () => (await raw.load(sessionId))?.payload as StoredQuestionSession;
+    assert.equal((await persisted()).operations[0]?.status, 'running');
+    offline = false;
+    assert.deepEqual(await peer.command(ask), receipt);
+    const recovered = await persisted();
+    assert.equal(recovered.operations[0]?.status, 'accounting-pending');
+    assert.ok((recovered.core.task?.budget.reserved.billableTokens ?? 0) > 0);
+    assert.deepEqual(await peer.command({ kind: 'compact', sessionId, idempotencyKey: 'compact', input: { expectedSessionVersion: 2 } }), {
+      ok: false,
+      status: 'blocked',
+      reasonCode: 'SESSION_QUOTA_EXHAUSTED',
+    });
+    const cancelled = await peer.command(cancel);
+    assert.ok(cancelled.ok);
+    await peer.drain();
+    const close = { kind: 'close' as const, sessionId, idempotencyKey: 'close', input: { expectedSessionVersion: 3 } };
+    const closed = await peer.command(close);
+    assert.ok(closed.ok);
+    await peer.drain();
+    assert.deepEqual(await service.command(cancel), cancelled);
+    assert.deepEqual(await service.command(close), closed);
+    assert.equal((await persisted()).operations.length, 3);
+  } finally {
+    release.resolve(undefined);
+    await service.close();
+    await peer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

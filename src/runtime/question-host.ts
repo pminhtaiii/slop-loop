@@ -209,6 +209,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     const source = await sources.admit(
       { repositoryId: identity.value.binding.repositoryId, identity: identity.value, profile: profile.value, indexProfile: refreshProfile, budget: request.budget },
       control,
+      options.onCleanupFailure,
     );
     if (source.status !== 'ok') return { result: { schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' }, ...repositoryStop(source) }, retrieval: null };
     const refreshBudget = createQuestionBudgetLedger(refreshProfile, { pricing });
@@ -261,7 +262,10 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       if (!predecessor.ok) return stopped(identity.value, predecessor.reasonCode);
       if (predecessor.value.status !== 'ok')
         return { result: { schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' }, ...repositoryStop(predecessor.value) }, retrieval: null };
-      const synchronized = await index.synchronize({ snapshot: source.source.snapshot, sources: source.source.sources, expectedGenerationId: predecessor.value.generationId }, control);
+      const synchronized = await index.synchronize(
+        { snapshot: source.source.snapshot, sources: source.source.sources, readmitCurrent: true, expectedGenerationId: predecessor.value.generationId },
+        control,
+      );
       if (synchronized.status !== 'ok')
         return { result: { schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' }, ...repositoryStop(synchronized) }, retrieval: null };
       const investigation = createQuestionInvestigation({

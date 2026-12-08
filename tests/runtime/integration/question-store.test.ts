@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm, mkdir, writeFile, readFile, unlink, link, symlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -237,3 +238,56 @@ test('compareAndSet storage reservations enforce record and total headroom befor
     },
     { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4500 },
   ));
+
+test('a sibling can grow only within the headroom left by an admitted checkpoint and terminal write', async () =>
+  fixture(
+    async options => {
+      const store = await createQuestionStore(options);
+      const data = (n: number) => ({ text: 'x'.repeat(n) });
+      assert.ok((await store.compareAndSet('one', 0, data(0), { reserveBytes: 1800 })).ok);
+      assert.ok((await store.compareAndSet('two', 0, data(0))).ok);
+      assert.ok((await store.compareAndSet('two', 1, data(300))).ok);
+      assert.deepEqual(await store.compareAndSet('two', 2, data(1500)), { ok: false, reasonCode: 'quota-exhausted' });
+      assert.ok((await store.compareAndSet('one', 1, data(1700), { reserveBytes: 1800 })).ok);
+      assert.deepEqual(await store.compareAndSet('one', 2, data(1801)), { ok: false, reasonCode: 'quota-exhausted' });
+      assert.ok((await store.compareAndSet('one', 2, data(1800))).ok);
+    },
+    { maxRecords: 5, maxRecordBytes: 3100, maxTotalBytes: 5100 },
+  ));
+
+test('overlapping admission must fit alongside the remaining reserve', async () =>
+  fixture(
+    async options => {
+      const store = await createQuestionStore(options);
+      const data = (length: number) => ({ text: 'x'.repeat(length) });
+      assert.ok((await store.compareAndSet('one', 0, data(0), { reserveBytes: 1000 })).ok);
+      assert.ok((await store.compareAndSet('one', 1, data(400), { reserveBytes: 1 })).ok);
+      assert.deepEqual(await store.compareAndSet('one', 2, data(500), { reserveBytes: 3000, newAdmission: true }), { ok: false, reasonCode: 'quota-exhausted' });
+      assert.ok((await store.compareAndSet('one', 2, data(500), { reserveBytes: 500, newAdmission: true })).ok);
+      assert.ok((await store.compareAndSet('one', 3, data(1600))).ok);
+    },
+    { maxRecords: 2, maxRecordBytes: 3000, maxTotalBytes: 10000 },
+  ));
+
+test('a staged catalog commits only when its exact terminal record has reached disk', async () =>
+  fixture(async options => {
+    const store = await createQuestionStore(options);
+    assert.ok((await store.compareAndSet('one', 0, { running: true }, { reserveBytes: 500 })).ok);
+    const path = join(options.root, 'records', 'one.json');
+    const catalogPath = join(options.root, 'catalog.json');
+    const before = await readFile(path, 'utf8');
+    const held = await readFile(catalogPath, 'utf8');
+    assert.ok((await store.compareAndSet('one', 1, { complete: true })).ok);
+    const terminal = await readFile(path, 'utf8');
+    const released = await readFile(catalogPath, 'utf8');
+    const staged = join(options.root, '.catalog-one.' + createHash('sha256').update(JSON.stringify(terminal)).digest('hex'));
+    for (const committed of [false, true]) {
+      await writeFile(path, committed ? terminal : before);
+      await writeFile(catalogPath, held);
+      await writeFile(staged, released);
+      const reopened = await createQuestionStore(options);
+      assert.equal((await reopened.load('one'))?.version, committed ? 2 : 1);
+      assert.equal(await readFile(catalogPath, 'utf8'), committed ? released : held);
+      await assert.rejects(readFile(staged), { code: 'ENOENT' });
+    }
+  }));

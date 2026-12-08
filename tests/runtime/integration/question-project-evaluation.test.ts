@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { runDetailedEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
 import { createQuestionControlledEvaluation, executeQuestionIntegration, gradeQuestionIntegration } from '../../../eval/questions/integration-runner.ts';
 import { QUESTION_INTEGRATION_CASES } from '../../../eval/questions/integration-cases.ts';
-import { createControlledQuestionHostFixture } from '../support/questions/host-fixture.ts';
+import { CONTROLLED_HOST_CONFIG_IDENTITY, createControlledQuestionHostFixture } from '../support/questions/host-fixture.ts';
 import { recoveryService } from '../support/questions/recovery-process.ts';
 import type { QuestionCrashObservation } from '../../../eval/questions/integration-runner.ts';
 import type { QuestionCommand, QuestionServiceResult } from '../../../src/runtime/question-service-types.ts';
@@ -88,6 +88,7 @@ test('default shared UC02 project selection executes original36 and actual host 
     const suite = createQuestionControlledEvaluation({
       behavior: fixture,
       integration: {
+        configIdentity: CONTROLLED_HOST_CONFIG_IDENTITY,
         createFixture: async options => {
           fixtures++;
           return createControlledQuestionHostFixture({ ...options, onFetch: () => providerCalls++ });
@@ -139,6 +140,11 @@ test('default shared UC02 project selection executes original36 and actual host 
     assert.ok(reservation && settlement && acceptedStage);
     (reservation.operation as { budget: { reserved: { billableTokens: number } } }).budget.reserved.billableTokens = 0;
     assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: damaged }).status, 'fail');
+    const chargedBeforeDispatch = structuredClone(crashObservations);
+    const chargedRow = chargedBeforeDispatch.find(row => row.stage === 'accepted');
+    assert.ok(chargedRow);
+    (chargedRow.operation as { budget: { consumed: { billableTokens: number } } }).budget.consumed.billableTokens = 11;
+    assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: chargedBeforeDispatch }).components['accepted-interrupted'], 'fail');
     const settled = structuredClone(crashObservations);
     const settledRow = settled.find(row => row.stage === 'settlement');
     assert.ok(settledRow);
@@ -167,6 +173,12 @@ test('integration grading rejects observed citation forgery provider replay and 
   const replay = structuredClone(observation);
   (replay['countsAfter'] as { fetchCalls: number }).fetchCalls++;
   assert.equal(gradeQuestionIntegration('UC-02:idempotency-polling', replay).status, 'fail');
+  for (const key of ['passageEmbeds', 'queryEmbeds', 'rerankCalls']) {
+    const drift = { ...observation, id: 'source-drift', followStatus: 409, countsAfter: { ...(observation['countsAfter'] as Record<string, number>), [key]: 999 } };
+    const checks = gradeQuestionIntegration('UC-02:source-drift', drift).components;
+    assert.equal(checks['staleEvidenceRejected'], 'pass');
+    assert.equal(checks['noProviderRedispatch'], 'fail');
+  }
   const reset = structuredClone(observation);
   (reset['first'] as { budget: { consumed: { billableTokens: number } } }).budget.consumed.billableTokens = 0;
   assert.equal(gradeQuestionIntegration('UC-02:idempotency-polling', reset).status, 'fail');
@@ -194,6 +206,20 @@ test('session lifecycle evaluation drives compact rebind switch cancel and close
   delete firstClaimEvidence.evidenceId;
   assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', noEvidenceId).status, 'fail');
 
+  firstCitation.evidenceId = firstClaimEvidence.evidenceId = 'unissued';
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', noEvidenceId).components['answer'], 'fail');
+  const wrongRange = structuredClone(observed);
+  const changed = (wrongRange['first'] as { result: { citations: { range: { startLine: number; endLine: number } }[]; claims: { evidence: { range: { startLine: number; endLine: number } }[] }[] } })
+    .result;
+  const changedRef = changed.claims[0]?.evidence[0];
+  const changedCitation = changed.citations[0];
+  assert.ok(changedRef && changedCitation);
+  changedRef.range = changedCitation.range = { startLine: 2, endLine: 2 };
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', wrongRange).components['answer'], 'fail');
+  const wrongRevision = structuredClone(observed);
+  (wrongRevision['first'] as { result: { identity: { binding: { revisionDigest: string } } } }).result.identity.binding.revisionDigest = 'sha256:' + '0'.repeat(64);
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', wrongRevision).components['answer'], 'fail');
+
   const lateReceipt = structuredClone(observed);
   lateReceipt['receiptBeforeResponse'] = false;
   assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', lateReceipt).status, 'fail');
@@ -205,13 +231,16 @@ test('session lifecycle evaluation drives compact rebind switch cancel and close
 
 test('shared case timeout cancels integration fixture creation without subsequent store or HTTP effects', async () => {
   let fixtureDisposed = false;
+  let fixtureCalls = 0;
   let fetchCalls = 0;
   const fixture = await createComposedQuestionEvaluationFixture();
   try {
     const suite = createQuestionControlledEvaluation({
       behavior: fixture,
       integration: {
+        configIdentity: CONTROLLED_HOST_CONFIG_IDENTITY,
         createFixture: async options => {
+          fixtureCalls++;
           await new Promise(resolve => setTimeout(resolve, 60));
           const host = await createControlledQuestionHostFixture({ ...options, onFetch: () => fetchCalls++ });
           return {
@@ -227,6 +256,20 @@ test('shared case timeout cancels integration fixture creation without subsequen
     const integrationSel = suite.selections.find(s => s.datasetId === 'question-runtime-integration');
     const integrationReg = suite.registrations.find(r => r.datasetId === 'question-runtime-integration');
     assert.ok(integrationSel && integrationReg);
+    await assert.rejects(
+      runDetailedEvaluation({
+        contractVersion: SHARED_EVALUATION_V3_VERSION,
+        scope: 'uc',
+        mode: 'mock',
+        runId: 'mismatch',
+        attemptId: 'one',
+        codeRevision: 'controlled-candidate',
+        perCaseTimeoutMs: 1000,
+        registrations: [integrationReg],
+        selections: [{ ...integrationSel, configDigest: '0'.repeat(64) }],
+      }),
+    );
+    assert.equal(fixtureCalls, 0);
     const report = await runDetailedEvaluation({
       contractVersion: SHARED_EVALUATION_V3_VERSION,
       scope: 'uc',

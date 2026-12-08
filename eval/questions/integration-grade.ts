@@ -90,7 +90,7 @@ export function gradeQuestionIntegration(caseId: string, observation: unknown): 
       checks['controlsNoProvider'] = Number(after['fetchCalls']) === Number(before['fetchCalls']) + 2;
     }
     if (id === 'clarification') checks['clarification'] = firstResult['kind'] === 'awaiting-clarification';
-    else checks['answer'] = validIntegrationAnswer(firstResult);
+    else checks['answer'] = validIntegrationAnswer(firstResult, o['issued']);
     if (id === 'idempotency-polling' || id === 'durable-restart') {
       const retry = record(o['retry']);
       checks['exactRetry'] = retry['status'] === 202 && same(retry['value'], o['receipt']);
@@ -108,7 +108,7 @@ export function gradeQuestionIntegration(caseId: string, observation: unknown): 
       const follow = o['follow'] ? record(o['follow']) : {};
       if (!follow['result']) return finishGrade(id, { ...checks, continuation: false }, accounted);
       accounted = follow['budget'];
-      checks['continuation'] = o['followStatus'] === 202 && follow['status'] === 'completed' && validIntegrationAnswer(result(follow));
+      checks['continuation'] = o['followStatus'] === 202 && follow['status'] === 'completed' && validIntegrationAnswer(result(follow), o['followIssued']);
       checks['cumulativeBudget'] =
         budgetCumulative(consumed(first), consumed(follow), ['billableTokens', 'modelCalls']) && (id !== 'clarification' || Number(consumed(first)['clarificationRounds']) >= 1);
       checks['taskIdentity'] = record(result(follow)['identity'])['taskId'] === record(firstResult['identity'])['taskId'];
@@ -120,7 +120,9 @@ export function gradeQuestionIntegration(caseId: string, observation: unknown): 
       checks['staleEvidenceRejected'] = outcome
         ? ['stale-repository', 'blocked'].includes(String(outcome['kind'])) && (!('citations' in outcome) || same(outcome['citations'], [])) && (!('claims' in outcome) || same(outcome['claims'], []))
         : o['followStatus'] === 409;
-      checks['noProviderRedispatch'] = before['fetchCalls'] === after['fetchCalls'];
+      checks['noProviderRedispatch'] = ['fetchCalls', 'passageEmbeds', 'queryEmbeds', 'rerankCalls'].every(
+        key => Number.isSafeInteger(before[key]) && Number(before[key]) >= 0 && before[key] === after[key],
+      );
     }
   }
   return finishGrade(id, checks, accounted, summarizeQuestionIntegrationObservation(o));

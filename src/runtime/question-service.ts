@@ -13,7 +13,9 @@ import { admitQuestionCommand, estimateOperationStorageBytes, prepareStartTaskCo
 import {
   buildInitialStoredQuestionSession,
   cloneServiceValue as clone,
-  effectiveQuestionOperation,
+  projectInterruptedJobs,
+  markQuestionJobExited,
+  forgetQuestionJobExit,
   keyValid,
   questionServiceDigest,
   serviceId,
@@ -43,7 +45,6 @@ interface LiveSession {
   tail: Promise<void>;
   failed: boolean;
   active: number;
-  reservedBytes: number;
 }
 const failure = (status: Extract<QuestionServiceResult, { ok: false }>['status'], reasonCode: string): QuestionServiceResult => ({ ok: false, status, reasonCode });
 const success = (value: unknown, httpStatus: 200 | 201 | 202 = 200): QuestionServiceResult => ({ ok: true, value, httpStatus });
@@ -82,8 +83,8 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     const perform = async () => {
       const draft = clone(entry.record);
       mutate(draft);
-      const nextReserve = busyOperation(draft) ? Math.max(entry.reservedBytes, writeOptions?.reserveBytes ?? entry.reservedBytes) : 0;
-      const written = await store.compareAndSet(draft.sessionId, entry.storeVersion, draft, { reserveBytes: nextReserve });
+      const nextReserve = busyOperation(draft) ? (writeOptions?.reserveBytes ?? 1) : 0;
+      const written = await store.compareAndSet(draft.sessionId, entry.storeVersion, draft, { reserveBytes: nextReserve, newAdmission: writeOptions?.admission === true });
       if (!written.ok) {
         if (!writeOptions?.admission) entry.failed = true;
         else if (entry.active === 0) live.delete(entry.record.sessionId);
@@ -91,7 +92,6 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       }
       entry.record = draft;
       entry.storeVersion = written.value.version;
-      entry.reservedBytes = nextReserve;
     };
     const next = entry.tail.then(perform);
     entry.tail = next.catch(() => undefined);
@@ -119,14 +119,20 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       },
     });
     if (!created.ok) return undefined;
-    const entry: LiveSession = { session: created.value, record, storeVersion: version, tail: Promise.resolve(), failed: false, active: 0, reservedBytes: 0 };
+    const entry: LiveSession = { session: created.value, record, storeVersion: version, tail: Promise.resolve(), failed: false, active: 0 };
     live.set(record.sessionId, entry);
     return entry;
   }
-  async function observe(id: string): Promise<{ record: StoredQuestionSession; version: number } | null> {
+  async function observe(id: string, persistRecovery = false): Promise<{ record: StoredQuestionSession; version: number } | null> {
     const stored = await read(id);
     if (!stored) return null;
-    stored.record.operations.splice(0, stored.record.operations.length, ...stored.record.operations.map(op => effectiveQuestionOperation(stored.record, op, ownerId)));
+    const recovered = projectInterruptedJobs(stored.record);
+    if (persistRecovery && recovered.length && !busyOperation(stored.record)) {
+      const saved = await store.compareAndSet(id, stored.version, stored.record);
+      if (!saved.ok) throw new QuestionStoreError(saved.reasonCode);
+      stored.version = saved.value.version;
+      recovered.forEach(forgetQuestionJobExit);
+    }
     return stored;
   }
   async function create(command: QuestionCommand, digest: string): Promise<QuestionServiceResult> {
@@ -221,6 +227,12 @@ export function createQuestionService(options: QuestionServiceOptions): Question
           });
         } catch {
           entry.failed = true;
+          markQuestionJobExited(operationId);
+          try {
+            await observe(entry.record.sessionId, true);
+          } catch {
+            // Keep the exit fence for recovery on the next command.
+          }
         }
       }
     } finally {
@@ -261,7 +273,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     try {
       if (captured.kind === 'create-session') return await create(captured, digest);
       if (!serviceId(captured.sessionId)) return failure('invalid-input', 'INVALID_SESSION_ID');
-      const stored = await observe(captured.sessionId);
+      const stored = await observe(captured.sessionId, true);
       if (closing) return failure('blocked', 'SERVICE_CLOSED');
       if (!stored) return failure('not-found', 'SESSION_NOT_FOUND');
       const retry = stored.record.operations.find(op => op.key === captured.idempotencyKey);
@@ -278,7 +290,9 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         const conflict = questionContinuationConflict(admission, stored.record);
         if (conflict) return failure('conflict', conflict);
       }
-      if (stored.record.operations.length >= options.maxOperationsPerSession || (admission.selected && stored.record.tasks.length >= options.maxTasksPerSession))
+      // Leave one durable receipt each for cancelling the task and closing the session.
+      const controlSlots = captured.kind === 'close' ? 0 : captured.kind === 'cancel' ? 1 : 2;
+      if (stored.record.operations.length + controlSlots >= options.maxOperationsPerSession || (admission.selected && stored.record.tasks.length >= options.maxTasksPerSession))
         return failure('blocked', 'SESSION_QUOTA_EXHAUSTED');
       const entry = open(stored.record, stored.version);
       if (!entry || entry.failed) return failure('blocked', 'STATE_OR_CONFIG_UNAVAILABLE');

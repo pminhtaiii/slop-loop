@@ -1,0 +1,71 @@
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { dirname, join, parse, resolve, sep } from 'node:path';
+export type QuestionStoreReason = 'conflict' | 'quota-exhausted' | 'store-unavailable' | 'invalid-record';
+export class QuestionStoreError extends Error {
+  readonly reasonCode: QuestionStoreReason;
+  constructor(reasonCode: QuestionStoreReason) {
+    super('QUESTION_STORE_' + reasonCode.toUpperCase().replaceAll('-', '_'));
+    this.reasonCode = reasonCode;
+  }
+}
+export const fail = (reason: QuestionStoreReason = 'invalid-record'): never => {
+  throw new QuestionStoreError(reason);
+};
+/** Reject every linked existing component, including ancestors before creating a dedicated store. */
+export async function safeComponents(path: string, allowMissing = false): Promise<void> {
+  const absolute = resolve(path);
+  const base = parse(absolute).root;
+  let current = base;
+  for (const part of absolute.slice(base.length).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    const stat = await lstat(current).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && allowMissing) return null;
+      throw error;
+    });
+    if (!stat) return;
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1))) return fail('store-unavailable');
+    if (resolve(await realpath(current)).toLowerCase() !== resolve(current).toLowerCase()) return fail('store-unavailable');
+  }
+}
+
+/** Opens one bounded regular file, refusing inode/link replacement before and after the read. */
+export async function readBounded(path: string, limit: number): Promise<string | null> {
+  await safeComponents(dirname(path));
+  const before = await lstat(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!before) return null;
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit) return fail();
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat();
+    if (opened.dev !== before.dev || opened.ino !== before.ino || opened.nlink !== 1 || opened.size > limit) return fail();
+    const bytes = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (length <= limit) {
+      const read = await handle.read(bytes, length, limit + 1 - length, length);
+      if (!read.bytesRead) break;
+      length += read.bytesRead;
+    }
+    if (length > limit) return fail();
+    const after = await handle.stat();
+    const current = await lstat(path);
+    if (current.isSymbolicLink() || current.nlink !== 1 || current.dev !== opened.dev || current.ino !== opened.ino || after.size !== length || before.mtimeMs !== after.mtimeMs) return fail();
+    await safeComponents(dirname(path));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function syncDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') return; // Directory handles cannot be fsynced on Windows.
+  const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}

@@ -51,7 +51,9 @@ test('product host composes guarded source, persistent retrieval, reranking and 
 test('a fresh host reopens the on-disk index with no unchanged corpus embeddings and stable configuration', async () => {
   const first = await createControlledQuestionHostFixture();
   try {
-    assert.equal((await first.host.run(requestFor(first), control())).result.kind, 'answered');
+    const original = await first.host.run(requestFor(first), control());
+    assert.equal(original.result.kind, 'answered');
+    assert.equal(original.retrieval?.status, 'complete');
     assert.ok(first.counts().passageEmbeds > 0);
     const digest = first.host.configurationDigest(first.profile);
     await first.host.close();
@@ -60,6 +62,8 @@ test('a fresh host reopens the on-disk index with no unchanged corpus embeddings
       assert.equal(second.host.configurationDigest(second.profile), digest);
       const result = await second.host.run(requestFor(second, 'run2'), control());
       assert.equal(result.result.kind, 'answered', JSON.stringify(result.result));
+      assert.ok(result.retrieval?.status === 'complete' && original.retrieval?.status === 'complete');
+      assert.equal(result.retrieval.generationId, original.retrieval.generationId);
       assert.equal(second.counts().passageEmbeds, 0);
       assert.equal(second.counts().queryEmbeds, 1);
     } finally {
@@ -71,11 +75,17 @@ test('a fresh host reopens the on-disk index with no unchanged corpus embeddings
 });
 
 test('composed provider clarification is structured and source revocation before delivery suppresses claims', async () => {
+  const question = 'Explain recover ' + 'context '.repeat(512) + 'and cleanup';
+  let modelQuestion: unknown;
   const clarify = await createControlledQuestionHostFixture({
-    decision: () => ({ kind: 'clarify', question: 'Which recovery mechanism?', explanation: 'Two meanings remain.', unresolvedReferents: ['recovery'] }),
+    decision: envelope => {
+      modelQuestion = envelope['question'];
+      return { kind: 'clarify', question: 'Which recovery mechanism?', explanation: 'Two meanings remain.', unresolvedReferents: ['recovery'] };
+    },
   });
   try {
-    const result = await clarify.host.run(requestFor(clarify), control());
+    const result = await clarify.host.run({ ...requestFor(clarify), question }, control());
+    assert.equal(modelQuestion, 'Original task goal:\nExplain recover\nCurrent user turn:\n' + question);
     assert.equal(result.result.kind, 'awaiting-clarification');
     assert.equal(clarify.counts().fetchCalls, 1);
   } finally {

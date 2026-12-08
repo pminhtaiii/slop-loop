@@ -56,7 +56,13 @@ export interface QuestionIndex {
   /** A caller-known operationId permits authorized reconciliation after a lost commit reply.
    * Receipts are retained only for the current head; a superseded operation is stale. */
   synchronize(
-    request: { readonly snapshot: SourceSnapshotV1; readonly sources: readonly QuestionChunkSource[]; readonly expectedGenerationId: string | null; readonly operationId?: string },
+    request: {
+      readonly snapshot: SourceSnapshotV1;
+      readonly sources: readonly QuestionChunkSource[];
+      readonly expectedGenerationId: string | null;
+      readonly operationId?: string;
+      readonly readmitCurrent?: boolean;
+    },
     control: QuestionRepositoryOperationControl,
   ): Promise<QuestionIndexSyncResult>;
   /** Reopen does not serve until synchronize explicitly revalidates the active snapshot. */

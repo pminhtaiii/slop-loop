@@ -449,3 +449,18 @@ test('pre-fetch caller deadline expiry during second count releases model reserv
     t.mock.timers.reset();
   }
 });
+
+test('dispatch never extends the earlier of the absolute deadline and the ledger allowance', async t => {
+  const fetch = t.mock.fn(options().fetch);
+  const provider = createQuestionProvider(options({ fetch }));
+  assert.ok(provider.ok);
+  const now = t.mock.method(Date, 'now', () => 1050);
+  for (const [deadlineEpochMs, remainingMs] of [
+    [1050, 500],
+    [1500, 50],
+  ] as const) {
+    now.mock.mockImplementationOnce(() => 1000);
+    await provider.value.transport.send(request, control({ deadlineEpochMs, remainingMs }));
+    assert.equal(fetch.mock.callCount(), 0);
+  }
+});

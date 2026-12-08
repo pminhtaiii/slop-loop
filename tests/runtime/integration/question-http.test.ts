@@ -180,10 +180,23 @@ test('real durable service HTTP Ask and follow-up use 202 receipts, exact retrie
       sessionId = String(session['sessionId']);
     const askInput = { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain the flow' };
     const pendingAsk = post('/sessions/' + sessionId + '/tasks', 'ask-key', askInput);
-    await enteredAskWrite.promise;
-    const whileHeld = await Promise.race([pendingAsk.then(() => 'responded'), new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 25))]);
-    assert.equal(whileHeld, 'blocked');
-    releaseAskWrite.resolve(undefined);
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      const responded = pendingAsk.then(response => 'responded: ' + response.status);
+      const entered = await Promise.race([
+        enteredAskWrite.promise.then(() => 'entered'),
+        responded,
+        new Promise<string>(resolve => {
+          deadline = setTimeout(() => resolve('timed out'), 5000);
+        }),
+      ]);
+      assert.equal(entered, 'entered');
+      const whileHeld = await Promise.race([responded, new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 25))]);
+      assert.equal(whileHeld, 'blocked');
+    } finally {
+      clearTimeout(deadline);
+      releaseAskWrite.resolve(undefined);
+    }
     const accepted = await pendingAsk;
     assert.equal(accepted.status, 202);
     const receipt = await responseValue(accepted),
