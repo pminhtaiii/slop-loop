@@ -152,7 +152,7 @@ export async function measureRepositoryVolume(volumeId: string, profile: DockerP
       memoryBytes: limits.maxMemoryBytes,
       cpus: limits.maxCpuCores,
       pids: limits.maxPids,
-      mounts: [{ source: volumeId, target: '/workspace/repo', readOnly: true }],
+      mounts: [{ source: volumeId, target: '/workspace/repo', readOnly: true, noCopy: true }],
       tail: ['python3', '-c', measurementScript(maxOutputBytes)],
     },
     { timeoutMs: limits.timeoutMs, maxOutputBytes },

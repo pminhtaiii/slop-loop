@@ -40,6 +40,53 @@ function setup(output: unknown = { version: 1, complete: true, entries: FILES },
   return { controller, calls };
 }
 
+test('measurement does not populate an existing empty volume from image contents', async () => {
+  // Controlled Docker copy-up model; the mount option is the public subprocess seam, not a real daemon witness.
+  const volumeEntries: { path: string; kind: string; content: string }[] = [];
+  const operations: string[] = [];
+  const controller = new DockerLifecycleController({
+    profile: PROFILE,
+    platform: 'linux/amd64',
+    resolveWorkspace: () => {
+      throw new Error('forbidden resolver');
+    },
+    spawn: async (_command, args) => {
+      operations.push(args[0] ?? '');
+      if (args[0] === 'volume') return { ...OK, stdout: '[{"Name":"retained"}]' };
+      assert.equal(args[0], 'run');
+      const mount = args.find(arg => arg.startsWith('--mount='));
+      if (!mount?.split(',').includes('volume-nocopy')) volumeEntries.push({ path: 'image-only.txt', kind: 'regular', content: 'aW1hZ2UgY29udGVudA==' });
+      return { ...OK, stdout: JSON.stringify({ version: 1, complete: true, entries: volumeEntries }) };
+    },
+  });
+  const measured = await controller.measureRepositoryVolume('retained');
+  assert.deepEqual(volumeEntries, []);
+  assert.deepEqual(measured.entries, []);
+  assert.equal(measured.canonicalRevisionDigest, 'sha256:12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126');
+  await controller.cleanup();
+  assert.deepEqual(operations, ['volume', 'run']);
+});
+
+test('legacy snapshot mount arguments remain unchanged without a no-copy request', async () => {
+  const calls: string[][] = [];
+  const controller = new DockerLifecycleController({
+    profile: PROFILE,
+    platform: 'linux/amd64',
+    resolveWorkspace: () => ({ repoVolumeId: 'legacy-retained', canonicalRevisionDigest: TREE }),
+    spawn: async (_command, args) => {
+      calls.push([...args]);
+      return { ...OK, stdout: JSON.stringify({ entries: FILES }) };
+    },
+  });
+  const measured = await controller.getCanonicalSnapshot('legacy-workspace');
+  assert.equal(measured.canonicalRevisionDigest, TREE);
+  assert.equal(
+    calls[0]?.find(arg => arg.startsWith('--mount=')),
+    '--mount=type=volume,source=legacy-retained,target=/workspace/repo,readonly',
+  );
+  await controller.cleanup();
+});
+
 test('measures actual bytes without a workspace revision and returns sorted detached snapshots', async () => {
   const { controller, calls } = setup();
   const first = await controller.measureRepositoryVolume('retained');
@@ -169,7 +216,7 @@ test('helper uses pinned read-only structured argv, finite output and bounded st
     '--cpus=1',
     '--pids-limit=32',
     '--pull=never',
-    '--mount=type=volume,source=retained,target=/workspace/repo,readonly',
+    '--mount=type=volume,source=retained,target=/workspace/repo,readonly,volume-nocopy',
     PROFILE.imageDigest,
   ])
     assert.ok(call.args.includes(arg), arg);

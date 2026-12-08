@@ -13,6 +13,8 @@ export interface DockerMountConfig {
   readonly source: string;
   readonly target: string;
   readonly readOnly: boolean;
+  /** Prevent image content from initializing an observation-only volume mount. */
+  readonly noCopy?: boolean | undefined;
 }
 
 export interface DockerProfile {
