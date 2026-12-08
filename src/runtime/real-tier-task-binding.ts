@@ -9,16 +9,17 @@
  * re-runs the unchanged `prepareUC03Host`. Every refusal that can be decided before the seed happens
  * before it, so a stale pin, a foreign catalog or a bad bound never writes a task record.
  *
- * Task facts come only from the pinned fixture: never argv, a model, or submitted JSON. The profile
+ * Task facts come from the pinned fixture and its measured admitted revision: never argv, a model, or submitted JSON. The profile
  * and host.json schemas are unchanged, because the catalog is already operator-resolved and the
  * catalog path is the loaded profile's own `catalog.path`, never a caller-supplied one.
  */
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { BugTask, PolicyAuthorityRefV02, TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
-import { bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
+import { bindRealTierWorkspace, measureRealTierAdmittedTree, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
 import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
 import { stateReadPolicyDigest } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import type { UC03GraphConfigV02, UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
@@ -30,7 +31,7 @@ import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { hostDeliveries } from './real-tier-assembly.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
-import { buildBoundCapabilities, type BoundCapabilities } from './real-tier-task-producers.ts';
+import { buildBoundCapabilities, retainedDiffSource, type BoundCapabilities } from './real-tier-task-producers.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from './real-tier-execution-profile.ts';
 import { entryOf, loadFixture, validateCustomTaskOverride, type RealTierFixture } from './real-tier-fixture.ts';
 import { prepareUC03Host, type UC03HostInputs, type UC03HostReadiness } from './uc03-host-bootstrap.ts';
@@ -59,7 +60,7 @@ export interface RealTierBindingOptions {
   /** Overrides the profile's `artifacts.retainRoot`; tests point it at a temp directory. */
   readonly retainedRoot?: string | undefined;
   /**
-   * When set, creates a unique working copy of the fixture repository under this directory.
+   * Parent for the unique admitted working copy; defaults to the host temporary directory.
    * Reused per task on the same assembly; rebinds refuse with working-copy-unavailable if removed.
    */
   readonly workingCopyRoot?: string | undefined;
@@ -80,6 +81,7 @@ export interface RealTierBoundTask {
   readonly task: BugTask;
   readonly ids: SeededTaskIds;
   readonly repositoryRoot: string;
+  readonly admittedTree: Readonly<{ sourceRevision: string; admittedRevision: string }>;
   readonly ports: UC03GraphPortsV02;
   readonly config: UC03GraphConfigV02;
   readonly readiness: Extract<UC03HostReadiness, { status: 'ready' }>;
@@ -96,6 +98,8 @@ let sequence = 0;
 const defaultIds = (kind: 'run' | 'workspace', caseId: string): string => `${kind}-${caseId}-${(sequence += 1)}`;
 
 /** Working copies recorded per assembly and task id so rebinds reuse the copy behind cached context sources. */
+const preparedTasks = new WeakMap<RealTierAssembly, Map<string, { sourceTaskDigest: string; task: BugTask; sourceRevision: string }>>();
+
 const workingCopies = new WeakMap<RealTierAssembly, Map<string, string>>();
 
 function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ policyId: string; policyVersion: string; configId: string; configVersion: string }> {
@@ -164,6 +168,13 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
   // rebinding the same task id stays legal, and a claim is never released.
   if (!assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
   const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
+  const sourceTaskDigest = computeCanonicalSha256(task);
+  const prepared = preparedTasks.get(assembly)?.get(task.taskId);
+  if (existing !== null && prepared !== undefined) {
+    if (prepared.sourceTaskDigest !== sourceTaskDigest) return refused('task-identity-mismatch', '$.task');
+    task = prepared.task;
+  }
+
   if (existing !== null) {
     if (existing.taskContext !== undefined && computeCanonicalSha256(existing.taskContext) !== computeCanonicalSha256(task)) return refused('task-identity-mismatch', '$.task');
     if (existing.repositoryId !== task.repositoryId) return refused('task-repository-mismatch', '$.task.repositoryId');
@@ -177,22 +188,45 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
       : { taskId: task.taskId, runId: existing.runId, workspaceId: existing.workspaceId };
   if (![ids.taskId, ids.runId, ids.workspaceId].every(id => SAFE_ID.test(id) && !id.includes('..'))) return refused('task-id-invalid', '$.ids');
 
-  let repositoryRoot = fixture.repositoryRoot;
-  if (options.workingCopyRoot !== undefined) {
-    let taskCopies = workingCopies.get(assembly);
-    const existingCopy = taskCopies?.get(task.taskId);
-    if (existingCopy !== undefined) {
-      if (!existsSync(existingCopy)) return refused('working-copy-unavailable', '$');
-      repositoryRoot = existingCopy;
-    } else {
-      const copyTarget = realpathSync(mkdtempSync(join(options.workingCopyRoot, 'repo-')));
-      cpSync(fixture.repositoryRoot, copyTarget, { recursive: true });
-      repositoryRoot = copyTarget;
-      if (taskCopies === undefined) {
-        taskCopies = new Map<string, string>();
-        workingCopies.set(assembly, taskCopies);
+  let repositoryRoot = workingCopies.get(assembly)?.get(task.taskId) ?? fixture.repositoryRoot;
+  let sourceRevision = prepared?.sourceRevision ?? task.initialRevisionDigest;
+  if (existing !== null && !workingCopies.get(assembly)?.has(task.taskId)) return refused('working-copy-unavailable', '$');
+  if (!existsSync(repositoryRoot)) return refused('working-copy-unavailable', '$');
+  if (existing === null) {
+    try {
+      const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+      const admitted = await measureRealTierAdmittedTree(source, task.initialRevisionDigest, maxFileBytes, task.requiredChecks, {
+        signal: new AbortController().signal,
+        deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs,
+      });
+      sourceRevision = admitted.sourceRevision;
+      repositoryRoot = realpathSync(mkdtempSync(join(options.workingCopyRoot ?? tmpdir(), 'repo-')));
+      for (const [path, bytes] of Object.entries(admitted.files)) {
+        const target = join(repositoryRoot, path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, bytes);
       }
-      taskCopies.set(task.taskId, repositoryRoot);
+      const copies = workingCopies.get(assembly) ?? new Map<string, string>();
+      copies.set(task.taskId, repositoryRoot);
+      workingCopies.set(assembly, copies);
+      task = Object.freeze({ ...task, initialRevisionDigest: admitted.admittedRevision });
+      // Capture the same actual admitted tree before any durable TaskContext is issued.
+      await retainedDiffSource({
+        retainedRoot: join(options.retainedRoot ?? assembly.profile.artifacts.retainRoot, 'repository', task.taskId),
+        repositoryRoot,
+        taskId: task.taskId,
+        workspaceId: ids.workspaceId,
+        repositoryId: task.repositoryId,
+        baseRevision: task.initialRevisionDigest,
+        maxFileBytes,
+        maxDiffBytes: Math.min(task.limits.maxOutputBytes, 1_048_576),
+      }).prepare();
+      const tasks = preparedTasks.get(assembly) ?? new Map<string, { sourceTaskDigest: string; task: BugTask; sourceRevision: string }>();
+      tasks.set(task.taskId, { sourceTaskDigest, task, sourceRevision });
+      preparedTasks.set(assembly, tasks);
+    } catch (error) {
+      if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
+      return refused('binding-unavailable', '$');
     }
   }
 
@@ -247,7 +281,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
       maxFileBytes,
       retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
     });
-    // The one genuinely post-seed effect: capturing the retained initial tree (§7).
+    // Recheck the immutable pre-seed baseline without recapturing patched bytes.
     await bound.diff.prepare();
   } catch (error) {
     if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
@@ -275,6 +309,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     task,
     ids,
     repositoryRoot,
+    admittedTree: Object.freeze({ sourceRevision, admittedRevision: task.initialRevisionDigest }),
     ports: bound.ports,
     config: bound.config,
     readiness,

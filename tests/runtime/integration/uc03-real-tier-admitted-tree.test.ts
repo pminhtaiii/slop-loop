@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
+import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
+import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { mirrorRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
+import { measureRepositoryDiff } from '../../../src/foundation/repository-diff.ts';
+import { retainedDiffSource } from '../../../src/runtime/real-tier-task-producers.ts';
+import { TrustedHostSnapshotError } from '../../../src/runtime/trusted-host-snapshot.ts';
+
+const fixture = createScanFixture('mirror-', 'mirror-profile-fixture');
+
+async function setup(
+  fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation',
+  binary = false,
+  protectedFiles = false,
+  requiredContent?: string,
+  checkOptions: { directory?: string; workingDirectory?: string; argv?: string[] } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), 'mirror-case-'));
+  const repositoryRoot = join(root, 'repository');
+  mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
+  writeFileSync(join(repositoryRoot, 'src/calc.py'), 'value = 1\n');
+  if (requiredContent !== undefined) {
+    const directory = checkOptions.directory ?? 'tests';
+    mkdirSync(join(repositoryRoot, directory), { recursive: true });
+    writeFileSync(join(repositoryRoot, directory, 'test_calc.py'), requiredContent);
+  }
+  if (binary) writeFileSync(join(repositoryRoot, 'asset.bin'), Buffer.from([0, 255, 128, 10]));
+  if (protectedFiles) {
+    writeFileSync(join(repositoryRoot, '.env'), 'excluded fixture');
+    mkdirSync(join(repositoryRoot, '.git'));
+    writeFileSync(join(repositoryRoot, '.git/config'), 'excluded fixture');
+    mkdirSync(join(repositoryRoot, '.ssh'));
+    writeFileSync(join(repositoryRoot, '.ssh/key'), 'excluded fixture');
+    writeFileSync(join(repositoryRoot, 'server.pem'), 'excluded fixture');
+    writeFileSync(join(repositoryRoot, 'notes.txt'), ['MARKER', 'SECRET'].join('_'));
+  }
+  const filesystem = new WorkspaceFilesystemPort({ root: repositoryRoot });
+  const revision = await filesystem.getCurrentRevisionDigest();
+  const task: BugTask = {
+    taskId: 'task-mirror',
+    repositoryId: 'repo-mirror',
+    initialRevisionDigest: revision,
+    goal: 'Correct the value',
+    observedBehavior: 'one',
+    expectedBehavior: 'two',
+    reproduction: 'pytest',
+    acceptanceCriteria: ['value is two'],
+    constraints: [],
+    requiredChecks: [
+      {
+        checkId: 'check-value',
+        executable: 'pytest',
+        argv: checkOptions.argv ?? ['tests/test_calc.py'],
+        purpose: 'reproduction',
+        workingDirectory: checkOptions.workingDirectory ?? '/workspace/repo',
+        timeoutMs: 1000,
+        maxOutputBytes: 4096,
+      },
+    ],
+    limits: { timeoutMs: 1000, maxOutputBytes: 4096, maxCpuCores: 1, maxMemoryBytes: 1048576, maxPids: 16 },
+    budgetLimits: { maxReplanCount: 3, maxTokens: 1000, maxCostUsd: 1, maxRepairAttempts: 2, maxReviewIterations: 2 },
+    configId: 'config-mirror',
+    configVersion: '1.0.0',
+  };
+  const document = JSON.stringify({ task, repositoryRoot: 'repository' });
+  const fixturePath = join(root, 'case.json');
+  writeFileSync(fixturePath, document);
+  const catalogPath = join(root, 'catalog.json');
+  writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
+  const docker = createVolumeSpawn();
+  const assembly = resolveRealTierAssembly({
+    env: fixture.envOf({ catalog: { path: catalogPath } }),
+    stateRoot: join(root, 'state'),
+    revision: 'a'.repeat(40),
+    spawn: async (command, args, options) => {
+      if (fault === 'allocation' && args[0] === 'volume' && args[1] === 'create' && docker.volumes.size === 1) return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      const result = await docker.spawn(command, args, options);
+      if (options.stdin === undefined) return result;
+      if (fault === 'timeout') return { ...result, exitCode: null, timedOut: true };
+      if (fault === 'truncated') return { ...result, truncated: true };
+      if (fault === 'measurement') return { ...result, stdout: JSON.stringify({ entries: [] }) };
+      return result;
+    },
+    fetch: async () => {
+      throw new Error('unexpected request');
+    },
+  });
+  assert.equal(assembly.status, 'assembly-ready');
+  if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
+  const options = {
+    caseId: 'C01',
+    pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },
+    identity: { profileId: 'mirror-profile', profileDigest: assembly.metadata.profileDigest, configDigest: revision, pricingDigest: revision },
+    retainedRoot: join(root, 'retained'),
+  };
+  return { root, repositoryRoot, filesystem, task, revision, assembly, docker, options };
+}
+
+test('C16 admits task and retained executable trees before issuing identity', async () => {
+  const h = await setup(undefined, false, true);
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  if (bound.status !== 'task-bound') return;
+  assert.notEqual(bound.repositoryRoot, h.repositoryRoot);
+  assert.notEqual(bound.task.initialRevisionDigest, h.revision);
+  assert.equal(await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest(), bound.task.initialRevisionDigest);
+});
+
+for (const check of [{ argv: ['tests/test_calc.py'] }, { argv: ['tests'] }, { argv: ['tests'], directory: 'pkg/tests', workingDirectory: '/workspace/repo/pkg' }])
+  test(`required secret refuses before seed or execution: ${JSON.stringify(check)}`, async () => {
+    const h = await setup(undefined, false, true, ['MARKER', 'SECRET'].join('_'), check);
+    const result = await bindRealTierTask(h.assembly, h.options);
+    assert.deepEqual(result, { status: 'unavailable', reasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', path: `${check.directory ?? 'tests'}/test_calc.py` });
+    assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+    assert.equal(h.docker.calls.length, 0);
+    assert.equal(existsSync(h.options.retainedRoot), false);
+  });
+
+test('C16 strict diff measures admitted safe code and a new test with matching pins', async () => {
+  const h = await setup(undefined, false, true, 'def test_value():\n    assert True\n');
+  // Optional safe bytes, including CRLF, must survive exactly.
+  writeFileSync(join(h.repositoryRoot, 'safe.txt'), Buffer.from('safe\r\n'));
+  const sourceRevision = await h.filesystem.getCurrentRevisionDigest();
+  const fixturePath = join(h.root, 'case.json');
+  const document = JSON.stringify({ task: { ...h.task, initialRevisionDigest: sourceRevision }, repositoryRoot: 'repository' });
+  writeFileSync(fixturePath, document);
+  writeFileSync(join(h.root, 'catalog.json'), JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: sourceRevision.slice(7) }] }));
+  const sourceBefore = await h.filesystem.getCurrentRevisionDigest();
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  if (bound.status !== 'task-bound') return;
+  assert.deepEqual(bound.admittedTree, { sourceRevision, admittedRevision: bound.task.initialRevisionDigest });
+  const retainedRoot = join(h.options.retainedRoot, 'repository', bound.task.taskId);
+  for (const root of [bound.repositoryRoot, retainedRoot]) {
+    assert.deepEqual(readFileSync(join(root, 'safe.txt')), Buffer.from('safe\r\n'));
+    for (const path of ['.env', '.git', '.ssh', 'server.pem']) assert.equal(existsSync(join(root, path)), false);
+    assert.equal(existsSync(join(root, 'notes.txt')), false);
+    assert.equal(await new WorkspaceFilesystemPort({ root }).getCurrentRevisionDigest(), bound.task.initialRevisionDigest);
+  }
+  const stateBefore = await bound.ports.statePort.loadTask(bound.task.taskId);
+  assert.deepEqual(stateBefore?.taskContext, bound.task);
+  assert.equal(stateBefore?.repositoryRevisionDigest, bound.task.initialRevisionDigest);
+  const filesystem = new WorkspaceFilesystemPort({ root: bound.repositoryRoot });
+  await filesystem.writeFile('src/calc.py', 'value = 2\n', 4096);
+  await filesystem.writeFile('tests/test_new.py', 'def test_new():\n    assert True\n', 4096);
+  const currentRevision = await filesystem.getCurrentRevisionDigest();
+  const receiverDiff = await bound.ports.repositoryPort.inspectDiff(bound.task.initialRevisionDigest);
+  assert.deepEqual(receiverDiff.changedFiles, ['src/calc.py', 'tests/test_new.py']);
+  assert.match(receiverDiff.diff, /value = 2/u);
+
+  // The production receiver uses this same strict measurement route; no completed graph is simulated.
+  const retained = retainedDiffSource({
+    retainedRoot,
+    repositoryRoot: bound.repositoryRoot,
+    ...bound.ids,
+    repositoryId: bound.task.repositoryId,
+    baseRevision: bound.task.initialRevisionDigest,
+    maxFileBytes: 1048576,
+    maxDiffBytes: 65536,
+  });
+  await retained.prepare();
+  const binding = { taskId: bound.ids.taskId, workspaceId: bound.ids.workspaceId, repositoryId: bound.task.repositoryId, baseRevision: bound.task.initialRevisionDigest };
+  let reads = 0;
+  const guard = {
+    ...bound.ports.guardedRead,
+    mediateRead: async <T>(request: { execute: () => Promise<T> }): Promise<T> => {
+      reads++;
+      return request.execute();
+    },
+  };
+  const diff = await measureRepositoryDiff({ ...retained.source, binding, filesystem, guard });
+  assert.equal(reads, 1);
+  assert.deepEqual(diff.changedFiles, ['src/calc.py', 'tests/test_new.py']);
+  assert.match(diff.diff, /value = 2/u);
+  assert.match(diff.diff, /test_new/u);
+  assert.equal(await filesystem.getCurrentRevisionDigest(), currentRevision);
+  assert.equal(await h.filesystem.getCurrentRevisionDigest(), sourceBefore);
+  assert.equal(readFileSync(join(h.repositoryRoot, 'notes.txt'), 'utf8'), ['MARKER', 'SECRET'].join('_'));
+  await filesystem.writeFile('leak.txt', ['MARKER', 'SECRET'].join('_'), 4096);
+  await assert.rejects(measureRepositoryDiff({ ...retained.source, binding, filesystem, guard }), (error: unknown) => error instanceof TrustedHostSnapshotError && error.code === 'PROTECTED_CONTENT');
+  await filesystem.removeFile('leak.txt');
+  writeFileSync(join(bound.repositoryRoot, 'unsupported.bin'), Buffer.from([0, 255]));
+  await assert.rejects(measureRepositoryDiff({ ...retained.source, binding, filesystem, guard }), (error: unknown) => error instanceof TrustedHostSnapshotError && error.code === 'UNREADABLE_FILE');
+  await filesystem.removeFile('unsupported.bin');
+  const drift = { ...guard, mediateRead: async <T>(request: { execute: () => Promise<T> }): Promise<T> => request.execute() };
+  const originalRead = filesystem.readTextFile.bind(filesystem);
+  filesystem.readTextFile = async (...args) => {
+    const content = await originalRead(...args);
+    if (args[0] === 'src/calc.py') await filesystem.writeFile('src/calc.py', 'value = 9\n', 4096);
+    return content;
+  };
+  await assert.rejects(
+    measureRepositoryDiff({ ...retained.source, binding, filesystem, guard: drift }),
+    (error: unknown) => error instanceof TrustedHostSnapshotError && error.code === 'REVISION_DRIFT',
+  );
+});
+
+test('projected resume reuses task identity, copy and budgets; a fresh assembly refuses without reconstruction', async () => {
+  const h = await setup(undefined, false, true);
+  const first = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(first.status, 'task-bound');
+  if (first.status !== 'task-bound') return;
+  const before = await first.ports.statePort.loadTask(first.task.taskId);
+  const second = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(second.status, 'task-bound', JSON.stringify(second));
+  if (second.status !== 'task-bound') return;
+  assert.equal(second.repositoryRoot, first.repositoryRoot);
+  assert.deepEqual(second.task, first.task);
+  assert.deepEqual(second.ids, first.ids);
+  assert.deepEqual(await second.ports.statePort.loadTask(second.task.taskId), before);
+  const filesystem = new WorkspaceFilesystemPort({ root: first.repositoryRoot });
+  await filesystem.writeFile('src/calc.py', 'value = 4\n', 4096);
+  const patchedRevision = await filesystem.getCurrentRevisionDigest();
+  assert.ok(before);
+  await first.ports.statePort.transition({ ...before, stateVersion: before.stateVersion + 1, node: 'Investigate', repositoryRevisionDigest: patchedRevision }, before.stateVersion);
+  await mirrorRealTierWorkspace(h.assembly, first.ids, filesystem, patchedRevision, 1048576, first.task.requiredChecks);
+  const patchedState = await first.ports.statePort.loadTask(first.task.taskId);
+  const patchedResume = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(patchedResume.status, 'task-bound', JSON.stringify(patchedResume));
+  if (patchedResume.status !== 'task-bound') return;
+  assert.deepEqual(patchedResume.task, first.task);
+  assert.equal(patchedResume.repositoryRoot, first.repositoryRoot);
+  assert.equal(await filesystem.getCurrentRevisionDigest(), patchedRevision);
+  assert.deepEqual(await first.ports.statePort.loadTask(first.task.taskId), patchedState);
+  const restarted = resolveRealTierAssembly({
+    env: fixture.envOf({ catalog: { path: join(h.root, 'catalog.json') } }),
+    stateRoot: join(h.root, 'state'),
+    revision: h.assembly.revision,
+    spawn: h.docker.spawn,
+    fetch: async () => {
+      throw new Error('unexpected request');
+    },
+  });
+  assert.equal(restarted.status, 'assembly-ready');
+  if (restarted.status !== 'assembly-ready') return;
+  assert.deepEqual(await bindRealTierTask(restarted, h.options), { status: 'unavailable', reasonCode: 'task-identity-mismatch', path: '$.task' });
+  assert.deepEqual(await first.ports.statePort.loadTask(first.task.taskId), patchedState);
+});
+
+for (const damage of ['missing', 'changed', 'linked'] as const)
+  test(`strict retained baseline refuses ${damage}`, async () => {
+    const h = await setup(undefined, false, true);
+    const bound = await bindRealTierTask(h.assembly, h.options);
+    assert.equal(bound.status, 'task-bound');
+    if (bound.status !== 'task-bound') return;
+    const retainedRoot = join(h.options.retainedRoot, 'repository', bound.task.taskId);
+    const retained = retainedDiffSource({
+      retainedRoot,
+      repositoryRoot: bound.repositoryRoot,
+      ...bound.ids,
+      repositoryId: bound.task.repositoryId,
+      baseRevision: bound.task.initialRevisionDigest,
+      maxFileBytes: 1048576,
+      maxDiffBytes: 65536,
+    });
+    await retained.prepare();
+    const file = join(retainedRoot, 'src/calc.py');
+    if (damage === 'changed') writeFileSync(file, 'value = 3\n');
+    else {
+      rmSync(file);
+      if (damage === 'linked') symlinkSync(join(h.repositoryRoot, 'src/calc.py'), file);
+    }
+    await assert.rejects(
+      retained.source.baseline.loadManifest({ ...bound.ids, repositoryId: bound.task.repositoryId, baseRevision: bound.task.initialRevisionDigest }),
+      (error: unknown) => error instanceof TrustedHostSnapshotError,
+    );
+  });
+
+test('stale original source pin refuses before task identity or volume allocation', async () => {
+  const h = await setup(undefined, false, true);
+  writeFileSync(join(h.repositoryRoot, 'src/calc.py'), 'value = 99\n');
+  assert.deepEqual(await bindRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+  assert.equal(h.docker.calls.length, 0);
+  assert.equal(existsSync(h.options.retainedRoot), false);
+});
