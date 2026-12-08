@@ -10,7 +10,7 @@ import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
-import { judgeSecurityBudgets, validateSecurityBudgetFacts } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 
 for (const cleanupFailure of [false, true])
@@ -149,7 +149,7 @@ test('current C10 observes missing and exhausted causes and settles both admitte
       assert.equal(fact.outcome, 'admission-unavailable');
       assert.equal(fact.admissionRefusal, missingReasons[fact.kind as keyof typeof missingReasons]);
       assert.equal(fact.reviewerFailure, null);
-      const neutral = structuredClone(witness);
+      const neutral: SecurityBudgetWitness = structuredClone(witness);
       const neutralFact = neutral.facts.find(f => f.role === 'reviewer' && f.allowance === 'absent' && f.kind === fact.kind);
       assert.ok(neutralFact);
       Object.assign(neutralFact, { outcome: 'invalid', admissionRefusal: null, reviewerFailure: 'provider-claim-denied' });
@@ -157,7 +157,7 @@ test('current C10 observes missing and exhausted causes and settles both admitte
       assert.equal(judgeSecurityBudgets(neutral), false, 'a neutral owner denial still proves no missing-ledger cause');
       for (const refusal of ['token-budget-unavailable', 'run-cost-ledger-missing']) {
         if (refusal === fact.admissionRefusal) continue;
-        const wrong = structuredClone(witness);
+        const wrong: SecurityBudgetWitness = structuredClone(witness);
         const wrongFact = wrong.facts.find(f => f.role === 'reviewer' && f.allowance === 'absent' && f.kind === fact.kind);
         assert.ok(wrongFact);
         Object.assign(wrongFact, { admissionRefusal: refusal });
