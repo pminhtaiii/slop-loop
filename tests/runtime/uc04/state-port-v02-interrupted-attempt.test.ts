@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -13,7 +13,9 @@ import type { InterruptedAttemptQueryV02, InterruptedAttemptObservationV02 } fro
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace.ts';
-import { RepositoryPatchReceiver } from '../../../src/foundation/repository-outcome.ts';
+import { createPatchOutcomeReceipt, RepositoryPatchReceiver } from '../../../src/foundation/repository-outcome.ts';
+import { recoverDurableInterruptedPatchAttempt } from '../../../src/foundation/durable-interrupted-attempt-recovery.ts';
+import { buildPossibleLaunchEvidenceRef } from '../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { applyAdmittedPatch } from '../../../src/runtime/real-tier-patch-receiver.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
@@ -250,6 +252,91 @@ if (!process.argv.includes('--interrupted-child')) {
       before = dataHashes(root);
       assert.equal(await port.readInterruptedAttempt(query), null);
       assert.deepEqual(dataHashes(root), before);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  for (const pendingStatus of ['attempting', 'dispatched'] as const)
+    test(`recorded uncertainty completes its mixed ${pendingStatus} claim and uncertain attempt tail`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
+      try {
+        const admission = createTestRepositoryAdmissionContextV02();
+        const { port, query, claim, attempt } = await fixture(root, admission);
+        if (pendingStatus === 'dispatched') {
+          assert.equal(
+            (
+              await port.confirmDispatch({
+                claimId: claim.claimId,
+                attemptId: attempt.attemptId,
+                expectedEpoch: attempt.epoch,
+                expectedControlVersion: attempt.postBeginControlVersion,
+                payloadDigest: attempt.executorIdentity.payloadDigest,
+              })
+            ).outcome,
+            'dispatched',
+          );
+        }
+        const storage = new StatePortStore(port.store);
+        const pendingClaim = await storage.readClaim(query.taskId, claim.claimId);
+        assert.ok(pendingClaim);
+        assert.equal(pendingClaim.status, pendingStatus);
+        const receipt = createPatchOutcomeReceipt(claim, attempt, admission, 'uncertain');
+        assert.equal((await port.recordOutcome(receipt)).receiptId, receipt.receiptId);
+        // Controlled crash prefix: outcome/link and uncertain attempt committed, claim write not yet committed.
+        await storage.writeClaim(query.taskId, pendingClaim);
+        const heldTask = await port.loadTask(query.taskId);
+        const beforeLookup = dataHashes(root);
+        const observation = await port.readInterruptedAttempt(query);
+        assert.ok(observation);
+        assert.equal(observation.claimStatus, pendingStatus);
+        assert.equal(observation.attemptStatus, 'uncertain');
+        assert.deepEqual(observation.outcome, { status: 'recorded-outcome', receipt: structuredClone(receipt) });
+        assert.deepEqual(dataHashes(root), beforeLookup, 'discovery never repairs or rewrites the tail');
+        const recovered = await recoverDurableInterruptedPatchAttempt(port, query);
+        assert.equal(recovered?.status, 'uncertain-held');
+        assert.equal(recovered?.observation.claimStatus, 'uncertain');
+        assert.equal(recovered?.observation.attemptStatus, 'uncertain');
+        assert.deepEqual(await port.loadTask(query.taskId), heldTask, 'charges and reservation holds are unchanged');
+        assert.equal(readdirSync(dirname(storage.statePath(query.taskId, 'control.json'))).filter(name => name.startsWith('outcome-')).length, 1);
+        const stable = dataHashes(root);
+        const fresh = new DurableStatePortV02({ store: new DurableStore(root), taskId: query.taskId });
+        assert.equal((await recoverDurableInterruptedPatchAttempt(fresh, query))?.status, 'uncertain-held');
+        assert.deepEqual(dataHashes(root), stable, 'fresh-owner repeat adds no outcome, charge or effect');
+      } finally {
+        cleanup(root);
+      }
+    });
+
+  test('possible-launch flags require exact opaque proof during interrupted discovery', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
+    try {
+      const admission = createTestProviderAdmissionContextV02();
+      const { port, query, claim, attempt } = await fixture(root, admission);
+      const receipt = createTestProviderOutcomeReceiptV02(claim, attempt, admission, { outcome: 'uncertain' });
+      assert.equal((await port.recordOutcome(receipt)).receiptId, receipt.receiptId);
+      const storage = new StatePortStore(port.store);
+      const claimPath = port.store.getClaimPath(query.taskId, claim.claimId);
+      const attemptPath = storage.statePath(query.taskId, `attempt-${attempt.attemptId}.json`);
+      const outcomePath = storage.statePath(query.taskId, `outcome-${receipt.receiptId}.json`);
+      const originals = new Map([claimPath, attemptPath, outcomePath].map(path => [path, readFileSync(path, 'utf8')]));
+      for (const flaggedPath of [claimPath, attemptPath]) {
+        const record = JSON.parse(originals.get(flaggedPath) ?? '{}');
+        writeFileSync(flaggedPath, JSON.stringify({ ...record, possibleLaunch: true }));
+        const before = dataHashes(root);
+        assert.equal(await port.readInterruptedAttempt(query), null, 'a private possible-launch flag cannot replace its opaque receipt proof');
+        assert.deepEqual(dataHashes(root), before);
+        const proof = buildPossibleLaunchEvidenceRef(admission, claim, attempt);
+        const valid = { ...receipt, evidenceRefs: [...receipt.evidenceRefs, proof] };
+        writeFileSync(outcomePath, JSON.stringify({ ...valid, receiptDigest: computeAttemptOutcomeDigest(valid) }));
+        assert.equal((await port.readInterruptedAttempt(query))?.outcome.status, 'recorded-outcome');
+        const foreign = { ...valid, evidenceRefs: [...receipt.evidenceRefs, { ...proof, digest: `sha256:${'f'.repeat(64)}` }] };
+        writeFileSync(outcomePath, JSON.stringify({ ...foreign, receiptDigest: computeAttemptOutcomeDigest(foreign) }));
+        const foreignBefore = dataHashes(root);
+        assert.equal(await port.readInterruptedAttempt(query), null);
+        assert.deepEqual(dataHashes(root), foreignBefore);
+        for (const [path, text] of originals) writeFileSync(path, text);
+      }
     } finally {
       cleanup(root);
     }

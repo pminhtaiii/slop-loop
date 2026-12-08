@@ -6,9 +6,8 @@ import type { AdmissionContextV02, AdmissionTrustedContextV02, AttemptOutcomeRec
 import { isSafeStorageId } from '../store.ts';
 import { actorPayloadDigest, authorityFor, contextMatchesTask, equal, isRepairPatch, taskMatchesAttempt } from './state-port-v02-admission.ts';
 import { expectedPostBeginLedgers, expectedPostReconcileLedgers } from './state-port-v02-reconcile-predecessor.ts';
-import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { inspectAttemptOutcomeFiles } from './state-port-v02-outcome-links.ts';
-import { CorruptRecordError, validateControlRecord, type StatePortStore } from './state-port-v02-storage.ts';
+import { CorruptRecordError, hasLaunchProof, validateControlRecord, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 
 export interface InterruptedAttemptQueryV02 {
@@ -114,12 +113,17 @@ async function readLocked(store: StatePortStore, query: InterruptedAttemptQueryV
     if (!receipt || (receipt.outcome !== 'observed' && receipt.outcome !== 'uncertain')) return null;
     const status = receipt.outcome === 'observed' ? 'observed-unsettled' : 'uncertain';
     const pending = (claim.status === 'attempting' && attempt.status === 'attempting') || (claim.status === 'dispatched' && attempt.status === 'dispatched');
-    if (!pending && (claim.status !== status || attempt.status !== status || attempt.outcomeReceiptId !== files.receiptId)) return null;
+    // The owner writes the uncertain attempt before its claim; only this exact receipt-bound prefix is legal.
+    const uncertainTail =
+      receipt.outcome === 'uncertain' && (claim.status === 'attempting' || claim.status === 'dispatched') && attempt.status === 'uncertain' && attempt.outcomeReceiptId === files.receiptId;
+    if (!pending && !uncertainTail && (claim.status !== status || attempt.status !== status || attempt.outcomeReceiptId !== files.receiptId)) return null;
     const validated = validateOpenOutcomeLookupV02(
       { status, admission: claim.context, claim: claim.receipt, attempt: attempt.receipt, outcome: receipt },
       { expectedAttemptId: attemptId, currentControlVersion: control.controlVersion },
     );
-    if (!validated.ok || inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, validated.value.outcome) === 'malformed') return null;
+    if (!validated.ok) return null;
+    const launched = hasLaunchProof(claim, attempt, validated.value.outcome);
+    if ((claim.possibleLaunch === true || attempt.possibleLaunch === true) && !launched) return null;
     const expectedLedgers =
       receipt.outcome === 'uncertain' ? expectedPostBeginLedgers(claim) : expectedPostReconcileLedgers(claim, 'settle', receipt.subjectKind === 'provider-request' ? receipt.observedUsage : undefined);
     if (!equal(task.budgetLedgers ?? [], expectedLedgers)) return null;
