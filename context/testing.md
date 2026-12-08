@@ -95,7 +95,7 @@ Task state and authorization come from each feature's `tasks.md` and `contracts/
   - Workflow evaluation comparison CLI: `node dist/eval/uc03/compare.js --baseline <file> --candidate <file> [--strict-same-config] [--output <file>]`
   - Real containment probe: `node dist/tests/runtime/security/uc03-real-containment-probe.js`
   - Real approvals probe: `node dist/tests/runtime/integration/uc03-approvals-real-probe.js`
-  - UC-05 complete real+restart catalog (Docker/Linux PTY required): `node tests/runtime/approvals/full-integration.ts --out <report.json>` and `node dist/tests/runtime/approvals/full-integration.js --out <report.json>` (plus `real-integration.{ts,js}` for the 82 `real` subset). Passes all 104 `C01`–`C24` vectors across two runs (`fullAcceptance: true`); excluded from default CI globs.
+  - UC-05 complete real+restart catalog (Docker/Linux PTY required): `node tests/runtime/approvals/full-integration.ts --out <report.json>` and `node dist/tests/runtime/approvals/full-integration.js --out <report.json>` (plus `real-integration.{ts,js}` for the 82 `real` subset). Targets all 104 `C01`–`C24` vectors across two runs (`fullAcceptance: true`; pre-repair `c97beca3` passed `104/104`, post-repair rerun pending Docker); excluded from default CI globs.
   - Real success campaign runner: `node dist/tests/runtime/integration/uc03-success-real-run.js --campaign`
   - Real success evidence checker: `node dist/tests/runtime/integration/uc03-success-real-evidence.js --evidence <dir>`
   - Real-tier leak scanner: `node dist/src/cli/real-tier-scan.js --dir <evidence-dir>` (also `--staged`, `--all`, `--range <base>`)

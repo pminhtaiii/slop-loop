@@ -1,6 +1,6 @@
 # Classification and Identity Policy: UC-05
 
-**Status**: Logical decision-table contract agreed through the T001 confirmation in [decisions](decisions.md). Mandatory boundaries come from [permissions](../../../context/tools_permissions.md), [runtime policy](../../../context/runtime_policy.md) and [ADR-0006](../../../docs/adr/0006-uc05-cli-and-human-control.md). At historical T005–T007, local classification used explicit test profiles and mock trusted facts; subsequent T020–T022 real-tier/restart enforcement is recorded in [tasks](../tasks.md) and [decisions](decisions.md), while live-model quality and protected-branch merge remain separate.
+**Status**: Logical decision-table contract agreed through the T001 confirmation in [decisions](decisions.md). Mandatory boundaries come from [permissions](../../../context/tools_permissions.md), [runtime policy](../../../context/runtime_policy.md) and [ADR-0006](../../../docs/adr/0006-uc05-cli-and-human-control.md). At historical T005–T007, local classification used explicit test profiles and mock trusted facts; subsequent `T020` real-tier enforcement is complete and `T021`–`T022` restart enforcement is implemented/reviewed (pre-repair `c97beca3` `104/104` `fullAcceptance: true`) in [tasks](../tasks.md) and [decisions](decisions.md) while remaining open pending post-repair Docker/Merger/CI gates, and live-model quality and protected-branch merge remain separate.
 
 ## Input and authority
 
