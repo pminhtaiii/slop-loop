@@ -64,16 +64,19 @@ export function workingCopyRoot(path: string): WorkingCopyRoot {
 }
 /** Validate all existing ancestors before creating missing components, then recheck each new root. */
 export function createWorkingCopyRoot(path: string): WorkingCopyRoot {
-  const missing: string[] = [];
+  const ancestors: string[] = [];
   let current = resolve(path);
-  while (!lstatSync(current, { throwIfNoEntry: false })) {
-    missing.push(current);
-    current = dirname(current);
+  for (;;) {
+    ancestors.unshift(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
-  workingCopyRoot(current);
-  for (const component of missing.reverse()) {
-    workingCopyRoot(dirname(component));
-    mkdirSync(component, { recursive: true }); // Only one missing component below the validated parent.
+  for (const component of ancestors) {
+    if (!lstatSync(component, { throwIfNoEntry: false })) {
+      workingCopyRoot(dirname(component));
+      mkdirSync(component); // Only one missing component below the validated parent.
+    }
     workingCopyRoot(component);
   }
   return workingCopyRoot(path);

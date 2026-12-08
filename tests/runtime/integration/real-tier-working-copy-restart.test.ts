@@ -398,12 +398,8 @@ if (process.argv.includes('--working-copy-child')) {
           const result = await operation();
           if (resourceId.startsWith('working-copy-')) {
             // This selected operation returns preparation facts plus private observation fields.
-            const {
-              state: _state,
-              recoveryRequired: _recovery,
-              ...prepared
-            } = result as Extract<Awaited<ReturnType<typeof prepareRealTierTask>>, { status: 'task-prepared' }> & { state: unknown; recoveryRequired: boolean };
-            await barrier(prepared);
+            const prepared = result as Extract<Awaited<ReturnType<typeof prepareRealTierTask>>, { status: 'task-prepared' }>;
+            await barrier({ status: prepared.status, task: prepared.task, ids: prepared.ids, repositoryRoot: prepared.repositoryRoot, admittedTree: prepared.admittedTree });
           }
           return result;
         },

@@ -88,8 +88,12 @@ test('failed release preserves the actual prepared copy and durable mapping unti
     const repositoryRoot = join(root, 'repository');
     mkdirSync(repositoryRoot);
     writeFileSync(join(repositoryRoot, 'calc.py'), 'value = 1\n');
+    writeFileSync(join(repositoryRoot, 'test_calc.py'), 'from calc import value\n\ndef test_value():\n    assert value == 1\n');
     const revision = await new WorkspaceFilesystemPort({ root: repositoryRoot }).getCurrentRevisionDigest();
-    const task = createTestBugTask({ initialRevisionDigest: revision });
+    const task = createTestBugTask({
+      initialRevisionDigest: revision,
+      requiredChecks: [{ checkId: 'check-value', executable: 'pytest', argv: ['test_calc.py'], purpose: 'reproduction', workingDirectory: '/workspace/repo' }],
+    });
     const fixturePath = join(root, 'case.json');
     const document = JSON.stringify({ task, repositoryRoot: 'repository' });
     writeFileSync(fixturePath, document);
@@ -129,7 +133,7 @@ test('failed release preserves the actual prepared copy and durable mapping unti
     assert.deepEqual(Object.getOwnPropertyDescriptor(original, 'workspaceReleaseFailures')?.value, [failure]);
     assert.equal(readFileSync(join(prepared.repositoryRoot, 'calc.py'), 'utf8'), 'value = 1\n');
     assert.deepEqual(readFileSync(mapPath), mapping);
-    const { workingCopyRoot: _parent, ...restoreOptions } = options;
+    const restoreOptions = { ...options, workingCopyRoot: undefined };
     assert.equal((await restoreRealTierTask(assembly, restoreOptions)).status, 'host-restored');
     assert.deepEqual(await prepareReviewTask(assembly, options), prepared, 'the harness retains its exact issued mapping');
     t.mock.restoreAll();

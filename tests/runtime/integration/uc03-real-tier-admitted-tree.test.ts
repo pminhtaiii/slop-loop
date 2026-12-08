@@ -149,7 +149,7 @@ test('the trusted temporary default is canonicalized while an explicit linked pa
   t.mock.method(os, 'tmpdir', () => linked);
   syncBuiltinESMExports();
   try {
-    const { workingCopyRoot: _parent, ...options } = h.options;
+    const options = { ...h.options, workingCopyRoot: undefined };
     const prepared = await prepareRealTierTask(h.assembly, options);
     assert.equal(prepared.status, 'task-prepared', JSON.stringify(prepared));
     if (prepared.status !== 'task-prepared') return;
@@ -243,7 +243,7 @@ test('the supplied-review harness preserves a committed copy when publication lo
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
-  const { workingCopyRoot: _parent, ...options } = h.options;
+  const options = { ...h.options, workingCopyRoot: undefined };
   const restored = await restoreRealTierTask(h.assembly, options);
   assert.equal(restored.status, 'host-restored', JSON.stringify(restored));
   if (restored.status === 'host-restored') assert.equal(readFileSync(join(restored.repositoryRoot, 'src/calc.py'), 'utf8'), 'value = 1\n');
@@ -270,7 +270,7 @@ test('a supplied-review copy binds with its recorded parent when the caller omit
   const prepared = await prepareReviewTask(h.assembly, h.options);
   assert.equal(prepared.status, 'task-prepared');
   if (prepared.status !== 'task-prepared') return;
-  const { workingCopyRoot: _parent, ...options } = h.options;
+  const options = { ...h.options, workingCopyRoot: undefined };
   const before = seedTaskState(prepared.task, prepared.ids);
   await h.assembly.owners.components.statePort.transition(before, 0);
   const bound = await bindRealTierTask(h.assembly, options);
