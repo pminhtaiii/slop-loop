@@ -206,14 +206,13 @@ export async function inspectAdmittedStructuralPatch(
 export async function expectedPatchRevision(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number, options: PatchReceiverOptions = {}): Promise<string> {
   const ops = await planWrites(filesystem, patch, maxFileBytes, options);
   const files = new Map<string, string>();
-  const walk = async (directory: string): Promise<void> => {
-    for (const entry of await filesystem.readDir(directory)) {
-      const path = directory === '' ? entry.name : `${directory}/${entry.name}`;
-      if (entry.isDirectory) await walk(path);
-      else if (entry.isFile) files.set(path, computeFileDigest(await filesystem.readBytes(path, maxFileBytes)));
-    }
-  };
-  await walk('');
+  await filesystem.getCurrentRevisionDigestBounded(
+    { maxEntries: 100_000, maxFiles: 100_000, maxBytes: Math.max(maxFileBytes * 64, 8 * 1024 * 1024) },
+    { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 15_000 },
+    (path, _bytes, hash) => {
+      files.set(path, hash);
+    },
+  );
   for (const op of ops) {
     if (op.kind === 'delete') files.delete(op.path);
     else files.set(op.path, computeFileDigest(Buffer.from(op.content, 'utf8')));

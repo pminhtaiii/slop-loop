@@ -2,7 +2,7 @@
 import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalActivity } from '../approvals/control.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
-import { validateApprovalRequestRecord, validateHumanResolution, type PolicyIdentity, type TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
+import { validateApprovalRequestRecord, validateDeveloperDirection, validateHumanResolution, type PolicyIdentity, type TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
 import type { DockerWorkspaceManager } from '../foundation/docker-workspace-manager.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { DurableApprovalStore } from '../persistence/adapters/approval-store-adapter.ts';
@@ -171,7 +171,7 @@ export function createQuiescentApprovalActivity(
     const claims = current.claims.filter(claim => claim.status !== 'settled' && claim.status !== 'closed');
     const attempts = current.attempts.filter(attempt => attempt.status !== 'settled' && attempt.status !== 'closed');
     const tracked = tracker?.listOutstanding(task) ?? [];
-    const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId }))];
+    const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId ?? null }))];
     if (current.activeClaimId !== null) outstanding.push({ activeClaimId: current.activeClaimId });
     if (workspace.hasActiveReaderLease(workspaceId)) outstanding.push({ kind: 'workspace-reader' });
     if (workspace.hasActiveWriterLease(workspaceId)) outstanding.push({ kind: 'workspace-writer' });
@@ -237,8 +237,10 @@ export async function loadRejectedApprovalTask(
   return { taskId, repositoryId: current.repositoryId, workspaceId: current.workspaceId, runId: current.runId, safeScopeRef: request.actionRef, policyIdentity };
 }
 
+const DEFAULT_HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' });
+
 /** Reads the current durable revise direction and the rejection it releases. */
-function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore) {
+function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore, operator: TrustedOperatorIdentity = DEFAULT_HOST_OPERATOR) {
   const control = store.loadTaskControl(state.taskId);
   const history = store.readHistory(state.taskId);
   const direction = history.value?.directions.at(-1);
@@ -253,7 +255,13 @@ function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore)
     resolution.decision !== 'rejected' ||
     direction.taskId !== state.taskId ||
     direction.expectedVersion !== control.value.version - 1 ||
-    direction.expectedEpoch !== control.value.epoch - 1
+    direction.expectedEpoch !== control.value.epoch - 1 ||
+    !validateDeveloperDirection(direction, {
+      expectedTaskId: state.taskId,
+      expectedVersion: direction.expectedVersion,
+      expectedEpoch: direction.expectedEpoch,
+      trustedOperator: operator,
+    }).ok
   )
     return undefined;
   const request = store.readRequest(resolution.decisionId);
@@ -261,6 +269,11 @@ function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore)
     request.safe.outcome !== 'ok' ||
     !request.value ||
     !validateApprovalRequestRecord(request.value).ok ||
+    !validateHumanResolution(resolution, {
+      expectedDecisionId: request.value.decisionId,
+      expectedRequestVersion: request.value.requestVersion,
+      trustedOperator: operator,
+    }).ok ||
     direction.safeScopeRef !== request.value.actionRef ||
     request.value.taskId !== state.taskId ||
     request.value.createdRunId !== state.runId ||
@@ -275,10 +288,10 @@ function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore)
 }
 
 /** A rejected action can enter Repair only after its current explicit revise, without issuing consent. */
-export async function prepareMaterialRevision(state: DurableStatePortV02, store: DurableApprovalStore, taskId: string): Promise<TaskState> {
+export async function prepareMaterialRevision(state: DurableStatePortV02, store: DurableApprovalStore, taskId: string, operator?: TrustedOperatorIdentity): Promise<TaskState> {
   const current = await state.loadTask(taskId);
   const journal = journalSnapshotV02(state.getJournalSnapshot(taskId));
-  if (!current || !currentRevisionAuthority(current, store) || !journal || journal.activeClaimId || journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled'))
+  if (!current || !currentRevisionAuthority(current, store, operator) || !journal || journal.activeClaimId || journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled'))
     throw new ApprovalServiceError('denied', 'material-revision-authority-required');
   if (current.node === 'Patch') {
     return state.transition({ ...current, node: 'Repair', nextAction: 'revise-rejected-action', stateVersion: current.stateVersion + 1 }, current.stateVersion);
@@ -288,9 +301,9 @@ export async function prepareMaterialRevision(state: DurableStatePortV02, store:
 }
 
 /** Binds material plan replacement to the latest persisted human revise and its original rejected action. */
-export function verifyMaterialRevisionDirection(state: TaskState, direction: TrustedReplanDirection, store: DurableApprovalStore): boolean {
+export function verifyMaterialRevisionDirection(state: TaskState, direction: TrustedReplanDirection, store: DurableApprovalStore, operator?: TrustedOperatorIdentity): boolean {
   return (
-    !!currentRevisionAuthority(state, store) &&
+    !!currentRevisionAuthority(state, store, operator) &&
     direction.taskId === state.taskId &&
     direction.workspaceId === state.workspaceId &&
     direction.repositoryRevisionDigest === state.repositoryRevisionDigest &&

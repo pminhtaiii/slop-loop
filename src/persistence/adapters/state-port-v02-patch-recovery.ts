@@ -11,7 +11,8 @@ import type { ControlRecordV02 } from './state-port-v02-types.ts';
 const digest = /^sha256:[0-9a-f]{64}$/u;
 
 export async function readPatchRecoveryIntent(store: StatePortStore, taskId: string | undefined, attemptId: string): Promise<PatchRecoveryIntentV02 | null> {
-  taskId ??= (await resolveAttemptTaskId(store, attemptId)) ?? undefined;
+  if (store.taskId !== undefined && taskId !== undefined && taskId !== store.taskId) return null;
+  taskId ??= store.taskId ?? (await resolveAttemptTaskId(store, attemptId)) ?? undefined;
   if (!taskId || !isSafeStorageId(taskId) || !isSafeStorageId(attemptId)) return null;
   const attempt = await store.readAttempt(taskId, attemptId);
   const claim = attempt ? await store.readClaim(taskId, attempt.claimId) : null;
@@ -65,7 +66,7 @@ export async function recordPatchRecoveryIntent(store: StatePortStore, initialCo
   }
   if (!outcome || !isSafeStorageId(outcome.claimId) || !isSafeStorageId(outcome.attemptId) || !digest.test(expectedRevision)) return false;
   const located = await store.findClaimTask(outcome.claimId);
-  if (!located) return false;
+  if (!located || (store.taskId !== undefined && located.taskId !== store.taskId)) return false;
   return store.locked(located.taskId, async () => {
     const control = await store.readControl(located.taskId, initialControl);
     const claim = await store.readClaim(located.taskId, outcome.claimId);

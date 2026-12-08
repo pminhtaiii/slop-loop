@@ -154,6 +154,47 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   return structuredClone(saved);
 }
 
+/** Stages a host-verified completion transition binding inside the task lock. */
+export async function stageCompletionReceipt(
+  options: TaskOperationOptions,
+  taskId: string | undefined,
+  controlSeed: ControlRecordV02,
+  loadTaskState: (taskId: string) => Promise<TaskState | null>,
+  trusted: NonNullable<NonNullable<Parameters<typeof validateStateTransition>[2]>['trusted']>,
+  binding?: {
+    readonly expectedReviewHead?: number;
+    readonly candidateDigest?: string;
+    readonly controlVersion?: number;
+    readonly decisionAuthorityGeneration?: number;
+  },
+): Promise<boolean> {
+  if (!taskId) return false;
+  return options.store.locked(taskId, async () => {
+    const task = await loadTaskState(taskId);
+    if (!task) return false;
+    const expectedReviewHead = binding?.expectedReviewHead ?? ((trusted as Record<string, unknown>).expectedReviewHead as number | undefined);
+    if (expectedReviewHead !== undefined && task.stateVersion !== expectedReviewHead) return false;
+    const controlHead = await options.store.readControl(taskId, controlSeed);
+    const completion = trusted.completion as Record<string, unknown> | undefined;
+    const review = completion?.review as Record<string, unknown> | undefined;
+    const controlVersion = binding?.controlVersion ?? (completion?.controlVersion as number | undefined) ?? controlHead?.controlVersion;
+    const decisionAuthorityGeneration =
+      binding?.decisionAuthorityGeneration ??
+      (completion?.decisionAuthorityGeneration as number | undefined) ??
+      (review?.decisionAuthorityGeneration as number | undefined) ??
+      controlHead?.activeAuthorityRef?.decisionAuthorityGeneration;
+    if (controlVersion === undefined || controlHead?.controlVersion !== controlVersion) return false;
+    if (decisionAuthorityGeneration !== undefined && controlHead?.activeAuthorityRef?.decisionAuthorityGeneration !== decisionAuthorityGeneration) return false;
+    const candidateDigest = binding?.candidateDigest ?? ((trusted as Record<string, unknown>).candidateDigest as string | undefined);
+    const targetVersion = (expectedReviewHead !== undefined ? expectedReviewHead : task.stateVersion) + 1;
+    options.trustedTransitions[targetVersion] = trusted;
+    if (options.stagedBindings) {
+      options.stagedBindings[targetVersion] = { candidateDigest, expectedReviewHead, controlVersion, decisionAuthorityGeneration };
+    }
+    return true;
+  });
+}
+
 /** Consumes the staged facts for one version, only after its task write succeeded, so a failed write can retry. */
 function consumeStaged(options: TaskOperationOptions, stateVersion: number): void {
   if (Object.prototype.hasOwnProperty.call(options.trustedTransitions, stateVersion)) {

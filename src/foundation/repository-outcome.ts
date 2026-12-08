@@ -1,4 +1,5 @@
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, isApprovedPlanPatchV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type {
@@ -75,6 +76,18 @@ export class RepositoryPatchReceiver {
     const processIncarnation = this.options.processIncarnation ?? this.options.commandExecutor?.getProcessIncarnation?.() ?? '';
     if (!adapterIdentity || !processIncarnation || !Number.isSafeInteger(this.fencingGeneration) || this.fencingGeneration <= 0) {
       throw new Error('EXECUTOR_IDENTITY_REQUIRED: Patch execution requires a configured adapter incarnation and fencing generation');
+    }
+
+    const rawSnapshot = this.options.taskControl?.getJournalSnapshot?.() ?? (statePort as { getJournalSnapshot?: (taskId: string) => unknown }).getJournalSnapshot?.(admittedContext.taskId);
+    const snapshot = journalSnapshotV02(rawSnapshot);
+    if (snapshot && (snapshot.activeClaimId !== null || snapshot.claims.some(c => c.status !== 'settled' && c.status !== 'closed'))) {
+      throw new Error(`CLAIM_DENIED: Task '${admittedContext.taskId}' has an existing open claim and cannot replay blindly`);
+    }
+    const priorClaim = await (statePort as { readClaimState?: (claimId: string) => Promise<{ readonly claimId: string; readonly status: string } | null> }).readClaimState?.(
+      `claim-${admittedContext.action.actionId}`,
+    );
+    if (priorClaim && priorClaim.status !== 'settled' && priorClaim.status !== 'closed') {
+      throw new Error(`CLAIM_DENIED: Claim '${priorClaim.claimId}' is already '${priorClaim.status}' and cannot replay blindly`);
     }
 
     const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision);

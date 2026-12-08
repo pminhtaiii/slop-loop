@@ -100,123 +100,133 @@ export async function runPlanRestartPhase(root: string, phase: 'commit' | 'resto
   assert.ok('assembly' in hosted, 'reasonCode' in hosted ? hosted.reasonCode : undefined);
   const assembly = hosted.assembly;
   const file = join(root, 'plan-restart.json');
-  let d: Pick<RealDomain, 'task' | 'ids' | 'filesystem' | 'owners'>;
-  let setup: unknown[] = [];
-  if (phase === 'commit') {
-    const created = await createDomain(assembly, root, 'restart-three-replans', { path: 'pyproject.toml', source: '[tool.example]\n' });
-    d = created;
-    setup.push(await approvePlan(created));
-    for (let index = 1; index <= 3; index++) {
-      const state = await d.owners.statePort.loadTask(d.ids.taskId);
-      assert.ok(state?.plan);
-      const pending = await patchAdmission(assembly, d.task, d.owners, d.filesystem, {
-        task: d.task,
-        state,
-        patchContent: '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n',
-        targetPaths: ['pyproject.toml'],
-        actionId: `restart-rejected-action-${index}`,
-        reportRefusal: reason => assert.fail(reason),
+  let domainToRelease: { readonly taskId: string; readonly workspaceId: string } | undefined;
+  let releaseOnExit = phase === 'restore';
+  try {
+    let d: Pick<RealDomain, 'task' | 'ids' | 'filesystem' | 'owners'>;
+    let setup: unknown[] = [];
+    if (phase === 'commit') {
+      const created = await createDomain(assembly, root, 'restart-three-replans', { path: 'pyproject.toml', source: '[tool.example]\n' });
+      domainToRelease = created.ids;
+      d = created;
+      setup.push(await approvePlan(created));
+      for (let index = 1; index <= 3; index++) {
+        const state = await d.owners.statePort.loadTask(d.ids.taskId);
+        assert.ok(state?.plan);
+        const pending = await patchAdmission(assembly, d.task, d.owners, d.filesystem, {
+          task: d.task,
+          state,
+          patchContent: '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n',
+          targetPaths: ['pyproject.toml'],
+          actionId: `restart-rejected-action-${index}`,
+          reportRefusal: reason => assert.fail(reason),
+        });
+        assert.ok(pending && 'outcome' in pending && pending.outcome === 'pending-approval');
+        await choose(d.owners, state.taskId, pending.decisionId, 'reject', `restart-reject-action-${index}`);
+        const control = await d.owners.approvalService.list(state.taskId);
+        const direction = await d.owners.approvalService.control({ taskId: state.taskId, taskVersion: control.control.version, direction: 'revise', responseKey: `restart-revise-${index}` });
+        assert.equal(direction.outcome, 'ok');
+        const profile = realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
+          policyId: d.task.configId,
+          policyVersion: d.task.configVersion,
+          configId: d.task.configId,
+          configVersion: d.task.configVersion,
+        });
+        const store = new DurableApprovalStore({ storageDir: join(root, 'plan-state', 'approvals'), durableStore: assembly.owners.store, profile, provenance: 'real' });
+        const ready = await prepareMaterialRevision(d.owners.statePort, store, state.taskId);
+        const request = proposal(ready);
+        const before = await d.owners.statePort.loadTask(state.taskId);
+        assert.deepEqual(await d.owners.replanPort.accept({ ...request, direction: { ...request.direction, rejectedDecisionId: 'unrelated-rejection' } }), {
+          outcome: 'denied',
+          reason: 'direction-decision-mismatch',
+        });
+        assert.deepEqual(await d.owners.statePort.loadTask(state.taskId), before);
+        const charged = await d.owners.replanPort.accept(request);
+        assert.equal(charged.outcome, 'accepted', JSON.stringify(charged));
+        assert.ok(charged.outcome === 'accepted');
+        setup.push({ rejectedAction: pending.decisionId, direction });
+        await approveRevision(d.owners, charged.state, index);
+      }
+      const workspace = assembly.workspaceManager.getWorkspace(d.ids.workspaceId);
+      assert.ok(workspace);
+      writeFileSync(file, JSON.stringify({ task: d.task, ids: d.ids, repositoryRoot: created.repositoryRoot, workspace, setup }));
+    } else {
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+        task: RealDomain['task'];
+        ids: RealDomain['ids'];
+        repositoryRoot: string;
+        workspace: NonNullable<ReturnType<typeof assembly.workspaceManager.getWorkspace>>;
+        setup: unknown[];
+      };
+      const filesystem = new WorkspaceFilesystemPort({ root: saved.repositoryRoot });
+      const policy = { policyId: saved.task.configId, policyVersion: saved.task.configVersion, configId: saved.task.configId, configVersion: saved.task.configVersion };
+      const authorityRef = { ...policy, issuerKeyRef: `host-${saved.task.configId}`, decisionAuthorityGeneration: 1 };
+      const owners = assembly.owners.taskOwners({
+        ...saved.ids,
+        repositoryId: saved.task.repositoryId,
+        policyIdentity: policy,
+        authorityRef,
+        executionProfile: (taskId, workspaceId) => executionProfileOf(saved.task, assembly.profile.image.label, { taskId, workspaceId }),
+        createContext: () => createHostActionContext({ filesystem, workspaceId: saved.ids.workspaceId, repositoryId: saved.task.repositoryId, policyIdentity: policy, ttlMs: 60_000 }),
       });
-      assert.ok(pending && 'outcome' in pending && pending.outcome === 'pending-approval');
-      await choose(d.owners, state.taskId, pending.decisionId, 'reject', `restart-reject-action-${index}`);
-      const control = await d.owners.approvalService.list(state.taskId);
-      const direction = await d.owners.approvalService.control({ taskId: state.taskId, taskVersion: control.control.version, direction: 'revise', responseKey: `restart-revise-${index}` });
-      assert.equal(direction.outcome, 'ok');
-      const profile = realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
+      const profile = dockerProfileOf(assembly.profile);
+      assert.ok(!('status' in profile));
+      domainToRelease = saved.ids;
+      await assembly.workspaceManager.resumeWorkspace({ workspace: saved.workspace, profile, expectedRevisionDigest: await filesystem.getCurrentRevisionDigest() });
+      d = { task: saved.task, ids: saved.ids, filesystem, owners };
+      setup = saved.setup;
+    }
+    const state = await d.owners.statePort.loadTask(d.ids.taskId);
+    assert.ok(state);
+    const denied = await d.owners.replanPort.accept(proposal(state));
+    assert.deepEqual(denied, { outcome: 'denied', reason: 'replan-cap-exceeded' });
+    assert.deepEqual(await d.owners.statePort.loadTask(d.ids.taskId), state);
+    assert.equal(state.replanCount, 3);
+    assert.equal(state.planVersion, 4);
+    const ledger = state.budgetLedgers?.find(item => item.scope === 'task' && item.kind === 'replan');
+    assert.ok(ledger);
+    assert.equal(ledger.reservations.length, 3);
+    const journal = d.owners.statePort.getJournalSnapshot(d.ids.taskId);
+    const store = new DurableApprovalStore({
+      storageDir: join(root, 'plan-state', 'approvals'),
+      durableStore: assembly.owners.store,
+      profile: realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
         policyId: d.task.configId,
         policyVersion: d.task.configVersion,
         configId: d.task.configId,
         configVersion: d.task.configVersion,
-      });
-      const store = new DurableApprovalStore({ storageDir: join(root, 'plan-state', 'approvals'), durableStore: assembly.owners.store, profile, provenance: 'real' });
-      const ready = await prepareMaterialRevision(d.owners.statePort, store, state.taskId);
-      const request = proposal(ready);
-      const before = await d.owners.statePort.loadTask(state.taskId);
-      assert.deepEqual(await d.owners.replanPort.accept({ ...request, direction: { ...request.direction, rejectedDecisionId: 'unrelated-rejection' } }), {
-        outcome: 'denied',
-        reason: 'direction-decision-mismatch',
-      });
-      assert.deepEqual(await d.owners.statePort.loadTask(state.taskId), before);
-      const charged = await d.owners.replanPort.accept(request);
-      assert.equal(charged.outcome, 'accepted', JSON.stringify(charged));
-      assert.ok(charged.outcome === 'accepted');
-      setup.push({ rejectedAction: pending.decisionId, direction });
-      await approveRevision(d.owners, charged.state, index);
-    }
-    const workspace = assembly.workspaceManager.getWorkspace(d.ids.workspaceId);
-    assert.ok(workspace);
-    writeFileSync(file, JSON.stringify({ task: d.task, ids: d.ids, repositoryRoot: created.repositoryRoot, workspace, setup }));
-  } else {
-    const saved = JSON.parse(readFileSync(file, 'utf8')) as {
-      task: RealDomain['task'];
-      ids: RealDomain['ids'];
-      repositoryRoot: string;
-      workspace: NonNullable<ReturnType<typeof assembly.workspaceManager.getWorkspace>>;
-      setup: unknown[];
-    };
-    const filesystem = new WorkspaceFilesystemPort({ root: saved.repositoryRoot });
-    const policy = { policyId: saved.task.configId, policyVersion: saved.task.configVersion, configId: saved.task.configId, configVersion: saved.task.configVersion };
-    const authorityRef = { ...policy, issuerKeyRef: `host-${saved.task.configId}`, decisionAuthorityGeneration: 1 };
-    const owners = assembly.owners.taskOwners({
-      ...saved.ids,
-      repositoryId: saved.task.repositoryId,
-      policyIdentity: policy,
-      authorityRef,
-      executionProfile: (taskId, workspaceId) => executionProfileOf(saved.task, assembly.profile.image.label, { taskId, workspaceId }),
-      createContext: () => createHostActionContext({ filesystem, workspaceId: saved.ids.workspaceId, repositoryId: saved.task.repositoryId, policyIdentity: policy, ttlMs: 60_000 }),
+      }),
+      provenance: 'real',
     });
-    const profile = dockerProfileOf(assembly.profile);
-    assert.ok(!('status' in profile));
-    await assembly.workspaceManager.resumeWorkspace({ workspace: saved.workspace, profile, expectedRevisionDigest: await filesystem.getCurrentRevisionDigest() });
-    d = { task: saved.task, ids: saved.ids, filesystem, owners };
-    setup = saved.setup;
+    const history = store.readHistory(d.ids.taskId);
+    assert.equal(history.safe.outcome, 'ok');
+    assert.ok(history.value);
+    const focal = history.value.resolutions.filter(item => item.responseKey.startsWith('restart-approve-revision-'));
+    assert.equal(focal.length, 3);
+    assert.equal(history.value.resolutions.filter(item => item.decision === 'rejected').length, 3);
+    assert.equal(history.value.directions.length, 3);
+    assert.equal(await d.filesystem.readTextFile('pyproject.toml', 1024), '[tool.example]\n');
+    const events = store.readEvents(d.ids.taskId);
+    assert.equal(events.safe.outcome, 'ok');
+    assert.ok(events.value);
+    return {
+      state,
+      journal,
+      history: history.value,
+      setup,
+      caseId: 'C15',
+      vectorId: 'three-slots-fourth-denied',
+      counts: {
+        approvalPrompts: events.value.filter(event => event.type === 'approval-request-created' && focal.some(resolution => resolution.decisionId === event.decisionId)).length,
+        operatorDecisions: focal.length,
+        planSlotsConsumed: ledger.reservations.reduce((sum, reservation) => sum + reservation.amount, 0),
+        planSlotsRefunded: 0,
+      },
+    };
+  } catch (error) {
+    releaseOnExit = true;
+    throw error;
+  } finally {
+    if (domainToRelease && releaseOnExit) await assembly.workspaceManager.releaseWorkspace(domainToRelease.taskId, domainToRelease.workspaceId).catch(() => undefined);
   }
-  const state = await d.owners.statePort.loadTask(d.ids.taskId);
-  assert.ok(state);
-  const denied = await d.owners.replanPort.accept(proposal(state));
-  assert.deepEqual(denied, { outcome: 'denied', reason: 'replan-cap-exceeded' });
-  assert.deepEqual(await d.owners.statePort.loadTask(d.ids.taskId), state);
-  assert.equal(state.replanCount, 3);
-  assert.equal(state.planVersion, 4);
-  const ledger = state.budgetLedgers?.find(item => item.scope === 'task' && item.kind === 'replan');
-  assert.ok(ledger);
-  assert.equal(ledger.reservations.length, 3);
-  const journal = d.owners.statePort.getJournalSnapshot(d.ids.taskId);
-  const store = new DurableApprovalStore({
-    storageDir: join(root, 'plan-state', 'approvals'),
-    durableStore: assembly.owners.store,
-    profile: realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
-      policyId: d.task.configId,
-      policyVersion: d.task.configVersion,
-      configId: d.task.configId,
-      configVersion: d.task.configVersion,
-    }),
-    provenance: 'real',
-  });
-  const history = store.readHistory(d.ids.taskId);
-  assert.equal(history.safe.outcome, 'ok');
-  assert.ok(history.value);
-  const focal = history.value.resolutions.filter(item => item.responseKey.startsWith('restart-approve-revision-'));
-  assert.equal(focal.length, 3);
-  assert.equal(history.value.resolutions.filter(item => item.decision === 'rejected').length, 3);
-  assert.equal(history.value.directions.length, 3);
-  assert.equal(await d.filesystem.readTextFile('pyproject.toml', 1024), '[tool.example]\n');
-  const events = store.readEvents(d.ids.taskId);
-  assert.equal(events.safe.outcome, 'ok');
-  assert.ok(events.value);
-  if (phase === 'restore') await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
-  return {
-    state,
-    journal,
-    history: history.value,
-    setup,
-    caseId: 'C15',
-    vectorId: 'three-slots-fourth-denied',
-    counts: {
-      approvalPrompts: events.value.filter(event => event.type === 'approval-request-created' && focal.some(resolution => resolution.decisionId === event.decisionId)).length,
-      operatorDecisions: focal.length,
-      planSlotsConsumed: ledger.reservations.reduce((sum, reservation) => sum + reservation.amount, 0),
-      planSlotsRefunded: 0,
-    },
-  };
 }

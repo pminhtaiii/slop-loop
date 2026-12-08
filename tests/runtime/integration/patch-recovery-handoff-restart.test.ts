@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { computeCanonicalSha256, type RepositoryAdmissionContextV02 } from '../../../src/contracts/foundation/uc03.ts';
 import { createDurableAttemptStartRecoveryHandoff, createDurablePatchRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
+import { RepositoryPatchReceiver } from '../../../src/foundation/repository-outcome.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { ControlledRepositoryToolsV02 } from '../../../src/foundation/repository-tools.ts';
 import type { WorkspaceLease } from '../../../src/foundation/docker-workspace.ts';
@@ -461,5 +462,94 @@ test('C19 kill-before-outcome: complete post-image settles once and rejects repl
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('C19 task-bound intent isolation and crash after publishRecoveryEvidence fails closed on subsequent workspace drift', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc04-c19-post-evidence-drift-'));
+  const storeDir = join(root, 'store');
+  const repoDir = join(root, 'repo');
+  mkdirSync(join(repoDir, 'src'), { recursive: true });
+  writeFileSync(join(repoDir, 'src/calculator.py'), 'def fix():\n    return 1\n', 'utf8');
+  writeFileSync(join(repoDir, 'src/unrelated.py'), 'drift = False\n', 'utf8');
+  const fsPort = new WorkspaceFilesystemPort({ root: repoDir, provenance: 'real' });
+  const initialRev = await fsPort.getCurrentRevisionDigest();
+  const baseCtx = createTestRepositoryAdmissionContextV02({
+    canonicalRevision: initialRev,
+    action: {
+      actionId: 'act-patch-001',
+      kind: 'apply_patch',
+      patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,2 @@\n def fix():\n-    return 1\n+    return 42\n',
+      targetPaths: ['src/calculator.py'],
+      baseRevisionDigest: initialRev,
+    },
+  });
+  try {
+    const killed = runKilledPatchPhase({ storeDir, repoDir, initialRev, context: baseCtx, publishEvidence: false, killBeforeOutcome: 'complete' });
+    const store = new DurableStore(storeDir);
+    await store.init();
+    const initialControl = { controlVersion: baseCtx.expectedControlVersion, epoch: baseCtx.expectedEpoch, activeAuthorityRef: baseCtx.policyAuthorityRef };
+    const foreignPort = new DurableStatePortV02({ store, taskId: 'task-foreign-other', initialControl });
+    assert.equal(await createDurablePatchRecoveryHandoff(foreignPort).readIntent?.(killed.attemptId), null);
+
+    const restartedPort = new DurableStatePortV02({ store, taskId: baseCtx.taskId, initialControl });
+    const firstIntent = await createDurablePatchRecoveryHandoff(restartedPort).readIntent?.(killed.attemptId);
+    assert.ok(firstIntent);
+    await restartedPort.recordOutcome(firstIntent.outcome);
+    await restartedPort.setTaskControl(baseCtx.taskId, 'paused', `pause-${firstIntent.claim.claimId}`);
+    await restartedPort.fenceAttemptRecipient(firstIntent.claim.claimId, firstIntent.attempt.executorIdentity);
+    const accountingEvidenceRefs = [
+      { reference: `patch-acct-${firstIntent.attempt.attemptId}`, digest: computeCanonicalSha256({ claimId: firstIntent.claim.claimId, attemptId: firstIntent.attempt.attemptId }) },
+    ];
+    const effectDigest = computeCanonicalSha256({
+      schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+      predecessorReceiptId: firstIntent.outcome.receiptId,
+      effectConfirmation: true,
+      observedRevisionDigest: killed.patchedRevision,
+      invalidatedEvidence: [],
+      accountingEvidenceRefs,
+    });
+    assert.equal(
+      await restartedPort.publishRecoveryEvidence(baseCtx.taskId, {
+        predecessorReceiptId: firstIntent.outcome.receiptId,
+        effectEvidenceRef: { reference: `patch-effect-${firstIntent.attempt.attemptId}`, digest: effectDigest },
+        accountingEvidenceRefs,
+        observedRevisionDigest: killed.patchedRevision,
+        invalidatedEvidence: [],
+      }),
+      true,
+    );
+
+    // Workspace mutates after recovery evidence was published but before settlement ran.
+    writeFileSync(join(repoDir, 'src/unrelated.py'), 'drift = True\n', 'utf8');
+    const driftedRev = await fsPort.getCurrentRevisionDigest();
+    const manager = makeWorkspaceManager(baseCtx.workspaceId, driftedRev, 2);
+    const restartedReceiver = new ControlledRepositoryToolsV02({
+      guardCapability: makeReadGuard(baseCtx, driftedRev),
+      fsPort,
+      limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
+      expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? driftedRev,
+      provenance: 'real',
+      workspaceRoot: repoDir,
+      statePort: restartedPort,
+      taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },
+      workspaceManager: manager,
+      adapterIdentity: 'real-local-adapter',
+      processIncarnation: 'proc-restarted-2',
+      fencingGeneration: 2,
+      unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(restartedPort),
+      attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(restartedPort),
+      patchRecoveryHandoff: createDurablePatchRecoveryHandoff(restartedPort),
+      patchReceiver: async () => {
+        throw new Error('PATCH_MUST_NOT_RERUN_ON_DRIFT');
+      },
+    });
+    const beforeTask = await restartedPort.loadTask(baseCtx.taskId);
+    await assert.rejects(restartedReceiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_EVIDENCE_MISSING/);
+    assert.equal((await restartedPort.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
+    assert.deepEqual((await restartedPort.loadTask(baseCtx.taskId))?.budgetLedgers, beforeTask?.budgetLedgers);
+    void RepositoryPatchReceiver;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

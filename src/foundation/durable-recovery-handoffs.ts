@@ -6,8 +6,6 @@ import { computeClaimClosureDigest, type AttemptReconciliationValidationContextV
 import type { AttemptReconciliationReceiptV02, ClaimClosureReceiptV02, ClaimClosureResultV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
-import { readPatchRecoveryIntent, recordPatchRecoveryIntent } from '../persistence/adapters/state-port-v02-patch-recovery.ts';
 import type {
   PatchRecoveryHandoffV02,
   PatchRecoveryPreparationV02,
@@ -73,7 +71,16 @@ export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<Durable
 
 export type DurablePatchRecoveryStatePort = Pick<
   DurableStatePortV02,
-  'loadTask' | 'getJournalSnapshot' | 'readClaimState' | 'readRecoveryEvidence' | 'setTaskControl' | 'fenceAttemptRecipient' | 'store' | 'controlSeed' | 'recordOutcome' | 'publishRecoveryEvidence'
+  | 'loadTask'
+  | 'getJournalSnapshot'
+  | 'readClaimState'
+  | 'readRecoveryEvidence'
+  | 'setTaskControl'
+  | 'fenceAttemptRecipient'
+  | 'recordPatchRecoveryIntent'
+  | 'readPatchRecoveryIntent'
+  | 'recordOutcome'
+  | 'publishRecoveryEvidence'
 >;
 
 /**
@@ -82,12 +89,11 @@ export type DurablePatchRecoveryStatePort = Pick<
  * fails closed when recovery evidence is absent so uncertainty and charged budget are retained.
  */
 export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecoveryStatePort): PatchRecoveryHandoffV02 {
-  const intentStore = new StatePortStore(statePort.store);
   return {
-    recordIntent: (outcome, expectedRevision) => recordPatchRecoveryIntent(intentStore, statePort.controlSeed, outcome, expectedRevision),
-    readIntent: attemptId => readPatchRecoveryIntent(intentStore, undefined, attemptId),
+    recordIntent: (outcome, expectedRevision) => statePort.recordPatchRecoveryIntent(outcome, expectedRevision),
+    readIntent: attemptId => statePort.readPatchRecoveryIntent(attemptId),
     async restoreIntent(intent, measuredRevision, fencingGeneration) {
-      const current = await readPatchRecoveryIntent(intentStore, intent.admission.taskId, intent.attempt.attemptId);
+      const current = await statePort.readPatchRecoveryIntent(intent.attempt.attemptId);
       if (
         !current ||
         computeCanonicalSha256(current) !== computeCanonicalSha256(intent) ||
@@ -113,7 +119,13 @@ export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecover
         throw new Error('PATCH_RECOVERY_PAUSE_FAILED');
       }
       if (!(await statePort.fenceAttemptRecipient(intent.claim.claimId, intent.attempt.executorIdentity))) throw new Error('PATCH_RECOVERY_FENCE_FAILED');
-      if (measuredRevision !== intent.expectedRevision) return;
+      const priorEvidence = await statePort.readRecoveryEvidence(intent.admission.taskId, intent.outcome.receiptId);
+      if (measuredRevision !== intent.expectedRevision) {
+        if (priorEvidence && priorEvidence.observedRevisionDigest !== measuredRevision) {
+          throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: Workspace drifted after recorded recovery evidence');
+        }
+        return;
+      }
       const task = await statePort.loadTask(intent.admission.taskId);
       if (!task) throw new Error('PATCH_RECOVERY_ACCOUNTING_UNAVAILABLE');
       const accountingEvidenceRefs = [

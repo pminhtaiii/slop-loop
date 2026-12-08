@@ -4,13 +4,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import { counters } from './real-domain.ts';
-import type { RealObservation } from './real-results.ts';
+import { asRecord, type RealObservation } from './real-results.ts';
 import { runRestartScenario } from './restart-process.ts';
-
-function record(input: unknown): Record<string, unknown> {
-  assert.ok(input && typeof input === 'object' && !Array.isArray(input));
-  return input as Record<string, unknown>;
-}
 
 export async function runControlRestartVectors(root: string, terminalOnly = false): Promise<readonly RealObservation[]> {
   const scenarios = terminalOnly
@@ -26,21 +21,21 @@ export async function runControlRestartVectors(root: string, terminalOnly = fals
     const selected = join(root, `${scenario.caseId}-${scenario.vectorId}`);
     mkdirSync(selected, { recursive: true });
     const checkpoints = await runRestartScenario(selected, { mode: scenario.mode, ...(scenario.vector === undefined ? {} : { vector: scenario.vector }) });
-    const observation = record(checkpoints.restored.observation);
-    const request = record(observation['request']);
+    const observation = asRecord(checkpoints.restored.observation);
+    const request = asRecord(observation['request']);
     const decisionId = request['decisionId'];
     assert.equal(typeof decisionId, 'string');
     const events = observation['events'];
     const resolutions = observation['resolutions'];
-    const journal = record(observation['journal']);
+    const journal = asRecord(observation['journal']);
     assert.ok(Array.isArray(events) && Array.isArray(resolutions));
     const counts = counters();
-    counts.approvalPrompts = events.filter(event => record(event)['type'] === 'approval-request-created' && record(event)['decisionId'] === decisionId).length;
-    counts.operatorDecisions = resolutions.filter(resolution => record(resolution)['decisionId'] === decisionId).length;
+    counts.approvalPrompts = events.filter(event => asRecord(event)['type'] === 'approval-request-created' && asRecord(event)['decisionId'] === decisionId).length;
+    counts.operatorDecisions = resolutions.filter(resolution => asRecord(resolution)['decisionId'] === decisionId).length;
     assert.deepEqual(journal['claims'], []);
     assert.deepEqual(journal['attempts'], []);
     if (scenario.caseId === 'C17') {
-      const metrics = record(Reflect.get(checkpoints.restored, 'metrics'));
+      const metrics = asRecord(Reflect.get(checkpoints.restored, 'metrics'));
       assert.equal(metrics['heldDispatches'], 0);
       assert.equal(metrics['unrelatedDispatches'], 1);
       counts.unrelatedTaskDispatches = 1;

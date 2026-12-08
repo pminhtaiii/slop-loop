@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { listUc05CaseFixtures, type Uc05ExpectedCounts } from './fixtures.ts';
 
 export type RealCounts = { readonly [K in keyof Uc05ExpectedCounts]: number | null };
+
+export function asRecord(input: unknown): Record<string, unknown> {
+  assert.ok(input && typeof input === 'object' && !Array.isArray(input));
+  return input as Record<string, unknown>;
+}
 export interface RealObservation {
   readonly caseId: string;
   readonly vectorId: string;

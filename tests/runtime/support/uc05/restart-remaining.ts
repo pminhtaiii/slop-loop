@@ -4,13 +4,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { listUc05CaseFixtures } from './fixtures.ts';
 import { counters } from './real-domain.ts';
-import type { RealObservation } from './real-results.ts';
+import { asRecord, type RealObservation } from './real-results.ts';
 import { runRestartScenario } from './restart-process.ts';
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(value && typeof value === 'object' && !Array.isArray(value));
-  return value as Record<string, unknown>;
-}
 
 export async function runRemainingRestartVectors(root: string): Promise<readonly RealObservation[]> {
   const scenarios = [
@@ -28,24 +23,27 @@ export async function runRemainingRestartVectors(root: string): Promise<readonly
     const selected = join(root, `${scenario.caseId}-${scenario.vector}`);
     mkdirSync(selected, { recursive: true });
     const checkpoints = await runRestartScenario(selected, scenario);
-    const observed = record(checkpoints.restored.observation);
+    const observed = asRecord(checkpoints.restored.observation);
     const counts = counters();
     if (scenario.mode === 'runnable') {
       const events = observed['events'];
       const resolutions = observed['resolutions'];
       assert.ok(Array.isArray(events) && Array.isArray(resolutions));
-      const requests = events.map(record).filter(event => event['type'] === 'approval-request-created');
+      const requests = events.map(asRecord).filter(event => event['type'] === 'approval-request-created');
       // The initial plan approval is a disclosed preparation step. Only action requests belong to these windows.
       const focal = requests.filter(event => event['decisionId'] !== 'plan-uc05-restart-lost-reply');
       counts.approvalPrompts = focal.length;
-      counts.operatorDecisions = resolutions.map(record).filter(resolution => focal.some(event => event['decisionId'] === resolution['decisionId'])).length;
+      counts.operatorDecisions = resolutions.map(asRecord).filter(resolution => focal.some(event => event['decisionId'] === resolution['decisionId'])).length;
       if (scenario.vector === 'pending-request-race') {
         const race = observed['race'];
         assert.ok(Array.isArray(race));
-        counts.pendingRequestWinners = race.map(record).filter(result => result['outcome'] === 'pending').length;
+        counts.pendingRequestWinners = race.map(asRecord).filter(result => result['outcome'] === 'pending').length;
       }
     } else {
-      const measured = record(observed['counts']);
+      if (scenario.mode === 'claims') {
+        assert.equal(observed['restoreOutcome'], scenario.outcome);
+      }
+      const measured = asRecord(observed['counts']);
       for (const [key, value] of Object.entries(measured)) {
         assert.ok(Object.hasOwn(counts, key));
         assert.ok(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);

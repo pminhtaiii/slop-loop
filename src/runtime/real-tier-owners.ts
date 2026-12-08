@@ -241,7 +241,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
       readFence: createStateReadFence(taskStatePort, binding),
       replanPort: createMaterialReplanPort({
         state: taskStatePort,
-        verifyDirection: options.verifyDirection ?? ((state, direction) => verifyMaterialRevisionDirection(state, direction, approvalStore)),
+        verifyDirection: options.verifyDirection ?? ((state, direction) => verifyMaterialRevisionDirection(state, direction, approvalStore, operator)),
       }),
       approvalService,
       console: createConsoleApprovalPort(approvalService, () => binding.taskId),
