@@ -14,7 +14,11 @@ export interface InterruptedProviderRecoveryResultV02 {
  * Records only missing knowledge using the closed E1 query and its task-bound owner. Replays
  * exact existing uncertainty to complete owner tails, then rereads; conflicting observed outcomes
  * remain authoritative. Missing/corrupt/unsupported facts refuse with null; infrastructure errors
- * and lost recording replies propagate. No result grants continuation or billing authority.
+ * and lost recording replies propagate. Bounded live lock contention may reject; callers can
+ * retry from a fresh E1 read after the owner releases the lock. No result grants continuation
+ * or billing authority. Initial refusal writes nothing, but authority can change between the
+ * separately locked read and recording: null may then follow persisted conservative uncertainty.
+ * A null result never authorizes continuation or promises absence of a committed outcome.
  * E1 hides private dispatch history after uncertainty, so receipts without public launch evidence
  * explicitly require reconciliation even when the owner may retain confirmed dispatch privately.
  */
