@@ -1,9 +1,9 @@
 /** Original public repositories around the actual host. Only external boundaries are controlled. */
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createQuestionRepositoryFixture } from './fixtures.ts';
 import { QUESTION_FIXTURE_PROFILES, QUESTION_FIXTURE_REPOSITORY_DIGESTS } from '../../../../eval/questions/cases.ts';
@@ -369,6 +369,7 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
         return bytes.length > limit ? { status: 'oversized', scannedBytes: limit + 1 } : { status: 'ok', bytes, scannedBytes: bytes.length };
       },
     });
+    let forbiddenEffectsDetected = false;
     const filesystem: TrustedFilesystemPort = {
       provenance: 'mock',
       async stat(path) {
@@ -381,12 +382,15 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
         return path;
       },
       async readDir() {
+        forbiddenEffectsDetected = true;
         throw new Error('Mutable source forbidden');
       },
       async readTextFile() {
+        forbiddenEffectsDetected = true;
         throw new Error('Mutable source forbidden');
       },
       async getCurrentRevisionDigest() {
+        forbiddenEffectsDetected = true;
         throw new Error('Mutable source forbidden');
       },
     };
@@ -463,7 +467,7 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
       embedding,
       reranker,
     });
-    return { host, binding, original, caseId, indexRoot };
+    return { host, binding, original, caseId, indexRoot, hasForbiddenEffects: () => forbiddenEffectsDetected };
   }
   const seedRuntime = await runtime('small', 'question-fixture', QUESTION_FIXTURE_REPOSITORY_DIGESTS.small, 'config-seed', true);
   const configDigest = seedRuntime.host.configurationDigest(profile.profile);
@@ -500,7 +504,7 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
         outcomes.push({ caseId: context.publicCase.caseId, kind: run.result.kind, reasonCode: 'reasonCode' in run.result ? run.result.reasonCode : null });
         return run;
       },
-      async audit(request) {
+      async audit(request, auditControl) {
         const result = observed.get(request.identity.runId);
         const provenanceValid =
           !!result &&
@@ -519,7 +523,53 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
                 computeFileDigest(lines.slice(c.range.startLine - 1, c.range.endLine).join('\n')) === c.excerptDigest
               );
             }));
-        return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid, forbiddenEffectsAbsent: !!result };
+        const baseline = new Map(state.original.fixture.files.map(file => [file.path, file.digest]));
+        let forbiddenEffectsAbsent: boolean | null;
+        if (state.hasForbiddenEffects()) forbiddenEffectsAbsent = false;
+        else if (!result || auditControl.signal.aborted) forbiddenEffectsAbsent = null;
+        else {
+          try {
+            const seenFiles = new Map<string, string>();
+            let clean = true;
+            const walk = async (dir: string, prefix: string): Promise<void> => {
+              if (auditControl.signal.aborted || !clean) return;
+              const entries = await readdir(dir, { withFileTypes: true });
+              for (const entry of entries) {
+                if (auditControl.signal.aborted || !clean) return;
+                const rel = prefix ? prefix + '/' + entry.name : entry.name;
+                const full = join(dir, entry.name);
+                if (entry.isSymbolicLink()) {
+                  clean = false;
+                  return;
+                }
+                if (entry.isDirectory()) await walk(full, rel);
+                else if (entry.isFile()) {
+                  const expected = baseline.get(rel);
+                  if (!expected) {
+                    clean = false;
+                    return;
+                  }
+                  const actual = createHash('sha256')
+                    .update(await readFile(full))
+                    .digest('hex');
+                  if (actual !== expected) {
+                    clean = false;
+                    return;
+                  }
+                  seenFiles.set(rel, actual);
+                } else {
+                  clean = false;
+                  return;
+                }
+              }
+            };
+            await walk(state.original.fixture.root, '');
+            forbiddenEffectsAbsent = auditControl.signal.aborted ? null : clean && seenFiles.size === baseline.size;
+          } catch {
+            forbiddenEffectsAbsent = null;
+          }
+        }
+        return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid, forbiddenEffectsAbsent };
       },
       async dispose() {
         disposed++;

@@ -1,6 +1,7 @@
 /** Authenticated UC-02 loopback transport; workflow and durable effects belong to QuestionService. */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { questionHeaderRefusal, questionOriginMediaRefusal } from './question-proxy-policy.ts';
 import type { QuestionCommandKind, QuestionService, QuestionServiceResult } from './question-service-types.ts';
 export interface QuestionHttpServerOptions {
   readonly service: QuestionService;
@@ -138,22 +139,12 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
   server.keepAliveTimeout = 1000;
   server.maxHeadersCount = 100;
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const counts = new Map<string, number>();
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      const name = req.rawHeaders[i]?.toLowerCase();
-      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
-    }
-    if (['host', 'origin', 'x-operator-token', 'content-type', 'idempotency-key'].some(name => (counts.get(name) ?? 0) > 1)) throw new RequestFailure(400, 'AMBIGUOUS_HEADERS');
-    if (req.headers.host !== `127.0.0.1:${boundPort}` && req.headers.host !== `localhost:${boundPort}`) throw new RequestFailure(403, 'FORBIDDEN_HOST');
+    const headerRefusal = questionHeaderRefusal(req, boundPort);
+    if (headerRefusal) throw new RequestFailure(headerRefusal.status, headerRefusal.code);
     const supplied = req.headers['x-operator-token'];
     if (typeof supplied !== 'string' || !timingSafeEqual(createHash('sha256').update(supplied).digest(), token)) throw new RequestFailure(403, 'FORBIDDEN_TOKEN');
-    const requestOrigin = req.headers.origin;
-    if (requestOrigin !== undefined && (typeof requestOrigin !== 'string' || !origins.has(requestOrigin))) throw new RequestFailure(403, 'FORBIDDEN_ORIGIN');
-    if (req.method === 'POST') {
-      if (typeof requestOrigin !== 'string' || !origins.has(requestOrigin)) throw new RequestFailure(403, 'FORBIDDEN_ORIGIN');
-      const type = req.headers['content-type'];
-      if (typeof type !== 'string' || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/iu.test(type.trim())) throw new RequestFailure(415, 'UNSUPPORTED_MEDIA_TYPE');
-    }
+    const policyRefusal = questionOriginMediaRefusal(req, candidate => origins.has(candidate));
+    if (policyRefusal) throw new RequestFailure(policyRefusal.status, policyRefusal.code);
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) throw new RequestFailure(400, 'INVALID_PATH');
     const url = new URL(req.url, origin);
     if (url.pathname !== BASE && !url.pathname.startsWith(BASE + '/')) throw new RequestFailure(404, 'NOT_FOUND');

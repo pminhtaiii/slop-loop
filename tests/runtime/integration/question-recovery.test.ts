@@ -129,12 +129,16 @@ for (const stage of ['accepted', 'reservation', 'dispatch', 'response', 'settlem
       assert.deepEqual(value(await service.command(saved.request)), saved.receipt);
       const operation = value(await service.operation(String(saved.receipt['operationId'])));
       assert.equal(await count(), before);
-      const budget = operation['budget'] as { consumed: { billableTokens: number }; reserved: { billableTokens: number }; accountingStatus: string };
+      const budget = operation['budget'] as { consumed: { billableTokens: number }; reserved: Record<string, number>; accountingStatus: string };
       if (['reservation', 'dispatch', 'response'].includes(stage)) {
         assert.equal(budget.accountingStatus, 'pending');
-        assert.ok(budget.reserved.billableTokens > 0);
+        assert.ok((budget.reserved['billableTokens'] ?? 0) > 0);
         assert.equal(operation['status'], 'accounting-pending');
-      } else if (stage !== 'accepted') assert.equal(budget.consumed.billableTokens, 11);
+      } else {
+        assert.equal(budget.accountingStatus, 'settled');
+        assert.ok(Object.values(budget.reserved).every(value => value === 0));
+        if (stage !== 'accepted') assert.equal(budget.consumed.billableTokens, 11);
+      }
       if (stage === 'result' || stage === 'completed') {
         assert.equal(operation['status'], 'completed');
         assert.equal((operation['result'] as { kind: string }).kind, 'insufficient-evidence');

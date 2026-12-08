@@ -13,13 +13,17 @@ import { createControlledQuestionEmbedding } from '../../../../src/questions/emb
 import { createControlledQuestionReranker } from '../../../../src/questions/reranker.ts';
 import { QUESTION_PRODUCT_PROFILES } from '../../../../src/questions/config.ts';
 import type { QuestionIdentityV1, SourceSnapshotV1, QuestionBudgetProfileV1, RepositoryBindingV1 } from '../../../../src/contracts/questions/contracts.ts';
-import type { TrustedFilesystemPort } from '../../../../src/foundation/repository-types.ts';
+import type { QuestionRepositoryOperationControl, TrustedFilesystemPort } from '../../../../src/foundation/repository-types.ts';
 
 export const hostDigest = (value: string): string => 'sha256:' + createHash('sha256').update(value).digest('hex');
 export interface ControlledHostFixtureOptions {
   readonly root?: string;
   readonly decision?: (envelope: Record<string, unknown>) => unknown | Promise<unknown>;
   readonly onFetch?: () => void;
+  readonly chargeBinding?: boolean;
+  readonly onClose?: () => Promise<void>;
+  readonly onCleanupFailure?: QuestionHostOptions['onCleanupFailure'];
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface ControlledQuestionHostFixture {
@@ -59,26 +63,43 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
     acquisitionId: 'controlled-owner',
     admissionLimits: { maxFiles: 20, maxBytes: 100000, maxElapsedMs: 5000 },
   };
+  const secondaryTexts = new Map([['secondary.py', 'def secondary():\n    return "switched"\n']]);
+  const secondaryBinding = { repositoryId: 'python-secondary', workspaceId: 'workspace-secondary', revisionDigest: hostDigest('secondary-revision'), policyDigest: hostDigest('source-policy') };
+  const secondaryManifest = [...secondaryTexts].map(([path, body]) => ({ path, originalByteDigest: hostDigest(body) }));
+  const secondarySnapshot: SourceSnapshotV1 = {
+    snapshotId: 'host-snapshot-secondary',
+    binding: secondaryBinding,
+    manifest: secondaryManifest,
+    manifestDigest: computeSourceManifestDigest(secondaryManifest),
+    acquisitionId: 'controlled-owner-secondary',
+    admissionLimits: { maxFiles: 20, maxBytes: 100000, maxElapsedMs: 5000 },
+  };
   let revoked = false,
     fetchCalls = 0,
     passageEmbeds = 0,
     queryEmbeds = 0,
     rerankCalls = 0,
     released = 0;
-  const checkBinding = async () => (revoked ? { status: 'denied' } : { status: 'ok', binding });
-  const acquire = async () => ({
-    snapshot,
+  const checkBindingFor = (targetBinding: RepositoryBindingV1) => async (_current: unknown, control?: QuestionRepositoryOperationControl) => {
+    if (options.chargeBinding && control?.work) {
+      if (!control.work.charge({ scannedFiles: 1 }) || !control.work.charge({ scannedBytes: 64 })) return { status: 'exhausted' as const, reasonCode: 'scan-limit' as const };
+    }
+    return revoked ? { status: 'denied' as const } : { status: 'ok' as const, binding: targetBinding };
+  };
+  const acquireFor = (targetSnapshot: SourceSnapshotV1, files: Map<string, string>) => async () => ({
+    snapshot: targetSnapshot,
     async readFile(path: string, limit: number) {
-      const body = texts.get(path);
-      if (body === undefined) return { status: 'unreadable', scannedBytes: 0 };
+      const body = files.get(path);
+      if (body === undefined) return { status: 'unreadable' as const, scannedBytes: 0 };
       const bytes = Buffer.from(body);
-      return bytes.length > limit ? { status: 'oversized', scannedBytes: limit + 1 } : { status: 'ok', bytes, scannedBytes: bytes.length };
+      return bytes.length > limit ? { status: 'oversized' as const, scannedBytes: limit + 1 } : { status: 'ok' as const, bytes, scannedBytes: bytes.length };
     },
+    ...(options.onClose ? { close: options.onClose } : {}),
   });
-  const filesystem: TrustedFilesystemPort = {
+  const filesystemFor = (files: Map<string, string>): TrustedFilesystemPort => ({
     provenance: 'mock',
     async stat(path) {
-      return { isFile: texts.has(path), isDirectory: !texts.has(path), isSymbolicLink: false, size: Buffer.byteLength(texts.get(path) ?? '') };
+      return { isFile: files.has(path), isDirectory: !files.has(path), isSymbolicLink: false, size: Buffer.byteLength(files.get(path) ?? '') };
     },
     async lstat(path) {
       return this.stat(path);
@@ -95,37 +116,36 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
     async getCurrentRevisionDigest() {
       throw new Error('mutable source forbidden');
     },
-  };
-  const sourceRegistry = createQuestionSourceRegistry({
-    repositories: [
-      {
-        repositoryId: 'python',
-        binding,
-        filesystem,
-        bindingPort: { checkBinding, checkBindingBounded: checkBinding },
-        snapshotPort: { acquireSnapshot: acquire, acquireSnapshotBounded: acquire },
-        guardFor(identity: QuestionIdentityV1) {
-          return createGuardedReadCapability({
-            capabilityId: 'host-read',
-            taskId: identity.taskId,
-            repositoryId: binding.repositoryId,
-            workspaceId: binding.workspaceId,
-            expectedRevisionDigest: binding.revisionDigest,
-            policyDigest: binding.policyDigest,
-            provenance: 'mock',
-            bounds: { maxPathLength: 1024, maxQueryLength: 256 },
-            owner: {
-              observeReadControl() {
-                return { ...binding, taskId: identity.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: !revoked };
-              },
-              fenceReadControl(observation) {
-                return { ...observation, receiptId: 'host-fence' };
-              },
-            },
-          });
+  });
+  const repoEntry = (targetBinding: RepositoryBindingV1, targetSnapshot: SourceSnapshotV1, files: Map<string, string>) => ({
+    repositoryId: targetBinding.repositoryId,
+    binding: targetBinding,
+    filesystem: filesystemFor(files),
+    bindingPort: { checkBinding: checkBindingFor(targetBinding), checkBindingBounded: checkBindingFor(targetBinding) },
+    snapshotPort: { acquireSnapshot: acquireFor(targetSnapshot, files), acquireSnapshotBounded: acquireFor(targetSnapshot, files) },
+    guardFor(identity: QuestionIdentityV1) {
+      return createGuardedReadCapability({
+        capabilityId: 'host-read-' + targetBinding.repositoryId,
+        taskId: identity.taskId,
+        repositoryId: targetBinding.repositoryId,
+        workspaceId: targetBinding.workspaceId,
+        expectedRevisionDigest: targetBinding.revisionDigest,
+        policyDigest: targetBinding.policyDigest,
+        provenance: 'mock',
+        bounds: { maxPathLength: 1024, maxQueryLength: 256 },
+        owner: {
+          observeReadControl() {
+            return { ...targetBinding, taskId: identity.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: !revoked };
+          },
+          fenceReadControl(observation) {
+            return { ...observation, receiptId: 'host-fence' };
+          },
         },
-      },
-    ],
+      });
+    },
+  });
+  const sourceRegistry = createQuestionSourceRegistry({
+    repositories: [repoEntry(binding, snapshot, texts), repoEntry(secondaryBinding, secondarySnapshot, secondaryTexts)],
   });
   const embedding = createControlledQuestionEmbedding(
     { id: 'controlled-e5/1:' + hostDigest('controlled-embedding').slice(7), dimension: 2, maxTokens: 512 },
@@ -184,9 +204,9 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
   assert.ok(provider.ok);
   const refreshProfile = QUESTION_PRODUCT_PROFILES['large'];
   assert.ok(refreshProfile);
-  const hostOptions = {
+  const hostOptions: QuestionHostOptions = {
     sourceRegistry,
-    repositoryIds: ['python'],
+    repositoryIds: ['python', 'python-secondary'],
     indexRoot,
     targetRoots: [targetRoot],
     refreshProfile,
@@ -194,6 +214,7 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
     tier: 'controlled' as const,
     embedding: countedEmbedding,
     reranker,
+    ...(options.onCleanupFailure ? { onCleanupFailure: options.onCleanupFailure } : {}),
   };
   const host = await createQuestionHost(hostOptions);
   return {
@@ -220,11 +241,21 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
 
 function fixtureAnswer(envelope: Record<string, unknown>): unknown {
   const evidence = envelope['evidence'] as { spans?: { evidenceId: string; path: string; range: { startLine: number; endLine: number } }[] };
-  const span = evidence.spans?.find(row => row.path === 'recovery.py');
-  if (!span) return { kind: 'insufficient', explanation: 'Inspected evidence unavailable.' };
-  return {
-    kind: 'answer',
-    claims: [{ claimId: 'recovery-result', text: 'recover returns ready.', kind: 'observation', evidence: [{ evidenceId: span.evidenceId, range: span.range }] }],
-    limitations: [],
-  };
+  const primary = evidence.spans?.find(row => row.path === 'recovery.py');
+  if (primary) {
+    return {
+      kind: 'answer',
+      claims: [{ claimId: 'recovery-result', text: 'recover returns ready.', kind: 'observation', evidence: [{ evidenceId: primary.evidenceId, range: primary.range }] }],
+      limitations: [],
+    };
+  }
+  const secondary = evidence.spans?.find(row => row.path === 'secondary.py');
+  if (secondary) {
+    return {
+      kind: 'answer',
+      claims: [{ claimId: 'secondary-result', text: 'secondary returns switched.', kind: 'observation', evidence: [{ evidenceId: secondary.evidenceId, range: secondary.range }] }],
+      limitations: [],
+    };
+  }
+  return { kind: 'insufficient', explanation: 'Inspected evidence unavailable.' };
 }

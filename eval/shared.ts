@@ -5,7 +5,7 @@ import { SHARED_EVALUATION_VERSION, SHARED_EVALUATION_V2_VERSION } from './share
 export * from './shared-types.ts';
 export { isAdmittedRealExecutionAdmission, issueRealExecutionAdmission } from './shared-admission.ts';
 import * as sa from './shared-admission.ts';
-import { gradeSharedEvaluation as grade } from './shared-grading.ts';
+import { freeze, runTimedExecution, snapshot } from './shared-execution.ts';
 import { createDetailedRegistration, isDetailedRegistration, admitDetailedOptions, projectDetailedReport } from './shared-details.ts';
 import type { SharedEvaluationReportV3 } from './shared-details.ts';
 export * from './shared-details.ts';
@@ -27,14 +27,6 @@ const defResult = {
   usage: null,
   usageState: 'not-applicable' as const,
 };
-const freeze = <T>(v: T): T => {
-  if (v && typeof v === 'object') {
-    for (const item of Object.values(v)) freeze(item);
-    Object.freeze(v);
-  }
-  return v;
-};
-const snapshot = <T>(v: T): T => freeze(structuredClone(v));
 export function registerEvaluation<C extends ST.EvaluationCallbacks | ST.EvaluationCallbacksV2 = ST.EvaluationCallbacks>(
   value: unknown,
   handlers?: C,
@@ -209,52 +201,6 @@ function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluation
     selections: selections.map(s => freeze({ ...(snapshot(s) as object), realAdmission: (s as ST.SharedSelectionV2).realAdmission })) as unknown as T['selections'],
   } as unknown as T;
 }
-async function timed<T>(operation: (canContinue: () => boolean) => Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let expired = false;
-  const deadline = performance.now() + timeoutMs;
-  try {
-    return await Promise.race([
-      operation(() => !expired && performance.now() < deadline),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          expired = true;
-          reject(new Error('Evaluation deadline'));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    expired = true;
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function runTimedExecution(
-  handler: ST.EvaluationCallbacks | ST.EvaluationCallbacksV2,
-  payload: unknown,
-  context: ST.SharedExecutionContext | ST.SharedExecutionContextV2,
-  caseId: string,
-  registration: ST.RegisteredEvaluation,
-  timeoutMs: number,
-) {
-  const started = performance.now();
-  try {
-    const graded = await timed(async canContinue => {
-      const observed = await (handler.execute as (p: Json, c: typeof context) => Promise<unknown>)(snapshot(payload as Json), context);
-      if (!canContinue()) throw new Error('Evaluation deadline');
-      const g = await handler.grade(caseId, observed);
-      if (!canContinue()) throw new Error('Evaluation deadline');
-      const validated = grade(g);
-      const expectedDigest = oraclePins.get(registration)?.[caseId];
-      if (expectedDigest !== undefined && validated.oracleDigest !== expectedDigest) fail();
-      return validated;
-    }, timeoutMs);
-    return { ...graded, reasonCode: graded.status === 'pass' ? 'criteria-satisfied' : 'criteria-violation', durationMs: performance.now() - started };
-  } catch {
-    return { status: 'error' as const, reasonCode: 'execution-or-grading-error', durationMs: performance.now() - started };
-  }
-}
-
 async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.SharedEvaluationOptionsV2, isV2: boolean): Promise<ST.SharedEvaluationReport | ST.SharedEvaluationReportV2> {
   const results: ST.SharedCaseResult[] = [];
   const groups: ST.SharedEvaluationReport['groups'][number][] = [];
@@ -268,12 +214,16 @@ async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.Shared
   const isoKey = (cId: string, sel: (typeof chosen)[number]['selection']) => `${request.runId}/${sel.ucId}/${sel.datasetId}/${sel.datasetVersion}/${cId}/${sel.level}/${request.attemptId}`;
   const namespaces = chosen.flatMap(({ selection: sel }) => sel.caseIds.map(cId => isoKey(cId, sel)));
   if (namespaces.some(key => reservedNamespaces.has(key))) fail();
-  for (const { registration } of chosen) {
-    if (!registration) continue;
+  const attemptKey = `${request.runId}/${request.attemptId}`;
+  const uniqueRegistrations = [...new Set(chosen.flatMap(({ registration }) => (registration ? [registration] : [])))];
+  for (const registration of uniqueRegistrations) {
     const attempts = executions.get(registration);
-    const key = `${request.runId}/${request.attemptId}`;
-    if (!attempts || attempts.has(key)) fail();
-    attempts.add(key);
+    if (!attempts || attempts.has(attemptKey)) fail();
+  }
+  for (const registration of uniqueRegistrations) {
+    const attempts = executions.get(registration);
+    if (!attempts) fail();
+    attempts.add(attemptKey);
   }
   for (const key of namespaces) reservedNamespaces.add(key);
   for (const { selection, registration, cases } of chosen) {
@@ -329,8 +279,8 @@ async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.Shared
         } else if (!handler) {
           result = { ...result, reasonCode: 'driver-or-grader-unavailable' };
         } else {
-          const ctx = freeze({ runId: request.runId, attemptId: request.attemptId, ucId: selection.ucId, caseId, level: selection.level, provenance, isolationKey, admission });
-          result = { ...result, ...(await runTimedExecution(handler, spec.payload, ctx, caseId, registration, request.perCaseTimeoutMs)) };
+          const baseCtx = { runId: request.runId, attemptId: request.attemptId, ucId: selection.ucId, caseId, level: selection.level, provenance, isolationKey, admission };
+          result = { ...result, ...(await runTimedExecution(handler, spec.payload, baseCtx, caseId, registration, request.perCaseTimeoutMs, oraclePins)) };
         }
       }
       groupResults.push(freeze(result));
@@ -374,8 +324,8 @@ export async function runAdmittedEvaluation(value: unknown): Promise<ST.SharedEv
   return (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
 }
 
-export function registerDetailedEvaluation(value: unknown, handlers: ST.EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>): ST.RegisteredEvaluation {
-  return createDetailedRegistration(registerEvaluation, value, handlers, oracles);
+export function registerDetailedEvaluation(value: unknown, handlers: ST.EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>, expectedConfigDigest?: string): ST.RegisteredEvaluation {
+  return createDetailedRegistration(registerEvaluation, value, handlers, oracles, expectedConfigDigest);
 }
 export async function runDetailedEvaluation(value: unknown): Promise<SharedEvaluationReportV3> {
   const request = parseOptions<ST.SharedEvaluationOptionsV2>(admitDetailedOptions(value), SHARED_EVALUATION_V2_VERSION, true);

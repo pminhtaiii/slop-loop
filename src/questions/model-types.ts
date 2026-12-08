@@ -42,6 +42,7 @@ export interface QuestionModelTransportV1 {
 export interface QuestionModelTransportControlV1 extends QuestionBudgetExecutionContextV1 {
   /** Optional earlier caller deadline in epoch milliseconds; deadlineAt remains in the ledger clock. */
   readonly deadlineEpochMs?: number;
+  readonly notDispatched?: (reason: 'cancelled' | 'timeout' | 'invalid-metadata') => object;
   readonly admission: Readonly<{ reservationId: string; identity: QuestionIdentityV1; maximumBillableTokens: number; maximumCostMicros: number }>;
 }
 

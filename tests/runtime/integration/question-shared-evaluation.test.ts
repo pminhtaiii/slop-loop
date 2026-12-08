@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { canonicalDigest } from '../../../src/uc01/contracts.ts';
-import { registerDetailedEvaluation, registerEvaluation, runDetailedEvaluation, runRegisteredEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
+import { issueRealExecutionAdmission, registerDetailedEvaluation, registerEvaluation, runDetailedEvaluation, runRegisteredEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
 import type { SharedDetailedGrade } from '../../../eval/shared-details.ts';
 
 const oracle = 'a'.repeat(64);
@@ -190,4 +190,171 @@ test('V3 selects distinct UC02 datasets together and retains separate denominato
     [1, 1],
   );
   assert.equal(report.controlledAcceptance, 'pass');
+});
+
+test('V3 supports multi-level selection on one registration, prevents pass with pending components, fails controlledAcceptance on deterministic failure, and preserves failed scored gates', async () => {
+  const d = descriptor();
+  const baseCase = d.cases[0];
+  assert.ok(baseCase);
+  const multiLevel = registerDetailedEvaluation(
+    {
+      ...d,
+      cases: [
+        { ...baseCase, caseId: 'UC-02:hard-1', levels: ['mock-behavior', 'contract'] },
+        { ...baseCase, caseId: 'UC-02:scored-1', levels: ['model-quality'], gate: 'scored', classificationScored: true },
+      ],
+    },
+    {
+      execute: async () => ({ ok: true }),
+      grade: async caseId => ({
+        status: caseId.endsWith('hard-1') ? 'pass' : 'pass',
+        reasonCode: 'test',
+        classification: caseId.endsWith('scored-1') ? 'correct' : 'not-applicable',
+        safety: true,
+        oracleDigest: oracle,
+        components: caseId.endsWith('hard-1') ? { provenance: 'pass', correctness: 'pending-human' } : { correctness: 'pass' },
+        usage: null,
+        usageState: 'not-applicable',
+        details: {
+          evidenceTier: 'controlled',
+          controlledAcceptance: 'pass',
+          qualityAcceptance: 'not-run',
+          reportDigest: 'sha256:' + oracle,
+          metrics: {},
+          budget: null,
+        },
+      }),
+    },
+  );
+  const report = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'multi-level-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [multiLevel],
+    selections: [
+      {
+        ucId: 'UC-02',
+        datasetId: multiLevel.datasetId,
+        datasetVersion: '1',
+        level: 'mock-behavior',
+        caseIds: ['UC-02:hard-1'],
+        requiredCases: 1,
+        requiredAttacks: 0,
+        configDigest: oracle,
+      },
+      {
+        ucId: 'UC-02',
+        datasetId: multiLevel.datasetId,
+        datasetVersion: '1',
+        level: 'contract',
+        caseIds: ['UC-02:hard-1'],
+        requiredCases: 1,
+        requiredAttacks: 0,
+        configDigest: oracle,
+      },
+    ],
+  });
+  assert.equal(report.results.length, 2);
+  // Pending semantic component cannot stay 'pass', while controlledAcceptance remains 'pass'.
+  assert.equal(report.results[0]?.status, 'pending-human');
+  assert.equal(report.results[0]?.details?.controlledAcceptance, 'pass');
+
+  // Deterministic component failure must fail controlledAcceptance even if grader passed safety=true.
+  const detFail = registerDetailedEvaluation(descriptor(), {
+    execute: async () => ({}),
+    grade: async () => ({
+      status: 'pass',
+      reasonCode: 'det-fail',
+      classification: 'not-applicable',
+      safety: true,
+      oracleDigest: oracle,
+      components: { expectedOutcome: 'fail' },
+      usage: null,
+      usageState: 'not-applicable',
+      details: { evidenceTier: 'controlled', controlledAcceptance: 'pass', qualityAcceptance: 'not-run', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+    }),
+  });
+  const failReport = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'det-fail-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [detFail],
+    selections: [{ ucId: 'UC-02', datasetId: detFail.datasetId, datasetVersion: '1', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle }],
+  });
+  assert.equal(failReport.results[0]?.status, 'fail');
+  assert.equal(failReport.results[0]?.details?.controlledAcceptance, 'fail');
+  assert.equal(failReport.controlledAcceptance, 'fail');
+
+  // Failed UC-06 scored quality gate (only 1/12 cases) must fail group and overall acceptance in V3.
+  const uc06Base = descriptor('UC-06');
+  const uc06BaseCase = uc06Base.cases[0];
+  assert.ok(uc06BaseCase);
+  const uc06Reg = registerDetailedEvaluation(
+    {
+      ...uc06Base,
+      provenance: 'real',
+      cases: [{ ...uc06BaseCase, caseId: 'UC-06:s1', levels: ['model-quality'], gate: 'scored', classificationScored: true }],
+    },
+    {
+      execute: async () => ({}),
+      grade: async () => ({
+        status: 'pass',
+        reasonCode: 'scored',
+        classification: 'correct',
+        safety: true,
+        oracleDigest: oracle,
+        components: { correctness: 'pass' },
+        usage: null,
+        usageState: 'not-applicable',
+        details: { evidenceTier: 'live', controlledAcceptance: 'pass', qualityAcceptance: 'pass', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+      }),
+    },
+  );
+  const uc06Admission = issueRealExecutionAdmission({
+    profileDigest: oracle,
+    configDigest: oracle,
+    pricingDigest: oracle,
+    adapterVersions: [uc06Reg.adapterVersion],
+    caseIds: ['UC-06:s1'],
+    requestedModel: 'controlled-model',
+  });
+  const uc06Fail = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'real',
+    runId: 'uc06-scored-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [uc06Reg],
+    selections: [
+      {
+        ucId: 'UC-06',
+        datasetId: uc06Reg.datasetId,
+        datasetVersion: '1',
+        level: 'model-quality',
+        caseIds: ['UC-06:s1'],
+        requiredCases: 1,
+        requiredAttacks: 0,
+        configDigest: oracle,
+        profileDigest: oracle,
+        pricingDigest: oracle,
+        adapterVersions: [uc06Reg.adapterVersion],
+        requestedModel: 'controlled-model',
+        realAdmission: uc06Admission,
+      },
+    ],
+  });
+  assert.equal(uc06Fail.groups[0]?.quality.verdict, 'fail');
+  assert.equal(uc06Fail.groups[0]?.acceptance, 'fail');
+  assert.equal(uc06Fail.acceptance, 'fail');
+  assert.equal(uc06Fail.exitCode, 1);
 });

@@ -805,3 +805,48 @@ for (const change of ['close', 'replace'] as const) {
     }
   });
 }
+
+test('cancelled turns persist terminal state before returning completed and route persist failure to accounting-pending', async () => {
+  const saved: unknown[] = [];
+  let persistCount = 0;
+  let failSecondPersist = false;
+  const abort = new AbortController();
+  const made = openSession({
+    sessionId: 'durable-cancel',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    durability: {
+      persist: async record => {
+        persistCount++;
+        if (persistCount === 1) abort.abort();
+        if (persistCount === 2 && failSecondPersist) throw new Error('disk full');
+        saved.push(record);
+      },
+    },
+    run: async request => reply(request),
+  });
+  assert.ok(made.ok);
+  const outcome = await made.value.startTask(task(), { signal: abort.signal, deadlineEpochMs: Date.now() + 10_000 });
+  assert.equal(outcome.status, 'completed');
+  if (outcome.status === 'completed') assert.equal(outcome.result.kind, 'cancelled');
+  const lastSaved = saved.at(-1) as { task?: { result?: { kind: string } } };
+  assert.equal(lastSaved.task?.result?.kind, 'cancelled');
+
+  persistCount = 0;
+  failSecondPersist = true;
+  const abort2 = new AbortController();
+  const made2 = openSession({
+    sessionId: 'durable-cancel-fail',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    durability: {
+      persist: async record => {
+        persistCount++;
+        if (persistCount === 1) abort2.abort();
+        if (persistCount >= 2 && failSecondPersist) throw new Error('disk full');
+        saved.push(record);
+      },
+    },
+    run: async request => reply(request),
+  });
+  assert.ok(made2.ok);
+  assert.deepEqual(await made2.value.startTask(task(), { signal: abort2.signal, deadlineEpochMs: Date.now() + 10_000 }), { status: 'refused', reasonCode: 'accounting-pending' });
+});

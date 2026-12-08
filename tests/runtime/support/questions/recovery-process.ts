@@ -8,6 +8,12 @@ import { createQuestionService } from '../../../../src/runtime/question-service.
 import type { QuestionRuntimeHost, QuestionService } from '../../../../src/runtime/question-service-types.ts';
 import { computeCanonicalSha256 } from '../../../../src/contracts/foundation/uc03.ts';
 
+function crashAt(root: string, stage: string): never {
+  writeFileSync(join(root, 'checkpoint.json'), JSON.stringify({ stage, pid: process.pid }));
+  process.kill(process.pid, 'SIGKILL');
+  throw new Error('UNREACHABLE_AFTER_SIGKILL');
+}
+
 export function recoveryHost(root: string, crashStage = ''): QuestionRuntimeHost {
   const digest = computeCanonicalSha256;
   const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest('revision'), policyDigest: digest('policy') };
@@ -26,11 +32,11 @@ export function recoveryHost(root: string, crashStage = ''): QuestionRuntimeHost
       await call.value.execute(
         async () => {
           await appendFile(join(root, 'dispatches.txt'), 'dispatch\n');
-          if (crashStage === 'dispatch') process.kill(process.pid, 'SIGKILL');
+          if (crashStage === 'dispatch') crashAt(root, 'dispatch');
           return true;
         },
         () => {
-          if (crashStage === 'response') process.kill(process.pid, 'SIGKILL');
+          if (crashStage === 'response') crashAt(root, 'response');
           return { kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } };
         },
       );
@@ -65,7 +71,7 @@ export async function recoveryService(root: string, stage = ''): Promise<Questio
         (stage === 'reservation' && event === 'ledger' && row?.kind === 'model-call' && row.status === 'running') ||
         (stage === 'settlement' && event === 'ledger' && row?.kind === 'model-call' && row.status === 'settled')
       )
-        process.kill(process.pid, 'SIGKILL');
+        crashAt(root, stage);
     },
   });
 }

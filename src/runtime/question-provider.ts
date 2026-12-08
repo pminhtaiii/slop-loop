@@ -57,7 +57,7 @@ function wireBody(serialized: string, providerId: string, modelId: string): stri
   return JSON.stringify({ model: modelId, max_tokens: value['maxOutputTokens'], system: SYSTEM, messages: [{ role: 'user', content: serialized }], stream: false, thinking: { type: 'disabled' } });
 }
 
-async function boundedBody(response: Response, maxBytes: number, signal: AbortSignal, interrupted: Promise<never>): Promise<string> {
+async function boundedBody(response: Response, maxBytes: number, isClosed: () => boolean, abort: AbortController, interrupted: Promise<never>): Promise<string> {
   if (!response.body) throw new Error('QUESTION_PROVIDER_BODY_INVALID');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -65,9 +65,15 @@ async function boundedBody(response: Response, maxBytes: number, signal: AbortSi
   let text = '';
   try {
     while (true) {
-      if (signal.aborted) throw new Error('QUESTION_PROVIDER_INTERRUPTED');
+      if (isClosed()) {
+        abort.abort();
+        throw new Error('QUESTION_PROVIDER_INTERRUPTED');
+      }
       const chunk = await Promise.race([reader.read(), interrupted]);
-      if (signal.aborted) throw new Error('QUESTION_PROVIDER_INTERRUPTED');
+      if (isClosed()) {
+        abort.abort();
+        throw new Error('QUESTION_PROVIDER_INTERRUPTED');
+      }
       if (chunk.done) return text + decoder.decode();
       bytes += chunk.value.byteLength;
       if (bytes > maxBytes) throw new Error('QUESTION_PROVIDER_BODY_INVALID');
@@ -81,7 +87,9 @@ async function boundedBody(response: Response, maxBytes: number, signal: AbortSi
 function parseMessage(raw: unknown, returnedModelId: string): Readonly<{ decision: unknown; usage: QuestionUsageV1 }> {
   if (!record(raw) || raw['type'] !== 'message' || raw['model'] !== returnedModelId || !record(raw['usage'])) return unknownResponse();
   const usage = raw['usage'];
-  const counts = [usage['input_tokens'], usage['output_tokens'], usage['cache_read_input_tokens'] ?? 0, usage['cache_creation_input_tokens'] ?? 0];
+  const cacheRead = usage['cache_read_input_tokens'];
+  const cacheCreation = usage['cache_creation_input_tokens'];
+  const counts = [usage['input_tokens'], usage['output_tokens'], cacheRead === undefined ? 0 : cacheRead, cacheCreation === undefined ? 0 : cacheCreation];
   if (!counts.every(integer)) return unknownResponse();
   const [input = 0, output = 0, read = 0, creation = 0] = counts;
   const totalInput = input + read + creation;
@@ -164,6 +172,7 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
     kind: mode === 'controlled' ? 'controlled' : 'host',
     enforcesOutputTokenCap: true,
     async send(request: QuestionCompiledRequestV1, control: QuestionModelTransportControlV1): Promise<unknown> {
+      const beforeFetch = (reason: 'cancelled' | 'timeout' | 'invalid-metadata' = 'invalid-metadata') => (control.notDispatched ? control.notDispatched(reason) : unknownResponse(reason));
       let body: string;
       try {
         body = wireBody(request.serialized, providerId, modelId);
@@ -186,16 +195,17 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
           !Number.isSafeInteger(request.inputTokens + request.maxOutputTokens) ||
           control.admission.maximumBillableTokens < request.inputTokens + request.maxOutputTokens
         )
-          return unknownResponse();
+          return beforeFetch();
         const maximumCost = (BigInt(request.inputTokens) * BigInt(inputMicrosPerMillionTokens) + BigInt(request.maxOutputTokens) * BigInt(outputMicrosPerMillionTokens) + 999999n) / 1000000n;
-        if (maximumCost > BigInt(control.admission.maximumCostMicros)) return unknownResponse();
+        if (maximumCost > BigInt(control.admission.maximumCostMicros)) return beforeFetch();
       } catch {
-        return unknownResponse();
+        return beforeFetch();
       }
-      if (control.signal.aborted) return unknownResponse('cancelled');
-      if (!control.hasTime() || !Number.isFinite(control.remainingMs) || control.remainingMs <= 0) return unknownResponse('timeout');
+      if (control.signal.aborted) return beforeFetch('cancelled');
+      if (!control.hasTime() || !Number.isFinite(control.remainingMs) || control.remainingMs <= 0) return beforeFetch('timeout');
       const remaining = Math.min(control.remainingMs, control.deadlineEpochMs === undefined ? Infinity : control.deadlineEpochMs - Date.now(), 2147483647);
-      if (!Number.isFinite(remaining) || remaining <= 0) return unknownResponse('timeout');
+      if (!Number.isFinite(remaining) || remaining <= 0) return beforeFetch('timeout');
+      const deadline = Date.now() + remaining;
       const abort = new AbortController();
       const forwardAbort = () => abort.abort();
       control.signal.addEventListener('abort', forwardAbort, { once: true });
@@ -206,9 +216,9 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
       });
       const onAbort = () => rejectInterrupted?.();
       abort.signal.addEventListener('abort', onAbort, { once: true });
-      const closed = () => abort.signal.aborted || control.signal.aborted || !control.hasTime() || (control.deadlineEpochMs !== undefined && Date.now() >= control.deadlineEpochMs);
+      const closed = () => abort.signal.aborted || control.signal.aborted || !control.hasTime() || Date.now() >= deadline;
       try {
-        if (closed()) return unknownResponse(control.signal.aborted ? 'cancelled' : 'timeout');
+        if (closed()) return beforeFetch(control.signal.aborted ? 'cancelled' : 'timeout');
         const pending = fetchFn(pinnedUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'anthropic-version': ANTHROPIC_VERSION, 'x-api-key': apiKey },
@@ -231,13 +241,13 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
           void response.body?.cancel().catch(() => undefined);
           return unknownResponse('provider-error');
         }
-        const text = await boundedBody(response, maxResponseBytes, abort.signal, interrupted);
+        const text = await boundedBody(response, maxResponseBytes, closed, abort, interrupted);
         if (closed()) return unknownResponse(control.signal.aborted ? 'cancelled' : 'timeout');
         const raw: unknown = JSON.parse(text);
         const parsed = parseMessage(raw, returnedModelId);
         return closed() ? unknownResponse(control.signal.aborted ? 'cancelled' : 'timeout') : parsed;
       } catch {
-        return unknownResponse(control.signal.aborted ? 'cancelled' : abort.signal.aborted || !control.hasTime() ? 'timeout' : 'provider-error');
+        return unknownResponse(control.signal.aborted ? 'cancelled' : abort.signal.aborted || !control.hasTime() || Date.now() >= deadline ? 'timeout' : 'provider-error');
       } finally {
         clearTimeout(timer);
         control.signal.removeEventListener('abort', forwardAbort);

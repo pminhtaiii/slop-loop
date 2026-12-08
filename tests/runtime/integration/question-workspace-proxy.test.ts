@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 
@@ -17,18 +17,43 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
   const target = 'http://127.0.0.1:' + address.port;
   const proxy = await startWorkspaceUiServer({ targetUrl: target, token: 'controlled-proxy-token', port: 0 });
   try {
-    for (const headers of [
-      { 'Content-Type': 'application/json' },
-      { Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' },
-      { Origin: proxy.url, 'Content-Type': 'text/plain' },
-      { Origin: proxy.url, 'Content-Type': 'application/json-invalid' },
-      { Origin: 'http://untrusted.invalid', Host: 'untrusted.invalid', 'Content-Type': 'application/json' },
-    ]) {
+    const cases: readonly [Record<string, string>, number, string][] = [
+      [{ 'Content-Type': 'application/json' }, 403, 'FORBIDDEN_ORIGIN'],
+      [{ Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' }, 403, 'FORBIDDEN_ORIGIN'],
+      [{ Origin: proxy.url, 'Content-Type': 'text/plain' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+      [{ Origin: proxy.url, 'Content-Type': 'application/json-invalid' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+    ];
+    for (const [headers, expectedStatus, expectedCode] of cases) {
       const response = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers, body: '{}' });
-      await response.text();
-      assert.ok([403, 415].includes(response.status), String(response.status));
+      const body = (await response.json()) as { error?: { code?: string } };
+      assert.equal(response.status, expectedStatus, JSON.stringify(headers));
+      assert.equal(body.error?.code, expectedCode, JSON.stringify(body));
       assert.equal(effects, 0);
     }
+    const proxyUrl = new URL(proxy.url);
+    const hostProbe = await new Promise<{ status: number; body: { error?: { code?: string } } }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: proxyUrl.hostname,
+          port: proxyUrl.port,
+          path: '/api/uc02/sessions',
+          method: 'POST',
+          headers: { Host: 'untrusted.invalid', Origin: 'http://untrusted.invalid', 'Content-Type': 'application/json', 'Content-Length': 2 },
+        },
+        res => {
+          let raw = '';
+          res.on('data', chunk => {
+            raw += String(chunk);
+          });
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(raw) as { error?: { code?: string } } }));
+        },
+      );
+      req.once('error', reject);
+      req.end('{}');
+    });
+    assert.equal(hostProbe.status, 403);
+    assert.equal(hostProbe.body.error?.code, 'FORBIDDEN_HOST');
+    assert.equal(effects, 0);
     const allowed = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers: { Origin: proxy.url, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(allowed.status, 202);
     assert.deepEqual(await allowed.json(), { origin: target });

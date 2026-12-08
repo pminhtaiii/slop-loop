@@ -1,7 +1,7 @@
 /** Rich shared reports reuse the existing registry/executor while retaining pending grades and native accounting. */
 import { canonicalDigest, type Json } from '../src/uc01/contracts.ts';
 import { array, fail, member, object, sha, text } from './shared-validation.ts';
-import type { EvaluationCallbacksV2, RegisteredEvaluation, SharedCaseResult, SharedEvaluationOptionsV2, SharedEvaluationReportV2, SharedGrade } from './shared-types.ts';
+import type { EvaluationCallbacksV2, RegisteredEvaluation, SharedCaseResult, SharedEvaluationOptionsV2, SharedEvaluationReportV2, SharedGrade, SharedSelection } from './shared-types.ts';
 
 export const SHARED_EVALUATION_V3_VERSION = 'shared-evaluation-v3' as const;
 export type SharedRichDisposition = 'pass' | 'fail' | 'pending-human' | 'not-run';
@@ -50,6 +50,8 @@ interface SharedDetailedGroup {
 }
 type Register = (descriptor: unknown, handlers: EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>) => RegisteredEvaluation;
 const details = new WeakMap<RegisteredEvaluation, Map<string, SharedDetailedGrade>>();
+const configPins = new WeakMap<RegisteredEvaluation, string>();
+const SEMANTIC_COMPONENTS = new Set(['correctness', 'completeness', 'clarification', 'unsupportedClaims']);
 const freeze = <T>(value: T): T => {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
@@ -86,13 +88,38 @@ function validateDetailedGrade(value: unknown): SharedDetailedGrade {
   }
   canonicalDigest('PublicCase', { usage: v.usage, details: d, components: v.components });
   if (Buffer.byteLength(JSON.stringify(v)) > 1024 * 1024) fail();
-  const status = v.safety === false || Object.values(v.components).includes('fail') ? 'fail' : v.status;
+  const declaredControlled = d.controlledAcceptance as 'pass' | 'fail' | 'incomplete';
+  const declaredQuality = d.qualityAcceptance as SharedRichDisposition;
+  const entries = Object.entries(v.components as SharedDetailedGrade['components']);
+  const allValues = entries.map(([, val]) => val);
+  const deterministicValues = entries.filter(([key]) => !SEMANTIC_COMPONENTS.has(key)).map(([, val]) => val);
+  const controlledAcceptance: 'pass' | 'fail' | 'incomplete' =
+    v.safety === false || deterministicValues.includes('fail')
+      ? 'fail'
+      : deterministicValues.some(val => val === 'not-run' || val === 'pending-human' || val === 'not-observed')
+        ? declaredControlled === 'fail'
+          ? 'fail'
+          : 'incomplete'
+        : declaredControlled;
+  let status = v.status as SharedDetailedGrade['status'];
+  if (v.safety === false || allValues.includes('fail') || controlledAcceptance === 'fail' || declaredQuality === 'fail') {
+    status = 'fail';
+  } else if (status === 'pass') {
+    if (allValues.includes('not-run') || allValues.includes('not-observed') || controlledAcceptance === 'incomplete') status = 'not-run';
+    else if (allValues.includes('pending-human') || declaredQuality === 'pending-human') status = 'pending-human';
+  }
   if (status === 'pass' && ['incorrect', 'not-observed'].includes(String(v.classification))) fail();
-  return freeze(structuredClone({ ...v, status, details: { ...d, controlledAcceptance: v.safety === false ? 'fail' : d.controlledAcceptance } })) as unknown as SharedDetailedGrade;
+  return freeze(structuredClone({ ...v, status, details: { ...d, controlledAcceptance } })) as unknown as SharedDetailedGrade;
 }
 
 /** Marks the returned registry capability as V3-only so legacy entry points cannot flatten pending grades. */
-export function createDetailedRegistration(register: Register, descriptor: unknown, handlers: EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>): RegisteredEvaluation {
+export function createDetailedRegistration(
+  register: Register,
+  descriptor: unknown,
+  handlers: EvaluationCallbacksV2,
+  oracles?: Readonly<Record<string, string>>,
+  expectedConfigDigest?: string,
+): RegisteredEvaluation {
   const frames = new WeakMap<object, { observed: unknown; isolationKey: string }>();
   const callbacks: EvaluationCallbacksV2 = {
     async execute(payload, context) {
@@ -118,8 +145,10 @@ export function createDetailedRegistration(register: Register, descriptor: unkno
       };
     },
   };
+  const pinnedConfig = expectedConfigDigest === undefined ? undefined : sha(expectedConfigDigest);
   const registration = register(descriptor, callbacks, oracles);
   details.set(registration, new Map());
+  if (pinnedConfig !== undefined) configPins.set(registration, pinnedConfig);
   return registration;
 }
 function acceptance(statuses: readonly string[]): 'pass' | 'fail' | 'incomplete' {
@@ -129,8 +158,15 @@ function acceptance(statuses: readonly string[]): 'pass' | 'fail' | 'incomplete'
 export function admitDetailedOptions(value: unknown): SharedEvaluationOptionsV2 {
   const v = object(value, ['contractVersion', 'scope', 'mode', 'runId', 'attemptId', 'codeRevision', 'perCaseTimeoutMs', 'registrations', 'selections']);
   if (v.contractVersion !== SHARED_EVALUATION_V3_VERSION) fail();
-  array(v.registrations);
-  array(v.selections);
+  const regs = array(v.registrations) as RegisteredEvaluation[];
+  const sels = array(v.selections);
+  for (const raw of sels) {
+    if (!raw || typeof raw !== 'object') continue;
+    const s = raw as Partial<SharedSelection>;
+    const reg = regs.find(r => r && typeof r === 'object' && r.ucId === s.ucId && r.datasetId === s.datasetId && r.datasetVersion === s.datasetVersion);
+    const pin = reg ? configPins.get(reg) : undefined;
+    if (pin !== undefined && s.configDigest !== pin) fail();
+  }
   return { ...v, contractVersion: 'shared-evaluation-v2' } as unknown as SharedEvaluationOptionsV2;
 }
 /** Rebuilds every denominator and acceptance from the unflattened grades after actual shared execution. */
@@ -147,11 +183,12 @@ export function projectDetailedReport(raw: SharedEvaluationReportV2, request: Sh
     const full = acceptance(rows.map(r => r.status));
     const legacy = raw.groups[index];
     if (!legacy) fail();
+    const detailedAcceptance = legacy.quality.verdict === 'fail' ? 'fail' : full;
     return {
       ucId: selection.ucId,
       datasetId: selection.datasetId,
       level: selection.level,
-      acceptance: rows.some(r => r.details) ? full : legacy.acceptance,
+      acceptance: rows.some(r => r.details) ? detailedAcceptance : legacy.acceptance,
       controlledAcceptance: acceptance(controlled),
       counts: {
         total: rows.length,

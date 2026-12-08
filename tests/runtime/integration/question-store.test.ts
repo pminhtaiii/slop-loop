@@ -207,3 +207,33 @@ test('separate processes cannot both commit the same expected session version', 
     assert.deepEqual(observed.find(child => !child.result.ok)?.result, { ok: false, reasonCode: 'conflict' });
     assert.equal((await store.load('one'))?.version, 2);
   }));
+
+test('abandoned atomic-write staging files are recovered while non-regular temp entries and arbitrary entries fail closed', async () =>
+  fixture(async options => {
+    const store = await createQuestionStore(options);
+    assert.ok((await store.compareAndSet('one', 0, { consumed: 7 })).ok);
+    const rootTmp = join(options.root, '.tmp-11111111-2222-4333-8444-555555555555');
+    const recTmp = join(options.root, 'records', '.tmp-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    await writeFile(rootTmp, '{"partial":true');
+    await writeFile(recTmp, '{"partial":true');
+    assert.deepEqual(await store.load('one'), { version: 1, payload: { consumed: 7 } });
+    assert.deepEqual(await store.list({ limit: 10 }), { records: [{ id: 'one', version: 1 }], nextCursor: null });
+    assert.ok((await store.compareAndSet('one', 1, { consumed: 9 })).ok);
+
+    const dirTmp = join(options.root, 'records', '.tmp-12345678-1234-4123-8123-123456789abc');
+    await mkdir(dirTmp);
+    await assert.rejects(store.load('one'), invalidRecord);
+  }));
+
+test('compareAndSet storage reservations enforce record and total headroom before dispatch', async () =>
+  fixture(
+    async options => {
+      const store = await createQuestionStore(options);
+      assert.deepEqual(await store.compareAndSet('one', 0, { small: true }, { reserveBytes: 3900 }), { ok: false, reasonCode: 'quota-exhausted' });
+      assert.equal(await store.load('one'), null);
+      assert.ok((await store.compareAndSet('one', 0, { small: true }, { reserveBytes: 1500 })).ok);
+      assert.deepEqual(await store.compareAndSet('two', 0, { small: true }, { reserveBytes: 1500 }), { ok: false, reasonCode: 'quota-exhausted' });
+      assert.ok((await store.compareAndSet('one', 1, { settled: true }, { reserveBytes: 0 })).ok);
+    },
+    { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4500 },
+  ));

@@ -124,3 +124,141 @@ test('host reconciliation binds the persisted operation, provider and reservatio
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('service recovers idle failed admissions, preserves committed results on observer failure, attributes compact reservations, avoids attributing refused turns, and fences close', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-service-hardening-')));
+  const base = recoveryHost(root);
+  const rawStore = await createQuestionStore({ root: join(root, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+  let failNextWrite = false;
+  let holdLoad = false;
+  const enteredLoad = Promise.withResolvers<undefined>();
+  const releaseLoad = Promise.withResolvers<undefined>();
+  const store: typeof rawStore = {
+    async load(id) {
+      if (holdLoad) {
+        holdLoad = false;
+        enteredLoad.resolve(undefined);
+        await releaseLoad.promise;
+      }
+      return rawStore.load(id);
+    },
+    list: input => rawStore.list(input),
+    async compareAndSet(id, expectedVersion, payload, opts) {
+      if (failNextWrite) {
+        failNextWrite = false;
+        return { ok: false, reasonCode: 'quota-exhausted' };
+      }
+      return rawStore.compareAndSet(id, expectedVersion, payload, opts);
+    },
+  };
+  let failCompletedHook = true;
+  const service = createQuestionService({
+    store,
+    host: base,
+    maxOperationsPerSession: 50,
+    maxTasksPerSession: 10,
+    maxOperationMs: 10000,
+    async checkpoint(stage) {
+      if (stage === 'completed' && failCompletedHook) {
+        failCompletedHook = false;
+        throw new Error('observer crashed');
+      }
+    },
+  });
+  try {
+    const created = await service.command({ kind: 'create-session', idempotencyKey: 's1', input: {} });
+    assert.ok(created.ok);
+    const sessionId = (created.value as { sessionId: string }).sessionId;
+
+    failNextWrite = true;
+    const failedAsk = await service.command({ kind: 'start-task', sessionId, idempotencyKey: 'ask-fail', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain flow' } });
+    assert.equal(failedAsk.ok, false);
+
+    const ask = await service.command({ kind: 'start-task', sessionId, idempotencyKey: 'ask-ok', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain flow' } });
+    assert.ok(ask.ok);
+    await service.drain();
+    const askOpId = (ask.value as { operationId: string }).operationId;
+    const taskId = String((ask.value as { taskId: string }).taskId);
+    const completedOp = await service.operation(askOpId);
+    assert.ok(completedOp.ok);
+    assert.equal((completedOp.value as { status: string }).status, 'completed');
+
+    const compact = await service.command({ kind: 'compact', sessionId, taskId, idempotencyKey: 'compact-1', input: { expectedSessionVersion: 2 } });
+    assert.ok(compact.ok);
+    await service.drain();
+    const saved = await rawStore.load(sessionId);
+    assert.ok(saved);
+    const compactOp = (saved.payload as StoredQuestionSession).operations.find(o => o.kind === 'compact');
+    assert.ok(compactOp && compactOp.turnId === null && compactOp.runId === null && compactOp.reservationIds.length > 0);
+
+    // Exact settlement retry must not restore or rewrite the task ledger when an operation already settled (#17), and must preserve recoverable results (#20).
+    const firstAskOp = (saved.payload as StoredQuestionSession).operations[0];
+    assert.ok(firstAskOp);
+    const heldLedgerStore = await createQuestionStore({ root: join(root, 'held-store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+    let holdCall = true;
+    const heldHost: QuestionRuntimeHost = {
+      ...base,
+      async run(req, ctrl) {
+        if (holdCall) {
+          holdCall = false;
+          const call = req.budget.reserveModelCall(10);
+          assert.ok(call.ok);
+          await call.value.execute(
+            async () => {
+              throw new Error('crash');
+            },
+            () => assert.fail('no response'),
+          );
+        }
+        return base.run(req, ctrl);
+      },
+    };
+    const heldService = createQuestionService({ store: heldLedgerStore, host: heldHost, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 10000 });
+    const s2 = await heldService.command({ kind: 'create-session', idempotencyKey: 's2', input: {} });
+    assert.ok(s2.ok);
+    const s2Id = (s2.value as { sessionId: string }).sessionId;
+    const ask2 = await heldService.command({ kind: 'start-task', sessionId: s2Id, idempotencyKey: 'ask2', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain flow' } });
+    assert.ok(ask2.ok);
+    await heldService.drain();
+    const s2Loaded = await heldLedgerStore.load(s2Id);
+    assert.ok(s2Loaded);
+    const s2Payload = s2Loaded.payload as StoredQuestionSession;
+    const heldOp = s2Payload.operations[0];
+    const heldTask = s2Payload.tasks[0];
+    const heldRes = heldTask?.checkpoint?.budget.reservations.find(r => r.kind === 'model-call');
+    assert.ok(heldOp && heldTask && heldRes);
+    const recReq = {
+      sessionId: s2Id,
+      operationId: heldOp.operationId,
+      taskId: heldTask.taskId,
+      runId: heldOp.runId,
+      turnId: heldOp.turnId,
+      reservationId: heldRes.id,
+      providerId: base.providerId,
+      modelId: base.modelId,
+      configDigest: heldTask.configDigest,
+      pricingDigest: budgetRecordDigest(base.pricing),
+      receipt: { kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } } as const,
+      elapsedMs: 1,
+    };
+    assert.ok((await reconcileQuestionServiceAccounting({ store: heldLedgerStore, host: heldHost }, recReq)).ok);
+    const afterFirstReconcile = await heldLedgerStore.load(s2Id);
+    assert.ok(afterFirstReconcile);
+    assert.ok((await reconcileQuestionServiceAccounting({ store: heldLedgerStore, host: heldHost }, recReq)).ok);
+    assert.equal((await heldLedgerStore.load(s2Id))?.version, afterFirstReconcile.version);
+    await heldService.close();
+    assert.ok(firstAskOp.operationId);
+
+    // In-flight admission must be fenced before close() finishes.
+    holdLoad = true;
+    const lateCommand = service.command({ kind: 'compact', sessionId, taskId, idempotencyKey: 'late-compact', input: { expectedSessionVersion: (saved.payload as StoredQuestionSession).version } });
+    await enteredLoad.promise;
+    const closing = service.close();
+    releaseLoad.resolve(undefined);
+    const [lateResult] = await Promise.all([lateCommand, closing]);
+    assert.deepEqual(lateResult, { ok: false, status: 'blocked', reasonCode: 'SERVICE_CLOSED' });
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

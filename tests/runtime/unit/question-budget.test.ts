@@ -898,3 +898,98 @@ test('complete usage reconciles a call cancelled in flight while subsequent star
     { ok: false, reasonCode: 'cancelled' },
   );
 });
+
+test('checkpoint validation rejects non-string discriminants and inconsistent work or token maxima', () => {
+  const created = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 10, durability: { persist: async () => undefined } });
+  assert.ok(created.ok);
+  const call = created.value.reserveModelCall(100);
+  assert.ok(call.ok);
+  const heldCall = call.value.execute(
+    async () => ({ status: 'unknown', reasonCode: 'timeout' }),
+    usage => ({ kind: 'model-usage', usage }),
+  );
+  return heldCall.then(() => {
+    const saved = captureQuestionBudget(created.value);
+    assert.ok(saved);
+    const badStatus = { ...saved, status: ['open'] };
+    assert.equal(createQuestionBudgetLedger(validProfile(), { pricing, durability: { restore: badStatus, persist: async () => undefined } }).ok, false);
+    const badMaxWork = {
+      ...saved,
+      reservations: saved.reservations.map(row => ({ ...row, maximumWork: { scannedBytes: 100 } })),
+    };
+    assert.equal(createQuestionBudgetLedger(validProfile(), { pricing, durability: { restore: badMaxWork, persist: async () => undefined } }).ok, false);
+  });
+});
+
+test('recovery owner persists work-exhausted settlements and releases restored non-dispatched model calls while public reconcile keeps refusal', async () => {
+  const snapshots: QuestionBudgetCheckpoint[] = [];
+  const created = createQuestionBudgetLedger(validProfile(), {
+    pricing,
+    now: () => 10,
+    durability: {
+      persist: async record => {
+        snapshots.push(record);
+      },
+    },
+  });
+  assert.ok(created.ok);
+  const read = created.value.reserveRepositoryOperation('read');
+  assert.ok(read.ok);
+  let readCheckpoint: QuestionBudgetCheckpoint | undefined;
+  await read.value
+    .execute(
+      async () => {
+        readCheckpoint = captureQuestionBudget(created.value);
+        throw new Error('crash');
+      },
+      () => ({ kind: 'work', work: { scannedBytes: 10 } }),
+    )
+    .catch(() => undefined);
+  assert.ok(readCheckpoint);
+  const persistedRead: QuestionBudgetCheckpoint[] = [];
+  const restoredRead = createQuestionBudgetLedger(validProfile(), {
+    pricing,
+    now: () => 20,
+    durability: {
+      restore: readCheckpoint,
+      persist: async record => {
+        persistedRead.push(record);
+      },
+    },
+  });
+  assert.ok(restoredRead.ok);
+  const readRowId = readCheckpoint.reservations[0]?.id ?? '';
+  assert.ok(readRowId);
+  const workReceipt: QuestionBudgetAccountingReceiptV1 = { kind: 'work-exhausted', work: { scannedBytes: validRepository.maxSpanBytes }, reasonCode: 'scan-limit' };
+  assert.deepEqual(await reconcileQuestionBudget(restoredRead.value, readRowId, workReceipt, 5), { ok: true, value: undefined });
+  assert.equal(restoredRead.value.snapshot().status, 'exhausted');
+  assert.equal(restoredRead.value.snapshot().reasonCode, 'scan-limit');
+  assert.equal(persistedRead.at(-1)?.reservations[0]?.settlementDigest !== null, true);
+  assert.deepEqual(await reconcileQuestionBudget(restoredRead.value, readRowId, workReceipt, 5), { ok: true, value: undefined });
+
+  const modelLedger = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 10, durability: { persist: async () => undefined } });
+  assert.ok(modelLedger.ok);
+  const modelCall = modelLedger.value.reserveModelCall(100);
+  assert.ok(modelCall.ok);
+  let modelCheckpoint: QuestionBudgetCheckpoint | undefined;
+  await modelCall.value
+    .execute(
+      async () => {
+        modelCheckpoint = captureQuestionBudget(modelLedger.value);
+        throw new Error('crash before dispatch');
+      },
+      () => ({ kind: 'model-usage', usage: { status: 'unknown', reasonCode: 'timeout' } }),
+    )
+    .catch(() => undefined);
+  assert.ok(modelCheckpoint);
+  const restoredModel = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 20, durability: { restore: modelCheckpoint, persist: async () => undefined } });
+  assert.ok(restoredModel.ok);
+  const nextModel = restoredModel.value.reserveModelCall(100);
+  assert.equal(nextModel.ok, false);
+  const modelResId = modelCheckpoint.reservations[0]?.id ?? '';
+  assert.ok(modelResId);
+  assert.deepEqual(await reconcileQuestionBudget(restoredModel.value, modelResId, { kind: 'model-not-dispatched' }, 2), { ok: true, value: undefined });
+  assert.equal(restoredModel.value.snapshot().status, 'open');
+  assert.equal(restoredModel.value.snapshot().consumed.modelCalls, 0);
+  assert.equal(restoredModel.value.snapshot().reserved.billableTokens, 0);
+});

@@ -227,6 +227,11 @@ test('owner revocation and registry replacement invalidate existing reads and in
   const admitted = await registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, control());
   assert.equal(admitted.status, 'ok');
   if (admitted.status !== 'ok') return;
+  const second = fixture();
+  const replacementRegistry = createQuestionSourceRegistry({ repositories: [second.registration] });
+  const replacementAdmitted = await replacementRegistry.admit({ repositoryId: 'python', identity: second.identity, profile, budget: second.budget }, control());
+  assert.equal(replacementAdmitted.status, 'ok');
+  if (replacementAdmitted.status !== 'ok') return;
   try {
     const reads = f.counts().reads;
     const escaped = await admitted.source.repository.readSpan({ path: '../secret.py', startLine: 1, endLine: 1 }, control());
@@ -236,10 +241,65 @@ test('owner revocation and registry replacement invalidate existing reads and in
     assert.equal(await admitted.source.authorize(f.snapshot, control()), false);
     assert.notEqual((await admitted.source.repository.readSpan({ path: 'dirty.py', startLine: 1, endLine: 1 }, control())).status, 'ok');
     assert.equal(f.counts().reads, reads);
-    registry.replace(f.registration);
-    assert.equal(await admitted.source.authorize(f.snapshot, control()), false);
+    assert.equal(await replacementAdmitted.source.authorize(second.snapshot, control()), true);
+    const secondReads = second.counts().reads;
+    replacementRegistry.replace(second.registration);
+    assert.equal(await replacementAdmitted.source.authorize(second.snapshot, control()), false);
+    assert.notEqual((await replacementAdmitted.source.repository.readSpan({ path: 'dirty.py', startLine: 1, endLine: 1 }, control())).status, 'ok');
+    assert.equal(second.counts().reads, secondReads);
     registry.revoke('python');
     assert.equal(registry.binding('python'), undefined);
+  } finally {
+    await admitted.source.close();
+    await replacementAdmitted.source.close();
+  }
+});
+
+test('permission-only guard pause denies index authorization without binding drift', async () => {
+  const f = fixture();
+  let readAllowed = true;
+  const registry = createQuestionSourceRegistry({
+    repositories: [
+      {
+        ...f.registration,
+        guardFor(id) {
+          return createGuardedReadCapability({
+            capabilityId: 'cap-perm',
+            taskId: id.taskId,
+            repositoryId: f.identity.binding.repositoryId,
+            workspaceId: f.identity.binding.workspaceId,
+            expectedRevisionDigest: f.identity.binding.revisionDigest,
+            policyDigest: f.identity.binding.policyDigest,
+            provenance: 'mock',
+            bounds: { maxPathLength: 1024, maxQueryLength: 256 },
+            owner: {
+              observeReadControl() {
+                return {
+                  ...f.identity.binding,
+                  taskId: id.taskId,
+                  controlVersion: 1,
+                  mode: readAllowed ? ('runnable' as const) : ('paused' as const),
+                  holdRef: null,
+                  fencingGeneration: 1,
+                  readAllowed,
+                };
+              },
+              fenceReadControl(observation) {
+                return { ...observation, receiptId: 'fence-perm' };
+              },
+            },
+          });
+        },
+      },
+    ],
+  });
+  const admitted = await registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, control());
+  assert.equal(admitted.status, 'ok');
+  if (admitted.status !== 'ok') return;
+  try {
+    assert.equal(await admitted.source.authorize(f.snapshot, control()), true);
+    readAllowed = false;
+    assert.equal(await admitted.source.authorize(f.snapshot, control()), false);
   } finally {
     await admitted.source.close();
   }
@@ -273,18 +333,21 @@ test('current binding drift and manifest path escapes fail closed without readin
   });
 });
 
-test('an uncooperative source owner cannot keep admission open beyond its deadline or retain a late lease', async () => {
+test('an uncooperative source owner cannot keep admission open beyond its deadline or retain a late lease', async t => {
   const f = fixture();
   const pending = Promise.withResolvers<unknown>();
+  const entered = Promise.withResolvers<undefined>();
   const registry = createQuestionSourceRegistry({
     repositories: [
       {
         ...f.registration,
         snapshotPort: {
           async acquireSnapshot() {
+            entered.resolve(undefined);
             return pending.promise;
           },
           async acquireSnapshotBounded() {
+            entered.resolve(undefined);
             return pending.promise;
           },
         },
@@ -292,19 +355,15 @@ test('an uncooperative source owner cannot keep admission open beyond its deadli
     ],
   });
   let closes = 0;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const admission = registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, { ...control(), deadlineEpochMs: Date.now() + 20 });
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await Promise.race([
-      admission,
-      new Promise<'unbounded'>(resolve => {
-        timer = setTimeout(() => resolve('unbounded'), 150);
-      }),
-    ]);
-    assert.notEqual(result, 'unbounded');
-    if (result !== 'unbounded') assert.equal(result.status, 'exhausted');
+    await entered.promise;
+    t.mock.timers.tick(25);
+    const result = await admission;
+    assert.equal(result.status, 'exhausted');
   } finally {
-    clearTimeout(timer);
+    t.mock.timers.reset();
     pending.resolve({
       snapshot: f.snapshot,
       async readFile() {

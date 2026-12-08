@@ -92,19 +92,19 @@ const reasons: readonly string[] = [
   'duplicate-settlement',
 ];
 const integer = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const oneOf = (value: unknown, allowed: readonly string[]): value is string => typeof value === 'string' && allowed.includes(value);
 function counters(v: unknown): v is BudgetCounters {
   return isRecord(v) && Object.keys(v).length === COUNTER_KEYS.length && COUNTER_KEYS.every(k => integer(v[k]));
 }
 
-/** Rejects incompatible/corrupt state and impossible aggregates; copying alone never validates a checkpoint. */
-export function validateQuestionBudgetCheckpoint(input: unknown, profile: QuestionBudgetProfileV1, pricing: QuestionBudgetPricingV1): QuestionBudgetCheckpoint | undefined {
+function validateCheckpoint(input: unknown, profile: QuestionBudgetProfileV1, pricing?: QuestionBudgetPricingV1): QuestionBudgetCheckpoint | undefined {
   if (
     !isRecord(input) ||
     input['schemaVersion'] !== 'question-ledger-checkpoint/1' ||
     input['profileDigest'] !== budgetRecordDigest(profile) ||
-    input['pricingDigest'] !== budgetRecordDigest(pricing) ||
-    !['open', 'blocked', 'cancelled', 'exhausted'].includes(String(input['status'])) ||
-    !(input['reasonCode'] === null || reasons.includes(String(input['reasonCode']))) ||
+    (pricing ? input['pricingDigest'] !== budgetRecordDigest(pricing) : typeof input['pricingDigest'] !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(input['pricingDigest'])) ||
+    !oneOf(input['status'], ['open', 'blocked', 'cancelled', 'exhausted']) ||
+    !(input['reasonCode'] === null || oneOf(input['reasonCode'], reasons)) ||
     !counters(input['consumed']) ||
     !counters(input['reserved']) ||
     !integer(input['nextReservation']) ||
@@ -113,7 +113,8 @@ export function validateQuestionBudgetCheckpoint(input: unknown, profile: Questi
     input['reservations'].length > 100000
   )
     return undefined;
-  const totals = emptyCounters(),
+  const limits = counterLimits(profile),
+    totals = emptyCounters(),
     ids = new Set<string>();
   for (const raw of input['reservations'] as unknown[]) {
     if (
@@ -122,28 +123,58 @@ export function validateQuestionBudgetCheckpoint(input: unknown, profile: Questi
       !/^qb-[1-9][0-9]*$/u.test(raw['id']) ||
       ids.has(raw['id']) ||
       Number(raw['id'].slice(3)) >= input['nextReservation'] ||
-      !kinds.includes(String(raw['kind'])) ||
-      !['reserved', 'running', 'held', 'settled', 'released'].includes(String(raw['status'])) ||
+      !oneOf(raw['kind'], kinds) ||
+      !oneOf(raw['status'], ['reserved', 'running', 'held', 'settled', 'released']) ||
       !counters(raw['counters']) ||
+      COUNTER_KEYS.some(k => (raw['counters'] as BudgetCounters)[k] > limits[k]) ||
       !isRecord(raw['maximumWork']) ||
-      Object.entries(raw['maximumWork']).some(([k, v]) => !WORK_KEYS.includes(k as (typeof WORK_KEYS)[number]) || !integer(v)) ||
+      Object.entries(raw['maximumWork']).some(
+        ([k, v]) =>
+          !WORK_KEYS.includes(k as (typeof WORK_KEYS)[number]) ||
+          !integer(v) ||
+          v > (raw['counters'] as BudgetCounters)[k as (typeof WORK_KEYS)[number]] ||
+          v > limits[k as (typeof WORK_KEYS)[number]],
+      ) ||
       !integer(raw['maxElapsedMs']) ||
       raw['maxElapsedMs'] > profile.runtime.maxElapsedMsTask ||
       !(raw['maximumInputTokens'] === null || integer(raw['maximumInputTokens'])) ||
       !(raw['maximumOutputTokens'] === null || integer(raw['maximumOutputTokens'])) ||
-      !(raw['holdReason'] === null || reasons.includes(String(raw['holdReason']))) ||
+      !(raw['holdReason'] === null || oneOf(raw['holdReason'], reasons)) ||
       !(raw['settlementDigest'] === null || (typeof raw['settlementDigest'] === 'string' && /^sha256:[a-f0-9]{64}$/u.test(raw['settlementDigest'])))
     )
       return undefined;
+    if (raw['kind'] === 'model-call') {
+      if (
+        Object.keys(raw['maximumWork']).length !== 0 ||
+        !integer(raw['maximumInputTokens']) ||
+        !integer(raw['maximumOutputTokens']) ||
+        raw['maximumInputTokens'] > profile.runtime.maxInputTokensPerCall ||
+        raw['maximumOutputTokens'] > profile.runtime.maxOutputTokensPerCall ||
+        raw['maximumInputTokens'] + raw['maximumOutputTokens'] > raw['counters']['billableTokens']
+      )
+        return undefined;
+    } else if (raw['maximumInputTokens'] !== null || raw['maximumOutputTokens'] !== null) {
+      return undefined;
+    }
     ids.add(raw['id']);
-    if (['reserved', 'running', 'held'].includes(String(raw['status'])))
+    if (oneOf(raw['status'], ['reserved', 'running', 'held']))
       for (const k of COUNTER_KEYS) {
         totals[k] += raw['counters'][k];
         if (!integer(totals[k])) return undefined;
       }
   }
-  if (COUNTER_KEYS.some(k => totals[k] !== (input['reserved'] as BudgetCounters)[k]) || !fitsCounters(input['consumed'], input['reserved'], counterLimits(profile))) return undefined;
+  if (COUNTER_KEYS.some(k => totals[k] !== (input['reserved'] as BudgetCounters)[k]) || !fitsCounters(input['consumed'], input['reserved'], limits)) return undefined;
   return structuredClone(input) as unknown as QuestionBudgetCheckpoint;
+}
+
+/** Rejects incompatible/corrupt state and impossible aggregates; copying alone never validates a checkpoint. */
+export function validateQuestionBudgetCheckpoint(input: unknown, profile: QuestionBudgetProfileV1, pricing: QuestionBudgetPricingV1): QuestionBudgetCheckpoint | undefined {
+  return validateCheckpoint(input, profile, pricing);
+}
+
+/** Structural checkpoint validator for session inspection paths that do not hold the current host pricing. */
+export function validateQuestionBudgetCheckpointStructure(input: unknown, profile: QuestionBudgetProfileV1): QuestionBudgetCheckpoint | undefined {
+  return validateCheckpoint(input, profile);
 }
 
 export function storeQuestionReservation(value: InternalReservation, maxElapsedMs: number): QuestionStoredReservation {

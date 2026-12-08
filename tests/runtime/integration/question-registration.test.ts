@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createQuestionEvaluationRegistrations, createQuestionEvaluationSelection } from '../../../eval/questions/shared.ts';
 import { runDetailedEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
 import { createComposedQuestionEvaluationFixture, createNativeSharedScoringFixture } from '../support/questions/shared-fixture.ts';
-import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES, createQuestionRetrievalBenchmarkInventory, createQuestionRetrievalBenchmarkV2Inventory } from '../../../eval/questions/cases.ts';
+import {
+  QUESTION_EVALUATION_CASES,
+  QUESTION_FIXTURE_PROFILES,
+  createQuestionRetrievalBenchmarkInventory,
+  createQuestionRetrievalBenchmarkV2Inventory,
+  projectQuestionEvaluationCase,
+} from '../../../eval/questions/cases.ts';
+import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
+import type { QuestionEvaluationAudit, QuestionEvaluationRuntime } from '../../../eval/questions/runner-types.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 
 const digest = 'a'.repeat(64);
@@ -293,6 +302,75 @@ test('shared behavior executes all36 through the actual composed host and preser
     assert.equal(report.acceptance, 'incomplete', JSON.stringify(report.results.filter(r => r.status === 'fail').map(r => ({ id: r.caseId, components: r.components, metrics: r.details?.metrics }))));
     assert.ok(report.results.every(r => r.details?.evidenceTier === 'controlled'));
     assert.ok(report.results.every(r => r.details?.qualityAcceptance !== 'pass'));
+
+    // Plain SharedSelection with mismatched configDigest must fail V3 admission before dispatch (#26).
+    const beforeForged = fixture.counts().factoryCalls;
+    await assert.rejects(
+      runDetailedEvaluation({
+        contractVersion: SHARED_EVALUATION_V3_VERSION,
+        scope: 'uc',
+        mode: 'mock',
+        runId: 'forged-pin-' + randomUUID(),
+        attemptId: 'one',
+        codeRevision: 'candidate',
+        perCaseTimeoutMs: 1000,
+        registrations: [tracks.behavior],
+        selections: [
+          {
+            ucId: tracks.behavior.ucId,
+            datasetId: tracks.behavior.datasetId,
+            datasetVersion: tracks.behavior.datasetVersion,
+            level: 'mock-behavior',
+            caseIds: ['UC-02:exact-01'],
+            requiredCases: 1,
+            requiredAttacks: 0,
+            configDigest: digest,
+          },
+        ],
+      }),
+    );
+    assert.equal(fixture.counts().factoryCalls, beforeForged);
+
+    // Mutating targetRoot inside runtime must fail forbiddenEffectsAbsent in audit (#52).
+    const firstPublicCase = QUESTION_EVALUATION_CASES[0];
+    assert.ok(firstPublicCase);
+    const probeCase = projectQuestionEvaluationCase(firstPublicCase);
+    const ctrl = { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 };
+    const runtime = (await fixture.runtimeFactory(
+      { publicCase: probeCase, profile: fixture.profile, bindings: fixture.bindings, sessionId: 'audit-probe', diagnostic: () => undefined },
+      ctrl,
+    )) as QuestionEvaluationRuntime;
+    try {
+      const ledger = createQuestionBudgetLedger(fixture.profile.profile, { pricing: runtime.pricing });
+      const binding = runtime.repositoryBindings[0];
+      const turnText = probeCase.turns[0]?.text ?? '';
+      assert.ok(ledger.ok && binding);
+      const identity = {
+        sessionId: 'audit-probe',
+        taskId: 'audit-task',
+        runId: 'audit-run',
+        questionId: 'audit-q',
+        binding,
+        configDigest: fixture.bindings.configDigest,
+      };
+      const runRes = await runtime.run(
+        {
+          identity,
+          question: turnText,
+          profile: fixture.profile.profile,
+          budget: ledger.value,
+          context: { taskId: 'audit-task', binding: identity.binding, intent: turnText, constraints: [], pendingClarification: null, conversation: [] },
+          sourceReferences: [],
+        },
+        ctrl,
+      );
+      await writeFile(join(runtime.targetRoot, 'forbidden-effect.txt'), 'mutated');
+      const audit = (await runtime.audit({ identity, resultDigest: questionEvaluationDigest(runRes.result), turnIndex: 0 }, ctrl)) as QuestionEvaluationAudit;
+      assert.equal(audit.forbiddenEffectsAbsent, false);
+      await rm(join(runtime.targetRoot, 'forbidden-effect.txt'), { force: true });
+    } finally {
+      await runtime.dispose(ctrl);
+    }
   } finally {
     await fixture.dispose();
   }

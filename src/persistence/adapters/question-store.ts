@@ -1,7 +1,7 @@
 /** UC-04-owned, question-specific records. Schema and accounting semantics remain with the host. */
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { atomicWrite } from '../store.ts';
 import { executeWithLockRetry } from '../lock.ts';
@@ -19,7 +19,7 @@ export type QuestionStoreReason = 'conflict' | 'quota-exhausted' | 'store-unavai
 export type QuestionStoreWriteResult = { readonly ok: true; readonly value: QuestionStoreRecord } | { readonly ok: false; readonly reasonCode: QuestionStoreReason };
 export interface QuestionStore {
   load(id: string): Promise<QuestionStoreRecord | null>;
-  compareAndSet(id: string, expectedVersion: number, payload: unknown): Promise<QuestionStoreWriteResult>;
+  compareAndSet(id: string, expectedVersion: number, payload: unknown, options?: Readonly<{ reserveBytes?: number }>): Promise<QuestionStoreWriteResult>;
   list(input: Readonly<{ cursor?: string; limit: number }>): Promise<Readonly<{ records: readonly Readonly<{ id: string; version: number }>[]; nextCursor: string | null }>>;
 }
 export class QuestionStoreError extends Error {
@@ -30,6 +30,7 @@ export class QuestionStoreError extends Error {
   }
 }
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const TEMP_FILE = /^\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const checksum = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -191,14 +192,19 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     await safeComponents(recordsDir);
     await safeComponents(locksDir);
   }
-  const catalogLimit = Math.min(maxTotalBytes, 256 + maxRecords * 136);
-  async function readCatalog(): Promise<readonly string[]> {
+  const catalogLimit = Math.min(maxTotalBytes, 256 + maxRecords * 168);
+  interface CatalogState {
+    readonly ids: readonly string[];
+    readonly reservations: Readonly<Record<string, number>>;
+  }
+  async function readCatalog(): Promise<CatalogState> {
     const text = await readBounded(catalogPath, catalogLimit);
     if (text === null) return fail();
     const raw: unknown = JSON.parse(text);
+    const keys = record(raw) ? Object.keys(raw).sort().join(',') : '';
     if (
       !record(raw) ||
-      Object.keys(raw).sort().join(',') !== 'checksum,ids,schemaVersion' ||
+      (keys !== 'checksum,ids,schemaVersion' && keys !== 'checksum,ids,reservations,schemaVersion') ||
       raw['schemaVersion'] !== 'question-session-catalog/1' ||
       !Array.isArray(raw['ids']) ||
       raw['ids'].length > maxRecords ||
@@ -207,22 +213,57 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     )
       return fail();
     const ids = raw['ids'] as string[];
-    if (raw['checksum'] !== checksum({ schemaVersion: 'question-session-catalog/1', ids })) return fail();
-    return ids;
+    const reservations: Record<string, number> = {};
+    if (keys === 'checksum,ids,reservations,schemaVersion') {
+      const rawRes = raw['reservations'];
+      if (!record(rawRes)) return fail();
+      for (const [k, v] of Object.entries(rawRes)) {
+        if (!ids.includes(k) || !integer(v) || v < 1 || v > maxRecordBytes) return fail();
+        reservations[k] = v;
+      }
+      if (!Object.keys(reservations).length) return fail();
+    }
+    const expected = Object.keys(reservations).length ? { schemaVersion: 'question-session-catalog/1', ids, reservations } : { schemaVersion: 'question-session-catalog/1', ids };
+    if (raw['checksum'] !== checksum(expected)) return fail();
+    return { ids, reservations };
   }
-  async function inventory(ids: readonly string[]): Promise<{ totalBytes: number; catalogBytes: number }> {
+  function encodeCatalog(ids: readonly string[], reservations: Readonly<Record<string, number>>): string {
+    const sortedRes: Record<string, number> = {};
+    for (const key of Object.keys(reservations).sort()) {
+      const value = reservations[key];
+      if (value && value > 0) sortedRes[key] = value;
+    }
+    const body = Object.keys(sortedRes).length ? { schemaVersion: 'question-session-catalog/1', ids, reservations: sortedRes } : { schemaVersion: 'question-session-catalog/1', ids };
+    return JSON.stringify({ ...body, checksum: checksum(body) });
+  }
+  async function recoverTemp(fullPath: string): Promise<void> {
+    const info = await lstat(fullPath);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) return fail();
+    await unlink(fullPath);
+  }
+  async function inventory(ids: readonly string[]): Promise<{ totalBytes: number; catalogBytes: number; recordSizes: ReadonlyMap<string, number> }> {
     let totalBytes = 0;
     let catalogBytes = 0;
+    const recordSizes = new Map<string, number>();
     const files = await opendir(root);
     for await (const entry of files) {
+      if (TEMP_FILE.test(entry.name)) {
+        await recoverTemp(join(root, entry.name));
+        continue;
+      }
       if (!['records', 'locks', 'catalog.json'].includes(entry.name)) return fail();
     }
     const directory = await opendir(recordsDir);
     let count = 0;
     for await (const entry of directory) {
+      if (TEMP_FILE.test(entry.name)) {
+        await recoverTemp(join(recordsDir, entry.name));
+        continue;
+      }
       if (++count > maxRecords || !entry.name.endsWith('.json') || !ids.includes(entry.name.slice(0, -5))) return fail();
       const info = await lstat(join(recordsDir, entry.name));
       if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > maxRecordBytes) return fail();
+      recordSizes.set(entry.name.slice(0, -5), info.size);
       totalBytes += info.size;
     }
     const lockFiles = await opendir(locksDir);
@@ -236,7 +277,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     catalogBytes = catalogStat.size;
     totalBytes += catalogBytes;
     if (!Number.isSafeInteger(totalBytes) || totalBytes > maxTotalBytes) return fail('quota-exhausted');
-    return { totalBytes, catalogBytes };
+    return { totalBytes, catalogBytes, recordSizes };
   }
   async function locked<T>(operation: () => Promise<T>): Promise<T> {
     await guard();
@@ -267,18 +308,19 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     async load(id): Promise<QuestionStoreRecord | null> {
       try {
         return await locked(async () => {
-          const ids = await readCatalog();
-          await inventory(ids);
-          return readRecord(id, ids);
+          const catalog = await readCatalog();
+          await inventory(catalog.ids);
+          return readRecord(id, catalog.ids);
         });
       } catch (error) {
         throw new QuestionStoreError(reasonOf(error));
       }
     },
-    async compareAndSet(id, expectedVersion, input): Promise<QuestionStoreWriteResult> {
+    async compareAndSet(id, expectedVersion, input, options): Promise<QuestionStoreWriteResult> {
       let payload: unknown;
+      const reserveBytes = options?.reserveBytes ?? 0;
       try {
-        if (typeof id !== 'string' || !ID.test(id) || !integer(expectedVersion) || expectedVersion === Number.MAX_SAFE_INTEGER) return fail();
+        if (typeof id !== 'string' || !ID.test(id) || !integer(expectedVersion) || expectedVersion === Number.MAX_SAFE_INTEGER || !integer(reserveBytes)) return fail();
         payload = detach(input, maxRecordBytes);
         if (validatePayload && !validatePayload(payload)) return fail();
       } catch (error) {
@@ -286,23 +328,32 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
       }
       try {
         return await locked(async () => {
-          const ids = await readCatalog();
-          const usage = await inventory(ids);
-          const previous = await readRecord(id, ids);
+          const catalog = await readCatalog();
+          const usage = await inventory(catalog.ids);
+          const previous = await readRecord(id, catalog.ids);
           if ((previous?.version ?? 0) !== expectedVersion) return { ok: false, reasonCode: 'conflict' };
           const version = expectedVersion + 1;
           const body = { schemaVersion: 'question-session-store/1', id, version, payload };
           const content = JSON.stringify({ ...body, checksum: checksum(body) });
           const bytes = Buffer.byteLength(content);
-          if (bytes > maxRecordBytes) return { ok: false, reasonCode: 'quota-exhausted' };
-          if (!previous) {
-            if (ids.length >= maxRecords) return { ok: false, reasonCode: 'quota-exhausted' };
-            const catalogBody = { schemaVersion: 'question-session-catalog/1', ids: [...ids, id].sort() };
-            const catalogContent = JSON.stringify({ ...catalogBody, checksum: checksum(catalogBody) });
-            const catalogSize = Buffer.byteLength(catalogContent);
-            if (Math.max(usage.totalBytes + catalogSize, usage.totalBytes - usage.catalogBytes + catalogSize + bytes) > maxTotalBytes) return { ok: false, reasonCode: 'quota-exhausted' };
-            await atomicWrite(catalogPath, catalogContent);
-          } else if (usage.totalBytes + bytes > maxTotalBytes) return { ok: false, reasonCode: 'quota-exhausted' };
+          const projected = bytes + reserveBytes;
+          if (!Number.isSafeInteger(projected) || projected > maxRecordBytes) return { ok: false, reasonCode: 'quota-exhausted' };
+          const previousSize = previous ? (usage.recordSizes.get(id) ?? 0) : 0;
+          const otherReserved = Object.entries(catalog.reservations).reduce((sum, [key, value]) => sum + (key === id ? 0 : value), 0);
+          const nextIds = previous ? catalog.ids : [...catalog.ids, id].sort();
+          const nextReservations: Record<string, number> = Object.fromEntries(Object.entries(catalog.reservations).filter(([k]) => k !== id));
+          if (reserveBytes > 0) nextReservations[id] = reserveBytes;
+          const catalogChanged = !previous || (catalog.reservations[id] ?? 0) !== reserveBytes;
+          if (!previous && catalog.ids.length >= maxRecords) return { ok: false, reasonCode: 'quota-exhausted' };
+          const catalogContent = catalogChanged ? encodeCatalog(nextIds, nextReservations) : undefined;
+          const catalogSize = catalogContent ? Buffer.byteLength(catalogContent) : usage.catalogBytes;
+          const diskAfter =
+            reserveBytes > 0
+              ? usage.totalBytes - usage.catalogBytes + catalogSize - previousSize + 2 * projected + otherReserved
+              : usage.totalBytes - usage.catalogBytes + catalogSize + bytes + otherReserved;
+          const diskPeak = catalogChanged ? Math.max(usage.totalBytes + catalogSize + otherReserved, diskAfter) : diskAfter;
+          if (!Number.isSafeInteger(diskPeak) || diskPeak > maxTotalBytes) return { ok: false, reasonCode: 'quota-exhausted' };
+          if (catalogContent) await atomicWrite(catalogPath, catalogContent);
           await guard();
           await atomicWrite(join(recordsDir, id + '.json'), content);
           await guard();
@@ -317,15 +368,15 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
         const { cursor, limit } = input;
         if (!integer(limit) || limit < 1 || limit > 100 || (cursor !== undefined && (typeof cursor !== 'string' || !ID.test(cursor)))) return fail();
         return await locked(async () => {
-          const ids = await readCatalog();
-          await inventory(ids);
-          const sorted = [...ids].sort();
+          const catalog = await readCatalog();
+          await inventory(catalog.ids);
+          const sorted = [...catalog.ids].sort();
           const position = cursor === undefined ? 0 : sorted.indexOf(cursor) + 1;
           if (cursor !== undefined && position === 0) return fail();
           const page = sorted.slice(position, position + limit);
           const records: { id: string; version: number }[] = [];
           for (const id of page) {
-            const loaded = await readRecord(id, ids);
+            const loaded = await readRecord(id, catalog.ids);
             if (!loaded) return fail();
             records.push(Object.freeze({ id, version: loaded.version }));
           }

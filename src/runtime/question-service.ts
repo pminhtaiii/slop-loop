@@ -6,11 +6,23 @@ import type { QuestionStore } from '../persistence/adapters/question-store.ts';
 import { QuestionStoreError } from '../persistence/adapters/question-store.ts';
 import { openSession } from '../questions/session.ts';
 import type { QuestionSession } from '../questions/session-types.ts';
-import { captureQuestionSession, prepareQuestionSessionTask, runPreparedQuestionSessionTask, flushQuestionSession, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
+import { captureQuestionSession, runPreparedQuestionSessionTask, flushQuestionSession, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
 import { QUESTION_PRODUCT_PROFILES, QUESTION_DEFAULT_PROFILE_ID, selectQuestionProductProfile } from '../questions/config.ts';
 import type { QuestionBudgetProfileV1 } from '../contracts/questions/contracts.ts';
-import { admitQuestionCommand, questionContinuationConflict, type QuestionCommandAdmission } from './question-service-admission.ts';
-import { keyValid, serviceId, serviceRecord, questionServiceDigest, validateStoredQuestionSession, type StoredQuestionSession, type QuestionOperationRecord } from './question-service-state.ts';
+import { admitQuestionCommand, estimateOperationStorageBytes, prepareStartTaskCore, questionContinuationConflict, type QuestionCommandAdmission } from './question-service-admission.ts';
+import {
+  buildInitialStoredQuestionSession,
+  cloneServiceValue as clone,
+  effectiveQuestionOperation,
+  keyValid,
+  questionServiceDigest,
+  serviceId,
+  serviceRecord,
+  synchronizeQuestionServiceCore,
+  validateStoredQuestionSession,
+  type QuestionOperationRecord,
+  type StoredQuestionSession,
+} from './question-service-state.ts';
 import type { QuestionCommand, QuestionService, QuestionServiceResult, QuestionRuntimeHost } from './question-service-types.ts';
 export type * from './question-service-types.ts';
 
@@ -30,11 +42,13 @@ interface LiveSession {
   storeVersion: number;
   tail: Promise<void>;
   failed: boolean;
+  active: number;
+  reservedBytes: number;
 }
 const failure = (status: Extract<QuestionServiceResult, { ok: false }>['status'], reasonCode: string): QuestionServiceResult => ({ ok: false, status, reasonCode });
 const success = (value: unknown, httpStatus: 200 | 201 | 202 = 200): QuestionServiceResult => ({ ok: true, value, httpStatus });
-const clone = <T>(value: T): T => structuredClone(value);
 const busyOperation = (record: StoredQuestionSession) => record.operations.find(op => op.status === 'accepted' || op.status === 'running');
+class ServiceClosedError extends Error {}
 
 /** The caller supplies real store/source/provider owners. No test-only repair state or implicit provider is created. */
 export function createQuestionService(options: QuestionServiceOptions): QuestionService {
@@ -52,6 +66,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
   const ownerId = randomUUID(),
     live = new Map<string, LiveSession>(),
     pending = new Set<Promise<void>>(),
+    admissions = new Set<Promise<unknown>>(),
     controllers = new Map<string, AbortController>(),
     admitting = new Set<string>();
   let closing = false;
@@ -63,31 +78,20 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     if (!validateStoredQuestionSession(loaded.payload, id)) throw new QuestionStoreError('invalid-record');
     return { record: clone(loaded.payload), version: loaded.version };
   }
-  function synchronizeCore(entry: LiveSession, core: QuestionSessionCheckpoint): void {
-    entry.record.core = clone(core);
-    const current = core.task;
-    if (current) {
-      const task = entry.record.tasks.find(row => row.taskId === current.id);
-      if (task) task.checkpoint = clone(current);
-    }
-    if (core.task?.turnId) {
-      const op = entry.record.operations.find(row => row.taskId === current?.id && row.status === 'running' && ['start-task', 'continue-task', 'rebind', 'switch-repository'].includes(row.kind));
-      if (op) {
-        op.turnId = core.task.turnId;
-        op.runId = 'run:' + core.sequence;
-        const prior = new Set(entry.record.operations.filter(row => row !== op && row.taskId === op.taskId).flatMap(row => row.reservationIds));
-        for (const row of core.task.budget.reservations) if (!prior.has(row.id) && !op.reservationIds.includes(row.id)) op.reservationIds.push(row.id);
-      }
-    }
-  }
-  async function write(entry: LiveSession): Promise<void> {
+  async function write(entry: LiveSession, mutate: (draft: StoredQuestionSession) => void, writeOptions?: Readonly<{ reserveBytes?: number; admission?: boolean }>): Promise<void> {
     const perform = async () => {
-      const written = await store.compareAndSet(entry.record.sessionId, entry.storeVersion, clone(entry.record));
+      const draft = clone(entry.record);
+      mutate(draft);
+      const nextReserve = busyOperation(draft) ? Math.max(entry.reservedBytes, writeOptions?.reserveBytes ?? entry.reservedBytes) : 0;
+      const written = await store.compareAndSet(draft.sessionId, entry.storeVersion, draft, { reserveBytes: nextReserve });
       if (!written.ok) {
-        entry.failed = true;
+        if (!writeOptions?.admission) entry.failed = true;
+        else if (entry.active === 0) live.delete(entry.record.sessionId);
         throw new QuestionStoreError(written.reasonCode);
       }
+      entry.record = draft;
       entry.storeVersion = written.value.version;
+      entry.reservedBytes = nextReserve;
     };
     const next = entry.tail.then(perform);
     entry.tail = next.catch(() => undefined);
@@ -95,7 +99,11 @@ export function createQuestionService(options: QuestionServiceOptions): Question
   }
   function open(record: StoredQuestionSession, version: number): LiveSession | undefined {
     const existing = live.get(record.sessionId);
-    if (existing && existing.storeVersion === version) return existing;
+    if (existing) {
+      if (existing.active > 0) return existing.failed ? undefined : existing;
+      if (!existing.failed && existing.storeVersion === version) return existing;
+      live.delete(record.sessionId);
+    }
     const task = record.core.task;
     if (task && task.configDigest !== host.configurationDigest(task.profile)) return undefined;
     const created = openSession({
@@ -105,82 +113,67 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       durability: {
         restore: record.core,
         persist: async core => {
-          synchronizeCore(entry, core);
-          await write(entry);
+          await write(entry, draft => synchronizeQuestionServiceCore(draft, core));
           await options.checkpoint?.('ledger', clone(core));
         },
       },
     });
     if (!created.ok) return undefined;
-    const entry: LiveSession = { session: created.value, record, storeVersion: version, tail: Promise.resolve(), failed: false };
+    const entry: LiveSession = { session: created.value, record, storeVersion: version, tail: Promise.resolve(), failed: false, active: 0, reservedBytes: 0 };
     live.set(record.sessionId, entry);
     return entry;
-  }
-  function effective(record: StoredQuestionSession, op: QuestionOperationRecord): QuestionOperationRecord {
-    if ((op.status === 'accepted' || op.status === 'running') && op.ownerId !== ownerId && !isProcessAlive(op.ownerPid)) {
-      const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint;
-      if (task?.result && op.runId === task.result.identity.runId && op.turnId === task.turnId) return { ...op, status: 'completed', reasonCode: null, result: task.result };
-      const reserved = record.core.task?.budget.reserved;
-      return { ...op, status: reserved && Object.values(reserved).some(n => n > 0) ? 'accounting-pending' : 'interrupted', reasonCode: 'runtime-interrupted', result: null };
-    }
-    return op;
   }
   async function observe(id: string): Promise<{ record: StoredQuestionSession; version: number } | null> {
     const stored = await read(id);
     if (!stored) return null;
-    stored.record.operations.splice(0, stored.record.operations.length, ...stored.record.operations.map(op => effective(stored.record, op)));
+    stored.record.operations.splice(0, stored.record.operations.length, ...stored.record.operations.map(op => effectiveQuestionOperation(stored.record, op, ownerId)));
     return stored;
   }
   async function create(command: QuestionCommand, digest: string): Promise<QuestionServiceResult> {
     const id = 's_' + questionServiceDigest({ key: command.idempotencyKey }).slice(7, 39),
       old = await read(id);
+    if (closing) return failure('blocked', 'SERVICE_CLOSED');
     if (old) return old.record.creation.digest === digest ? success(old.record.creation.receipt, 201) : failure('conflict', 'IDEMPOTENCY_CONFLICT');
     if (!serviceRecord(command.input) || Object.keys(command.input).length) return failure('invalid-input', 'INVALID_SESSION_INPUT');
     const session = openSession({ sessionId: id, pricing: host.pricing, run: host.run.bind(host) });
     if (!session.ok) return failure('blocked', 'HOST_UNAVAILABLE');
     const core = captureQuestionSession(session.value);
     if (!core) return failure('blocked', 'STATE_UNAVAILABLE');
-    const receipt = { sessionId: id, sessionVersion: 1, status: 'created' };
-    const record: StoredQuestionSession = {
-      schemaVersion: 'question-service-session/1',
-      sessionId: id,
-      version: 1,
-      core,
-      creation: { key: command.idempotencyKey, digest, receipt },
-      operations: [],
-      tasks: [],
-    };
+    const record = buildInitialStoredQuestionSession(id, command.idempotencyKey, digest, core);
     const saved = await store.compareAndSet(id, 0, record);
     if (!saved.ok && saved.reasonCode === 'conflict') {
       const winner = await read(id);
       if (winner?.record.creation.digest === digest) return success(winner.record.creation.receipt, 201);
     }
-    return saved.ok ? success(receipt, 201) : failure(saved.reasonCode === 'conflict' ? 'conflict' : 'blocked', saved.reasonCode.toUpperCase().replaceAll('-', '_'));
+    return saved.ok ? success(record.creation.receipt, 201) : failure(saved.reasonCode === 'conflict' ? 'conflict' : 'blocked', saved.reasonCode.toUpperCase().replaceAll('-', '_'));
   }
-  async function run(entry: LiveSession, op: QuestionOperationRecord, admission: QuestionCommandAdmission): Promise<void> {
+  async function run(entry: LiveSession, operationId: string, kind: QuestionCommand['kind'], admission: QuestionCommandAdmission): Promise<void> {
     const controller = new AbortController();
-    controllers.set(op.operationId, controller);
+    controllers.set(operationId, controller);
     if (closing) controller.abort();
     const bounded = { signal: controller.signal, deadlineEpochMs: Date.now() + options.maxOperationMs };
+    let committed = false;
     try {
       await options.checkpoint?.('accepted', clone(entry.record.core));
-      op.status = 'running';
-      await write(entry);
+      await write(entry, draft => {
+        const op = draft.operations.find(row => row.operationId === operationId);
+        if (op) op.status = 'running';
+      });
       await options.checkpoint?.('running', clone(entry.record.core));
       let result: unknown;
       const i = admission.input,
         taskId = admission.taskId;
-      if (op.kind === 'start-task') {
+      if (kind === 'start-task') {
         if (!taskId) throw new TypeError('Missing admitted task');
         result = await runPreparedQuestionSessionTask(entry.session, taskId, bounded);
-      } else if (op.kind === 'switch-repository') {
+      } else if (kind === 'switch-repository') {
         const selected = admission.selected;
         if (!selected) throw new TypeError('Missing admitted repository');
         result = await entry.session.switchRepository(
           { taskId, question: i['question'], constraints: i['constraints'] ?? [], binding: selected.binding, profile: selected.profile, configDigest: selected.configDigest },
           bounded,
         );
-      } else if (op.kind === 'continue-task' || op.kind === 'rebind') {
+      } else if (kind === 'continue-task' || kind === 'rebind') {
         const binding = entry.record.core.task ? host.binding(entry.record.core.task.binding.repositoryId) : undefined;
         result = await entry.session.continueTask(
           {
@@ -188,53 +181,71 @@ export function createQuestionService(options: QuestionServiceOptions): Question
             turnId: i['expectedTurnId'],
             question: i['question'],
             ...(i['clarificationId'] === undefined ? {} : { clarificationId: i['clarificationId'] }),
-            ...(op.kind === 'rebind' ? { rebind: { binding } } : {}),
+            ...(kind === 'rebind' ? { rebind: { binding } } : {}),
           },
           bounded,
         );
-      } else if (op.kind === 'compact') result = await entry.session.compactSession();
-      else if (op.kind === 'cancel') result = entry.session.cancelTask({ taskId });
+      } else if (kind === 'compact') result = await entry.session.compactSession();
+      else if (kind === 'cancel') result = entry.session.cancelTask({ taskId });
       else {
         entry.session.closeSession();
         result = { status: 'closed' };
       }
       await flushQuestionSession(entry.session);
       await options.checkpoint?.('result', clone(entry.record.core));
-      if (serviceRecord(result) && result['status'] === 'refused') {
-        op.status = result['reasonCode'] === 'accounting-pending' ? 'accounting-pending' : 'failed';
-        op.reasonCode = String(result['reasonCode']);
-        op.result = null;
-      } else {
-        op.status = serviceRecord(result) && result['status'] === 'cancelled' ? 'cancelled' : 'completed';
-        op.result = serviceRecord(result) && 'result' in result ? result['result'] : result;
-      }
-      await write(entry);
-      await options.checkpoint?.('completed', clone(entry.record.core));
+      await write(entry, draft => {
+        const op = draft.operations.find(row => row.operationId === operationId);
+        if (!op) return;
+        if (serviceRecord(result) && result['status'] === 'refused') {
+          op.status = result['reasonCode'] === 'accounting-pending' ? 'accounting-pending' : 'failed';
+          op.reasonCode = String(result['reasonCode']);
+          op.result = null;
+        } else {
+          op.status = serviceRecord(result) && result['status'] === 'cancelled' ? 'cancelled' : 'completed';
+          op.result = serviceRecord(result) && 'result' in result ? result['result'] : result;
+        }
+      });
+      committed = true;
     } catch {
-      op.status = 'accounting-pending';
-      op.reasonCode = 'STATE_OR_ACCOUNTING_UNAVAILABLE';
-      op.result = null;
-      const core = captureQuestionSession(entry.session);
-      if (core) synchronizeCore(entry, core);
-      try {
-        await write(entry);
-      } catch {
-        entry.failed = true;
+      if (!committed) {
+        const core = captureQuestionSession(entry.session);
+        try {
+          await write(entry, draft => {
+            if (core) synchronizeQuestionServiceCore(draft, core);
+            const op = draft.operations.find(row => row.operationId === operationId);
+            if (op) {
+              op.status = 'accounting-pending';
+              op.reasonCode = 'STATE_OR_ACCOUNTING_UNAVAILABLE';
+              op.result = null;
+            }
+          });
+        } catch {
+          entry.failed = true;
+        }
       }
     } finally {
-      controllers.delete(op.operationId);
+      controllers.delete(operationId);
+      entry.active--;
+    }
+    if (committed) {
+      try {
+        await options.checkpoint?.('completed', clone(entry.record.core));
+      } catch {
+        // Post-commit observer failures cannot discard committed results.
+      }
     }
   }
   function schedule(entry: LiveSession, op: QuestionOperationRecord, admission: QuestionCommandAdmission): void {
+    entry.active++;
     const job = new Promise<void>(resolve => {
       setImmediate(() => {
-        void run(entry, op, admission).finally(resolve);
+        void run(entry, op.operationId, op.kind, admission).finally(resolve);
       });
     });
     pending.add(job);
     void job.finally(() => pending.delete(job));
   }
-  async function command(request: QuestionCommand): Promise<QuestionServiceResult> {
+  async function admitCommand(request: QuestionCommand): Promise<QuestionServiceResult> {
     if (closing) return failure('blocked', 'SERVICE_CLOSED');
     if (!request || !keyValid(request.idempotencyKey) || !serviceRecord(request.input)) return failure('invalid-input', 'INVALID_REQUEST');
     let captured: QuestionCommand;
@@ -251,6 +262,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       if (captured.kind === 'create-session') return await create(captured, digest);
       if (!serviceId(captured.sessionId)) return failure('invalid-input', 'INVALID_SESSION_ID');
       const stored = await observe(captured.sessionId);
+      if (closing) return failure('blocked', 'SERVICE_CLOSED');
       if (!stored) return failure('not-found', 'SESSION_NOT_FOUND');
       const retry = stored.record.operations.find(op => op.key === captured.idempotencyKey);
       if (retry) return retry.requestDigest === digest ? success(retry.receipt, 202) : failure('conflict', 'IDEMPOTENCY_CONFLICT');
@@ -270,62 +282,73 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         return failure('blocked', 'SESSION_QUOTA_EXHAUSTED');
       const entry = open(stored.record, stored.version);
       if (!entry || entry.failed) return failure('blocked', 'STATE_OR_CONFIG_UNAVAILABLE');
-      if (captured.kind === 'start-task') {
-        const selected = admission.selected;
-        if (!selected) return failure('blocked', 'STATE_UNAVAILABLE');
-        const prepared = prepareQuestionSessionTask(
-          entry.session,
-          {
-            taskId: admission.taskId,
-            question: admission.input['question'],
-            constraints: admission.input['constraints'] ?? [],
-            binding: selected.binding,
-            profile: selected.profile,
-            configDigest: selected.configDigest,
-          },
-          control(),
-        );
-        if (prepared.status !== 'prepared') return failure('conflict', prepared.reasonCode);
-        const core = captureQuestionSession(entry.session);
-        if (!core) return failure('blocked', 'STATE_UNAVAILABLE');
-        synchronizeCore(entry, core);
-      }
-      entry.record.version++;
+      const prepared = prepareStartTaskCore(captured, admission, entry.session, control());
+      if (prepared && 'ok' in prepared) return prepared;
+      const preparedCore = prepared;
+      const reserveBytes = estimateOperationStorageBytes(captured.kind, admission, stored.record);
       const operationId = 'op_' + entry.record.sessionId + '__' + randomUUID();
-      const receipt = { operationId, sessionId: entry.record.sessionId, taskId: admission.taskId, sessionVersion: entry.record.version, status: 'accepted' };
-      const op: QuestionOperationRecord = {
-        operationId,
-        kind: captured.kind,
-        key: captured.idempotencyKey,
-        requestDigest: digest,
-        taskId: admission.taskId,
-        sessionVersion: entry.record.version,
-        receipt,
-        ownerId,
-        ownerPid: process.pid,
-        input: admission.input,
-        turnId: null,
-        runId: null,
-        reservationIds: [],
-        status: 'accepted',
-        result: null,
-        reasonCode: null,
-      };
-      if (admission.selected && admission.taskId)
-        entry.record.tasks.push({
-          taskId: admission.taskId,
-          profileId: admission.selected.profileId,
-          configDigest: admission.selected.configDigest,
-          checkpoint: captured.kind === 'start-task' ? clone(entry.record.core.task) : null,
-        });
-      entry.record.operations.push(op);
-      await write(entry);
-      schedule(entry, op, admission);
-      return success(receipt, 202);
+      let committedOp!: QuestionOperationRecord;
+      let committedReceipt!: Readonly<Record<string, unknown>>;
+      const expectedSessionVersion = stored.record.version;
+      await write(
+        entry,
+        draft => {
+          if (closing) throw new ServiceClosedError();
+          if (draft.version !== expectedSessionVersion || draft.core.closed || draft.operations.some(op => op.key === captured.idempotencyKey)) {
+            throw new QuestionStoreError('conflict');
+          }
+          if (preparedCore) synchronizeQuestionServiceCore(draft, preparedCore);
+          draft.version++;
+          const receipt = { operationId, sessionId: draft.sessionId, taskId: admission.taskId, sessionVersion: draft.version, status: 'accepted' };
+          const op: QuestionOperationRecord = {
+            operationId,
+            kind: captured.kind,
+            key: captured.idempotencyKey,
+            requestDigest: digest,
+            taskId: admission.taskId,
+            sessionVersion: draft.version,
+            receipt,
+            ownerId,
+            ownerPid: process.pid,
+            examinedBinding: captured.kind === 'start-task' && admission.selected ? clone(admission.selected.binding) : null,
+            turnId: null,
+            runId: null,
+            reservationIds: [],
+            status: 'accepted',
+            result: null,
+            reasonCode: null,
+          };
+          if (admission.selected && admission.taskId) {
+            draft.tasks.push({
+              taskId: admission.taskId,
+              profileId: admission.selected.profileId,
+              configDigest: admission.selected.configDigest,
+              checkpoint: captured.kind === 'start-task' ? clone(draft.core.task) : null,
+            });
+          }
+          draft.operations.push(op);
+          committedOp = op;
+          committedReceipt = receipt;
+        },
+        { reserveBytes, admission: true },
+      );
+      schedule(entry, committedOp, admission);
+      return success(committedReceipt, 202);
     } catch (error) {
+      if (error instanceof ServiceClosedError) return failure('blocked', 'SERVICE_CLOSED');
+      if (error instanceof QuestionStoreError && error.reasonCode === 'conflict') return failure('conflict', 'SESSION_VERSION_CONFLICT');
       return failure('blocked', error instanceof QuestionStoreError ? error.reasonCode.toUpperCase().replaceAll('-', '_') : 'STATE_UNAVAILABLE');
     } finally {
       admitting.delete(admissionId);
+    }
+  }
+  async function command(request: QuestionCommand): Promise<QuestionServiceResult> {
+    const attempt = admitCommand(request);
+    admissions.add(attempt);
+    try {
+      return await attempt;
+    } finally {
+      admissions.delete(attempt);
     }
   }
   const service: QuestionService = {
@@ -346,7 +369,10 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     async close() {
       closing = true;
       for (const controller of controllers.values()) controller.abort();
-      while (pending.size) await Promise.allSettled([...pending]);
+      while (admissions.size || pending.size) {
+        await Promise.allSettled([...admissions, ...pending]);
+        for (const controller of controllers.values()) controller.abort();
+      }
       await host.close();
     },
   };

@@ -593,7 +593,7 @@ test('replay refuses a replacement head with the same operation identity', async
 
 test('replay does not require a second source scan reservation', async () => {
   const directory = await fixture();
-  const ledger = budget(limits, 100_000);
+  const ledger = budget(limits, 20_000);
   const index = createQuestionIndex(configuration(directory, { budget: ledger }));
   const request = { ...source({ 'a.py': 'def first():\n    pass' }), expectedGenerationId: null, operationId: 'without-rescan' };
   try {

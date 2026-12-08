@@ -207,7 +207,10 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
       return { ok: false, reasonCode: this.terminalReason ?? 'cancelled' };
     }
     const terminalWork =
-      isRecord(receipt) && receipt['kind'] === 'work-exhausted' && (receipt['reasonCode'] === 'scan-limit' || receipt['reasonCode'] === 'output-limit' || receipt['reasonCode'] === 'elapsed-deadline')
+      isRecord(receipt) &&
+      Object.keys(receipt).sort().join(',') === 'kind,reasonCode,work' &&
+      receipt['kind'] === 'work-exhausted' &&
+      (receipt['reasonCode'] === 'scan-limit' || receipt['reasonCode'] === 'output-limit' || receipt['reasonCode'] === 'elapsed-deadline')
         ? receipt['reasonCode']
         : undefined;
     const accounting = terminalWork && isRecord(receipt) ? { kind: 'work', work: receipt['work'] } : receipt;
@@ -227,14 +230,17 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
     if (internal.kind.startsWith('repository-') || internal.kind === 'final-validation') settlement.counters['toolCalls'] = 1;
     const settled = this.settleCounters(internal, settlement.counters);
     if (!settled.ok) return settled;
-    if (undispatched && this.consumed['elapsedMs'] >= this.profile.runtime.maxElapsedMsTask) return this.exhaust('elapsed-deadline');
+    if (undispatched && this.consumed['elapsedMs'] >= this.profile.runtime.maxElapsedMsTask) {
+      this.exhaust('elapsed-deadline');
+      return reconciled ? settled : { ok: false, reasonCode: 'elapsed-deadline' };
+    }
     if (reconciled && this.status === 'blocked') {
       this.status = 'open';
       this.terminalReason = undefined;
     }
     if (terminalWork === undefined) return settled;
     this.exhaust(terminalWork);
-    return { ok: false, reasonCode: terminalWork };
+    return reconciled ? settled : { ok: false, reasonCode: terminalWork };
   }
 
   private settleCounters(internal: InternalReservation, actual: BudgetCounters): QuestionBudgetExecutionResultV1<undefined> {

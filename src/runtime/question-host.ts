@@ -14,7 +14,7 @@ import { budgetRecordDigest, captureQuestionBudget } from '../questions/budget-r
 import { createQuestionIndex } from '../questions/index.ts';
 import { createQuestionInvestigation } from '../questions/graph.ts';
 import { budgetStop, questionStop, repositoryStop } from '../questions/graph-investigation.ts';
-import { prepareQuestionContinuation } from '../questions/graph-continuation.ts';
+import { composeQuestionModelText, prepareQuestionContinuation } from '../questions/graph-continuation.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
 import { safeSessionText } from '../questions/session-projection.ts';
 import { trackRepositoryWork } from '../questions/retrieval-control.ts';
@@ -36,6 +36,7 @@ export interface QuestionHostOptions {
   readonly tier: 'controlled' | 'host';
   readonly embedding?: QuestionEmbeddingPort;
   readonly reranker?: QuestionRerankerPort;
+  readonly onCleanupFailure?: (failure: Readonly<{ repositoryId: string; reasonCode: 'cleanup-unconfirmed'; errors: readonly unknown[] }>) => void;
   readonly artifacts?: Readonly<{
     embedding: Readonly<{ directory: string; digest: string; variant?: LocalQuestionEmbeddingVariant }>;
     reranker: Readonly<{ directory: string; digest: string; variant?: LocalQuestionRerankerVariant; onnxRelativePath?: LocalQuestionRerankerOnnxPath }>;
@@ -62,7 +63,9 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     typeof provider.counter?.countRequest !== 'function' ||
     typeof provider.transport?.send !== 'function' ||
     provider.transport.enforcesOutputTokenCap !== true ||
-    (options.tier === 'host' && (provider.transport.kind !== 'host' || provider.counter.kind === 'controlled'))
+    provider.transport.kind !== options.tier ||
+    (options.tier === 'host' && provider.counter.kind === 'controlled') ||
+    (options.onCleanupFailure !== undefined && typeof options.onCleanupFailure !== 'function')
   )
     throw new TypeError('QUESTION_HOST_CONFIG_INVALID');
   const refreshProfile = refresh.value;
@@ -100,6 +103,8 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     )
       throw new TypeError('QUESTION_HOST_MODEL_LOCATION_INVALID');
   }
+  if (tier === 'host' && (options.embedding !== undefined || options.reranker !== undefined || !options.artifacts?.embedding || !options.artifacts?.reranker))
+    throw new TypeError('QUESTION_HOST_MODELS_INVALID');
   let embedding = options.embedding,
     reranker = options.reranker,
     ownsEmbedding = false,
@@ -199,7 +204,8 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       return stopped(identity.value, 'invalid-decision');
     if (!safeSessionText(request.question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return stopped(identity.value, 'invalid-decision');
     const continuation = { context: request.context, sourceReferences: request.sourceReferences };
-    if (!prepareQuestionContinuation(continuation, identity.value, profile.value)) return stopped(identity.value, 'context-limit');
+    const prepared = prepareQuestionContinuation(continuation, identity.value, profile.value);
+    if (!prepared || Buffer.byteLength(composeQuestionModelText(request.question, prepared.context)) > QUESTION_MODEL_QUESTION_MAX_BYTES) return stopped(identity.value, 'context-limit');
     const source = await sources.admit(
       { repositoryId: identity.value.binding.repositoryId, identity: identity.value, profile: profile.value, indexProfile: refreshProfile, budget: request.budget },
       control,
@@ -277,7 +283,14 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       return stopped(identity.value, control.signal.aborted ? 'cancelled' : Date.now() >= control.deadlineEpochMs ? 'deadline' : 'unavailable');
     } finally {
       const cleanup = await Promise.allSettled([ownedIndex?.close(), source.source.close()]);
-      if (cleanup.some(row => row.status === 'rejected')) throw new Error('QUESTION_HOST_CLEANUP_UNCONFIRMED');
+      const errors = cleanup.filter((row): row is PromiseRejectedResult => row.status === 'rejected').map(row => row.reason);
+      if (errors.length) {
+        try {
+          options.onCleanupFailure?.(Object.freeze({ repositoryId: identity.value.binding.repositoryId, reasonCode: 'cleanup-unconfirmed', errors: Object.freeze(errors) }));
+        } catch {
+          // Observer errors cannot overwrite a completed run or settled accounting.
+        }
+      }
     }
   }
   const host: QuestionHost = {

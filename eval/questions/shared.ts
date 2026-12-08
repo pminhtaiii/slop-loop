@@ -74,11 +74,12 @@ const behaviorConfiguration = new WeakMap<RegisteredEvaluation, string>();
 const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json;
 const oracle = (value: unknown): string => canonicalDigest('GradingCase', json(value));
 const nativeDigest = (value: unknown): string => questionEvaluationDigest(value);
-function bounded(deadlineMs: number) {
+function bounded(deadlineMs: number, outerSignal?: AbortSignal) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), deadlineMs);
   timeout.unref();
-  return { control: { signal: controller.signal, deadlineEpochMs: Date.now() + deadlineMs }, close: () => clearTimeout(timeout) };
+  const signal = outerSignal ? AbortSignal.any([controller.signal, outerSignal]) : controller.signal;
+  return { control: { signal, deadlineEpochMs: Date.now() + deadlineMs }, close: () => clearTimeout(timeout) };
 }
 function descriptor(datasetId: string, cases: readonly { id: string; payload: Json; attack?: boolean }[]) {
   return {
@@ -194,7 +195,7 @@ export function createQuestionEvaluationRegistrations(options: QuestionSharedEva
         if (!caseDefinition || !pin) throw new TypeError('QUESTION_SHARED_CASE_INVALID');
         if (!behaviorConfig) return unavailable('runtime-prerequisites-unavailable', pin);
         const config = behaviorConfig;
-        const bound = bounded(deadlineMs);
+        const bound = bounded(deadlineMs, context.signal);
         try {
           const result = await runQuestionEvaluation({
             experimentId: context.runId,
@@ -220,6 +221,7 @@ export function createQuestionEvaluationRegistrations(options: QuestionSharedEva
       },
     },
     behaviorPins,
+    behaviorConfig?.bindings.configDigest.slice(7),
   );
   if (behaviorConfig) behaviorConfiguration.set(behavior, behaviorConfig.bindings.configDigest.slice(7));
   const retrieval = Object.fromEntries(
@@ -229,9 +231,9 @@ export function createQuestionEvaluationRegistrations(options: QuestionSharedEva
       const registration = registerDetailedEvaluation(
         descriptor(track, [{ id: track, payload: { track, diagnosticOnly: track === 'uc02-retrieval-benchmark-v2-flight-agent' } }]),
         {
-          async execute() {
+          async execute(_payload, context) {
             if (!execution) return unavailable('retrieval-execution-unavailable', pin);
-            const bound = bounded(deadlineMs);
+            const bound = bounded(deadlineMs, context.signal);
             try {
               const input = await execution.execute(bound.control);
               const inventory = input.inventory as { inventoryId?: string; inventoryDigest?: string };
@@ -300,9 +302,9 @@ export function createQuestionEvaluationRegistrations(options: QuestionSharedEva
   const comparison = registerDetailedEvaluation(
     descriptor('uc02-question-comparison', [{ id: 'profile-comparison', payload: { track: 'profile-comparison' } }]),
     {
-      async execute() {
+      async execute(_payload, context) {
         if (!options.comparison) return unavailable('comparison-execution-unavailable', comparisonPin);
-        const bound = bounded(deadlineMs);
+        const bound = bounded(deadlineMs, context.signal);
         try {
           const input = await options.comparison.execute(bound.control);
           if ((input.selection as { selectionDigest?: string }).selectionDigest !== options.comparison.selectionDigest) throw new TypeError('QUESTION_SHARED_COMPARISON_BINDING_INVALID');

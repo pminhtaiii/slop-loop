@@ -106,7 +106,7 @@ export class QuestionBudgetRecoveryOwner {
     const s = this.state,
       row = s.reservations.get(id),
       digest = budgetRecordDigest({ receipt, elapsedMs });
-    if (!row || !Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || receipt?.kind === 'model-not-dispatched') return { ok: false, reasonCode: 'accounting-unknown' };
+    if (!row || !Number.isSafeInteger(elapsedMs) || elapsedMs < 0) return { ok: false, reasonCode: 'accounting-unknown' };
     if (row.settlementDigest) {
       if (row.settlementDigest !== digest) return { ok: false, reasonCode: 'duplicate-settlement' };
       // An earlier write may have failed after in-memory settlement. An identical retry must persist again.
@@ -119,6 +119,7 @@ export class QuestionBudgetRecoveryOwner {
     if (!result.ok) return result;
     s.consumed.elapsedMs += elapsedMs;
     row.settlementDigest = digest;
+    if (s.consumed.elapsedMs >= s.profile.runtime.maxElapsedMsTask && s.status() === 'open') s.setStatus('exhausted', 'elapsed-deadline');
     if ([...s.reservations.values()].some(value => value.status === 'held') && s.status() === 'open') s.setStatus('blocked', 'accounting-unknown');
     await this.persist();
     return result;

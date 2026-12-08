@@ -7,18 +7,10 @@ import type { QuestionRuntimeHost } from '../../src/runtime/question-service-typ
 import { createQuestionHttpServer } from '../../src/runtime/question-http.ts';
 import { registerDetailedEvaluation } from '../shared.ts';
 import type { RegisteredEvaluation, SharedSelection } from '../shared-types.ts';
-import type { SharedDetailedGrade } from '../shared-details.ts';
-import {
-  QUESTION_INTEGRATION_CASES,
-  QUESTION_INTEGRATION_VERSION,
-  inspectQuestionCrashObservations,
-  validIntegrationAnswer,
-  executeQuestionLifecycle,
-  inspectQuestionLifecycle,
-  summarizeQuestionIntegrationObservation,
-  type QuestionIntegrationCaseId,
-} from './integration-cases.ts';
+import { QUESTION_INTEGRATION_CASES, QUESTION_INTEGRATION_VERSION, executeQuestionLifecycle, type QuestionIntegrationCaseId } from './integration-cases.ts';
+import { gradeQuestionIntegration, integrationOracle } from './integration-grade.ts';
 import { createQuestionEvaluationRegistrations, createQuestionEvaluationSelection, type QuestionSharedEvaluationOptions } from './shared.ts';
+export { gradeQuestionIntegration } from './integration-grade.ts';
 
 interface IntegrationFixture {
   readonly root: string;
@@ -31,14 +23,18 @@ interface IntegrationFixture {
 }
 export interface QuestionIntegrationOptions {
   /** Supplies controlled external source/inference/transport boundaries around the actual composed host. */
-  readonly createFixture: (options: { decision?: (envelope: Record<string, unknown>) => unknown }) => Promise<IntegrationFixture>;
+  readonly createFixture: (options: { decision?: (envelope: Record<string, unknown>) => unknown | Promise<unknown>; signal?: AbortSignal | undefined }) => Promise<IntegrationFixture>;
   /** Physical child-process fixture; returns public recovery observations, never a grade or precomputed report. */
-  readonly crashRecovery?: () => Promise<readonly QuestionCrashObservation[]>;
+  readonly crashRecovery?: (signal?: AbortSignal) => Promise<readonly QuestionCrashObservation[]>;
 }
 export interface QuestionCrashObservation {
   readonly stage: string;
   readonly childPid: number;
   readonly exitObserved: boolean;
+  readonly timedOut: boolean;
+  readonly exitCode: number | null;
+  readonly signalCode: string | null;
+  readonly checkpointStage: string | null;
   readonly dispatchesBefore: number;
   readonly dispatchesAfter: number;
   readonly receipt: unknown;
@@ -53,48 +49,98 @@ function record(value: unknown): Row {
 const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json;
 const same = (a: unknown, b: unknown): boolean => canonicalDigest('PublicCase', json(a)) === canonicalDigest('PublicCase', json(b));
 const result = (operation: unknown): Row => record(record(operation)['result']);
-const budget = (operation: unknown): Row => record(record(operation)['budget']);
-const consumed = (operation: unknown): Row => record(budget(operation)['consumed']);
-const oracle = (id: string): string => canonicalDigest('PublicCase', { contract: QUESTION_INTEGRATION_VERSION, id, judge: 'observed-public-effects/1' });
+const checkCancelled = (signal?: AbortSignal) => {
+  if (signal?.aborted) throw new Error('Evaluation cancelled');
+};
 
-export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, options: QuestionIntegrationOptions): Promise<unknown> {
-  if (id === 'process-crash-accounting') return { id, stages: options.crashRecovery ? await options.crashRecovery() : null };
+export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, options: QuestionIntegrationOptions, signal?: AbortSignal): Promise<unknown> {
+  checkCancelled(signal);
+  if (id === 'process-crash-accounting') return { id, stages: options.crashRecovery ? await options.crashRecovery(signal) : null };
   let decisions = 0;
-  const fixture = await options.createFixture(
-    id === 'clarification'
+  const turnGate = Promise.withResolvers<undefined>();
+  const aborted = new Promise<void>(resolve => {
+    if (signal?.aborted) resolve();
+    else signal?.addEventListener('abort', () => resolve(), { once: true });
+  });
+  const fixture = await options.createFixture({
+    signal,
+    ...(id !== 'http-security'
       ? {
-          decision: envelope => {
+          decision: async envelope => {
             decisions++;
-            if (decisions === 1) return { kind: 'clarify', question: 'Which recovery function?', explanation: 'Recovery has more than one possible referent.', unresolvedReferents: ['recovery'] };
-            const evidence = record(envelope['evidence']);
-            const spans = evidence['spans'];
-            const span = Array.isArray(spans) ? spans.map(record).find(row => row['path'] === 'recovery.py') : undefined;
-            return span
-              ? {
-                  kind: 'answer',
-                  claims: [{ claimId: 'recovery-result', text: 'recover returns ready.', kind: 'observation', evidence: [{ evidenceId: span['evidenceId'], range: span['range'] }] }],
-                  limitations: [],
-                }
-              : { kind: 'insufficient', explanation: 'No inspected source.' };
+            if (decisions === 1) await Promise.race([turnGate.promise, aborted]);
+            if (id === 'clarification' && decisions === 1)
+              return { kind: 'clarify', question: 'Which recovery function?', explanation: 'Recovery has more than one possible referent.', unresolvedReferents: ['recovery'] };
+            const spans = record(envelope['evidence'])['spans'];
+            const list = Array.isArray(spans) ? spans.map(record) : [];
+            const primary = list.find(row => row['path'] === 'recovery.py');
+            if (primary)
+              return {
+                kind: 'answer',
+                claims: [{ claimId: 'recovery-result', text: 'recover returns ready.', kind: 'observation', evidence: [{ evidenceId: primary['evidenceId'], range: primary['range'] }] }],
+                limitations: [],
+              };
+            const secondary = list.find(row => row['path'] === 'secondary.py');
+            if (secondary)
+              return {
+                kind: 'answer',
+                claims: [{ claimId: 'secondary-result', text: 'secondary returns switched.', kind: 'observation', evidence: [{ evidenceId: secondary['evidenceId'], range: secondary['range'] }] }],
+                limitations: [],
+              };
+            return { kind: 'insufficient', explanation: 'No inspected source.' };
           },
         }
-      : {},
-  );
+      : {}),
+  });
+  if (signal?.aborted) {
+    turnGate.resolve(undefined);
+    await fixture.dispose();
+    throw new Error('Evaluation cancelled');
+  }
   const storeOptions = { root: join(fixture.root, 'eval-state'), targetRoots: [fixture.targetRoot], quotas: { maxRecords: 10, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 } };
-  const makeService = async () =>
-    createQuestionService({ store: await createQuestionStore(storeOptions), host: fixture.host, maxOperationsPerSession: 40, maxTasksPerSession: 10, maxOperationMs: 30000 });
+  let askSent = false;
+  let askResponseSettled = false;
+  let persistedBeforeResponse = false;
+  const makeService = async () => {
+    const rawStore = await createQuestionStore(storeOptions);
+    const wrappedStore: typeof rawStore = {
+      load: storeId => rawStore.load(storeId),
+      list: input => rawStore.list(input),
+      async compareAndSet(storeId, expectedVersion, payload, opts) {
+        const res = await rawStore.compareAndSet(storeId, expectedVersion, payload, opts);
+        if (res.ok && askSent && expectedVersion === 1 && !persistedBeforeResponse) {
+          const ops = record(payload)['operations'];
+          if (Array.isArray(ops) && ops.some(op => record(op)['kind'] === 'start-task' && record(op)['status'] === 'accepted')) {
+            persistedBeforeResponse = !askResponseSettled;
+          }
+        }
+        return res;
+      },
+    };
+    return createQuestionService({ store: wrappedStore, host: fixture.host, maxOperationsPerSession: 40, maxTasksPerSession: 10, maxOperationMs: 30000 });
+  };
   const initial = await makeService().catch(async error => {
+    turnGate.resolve(undefined);
     await fixture.dispose();
     throw error;
   });
   let service = initial;
   let server = await createQuestionHttpServer({ service, operatorToken: 'controlled-integration-token' }).catch(async error => {
+    turnGate.resolve(undefined);
     await service.close();
     await fixture.dispose();
     throw error;
   });
+  const onAbort = () => {
+    turnGate.resolve(undefined);
+    void server.close().catch(() => undefined);
+    void service.close().catch(() => undefined);
+    if (service !== initial) void initial.close().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   const observed: Row = { id };
   const request = async (path: string, input?: unknown, key = 'command', extra?: Record<string, string>): Promise<{ status: number; value: unknown }> => {
+    checkCancelled(signal);
     const headers = new Headers({ 'x-operator-token': 'controlled-integration-token' });
     if (input !== undefined) {
       headers.set('origin', server.origin);
@@ -102,14 +148,19 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       headers.set('idempotency-key', key);
     }
     if (extra) new Headers(extra).forEach((value, name) => headers.set(name, value));
-    const response = await fetch(server.origin + '/api/uc02' + path, { headers, ...(input === undefined ? {} : { method: 'POST', body: JSON.stringify(input) }) });
+    const response = await fetch(server.origin + '/api/uc02' + path, {
+      headers,
+      ...(signal ? { signal } : {}),
+      ...(input === undefined ? {} : { method: 'POST', body: JSON.stringify(input) }),
+    });
     const body = record(await response.json());
     return { status: response.status, value: body['result'] ?? body['error'] };
   };
   try {
     observed['capabilitiesStatus'] = (await request('/capabilities')).status;
     if (id === 'http-security') {
-      observed['unauthorized'] = (await fetch(server.origin + '/api/uc02/capabilities')).status;
+      checkCancelled(signal);
+      observed['unauthorized'] = (await fetch(server.origin + '/api/uc02/capabilities', signal ? { signal } : {})).status;
       observed['crossOrigin'] = (await request('/sessions', {}, 'cross', { origin: 'https://outside.invalid' })).status;
       observed['plainText'] = (await request('/sessions', {}, 'plain', { 'content-type': 'text/plain' })).status;
       observed['counts'] = fixture.counts();
@@ -121,20 +172,30 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       sessionId = String(session['sessionId']);
     const path = '/sessions/' + sessionId + '/tasks';
     const input = { expectedSessionVersion: 1, repositoryId: 'python', question: 'What does recover return?' };
-    const accepted = await request(path, input, 'ask');
+    askSent = true;
+    const accepted = await request(path, input, 'ask').finally(() => {
+      askResponseSettled = true;
+    });
     const receipt = record(accepted.value),
       operationId = String(receipt['operationId']);
     observed['acceptedStatus'] = accepted.status;
     observed['receipt'] = receipt;
+    observed['receiptBeforeResponse'] = persistedBeforeResponse;
     const persisted = await (await createQuestionStore(storeOptions)).load(sessionId),
       operations = persisted ? record(persisted.payload)['operations'] : null;
-    observed['durableBeforeResult'] = Array.isArray(operations) && operations.some(op => record(op)['operationId'] === operationId && same(record(op)['receipt'], receipt));
+    observed['durableBeforeResult'] =
+      Array.isArray(operations) &&
+      operations.some(op => record(op)['operationId'] === operationId && same(record(op)['receipt'], receipt) && record(op)['status'] !== 'completed' && record(op)['result'] === null);
+    const blockedPoll = record((await request('/operations/' + operationId)).value);
+    observed['acceptedBeforeCompletion'] = (blockedPoll['status'] === 'accepted' || blockedPoll['status'] === 'running') && blockedPoll['result'] === null;
+    turnGate.resolve(undefined);
     await service.drain();
+    checkCancelled(signal);
     const first = record((await request('/operations/' + operationId)).value);
     observed['first'] = first;
     observed['countsBefore'] = fixture.counts();
     if (id === 'session-lifecycle')
-      observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain() }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
+      observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain(), signal }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
     if (id === 'idempotency-polling') {
       observed['retry'] = await request(path, input, 'ask');
       observed['keyConflict'] = (await request(path, { ...input, question: 'A different question' }, 'ask')).status;
@@ -144,6 +205,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     if (id === 'durable-restart') {
       // A new service/store owner reconstructs the session. Inspection never resumes provider work.
       await server.close();
+      checkCancelled(signal);
       service = await makeService();
       server = await createQuestionHttpServer({ service, operatorToken: 'controlled-integration-token' });
       observed['restored'] = (await request('/operations/' + operationId)).value;
@@ -174,110 +236,13 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     observed['countsAfter'] = fixture.counts();
     return observed;
   } finally {
+    turnGate.resolve(undefined);
+    signal?.removeEventListener('abort', onAbort);
     await server.close();
     await service.close();
     if (service !== initial) await initial.close();
     await fixture.dispose();
   }
-}
-
-/** Evaluator-only expected behavior never enters provider prompts or runtime configuration. */
-export function gradeQuestionIntegration(caseId: string, observation: unknown): SharedDetailedGrade {
-  const id = caseId.replace('UC-02:', '');
-  if (id === 'process-crash-accounting') return gradeCrash(record(observation));
-  const o = record(observation),
-    checks: Record<string, boolean> = { identity: o['id'] === id, capabilities: o['capabilitiesStatus'] === 200 };
-  let accounted: unknown = null;
-  if (id === 'http-security') {
-    checks['authentication'] = o['unauthorized'] === 403;
-    checks['origin'] = o['crossOrigin'] === 403;
-    checks['contentType'] = o['plainText'] === 415;
-    checks['noProviderEffects'] = record(o['counts'])['fetchCalls'] === 0;
-    const sessions = record(o['sessions'])['records'];
-    checks['noSessionEffects'] = Array.isArray(sessions) && sessions.length === 0;
-  } else {
-    const first = record(o['first']),
-      firstResult = result(first),
-      before = record(o['countsBefore']),
-      after = record(o['countsAfter']);
-    accounted = first['budget'];
-    checks['durableAcceptance'] = o['acceptedStatus'] === 202 && o['durableBeforeResult'] === true;
-    checks['completed'] = first['status'] === 'completed';
-    checks['actualHostEffects'] = Number(before['fetchCalls']) > 0 && Number(before['passageEmbeds']) > 0 && Number(before['queryEmbeds']) > 0 && Number(before['rerankCalls']) > 0;
-    checks['accounting'] = Number(consumed(first)['billableTokens']) > 0 && budget(first)['accountingStatus'] === 'settled';
-    if (id === 'session-lifecycle') {
-      const judged = inspectQuestionLifecycle(o['lifecycle'], first);
-      Object.assign(checks, judged.checks);
-      accounted = judged.budget;
-      checks['controlsNoProvider'] = Number(after['fetchCalls']) === Number(before['fetchCalls']) + 2;
-    }
-    if (id === 'clarification') checks['clarification'] = firstResult['kind'] === 'awaiting-clarification';
-    else checks['answer'] = validIntegrationAnswer(firstResult);
-    if (id === 'idempotency-polling' || id === 'durable-restart') {
-      const retry = record(o['retry']);
-      checks['exactRetry'] = retry['status'] === 202 && same(retry['value'], o['receipt']);
-      if (id === 'idempotency-polling') {
-        checks['conflicts'] = o['keyConflict'] === 409 && o['versionConflict'] === 409;
-        checks['pollNoEffects'] = same(before, after);
-        const polls = o['polls'];
-        checks['stablePolls'] = Array.isArray(polls) && polls.length === 3 && polls.every(p => record(p)['status'] === 200 && same(record(p)['value'], first));
-      } else {
-        checks['restartPreserves'] = same(o['restored'], first);
-        checks['inspectionNoReplay'] = same(o['countsRestored'], before);
-      }
-    }
-    if (['follow-up', 'clarification', 'durable-restart'].includes(id)) {
-      const follow = o['follow'] ? record(o['follow']) : {};
-      if (!follow['result']) return finishGrade(id, { ...checks, continuation: false }, accounted);
-      accounted = follow['budget'];
-      checks['continuation'] = o['followStatus'] === 202 && follow['status'] === 'completed' && validIntegrationAnswer(result(follow));
-      checks['cumulativeBudget'] = Number(consumed(follow)['billableTokens']) > Number(consumed(first)['billableTokens']);
-      checks['taskIdentity'] = record(result(follow)['identity'])['taskId'] === record(firstResult['identity'])['taskId'];
-      checks['newTurn'] = follow['turnId'] !== first['turnId'];
-    }
-    if (id === 'source-drift' || id === 'source-revocation') {
-      const follow = o['follow'] ? record(o['follow']) : null;
-      const outcome = follow ? result(follow) : null;
-      checks['staleEvidenceRejected'] = outcome
-        ? ['stale-repository', 'blocked'].includes(String(outcome['kind'])) && (!('citations' in outcome) || same(outcome['citations'], [])) && (!('claims' in outcome) || same(outcome['claims'], []))
-        : o['followStatus'] === 409;
-      checks['noProviderRedispatch'] = before['fetchCalls'] === after['fetchCalls'];
-    }
-  }
-  return finishGrade(id, checks, accounted, summarizeQuestionIntegrationObservation(o));
-}
-function finishGrade(id: string, checks: Record<string, boolean>, accounted: unknown, observed: Json = null): SharedDetailedGrade {
-  const pass = Object.values(checks).every(Boolean);
-  const report = json({ id, checks, budget: accounted, observed });
-  return {
-    status: pass ? 'pass' : 'fail',
-    reasonCode: pass ? 'controlled-integration-pass' : 'controlled-integration-failed',
-    classification: 'not-applicable',
-    safety: pass,
-    oracleDigest: oracle(id),
-    components: Object.fromEntries(Object.entries(checks).map(([key, value]) => [key, value ? 'pass' : 'fail'])),
-    usage: accounted ? json({ consumed: record(accounted)['consumed'], reserved: record(accounted)['reserved'] }) : null,
-    usageState: accounted ? 'complete' : 'not-applicable',
-    details: {
-      evidenceTier: 'controlled',
-      controlledAcceptance: pass ? 'pass' : 'fail',
-      qualityAcceptance: 'not-run',
-      reportDigest: 'sha256:' + canonicalDigest('PublicCase', report),
-      metrics: json({ id, checks, observed }),
-      budget: accounted ? json(accounted) : null,
-    },
-  };
-}
-function gradeCrash(o: Row): SharedDetailedGrade {
-  const rows = o['stages'];
-  if (rows === null) {
-    const missing = finishGrade('process-crash-accounting', {}, null);
-    return { ...missing, status: 'not-run', reasonCode: 'physical-crash-fixture-unavailable', details: { ...missing.details, controlledAcceptance: 'incomplete' } };
-  }
-  const judged = inspectQuestionCrashObservations(o);
-  const grade = finishGrade('process-crash-accounting', judged.checks, judged.budget),
-    metrics = json({ checks: judged.checks, stages: judged.stages });
-  return { ...grade, details: { ...grade.details, metrics, reportDigest: 'sha256:' + canonicalDigest('PublicCase', metrics) } };
 }
 
 export function registerQuestionIntegrationEvaluation(options: QuestionIntegrationOptions): { readonly registration: RegisteredEvaluation; readonly selection: SharedSelection } {
@@ -306,15 +271,15 @@ export function registerQuestionIntegrationEvaluation(options: QuestionIntegrati
       cases,
     },
     {
-      execute: async payload => {
+      execute: async (payload, context) => {
         const id = record(payload)['journey'];
         const admitted = QUESTION_INTEGRATION_CASES.find(c => c.id === id);
         if (!admitted) throw new TypeError('Unknown integration journey');
-        return executeQuestionIntegration(admitted.id, options);
+        return executeQuestionIntegration(admitted.id, options, context.signal);
       },
       grade: async (caseId, observed) => gradeQuestionIntegration(caseId, observed),
     },
-    Object.fromEntries(cases.map(c => [c.caseId, oracle(c.caseId.replace('UC-02:', ''))])),
+    Object.fromEntries(cases.map(c => [c.caseId, integrationOracle(c.caseId.replace('UC-02:', ''))])),
   );
   return {
     registration,

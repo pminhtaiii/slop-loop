@@ -2,10 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import type { QuestionBudgetProfileV1, RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
 import { selectQuestionProductProfile } from '../questions/config.ts';
+import { captureQuestionSession, prepareQuestionSessionTask, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
+import type { QuestionSession } from '../questions/session-types.ts';
+import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { safeSessionText, copySessionConstraints } from '../questions/session-projection.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
 import { serviceRecord, serviceId, versionValid, type StoredQuestionSession } from './question-service-state.ts';
-import type { QuestionCommand, QuestionRuntimeHost } from './question-service-types.ts';
+import type { QuestionCommand, QuestionRuntimeHost, QuestionServiceResult } from './question-service-types.ts';
 
 export interface QuestionCommandAdmission {
   readonly input: Readonly<Record<string, unknown>>;
@@ -55,4 +58,41 @@ export function admitQuestionCommand(
   if (['continue-task', 'rebind'].includes(command.kind) && !(input['expectedTurnId'] === null || typeof input['expectedTurnId'] === 'string')) return undefined;
   if (input['clarificationId'] !== undefined && typeof input['clarificationId'] !== 'string') return undefined;
   return { input: structuredClone(input), taskId: command.taskId ?? record.core.task?.id ?? null };
+}
+
+/** Estimates worst-case durable write headroom required before dispatching an accepted operation. */
+export function estimateOperationStorageBytes(kind: QuestionCommand['kind'], admission: QuestionCommandAdmission, record: StoredQuestionSession): number {
+  if (kind === 'cancel' || kind === 'close') return 4096;
+  const profile = admission.selected?.profile ?? record.core.task?.profile;
+  if (!profile) return 4096;
+  if (kind === 'compact') return profile.runtime.maxConversationBytes + 8192;
+  const ledger = record.core.task?.budget;
+  const remainingToolCalls = kind === 'switch-repository' || !ledger ? profile.runtime.maxToolCalls : Math.max(0, profile.runtime.maxToolCalls - ledger.consumed.toolCalls);
+  const remainingModelCalls = kind === 'switch-repository' || !ledger ? profile.runtime.maxModelCalls : Math.max(0, profile.runtime.maxModelCalls - ledger.consumed.modelCalls);
+  return 3 * profile.runtime.maxFinalBytes + 2 * profile.runtime.maxConversationBytes + (remainingToolCalls + remainingModelCalls) * 1200 + (kind === 'switch-repository' ? 16384 : 4096);
+}
+
+export function prepareStartTaskCore(
+  command: QuestionCommand,
+  admission: QuestionCommandAdmission,
+  session: QuestionSession,
+  control: QuestionRepositoryOperationControl,
+): QuestionSessionCheckpoint | Extract<QuestionServiceResult, { ok: false }> | undefined {
+  if (command.kind !== 'start-task') return undefined;
+  const selected = admission.selected;
+  if (!selected) return { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' };
+  const prepared = prepareQuestionSessionTask(
+    session,
+    {
+      taskId: admission.taskId,
+      question: admission.input['question'],
+      constraints: admission.input['constraints'] ?? [],
+      binding: selected.binding,
+      profile: selected.profile,
+      configDigest: selected.configDigest,
+    },
+    control,
+  );
+  if (prepared.status !== 'prepared') return { ok: false, status: 'conflict', reasonCode: prepared.reasonCode };
+  return captureQuestionSession(session) ?? { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' };
 }

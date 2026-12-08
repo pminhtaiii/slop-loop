@@ -10,8 +10,8 @@ export interface QuestionAccountingReconciliation {
   readonly sessionId: string;
   readonly operationId: string;
   readonly taskId: string;
-  readonly runId: string;
-  readonly turnId: string;
+  readonly runId: string | null;
+  readonly turnId: string | null;
   readonly reservationId: string;
   readonly providerId: string;
   readonly modelId: string;
@@ -40,8 +40,9 @@ export async function reconcileQuestionServiceAccounting(
       !op ||
       !checkpoint ||
       op.taskId !== task.taskId ||
-      op.runId !== request.runId ||
-      op.turnId !== request.turnId ||
+      (op.kind === 'compact'
+        ? op.runId !== null || op.turnId !== null || request.runId !== null || request.turnId !== null
+        : typeof request.runId !== 'string' || typeof request.turnId !== 'string' || op.runId !== request.runId || op.turnId !== request.turnId) ||
       !op.reservationIds.includes(request.reservationId) ||
       request.providerId !== host.providerId ||
       request.modelId !== host.modelId ||
@@ -52,7 +53,15 @@ export async function reconcileQuestionServiceAccounting(
       checkpoint.budget.pricingDigest !== request.pricingDigest
     )
       return refuse('ACCOUNTING_BINDING_MISMATCH');
-    if ((op.status === 'accepted' || op.status === 'running') && isProcessAlive(op.ownerPid)) return refuse('OPERATION_ACTIVE');
+    if (record.operations.some(row => row.taskId === task.taskId && (row.status === 'accepted' || row.status === 'running') && isProcessAlive(row.ownerPid))) return refuse('OPERATION_ACTIVE');
+    if (!Number.isSafeInteger(request.elapsedMs) || request.elapsedMs < 0) return refuse('accounting-unknown');
+    const target = checkpoint.budget.reservations.find(row => row.id === request.reservationId);
+    if (target?.settlementDigest) {
+      const digest = budgetRecordDigest({ receipt: request.receipt, elapsedMs: request.elapsedMs });
+      if (target.settlementDigest !== digest) return refuse('duplicate-settlement');
+      const pending = checkpoint.budget.reservations.some(row => ['running', 'reserved', 'held'].includes(row.status));
+      return { ok: true, value: { operationId: op.operationId, reservationId: request.reservationId, accountingStatus: pending ? 'pending' : 'settled' } };
+    }
     const ledger = createQuestionBudgetLedger(checkpoint.profile, { pricing: host.pricing, durability: { restore: checkpoint.budget, persist: async () => undefined } });
     if (!ledger.ok) return refuse('ACCOUNTING_STATE_UNAVAILABLE');
     const settled = await reconcileQuestionBudget(ledger.value, request.reservationId, request.receipt, request.elapsedMs);
@@ -63,8 +72,14 @@ export async function reconcileQuestionServiceAccounting(
     task.checkpoint = { ...checkpoint, budget, ownerBlocked: pending ? checkpoint.ownerBlocked : false };
     if (record.core.task?.id === task.taskId) record.core = { ...record.core, task: task.checkpoint };
     if (!pending && ['accepted', 'running', 'accounting-pending'].includes(op.status)) {
-      op.status = 'interrupted';
-      op.reasonCode = 'runtime-interrupted';
+      if (task.checkpoint.result && op.runId !== null && op.turnId !== null && op.runId === task.checkpoint.result.identity.runId && op.turnId === task.checkpoint.turnId) {
+        op.status = 'completed';
+        op.reasonCode = null;
+        op.result = structuredClone(task.checkpoint.result);
+      } else {
+        op.status = 'interrupted';
+        op.reasonCode = 'runtime-interrupted';
+      }
     }
     const committed = await store.compareAndSet(record.sessionId, saved.version, record);
     return committed.ok ? { ok: true, value: { operationId: op.operationId, reservationId: request.reservationId, accountingStatus: pending ? 'pending' : 'settled' } } : refuse(committed.reasonCode);

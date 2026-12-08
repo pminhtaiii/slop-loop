@@ -410,3 +410,50 @@ for (const normalizedPath of ['/api/ignored/../uc02/sessions', '/api/ignored/%2e
       await fixture.dispose();
     }
   });
+
+test('merger: service omits raw op.input, returns null budget for queued switches, keeps non-completed op examinedBinding, and rejects malformed core checkpoints', async () => {
+  const fixture = await createControlledQuestionHostFixture();
+  const storeOptions = { root: join(fixture.root, 'sessions'), targetRoots: [fixture.targetRoot], quotas: { maxRecords: 10, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 } };
+  const rawStore = await createQuestionStore(storeOptions);
+  const service = createQuestionService({ host: fixture.host, store: rawStore, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 30000 });
+  try {
+    const sessionId = String(value(await service.command({ kind: 'create-session', idempotencyKey: 'm-s', input: {} }))['sessionId']);
+    const ask = value(await service.command({ kind: 'start-task', sessionId, idempotencyKey: 'm-ask', input: { expectedSessionVersion: 1, repositoryId: 'python', question: 'Explain recover' } }));
+    await service.drain();
+    const stored = await rawStore.load(sessionId);
+    assert.ok(stored);
+    const storedPayload = stored.payload as StoredQuestionSession;
+    const rawOp = storedPayload.operations[0] as unknown as Record<string, unknown>;
+    assert.equal('input' in rawOp, false);
+
+    // Queued switch-repository without checkpoint must report budget: null before it starts.
+    const sw = value(
+      await service.command({
+        kind: 'switch-repository',
+        sessionId,
+        idempotencyKey: 'm-sw',
+        input: { expectedSessionVersion: storedPayload.version, repositoryId: 'python-secondary', question: 'Explain secondary' },
+      }),
+    );
+    const queuedSwitch = value(await service.operation(String(sw['operationId'])));
+    assert.equal(queuedSwitch['budget'], null);
+    assert.equal(queuedSwitch['examinedBinding'], null);
+    await service.drain();
+    assert.ok(ask['operationId']);
+
+    // Malformed core.closed ('false' string) must fail stored session validation.
+    const badStoreDir = join(fixture.root, 'bad-sessions');
+    const badStore = await createQuestionStore({ root: badStoreDir, targetRoots: [fixture.targetRoot], quotas: { maxRecords: 10, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 } });
+    const latest = await rawStore.load(sessionId);
+    assert.ok(latest);
+    const corrupted = structuredClone(latest.payload) as Record<string, unknown>;
+    (corrupted['core'] as Record<string, unknown>)['closed'] = 'false';
+    await badStore.compareAndSet(sessionId, 0, corrupted);
+    const badService = createQuestionService({ host: fixture.host, store: badStore, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 30000 });
+    assert.deepEqual(await badService.session(sessionId), { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' });
+    await badService.close();
+  } finally {
+    await service.close();
+    await fixture.dispose();
+  }
+});

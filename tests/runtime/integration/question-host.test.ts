@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createControlledQuestionHostFixture } from '../support/questions/host-fixture.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
+import { createQuestionProvider } from '../../../src/runtime/question-provider.ts';
 import { createQuestionHost } from '../../../src/runtime/question-host.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
 
@@ -117,6 +118,57 @@ test('invalid host/task admission and a closed host start no provider or embeddi
     assert.equal(f.counts().fetchCalls, 0);
     assert.equal(f.counts().passageEmbeds, 0);
     assert.equal(f.counts().released, 1);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test('composed host answers >256-byte questions, stops oversized follow-ups before admission, preserves answers on cleanup failure, sizes scans from remaining allowance, and enforces tier pins', async () => {
+  const longQuestion = 'Explain recover ' + 'context '.repeat(45);
+  assert.ok(Buffer.byteLength(longQuestion) > 256);
+  const cleanupFailures: string[] = [];
+  const f = await createControlledQuestionHostFixture({
+    chargeBinding: true,
+    onClose: async () => {
+      throw new Error('cleanup timeout');
+    },
+    onCleanupFailure: failure => cleanupFailures.push(failure.reasonCode),
+  });
+  try {
+    const req = requestFor(f);
+    const longOutcome = await f.host.run({ ...req, question: longQuestion }, control());
+    assert.equal(longOutcome.result.kind, 'answered', JSON.stringify(longOutcome.result));
+    assert.deepEqual(cleanupFailures, ['cleanup-unconfirmed']);
+    assert.equal(req.budget.snapshot().status, 'open');
+
+    const oversizedReq = requestFor(f, 'run-oversized');
+    const oversized = await f.host.run(
+      {
+        ...oversizedReq,
+        question: 'q'.repeat(55_000),
+        context: { taskId: 'task', binding: f.binding, intent: 'i'.repeat(15_000), constraints: [], pendingClarification: null, conversation: [] },
+      },
+      control(),
+    );
+    assert.equal(oversized.result.kind, 'blocked');
+    if (oversized.result.kind === 'blocked') assert.equal(oversized.result.reasonCode, 'context-limit');
+    assert.equal(oversizedReq.budget.snapshot().consumed.snapshotAdmissions, 0);
+    assert.equal(f.counts().fetchCalls, 1);
+
+    const hostProvider = createQuestionProvider({
+      mode: 'host',
+      endpoint: 'https://host.invalid/v1/messages',
+      apiKey: 'host-provider-key',
+      providerId: 'host-provider',
+      modelId: 'host-model',
+      pricing: { inputMicrosPerMillionTokens: 100, outputMicrosPerMillionTokens: 200 },
+      maxResponseBytes: 16384,
+      counter: { kind: 'exact-provider', providerId: 'host-provider', modelId: 'host-model', countWireRequest: () => 100 },
+      fetch: async () => Response.json({}),
+    });
+    assert.ok(hostProvider.ok);
+    await assert.rejects(createQuestionHost({ ...f.hostOptions, provider: hostProvider.value }), /QUESTION_HOST_CONFIG_INVALID/u);
+    await assert.rejects(createQuestionHost({ ...f.hostOptions, tier: 'host', provider: hostProvider.value }), /QUESTION_HOST_MODELS_INVALID/u);
   } finally {
     await f.dispose();
   }

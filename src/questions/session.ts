@@ -10,8 +10,8 @@ import { captureQuestionSessionState, restoreQuestionSessionState, registerQuest
 import { sameBinding } from './retrieval-admission.ts';
 import { withRetrievalControl } from './retrieval-control.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
-import { createQuestionSessionControls } from './session-controls.ts';
-import type { OpenQuestionSessionOptions, QuestionSession, QuestionSessionCreation, QuestionSessionRefusal, QuestionSessionTurn } from './session-types.ts';
+import { captureSessionControl, createQuestionSessionControls, onlySessionKeys, sessionRefused as refused } from './session-controls.ts';
+import type { OpenQuestionSessionOptions, QuestionSession, QuestionSessionCreation, QuestionSessionTurn } from './session-types.ts';
 export type {
   OpenQuestionSessionOptions,
   QuestionSession,
@@ -26,8 +26,6 @@ interface PreparedTask {
   readonly task: Task;
   readonly control: QuestionRepositoryOperationControl;
 }
-const refused = (reasonCode: QuestionSessionRefusal): Extract<QuestionSessionTurn, { status: 'refused' }> => Object.freeze({ status: 'refused', reasonCode });
-const onlyKeys = (input: Record<string, unknown>, allowed: readonly string[]) => Object.keys(input).every(key => allowed.includes(key));
 
 /** Creates a fresh process-local capability. No serialized session, summary or result can reopen it. */
 export function openSession(options: OpenQuestionSessionOptions): QuestionSessionCreation {
@@ -85,12 +83,6 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
   function gate() {
     return isClosed() ? refused('closed') : busy || switching || preparing ? refused('busy') : undefined;
   }
-  function captureControl(control: QuestionRepositoryOperationControl): QuestionRepositoryOperationControl | undefined {
-    const { signal, deadlineEpochMs, work } = control ?? {};
-    return signal instanceof AbortSignal && Number.isFinite(deadlineEpochMs) && !signal.aborted && Date.now() < deadlineEpochMs
-      ? Object.freeze({ signal, deadlineEpochMs, ...(work ? { work } : {}) })
-      : undefined;
-  }
   async function execute(task: Task, question: string, control: QuestionRepositoryOperationControl): Promise<QuestionSessionTurn> {
     busy = true;
     const current = new AbortController();
@@ -125,10 +117,28 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       task.sourceReferences = [];
       return Object.freeze({ status: 'completed', turnId, result, retrieval: null });
     };
+    let persistFailed = false;
+    const save = async () => {
+      try {
+        await persist();
+      } catch (error) {
+        persistFailed = true;
+        throw error;
+      }
+    };
+    const finishStop = async (turn: QuestionSessionTurn): Promise<QuestionSessionTurn> => {
+      if (turn.status === 'refused') return turn;
+      if (durability) await save();
+      return isClosed() ? refused('closed') : turn;
+    };
     try {
-      if (durability) await persist();
-      const before = stop();
-      if (before) return before;
+      const early = stop();
+      if (early) return await finishStop(early);
+      if (durability) {
+        await save();
+        const before = stop();
+        if (before) return await finishStop(before);
+      }
       const run = await withRetrievalControl<Awaited<ReturnType<typeof runner>> | null>(
         Object.freeze({ ...control, deadlineEpochMs, signal: current.signal }),
         bounded =>
@@ -143,7 +153,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
         },
       );
       const after = stop();
-      if (after) return after;
+      if (after) return await finishStop(after);
       if (!run) return refused('accounting-pending');
       const checked = validateQuestionResult(run.result);
       const result: QuestionResultV1 = current.signal.aborted
@@ -156,20 +166,31 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       const pending = result.kind === 'awaiting-clarification' ? result.clarification.question : null;
       const projected = projectQuestionSession({ ...task.projection, pendingClarification: pending }, task.profile.runtime.maxConversationBytes);
       if (!projected) {
+        const blocked: QuestionResultV1 = Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: result.usage, kind: 'blocked', reasonCode: 'context-limit' });
         task.contextBlocked = true;
-        return Object.freeze({
-          status: 'completed',
-          turnId,
-          result: Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: result.usage, kind: 'blocked', reasonCode: 'context-limit' }),
-          retrieval: null,
-        });
+        task.result = blocked;
+        if (durability) await save();
+        const late = stop();
+        return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, result: blocked, retrieval: null });
       }
       task.projection = projected;
-      if (durability) await persist();
-      return stop() ?? Object.freeze({ status: 'completed', turnId, result, retrieval: run.retrieval });
+      if (durability) await save();
+      const late = stop();
+      return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, result, retrieval: run.retrieval });
     } catch {
-      const stopped = stop();
-      if (stopped) return stopped;
+      if (isClosed()) return refused('closed');
+      if (!persistFailed) {
+        const stopped = stop();
+        if (stopped) {
+          if (stopped.status === 'refused' || !durability) return stopped;
+          try {
+            await save();
+            return isClosed() ? refused('closed') : stopped;
+          } catch {
+            // Fall through to mark ownerBlocked when terminal checkpoint fails.
+          }
+        }
+      }
       task.ownerBlocked = true;
       task.budget.cancel();
       return refused('accounting-pending');
@@ -180,9 +201,9 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     }
   }
   function prepareTask(input: unknown, control: QuestionRepositoryOperationControl): PreparedTask | Extract<QuestionSessionTurn, { status: 'refused' }> {
-    if (!isRecord(input) || !onlyKeys(input, ['taskId', 'question', 'constraints', 'binding', 'configDigest', 'profile'])) return refused('invalid-request');
+    if (!isRecord(input) || !onlySessionKeys(input, ['taskId', 'question', 'constraints', 'binding', 'configDigest', 'profile'])) return refused('invalid-request');
     const { taskId, question, constraints: suppliedConstraints, binding: suppliedBinding, configDigest, profile: suppliedProfile } = input;
-    const capturedControl = captureControl(control);
+    const capturedControl = captureSessionControl(control);
     if (!capturedControl || validateId(taskId, 'taskId') || usedTasks.has(taskId as string) || validateDigest(configDigest, 'configDigest')) return refused('invalid-request');
     const profile = validateQuestionBudgetProfile(suppliedProfile);
     const binding = validateRepositoryBinding(isRecord(suppliedBinding) ? { ...suppliedBinding } : suppliedBinding);
@@ -254,7 +275,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       }
       if ('status' in prepared) return prepared;
       if (isClosed()) return refused('closed');
-      if (!captureControl(prepared.control)) return refused('invalid-request');
+      if (!captureSessionControl(prepared.control)) return refused('invalid-request');
       const old = active;
       if (old) {
         controller?.abort();
@@ -274,7 +295,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       }
       if (isClosed()) return refused('closed');
       if (old && accountingPending(old)) return refused('accounting-pending');
-      if (!captureControl(prepared.control)) return refused('invalid-request');
+      if (!captureSessionControl(prepared.control)) return refused('invalid-request');
       return launch(prepared.task, prepared.task.projection.intent, prepared.control);
     } finally {
       switching = false;
@@ -285,9 +306,9 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     if (denial) return denial;
     preparing = true;
     try {
-      if (!active || !isRecord(input) || !onlyKeys(input, ['taskId', 'turnId', 'question', 'clarificationId', 'rebind'])) return refused('invalid-request');
+      if (!active || !isRecord(input) || !onlySessionKeys(input, ['taskId', 'turnId', 'question', 'clarificationId', 'rebind'])) return refused('invalid-request');
       const { taskId, turnId, question, clarificationId, rebind } = input;
-      const capturedControl = captureControl(control);
+      const capturedControl = captureSessionControl(control);
       if (isClosed()) return refused('closed');
       if (!capturedControl) return refused('invalid-request');
       if (taskId !== active.id) return refused(usedTasks.size > 1 && taskId === undefined ? 'clarification-required' : 'task-mismatch');
@@ -299,7 +320,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       if (active.budget.snapshot().status !== 'open') return refused('budget-closed');
       let task = active;
       if (rebind !== undefined) {
-        if (!isRecord(rebind) || !onlyKeys(rebind, ['binding'])) return refused('invalid-request');
+        if (!isRecord(rebind) || !onlySessionKeys(rebind, ['binding'])) return refused('invalid-request');
         const rawBinding = rebind['binding'];
         const binding = validateRepositoryBinding(isRecord(rawBinding) ? { ...rawBinding } : rawBinding);
         if (!binding.ok) return refused('invalid-request');

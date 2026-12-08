@@ -154,7 +154,7 @@
 
 ## Phase 9: Runtime integration prerequisites (2026-12-06 amendment)
 
-These stable new task IDs execute before T017/T018 by dependencies; earlier task IDs/evidence are unchanged. Approval and evidence tiers are in contracts/decisions.md. The initial 2026-12-06 release was source/controlled-only without commit/push/PR/merge and required independent G-PLAN before implementation. The 2026-12-07 user instruction additionally authorizes scoped commit/push after verification/review; PR/merge/live gates remain unchanged.
+These stable new task IDs execute before T017/T018 by dependencies; earlier task IDs/evidence are unchanged. Approval and evidence tiers are in contracts/decisions.md. The initial 2026-12-06 release was source/controlled-only without commit/push/PR/merge and required independent G-PLAN before implementation. The 2026-12-07 instructions authorize scoped commit/push after verification/review and paired Draft PR publication, stopping once both synchronized drafts exist (CI and CodeRabbit follow-up remain with the user); linked-PR completion, protected-branch merge, and live-execution gates remain separate.
 
 **2026-12-07 controlled acceptance**: T027–T035 were accepted through the independent merger and candidate-bound source/fresh emitted checks recorded in [implementation-evidence.md](checklists/implementation-evidence.md). Eleven exact-scope worker factory handoffs passed at the corrected candidate; their mechanical binding does not replace that behavioral verdict. The original 36 cases and native graders retain pending semantic dimensions and three multi-call usage not-run dimensions; all ten product integration cases pass. This is integration acceptance, not live/provider quality or official feature acceptance.
 

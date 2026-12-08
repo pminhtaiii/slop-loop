@@ -141,14 +141,16 @@ export function createIndexRefresh(
           let reused = 0;
           const changed = new Set(sources.filter(source => existing.get(source.file.path) !== source.file.originalByteDigest).map(source => source.file.path));
           for (const row of current.chunks) if (!changed.has(row.metadata.path) && desired.has(row.metadata.path) && reuse) reused++;
+          const maxFiles = Math.min(fileBound, maximum.indexedFiles ?? 0, maximum.scannedFiles ?? 0);
+          const maxChunks = Math.min(limits.maxChunks - reused, chunkBound, maximum.indexedChunks ?? 0);
+          const maxBytes = Math.min(snapshot.admissionLimits.maxBytes, maximum.scannedBytes ?? 0);
           for (const source of sources) {
             if (!changed.has(source.file.path)) continue;
             const before = await guard(snapshot, bounded);
             if (before) return before;
-            if ((work.indexedFiles ?? 0) >= fileBound) return failure('exhausted', 'scan-limit');
-            if (writes + reused >= limits.maxChunks || writes >= chunkBound || (work.scannedBytes ?? 0) + source.maxSourceBytes > snapshot.admissionLimits.maxBytes)
-              return failure('exhausted', 'scan-limit');
-            const built = await buildQuestionChunks({ ...source, maxChunks: Math.min(source.maxChunks, limits.maxChunks - writes - reused, chunkBound - writes) }, options.embedding, {
+            if ((work.indexedFiles ?? 0) >= maxFiles) return failure('exhausted', 'scan-limit');
+            if (writes >= maxChunks || (work.scannedBytes ?? 0) + source.maxSourceBytes > maxBytes) return failure('exhausted', 'scan-limit');
+            const built = await buildQuestionChunks({ ...source, maxChunks: Math.min(source.maxChunks, maxChunks - writes) }, options.embedding, {
               ...bounded,
               work: tracked.meter,
             });

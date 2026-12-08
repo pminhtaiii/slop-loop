@@ -60,6 +60,11 @@ export function copyQuestionSourceReferences(input: unknown, identity: QuestionI
   return Object.freeze(result);
 }
 
+/** Composes the bounded model question text from the carried task goal and current user turn. */
+export function composeQuestionModelText(question: string, context: QuestionSessionProjection | null): string {
+  return context ? 'Original task goal:\n' + context.intent + '\nCurrent user turn:\n' + question : question;
+}
+
 /** Context is user intent, never source evidence. Mandatory fields are not shortened to fit. */
 export function prepareQuestionContinuation(input: unknown, identity: QuestionIdentityV1, profile: QuestionBudgetProfileV1): QuestionContinuation | undefined {
   if (input === undefined) return { context: null, references: [] };

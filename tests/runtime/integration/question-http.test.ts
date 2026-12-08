@@ -83,6 +83,14 @@ test('every approved POST route rejects missing or cross Origin and text/plain b
         const response = await fetch(server.origin + '/api/uc02' + path, { method: 'POST', headers, body: '{}' });
         assert.equal(response.status, 'origin' in headers && headers['origin'] === server.origin ? 415 : 403, path);
       }
+      for (const unauth of [
+        { 'content-type': 'application/json', origin: server.origin, 'idempotency-key': 'request-1' },
+        { 'x-operator-token': 'wrong-token', 'content-type': 'application/json', origin: server.origin, 'idempotency-key': 'request-1' },
+      ]) {
+        const response = await fetch(server.origin + '/api/uc02' + path, { method: 'POST', headers: unauth, body: '{}' });
+        assert.equal(response.status, 403, path);
+        assert.equal(((await response.json()) as { error?: string }).error, 'FORBIDDEN_TOKEN', path);
+      }
     }
     assert.equal(calls, 0);
   } finally {
@@ -145,7 +153,23 @@ test('real durable service HTTP Ask and follow-up use 202 receipts, exact retrie
   };
   try {
     const storeOptions = { root: join(temp, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } };
-    service = createQuestionService({ store: await createQuestionStore(storeOptions), host, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 10000 });
+    const rawStore = await createQuestionStore(storeOptions);
+    const enteredAskWrite = Promise.withResolvers<undefined>();
+    const releaseAskWrite = Promise.withResolvers<undefined>();
+    let holdFirstAsk = true;
+    const store: typeof rawStore = {
+      load: id => rawStore.load(id),
+      list: input => rawStore.list(input),
+      async compareAndSet(id, expectedVersion, payload, opts) {
+        if (holdFirstAsk && expectedVersion === 1) {
+          holdFirstAsk = false;
+          enteredAskWrite.resolve(undefined);
+          await releaseAskWrite.promise;
+        }
+        return rawStore.compareAndSet(id, expectedVersion, payload, opts);
+      },
+    };
+    service = createQuestionService({ store, host, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 10000 });
     server = await createQuestionHttpServer({ service, operatorToken: 'controlled-operator-token' });
     const origin = server.origin,
       headers = { 'x-operator-token': 'controlled-operator-token', origin, 'content-type': 'application/json' };
@@ -155,13 +179,19 @@ test('real durable service HTTP Ask and follow-up use 202 receipts, exact retrie
     const session = await responseValue(created),
       sessionId = String(session['sessionId']);
     const askInput = { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain the flow' };
-    const accepted = await post('/sessions/' + sessionId + '/tasks', 'ask-key', askInput);
+    const pendingAsk = post('/sessions/' + sessionId + '/tasks', 'ask-key', askInput);
+    await enteredAskWrite.promise;
+    const whileHeld = await Promise.race([pendingAsk.then(() => 'responded'), new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 25))]);
+    assert.equal(whileHeld, 'blocked');
+    releaseAskWrite.resolve(undefined);
+    const accepted = await pendingAsk;
     assert.equal(accepted.status, 202);
     const receipt = await responseValue(accepted),
       operationId = String(receipt['operationId']),
       taskId = String(receipt['taskId']);
     const reopened = await createQuestionStore(storeOptions);
-    assert.ok(await reopened.load(sessionId));
+    const persisted = await reopened.load(sessionId);
+    assert.ok(persisted && (persisted.payload as { operations: { operationId: string }[] }).operations.some(op => op.operationId === operationId));
     await service.drain();
     const getOperation = () => fetch(origin + '/api/uc02/operations/' + operationId, { headers });
     const final = await responseValue(await getOperation());

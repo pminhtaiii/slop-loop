@@ -1,5 +1,6 @@
 /** Local control and inspection methods share the session owner's live guards and retained task ledger. */
 import { isRecord } from '../contracts/questions/validation/shared.ts';
+import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { RecoverableQuestionTask } from './session-recovery.ts';
 import type { QuestionSession, QuestionSessionTurn } from './session-types.ts';
 import { projectQuestionSession } from './session-projection.ts';
@@ -16,7 +17,15 @@ interface SessionControlOwner {
   abort(): void;
   readonly persist?: () => Promise<void>;
 }
-const refused = (reasonCode: Refused['reasonCode']): Refused => ({ status: 'refused', reasonCode });
+export const sessionRefused = (reasonCode: Refused['reasonCode']): Refused => Object.freeze({ status: 'refused', reasonCode });
+export const onlySessionKeys = (input: Record<string, unknown>, allowed: readonly string[]): boolean => Object.keys(input).every(key => allowed.includes(key));
+export function captureSessionControl(control: QuestionRepositoryOperationControl): QuestionRepositoryOperationControl | undefined {
+  const { signal, deadlineEpochMs, work } = control ?? {};
+  return signal instanceof AbortSignal && Number.isFinite(deadlineEpochMs) && !signal.aborted && Date.now() < deadlineEpochMs
+    ? Object.freeze({ signal, deadlineEpochMs, ...(work ? { work } : {}) })
+    : undefined;
+}
+const refused = sessionRefused;
 export function createQuestionSessionControls(owner: SessionControlOwner): Pick<QuestionSession, 'compactSession' | 'cancelTask' | 'snapshot'> {
   return {
     async compactSession() {

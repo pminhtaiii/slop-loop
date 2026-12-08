@@ -17,17 +17,32 @@ import type { QuestionCommand, QuestionServiceResult } from '../../../src/runtim
 import { createComposedQuestionEvaluationFixture } from '../support/questions/shared-fixture.ts';
 import { QUESTION_EVALUATION_CASES } from '../../../eval/questions/cases.ts';
 
-async function physicalCrashObservations(): Promise<readonly QuestionCrashObservation[]> {
+async function physicalCrashObservations(signal?: AbortSignal): Promise<readonly QuestionCrashObservation[]> {
   const observations: QuestionCrashObservation[] = [];
   for (const stage of ['accepted', 'reservation', 'dispatch', 'response', 'settlement', 'result', 'completed']) {
+    if (signal?.aborted) throw new Error('Evaluation cancelled');
     const root = await realpath(await mkdtemp(join(tmpdir(), 'question-eval-crash-')));
     try {
       const script = new URL(import.meta.url.endsWith('.ts') ? '../support/questions/recovery-process.ts' : '../support/questions/recovery-process.js', import.meta.url);
-      const child = spawn(process.execPath, [fileURLToPath(script), root, stage], { stdio: 'ignore', windowsHide: true, timeout: 15000, killSignal: 'SIGKILL' });
-      await new Promise<void>((resolve, reject) => {
-        child.once('error', reject);
-        child.once('exit', () => resolve());
-      });
+      const child = spawn(process.execPath, [fileURLToPath(script), root, stage], { stdio: 'ignore', windowsHide: true });
+      let timedOut = false;
+      const watchdog = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, 15000);
+      const onAbort = () => child.kill('SIGKILL');
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('exit', () => resolve());
+        });
+      } finally {
+        clearTimeout(watchdog);
+        signal?.removeEventListener('abort', onAbort);
+      }
+      const checkpointPath = join(root, 'checkpoint.json');
+      const checkpoint = existsSync(checkpointPath) ? (JSON.parse(await readFile(checkpointPath, 'utf8')) as { stage?: string; pid?: number }) : null;
       const saved = JSON.parse(await readFile(join(root, 'receipt.json'), 'utf8')) as { request: QuestionCommand; receipt: unknown; pid: number };
       const count = async () => (existsSync(join(root, 'dispatches.txt')) ? (await readFile(join(root, 'dispatches.txt'), 'utf8')).trim().split('\n').length : 0);
       const before = await count(),
@@ -44,6 +59,10 @@ async function physicalCrashObservations(): Promise<readonly QuestionCrashObserv
           stage,
           childPid: saved.pid,
           exitObserved: child.exitCode !== null || child.signalCode !== null,
+          timedOut,
+          exitCode: child.exitCode,
+          signalCode: child.signalCode,
+          checkpointStage: checkpoint?.stage ?? null,
           dispatchesBefore: before,
           dispatchesAfter: await count(),
           receipt: saved.receipt,
@@ -73,8 +92,8 @@ test('default shared UC02 project selection executes original36 and actual host 
           fixtures++;
           return createControlledQuestionHostFixture({ ...options, onFetch: () => providerCalls++ });
         },
-        crashRecovery: async () => {
-          crashObservations = await physicalCrashObservations();
+        crashRecovery: async signal => {
+          crashObservations = await physicalCrashObservations(signal);
           return crashObservations;
         },
       },
@@ -114,10 +133,20 @@ test('default shared UC02 project selection executes original36 and actual host 
     const restart = report.results.find(row => row.caseId.endsWith(':durable-restart'));
     assert.ok(restart?.details?.budget);
     const damaged = structuredClone(crashObservations),
-      reservation = damaged.find(row => row.stage === 'reservation');
-    assert.ok(reservation);
+      reservation = damaged.find(row => row.stage === 'reservation'),
+      settlement = damaged.find(row => row.stage === 'settlement'),
+      acceptedStage = damaged.find(row => row.stage === 'accepted');
+    assert.ok(reservation && settlement && acceptedStage);
     (reservation.operation as { budget: { reserved: { billableTokens: number } } }).budget.reserved.billableTokens = 0;
     assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: damaged }).status, 'fail');
+    const settled = structuredClone(crashObservations);
+    const settledRow = settled.find(row => row.stage === 'settlement');
+    assert.ok(settledRow);
+    (settledRow.operation as { budget: { reserved: { billableTokens: number } } }).budget.reserved.billableTokens = 1;
+    assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: settled }).status, 'fail');
+    const missingCheckpoint = structuredClone(crashObservations);
+    (missingCheckpoint[0] as unknown as Record<string, unknown>)['checkpointStage'] = null;
+    assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: missingCheckpoint }).status, 'fail');
     assert.equal(fixture.counts().factoryCalls, 36);
     assert.ok(fixture.counts().providerCalls > 0);
     assert.equal(report.acceptance, 'incomplete');
@@ -150,8 +179,70 @@ test('integration grading rejects observed citation forgery provider replay and 
 });
 
 test('session lifecycle evaluation drives compact rebind switch cancel and close through actual host HTTP', async () => {
-  const observed = await executeQuestionIntegration('session-lifecycle', { createFixture: createControlledQuestionHostFixture });
+  const observed = (await executeQuestionIntegration('session-lifecycle', { createFixture: createControlledQuestionHostFixture })) as Record<string, unknown>;
   const grade = gradeQuestionIntegration('UC-02:session-lifecycle', observed);
   assert.equal(grade.status, 'pass', JSON.stringify(grade.components));
   assert.equal(grade.details.qualityAcceptance, 'not-run');
+
+  // Empty/missing evidenceId, missing receipt-before-202 ordering, or counter resets must fail grading.
+  const noEvidenceId = structuredClone(observed);
+  const firstResult = (noEvidenceId['first'] as { result: { claims: { evidence: { evidenceId?: unknown }[] }[]; citations: { evidenceId?: unknown }[] } }).result;
+  const firstCitation = firstResult.citations[0];
+  const firstClaimEvidence = firstResult.claims[0]?.evidence[0];
+  assert.ok(firstCitation && firstClaimEvidence);
+  delete firstCitation.evidenceId;
+  delete firstClaimEvidence.evidenceId;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', noEvidenceId).status, 'fail');
+
+  const lateReceipt = structuredClone(observed);
+  lateReceipt['receiptBeforeResponse'] = false;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', lateReceipt).status, 'fail');
+
+  const resetModelCalls = structuredClone(observed);
+  ((resetModelCalls['lifecycle'] as Record<string, unknown>)['rebind'] as { operation: { budget: { consumed: { modelCalls: number } } } }).operation.budget.consumed.modelCalls = 0;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', resetModelCalls).status, 'fail');
+});
+
+test('shared case timeout cancels integration fixture creation without subsequent store or HTTP effects', async () => {
+  let fixtureDisposed = false;
+  let fetchCalls = 0;
+  const fixture = await createComposedQuestionEvaluationFixture();
+  try {
+    const suite = createQuestionControlledEvaluation({
+      behavior: fixture,
+      integration: {
+        createFixture: async options => {
+          await new Promise(resolve => setTimeout(resolve, 60));
+          const host = await createControlledQuestionHostFixture({ ...options, onFetch: () => fetchCalls++ });
+          return {
+            ...host,
+            async dispose() {
+              fixtureDisposed = true;
+              await host.dispose();
+            },
+          };
+        },
+      },
+    });
+    const integrationSel = suite.selections.find(s => s.datasetId === 'question-runtime-integration');
+    const integrationReg = suite.registrations.find(r => r.datasetId === 'question-runtime-integration');
+    assert.ok(integrationSel && integrationReg);
+    const report = await runDetailedEvaluation({
+      contractVersion: SHARED_EVALUATION_V3_VERSION,
+      scope: 'uc',
+      mode: 'mock',
+      runId: 'timeout-' + randomUUID(),
+      attemptId: 'one',
+      codeRevision: 'controlled-candidate',
+      perCaseTimeoutMs: 10,
+      registrations: [integrationReg],
+      selections: [{ ...integrationSel, caseIds: ['UC-02:ask-citations'], requiredCases: 1, requiredAttacks: 0 }],
+    });
+    assert.equal(report.results[0]?.status, 'error');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(fixtureDisposed, true);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    await fixture.dispose();
+  }
 });

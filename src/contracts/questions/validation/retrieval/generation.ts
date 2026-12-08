@@ -50,7 +50,7 @@ export function validateQuestionRetrievalRequest(input: unknown): QuestionValida
   if (!identity.ok) return identity;
   const idError = validateId(input['generationId'], 'retrievalRequest.generationId');
   if (idError) return { ok: false, errors: Object.freeze([Object.freeze(idError)]) };
-  if (!isBoundedText(input['queryText'], 16_384)) return invalid('invalid-retrieval', 'retrievalRequest.queryText');
+  if (!isBoundedText(input['queryText'], 65_536)) return invalid('invalid-retrieval', 'retrievalRequest.queryText');
   const limits = validateRetrievalResourceLimits(input['limits']);
   if (!limits.ok) return limits;
   return {

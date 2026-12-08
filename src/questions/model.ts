@@ -123,6 +123,7 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     let observedUsage: QuestionUsageV1 = { status: 'missing' };
     const noDispatchResult = Object.freeze({});
     let refusedBeforeSend = false;
+    let preDispatchReason: QuestionModelFailureReasonV1 | undefined;
     signal.addEventListener('abort', cancel, { once: true });
     try {
       if (signal.aborted) {
@@ -145,6 +146,10 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
             Object.freeze({
               ...control,
               ...(deadlineEpochMs === undefined ? {} : { deadlineEpochMs }),
+              notDispatched(reason: 'cancelled' | 'timeout' | 'invalid-metadata') {
+                preDispatchReason = reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'elapsed-deadline' : 'owner-unavailable';
+                return noDispatchResult;
+              },
               admission: Object.freeze({
                 reservationId: admission.value.id,
                 identity: config.identity,
@@ -163,6 +168,9 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
         noDispatchResult,
       );
       if (refusedBeforeSend) return stopped('elapsed-deadline');
+      if (preDispatchReason && (execution.ok || (preDispatchReason === 'elapsed-deadline' && execution.reasonCode === 'elapsed-deadline'))) {
+        return stopped(preDispatchReason);
+      }
       if (!execution.ok)
         return stopped(
           execution.reasonCode,

@@ -111,7 +111,6 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
     if (
       !checked.ok ||
       !checked.value.queryText.isWellFormed() ||
-      Buffer.byteLength(checked.value.queryText) > options.repositoryLimits.maxQueryBytes ||
       !sameIdentity(checked.value.identity, options.identity) ||
       checked.value.generationId !== options.generationId ||
       Object.entries(checked.value.limits).some(([key, value]) => value > options.limits[key as keyof typeof options.limits])

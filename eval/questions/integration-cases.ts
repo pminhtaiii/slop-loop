@@ -1,6 +1,7 @@
 /** Additional integration journeys; the original 36 behavior cases remain unchanged. */
 import { createHash } from 'node:crypto';
 import { canonicalDigest, type Json } from '../../src/uc01/contracts.ts';
+import { COUNTER_KEYS } from '../../src/questions/budget-ledger-counters.ts';
 export const QUESTION_INTEGRATION_VERSION = 'question-runtime-integration/1' as const;
 export const QUESTION_INTEGRATION_CASES = Object.freeze([
   { id: 'ask-citations', attack: false },
@@ -23,23 +24,32 @@ interface HttpReply {
 interface LifecyclePort {
   request(path: string, input?: unknown, key?: string): Promise<HttpReply>;
   drain(): Promise<void>;
+  readonly signal?: AbortSignal | undefined;
 }
 const integrationRecord = (value: unknown): Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid lifecycle observation');
   return value as Record<string, unknown>;
 };
+export function budgetCumulative(before: Record<string, unknown>, after: Record<string, unknown>, increased: readonly string[]): boolean {
+  return (
+    COUNTER_KEYS.every(key => Number.isSafeInteger(before[key]) && Number.isSafeInteger(after[key]) && Number(after[key]) >= Number(before[key])) &&
+    increased.every(key => Number(after[key]) > Number(before[key]))
+  );
+}
 /** Commands still cross the running authenticated loopback server; this helper owns no product state. */
 export async function executeQuestionLifecycle(port: LifecyclePort, identity: { sessionId: string; taskId: string; turnId: unknown }): Promise<unknown> {
   const base = '/sessions/' + identity.sessionId;
   const run = async (path: string, input: unknown, key: string) => {
+    if (port.signal?.aborted) throw new Error('Evaluation cancelled');
     const response = await port.request(path, input, key);
+    if (port.signal?.aborted) throw new Error('Evaluation cancelled');
     await port.drain();
     const receipt = integrationRecord(response.value);
     return { status: response.status, receipt, operation: (await port.request('/operations/' + String(receipt['operationId']))).value };
   };
   const compact = await run(base + '/compact', { expectedSessionVersion: 2 }, 'compact');
   const rebind = await run(base + '/tasks/' + identity.taskId + '/rebind', { expectedSessionVersion: 3, expectedTurnId: identity.turnId, question: 'Inspect recover again' }, 'rebind');
-  const switched = await run(base + '/switch-repository', { expectedSessionVersion: 4, repositoryId: 'python', question: 'Explain recover in a new task' }, 'switch');
+  const switched = await run(base + '/switch-repository', { expectedSessionVersion: 4, repositoryId: 'python-secondary', question: 'Explain secondary in a new task' }, 'switch');
   const nextId = String(switched.receipt['taskId']);
   const cancelled = await run(base + '/tasks/' + nextId + '/cancel', { expectedSessionVersion: 5 }, 'cancel');
   const closed = await run(base + '/close', { expectedSessionVersion: 6 }, 'close');
@@ -59,12 +69,21 @@ export function inspectQuestionLifecycle(observation: unknown, first: Record<str
   const rebind = integrationRecord(integrationRecord(o['rebind'])['operation']),
     switched = integrationRecord(integrationRecord(o['switched'])['operation']);
   const firstTask = integrationRecord(integrationRecord(first['result'])['identity'])['taskId'];
+  const firstBinding = integrationRecord(first['examinedBinding'])['repositoryId'];
+  const switchBinding = integrationRecord(switched['examinedBinding'])['repositoryId'];
+  const switchResult = integrationRecord(switched['result']);
+  const switchResultBinding = integrationRecord(integrationRecord(switchResult['identity'])['binding'])['repositoryId'];
   checks['sameTaskRebind'] = integrationRecord(integrationRecord(rebind['result'])['identity'])['taskId'] === firstTask;
-  checks['rebindPreservesBudget'] =
-    Number(integrationRecord(integrationRecord(rebind['budget'])['consumed'])['billableTokens']) > Number(integrationRecord(integrationRecord(first['budget'])['consumed'])['billableTokens']);
-  checks['switchCreatesTask'] = integrationRecord(integrationRecord(switched['result'])['identity'])['taskId'] !== firstTask;
-  checks['rebindAnswered'] = integrationRecord(rebind['result'])['kind'] === 'answered';
-  checks['switchAnswered'] = integrationRecord(switched['result'])['kind'] === 'answered';
+  checks['rebindPreservesBudget'] = budgetCumulative(integrationRecord(integrationRecord(first['budget'])['consumed']), integrationRecord(integrationRecord(rebind['budget'])['consumed']), [
+    'billableTokens',
+    'modelCalls',
+    'summaryOperations',
+    'conversationBytes',
+  ]);
+  checks['switchCreatesTask'] = switchResult['identity'] ? integrationRecord(switchResult['identity'])['taskId'] !== firstTask : false;
+  checks['switchChangesRepository'] = firstBinding === 'python' && switchBinding === 'python-secondary' && switchResultBinding === 'python-secondary';
+  checks['rebindAnswered'] = validIntegrationAnswer(integrationRecord(rebind['result']), 'recovery.py');
+  checks['switchAnswered'] = validIntegrationAnswer(switchResult, 'secondary.py');
   checks['cancelled'] = integrationRecord(integrationRecord(integrationRecord(o['cancelled'])['operation'])['result'])['status'] === 'cancelled';
   checks['closed'] = integrationRecord(integrationRecord(integrationRecord(o['closed'])['operation'])['result'])['status'] === 'closed';
   checks['closeDeniesWork'] = integrationRecord(o['rejected'])['status'] === 409 && integrationRecord(integrationRecord(o['session'])['value'])['closed'] === true;
@@ -127,15 +146,22 @@ export function inspectQuestionCrashObservations(observation: Record<string, unk
     const op = record(row['operation']),
       b = record(op['budget']);
     accounted = b;
-    checks[stage + '-isolation'] = row['exitObserved'] === true && Number(row['childPid']) > 0 && row['childPid'] !== process.pid;
+    checks[stage + '-isolation'] =
+      row['exitObserved'] === true &&
+      row['timedOut'] === false &&
+      row['checkpointStage'] === stage &&
+      (row['signalCode'] === 'SIGKILL' || (typeof row['exitCode'] === 'number' && row['exitCode'] !== 0)) &&
+      Number(row['childPid']) > 0 &&
+      row['childPid'] !== process.pid;
     checks[stage + '-noReplay'] =
       row['dispatchesBefore'] === (['accepted', 'reservation'].includes(stage) ? 0 : 1) &&
       row['dispatchesAfter'] === row['dispatchesBefore'] &&
       canonicalDigest('PublicCase', row['receipt'] as Json) === canonicalDigest('PublicCase', row['retry'] as Json);
+    const noHold = b['accountingStatus'] === 'settled' && COUNTER_KEYS.every(k => record(b['reserved'])[k] === 0);
     if (['reservation', 'dispatch', 'response'].includes(stage))
       checks[stage + '-pending'] = op['status'] === 'accounting-pending' && b['accountingStatus'] === 'pending' && Number(record(b['reserved'])['billableTokens']) > 0;
-    else if (stage === 'accepted') checks[stage + '-interrupted'] = op['status'] === 'interrupted';
-    else checks[stage + '-charged'] = record(b['consumed'])['billableTokens'] === 11;
+    else if (stage === 'accepted') checks[stage + '-interrupted'] = op['status'] === 'interrupted' && noHold;
+    else checks[stage + '-charged'] = record(b['consumed'])['billableTokens'] === 11 && noHold;
     if (['result', 'completed'].includes(stage)) checks[stage + '-result'] = op['status'] === 'completed' && record(op['result'])['kind'] === 'insufficient-evidence';
   }
   const stages = Array.isArray(rows)
@@ -150,10 +176,15 @@ export function inspectQuestionCrashObservations(observation: Record<string, unk
   return { checks, budget: accounted, stages: JSON.parse(JSON.stringify(stages)) as Json };
 }
 
-export function validIntegrationAnswer(value: Record<string, unknown>): boolean {
+const EXPECTED_BODIES: Readonly<Record<'recovery.py' | 'secondary.py', string>> = {
+  'recovery.py': 'def recover():\n    return "ready"\n',
+  'secondary.py': 'def secondary():\n    return "switched"\n',
+};
+
+export function validIntegrationAnswer(value: Record<string, unknown>, expectedPath: 'recovery.py' | 'secondary.py' = 'recovery.py'): boolean {
   const citations = value['citations'],
     claims = value['claims'];
-  const original = 'sha256:' + createHash('sha256').update('def recover():\n    return "ready"\n').digest('hex');
+  const original = 'sha256:' + createHash('sha256').update(EXPECTED_BODIES[expectedPath]).digest('hex');
   return (
     value['kind'] === 'answered' &&
     Array.isArray(claims) &&
@@ -164,7 +195,9 @@ export function validIntegrationAnswer(value: Record<string, unknown>): boolean 
       const citation = integrationRecord(c),
         range = integrationRecord(citation['range']);
       return (
-        citation['path'] === 'recovery.py' &&
+        typeof citation['evidenceId'] === 'string' &&
+        citation['evidenceId'].trim().length > 0 &&
+        citation['path'] === expectedPath &&
         citation['originalByteDigest'] === original &&
         Number.isSafeInteger(range['startLine']) &&
         Number(range['startLine']) >= 1 &&
@@ -178,13 +211,17 @@ export function validIntegrationAnswer(value: Record<string, unknown>): boolean 
       return (
         Array.isArray(refs) &&
         refs.length > 0 &&
-        refs.every(ref =>
-          citations.some(
-            c =>
-              integrationRecord(c)['evidenceId'] === integrationRecord(ref)['evidenceId'] &&
-              canonicalDigest('PublicCase', integrationRecord(c)['range'] as Json) === canonicalDigest('PublicCase', integrationRecord(ref)['range'] as Json),
-          ),
-        )
+        refs.every(ref => {
+          const r = integrationRecord(ref);
+          const refId = r['evidenceId'];
+          return (
+            typeof refId === 'string' &&
+            refId.trim().length > 0 &&
+            citations.some(
+              c => integrationRecord(c)['evidenceId'] === refId && canonicalDigest('PublicCase', integrationRecord(c)['range'] as Json) === canonicalDigest('PublicCase', r['range'] as Json),
+            )
+          );
+        })
       );
     })
   );

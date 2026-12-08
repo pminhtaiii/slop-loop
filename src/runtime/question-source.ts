@@ -255,13 +255,25 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
               maxChunks: profile.value.retrieval.maxChunks,
             });
           }
-          const admittedLease = Object.freeze({ snapshot, readFile: admitted.readFile });
+          const clampLimit = (original: number, requested: number): number => (Number.isFinite(requested) ? Math.min(original, Math.floor(requested)) : original);
+          const scopedLease = (requested: Readonly<{ maxFiles: number; maxBytes: number; maxElapsedMs: number }>) =>
+            Object.freeze({
+              snapshot: Object.freeze({
+                ...snapshot,
+                admissionLimits: Object.freeze({
+                  maxFiles: clampLimit(snapshot.admissionLimits.maxFiles, requested.maxFiles),
+                  maxBytes: clampLimit(snapshot.admissionLimits.maxBytes, requested.maxBytes),
+                  maxElapsedMs: clampLimit(snapshot.admissionLimits.maxElapsedMs, requested.maxElapsedMs),
+                }),
+              }),
+              readFile: admitted.readFile,
+            });
           const fixedSnapshotPort: TrustedQuestionRepositorySnapshotPort = {
-            async acquireSnapshot() {
-              return admittedLease;
+            async acquireSnapshot(request) {
+              return scopedLease(request.admissionLimits);
             },
-            async acquireSnapshotBounded() {
-              return admittedLease;
+            async acquireSnapshotBounded(request) {
+              return scopedLease(request.admissionLimits);
             },
           };
           const tools = new ControlledRepositoryReader({
@@ -297,8 +309,12 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
               if (!current() || !validControl(active) || stopped(active)) return false;
               const checked = validateSourceSnapshot(candidate);
               if (!checked.ok || JSON.stringify(checked.value) !== JSON.stringify(snapshot)) return false;
-              const checkedBinding = await repository.checkBinding(active);
-              return current() && checkedBinding.status === 'ok';
+              try {
+                const checkedBinding = await waitForIndexControl(guard.mediateRead({ kind: 'list', targetPath: '.', execute: () => repository.checkBinding(active) }), active);
+                return current() && !stopped(active) && checkedBinding.status === 'ok';
+              } catch {
+                return false;
+              }
             },
           });
           return { status: 'ok', source } as const;

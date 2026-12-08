@@ -190,16 +190,19 @@ test('send checks envelope caps, reservation ceilings, actual counting and bindi
 
 test('malformed or unexpected provider responses cannot become decisions and never retry', async () => {
   const valid = { type: 'message', model: 'controlled-model', content: [{ type: 'text', text: JSON.stringify(decision) }], stop_reason: 'end_turn', usage: { input_tokens: 90, output_tokens: 15 } };
-  const samples: readonly [unknown, 'unknown' | 'complete'][] = [
-    [{ ...valid, model: 'wrong-model' }, 'unknown'],
-    [{ ...valid, usage: undefined }, 'unknown'],
-    [{ ...valid, usage: { input_tokens: -1, output_tokens: 2 } }, 'unknown'],
-    [{ ...valid, content: [{ type: 'tool_use', name: 'shell' }] }, 'complete'],
-    [{ ...valid, content: [{ type: 'text', text: 'not json' }] }, 'complete'],
-    [{ ...valid, content: [{ type: 'text', text: JSON.stringify({ kind: 'execute', command: 'python' }) }] }, 'complete'],
-    [{ ...valid, stop_reason: 'max_tokens' }, 'complete'],
+  const samples: readonly [unknown, 'unknown' | 'complete', number | undefined][] = [
+    [{ ...valid, model: 'wrong-model' }, 'unknown', undefined],
+    [{ ...valid, usage: undefined }, 'unknown', undefined],
+    [{ ...valid, usage: { input_tokens: -1, output_tokens: 2 } }, 'unknown', undefined],
+    [{ ...valid, usage: { input_tokens: 90, output_tokens: 15, cache_read_input_tokens: null } }, 'unknown', undefined],
+    [{ ...valid, usage: { input_tokens: 90, output_tokens: 15, cache_creation_input_tokens: null } }, 'unknown', undefined],
+    [{ ...valid, usage: { input_tokens: 90, output_tokens: 15, cache_read_input_tokens: 0, cache_creation_input_tokens: 5 } }, 'complete', 95],
+    [{ ...valid, content: [{ type: 'tool_use', name: 'shell' }] }, 'complete', undefined],
+    [{ ...valid, content: [{ type: 'text', text: 'not json' }] }, 'complete', undefined],
+    [{ ...valid, content: [{ type: 'text', text: JSON.stringify({ kind: 'execute', command: 'python' }) }] }, 'complete', undefined],
+    [{ ...valid, stop_reason: 'max_tokens' }, 'complete', undefined],
   ];
-  for (const [raw, usageStatus] of samples) {
+  for (const [raw, usageStatus, expectedInput] of samples) {
     let calls = 0;
     const provider = createQuestionProvider(
       options({
@@ -210,8 +213,9 @@ test('malformed or unexpected provider responses cannot become decisions and nev
       }),
     );
     assert.ok(provider.ok);
-    const result = (await provider.value.transport.send(request, control())) as { decision: unknown; usage: { status: string } };
-    assert.equal(result.decision, null);
+    const result = (await provider.value.transport.send(request, control())) as { decision: unknown; usage: { status: string; inputTokens?: number } };
+    if (expectedInput === undefined) assert.equal(result.decision, null);
+    else assert.equal(result.usage.inputTokens, expectedInput);
     assert.equal(result.usage.status, usageStatus);
     assert.equal(calls, 1);
   }
@@ -288,6 +292,22 @@ test('cancellation, caller expiry and uncooperative fetch or body cannot deliver
   assert.ok(bodyProvider.ok);
   const bodyTimeout = await bodyProvider.value.transport.send(request, control({ remainingMs: 10 }));
   assert.deepEqual(bodyTimeout, { decision: null, usage: { status: 'unknown', reasonCode: 'timeout' } });
+
+  const emptyChunkProvider = createQuestionProvider(
+    options({
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(0));
+            },
+          }),
+        ),
+    }),
+  );
+  assert.ok(emptyChunkProvider.ok);
+  const emptyChunkTimeout = await emptyChunkProvider.value.transport.send(request, control({ remainingMs: 10 }));
+  assert.deepEqual(emptyChunkTimeout, { decision: null, usage: { status: 'unknown', reasonCode: 'timeout' } });
 });
 
 test('the real question ledger holds uncertain and over-cap usage and blocks any second provider call', async () => {
@@ -386,4 +406,46 @@ test('cancelling a dispatched request fences late replies and retains the task r
   resolveFetch?.(await base.fetch('https://provider.invalid/messages'));
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(budget.value.snapshot().reserved.billableTokens, held);
+});
+
+test('pre-fetch caller deadline expiry during second count releases model reservation as non-dispatched', async t => {
+  let countCalls = 0;
+  let fetchCalls = 0;
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  try {
+    const base = options();
+    const provider = createQuestionProvider(
+      options({
+        counter: {
+          ...base.counter,
+          countWireRequest: () => {
+            countCalls++;
+            if (countCalls === 2) t.mock.timers.tick(60);
+            return 100;
+          },
+        },
+        fetch: async () => {
+          fetchCalls++;
+          throw new Error('must not fetch');
+        },
+      }),
+    );
+    assert.ok(provider.ok);
+    const profile = QUESTION_FIXTURE_PROFILES[2]?.profile;
+    assert.ok(profile);
+    const budget = createQuestionBudgetLedger(profile, { pricing: provider.value.pricing });
+    assert.ok(budget.ok);
+    const model = createQuestionModelPort({ identity, profile, budget: budget.value, ...provider.value });
+    assert.ok(model.ok);
+    const result = await model.value.decide({ question: 'Explain recovery.' }, new AbortController().signal, start + 50);
+    assert.equal(fetchCalls, 0);
+    assert.equal(result.status, 'stopped');
+    if (result.status === 'stopped') assert.equal(result.reasonCode, 'elapsed-deadline');
+    assert.equal(result.usage.status, 'missing');
+    assert.equal(budget.value.snapshot().reserved.billableTokens, 0);
+    assert.equal(budget.value.snapshot().status, 'open');
+  } finally {
+    t.mock.timers.reset();
+  }
 });
