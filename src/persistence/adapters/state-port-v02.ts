@@ -1,10 +1,4 @@
-/**
- * Durable file-backed UC-03 v0.2 StatePortV02.
- *
- * Writes the reference journal (claims, attempts, outcomes, reconciliations, closures, control head)
- * as JSON under the durable claim directory, one lock per task, atomic writes only. The work lives
- * in the sibling `state-port-v02-*` modules; this class binds them to one store and control seed.
- */
+/** Durable UC-03 v0.2 journal. Sibling modules own operations; this class binds the store and control seed. */
 import type {
   AdmissionContextV02,
   AttemptOutcomeReceiptV02,
@@ -49,6 +43,7 @@ import * as reconcile from './state-port-v02-reconcile.ts';
 import type { ExecutionProfileSourceV02 } from './state-port-v02-admission.ts';
 import * as control from './state-port-v02-control.ts';
 import * as journal from './state-port-v02-journal.ts';
+import * as interrupted from './state-port-v02-interrupted-attempt.ts';
 import * as tasks from './state-port-v02-task.ts';
 import { DurableVerificationAuthority } from './state-port-v02-verification-authority.ts';
 import {
@@ -222,6 +217,10 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
     return journal.readOpenOutcome(this.statePort, this.controlSeed, attemptId);
+  }
+
+  readInterruptedAttempt(query: interrupted.InterruptedAttemptQueryV02): Promise<interrupted.InterruptedAttemptObservationV02 | null> {
+    return interrupted.readInterruptedAttempt(this.statePort, query);
   }
 
   /** The recorded plan decision re-issued only in the caller's exact current authority context. */
