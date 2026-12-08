@@ -265,7 +265,6 @@ if (!process.argv.includes('--working-copy-child')) {
         const restored = (await message(b)) as { pid: number; result: Awaited<ReturnType<typeof restoreRealTierTask>>; second: unknown; bind: unknown };
         assert.notEqual(restored.pid, barrier.pid);
         assert.equal(restored.result.status, window === 'effect-before-outcome' ? 'recovery-required' : 'host-restored', JSON.stringify(restored));
-        if (restored.result.status === 'unavailable') return;
         assert.equal('ports' in restored.result, false);
         assert.equal('readiness' in restored.result, false);
         const { state: restoredState, status, ...facts } = restored.result;
