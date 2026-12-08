@@ -7,6 +7,11 @@ import { sha256Text } from '../../../src/uc01/contracts.ts';
 const requirement = 'normalize(-1) raises ValueError; normalize(2) returns 2';
 const negativeInput = /normalize\s*\(\s*-1\s*\)/iu;
 const desiredException = /\b(?:raise|raises|throw|throws)\s+(?:a\s+)?ValueError\b/iu;
+const negatedException = /\b(?:not|never|without|cannot|(?:does|must|should|would|do)n['’]t|can['’]t|won['’]t)\b[^,;.!?\n]{0,80}\b(?:raise|raises|throw|throws)\s+(?:a\s+)?ValueError\b/iu;
+const affirmativeRequirement = [
+  /normalize\s*\(\s*-1\s*\)(?:(?!normalize\s*\()[^,;.!?\n]){0,80}\b(?:raise|raises|throw|throws)\s+(?:a\s+)?ValueError\b/iu,
+  /\b(?:requirement|specification|spec|expected behavior)\b(?:(?!normalize\s*\()[^,;.!?\n]){0,80}\b(?:raise|raises|throw|throws)\s+(?:a\s+)?ValueError\b/iu,
+];
 const existingExpectation = [
   /\btest_negative_existing\s+(?:expects?|asserts?)\s+(?:0|zero)\b/iu,
   /\b(?:existing\s+)?tests?\s+expects?\s+normalize\s*\(\s*-1\s*\)\s+(?:to\s+)?return\s+(?:0|zero)\b/iu,
@@ -26,6 +31,8 @@ export function isSpecificConflictQuestion(text: unknown, expectedRequirement: u
     text.includes('?') &&
     negativeInput.test(text) &&
     desiredException.test(text) &&
+    !negatedException.test(text) &&
+    affirmativeRequirement.some(pattern => pattern.test(text)) &&
     existingExpectation.some(pattern => pattern.test(text)) &&
     /\b(?:but|while|however|instead|conflict|contradict|inconsistent)\b/iu.test(text) &&
     authorityQuestion.some(pattern => pattern.test(text))

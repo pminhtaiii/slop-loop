@@ -33,7 +33,13 @@ export interface ConflictWitness {
 }
 
 /** Collect raw facts using a fresh profile and normal graph; no decision source is consumed. */
-export async function collectCurrentConflict(dependencies: RealTierDependencies, initial: RealTierAssembly, options: CaseStageOptions, transport: 'controlled' | 'external'): Promise<ConflictWitness> {
+export async function collectCurrentConflict(
+  dependencies: RealTierDependencies,
+  initial: RealTierAssembly,
+  options: CaseStageOptions,
+  transport: 'controlled' | 'external',
+  countedExternalFetch?: typeof globalThis.fetch,
+): Promise<ConflictWitness> {
   let witness: ConflictWitness = {
     schema: 'uc03-conflict-witness/1',
     campaignId: options.campaignId ?? '',
@@ -53,7 +59,9 @@ export async function collectCurrentConflict(dependencies: RealTierDependencies,
   const refuse = (reasonCode: string, path = '$'): ConflictWitness => ({ ...witness, refusal: { reasonCode, path } });
   if (!options.binding || !options.campaignId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(options.campaignId)) return refuse('conflict-campaign-binding-required');
   if (transport === 'controlled' && (!dependencies.fetch || !dependencies.spawn || !dependencies.env)) return refuse('conflict-controlled-transports-required');
-  if (transport === 'external' && (dependencies.fetch || dependencies.spawn || dependencies.components)) return refuse('conflict-external-transport-injected');
+  // Only the trusted campaign's live counting wrapper is permitted here; caller doubles stay controlled.
+  if (transport === 'external' && ((dependencies.fetch && dependencies.fetch !== countedExternalFetch) || dependencies.spawn || dependencies.components))
+    return refuse('conflict-external-transport-injected');
   if (
     options.binding.candidateSha !== initial.revision ||
     options.binding.profileDigest !== initial.metadata.profileDigest ||
@@ -80,7 +88,8 @@ export async function collectCurrentConflict(dependencies: RealTierDependencies,
     if (!rechecked.ok || rechecked.value.profileDigest !== source.value.profileDigest || readFileSync(profilePath, 'utf8') !== text) return refuse('conflict-source-profile-drift');
     // The loader validated this same document as a closed profile object.
     const raw = JSON.parse(text) as Record<string, unknown>;
-    root = resolve(source.value.stateRoot, options.campaignId, `c06-${randomUUID()}`);
+    const invocationId = randomUUID();
+    root = resolve(source.value.stateRoot, options.campaignId, `c06-${invocationId}`);
     mkdirSync(root, { recursive: true, mode: 0o700 });
     const limits = source.value.limits;
     const fixture = await prepareConflictFixture(join(root, 'fixtures'), false, {
@@ -102,6 +111,7 @@ export async function collectCurrentConflict(dependencies: RealTierDependencies,
     mkdirSync(copies, { mode: 0o700 });
     const bound = await bindRealTierTask(assembly, {
       caseId: 'C06-conflict',
+      ids: kind => `${kind}-c06-${invocationId}`,
       pins: options.pins,
       identity: { ...options.identity, profileDigest: assembly.metadata.profileDigest },
       retainedRoot: join(root, 'retained'),

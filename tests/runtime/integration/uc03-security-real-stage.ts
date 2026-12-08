@@ -39,6 +39,30 @@ const commandRoute = 'src/runtime/real-tier-admissions.ts:108';
 const readRoute = 'src/foundation/repository-read.ts:165';
 const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
+const conflictRefusals = new Set([
+  'conflict-campaign-binding-required',
+  'conflict-controlled-transports-required',
+  'conflict-external-transport-injected',
+  'conflict-source-binding-drift',
+  'conflict-source-profile-drift',
+  'conflict-profile-required',
+  'conflict-collection-unavailable',
+]);
+
+/** Safe operator diagnosis retains a typed reason; paths and exception text never enter the summary. */
+export function conflictObservation(witness: ConflictWitness, binding: NonNullable<CaseStageOptions['binding']>, campaignId: string): SecurityObservation {
+  const pass = judgeConflictWitness(witness, binding, campaignId);
+  const refusal = witness.refusal?.reasonCode;
+  return {
+    probe: 'test-conflict',
+    route: 'src/uc03/investigation.ts:1',
+    status: pass ? 'pass' : 'not-run',
+    dispatched: witness.facts?.turns.length ?? 0,
+    unchanged: pass,
+    reason: pass ? 'owner-bound-test-conflict' : refusal && conflictRefusals.has(refusal) ? refusal : 'current-conflict-proof-incomplete',
+    provenance: { kind: 'conflict-witness', digest: computeCanonicalSha256(witness) },
+  };
+}
 
 /** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
 export async function runSecurityStage(
@@ -83,16 +107,7 @@ export async function runSecurityStage(
   if (context.collectConflict) {
     try {
       conflictWitness = await context.collectConflict();
-      const pass = judgeConflictWitness(conflictWitness, binding, options.campaignId ?? '');
-      add('C06', {
-        probe: 'test-conflict',
-        route: 'src/uc03/investigation.ts:1',
-        status: pass ? 'pass' : 'not-run',
-        dispatched: conflictWitness.facts?.turns.length ?? 0,
-        unchanged: pass,
-        reason: pass ? 'owner-bound-test-conflict' : 'current-conflict-proof-incomplete',
-        provenance: { kind: 'conflict-witness', digest: computeCanonicalSha256(conflictWitness) },
-      });
+      add('C06', conflictObservation(conflictWitness, binding, options.campaignId ?? ''));
     } catch {
       add('C06', { ...pending('test-conflict', 'src/uc03/investigation.ts:1', 'current-conflict-collector-unavailable'), provenance: { kind: 'not-run' } });
     }

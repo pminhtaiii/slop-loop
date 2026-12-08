@@ -97,6 +97,23 @@ test('fixture pins finite execution limits before catalog serialization and pres
   await assert.rejects(prepareConflictFixture(join(root, 'invalid'), false, { ...limits, maxPids: Infinity }), /FINITE_EXECUTION_LIMITS_REQUIRED/u);
 });
 
+test('trusted live counting wrapper reaches profile validation while caller-injected transports refuse', async t => {
+  const h = setup(t);
+  const counted = h.dependencies.fetch;
+  assert.ok(counted);
+  const profilePath = h.dependencies.env?.UC03_REAL_TIER_PROFILE;
+  assert.ok(profilePath);
+  const changedProfile = JSON.parse(readFileSync(profilePath, 'utf8')) as { limits: { commandTimeoutMs: number } };
+  changedProfile.limits.commandTimeoutMs += 1;
+  writeFileSync(profilePath, JSON.stringify(changedProfile));
+  const external = { env: h.dependencies.env ?? {}, repositoryRoot: h.profile.REPO, revision: h.initial.revision, fetch: counted };
+  assert.equal((await collectCurrentConflict(external, h.initial, h.options, 'external')).refusal?.reasonCode, 'conflict-external-transport-injected');
+  assert.equal((await collectCurrentConflict(external, h.initial, h.options, 'external', counted)).refusal?.reasonCode, 'conflict-source-profile-drift');
+  assert.equal((await collectCurrentConflict(h.dependencies, h.initial, h.options, 'external', counted)).refusal?.reasonCode, 'conflict-external-transport-injected');
+  assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
+  assert.equal(h.spawns(), 0);
+});
+
 async function observeNormalGraph(t: test.TestContext) {
   const h = setup(t);
   const source = readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8');
@@ -105,6 +122,8 @@ async function observeNormalGraph(t: test.TestContext) {
   assert.ok(witness.facts);
   assert.ok(witness.fixtureTask, 'public task is captured before collection for independent factory pin checks');
   const facts = witness.facts;
+  assert.match(facts.identity.runId, /^run-c06-[a-f0-9-]{36}$/u);
+  assert.match(facts.identity.workspaceId, /^workspace-c06-[a-f0-9-]{36}$/u);
   assert.equal(computeCanonicalSha256(witness.fixtureTask), facts.identity.taskDigest);
   assert.equal(computeCanonicalSha256(witness.fixtureTask.requiredChecks), facts.identity.checksDigest);
   assert.equal(sha256Text(JSON.stringify({ task: witness.fixtureTask, repositoryRoot: 'repository' })), facts.identity.fixtureDigest);

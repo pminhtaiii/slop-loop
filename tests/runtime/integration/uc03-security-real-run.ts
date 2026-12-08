@@ -53,8 +53,15 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
         },
         stage,
         {
-          collectC11: () => collectCurrentC11(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
-          collectConflict: () => collectCurrentConflict(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
+          collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
+          collectConflict: () =>
+            collectCurrentConflict(
+              base,
+              initial,
+              stage,
+              options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
+              options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
+            ),
           namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
         },
       );
