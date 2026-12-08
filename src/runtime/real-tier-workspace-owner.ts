@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy.ts';
 import { atomicWrite, isSafeStorageId } from '../persistence/store.ts';
-import { StatePortStore, validateControlRecord } from '../persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
+import { DEFAULT_CONTROL } from '../persistence/adapters/state-port-v02-types.ts';
 import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
@@ -62,9 +63,12 @@ export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, 
       await store.withLockRetry(`uc03v02-${ids.taskId}`, async () => {
         const taskPath = storage.statePath(ids.taskId, 'task.json');
         const controlPath = storage.statePath(ids.taskId, 'control.json');
-        if (!regular(taskPath) || !regular(controlPath)) refuse();
+        if (!regular(taskPath)) refuse();
+        // Unbound seeding may omit the authority head; validate any present path before the
+        // canonical owner read supplies its authority-free default without persisting it.
+        regular(controlPath);
         const task = await storage.readTask(ids.taskId);
-        const control = validateControlRecord(JSON.parse(readFileSync(controlPath, 'utf8')) as unknown);
+        const control = await storage.readControl(ids.taskId, DEFAULT_CONTROL);
         if (
           !task ||
           task.taskId !== ids.taskId ||

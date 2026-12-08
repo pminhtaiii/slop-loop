@@ -273,12 +273,15 @@ test('a supplied-review copy binds with its recorded parent when the caller omit
   const options = { ...h.options, workingCopyRoot: undefined };
   const before = seedTaskState(prepared.task, prepared.ids);
   await h.assembly.owners.components.statePort.transition(before, 0);
+  const controlPath = join(h.assembly.owners.store.baseDir, 'claims', prepared.ids.taskId, 'v02', 'control.json');
+  assert.equal(existsSync(controlPath), false);
   const bound = await bindRealTierTask(h.assembly, options);
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') return;
   assert.equal(bound.repositoryRoot, prepared.repositoryRoot);
   assert.deepEqual(bound.ids, prepared.ids);
   assert.deepEqual(await bound.ports.statePort.loadTask(bound.task.taskId), before);
+  assert.equal(existsSync(controlPath), false);
   assert.deepEqual(await prepareRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
   await releaseReviewWorkspaces([{ assembly: h.assembly, state: prepared.ids }]);
 });
@@ -326,6 +329,8 @@ test('trusted pre-seed preparation binds supplied state to its admitted copy wit
   const seed = seedTaskState(prepared.task, prepared.ids);
   const supplied = { ...seed, node: 'AwaitPlan' as const, nextAction: 'supplied-plan', evidenceRefs: ['supplied-evidence'] };
   await h.assembly.owners.components.statePort.transition(supplied, 0);
+  const controlPath = join(h.assembly.owners.store.baseDir, 'claims', prepared.ids.taskId, 'v02', 'control.json');
+  assert.equal(existsSync(controlPath), false);
   const before = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
   const bound = await bindRealTierTask(h.assembly, h.options);
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
@@ -334,6 +339,7 @@ test('trusted pre-seed preparation binds supplied state to its admitted copy wit
   assert.deepEqual(bound.ids, prepared.ids);
   assert.equal(bound.repositoryRoot, prepared.repositoryRoot);
   assert.deepEqual(await bound.ports.statePort.loadTask(bound.task.taskId), before);
+  assert.equal(existsSync(controlPath), false);
   assert.equal(await h.filesystem.getCurrentRevisionDigest(), h.revision);
 });
 
