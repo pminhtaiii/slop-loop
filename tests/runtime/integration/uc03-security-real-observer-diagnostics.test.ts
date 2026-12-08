@@ -22,6 +22,50 @@ function controlled(execute: (params: Params) => Promise<unknown>) {
 
 const params = { workspaceId: 'controlled-workspace' } as Params;
 
+for (const phase of ['executor', 'post-return-observation'] as const)
+  test(`recognized native command codes omit private suffixes at ${phase}`, async () => {
+    for (const reasonCode of ['VIEW_MATERIALIZATION_FAILED', 'AUTHENTICATION_FAILED', 'CANONICAL_REVISION_CHANGED']) {
+      const privateSuffix = 'synthetic-private-token /private/key https://private.invalid payload';
+      const failure = new Error(`${reasonCode}: ${privateSuffix}`);
+      let calls = 0;
+      const { assembly, observer } = controlled(async input => {
+        assert.equal(input, params);
+        calls++;
+        if (phase === 'executor') throw failure;
+        return {
+          get stdout() {
+            throw failure;
+          },
+        };
+      });
+      try {
+        await assert.rejects(assembly.executor.execute(params), error => error === failure);
+        assert.equal(calls, 1);
+        assert.deepEqual(observer.commands[0]?.failure, { stage: phase, executorReturned: phase === 'post-return-observation', errorClass: 'native-error', reasonCode });
+        assert.equal(JSON.stringify(observer.commands).includes(privateSuffix), false);
+        assert.equal(observer.commands[0]?.completed, false);
+      } finally {
+        observer.restore();
+      }
+    }
+  });
+
+test('native command code near matches keep the unknown legacy shape', async () => {
+  for (const message of ['PRIVATE_CUSTOM_CODE: sensitive', 'VIEW_MATERIALIZATION_FAILED_EXTRA: sensitive', ' VIEW_MATERIALIZATION_FAILED: sensitive', 'VIEW_MATERIALIZATION_FAILED sensitive']) {
+    const failure = new Error(message);
+    const { assembly, observer } = controlled(async () => {
+      throw failure;
+    });
+    try {
+      await assert.rejects(assembly.executor.execute(params), error => error === failure);
+      assert.deepEqual(observer.commands[0]?.failure, { stage: 'executor', executorReturned: false, errorClass: 'native-error' });
+      assert.equal(JSON.stringify(observer.commands).includes(message), false);
+    } finally {
+      observer.restore();
+    }
+  }
+});
+
 test('executor rejection records bounded failure and forwards the identical thrown value once', async () => {
   const failure = new Error('secret-bearing text must not be retained');
   let calls = 0;
