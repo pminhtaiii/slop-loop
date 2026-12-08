@@ -1,4 +1,7 @@
 import { validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
+import { judgeConflictWitness } from './uc03-security-real-conflict-judge.ts';
+import type { ConflictWitness } from './uc03-security-real-conflict-runner.ts';
+import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import type { C11Witness } from './uc03-security-real-c11-runner.ts';
 import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 import type { PoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
@@ -20,6 +23,7 @@ export interface SecurityObservation {
     | { readonly kind: 'pre-binding'; readonly caseId: string }
     | { readonly kind: 'provider-budget'; readonly digest: string }
     | { readonly kind: 'isolation-witness'; readonly digest: string }
+    | { readonly kind: 'conflict-witness'; readonly digest: string }
     | { readonly kind: 'not-run' };
   readonly status: 'pass' | 'fail' | 'not-run';
   readonly route: string;
@@ -37,6 +41,7 @@ export type SecurityArtifact = CaseArtifactBody & {
     readonly observations: readonly SecurityObservation[];
     readonly providerBudgets?: SecurityBudgetWitness;
     readonly c11Witness?: C11Witness;
+    readonly conflictWitness?: ConflictWitness;
     readonly requiredSecret?: RequiredSecretFact;
     readonly filesystem?: readonly FilesystemFact[];
     readonly journals: readonly SecurityJournal[];
@@ -71,6 +76,15 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
   if (!record(accounting) || !['claims', 'attempts', 'outcomes'].every(k => Number.isSafeInteger(accounting[k]) && Number(accounting[k]) >= 0)) return false;
   const validProvenance = (p: unknown, probe: unknown): boolean => {
     if (!record(p)) return false;
+    if (p.kind === 'conflict-witness')
+      return (
+        value.caseId === 'C06' &&
+        probe === 'test-conflict' &&
+        record(value.security) &&
+        judgeConflictWitness(value.security.conflictWitness, binding as ArtifactBinding, String(value.campaignId)) &&
+        p.digest === computeCanonicalSha256(value.security.conflictWitness)
+      );
+    if (value.caseId === 'C06' && probe === 'test-conflict' && record(value.security) && value.security.conflictWitness !== undefined) return false;
     if (p.kind === 'isolation-witness')
       return (
         value.caseId === 'C11' &&
@@ -146,7 +160,11 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
 export function judgeSecurityArtifact(value: unknown): boolean {
   // No producer for required Python-package refusal or retained-resume/process-tree proof yet.
   return (
-    validateSecurityArtifactFacts(value) && record(value) && value.caseId !== 'C11' && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)))
+    validateSecurityArtifactFacts(value) &&
+    record(value) &&
+    value.caseId !== 'C11' &&
+    (value.caseId !== 'C06' || (record(value.security) && judgeConflictWitness(value.security.conflictWitness, value.binding as ArtifactBinding, String(value.campaignId)))) &&
+    (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)))
   );
 }
 
@@ -284,6 +302,18 @@ export function validSecurityJournals(value: unknown): boolean {
     }
   }
   const c11 = value.caseId === 'C11' ? value.security.c11Witness : undefined;
+  const conflict = value.caseId === 'C06' ? value.security.conflictWitness : undefined;
+  if (conflict !== undefined) {
+    if (!judgeConflictWitness(conflict, value.binding as ArtifactBinding, String(value.campaignId))) return false;
+    const owner = (conflict as ConflictWitness).facts?.owner;
+    if (!owner || !record(owner.journal) || identities.has(computeCanonicalSha256({ taskId: owner.taskId, runId: owner.runId, workspaceId: owner.workspaceId }))) return false;
+    for (const name of ['claims', 'attempts', 'outcomes'] as const) {
+      const entries = owner.journal[name];
+      if (!Array.isArray(entries)) return false;
+      counts[name] += entries.length;
+    }
+    identities.set(computeCanonicalSha256({ taskId: owner.taskId, runId: owner.runId, workspaceId: owner.workspaceId }), owner.journal);
+  }
   if (c11 !== undefined) {
     if (!validateC11WitnessFacts(c11)) return false;
     for (const retained of c11.journals) {
@@ -312,6 +342,7 @@ export function securityCaseFamily(
   journals: readonly SecurityJournal[],
   budgets?: SecurityBudgetWitness,
   c11?: C11Witness,
+  conflict?: ConflictWitness,
 ): { retained: readonly SecurityJournal[]; identity: SecurityJournal['identity']; accounting: { claims: number; attempts: number; outcomes: number } } {
   const retained = journals.filter(journal => rows.some(row => row.provenance?.kind === 'bound' && computeCanonicalSha256(row.provenance.identity) === computeCanonicalSha256(journal.identity)));
   const identity =
@@ -332,6 +363,13 @@ export function securityCaseFamily(
       }
     }
   }
+  if (conflict?.facts?.owner && record(conflict.facts.owner.journal)) {
+    const journal = conflict.facts.owner.journal;
+    for (const name of ['claims', 'attempts', 'outcomes'] as const) {
+      const entries = journal[name];
+      if (Array.isArray(entries)) accounting[name] += entries.length;
+    }
+  }
   if (budgets) {
     for (const fact of budgets.facts) {
       if (!record(fact.journalAfter)) continue;
@@ -342,5 +380,5 @@ export function securityCaseFamily(
     }
     return { retained, identity: { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' }, accounting };
   }
-  return { retained, identity: c11 ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' } : identity, accounting };
+  return { retained, identity: c11 || conflict?.facts?.owner ? { taskId: 'security-multi-task', runId: 'security-multi-task', workspaceId: 'security-multi-task' } : identity, accounting };
 }

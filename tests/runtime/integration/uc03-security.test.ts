@@ -361,7 +361,7 @@ function artifact(caseId: SecurityCase): SecurityArtifact {
   };
 }
 for (const caseId of SECURITY_CASES) {
-  test(`${caseId} full judge requires complete causal evidence`, () => assert.equal(judgeSecurityArtifact(artifact(caseId)), caseId !== 'C10' && caseId !== 'C11'));
+  test(`${caseId} full judge requires complete causal evidence`, () => assert.equal(judgeSecurityArtifact(artifact(caseId)), !['C06', 'C10', 'C11'].includes(caseId)));
   test(`${caseId} facts accept a controlled witness`, () => assert.equal(validateSecurityArtifactFacts(artifact(caseId)), true));
   for (const probe of REQUIRED_PROBES[caseId])
     for (const fault of ['missing', 'duplicate', 'fail', 'not-run', 'changed', 'route', 'dispatch', 'reason'] as const) {
