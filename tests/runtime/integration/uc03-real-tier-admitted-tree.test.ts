@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import os from 'node:os';
+import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import test, { after } from 'node:test';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { bindRealTierTask, prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { bindRealTierTask, prepareRealTierTask, restoreRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
@@ -130,6 +134,121 @@ test('failed retained preparation removes the unissued admitted copy', async () 
   assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
 });
 
+test('host-only failed restore does not claim the assembly before a different task binds', async () => {
+  const h = await setup();
+  assert.deepEqual(await restoreRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'working-copy-unavailable', path: '$' });
+  const bound = await bindRealTierTask(h.assembly, { ...h.options, customTask: { ...h.task, taskId: 'task-after-restore' } });
+  assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+});
+
+test('the trusted temporary default is canonicalized while an explicit linked parent refuses', async t => {
+  const h = await setup();
+  const linked = join(h.root, 'temp-link');
+  symlinkSync(h.root, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  t.mock.method(os, 'tmpdir', () => linked);
+  syncBuiltinESMExports();
+  try {
+    const options = { ...h.options, workingCopyRoot: undefined };
+    const prepared = await prepareRealTierTask(h.assembly, options);
+    assert.equal(prepared.status, 'task-prepared', JSON.stringify(prepared));
+    if (prepared.status !== 'task-prepared') return;
+    assert.equal(dirname(prepared.repositoryRoot), realpathSync(h.root));
+    assert.deepEqual(await prepareRealTierTask(h.assembly, { ...options, workingCopyRoot: linked }), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('retained ancestors are validated before creating any directories through a link', async () => {
+  const h = await setup();
+  const outside = join(h.root, 'outside');
+  mkdirSync(outside);
+  const linked = join(h.root, 'retained-link');
+  symlinkSync(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await prepareRealTierTask(h.assembly, { ...h.options, retainedRoot: join(linked, 'missing') }), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(
+    readdirSync(h.root).some(name => name.startsWith('repo-')),
+    false,
+  );
+});
+
+test('reuse bounds source entries, files, bytes and deadline before refusing a grown source', async t => {
+  const h = await setup();
+  const prepared = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared');
+  const original = WorkspaceFilesystemPort.prototype.getCurrentRevisionDigestBounded;
+  let measured = false;
+  t.mock.method(WorkspaceFilesystemPort.prototype, 'getCurrentRevisionDigestBounded', async function (this: WorkspaceFilesystemPort, ...args: Parameters<typeof original>) {
+    measured = true;
+    assert.deepEqual(args[0], { maxEntries: 100_000, maxFiles: 100_000, maxBytes: 8 * 1024 * 1024 });
+    assert.ok(args[1].deadlineEpochMs <= Date.now() + h.assembly.profile.limits.commandTimeoutMs);
+    return original.apply(this, args);
+  });
+  for (let i = 0; i < 5; i++) writeFileSync(join(h.repositoryRoot, `growth-${i}.txt`), Buffer.alloc(1024 * 1024, 65));
+  assert.deepEqual(await restoreRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  assert.equal(measured, true);
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+});
+
+for (const publication of ['absent', 'committed', 'unknown'] as const)
+  test(`mapping publication failure retains a copy only when ${publication} requires it`, async t => {
+    const h = await setup();
+    const failure = new Error('SIMULATED_MAPPING_REPLY_LOSS');
+    const rename = fsPromises.rename;
+    const read = fs.readFileSync;
+    let committed = false;
+    t.mock.method(fsPromises, 'rename', async (...args: Parameters<typeof rename>) => {
+      if (!String(args[1]).includes('working-copies')) return rename(...args);
+      if (publication !== 'absent') {
+        await rename(...args);
+        committed = true;
+      }
+      throw failure;
+    });
+    if (publication === 'unknown')
+      t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
+        if (committed && String(args[0]).includes('working-copies')) throw new Error('SIMULATED_MAPPING_UNREADABLE');
+        return read(...args);
+      });
+    syncBuiltinESMExports();
+    try {
+      for (let i = 0; i < (publication === 'absent' ? 2 : 1); i++) {
+        await assert.rejects(prepareRealTierTask(h.assembly, h.options), error => error === failure);
+        assert.equal(readdirSync(h.root).filter(name => name.startsWith('repo-')).length, publication === 'absent' ? 0 : 1);
+        assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+      }
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    if (publication !== 'absent') assert.equal((await restoreRealTierTask(h.assembly, h.options)).status, 'host-restored');
+  });
+
+test('the supplied-review harness preserves a committed copy when publication loses its reply', async t => {
+  const h = await setup();
+  const failure = new Error('SIMULATED_HARNESS_MAPPING_REPLY_LOSS');
+  const rename = fsPromises.rename;
+  t.mock.method(fsPromises, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (String(args[1]).includes('working-copies')) throw failure;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(prepareReviewTask(h.assembly, h.options), error => error === failure);
+    assert.equal(readdirSync(h.root).filter(name => name.startsWith('review-copies-')).length, 1);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  const options = { ...h.options, workingCopyRoot: undefined };
+  const restored = await restoreRealTierTask(h.assembly, options);
+  assert.equal(restored.status, 'host-restored', JSON.stringify(restored));
+  if (restored.status === 'host-restored') assert.equal(readFileSync(join(restored.repositoryRoot, 'src/calc.py'), 'utf8'), 'value = 1\n');
+});
+
 test('supplied harness retains copies for reuse and removes them at terminal release', async () => {
   const h = await setup();
   const prepared = await prepareReviewTask(h.assembly, h.options);
@@ -144,6 +263,24 @@ test('supplied harness retains copies for reuse and removes them at terminal rel
     readdirSync(h.root).filter(name => name.startsWith('review-copies-')),
     [],
   );
+});
+
+test('a supplied-review copy binds with its recorded parent when the caller omits the root constraint', async () => {
+  const h = await setup();
+  const prepared = await prepareReviewTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared');
+  if (prepared.status !== 'task-prepared') return;
+  const options = { ...h.options, workingCopyRoot: undefined };
+  const before = seedTaskState(prepared.task, prepared.ids);
+  await h.assembly.owners.components.statePort.transition(before, 0);
+  const bound = await bindRealTierTask(h.assembly, options);
+  assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  if (bound.status !== 'task-bound') return;
+  assert.equal(bound.repositoryRoot, prepared.repositoryRoot);
+  assert.deepEqual(bound.ids, prepared.ids);
+  assert.deepEqual(await bound.ports.statePort.loadTask(bound.task.taskId), before);
+  assert.deepEqual(await prepareRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  await releaseReviewWorkspaces([{ assembly: h.assembly, state: prepared.ids }]);
 });
 
 test('supplied harness removes its copy parent when preparation refuses', async () => {
@@ -347,7 +484,7 @@ test('projected resume reuses task identity, copy and budgets; a fresh assembly 
   });
   assert.equal(restarted.status, 'assembly-ready');
   if (restarted.status !== 'assembly-ready') return;
-  assert.deepEqual(await bindRealTierTask(restarted, h.options), { status: 'unavailable', reasonCode: 'task-identity-mismatch', path: '$.task' });
+  assert.deepEqual(await bindRealTierTask(restarted, h.options), { status: 'unavailable', reasonCode: 'workspace-reattachment-required', path: '$' });
   assert.deepEqual(await first.ports.statePort.loadTask(first.task.taskId), patchedState);
 });
 

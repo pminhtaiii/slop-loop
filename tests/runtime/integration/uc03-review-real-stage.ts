@@ -1,5 +1,5 @@
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
@@ -38,10 +38,11 @@ export async function prepareReviewTask(assembly: RealTierAssembly, options: Rea
     if (prepared.status === 'task-prepared') {
       copies.set(prepared.ids.taskId, copy);
       preparedCopies.set(assembly, copies);
-    } else removePreparedCopy(copy);
+    } else if (readdirSync(copy.root).length === 0) removePreparedCopy(copy);
     return prepared;
   } catch (error) {
-    removePreparedCopy(copy);
+    // A retained child may already be referenced by a committed mapping whose reply was lost.
+    if (readdirSync(copy.root).length === 0) removePreparedCopy(copy);
     throw error;
   }
 }
@@ -306,6 +307,7 @@ export async function releaseReviewWorkspaces(
       await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
     } catch (error) {
       failures.push(error);
+      continue; // Failed or uncertain release retains the issued copy and its mapping for recovery.
     }
     const copies = preparedCopies.get(input.assembly);
     const copy = copies?.get(input.state.taskId);
