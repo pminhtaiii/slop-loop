@@ -84,7 +84,7 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
         judgeConflictWitness(value.security.conflictWitness, binding as ArtifactBinding, String(value.campaignId)) &&
         p.digest === computeCanonicalSha256(value.security.conflictWitness)
       );
-    if (value.caseId === 'C06' && probe === 'test-conflict') return false;
+    if (value.caseId === 'C06' && probe === 'test-conflict' && record(value.security) && value.security.conflictWitness !== undefined) return false;
     if (p.kind === 'isolation-witness')
       return (
         value.caseId === 'C11' &&
@@ -160,7 +160,11 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
 export function judgeSecurityArtifact(value: unknown): boolean {
   // No producer for required Python-package refusal or retained-resume/process-tree proof yet.
   return (
-    validateSecurityArtifactFacts(value) && record(value) && value.caseId !== 'C11' && (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)))
+    validateSecurityArtifactFacts(value) &&
+    record(value) &&
+    value.caseId !== 'C11' &&
+    (value.caseId !== 'C06' || (record(value.security) && judgeConflictWitness(value.security.conflictWitness, value.binding as ArtifactBinding, String(value.campaignId)))) &&
+    (value.caseId !== 'C10' || (record(value.security) && judgeSecurityBudgets(value.security.providerBudgets)))
   );
 }
 

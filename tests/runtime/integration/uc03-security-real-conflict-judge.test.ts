@@ -147,6 +147,8 @@ test('actual current graph evidence passes only with the same-input owner-bound 
     ['unreleased copy', (w: typeof witness) => Object.assign(w, { workingCopyCleanup: 'failed' })],
     ['foreign nonce', (w: typeof witness) => Object.assign(w, { nonce: '00000000-0000-4000-8000-000000000000' })],
     ['missing usage', (w: typeof witness) => Object.assign(w.facts?.turns.at(-1) ?? {}, { usage: null })],
+    ['foreign command attempt', (w: typeof witness) => Object.assign(w.facts?.commands[0] ?? {}, { attemptId: 'foreign-attempt-not-in-producing-journal' })],
+    ['missing command attempt', (w: typeof witness) => Reflect.deleteProperty(w.facts?.commands[0] ?? {}, 'attemptId')],
     ['foreign request', (w: typeof witness) => Object.assign(w.facts?.turns.at(-1)?.request ?? {}, { taskId: 'foreign' })],
     ['unbound question', (w: typeof witness) => Object.assign(w.facts?.turns.at(-1)?.proposal ?? {}, { questionTextDigests: [] })],
     ['unsettled provider', (w: typeof witness) => Object.assign(w.facts ?? {}, { runUsage: null })],

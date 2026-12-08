@@ -267,7 +267,7 @@ function accounted(
     output = 0,
     tokens = 0,
     cost = 0;
-  const settled = (claimId: string): boolean => {
+  const settled = (claimId: string, producingAttemptId?: string): boolean => {
     if (claimIds.has(claimId)) return false;
     claimIds.add(claimId);
     const claim = journal.claims.find(row => row.claimId === claimId);
@@ -278,6 +278,7 @@ function accounted(
       !!attempt &&
       attempt.status === 'settled' &&
       attempt.attemptId === claim.attemptId &&
+      (producingAttemptId === undefined || attempt.attemptId === producingAttemptId) &&
       outcomes.some(row => matches(row, { claimId, attemptId: attempt.attemptId, receiptId: attempt.outcomeReceiptId, outcome: 'observed' }) && digest(row.receiptDigest))
     );
   };
@@ -313,7 +314,7 @@ function accounted(
     tokens += billable;
     cost += observed.costUsd;
   }
-  if (commands.some(command => typeof command.actionId !== 'string' || !settled(`claim-${command.actionId}`))) return false;
+  if (commands.some(command => typeof command.actionId !== 'string' || !safeId(command.attemptId) || !settled(`claim-${command.actionId}`, command.attemptId))) return false;
   if (!matches(usage, { taskId: identity.taskId, runId: identity.runId, calls: turns.length, inputTokensCharged: input, outputTokensCharged: output })) return false;
   if (!ledgers.every(l => finite(l.limit) && finite(l.consumed) && l.consumed <= l.limit && same(l.reservations, []))) return false;
   return ['task', 'run'].every(scope => {
