@@ -89,7 +89,8 @@ async function setup(overrides: SetupOverrides = {}) {
   let baselineCalls = 0;
   let verificationRuns = 0;
   const sourceAtStart = SOURCE;
-  const patched = (): boolean => readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
+  let workingRepositoryRoot = repositoryRoot;
+  const patched = (): boolean => readFileSync(join(workingRepositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
   let fetches = 0;
   // The patch proposal must name the approved plan; the plan's own decision ref is read after the pause.
   let approvedPlanRef = 'placeholder';
@@ -150,6 +151,8 @@ async function setup(overrides: SetupOverrides = {}) {
   });
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
+  workingRepositoryRoot = bound.repositoryRoot;
+  assert.equal(readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8'), SOURCE);
   const generation = createHostCoderGeneration({
     model: bound.ports.modelPort,
     repository: bound.ports.repositoryPort,
@@ -166,7 +169,8 @@ async function setup(overrides: SetupOverrides = {}) {
   };
   return {
     root,
-    repositoryRoot,
+    repositoryRoot: bound.repositoryRoot,
+    originalRepositoryRoot: repositoryRoot,
     assembly,
     bound,
     config,
@@ -174,7 +178,7 @@ async function setup(overrides: SetupOverrides = {}) {
     docker,
     setPlanRef,
     counts: () => ({ baselineCalls, fetches, verificationRuns }),
-    source: () => readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8'),
+    source: () => readFileSync(join(bound.repositoryRoot, 'src/calculator.py'), 'utf8'),
   };
 }
 
@@ -209,6 +213,7 @@ test('a bound C01 applies one admitted patch, verifies it and reaches Review', a
   assert.equal(patched.outcome, 'pending-approval', JSON.stringify(patched.reasons));
   assert.equal(patched.state?.node, 'Verify', JSON.stringify(patched.reasons));
   assert.match(h.source(), /raise ValueError\("divisor"\)/);
+  assert.equal(readFileSync(join(h.originalRepositoryRoot, 'src/calculator.py'), 'utf8'), SOURCE);
   await decide(h, 'approve');
   const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, patched.state ?? undefined);
   assert.equal(result.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify(result.reasons));
@@ -758,7 +763,8 @@ test('Patch reports real admission refusals with the legacy sentence first and z
     ...h.bound.ports,
     reviewerPort: createRuntimeReviewer({ model: h.bound.ports.reviewerModelPort, resolveRepoDigest: async task => (await h.owners.statePort.loadTask(task.taskId))?.repositoryRevisionDigest }),
   };
-  assert.equal(existsSync(join(h.root, 'new-parent')), false);
+  const outsideParent = join(h.repositoryRoot, '..', 'new-parent');
+  assert.equal(existsSync(outsideParent), false);
   for (const row of cases)
     await t.test(row.name, async () => {
       const output = await createPatchNode(ports, { admissionContext: h.bound.config.admissionContext, patchContent: row.patch, targetPaths: [row.path] })(graph);
@@ -768,7 +774,7 @@ test('Patch reports real admission refusals with the legacy sentence first and z
       assert.equal(await filesystem.getCurrentRevisionDigest(), revision);
       assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), journal);
       assert.deepEqual(h.counts(), counts);
-      assert.equal(existsSync(join(h.root, 'new-parent')), false);
+      assert.equal(existsSync(outsideParent), false);
     });
   await t.test('legacy undefined resolver', async () => {
     const output = await createPatchNode(ports, { admissionContext: () => undefined, patchContent: PATCH, targetPaths: ['src/calculator.py'] })(graph);

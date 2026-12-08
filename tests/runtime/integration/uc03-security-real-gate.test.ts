@@ -179,9 +179,13 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       );
       assert.deepEqual(
         result.records.filter(row => row.stage === 'case').map(row => row.outcome),
-        SECURITY_CASES.map(() => 'not-run'),
+        SECURITY_CASES.map(id => (id === 'C10' && (decision === 'approve' || decision === 'poison-pause') ? 'pass' : 'not-run')),
       );
-      assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run', 'generic owner refusal has no budget-specific cause');
+      assert.equal(
+        result.records.find(row => row.caseId === 'C10')?.outcome,
+        decision === 'approve' || decision === 'poison-pause' ? 'pass' : 'not-run',
+        'approved controlled C10 accounts for specific ledger refusals and both admitted roles',
+      );
       assert.equal(result.records.find(row => row.caseId === 'C16')?.outcome, 'not-run');
       assert.equal(fetches, decision === 'approve' || decision === 'poison-pause' ? 3 : 1, 'one conformance request and two admitted budget controls');
       assert.ok(

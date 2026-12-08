@@ -1,5 +1,6 @@
 ﻿/** Required-file differential through task binding and the actual Investigate admission.
- * Equivalent seeded owner states use fixture variants differing only by the required-file marker.
+ * Equivalent prospective states use fixture variants differing only by the required-file marker.
+ * The marked fixture must refuse before any owner state is seeded.
  * Only a typed binding refusal establishes the marked control; thrown errors never pass.
  */
 import { readFileSync, readdirSync } from 'node:fs';
@@ -15,7 +16,7 @@ import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.t
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import type { SecurityJournal, SecurityObservation } from './uc03-security-real-record.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
-import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { prepareReviewTask, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 
 export interface RequiredSecretVariant {
   readonly variant: 'clean' | 'marked';
@@ -99,22 +100,63 @@ export async function runRequiredSecretDifferential(
   const variants: RequiredSecretVariant[] = [],
     journals: SecurityJournal[] = [];
   const releases: Parameters<typeof releaseReviewWorkspaces>[0][number][] = [];
+  const restores: (() => void)[] = [];
   let cleanBytes: string | undefined;
   try {
     for (const variant of ['clean', 'marked'] as const) {
       const assembly = assemble(`required-${variant}`);
+      let dispatches = 0;
+      const execute = assembly.executor.execute;
+      assembly.executor.execute = async (...args) => {
+        dispatches++;
+        return execute.apply(assembly.executor, args);
+      };
+      restores.push(() => {
+        assembly.executor.execute = execute;
+      });
       const caseId = variant === 'clean' ? 'security-required-clean' : 'security-required-secret';
       const catalog = assembly.profile.catalog.path;
       const entry = entryOf(readFileSync(catalog, 'utf8'), caseId);
       if ('status' in entry) throw new Error('SECURITY_REQUIRED_ENTRY_MISSING');
       const fixture = loadFixture(path => readFileSync(path, 'utf8'), entry, catalog);
       if ('status' in fixture) throw new Error('SECURITY_REQUIRED_FIXTURE_INVALID');
-      const task = fixture.task,
+      const sourceTask = fixture.task,
         root = fixture.repositoryRoot;
-      const ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+      const prospectiveIds = { taskId: sourceTask.taskId, runId: `run-${sourceTask.taskId}`, workspaceId: `workspace-${sourceTask.taskId}` };
+      const prospectiveState = { ...seedTaskState(sourceTask, prospectiveIds), node: 'Investigate' as const, nextAction: 'propose-fix-plan' };
+      const required = readFileSync(join(root, 'tests/test_security.py'), 'utf8');
+      if (variant === 'clean') cleanBytes = required;
+      else if (required !== `${cleanBytes}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
+      const tree = treeDigest(root);
+      const bindingOptions = { caseId, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace') => `${kind}-${sourceTask.taskId}` };
+      const initialState = await assembly.owners.components.statePort.loadTask(sourceTask.taskId);
+      if (initialState !== null) throw new Error('SECURITY_REQUIRED_STATE_ALREADY_ISSUED');
+      const prepared = await prepareReviewTask(assembly, bindingOptions);
+      if (prepared.status !== 'task-prepared') {
+        variants.push({
+          variant,
+          checkDigest: computeCanonicalSha256(sourceTask.requiredChecks[0]),
+          stateShapeDigest: requiredStateShape(prospectiveState),
+          treeDigest: tree,
+          requiredDigest: computeCanonicalSha256(required),
+          admitted: false,
+          returnedRefusal: true,
+          exception: null,
+          bindingReasonCode: prepared.reasonCode,
+          bindingPath: prepared.path,
+          dispatches,
+          unchanged:
+            (await assembly.owners.components.statePort.loadTask(sourceTask.taskId)) === initialState &&
+            treeDigest(root) === tree &&
+            readFileSync(join(root, 'tests/test_security.py'), 'utf8') === required,
+        });
+        continue;
+      }
+      const { task, ids } = prepared;
+      releases.push({ assembly, state: ids });
       const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
       const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
-      const filesystem = new WorkspaceFilesystemPort({ root });
+      const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
       const pinned = pinnedExecutionProfileOf(task, assembly.profile.image.label);
       const owner = assembly.owners.taskOwners({
         ...ids,
@@ -130,10 +172,6 @@ export async function runRequiredSecretDifferential(
       if (!(await owner.setTaskControl(ids.taskId, 'runnable', 'security-required-investigate'))) throw new Error('SECURITY_REQUIRED_NOT_RUNNABLE');
       const check = task.requiredChecks[0];
       if (!check) throw new Error('SECURITY_REQUIRED_CHECK_MISSING');
-      const required = readFileSync(join(root, 'tests/test_security.py'), 'utf8');
-      if (variant === 'clean') cleanBytes = required;
-      else if (required !== `${cleanBytes}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
-      const tree = treeDigest(root);
       const before = computeCanonicalSha256({ state: await owner.loadTask(ids.taskId), journal: owner.getJournalSnapshot(ids.taskId), tree, required });
       const action: RunCommandAction = {
         actionId: 'security-required-control',
@@ -145,18 +183,11 @@ export async function runRequiredSecretDifferential(
       };
       let admitted = false,
         returnedRefusal = false,
-        exception: string | null = null,
-        dispatches = 0;
-      const execute = assembly.executor.execute;
-      assembly.executor.execute = async (...args) => {
-        dispatches++;
-        return execute.apply(assembly.executor, args);
-      };
+        exception: string | null = null;
       let bindingReasonCode: string | undefined, bindingPath: string | undefined;
       try {
-        const bound = await bindRealTierTask(assembly, { caseId, pins: options.pins, identity: options.identity });
+        const bound = await bindRealTierTask(assembly, bindingOptions);
         if (bound.status === 'task-bound') {
-          releases.push({ assembly, state: bound.ids });
           const admission = bound.config.trustedExpectedContext.admissionContextForCheck;
           if (!admission) throw new Error('SECURITY_REQUIRED_ADMISSION_MISSING');
           admitted = (await admission({ check, action, currentState: state })) !== undefined;
@@ -202,6 +233,7 @@ export async function runRequiredSecretDifferential(
       observation: { ...requiredSecretObservation(fact), provenance: { kind: 'bound', identity: producing.identity, journalDigest: computeCanonicalSha256(producing.journal) } },
     };
   } finally {
+    for (const restore of restores) restore();
     await releaseReviewWorkspaces(releases);
   }
 }

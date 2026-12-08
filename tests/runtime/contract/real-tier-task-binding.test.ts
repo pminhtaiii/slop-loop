@@ -440,9 +440,8 @@ test('(f) a stale pin refuses with zero writes; a genuinely post-seed failure ke
   assert.deepEqual(invalidAssembly.effects, { fetch: 0, spawn: 0 });
 });
 
-test('(f2) a capability that cannot be constructed is a bounded unavailable, and the task stays persisted', async () => {
-  // The retained root is a path the store cannot capture into: the task is seeded first, so the
-  // refusal must be bounded and must leave the seeded record in place (§ rows f and 5).
+test('(f2) failed initial retention refuses before task identity issuance', async () => {
+  // Initial retention must succeed before any task identity is persisted.
   const catalog = fixtureOf();
   const { assembly } = assemblyFor(catalog);
   const retained = join(catalog.catalogDir, 'not-a-directory');
@@ -452,8 +451,7 @@ test('(f2) a capability that cannot be constructed is a bounded unavailable, and
   if (bound.status !== 'unavailable') return;
   assert.equal(bound.reasonCode, 'binding-unavailable');
   const persisted = await assembly.owners.components.statePort.loadTask(catalog.task.taskId);
-  assert.ok(persisted, 'the seeded task survives the later construction failure');
-  assert.equal(persisted.stateVersion, 1);
+  assert.equal(persisted, null, 'failed pre-seed retention creates no task');
 });
 
 test('(g) binding an existing task loads it and never re-seeds or overwrites it', async () => {
@@ -501,7 +499,8 @@ test('(i) an unrelated catalog cannot be bound: the catalog is the profile own c
   const bound = boundOrThrow(await bindRealTierTask(assembly, { ...optionsOf(own), catalogPath: foreign.catalogPath } as never));
   assert.equal(bound.task.taskId, 'task-calc-001', 'the fixture comes from the profile catalog, never the caller one');
   assert.notEqual(bound.repositoryRoot, foreign.repositoryDir);
-  assert.equal(bound.repositoryRoot, own.repositoryDir);
+  assert.notEqual(bound.repositoryRoot, own.repositoryDir);
+  assert.equal(storeFingerprint(bound.repositoryRoot), storeFingerprint(own.repositoryDir));
 
   // A rewrite of the profile catalog after it is loaded is refused where it breaks the pinned digest.
   writeFileSync(own.catalogPath, JSON.stringify({ catalog: [] }), 'utf8');
@@ -873,10 +872,11 @@ test('(s) workingCopyRoot binds a dedicated copy and leaves the catalog fixture 
   const catalog = fixtureOf();
   const retainedRoot = join(tempRoot('retained-s'), 'artifacts');
 
-  // Without the option, the bound root is the fixture root, as before.
+  // Default binding also owns a separate admitted tree.
   const { assembly: assemblyDefault } = assemblyFor(catalog);
   const defaultBinding = boundOrThrow(await bindRealTierTask(assemblyDefault, optionsOf(catalog, { retainedRoot })));
-  assert.equal(defaultBinding.repositoryRoot, catalog.repositoryDir);
+  assert.notEqual(defaultBinding.repositoryRoot, catalog.repositoryDir);
+  assert.equal(storeFingerprint(defaultBinding.repositoryRoot), storeFingerprint(catalog.repositoryDir));
 
   // With workingCopyRoot set, the bound repositoryRoot is a new directory under it whose files are byte-identical to the fixture repository.
   const workingCopyRoot1 = tempRoot('working-copy-1');
@@ -1053,7 +1053,7 @@ test('admitted catalog digest drift refuses before owner claim or seed', async (
   }
 });
 
-test('(f3) a post-creation binding refusal releases workspace volumes created by that call', async () => {
+test('(f3) failed initial retention allocates no workspace volumes', async () => {
   const catalog = fixtureOf();
   const docker = createVolumeSpawn();
   const { assembly } = assemblyFor(catalog, { spawn: docker.spawn });
@@ -1064,12 +1064,11 @@ test('(f3) a post-creation binding refusal releases workspace volumes created by
   assert.equal(bound.status, 'unavailable');
   if (bound.status !== 'unavailable') return;
   assert.equal(bound.reasonCode, 'binding-unavailable');
-  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'create').length, 2, 'workspace volumes must have been created before post-creation failure');
-  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'rm').length, 2, 'post-creation refusal must release both newly created volumes');
+  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'create').length, 0, 'retention precedes workspace allocation');
+  assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'rm').length, 0, 'no rollback is needed before workspace allocation');
   assert.equal(docker.volumes.size, 0, 'no volumes may remain after post-creation refusal');
   const persisted = await assembly.owners.components.statePort.loadTask(catalog.task.taskId);
-  assert.ok(persisted);
-  assert.equal(assembly.workspaceManager.getWorkspace(persisted.workspaceId), undefined, 'workspace manager state must be cleared on rollback');
+  assert.equal(persisted, null);
 });
 
 test('(m2) a rebind refusal preserves pre-existing workspace volumes', async () => {
