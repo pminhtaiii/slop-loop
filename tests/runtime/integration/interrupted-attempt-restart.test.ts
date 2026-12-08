@@ -74,7 +74,71 @@ async function fixture(root: string, admission: AdmissionContextV02 = createTest
   return { port, claim, attempt, query };
 }
 
+async function assertFreshClaimBlocked(port: DurableStatePortV02, root: string, admission: RepositoryAdmissionContextV02): Promise<void> {
+  const state = await port.loadTask(admission.taskId);
+  assert.ok(state);
+  const storage = new StatePortStore(port.store, state.taskId);
+  const control = await storage.readControl(state.taskId, port.controlSeed);
+  assert.ok(control.activeClaimId);
+  const fresh = createTestRepositoryAdmissionContextV02({
+    taskId: state.taskId,
+    runId: state.runId,
+    workspaceId: state.workspaceId,
+    repositoryId: state.repositoryId,
+    canonicalRevision: state.repositoryRevisionDigest,
+    expectedTaskStateVersion: state.stateVersion,
+    expectedControlVersion: control.controlVersion,
+    expectedEpoch: control.epoch,
+    runnableNode: state.node,
+    action: { ...admission.action, actionId: `fresh-${admission.action.actionId}` },
+    planDecisionRef: admission.planDecisionRef,
+    planBindingDigest: admission.planBindingDigest,
+    policyAuthorityRef: admission.policyAuthorityRef,
+    baseRevision: admission.baseRevision,
+    targetPaths: admission.targetPaths,
+    patchDigest: admission.patchDigest,
+    finiteBounds: admission.finiteBounds,
+    reservationRefs: [`res-fresh-${admission.action.actionId}`],
+  });
+  const before = dataHashes(root);
+  assert.equal((await port.claim(fresh)).claimId, '', 'the open uncertainty blocks a fresh current-version admission');
+  assert.deepEqual(dataHashes(root), before);
+
+  const matchedRoot = mkdtempSync(join(tmpdir(), 'uc04-interrupted-control-'));
+  try {
+    const matchedStore = new DurableStore(matchedRoot);
+    await matchedStore.init();
+    const matched = new StatePortStore(matchedStore, state.taskId);
+    // Controlled matched state has the same versions/ledgers, but no active claim or history.
+    await matched.writeTask(state.taskId, state);
+    const withoutClaim = { ...control, activeClaimId: null };
+    await matched.writeControl(state.taskId, withoutClaim);
+    const owner = new DurableStatePortV02({ store: matchedStore, taskId: state.taskId });
+    assert.ok((await owner.claim(fresh)).claimId, 'the identical admission passes without the active claim');
+  } finally {
+    cleanup(matchedRoot);
+  }
+}
+
 if (!process.argv.includes('--interrupted-child')) {
+  test('recovery requires the exact task-bound owner when tasks share a claim ID', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
+    try {
+      const first = await fixture(root);
+      const unbound = new DurableStatePortV02({ store: first.port.store });
+      const before = dataHashes(root);
+      assert.equal(await recoverDurableInterruptedPatchAttempt(unbound, first.query), null);
+      assert.deepEqual(dataHashes(root), before);
+      const second = await fixture(root, createTestRepositoryAdmissionContextV02({ taskId: 'task-calc-002' }));
+      assert.equal(second.claim.claimId, first.claim.claimId);
+      assert.equal(await recoverDurableInterruptedPatchAttempt(second.port, first.query), null);
+      assert.equal((await recoverDurableInterruptedPatchAttempt(first.port, first.query))?.status, 'uncertain-held');
+      assert.equal((await recoverDurableInterruptedPatchAttempt(second.port, second.query))?.status, 'uncertain-held');
+    } finally {
+      cleanup(root);
+    }
+  });
+
   test('begun patch recovery records canonical uncertainty and retains charged state', async () => {
     const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
     try {
@@ -160,6 +224,7 @@ if (!process.argv.includes('--interrupted-child')) {
       const release = Promise.withResolvers<undefined>();
       const first = recoverDurableInterruptedPatchAttempt(
         {
+          taskId: port.taskId,
           readInterruptedAttempt: port.readInterruptedAttempt.bind(port),
           recordOutcome: async receipt => {
             entered.resolve(undefined);
@@ -169,15 +234,24 @@ if (!process.argv.includes('--interrupted-child')) {
         },
         query,
       );
-      await entered.promise;
+      const completed = first.then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      let firstResult: Awaited<typeof first> | undefined;
       let second;
       try {
+        const reachedEntry = await Promise.race([entered.promise.then(() => true), completed.then(() => false)]);
+        assert.equal(reachedEntry, true, 'first recovery exited before its recordOutcome barrier');
         second = await recoverDurableInterruptedPatchAttempt(other, query);
       } finally {
         release.resolve(undefined);
+        const settled = await completed;
+        if (!settled.ok) throw settled.error;
+        firstResult = settled.value;
       }
       assert.equal(second?.status, 'uncertain-held');
-      assert.equal((await first)?.status, 'uncertain-held');
+      assert.equal(firstResult?.status, 'uncertain-held');
       const hashes = dataHashes(root);
       assert.equal(Object.keys(hashes).filter(path => /[\\/]outcome-/.test(path)).length, 1);
       const receipt = createPatchOutcomeReceipt(claim, attempt, admission, 'uncertain');
@@ -187,7 +261,7 @@ if (!process.argv.includes('--interrupted-child')) {
       assert.equal((await port.recordOutcome({ ...conflicting, receiptDigest: computeAttemptOutcomeDigest(conflicting) })).receiptId, '');
       assert.deepEqual(dataHashes(root), hashes);
       assert.deepEqual(await port.loadTask(query.taskId), before);
-      assert.equal((await port.claim(admission)).claimId, '', 'open uncertainty denies another claim');
+      await assertFreshClaimBlocked(port, root, admission);
     } finally {
       cleanup(root);
     }
@@ -201,6 +275,7 @@ if (!process.argv.includes('--interrupted-child')) {
         () =>
           recoverDurableInterruptedPatchAttempt(
             {
+              taskId: port.taskId,
               readInterruptedAttempt: port.readInterruptedAttempt.bind(port),
               recordOutcome: async receipt => {
                 await record(receipt);
@@ -229,6 +304,7 @@ if (!process.argv.includes('--interrupted-child')) {
         () =>
           recoverDurableInterruptedPatchAttempt(
             {
+              taskId: port.taskId,
               readInterruptedAttempt: async () => {
                 throw fault;
               },
@@ -242,6 +318,7 @@ if (!process.argv.includes('--interrupted-child')) {
         () =>
           recoverDurableInterruptedPatchAttempt(
             {
+              taskId: port.taskId,
               readInterruptedAttempt: port.readInterruptedAttempt.bind(port),
               recordOutcome: async () => {
                 throw fault;
@@ -253,7 +330,7 @@ if (!process.argv.includes('--interrupted-child')) {
       );
       assert.equal(
         await recoverDurableInterruptedPatchAttempt(
-          { readInterruptedAttempt: port.readInterruptedAttempt.bind(port), recordOutcome: async () => ({ outcome: 'already-recorded', receiptId: '' }) },
+          { taskId: port.taskId, readInterruptedAttempt: port.readInterruptedAttempt.bind(port), recordOutcome: async () => ({ outcome: 'already-recorded', receiptId: '' }) },
           query,
         ),
         null,
@@ -263,6 +340,36 @@ if (!process.argv.includes('--interrupted-child')) {
         await assert.rejects(() => recoverDurableInterruptedPatchAttempt(port, query), /busy \/ already locked/);
       });
       assert.deepEqual(dataHashes(root), before);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  test('partial uncertain owner receipt completes its durable tail before reporting a hold', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
+    try {
+      const { port, query, claim, attempt } = await fixture(root);
+      const receipt = createPatchOutcomeReceipt(claim, attempt, createTestRepositoryAdmissionContextV02(), 'uncertain');
+      const storage = new StatePortStore(port.store);
+      await storage.writeJson(storage.statePath(query.taskId, `outcome-${receipt.receiptId}.json`), receipt);
+      await storage.writeJson(storage.statePath(query.taskId, `link-outcome-${attempt.attemptId}.json`), {
+        schemaVersion: 1,
+        claimId: claim.claimId,
+        attemptId: attempt.attemptId,
+        receiptId: receipt.receiptId,
+      });
+      const before = await port.loadTask(query.taskId);
+      assert.equal((await port.readInterruptedAttempt(query))?.claimStatus, 'attempting');
+      const result = await recoverDurableInterruptedPatchAttempt(port, query);
+      assert.ok(result);
+      assert.equal(result.status, 'uncertain-held');
+      assert.equal(result.observation.claimStatus, 'uncertain');
+      assert.equal(result.observation.attemptStatus, 'uncertain');
+      assert.deepEqual(result.observation.outcome, { status: 'recorded-outcome', receipt: structuredClone(receipt) });
+      assert.deepEqual(await port.loadTask(query.taskId), before);
+      const hashes = dataHashes(root);
+      assert.equal((await recoverDurableInterruptedPatchAttempt(port, query))?.status, 'uncertain-held');
+      assert.deepEqual(dataHashes(root), hashes);
     } finally {
       cleanup(root);
     }
@@ -367,7 +474,7 @@ if (!process.argv.includes('--interrupted-child')) {
       assert.equal(held.task.budgetLedgers?.find(ledger => ledger.kind === 'repair')?.consumed, 1);
       assert.equal(held.task.repositoryRevisionDigest, barrier.admission.canonicalRevision);
       assert.equal(held.task.stateVersion, barrier.attempt.postBeginTaskStateVersion);
-      assert.equal((await port.claim(barrier.admission)).claimId, '', 'restart confers no continuation');
+      await assertFreshClaimBlocked(port, root, barrier.admission);
       assert.equal(readFileSync(join(root, 'workspace', 'calculator.py'), 'utf8'), 'new\n');
       t.diagnostic(JSON.stringify({ tier: 'controlled', pids: [barrier.pid, committed.pid, restored.pid], claimId: query.claimId, attemptId: query.attemptId, hashes }));
     } finally {
