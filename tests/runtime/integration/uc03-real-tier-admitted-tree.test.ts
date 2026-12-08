@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -16,8 +16,18 @@ import { measureRepositoryDiff } from '../../../src/foundation/repository-diff.t
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { retainedDiffSource } from '../../../src/runtime/real-tier-task-producers.ts';
 import { TrustedHostSnapshotError } from '../../../src/runtime/trusted-host-snapshot.ts';
+import { prepareReviewTask, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 
 const fixture = createScanFixture('mirror-', 'mirror-profile-fixture');
+const temporaryRoots = [fixture.OUTSIDE, fixture.REPO, fixture.BASE];
+after(() => {
+  const parent = realpathSync(tmpdir());
+  for (const root of temporaryRoots) {
+    if (!existsSync(root)) continue;
+    assert.equal(dirname(realpathSync(root)), parent);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 async function setup(
   fault?: 'timeout' | 'truncated' | 'measurement' | 'allocation',
@@ -27,6 +37,7 @@ async function setup(
   checkOptions: { directory?: string; workingDirectory?: string; argv?: string[] } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'mirror-case-'));
+  temporaryRoots.push(root);
   const repositoryRoot = join(root, 'repository');
   mkdirSync(join(repositoryRoot, 'src'), { recursive: true });
   writeFileSync(join(repositoryRoot, 'src/calc.py'), 'value = 1\n');
@@ -103,9 +114,47 @@ async function setup(
     pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },
     identity: { profileId: 'mirror-profile', profileDigest: assembly.metadata.profileDigest, configDigest: revision, pricingDigest: revision },
     retainedRoot: join(root, 'retained'),
+    workingCopyRoot: root,
   };
   return { root, repositoryRoot, filesystem, task, revision, assembly, docker, options };
 }
+
+test('failed retained preparation removes the unissued admitted copy', async () => {
+  const h = await setup();
+  writeFileSync(h.options.retainedRoot, 'not a directory');
+  assert.deepEqual(await prepareRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
+  assert.deepEqual(
+    readdirSync(h.root).filter(name => name.startsWith('repo-')),
+    [],
+  );
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+});
+
+test('supplied harness retains copies for reuse and removes them at terminal release', async () => {
+  const h = await setup();
+  const prepared = await prepareReviewTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared');
+  if (prepared.status !== 'task-prepared') return;
+  const repeated = await prepareReviewTask(h.assembly, h.options);
+  assert.deepEqual(repeated, prepared);
+  assert.equal(existsSync(prepared.repositoryRoot), true);
+  await releaseReviewWorkspaces([{ assembly: h.assembly, state: prepared.ids }]);
+  assert.equal(existsSync(prepared.repositoryRoot), false);
+  assert.deepEqual(
+    readdirSync(h.root).filter(name => name.startsWith('review-copies-')),
+    [],
+  );
+});
+
+test('supplied harness removes its copy parent when preparation refuses', async () => {
+  const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'));
+  const prepared = await prepareReviewTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'unavailable');
+  assert.deepEqual(
+    readdirSync(h.root).filter(name => name.startsWith('review-copies-')),
+    [],
+  );
+});
 
 test('C16 admits task and retained executable trees before issuing identity', async () => {
   const h = await setup(undefined, false, true);

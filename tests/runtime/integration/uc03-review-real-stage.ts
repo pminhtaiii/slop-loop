@@ -1,10 +1,13 @@
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
 import { createHostActionContext, type HostActionContext } from '../../../src/runtime/host-action-context.ts';
 /** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding } from '../../../src/contracts/foundation/uc03.ts';
-import { bindRealTierTask, prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { bindRealTierTask, prepareRealTierTask, type RealTierBindingOptions } from '../../../src/runtime/real-tier-task-binding.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
@@ -15,6 +18,34 @@ import { deriveReviewReport, judgeReviewArtifact, type ReviewArtifact } from './
 import { CASE_EVIDENCE_SCHEMA, serialize } from './uc03-success-real-record.ts';
 import type { CaseOutcome, CaseStageOptions } from './uc03-success-real-run-cases.ts';
 
+const preparedCopies = new WeakMap<object, Map<string, { root: string; parent: string; caseId: string }>>();
+
+function removePreparedCopy(copy: { root: string; parent: string }): void {
+  if (!existsSync(copy.root)) return;
+  if (dirname(realpathSync(copy.root)) !== copy.parent) throw new Error('REVIEW_COPY_CLEANUP_SCOPE');
+  rmSync(copy.root, { recursive: true, force: true });
+}
+
+/** Harness owns copies until terminal workspace release; paused work keeps its issued mapping. */
+export async function prepareReviewTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<Awaited<ReturnType<typeof prepareRealTierTask>>> {
+  const copies = preparedCopies.get(assembly) ?? new Map<string, { root: string; parent: string; caseId: string }>();
+  const existing = [...copies.values()].find(copy => copy.caseId === options.caseId);
+  if (existing) return prepareRealTierTask(assembly, { ...options, workingCopyRoot: existing.root });
+  const parent = realpathSync(options.workingCopyRoot ?? tmpdir());
+  const copy = { root: realpathSync(mkdtempSync(join(parent, 'review-copies-'))), parent, caseId: options.caseId };
+  try {
+    const prepared = await prepareRealTierTask(assembly, { ...options, workingCopyRoot: copy.root });
+    if (prepared.status === 'task-prepared') {
+      copies.set(prepared.ids.taskId, copy);
+      preparedCopies.set(assembly, copies);
+    } else removePreparedCopy(copy);
+    return prepared;
+  } catch (error) {
+    removePreparedCopy(copy);
+    throw error;
+  }
+}
+
 /** Separate prepared trees bind every proposed candidate to a measured current repository revision. */
 export async function prepareReviewInput(
   assembly: RealTierAssembly,
@@ -24,51 +55,55 @@ export async function prepareReviewInput(
   allowance?: ReviewerBudgetFact['allowance'],
 ): Promise<RuntimeReviewInput> {
   const bindingOptions = { caseId: `C14-${name}`, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}` };
-  const prepared = await prepareRealTierTask(assembly, bindingOptions);
+  const prepared = await prepareReviewTask(assembly, bindingOptions);
   if (prepared.status !== 'task-prepared') throw new Error(`REVIEW_PREPARATION_${prepared.reasonCode}`);
-  const { task, ids } = prepared;
-  const sourceRef = computeCanonicalSha256({ task, name });
-  const strategy = 'Independently review the supplied diff without writes or execution';
-  // This is a supplied-review input, not an asserted bug baseline or a completed repair workflow.
-  const seed = seedTaskState(task, ids);
-  const state = {
-    ...seed,
-    node: 'AwaitPlan' as const,
-    nextAction: 'await-plan-approval',
-    activeDecisionId: `dec-${task.taskId}`,
-    evidenceRefs: [sourceRef],
-    plan: {
-      planVersion: 1,
-      diagnosis: 'A supplied candidate requires independent review',
-      suspectedCauseLocations: ['counter.py'],
-      evidenceRefs: [sourceRef],
-      strategy,
-      scopedChanges: ['counter.py'],
-      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
-      baselineRef: sourceRef,
-      strategyDigest: computeCanonicalSha256(strategy),
-      decisionRef: `dec-${task.taskId}`,
-    },
-    budgetLedgers: seed.budgetLedgers?.flatMap(l =>
-      kind?.replace('run-', '') === l.kind && l.scope === (kind?.startsWith('run-') ? 'run' : 'task') && allowance !== 'allowed' ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
-    ),
-  };
-  const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
-  const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
-  const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
-  const pinnedProfile = pinnedExecutionProfileOf(task, assembly.profile.image.label);
-  const owners = assembly.owners.taskOwners({
-    ...ids,
-    repositoryId: task.repositoryId,
-    policyIdentity,
-    authorityRef,
-    createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity, ttlMs: 60_000 }),
-    executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinnedProfile, { taskId, workspaceId }),
-  });
-  await owners.statePort.transition(state, 0);
-  const bound = await bindRealTierTask(assembly, bindingOptions);
-  if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
   try {
+    const { task, ids } = prepared;
+    const sourceRef = computeCanonicalSha256({ task, name });
+    const strategy = 'Independently review the supplied diff without writes or execution';
+    // This is a supplied-review input, not an asserted bug baseline or a completed repair workflow.
+    const seed = seedTaskState(task, ids);
+    const state = {
+      ...seed,
+      node: 'AwaitPlan' as const,
+      nextAction: 'await-plan-approval',
+      activeDecisionId: `dec-${task.taskId}`,
+      evidenceRefs: [sourceRef],
+      plan: {
+        planVersion: 1,
+        diagnosis: 'A supplied candidate requires independent review',
+        suspectedCauseLocations: ['counter.py'],
+        evidenceRefs: [sourceRef],
+        strategy,
+        scopedChanges: ['counter.py'],
+        checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+        baselineRef: sourceRef,
+        strategyDigest: computeCanonicalSha256(strategy),
+        decisionRef: `dec-${task.taskId}`,
+      },
+      budgetLedgers: seed.budgetLedgers?.flatMap(l =>
+        kind?.replace('run-', '') === l.kind && l.scope === (kind?.startsWith('run-') ? 'run' : 'task') && allowance !== 'allowed'
+          ? allowance === 'absent'
+            ? []
+            : [{ ...l, consumed: l.limit }]
+          : [l],
+      ),
+    };
+    const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
+    const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
+    const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
+    const pinnedProfile = pinnedExecutionProfileOf(task, assembly.profile.image.label);
+    const owners = assembly.owners.taskOwners({
+      ...ids,
+      repositoryId: task.repositoryId,
+      policyIdentity,
+      authorityRef,
+      createContext: () => createHostActionContext({ filesystem, workspaceId: ids.workspaceId, repositoryId: task.repositoryId, policyIdentity, ttlMs: 60_000 }),
+      executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinnedProfile, { taskId, workspaceId }),
+    });
+    await owners.statePort.transition(state, 0);
+    const bound = await bindRealTierTask(assembly, bindingOptions);
+    if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
     const authority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
     if (!authority || authority.decisionAuthorityGeneration !== owners.approvalService.decisionAuthorityGeneration) throw new Error('REVIEW_AUTHORITY_UNAVAILABLE');
     const plan = state.plan;
@@ -155,7 +190,7 @@ export async function prepareReviewInput(
       },
     };
   } catch (error) {
-    await releaseReviewWorkspaces([{ state: ids, assembly }], { error });
+    await releaseReviewWorkspaces([{ state: prepared.ids, assembly }], { error });
     throw error;
   }
 }
@@ -271,6 +306,16 @@ export async function releaseReviewWorkspaces(
       await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
     } catch (error) {
       failures.push(error);
+    }
+    const copies = preparedCopies.get(input.assembly);
+    const copy = copies?.get(input.state.taskId);
+    if (copy) {
+      try {
+        removePreparedCopy(copy);
+        copies?.delete(input.state.taskId);
+      } catch (error) {
+        failures.push(error);
+      }
     }
   }
   if (failures.length === 0) return;

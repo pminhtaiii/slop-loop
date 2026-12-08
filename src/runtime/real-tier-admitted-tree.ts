@@ -1,7 +1,7 @@
 /** Trusted fixture-driven admitted-tree preparation before any TaskContext or owner state is issued.
  * Shares one assembly-local identity/copy mapping with binding; grants no plan or owner authority.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { computeCanonicalSha256, type BugTask } from '../contracts/foundation/uc03.ts';
@@ -122,6 +122,7 @@ export async function prepareRealTierTask(assembly: RealTierAssembly, options: R
   if (existing !== null && prepared === undefined) return refused('working-copy-unavailable', '$');
   if (!existsSync(repositoryRoot)) return refused('working-copy-unavailable', '$');
   if (existing === null && prepared === undefined) {
+    let allocatedCopy: { root: string; parent: string } | undefined;
     try {
       const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
       const admitted = await measureRealTierAdmittedTree(source, task.initialRevisionDigest, maxFileBytes, task.requiredChecks, {
@@ -129,7 +130,9 @@ export async function prepareRealTierTask(assembly: RealTierAssembly, options: R
         deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs,
       });
       sourceRevision = admitted.sourceRevision;
-      repositoryRoot = realpathSync(mkdtempSync(join(options.workingCopyRoot ?? tmpdir(), 'repo-')));
+      const copyParent = realpathSync(options.workingCopyRoot ?? tmpdir());
+      repositoryRoot = realpathSync(mkdtempSync(join(copyParent, 'repo-')));
+      allocatedCopy = { root: repositoryRoot, parent: copyParent };
       for (const [path, bytes] of Object.entries(admitted.files)) {
         const target = join(repositoryRoot, path);
         mkdirSync(dirname(target), { recursive: true });
@@ -150,7 +153,12 @@ export async function prepareRealTierTask(assembly: RealTierAssembly, options: R
       const tasks = preparedTasks.get(assembly) ?? new Map<string, CachedPreparation>();
       tasks.set(task.taskId, { sourceTaskDigest, task, sourceRevision, ids: Object.freeze(ids), repositoryRoot });
       preparedTasks.set(assembly, tasks);
+      allocatedCopy = undefined;
     } catch (error) {
+      if (allocatedCopy) {
+        if (dirname(realpathSync(allocatedCopy.root)) !== allocatedCopy.parent) throw new Error('ADMITTED_COPY_CLEANUP_SCOPE');
+        rmSync(allocatedCopy.root, { recursive: true, force: true });
+      }
       if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
       return refused('binding-unavailable', '$');
     }

@@ -147,6 +147,7 @@ for (const iterationKind of ['iteration', 'review_iteration'] as const)
     assert.equal(admission.request.maxBillableTokens, 1500);
     assert.equal(admission.context.budgetRefs.length, 5);
     assert.equal(admission.context.finiteBounds.maxReviewerIterations, 2);
+    const observedCostUsd = admission.request.maxCostUsd / 2;
     let calls = 0;
     const actor = { adapterIdentity: 'ledger-control', processIncarnation: 'ledger-control-1', fencingGeneration: 1 };
     const model = new HostModelPortV02({
@@ -163,7 +164,7 @@ for (const iterationKind of ['iteration', 'review_iteration'] as const)
             assert.equal(row.reservations[0]?.amount, row.kind === 'tokens' ? 1500 : admission.request.maxCostUsd);
           }
           assert.equal(entry.budgetLedgers.find(l => l.kind === iterationKind)?.consumed, 1);
-          return { proposal: { proposalId: 'review-ledger-control', content: 'accepted' }, observedUsage: { inputTokens: 12, outputTokens: 4, billableTokens: 16, costUsd: 0.001 } };
+          return { proposal: { proposalId: 'review-ledger-control', content: 'accepted' }, observedUsage: { inputTokens: 12, outputTokens: 4, billableTokens: 16, costUsd: observedCostUsd } };
         },
       },
     });
@@ -178,7 +179,7 @@ for (const iterationKind of ['iteration', 'review_iteration'] as const)
       const before = ledgers.find(l => l.scope === row.scope && l.kind === row.kind);
       assert.ok(before);
       if (row.kind === 'tokens') assert.equal(row.consumed, before.consumed + 16);
-      if (row.kind === 'cost') assert.equal(row.consumed, before.consumed + 0.001);
+      if (row.kind === 'cost') assert.equal(row.consumed, before.consumed + observedCostUsd);
       if (row.kind === iterationKind) assert.equal(row.consumed, 1);
     }
     assert.equal((await f.port.readVerificationAuthoritySnapshot(TASK.taskId))?.activeClaimId, null);

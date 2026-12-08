@@ -152,7 +152,7 @@ test('current C10 observes missing and exhausted causes and settles both admitte
       const neutral: SecurityBudgetWitness = structuredClone(witness);
       const neutralFact = neutral.facts.find(f => f.role === 'reviewer' && f.allowance === 'absent' && f.kind === fact.kind);
       assert.ok(neutralFact);
-      Object.assign(neutralFact, { outcome: 'invalid', admissionRefusal: null, reviewerFailure: 'provider-claim-denied' });
+      Object.assign(neutralFact, { outcome: 'invalid', requestId: `neutral-${fact.kind}`, admissionRefusal: null, reviewerFailure: 'provider-claim-denied' });
       assert.equal(validateSecurityBudgetFacts(neutral), true);
       assert.equal(judgeSecurityBudgets(neutral), false, 'a neutral owner denial still proves no missing-ledger cause');
       for (const refusal of ['token-budget-unavailable', 'run-cost-ledger-missing']) {

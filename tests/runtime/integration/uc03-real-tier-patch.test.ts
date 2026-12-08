@@ -763,7 +763,8 @@ test('Patch reports real admission refusals with the legacy sentence first and z
     ...h.bound.ports,
     reviewerPort: createRuntimeReviewer({ model: h.bound.ports.reviewerModelPort, resolveRepoDigest: async task => (await h.owners.statePort.loadTask(task.taskId))?.repositoryRevisionDigest }),
   };
-  assert.equal(existsSync(join(h.root, 'new-parent')), false);
+  const outsideParent = join(h.repositoryRoot, '..', 'new-parent');
+  assert.equal(existsSync(outsideParent), false);
   for (const row of cases)
     await t.test(row.name, async () => {
       const output = await createPatchNode(ports, { admissionContext: h.bound.config.admissionContext, patchContent: row.patch, targetPaths: [row.path] })(graph);
@@ -773,7 +774,7 @@ test('Patch reports real admission refusals with the legacy sentence first and z
       assert.equal(await filesystem.getCurrentRevisionDigest(), revision);
       assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), journal);
       assert.deepEqual(h.counts(), counts);
-      assert.equal(existsSync(join(h.root, 'new-parent')), false);
+      assert.equal(existsSync(outsideParent), false);
     });
   await t.test('legacy undefined resolver', async () => {
     const output = await createPatchNode(ports, { admissionContext: () => undefined, patchContent: PATCH, targetPaths: ['src/calculator.py'] })(graph);
