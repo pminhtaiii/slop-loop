@@ -5,17 +5,22 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { authorityRefV02, fenceProofV02, isDigestV02, journalClaimV02 } from '../../approvals/control-v02.ts';
 import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { validateAdmissionV02, validateAttemptReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type { AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02, TaskState } from '../../contracts/foundation/uc03.ts';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../store.ts';
+import { isProcessAlive } from '../lock.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES } from './state-port-v02-types.ts';
 import { isRepairPatch } from './state-port-v02-admission.ts';
 
 const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
 const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled'];
+/** Finite task-lock acquisition budget and poll interval, matching the store's bounded retry defaults. */
+const TASK_LOCK_WAIT_MS = 1_000;
+const TASK_LOCK_DELAY_MS = 20;
 
 /** A present record the canonical validators reject. Kept distinct from an I/O failure so a reader can treat it as absence where the contract says so. */
 export class CorruptRecordError extends Error {}
@@ -91,8 +96,54 @@ export class StatePortStore {
     await atomicWrite(path, JSON.stringify(value, null, 2));
   }
 
-  locked<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
-    return this.store.withLock(`uc03v02-${taskId}`, operation);
+  /**
+   * Runs `operation` under the per-task owner lock; it never runs twice. Live contention, including
+   * this process, waits a finite bound and then propagates busy, so callers restart from a fresh read.
+   * Only a well-formed lock naming another, verifiably dead PID is reclaimed, through the store's own
+   * reaper with age reaping disabled. Malformed or unidentifiable locks are never reaped, whatever
+   * their age. Reclaiming the file lock releases no accounting, fencing or effect authority.
+   */
+  async locked<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    const resource = `uc03v02-${taskId}`;
+    let started = false;
+    const run = (): Promise<T> => {
+      started = true;
+      return operation();
+    };
+    const busy = (error: unknown): boolean => !started && error instanceof Error && error.message.startsWith(`Resource ${resource} is busy / already locked`);
+    const deadline = Date.now() + TASK_LOCK_WAIT_MS;
+    for (;;) {
+      try {
+        return await this.store.withLock(resource, run);
+      } catch (error: unknown) {
+        if (!busy(error) || Date.now() >= deadline) throw error;
+      }
+      if (await this.isDeadOwnerLock(resource)) {
+        try {
+          // No retries: the reaper never waits or re-inspects a successor lock it did not validate here.
+          return await this.store.withLockRetry(resource, run, { retries: 0, staleThresholdMs: Number.POSITIVE_INFINITY });
+        } catch (error: unknown) {
+          if (!busy(error)) throw error;
+        }
+      }
+      await delay(TASK_LOCK_DELAY_MS);
+    }
+  }
+
+  /** True only for a lock record with a token and a positive integer PID of another process that is not alive. */
+  private async isDeadOwnerLock(resource: string): Promise<boolean> {
+    const text = await this.readText(join(this.store.lockDir, `${resource}.lock`));
+    if (!text) return false;
+    let record: unknown;
+    try {
+      record = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (typeof record !== 'object' || record === null || Array.isArray(record)) return false;
+    const { pid, token } = record as { readonly pid?: unknown; readonly token?: unknown };
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    return typeof token === 'string' && token.length > 0 && !isProcessAlive(pid);
   }
 
   async readControl(taskId: string, fallback: ControlRecordV02): Promise<ControlRecordV02> {

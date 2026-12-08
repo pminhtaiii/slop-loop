@@ -1,7 +1,12 @@
-/** Recovery-only child: owner writes are real; barriers unwind locks before parent inspection. */
+/**
+ * Recovery-only child: owner writes are real. Write cuts barrier inside StatePortStore.writeJson while
+ * the actual task lock is still held; only the parent's external kill ends the process there.
+ */
 import assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
-import { basename } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recoverDurableInterruptedProviderAttempt } from '../../../../src/foundation/durable-recovery-handoffs.ts';
 import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
@@ -14,12 +19,21 @@ import type { BudgetLedger } from '../../../../src/contracts/foundation/uc03.ts'
 import { fixture, openOwner, queryFor, type Fixture, type Role } from './provider-reservation-restart-child.ts';
 
 export type RecoveryCut = 'receipt' | 'attempt' | 'claim' | 'commit' | 'link' | 'complete';
+/** Cuts whose barrier runs inside the owner's task lock, immediately after the named real write. */
+export const IN_LOCK_CUTS = ['receipt', 'attempt', 'claim', 'link'] as const;
 
-interface Message {
-  readonly type: string;
+export type DurableHashes = Readonly<Record<string, string>>;
+
+export interface IngressHashes {
+  readonly before: DurableHashes;
+  readonly after: DurableHashes;
+}
+
+export interface BarrierMessage {
+  readonly type: 'barrier';
   readonly pid: number;
-  readonly phase?: string;
-  readonly result?: InterruptedProviderRecoveryResultV02;
+  readonly phase: string;
+  readonly written?: string;
   readonly fetches?: number;
   readonly begins?: number;
   readonly confirmations?: number;
@@ -27,48 +41,177 @@ interface Message {
   readonly usage?: unknown;
 }
 
-/** Source and freshly emitted children resolve relative to this module, never a stale dist tree. */
-export function launchProviderChild(root: string, role: Role, cut: string, ingress = false, facts?: Fixture): ProviderChild {
-  const extension = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
-  const entry = fileURLToPath(new URL(`./${ingress ? 'provider-reservation-restart-child' : 'interrupted-provider-recovery-child'}.${extension}`, import.meta.url));
-  const args = ingress ? ['ingress', root, role, cut, ...(facts ? [JSON.stringify(facts)] : [])] : [root, role, cut];
-  const child = fork(entry, args, { execArgv: [], stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
+export interface RecoveredMessage {
+  readonly type: 'recovered';
+  readonly pid: number;
+  readonly result: InterruptedProviderRecoveryResultV02;
+  readonly records: number;
+  readonly ingress: readonly IngressHashes[];
+}
+
+export interface SettledMessage {
+  readonly type: 'settled';
+  readonly pid: number;
+  readonly fetches: number;
+  readonly outcomes: number;
+}
+
+export type ProviderMessage = BarrierMessage | RecoveredMessage | SettledMessage;
+
+const MAX_IPC_BYTES = 192 * 1024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function optionalCount(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (!isCount(value)) throw new Error(`invalid IPC ${key}`);
+  return value;
+}
+
+function isHashes(value: unknown): value is DurableHashes {
+  return isRecord(value) && Object.values(value).every(digest => typeof digest === 'string' && /^[0-9a-f]{64}$/u.test(digest));
+}
+
+function isRecoveryResult(value: unknown): value is InterruptedProviderRecoveryResultV02 {
+  if (!isRecord(value) || (value['status'] !== 'uncertain-held' && value['status'] !== 'reconciliation-required')) return false;
+  if (value['limitation'] !== undefined && value['limitation'] !== 'launch-history-not-observable') return false;
+  const observation = value['observation'];
+  if (!isRecord(observation) || typeof observation['claimStatus'] !== 'string' || typeof observation['attemptStatus'] !== 'string') return false;
+  for (const key of ['task', 'control', 'admission', 'trustedAdmission', 'originalTask', 'claim', 'attempt', 'outcome'] as const) if (!isRecord(observation[key])) return false;
+  const outcome = observation['outcome'] as Record<string, unknown>;
+  return outcome['status'] === 'no-outcome' || (outcome['status'] === 'recorded-outcome' && isRecord(outcome['receipt']));
+}
+
+/** Narrows one bounded, untrusted IPC value to a known variant before any typed use. */
+export function parseProviderMessage(value: unknown): ProviderMessage {
+  if (!isRecord(value)) throw new Error('invalid IPC message: expected an object');
+  if (Buffer.byteLength(JSON.stringify(value)) > MAX_IPC_BYTES) throw new Error('invalid IPC message: unbounded');
+  const pid = value['pid'];
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) throw new Error('invalid IPC message: pid');
+  switch (value['type']) {
+    case 'barrier': {
+      const phase = value['phase'];
+      const written = value['written'];
+      if (typeof phase !== 'string' || (written !== undefined && typeof written !== 'string')) throw new Error('invalid IPC barrier');
+      const fetches = optionalCount(value, 'fetches');
+      const begins = optionalCount(value, 'begins');
+      const confirmations = optionalCount(value, 'confirmations');
+      const outcomes = optionalCount(value, 'outcomes');
+      const usage = value['usage'];
+      return {
+        type: 'barrier',
+        pid,
+        phase,
+        ...(written === undefined ? {} : { written }),
+        ...(fetches === undefined ? {} : { fetches }),
+        ...(begins === undefined ? {} : { begins }),
+        ...(confirmations === undefined ? {} : { confirmations }),
+        ...(outcomes === undefined ? {} : { outcomes }),
+        ...(usage === undefined ? {} : { usage }),
+      };
+    }
+    case 'recovered': {
+      const { result, records, ingress } = value;
+      if (!isRecoveryResult(result) || !isCount(records)) throw new Error('invalid IPC recovered result');
+      if (!Array.isArray(ingress) || !ingress.every(pair => isRecord(pair) && isHashes(pair['before']) && isHashes(pair['after']))) throw new Error('invalid IPC ingress hashes');
+      return { type: 'recovered', pid, result, records, ingress: ingress as IngressHashes[] };
+    }
+    case 'settled': {
+      const { fetches, outcomes } = value;
+      if (!isCount(fetches) || !isCount(outcomes)) throw new Error('invalid IPC settled counts');
+      return { type: 'settled', pid, fetches, outcomes };
+    }
+    default:
+      throw new Error('invalid IPC message: unknown variant');
+  }
+}
+
+export interface ProviderChild {
+  readonly child: ChildProcess;
+  /** Resolves on close of a started process; rejects only when the process never started. */
+  readonly closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  readonly message: Promise<ProviderMessage>;
+  readonly output: () => string;
+}
+
+/** Wraps a spawned child with bounded output, one validated IPC message and a spawn-safe close. */
+export function superviseProviderChild(child: ChildProcess, label: string): ProviderChild {
   let output = '';
   for (const stream of [child.stdout, child.stderr])
     stream?.on('data', (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-16384);
     });
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-    child.once('error', reject);
     child.once('close', (code, signal) => resolve({ code, signal }));
+    // A started process always closes; only a spawn failure (no PID) ends supervision with an error.
+    child.on('error', error => {
+      if (child.pid === undefined) reject(error);
+      else output = `${output}\n[child error] ${error.message}`.slice(-16384);
+    });
   });
-  const message = new Promise<Message>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`child IPC timeout ${role}/${cut}: ${output}`)), 10000);
+  const message = new Promise<ProviderMessage>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`child IPC timeout ${label}: ${output}`)), 10000);
     child.once('message', (value: unknown) => {
       clearTimeout(timer);
-      if (!value || typeof value !== 'object' || Array.isArray(value) || Buffer.byteLength(JSON.stringify(value)) > 192 * 1024) return reject(new Error('invalid bounded IPC'));
-      resolve(value as Message);
+      try {
+        resolve(parseProviderMessage(value));
+      } catch (error: unknown) {
+        reject(error);
+      }
     });
-    void closed.then(result => {
-      clearTimeout(timer);
-      reject(new Error(`child closed before message ${JSON.stringify(result)}: ${output}`));
-    }, reject);
+    closed.then(
+      result => {
+        clearTimeout(timer);
+        reject(new Error(`child closed before message ${JSON.stringify(result)}: ${output}`));
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
   });
   void closed.catch(() => undefined);
   void message.catch(() => undefined);
   return { child, closed, message, output: () => output };
 }
 
-export interface ProviderChild {
-  readonly child: ChildProcess;
-  readonly closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-  readonly message: Promise<Message>;
-  readonly output: () => string;
+/** Source and freshly emitted children resolve relative to this module, never a stale dist tree. */
+export function launchProviderChild(root: string, role: Role, cut: string, ingress = false, facts?: Fixture): ProviderChild {
+  const extension = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
+  const entry = fileURLToPath(new URL(`./${ingress ? 'provider-reservation-restart-child' : 'interrupted-provider-recovery-child'}.${extension}`, import.meta.url));
+  const args = ingress ? ['ingress', root, role, cut, ...(facts ? [JSON.stringify(facts)] : [])] : [root, role, cut];
+  return superviseProviderChild(fork(entry, args, { execArgv: [], stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true }), `${role}/${cut}`);
 }
 
+export async function expectProviderMessage<K extends ProviderMessage['type']>(owned: ProviderChild, type: K): Promise<Extract<ProviderMessage, { type: K }>> {
+  const message = await owned.message;
+  assert.equal(message.type, type, owned.output());
+  return message as Extract<ProviderMessage, { type: K }>;
+}
+
+/** Kills and awaits any started process; a never-started spawn already reported its own failure. */
 export async function terminateProviderChild(owned: ProviderChild): Promise<void> {
+  if (owned.child.pid === undefined) {
+    await owned.closed.catch(() => undefined);
+    return;
+  }
   if (owned.child.exitCode === null && owned.child.signalCode === null) owned.child.kill('SIGKILL');
   await owned.closed;
+}
+
+/** Awaits every owned child before cleanup; cleanup always runs, then any termination failure surfaces. */
+export async function releaseProviderFixture(children: readonly ProviderChild[], cleanup: () => void): Promise<void> {
+  const settled = await Promise.allSettled(children.map(terminateProviderChild));
+  cleanup();
+  const failure = settled.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 export async function killLiveProviderChild(owned: ProviderChild): Promise<void> {
@@ -79,6 +222,25 @@ export async function killLiveProviderChild(owned: ProviderChild): Promise<void>
   assert.equal(owned.child.kill('SIGKILL'), true);
   const death = await owned.closed;
   assert.ok(death.signal === 'SIGKILL' || (process.platform === 'win32' && death.code !== null && death.code !== 0), JSON.stringify(death));
+}
+
+/** Full durable path set and content hashes, excluding only the transient lock directory. */
+export function durableHashes(root: string): DurableHashes {
+  const result: Record<string, string> = {};
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'locks') continue;
+      assert.equal(entry.isSymbolicLink(), false);
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else {
+        assert.ok(entry.isFile());
+        result[relative(root, path)] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      }
+    }
+  };
+  visit(root);
+  return result;
 }
 
 /** Independent fixture oracle: 10,000 tokens/$0.50 held per scope, one reviewer iteration charged. */
@@ -147,14 +309,23 @@ async function assertBlockedIngress(root: string, facts: Fixture): Promise<void>
   assert.equal(fetches, 0);
 }
 
+/** Hashes the full durable tree immediately around one blocked public ingress call, apart from recovery replay. */
+async function hashedBlockedIngress(root: string, facts: Fixture): Promise<IngressHashes> {
+  const before = durableHashes(root);
+  await assertBlockedIngress(root, facts);
+  const after = durableHashes(root);
+  assert.deepEqual(after, before, 'a blocked ingress call adds no durable write');
+  return { before, after };
+}
+
 async function send(message: object): Promise<void> {
-  assert.ok(Buffer.byteLength(JSON.stringify(message)) <= 192 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(message)) <= MAX_IPC_BYTES);
   assert.ok(process.send);
   await new Promise<void>((resolve, reject) => process.send?.(message, error => (error ? reject(error) : resolve())));
 }
 
-async function barrier(cut: string): Promise<never> {
-  await send({ type: 'barrier', pid: process.pid, phase: cut });
+async function barrier(cut: string, written?: string): Promise<never> {
+  await send({ type: 'barrier', pid: process.pid, phase: cut, ...(written === undefined ? {} : { written }) });
   return new Promise<never>(() => {
     /* Only the external parent terminates this live process. */
   });
@@ -168,50 +339,42 @@ async function main(): Promise<void> {
   const facts = fixture(role);
   const query = queryFor(facts);
   const port = openOwner(root, facts.state.taskId);
-  const stopped = new Error('CONTROLLED_COMMITTED_WRITE_CUT');
-  let fired = false;
   let records = 0;
   const record = port.recordOutcome.bind(port);
   port.recordOutcome = async receipt => {
     records += 1;
     const result = await record(receipt);
+    // Outside the released lock: the separate lost-reply window after a full commit.
     if (cut === 'commit') await barrier(cut);
     return result;
   };
+  const target =
+    cut === 'receipt'
+      ? `outcome-prov-out-${query.attemptId}.json`
+      : cut === 'attempt'
+        ? `attempt-${query.attemptId}.json`
+        : cut === 'claim'
+          ? basename(port.store.getClaimPath(query.taskId, query.claimId))
+          : cut === 'link'
+            ? `link-outcome-${query.attemptId}.json`
+            : undefined;
   const write = StatePortStore.prototype.writeJson;
+  let fired = false;
   StatePortStore.prototype.writeJson = async function (path, value) {
     await write.call(this, path, value);
-    const name = basename(path);
-    const target =
-      cut === 'receipt'
-        ? `outcome-prov-out-${query.attemptId}.json`
-        : cut === 'attempt'
-          ? `attempt-${query.attemptId}.json`
-          : cut === 'claim'
-            ? basename(this.store.getClaimPath(query.taskId, query.claimId))
-            : cut === 'link'
-              ? `link-outcome-${query.attemptId}.json`
-              : undefined;
-    if (!fired && name === target) {
+    if (!fired && basename(path) === target) {
       fired = true;
-      // Reject only after the real atomic write; owner finally releases its lock before IPC.
-      throw stopped;
+      // The real atomic write committed; block here, inside the owner's held task lock, until killed.
+      await barrier(cut, basename(path));
     }
   };
-  try {
-    const result = await recoverDurableInterruptedProviderAttempt(port, query);
-    assert.equal(cut, 'complete', 'requested write cut must actually be reached');
-    assert.ok(result);
-    assert.equal(records, 1);
-    await assertBlockedIngress(root, facts);
-    await assertBlockedIngress(root, fixture(role, result.observation.task, result.observation.control.controlVersion, true));
-    await send({ type: 'recovered', pid: process.pid, result, records });
-  } catch (error: unknown) {
-    if (error !== stopped) throw error;
-    await barrier(cut);
-  } finally {
-    StatePortStore.prototype.writeJson = write;
-  }
+  const result = await recoverDurableInterruptedProviderAttempt(port, query);
+  StatePortStore.prototype.writeJson = write;
+  assert.equal(cut, 'complete', 'requested write cut must actually be reached');
+  assert.ok(result);
+  assert.equal(records, 1);
+  const ingress = [await hashedBlockedIngress(root, facts), await hashedBlockedIngress(root, fixture(role, result.observation.task, result.observation.control.controlVersion, true))];
+  await send({ type: 'recovered', pid: process.pid, result, records, ingress });
   process.disconnect();
 }
 
