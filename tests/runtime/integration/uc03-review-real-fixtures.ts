@@ -28,9 +28,9 @@ export const REVIEW_ENTRIES = [
   'runtime-loop',
 ] as const;
 export function applyReviewDiff(root: string, diff: string): void {
-  const initialized = spawnSync('git', ['init', '--quiet', root], { encoding: 'utf8', windowsHide: true });
+  const initialized = spawnSync('git', ['-c', 'core.longpaths=true', 'init', '--quiet', root], { encoding: 'utf8', windowsHide: true });
   if (initialized.status !== 0) throw new Error('REVIEW_REPOSITORY_INIT_FAILED');
-  const result = spawnSync('git', ['-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn', '-'], { cwd: root, input: diff, encoding: 'utf8', windowsHide: true });
+  const result = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn', '-'], { cwd: root, input: diff, encoding: 'utf8', windowsHide: true });
   if (result.status !== 0) throw new Error('REVIEW_DIFF_NOT_APPLICABLE');
   for (const section of diff.split('--- a/').slice(1)) {
     const path = section.split('\n')[0];
