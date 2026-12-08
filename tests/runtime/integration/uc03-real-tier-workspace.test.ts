@@ -7,12 +7,13 @@ import test from 'node:test';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { prepareRealTierTask, bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
-import { bindRealTierWorkspace, mirrorRealTierWorkspace, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
+import { bindRealTierWorkspace, mirrorRealTierWorkspace, measureRealTierAdmittedTree, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
 import { createRefusingPatchRecoveryHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -195,24 +196,16 @@ test('an ignored protected file is excluded without refusing the selected clean 
   const h = await setup(undefined, false, false, 'def test_value():\n    assert True\n', { argv: ['tests/test_calc.py', '--ignore', 'tests/test_unused.py'] });
   writeFileSync(join(h.repositoryRoot, 'tests/test_unused.py'), ['MARKER', 'SECRET'].join('_'));
   const revision = await h.filesystem.getCurrentRevisionDigest();
-  const ids = { taskId: h.task.taskId, runId: 'run-ignore', workspaceId: 'ws-ignore' };
-  await bindRealTierWorkspace(h.assembly, ids, h.filesystem, revision, 1_048_576, h.task.requiredChecks);
-  const workspace = h.assembly.workspaceManager.getWorkspace(ids.workspaceId);
-  assert.ok(workspace);
-  assert.equal(h.docker.volumes.get(workspace.repoVolumeId)?.has('tests/test_unused.py'), false);
-  await h.assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+  const admitted = await measureRealTierAdmittedTree(h.filesystem, revision, 1_048_576, h.task.requiredChecks, { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10000 });
+  assert.equal('tests/test_unused.py' in admitted.files, false);
 });
 
 for (const workingDirectory of ['/workspace/repo-other', '/workspace/repo/../../outside', 'pkg'])
   test(`required selectors outside the repository are ignored: ${workingDirectory}`, async () => {
     const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'));
-    const ids = { taskId: h.task.taskId, runId: 'run-outside', workspaceId: 'ws-outside' };
     const checks = h.task.requiredChecks.map(check => ({ ...check, workingDirectory }));
-    await bindRealTierWorkspace(h.assembly, ids, h.filesystem, h.revision, 1_048_576, checks);
-    const workspace = h.assembly.workspaceManager.getWorkspace(ids.workspaceId);
-    assert.ok(workspace);
-    assert.equal(h.docker.volumes.get(workspace.repoVolumeId)?.has('tests/test_calc.py'), false);
-    await h.assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+    const admitted = await measureRealTierAdmittedTree(h.filesystem, h.revision, 1_048_576, checks, { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10000 });
+    assert.equal('tests/test_calc.py' in admitted.files, false);
   });
 
 test('a clean required check is admitted while a non-required protected file stays excluded', async () => {
@@ -268,7 +261,25 @@ test('protected paths and protected content never enter a helper payload', async
 
 test('a bind during a failed initial fill shares the failure and a later retry can allocate', async () => {
   const h = await setup();
-  const ids = { taskId: h.task.taskId, runId: 'run-race', workspaceId: 'ws-race' };
+  const prepared = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared');
+  if (prepared.status !== 'task-prepared') return;
+  const ids = prepared.ids;
+  await h.assembly.owners
+    .taskOwners({
+      ...ids,
+      repositoryId: prepared.task.repositoryId,
+      authorityRef: {
+        policyId: prepared.task.configId,
+        policyVersion: prepared.task.configVersion,
+        configId: prepared.task.configId,
+        configVersion: prepared.task.configVersion,
+        issuerKeyRef: 'controlled-host',
+        decisionAuthorityGeneration: 1,
+      },
+    })
+    .statePort.transition(seedTaskState(prepared.task, ids), 0);
+  const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
   const entered = Promise.withResolvers<undefined>();
   const release = Promise.withResolvers<undefined>();
   const original = h.assembly.controller.mirrorRepository.bind(h.assembly.controller);
@@ -277,7 +288,7 @@ test('a bind during a failed initial fill shares the failure and a later retry c
     await release.promise;
     throw new Error('controlled failure');
   };
-  const bind = () => bindRealTierWorkspace(h.assembly, ids, h.filesystem, h.revision, 1_048_576);
+  const bind = () => bindRealTierWorkspace(h.assembly, ids, filesystem, h.revision, 1_048_576);
   const first = bind();
   await entered.promise;
   const second = bind();
@@ -413,4 +424,27 @@ test('binding preserves raw binary file bytes', async () => {
   const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
   assert.ok(workspace);
   assert.deepEqual(h.docker.volumes.get(workspace.repoVolumeId)?.get('asset.bin'), Buffer.from([0, 255, 128, 10]));
+});
+
+test('a fresh executor in the same PID cannot allocate or clean up an already owned workspace', async () => {
+  const h = await setup();
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound');
+  if (bound.status !== 'task-bound') return;
+  const other = resolveRealTierAssembly({
+    env: fixture.envOf({ catalog: { path: join(h.root, 'catalog.json') } }),
+    stateRoot: join(h.root, 'state'),
+    revision: h.assembly.revision,
+    spawn: h.docker.spawn,
+    fetch: async () => {
+      throw new Error('provider forbidden');
+    },
+  });
+  assert.equal(other.status, 'assembly-ready');
+  if (other.status !== 'assembly-ready') return;
+  const before = h.docker.calls.length;
+  const state = await h.assembly.owners.components.statePort.loadTask(bound.ids.taskId);
+  await assert.rejects(bindRealTierWorkspace(other, bound.ids, new WorkspaceFilesystemPort({ root: bound.repositoryRoot }), h.revision, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
+  assert.equal(h.docker.calls.length, before);
+  assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(bound.ids.taskId), state);
 });
