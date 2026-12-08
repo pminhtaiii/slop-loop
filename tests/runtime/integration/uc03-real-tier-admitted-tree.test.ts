@@ -347,7 +347,7 @@ test('projected resume reuses task identity, copy and budgets; a fresh assembly 
   });
   assert.equal(restarted.status, 'assembly-ready');
   if (restarted.status !== 'assembly-ready') return;
-  assert.deepEqual(await bindRealTierTask(restarted, h.options), { status: 'unavailable', reasonCode: 'task-identity-mismatch', path: '$.task' });
+  assert.deepEqual(await bindRealTierTask(restarted, h.options), { status: 'unavailable', reasonCode: 'workspace-reattachment-required', path: '$' });
   assert.deepEqual(await first.ports.statePort.loadTask(first.task.taskId), patchedState);
 });
 
