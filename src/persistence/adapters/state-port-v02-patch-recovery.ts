@@ -28,15 +28,17 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
   const raw: unknown = await store.readJson(store.statePath(taskId, `patch-intent-${attemptId}.json`));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
+  const producerPid = record['producerPid'];
   if (
     Object.keys(record).length !== 4 ||
     typeof record['expectedRevision'] !== 'string' ||
     !digest.test(record['expectedRevision']) ||
-    !Number.isSafeInteger(record['producerPid']) ||
-    (record['producerPid'] as number) <= 0
+    typeof producerPid !== 'number' ||
+    !Number.isSafeInteger(producerPid) ||
+    producerPid <= 0
   )
     return null;
-  const body = { expectedRevision: record['expectedRevision'], outcome: record['outcome'], producerPid: record['producerPid'] };
+  const body = { expectedRevision: record['expectedRevision'], outcome: record['outcome'], producerPid };
   if (record['intentDigest'] !== computeCanonicalSha256(body)) return null;
   const checked = validateRepositoryActionOutcomeReceiptV02(record['outcome'], {
     trustedAdmission: claim.context,
@@ -54,7 +56,7 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
     attempt: attempt.receipt,
     outcome: checked.value,
     expectedRevision: record['expectedRevision'],
-    producerPid: record['producerPid'] as number,
+    producerPid,
   };
 }
 

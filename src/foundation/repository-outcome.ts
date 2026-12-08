@@ -78,16 +78,18 @@ export class RepositoryPatchReceiver {
       throw new Error('EXECUTOR_IDENTITY_REQUIRED: Patch execution requires a configured adapter incarnation and fencing generation');
     }
 
-    const rawSnapshot = this.options.taskControl?.getJournalSnapshot?.() ?? (statePort as { getJournalSnapshot?: (taskId: string) => unknown }).getJournalSnapshot?.(admittedContext.taskId);
-    const snapshot = journalSnapshotV02(rawSnapshot);
+    const claimProbe = statePort as {
+      getJournalSnapshot?: (taskId: string) => unknown;
+      readClaimState?: (claimId: string) => Promise<{ readonly claim?: { readonly claimId?: string }; readonly status?: string } | null>;
+    };
+    const snapshot = journalSnapshotV02(this.options.taskControl?.getJournalSnapshot?.() ?? claimProbe.getJournalSnapshot?.(admittedContext.taskId));
     if (snapshot && (snapshot.activeClaimId !== null || snapshot.claims.some(c => c.status !== 'settled' && c.status !== 'closed'))) {
       throw new Error(`CLAIM_DENIED: Task '${admittedContext.taskId}' has an existing open claim and cannot replay blindly`);
     }
-    const priorClaim = await (statePort as { readClaimState?: (claimId: string) => Promise<{ readonly claimId: string; readonly status: string } | null> }).readClaimState?.(
-      `claim-${admittedContext.action.actionId}`,
-    );
+    const priorClaimId = `claim-${admittedContext.action.actionId}`;
+    const priorClaim = await claimProbe.readClaimState?.(priorClaimId);
     if (priorClaim && priorClaim.status !== 'settled' && priorClaim.status !== 'closed') {
-      throw new Error(`CLAIM_DENIED: Claim '${priorClaim.claimId}' is already '${priorClaim.status}' and cannot replay blindly`);
+      throw new Error(`CLAIM_DENIED: Claim '${priorClaim.claim?.claimId ?? priorClaimId}' is already '${priorClaim.status}' and cannot replay blindly`);
     }
 
     const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision);

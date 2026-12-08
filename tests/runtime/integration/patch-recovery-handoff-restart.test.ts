@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { computeCanonicalSha256, type RepositoryAdmissionContextV02 } from '../../../src/contracts/foundation/uc03.ts';
 import { createDurableAttemptStartRecoveryHandoff, createDurablePatchRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
-import { RepositoryPatchReceiver } from '../../../src/foundation/repository-outcome.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { ControlledRepositoryToolsV02 } from '../../../src/foundation/repository-tools.ts';
 import type { WorkspaceLease } from '../../../src/foundation/docker-workspace.ts';
@@ -548,7 +547,6 @@ test('C19 task-bound intent isolation and crash after publishRecoveryEvidence fa
     await assert.rejects(restartedReceiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_EVIDENCE_MISSING/);
     assert.equal((await restartedPort.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
     assert.deepEqual((await restartedPort.loadTask(baseCtx.taskId))?.budgetLedgers, beforeTask?.budgetLedgers);
-    void RepositoryPatchReceiver;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

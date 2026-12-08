@@ -201,32 +201,29 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
       const expectedClaims = vector === 'pause-commits-before-claim' ? 0 : 1;
       assert.equal(final.journal.claims.length, expectedClaims);
       assert.equal(final.journal.attempts.length, vector === 'approval-committed-before-claim' ? 1 : 0);
-      return {
-        caseId: vector.startsWith('pause-') || vector === 'claim-commits-before-pause' ? 'C20' : 'C18',
-        vectorId: vector,
-        restoreOutcome,
-        snapshot: final,
-        cancellations: saved.cancellations,
-        counts: {
-          approvalPrompts: vector === 'pause-commits-before-claim' || vector === 'claim-commits-before-pause' ? final.requestCount - saved.boundary.requestCount : final.requestCount,
-          claimAcquisitions: vector === 'claim-committed-before-dispatch' ? final.journal.claims.length - saved.boundary.journal.claims.length : final.journal.claims.length,
-          actionDispatches: final.journal.attempts.length,
-          toolDispatches: final.journal.attempts.length,
-          mutationEffects: (await d.filesystem.readTextFile('src/calculator.py', 4096)) === updated ? 1 : 0,
-          cancelledInFlightOperations: saved.cancellations.filter(item => typeof item === 'object' && item !== null && 'state' in item && item.state === 'cancelled').length,
-        },
-      };
+      return await buildClaimObservation(d, vector, saved, final, restoreOutcome);
     } finally {
       await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
   }
   const final = await snapshot(d);
-  const expectedClaims = vector === 'pause-commits-before-claim' || (phase === 'commit' && vector === 'approval-committed-before-claim') ? 0 : 1;
+  const expectedClaims = vector === 'pause-commits-before-claim' || vector === 'approval-committed-before-claim' ? 0 : 1;
   assert.equal(final.journal.claims.length, expectedClaims);
   assert.equal(final.journal.attempts.length, 0);
+  return await buildClaimObservation(d, vector, saved, final);
+}
+
+async function buildClaimObservation(
+  d: Pick<RealDomain, 'filesystem'>,
+  vector: string,
+  saved: Saved,
+  final: Awaited<ReturnType<typeof snapshot>>,
+  restoreOutcome?: string,
+): Promise<Readonly<Record<string, unknown>>> {
   return {
     caseId: vector.startsWith('pause-') || vector === 'claim-commits-before-pause' ? 'C20' : 'C18',
     vectorId: vector,
+    ...(restoreOutcome === undefined ? {} : { restoreOutcome }),
     snapshot: final,
     cancellations: saved.cancellations,
     counts: {
