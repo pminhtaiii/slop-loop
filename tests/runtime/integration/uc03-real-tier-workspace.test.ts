@@ -147,16 +147,16 @@ test('C01 binding fills the canonical repository, admits a measured view and res
   assert.equal(helper.options.maxOutputBytes, h.assembly.profile.limits.outputBytes);
 });
 
-test('drift refuses binding and releases both volumes', async () => {
+test('source drift refuses before seed or volume allocation', async () => {
   const h = await setup();
   writeFileSync(join(h.repositoryRoot, 'src/calc.py'), 'value = 7\n');
   const result = await bindRealTierTask(h.assembly, h.options);
   assert.deepEqual(result, { status: 'unavailable', reasonCode: 'binding-unavailable', path: '$' });
   assert.equal(h.docker.volumes.size, 0);
-  assert.equal(h.docker.calls.filter(call => call.args[1] === 'rm').length, 2);
+  assert.equal(h.docker.calls.length, 0);
 });
 
-test('a protected required check refuses binding explicitly before command execution and releases its workspace', async () => {
+test('a protected required check refuses before seed or workspace allocation', async () => {
   const marker = ['MARKER', 'SECRET', 'required-check-canary'].join('_');
   const h = await setup(undefined, false, true, `# ${marker}\ndef test_value():\n    assert True\n`);
   const result = await bindRealTierTask(h.assembly, h.options);
@@ -166,8 +166,7 @@ test('a protected required check refuses binding explicitly before command execu
   assert.equal(h.docker.calls.filter(call => call.args[0] === 'run').length, 0);
   assert.equal(h.docker.volumes.size, 0);
   const state = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
-  assert.ok(state);
-  assert.equal(h.assembly.workspaceManager.getWorkspace(state.workspaceId), undefined);
+  assert.equal(state, null);
 });
 
 test('a protected required check resolves against its subdirectory working directory', async () => {
@@ -177,7 +176,7 @@ test('a protected required check resolves against its subdirectory working direc
   assert.equal(h.docker.volumes.size, 0);
 });
 
-test('a cleanup rejection preserves the protected required check refusal', async () => {
+test('required-content admission precedes cleanup and preserves the exact refusal', async () => {
   const h = await setup(undefined, false, false, ['MARKER', 'SECRET'].join('_'));
   const release = h.assembly.workspaceManager.releaseWorkspace.bind(h.assembly.workspaceManager);
   let releases = 0;
@@ -187,7 +186,7 @@ test('a cleanup rejection preserves the protected required check refusal', async
     throw new Error('controlled cleanup failure');
   };
   assert.deepEqual(await bindRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT', path: 'tests/test_calc.py' });
-  assert.equal(releases, 1);
+  assert.equal(releases, 0);
   assert.equal(h.docker.volumes.size, 0);
   assert.equal(h.docker.calls.filter(call => call.args[0] === 'run').length, 0);
 });
@@ -224,7 +223,7 @@ test('a clean required check is admitted while a non-required protected file sta
   if (bound.status !== 'task-bound') return;
   const { view } = await h.assembly.workspaceManager.admitMeasuredCommandView({
     workspaceId: bound.ids.workspaceId,
-    expectedRevisionDigest: h.revision,
+    expectedRevisionDigest: bound.task.initialRevisionDigest,
     requiredFiles: ['tests/test_calc.py'],
   });
   assert.deepEqual(
@@ -242,11 +241,11 @@ test('a later mirror refuses protected required node selectors without leaking c
   assert.equal(bound.status, 'task-bound');
   if (bound.status !== 'task-bound') return;
   const marker = ['MARKER', 'SECRET', 'later-check-canary'].join('_');
-  writeFileSync(join(h.repositoryRoot, 'tests/test_calc.py'), `# ${marker}\n`);
-  const revision = await h.filesystem.getCurrentRevisionDigest();
+  writeFileSync(join(bound.repositoryRoot, 'tests/test_calc.py'), `# ${marker}\n`);
+  const revision = await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest();
   const calls = h.docker.calls.length;
   const checks = h.task.requiredChecks.map(check => ({ ...check, argv: ['tests/test_calc.py::test_value'] }));
-  await assert.rejects(mirrorRealTierWorkspace(h.assembly, bound.ids, h.filesystem, revision, 1_048_576, checks), (error: unknown) => {
+  await assert.rejects(mirrorRealTierWorkspace(h.assembly, bound.ids, new WorkspaceFilesystemPort({ root: bound.repositoryRoot }), revision, 1_048_576, checks), (error: unknown) => {
     assert.ok(error instanceof RequiredFileProtectedContentError);
     assert.equal(error.reasonCode, 'REQUIRED_FILE_CONTAINS_PROTECTED_CONTENT');
     assert.equal(error.path, 'tests/test_calc.py');
@@ -296,13 +295,13 @@ test('rebound repository reads use the persisted revision after a patch', async 
   const first = await bindRealTierTask(h.assembly, h.options);
   assert.equal(first.status, 'task-bound');
   if (first.status !== 'task-bound') return;
-  writeFileSync(join(h.repositoryRoot, 'src/calc.py'), 'value = 3\n');
-  const revision = await h.filesystem.getCurrentRevisionDigest();
+  writeFileSync(join(first.repositoryRoot, 'src/calc.py'), 'value = 3\n');
+  const revision = await new WorkspaceFilesystemPort({ root: first.repositoryRoot }).getCurrentRevisionDigest();
   const statePort = h.assembly.owners.components.statePort;
   const state = await statePort.loadTask(first.ids.taskId);
   assert.ok(state);
   await statePort.transition({ ...state, stateVersion: state.stateVersion + 1, node: 'Investigate', repositoryRevisionDigest: revision }, state.stateVersion);
-  await mirrorRealTierWorkspace(h.assembly, first.ids, h.filesystem, revision, 1_048_576);
+  await mirrorRealTierWorkspace(h.assembly, first.ids, new WorkspaceFilesystemPort({ root: first.repositoryRoot }), revision, 1_048_576);
   const rebound = await bindRealTierTask(h.assembly, h.options);
   assert.equal(rebound.status, 'task-bound');
   if (rebound.status !== 'task-bound') return;
@@ -338,7 +337,7 @@ for (const failMirror of [false, true])
     let failOnce = failMirror;
     const tools = new ControlledRepositoryTools({
       guardCapability: { provenance: 'mock', capabilityId: 'mirror-read', taskId: bound.ids.taskId, workspaceId: bound.ids.workspaceId, mediateRead: async operation => operation.execute() },
-      fsPort: h.filesystem,
+      fsPort: new WorkspaceFilesystemPort({ root: bound.repositoryRoot }),
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       statePort: journal,
       workspaceManager: h.assembly.workspaceManager,
@@ -357,8 +356,8 @@ for (const failMirror of [false, true])
         },
       },
       patchReceiver: async () => {
-        writeFileSync(join(h.repositoryRoot, 'src/calc.py'), 'value = 2\n');
-        const revision = await h.filesystem.getCurrentRevisionDigest();
+        writeFileSync(join(bound.repositoryRoot, 'src/calc.py'), 'value = 2\n');
+        const revision = await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest();
         h.assembly.workspaceManager.setCanonicalRevision(bound.ids.workspaceId, revision);
         return { applied: true, newRevisionDigest: revision };
       },
@@ -369,7 +368,7 @@ for (const failMirror of [false, true])
           failOnce = false;
           throw new Error('controlled mirror failure');
         }
-        await mirrorRealTierWorkspace(h.assembly, bound.ids, h.filesystem, revision, 1_048_576);
+        await mirrorRealTierWorkspace(h.assembly, bound.ids, new WorkspaceFilesystemPort({ root: bound.repositoryRoot }), revision, 1_048_576);
         mirrored = true;
       },
     });
@@ -377,7 +376,7 @@ for (const failMirror of [false, true])
       const error = await tools.applyPatch(patch, context).catch((error: unknown) => error);
       assert.ok(error instanceof PatchOutcomePendingError);
       // The receiver has advanced the host revision; the writer lease fences the stale volume.
-      const hostRevision = await h.filesystem.getCurrentRevisionDigest();
+      const hostRevision = await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest();
       assert.notEqual(hostRevision, h.revision);
       assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), hostRevision);
       assert.equal(h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId)?.expectedRepoState, hostRevision);
@@ -392,8 +391,8 @@ for (const failMirror of [false, true])
     const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
     assert.ok(workspace);
     assert.deepEqual([...(h.docker.volumes.get(workspace.repoVolumeId) ?? [])], [['src/calc.py', Buffer.from('value = 2\n')]]);
-    assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), await h.filesystem.getCurrentRevisionDigest());
-    assert.equal(workspace.expectedRepoState, await h.filesystem.getCurrentRevisionDigest());
+    assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
+    assert.equal(workspace.expectedRepoState, await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
     assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(bound.ids.workspaceId), false);
   });
 

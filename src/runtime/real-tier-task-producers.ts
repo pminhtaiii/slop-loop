@@ -11,7 +11,7 @@ import { createRealTierAdmissions } from './real-tier-admissions.ts';
 import { realTierPlanApproval } from './real-tier-plan-approval.ts';
 import { cpSync, existsSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
+import { containsProtectedContent, computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import type { TrustedFilesystemPort } from '../foundation/repository-types.ts';
 import type { RepositoryBaselineManifestEntry, RepositoryBaselineSource, RepositoryDiffSourceOptions } from '../foundation/repository-diff-types.ts';
@@ -107,11 +107,12 @@ async function measureManifest(port: TrustedFilesystemPort, maxFileBytes: number
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await port.readDir(dir)) {
       const child = dir === '' ? entry.name : `${dir}/${entry.name}`;
-      if (isProtectedPath(child)) continue;
+      if (isProtectedPath(child)) throw new Error('RETAINED_PROTECTED_PATH');
       if (entry.isSymbolicLink) throw new Error('RETAINED_LINK: the retained tree must not contain symbolic links');
       if (entry.isDirectory) await walk(child);
       else if (entry.isFile) {
         const content = await port.readTextFile(child, maxFileBytes);
+        if (containsProtectedContent(content)) throw new Error('RETAINED_PROTECTED_CONTENT');
         entries.push({ path: child, digest: computeFileDigest(content), sizeBytes: Buffer.byteLength(content, 'utf8') });
       } else throw new Error('RETAINED_ENTRY: the retained tree must contain only files and directories');
     }

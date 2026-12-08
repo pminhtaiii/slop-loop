@@ -31,9 +31,14 @@ export type ReviewerAdmissionRefusal =
   | 'owner-unavailable'
   | 'decision-generation-mismatch'
   | 'budget-state-unavailable'
+  | 'reviewer-iteration-ledger-missing'
   | 'reviewer-iteration-unavailable'
   | 'context-unavailable'
+  | 'task-token-ledger-missing'
+  | 'run-token-ledger-missing'
   | 'token-budget-unavailable'
+  | 'task-cost-ledger-missing'
+  | 'run-cost-ledger-missing'
   | 'cost-budget-unavailable'
   | 'provider-admission-refused'
   | 'owner-changed';
@@ -85,6 +90,7 @@ async function resolveReviewerAdmission(
   if (!current?.budgetLedgers) return refuse('budget-state-unavailable');
   // A review may use only the review-iteration room this task has left; none left is a refusal.
   const iterationLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'iteration' || ledger.kind === 'review_iteration');
+  if (!iterationLedgers.some(ledger => ledger.scope === 'task')) return refuse('reviewer-iteration-ledger-missing');
   const iterationRoom = Math.min(
     ...(iterationLedgers.length > 0
       ? iterationLedgers.map(ledger => ledger.limit - ledger.consumed - ledger.reservations.reduce((sum, reservation) => sum + reservation.amount, 0))
@@ -102,6 +108,8 @@ async function resolveReviewerAdmission(
   const { limits, pricing, runLimits } = assembly.profile;
   const costLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'cost');
   const tokenLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'tokens');
+  if (!tokenLedgers.some(ledger => ledger.scope === 'task')) return refuse('task-token-ledger-missing');
+  if (!tokenLedgers.some(ledger => ledger.scope === 'run')) return refuse('run-token-ledger-missing');
   const remainingCost = Math.min(
     ...(costLedgers.length > 0
       ? costLedgers.map(ledger => ledger.limit - ledger.consumed - ledger.reservations.reduce((sum, reservation) => sum + reservation.amount, 0))
@@ -118,6 +126,8 @@ async function resolveReviewerAdmission(
   const maxOutputCeiling = Math.min(limits.outputTokensPerRequest, runLimits.perRunOutputTokens, task.budgetLimits.maxTokens);
   const fittedTokens = fitTokenReservation(remainingTokens, maxInputCeiling, maxOutputCeiling);
   if (!fittedTokens) return refuse('token-budget-unavailable');
+  if (!costLedgers.some(ledger => ledger.scope === 'task')) return refuse('task-cost-ledger-missing');
+  if (!costLedgers.some(ledger => ledger.scope === 'run')) return refuse('run-cost-ledger-missing');
   const { maxInputTokens, maxOutputTokens, maxBillableTokens } = fittedTokens;
   const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
   if (!(maxCostUsd > 0)) return refuse('cost-budget-unavailable');
