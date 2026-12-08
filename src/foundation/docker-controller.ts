@@ -4,6 +4,7 @@ import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8, validateDockerProfile } from './docker-workspace-policy.ts';
 import { assertPlan, assertVolumeName, parseSnapshotEntries, runArguments, SNAPSHOT_SCRIPT, WRITE_SCRIPT, type RunArgumentSpec } from './docker-controller-argv.ts';
 import { confirmedContainerRemoval, mirrorRepositoryVolume, runRepositoryHelper } from './docker-repository-mirror.ts';
+import { measureRepositoryVolume } from './docker-repository-measurement.ts';
 import type {
   CanonicalRepositorySnapshot,
   ContainerExecutionOptions,
@@ -96,6 +97,15 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   get platformPin(): string {
     return this.platform;
+  }
+
+  /** Observes bytes only; durable exclusion/incarnation proof is still required before restart admission. */
+  measureRepositoryVolume(volumeId: string): Promise<CanonicalRepositorySnapshot> {
+    assertVolumeName(volumeId);
+    return measureRepositoryVolume(volumeId, this.trustedProfile, this.spawnProcess, (spec, options) => {
+      const record = this.trackContainer('helper');
+      return runRepositoryHelper(this.spawnProcess, this.runArguments({ ...spec, name: record.name }), options, () => this.containers.delete(record));
+    });
   }
 
   /** Mirrors trusted host files into a canonical volume and returns its measured tree revision. */

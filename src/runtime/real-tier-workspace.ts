@@ -2,6 +2,7 @@
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { BugTask } from '../contracts/foundation/uc03.ts';
 import { posix } from 'node:path';
+import { requireRealTierWorkspaceOwner } from './real-tier-workspace-owner.ts';
 import { extractCheckTestSelectors } from '../uc03/selectors.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
@@ -84,6 +85,7 @@ export async function mirrorRealTierWorkspace(
   maxFileBytes: number,
   requiredChecks: BugTask['requiredChecks'] = [],
 ): Promise<void> {
+  await requireRealTierWorkspaceOwner(assembly, ids);
   const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
   if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
   const control = controlOf(assembly);
@@ -106,6 +108,7 @@ export async function bindRealTierWorkspace(
 ): Promise<boolean> {
   const profile = dockerProfileOf(assembly.profile);
   if ('status' in profile) throw new Error('MIRROR_PROFILE_INVALID');
+  await requireRealTierWorkspaceOwner(assembly, ids, true);
   const manager = assembly.workspaceManager;
   const fills = initializing.get(manager) ?? new Map<string, Promise<void>>();
   initializing.set(manager, fills);

@@ -611,7 +611,6 @@ test('(n) a second task on one assembly refuses, and rebinding the same task sti
   // one task (the planned runners build one assembly per task). A different task refuses with no write.
   const catalog = fixtureOf();
   const { assembly } = assemblyFor(catalog);
-  const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog)));
 
   // A second catalog entry in the same catalog directory, naming a different task on the same repository.
   const secondDocument = { task: taskOf({ taskId: 'task-other' }), repositoryRoot: 'repository' };
@@ -620,6 +619,7 @@ test('(n) a second task on one assembly refuses, and rebinding the same task sti
   const entries = JSON.parse(readFileSync(catalog.catalogPath, 'utf8')) as { catalog: Record<string, unknown>[] };
   entries.catalog.push({ ...entries.catalog[0], catalogEntryId: 'entry-C02', caseId: 'C02', fixturePath: secondPath, fixtureDigest: sha256Text(JSON.stringify(secondDocument)) });
   writeFileSync(catalog.catalogPath, JSON.stringify(entries), 'utf8');
+  const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog)));
 
   const before = storeFingerprint(assembly.owners.store.baseDir);
   const second = await bindRealTierTask(assembly, optionsOf(catalog, { caseId: 'C02' }));
@@ -631,6 +631,18 @@ test('(n) a second task on one assembly refuses, and rebinding the same task sti
   // A rebind of the bound task reuses its persisted ids, so it stays legal.
   const again = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog)));
   assert.deepEqual(again.ids.taskId, first.ids.taskId);
+});
+
+test('(n1) catalog drift after binding refuses without changing owner state', async () => {
+  const catalog = fixtureOf();
+  const { assembly } = assemblyFor(catalog);
+  const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog)));
+  const before = storeFingerprint(assembly.owners.store.baseDir);
+  const state = await first.ports.statePort.loadTask(first.task.taskId);
+  writeFileSync(catalog.catalogPath, readFileSync(catalog.catalogPath, 'utf8') + ' ');
+  await assertRefused(assembly, optionsOf(catalog), 'working-copy-identity-mismatch');
+  assert.equal(storeFingerprint(assembly.owners.store.baseDir), before);
+  assert.deepEqual(await first.ports.statePort.loadTask(first.task.taskId), state);
 });
 
 test('(n2) STD-CR-001: two concurrent binds of different tasks admit exactly one', async () => {
