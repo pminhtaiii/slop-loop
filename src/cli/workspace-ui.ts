@@ -83,7 +83,19 @@ function sendJsonError(res: ServerResponse, status: number, code: string, messag
   res.end(body);
 }
 
-export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string, proxyToken?: string): void {
+function sendUc02Error(res: ServerResponse, status: number, code: string): void {
+  if (res.headersSent) return;
+  const body = JSON.stringify({ ok: false, error: code });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(body);
+}
+
+export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string, proxyToken?: string, uc02Errors = false): void {
   const target = new URL(targetOrigin);
   const incomingPath = overridePath ?? req.url ?? '/';
   const requester = target.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -116,7 +128,8 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
   );
 
   upstream.on('error', err => {
-    sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', err.message);
+    if (uc02Errors) sendUc02Error(res, 502, 'UPSTREAM_UNREACHABLE');
+    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', err.message);
   });
 
   req.pipe(upstream);
@@ -220,19 +233,21 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
 
     if (urlPath.startsWith('/api/')) {
       const normalizedPath = URL.parse(urlPath, 'http://127.0.0.1')?.pathname;
-      if (normalizedPath === '/api/uc02' || normalizedPath?.startsWith('/api/uc02/')) {
+      const isUc02 = normalizedPath === '/api/uc02' || Boolean(normalizedPath?.startsWith('/api/uc02/'));
+      if (isUc02) {
         const address = server.address();
         const refusal = questionProxyRefusal(req, address && typeof address === 'object' ? address.port : 0);
         if (refusal) {
-          sendJsonError(res, refusal.status, refusal.code, 'UC-02 request policy refused.');
+          sendUc02Error(res, refusal.status, refusal.code);
           return;
         }
       }
       if (resolvedTarget === 'standalone') {
-        sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
+        if (isUc02) sendUc02Error(res, 503, 'UPSTREAM_UNCONFIGURED');
+        else sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
         return;
       }
-      proxyRequest(resolvedTarget, req, res, undefined, proxyToken);
+      proxyRequest(resolvedTarget, req, res, undefined, proxyToken, isUc02);
       return;
     }
 

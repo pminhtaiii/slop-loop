@@ -1,11 +1,11 @@
 /** UC-04-owned, question-specific records. Schema and accounting semantics remain with the host. */
 import { createHash } from 'node:crypto';
-import { readBounded, safeComponents, syncDirectory, QuestionStoreError, fail, type QuestionStoreReason } from './question-store-files.ts';
-export { QuestionStoreError, type QuestionStoreReason } from './question-store-files.ts';
-import { lstat, mkdir, opendir, realpath, rename, unlink } from 'node:fs/promises';
+import { readBounded, renameFile, safeComponents, syncDirectory, QuestionStoreError, fail, type QuestionStoreReason } from './question-store-files.ts';
+import { lstat, mkdir, opendir, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite } from '../store.ts';
 import { executeWithLockRetry } from '../lock.ts';
+export { QuestionStoreError, type QuestionStoreReason } from './question-store-files.ts';
 export interface QuestionStoreOptions {
   readonly root: string;
   readonly targetRoots: readonly string[];
@@ -118,12 +118,12 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     throw error;
   });
   if (!existed) {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    await mkdir(recordsDir, { mode: 0o700 });
-    await mkdir(locksDir, { mode: 0o700 });
     const initial = { schemaVersion: 'question-session-catalog/1', ids: [] };
     const content = JSON.stringify({ ...initial, checksum: checksum(initial) });
     if (Buffer.byteLength(content) * 2 > maxTotalBytes) return fail('quota-exhausted');
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await mkdir(recordsDir, { mode: 0o700 });
+    await mkdir(locksDir, { mode: 0o700 });
     await atomicWrite(catalogPath, content);
   }
   async function guard(): Promise<void> {
@@ -243,7 +243,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     if (text !== null && checksum(text) === pending.digest) {
       parseEnvelope(text, pending.id, maxRecordBytes, validatePayload);
       await syncDirectory(recordsDir);
-      await rename(pending.path, catalogPath);
+      await renameFile(pending.path, catalogPath);
     } else {
       await unlink(pending.path);
     }
@@ -341,7 +341,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
           await atomicWrite(join(recordsDir, id + '.json'), content);
           await syncDirectory(recordsDir);
           if (catalogContent) {
-            await rename(staged, catalogPath);
+            await renameFile(staged, catalogPath);
             await syncDirectory(root);
           }
           await guard();

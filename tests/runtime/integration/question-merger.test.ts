@@ -7,6 +7,7 @@ import { budgetRecordDigest, captureQuestionBudget, reconcileQuestionBudget, typ
 import { QUESTION_PRODUCT_PROFILES } from '../../../src/questions/config.ts';
 import { createQuestionStore } from '../../../src/persistence/adapters/question-store.ts';
 import { createQuestionService } from '../../../src/runtime/question-service.ts';
+import { estimateOperationStorageBytes } from '../../../src/runtime/question-service-admission.ts';
 import type { QuestionServiceResult } from '../../../src/runtime/question-service-types.ts';
 import { createControlledQuestionHostFixture, hostDigest } from '../support/questions/host-fixture.ts';
 import { restoreQuestionSessionState, type QuestionSessionCheckpoint } from '../../../src/questions/session-recovery.ts';
@@ -415,7 +416,18 @@ test('merger: service omits raw op.input, returns null budget for queued switche
   const fixture = await createControlledQuestionHostFixture();
   const storeOptions = { root: join(fixture.root, 'sessions'), targetRoots: [fixture.targetRoot], quotas: { maxRecords: 10, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 } };
   const rawStore = await createQuestionStore(storeOptions);
-  const service = createQuestionService({ host: fixture.host, store: rawStore, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 30000 });
+  let holdSwitch = false;
+  const releaseSwitch = Promise.withResolvers<undefined>();
+  const service = createQuestionService({
+    host: fixture.host,
+    store: rawStore,
+    maxOperationsPerSession: 50,
+    maxTasksPerSession: 10,
+    maxOperationMs: 30000,
+    async checkpoint(stage) {
+      if (holdSwitch && stage === 'accepted') await releaseSwitch.promise;
+    },
+  });
   try {
     const sessionId = String(value(await service.command({ kind: 'create-session', idempotencyKey: 'm-s', input: {} }))['sessionId']);
     const ask = value(await service.command({ kind: 'start-task', sessionId, idempotencyKey: 'm-ask', input: { expectedSessionVersion: 1, repositoryId: 'python', question: 'Explain recover' } }));
@@ -426,7 +438,44 @@ test('merger: service omits raw op.input, returns null budget for queued switche
     const rawOp = storedPayload.operations[0] as unknown as Record<string, unknown>;
     assert.equal('input' in rawOp, false);
 
-    // Queued switch-repository without checkpoint must report budget: null before it starts.
+    // Second start-task creates a fresh task and reserves full profile headroom regardless of prior task consumption (#31).
+    const priorTask = storedPayload.core.task;
+    assert.ok(priorTask && priorTask.budget.consumed.billableTokens > 0);
+    const depleted: StoredQuestionSession = {
+      ...storedPayload,
+      core: {
+        ...storedPayload.core,
+        task: {
+          ...priorTask,
+          budget: {
+            ...priorTask.budget,
+            consumed: { ...priorTask.budget.consumed, toolCalls: 10, modelCalls: 10 },
+          },
+        },
+      },
+    };
+    const secondStartReserve = estimateOperationStorageBytes(
+      'start-task',
+      {
+        input: { expectedSessionVersion: storedPayload.version, repositoryId: 'python', question: 'Next task' },
+        taskId: 'next-task',
+        selected: { profileId: 'large', profile: fixture.profile, configDigest: fixture.host.configurationDigest(fixture.profile), binding: fixture.binding },
+      },
+      depleted,
+    );
+    const freshStartReserve = estimateOperationStorageBytes(
+      'start-task',
+      {
+        input: { expectedSessionVersion: 1, repositoryId: 'python', question: 'First task' },
+        taskId: 'first-task',
+        selected: { profileId: 'large', profile: fixture.profile, configDigest: fixture.host.configurationDigest(fixture.profile), binding: fixture.binding },
+      },
+      { ...depleted, core: { ...depleted.core, task: null } },
+    );
+    assert.equal(secondStartReserve, freshStartReserve);
+
+    // Queued switch-repository without checkpoint must report budget: null before it starts (#29).
+    holdSwitch = true;
     const sw = value(
       await service.command({
         kind: 'switch-repository',
@@ -435,9 +484,14 @@ test('merger: service omits raw op.input, returns null budget for queued switche
         input: { expectedSessionVersion: storedPayload.version, repositoryId: 'python-secondary', question: 'Explain secondary' },
       }),
     );
-    const queuedSwitch = value(await service.operation(String(sw['operationId'])));
-    assert.equal(queuedSwitch['budget'], null);
-    assert.equal(queuedSwitch['examinedBinding'], null);
+    try {
+      const queuedSwitch = value(await service.operation(String(sw['operationId'])));
+      assert.equal(queuedSwitch['budget'], null);
+      assert.equal(queuedSwitch['examinedBinding'], null);
+    } finally {
+      holdSwitch = false;
+      releaseSwitch.resolve(undefined);
+    }
     await service.drain();
     assert.ok(ask['operationId']);
 
@@ -453,6 +507,7 @@ test('merger: service omits raw op.input, returns null budget for queued switche
     assert.deepEqual(await badService.session(sessionId), { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' });
     await badService.close();
   } finally {
+    releaseSwitch.resolve(undefined);
     await service.close();
     await fixture.dispose();
   }

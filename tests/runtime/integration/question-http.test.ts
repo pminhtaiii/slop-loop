@@ -382,4 +382,33 @@ test('HTTP refuses ambiguous headers, untrusted Host, malformed JSON, oversized 
     await server.close();
   }
   await assert.rejects(createQuestionHttpServer({ service, operatorToken: 'token', allowedOrigins: ['http://outside.example'] }));
+
+  // close() returns the exact same promise to concurrent callers (#32), and >100 raw headers fail closed (#35).
+  const server2 = await createQuestionHttpServer({ service, operatorToken: 'controlled-operator-token' });
+  const headers2 = { 'x-operator-token': 'controlled-operator-token', 'idempotency-key': 'k2', origin: server2.origin, 'content-type': 'application/json' };
+  const statusOf = (rawHeaderList: string[]): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const target = new URL(server2.origin);
+      const req = httpRequest({ hostname: target.hostname, port: target.port, path: '/api/uc02/capabilities', method: 'GET', headers: rawHeaderList as unknown as Record<string, string> }, res => {
+        res.resume();
+        res.once('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.once('error', reject);
+      req.end();
+    });
+  try {
+    const manyHeaders = ['Host', new URL(server2.origin).host, 'x-operator-token', 'controlled-operator-token'];
+    for (let i = 0; i < 101; i++) manyHeaders.push(`X-Pad-${i}`, '1');
+    assert.equal(await statusOf(manyHeaders), 431);
+    const hiddenDup = ['Host', new URL(server2.origin).host, 'x-operator-token', 'controlled-operator-token', 'Origin', server2.origin];
+    for (let i = 0; i < 100; i++) hiddenDup.push(`X-Pad-${i}`, '1');
+    hiddenDup.push('Origin', server2.origin);
+    assert.equal(await statusOf(hiddenDup), 400);
+    assert.equal(headers2['x-operator-token'], 'controlled-operator-token');
+  } finally {
+    const p1 = server2.close();
+    const p2 = server2.close();
+    assert.strictEqual(p1, p2);
+    await p1;
+  }
 });

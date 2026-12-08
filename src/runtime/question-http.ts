@@ -127,7 +127,7 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
     origins = new Set(options.allowedOrigins ?? []);
   let origin = '',
     boundPort = 0,
-    closed = false;
+    closing: Promise<void> | undefined;
   const server = createServer({ maxHeaderSize: 16384 }, (req, res) => {
     void route(req, res).catch(error => {
       if (error instanceof RequestFailure) send(res, error.status, { ok: false, error: error.reason });
@@ -137,7 +137,7 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
   server.requestTimeout = 10000;
   server.headersTimeout = 5000;
   server.keepAliveTimeout = 1000;
-  server.maxHeadersCount = 100;
+  server.maxHeadersCount = 0;
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const headerRefusal = questionHeaderRefusal(req, boundPort);
     if (headerRefusal) throw new RequestFailure(headerRefusal.status, headerRefusal.code);
@@ -218,13 +218,12 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
   origins.add(`http://localhost:${boundPort}`);
   return Object.freeze({
     origin,
-    async close() {
-      if (closed) return;
-      closed = true;
-      await new Promise<void>((resolve, reject) => {
+    close() {
+      closing ??= new Promise<void>((resolve, reject) => {
         server.close(error => (error ? reject(new Error('QUESTION_HTTP_CLOSE_FAILED')) : resolve()));
         server.closeAllConnections();
       });
+      return closing;
     },
   });
 }

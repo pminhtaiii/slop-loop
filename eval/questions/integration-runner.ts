@@ -128,14 +128,14 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
   };
   const initial = await makeService().catch(async error => {
     turnGate.resolve(undefined);
-    await fixture.dispose();
+    await fixture.dispose().catch(() => undefined);
     throw error;
   });
   let service = initial;
   let server = await createQuestionHttpServer({ service, operatorToken: 'controlled-integration-token' }).catch(async error => {
     turnGate.resolve(undefined);
-    await service.close();
-    await fixture.dispose();
+    await service.close().catch(() => undefined);
+    await fixture.dispose().catch(() => undefined);
     throw error;
   });
   const onAbort = () => {
@@ -163,6 +163,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     const body = record(await response.json());
     return { status: response.status, value: body['result'] ?? body['error'] };
   };
+  let bodySucceeded = false;
   try {
     observed['capabilitiesStatus'] = (await request('/capabilities')).status;
     if (id === 'http-security') {
@@ -172,6 +173,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       observed['plainText'] = (await request('/sessions', {}, 'plain', { 'content-type': 'text/plain' })).status;
       observed['counts'] = fixture.counts();
       observed['sessions'] = (await request('/sessions')).value;
+      bodySucceeded = true;
       return observed;
     }
     const created = await request('/sessions', {}, 'create');
@@ -243,14 +245,22 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     }
     observed['followIssued'] = takeIssued();
     observed['countsAfter'] = fixture.counts();
+    bodySucceeded = true;
     return observed;
   } finally {
     turnGate.resolve(undefined);
     signal?.removeEventListener('abort', onAbort);
-    await server.close();
-    await service.close();
-    if (service !== initial) await initial.close();
-    await fixture.dispose();
+    const cleanupErrors: unknown[] = [];
+    for (const step of [() => server.close(), () => service.close(), ...(service !== initial ? [() => initial.close()] : []), () => fixture.dispose()]) {
+      try {
+        await step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (bodySucceeded && cleanupErrors.length > 0) {
+      throw cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, 'Integration teardown failed');
+    }
   }
 }
 

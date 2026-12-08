@@ -23,6 +23,7 @@ export interface ControlledHostFixtureOptions {
   readonly onFetch?: () => void;
   readonly chargeBinding?: boolean;
   readonly onClose?: () => Promise<void>;
+  readonly onRelease?: () => Promise<void>;
   readonly onCleanupFailure?: QuestionHostOptions['onCleanupFailure'];
   readonly signal?: AbortSignal | undefined;
 }
@@ -176,6 +177,7 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
     },
     () => {
       released++;
+      return options.onRelease?.();
     },
   );
   const provider = createQuestionProvider({
@@ -234,8 +236,11 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
     },
     counts: () => ({ fetchCalls, passageEmbeds: actualPassages, queryEmbeds: actualQueries, rerankCalls, released, passageCounts: passageEmbeds, queryCounts: queryEmbeds }),
     async dispose() {
-      await host.close();
-      if (!options.root) await rm(root, { recursive: true, force: true });
+      try {
+        await host.close();
+      } finally {
+        if (!options.root) await rm(root, { recursive: true, force: true });
+      }
     },
   };
 }

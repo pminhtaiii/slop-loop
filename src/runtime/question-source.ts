@@ -154,14 +154,20 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
       );
       if (confirmed !== true) throw new Error('QUESTION_SOURCE_CLEANUP_UNCONFIRMED');
     };
+    let recordedCleanupFailure: QuestionSourceCleanupFailure | undefined;
     const closeRefusedLease = async (): Promise<QuestionSourceCleanupFailure | undefined> => {
       try {
         await close();
         return undefined;
       } catch (error) {
-        const outcome = { repositoryId: registration.repositoryId, reasonCode: 'cleanup-unconfirmed' as const, errors: [error] };
+        const outcome: QuestionSourceCleanupFailure = Object.freeze({
+          repositoryId: registration.repositoryId,
+          reasonCode: 'cleanup-unconfirmed' as const,
+          errors: Object.freeze([error]),
+        });
+        recordedCleanupFailure = outcome;
         try {
-          onCleanupFailure?.(outcome);
+          void Promise.resolve(onCleanupFailure?.(outcome)).catch(() => undefined);
         } catch {
           // Cleanup observers cannot replace the admission refusal.
         }
@@ -320,7 +326,7 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
     }
     if (result.status !== 'ok' || !current()) {
       const refusal = result.status === 'ok' ? failure('denied') : result;
-      const cleanupFailure = await closeRefusedLease();
+      const cleanupFailure = (await closeRefusedLease()) ?? recordedCleanupFailure;
       return cleanupFailure ? { ...refusal, cleanupFailure } : refusal;
     }
     return result;

@@ -742,3 +742,26 @@ test('missing or mismatched passageFormatVersion fails index admission and force
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('replay-only index batch reserves remaining checkBytes when file allowance is zero and scanned bytes remain', async () => {
+  const ledger = budget({ ...limits, maxFiles: 1, maxChunks: 20 }, 1000);
+  const first = ledger.reserveIndexBatch(
+    { batchSize: 4, cacheBytes: 4096, chunks: 2, diskBytes: 100, files: 1, scannedBytes: 200, scannedFiles: 1, vectorDimensions: 2, workerMemoryBytes: 16384 },
+    true,
+  );
+  assert.ok(first.ok);
+  await first.value.execute(
+    async () => undefined,
+    () => ({ kind: 'work', work: { indexedFiles: 1, indexedChunks: 2, indexDiskBytes: 100, scannedFiles: 1, scannedBytes: 200 } }),
+  );
+  // With indexedFiles=1/maxFiles=1 (availFiles=0 => replayOnly) and scannedBytes=800 remaining, checkFiles/checkBytes must still be reserved (>0).
+  const replay = ledger.reserveIndexBatch(
+    { batchSize: 4, cacheBytes: 4096, chunks: 0, diskBytes: 100, files: 1, scannedBytes: 800, scannedFiles: 1, vectorDimensions: 2, workerMemoryBytes: 16384 },
+    true,
+  );
+  assert.ok(replay.ok);
+  assert.equal(replay.value.maximumWork.indexedFiles, 0);
+  assert.equal(replay.value.maximumWork.scannedFiles, 2);
+  assert.equal(replay.value.maximumWork.scannedBytes, 800);
+  replay.value.releaseBeforeDispatch();
+});

@@ -964,7 +964,12 @@ test('recovery owner persists work-exhausted settlements and releases restored n
   assert.deepEqual(await reconcileQuestionBudget(restoredRead.value, readRowId, workReceipt, 5), { ok: true, value: undefined });
   assert.equal(restoredRead.value.snapshot().status, 'exhausted');
   assert.equal(restoredRead.value.snapshot().reasonCode, 'scan-limit');
-  assert.equal(persistedRead.at(-1)?.reservations[0]?.settlementDigest !== null, true);
+  const savedRead = persistedRead.at(-1);
+  const savedReservation = savedRead?.reservations.find(row => row.id === readRowId);
+  const capturedReservation = captureQuestionBudget(restoredRead.value)?.reservations.find(row => row.id === readRowId);
+  assert.ok(savedRead && savedReservation && capturedReservation);
+  assert.equal(typeof savedReservation.settlementDigest, 'string');
+  assert.equal(savedReservation.settlementDigest, capturedReservation.settlementDigest);
   assert.deepEqual(await reconcileQuestionBudget(restoredRead.value, readRowId, workReceipt, 5), { ok: true, value: undefined });
 
   const modelLedger = createQuestionBudgetLedger(validProfile(), { pricing, now: () => 10, durability: { persist: async () => undefined } });

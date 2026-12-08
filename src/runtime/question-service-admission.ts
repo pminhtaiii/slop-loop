@@ -67,8 +67,9 @@ export function estimateOperationStorageBytes(kind: QuestionCommand['kind'], adm
   if (!profile) return 4096;
   if (kind === 'compact') return profile.runtime.maxConversationBytes + 8192;
   const ledger = record.core.task?.budget;
-  const remainingToolCalls = kind === 'switch-repository' || !ledger ? profile.runtime.maxToolCalls : Math.max(0, profile.runtime.maxToolCalls - ledger.consumed.toolCalls);
-  const remainingModelCalls = kind === 'switch-repository' || !ledger ? profile.runtime.maxModelCalls : Math.max(0, profile.runtime.maxModelCalls - ledger.consumed.modelCalls);
+  const freshTask = kind === 'start-task' || kind === 'switch-repository' || !ledger;
+  const remainingToolCalls = freshTask ? profile.runtime.maxToolCalls : Math.max(0, profile.runtime.maxToolCalls - ledger.consumed.toolCalls);
+  const remainingModelCalls = freshTask ? profile.runtime.maxModelCalls : Math.max(0, profile.runtime.maxModelCalls - ledger.consumed.modelCalls);
   return 3 * profile.runtime.maxFinalBytes + 2 * profile.runtime.maxConversationBytes + (remainingToolCalls + remainingModelCalls) * 1200 + (kind === 'switch-repository' ? 16384 : 4096);
 }
 

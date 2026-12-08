@@ -2,7 +2,7 @@
 import type { QuestionStore } from '../persistence/adapters/question-store.ts';
 import { createQuestionBudgetLedger, type QuestionBudgetAccountingReceiptV1 } from '../questions/budget.ts';
 import { budgetRecordDigest, captureQuestionBudget, reconcileQuestionBudget } from '../questions/budget-recovery.ts';
-import { questionOperationOwnerActive, validateStoredQuestionSession } from './question-service-state.ts';
+import { forgetQuestionJobExit, questionOperationOwnerActive, validateStoredQuestionSession } from './question-service-state.ts';
 import type { QuestionRuntimeHost, QuestionServiceResult } from './question-service-types.ts';
 
 export interface QuestionAccountingReconciliation {
@@ -52,15 +52,16 @@ export async function reconcileQuestionServiceAccounting(
       checkpoint.budget.pricingDigest !== request.pricingDigest
     )
       return refuse('ACCOUNTING_BINDING_MISMATCH');
-    if (record.operations.some(row => row.taskId === task.taskId && (row.status === 'accepted' || row.status === 'running') && questionOperationOwnerActive(row))) return refuse('OPERATION_ACTIVE');
-    if (!Number.isSafeInteger(request.elapsedMs) || request.elapsedMs < 0) return refuse('accounting-unknown');
     const target = checkpoint.budget.reservations.find(row => row.id === request.reservationId);
     if (target?.settlementDigest) {
+      if (!Number.isSafeInteger(request.elapsedMs) || request.elapsedMs < 0) return refuse('accounting-unknown');
       const digest = budgetRecordDigest({ receipt: request.receipt, elapsedMs: request.elapsedMs });
       if (target.settlementDigest !== digest) return refuse('duplicate-settlement');
       const pending = checkpoint.budget.reservations.some(row => ['running', 'reserved', 'held'].includes(row.status));
       return { ok: true, value: { operationId: op.operationId, reservationId: request.reservationId, accountingStatus: pending ? 'pending' : 'settled' } };
     }
+    if (record.operations.some(row => row.taskId === task.taskId && (row.status === 'accepted' || row.status === 'running') && questionOperationOwnerActive(row))) return refuse('OPERATION_ACTIVE');
+    if (!Number.isSafeInteger(request.elapsedMs) || request.elapsedMs < 0) return refuse('accounting-unknown');
     const ledger = createQuestionBudgetLedger(checkpoint.profile, { pricing: host.pricing, durability: { restore: checkpoint.budget, persist: async () => undefined } });
     if (!ledger.ok) return refuse('ACCOUNTING_STATE_UNAVAILABLE');
     const settled = await reconcileQuestionBudget(ledger.value, request.reservationId, request.receipt, request.elapsedMs);
@@ -81,7 +82,11 @@ export async function reconcileQuestionServiceAccounting(
       }
     }
     const committed = await store.compareAndSet(record.sessionId, saved.version, record);
-    return committed.ok ? { ok: true, value: { operationId: op.operationId, reservationId: request.reservationId, accountingStatus: pending ? 'pending' : 'settled' } } : refuse(committed.reasonCode);
+    if (committed.ok) {
+      forgetQuestionJobExit(op.operationId);
+      return { ok: true, value: { operationId: op.operationId, reservationId: request.reservationId, accountingStatus: pending ? 'pending' : 'settled' } };
+    }
+    return refuse(committed.reasonCode);
   } catch {
     return refuse('ACCOUNTING_STATE_UNAVAILABLE');
   }

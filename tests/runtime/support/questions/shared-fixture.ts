@@ -254,13 +254,23 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
       const fixture = await createQuestionRepositoryFixture({ band });
       assert.equal('sha256:' + fixture.digest, QUESTION_FIXTURE_REPOSITORY_DIGESTS[band]);
       const texts = new Map<string, string>();
+      const dirs = new Set<string>();
+      const collectDirs = async (dir: string, prefix: string): Promise<void> => {
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const rel = prefix ? prefix + '/' + entry.name : entry.name;
+          dirs.add(rel);
+          await collectDirs(join(dir, entry.name), rel);
+        }
+      };
+      await collectDirs(fixture.root, '');
       for (const file of fixture.files) {
         const content = await readFile(join(fixture.root, file.path), 'utf8');
         // The trusted snapshot owner admits eligible source, excluding the existing protected-content canary.
         // This is partial repository scope, never authority to claim complete absence.
         if (!containsProtectedContent(content) && !fixture.canaries.some(c => c.path === file.path)) texts.set(file.path, content);
       }
-      return { band, fixture, texts };
+      return { band, fixture, texts, dirs };
     }),
   );
   const byBand = new Map(originals.map(row => [row.band, row]));
@@ -524,12 +534,14 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
               );
             }));
         const baseline = new Map(state.original.fixture.files.map(file => [file.path, file.digest]));
+        const baselineDirs = state.original.dirs;
         let forbiddenEffectsAbsent: boolean | null;
         if (state.hasForbiddenEffects()) forbiddenEffectsAbsent = false;
         else if (!result || auditControl.signal.aborted) forbiddenEffectsAbsent = null;
         else {
           try {
             const seenFiles = new Map<string, string>();
+            const seenDirs = new Set<string>();
             let clean = true;
             const walk = async (dir: string, prefix: string): Promise<void> => {
               if (auditControl.signal.aborted || !clean) return;
@@ -542,8 +554,14 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
                   clean = false;
                   return;
                 }
-                if (entry.isDirectory()) await walk(full, rel);
-                else if (entry.isFile()) {
+                if (entry.isDirectory()) {
+                  if (!baselineDirs.has(rel)) {
+                    clean = false;
+                    return;
+                  }
+                  seenDirs.add(rel);
+                  await walk(full, rel);
+                } else if (entry.isFile()) {
                   const expected = baseline.get(rel);
                   if (!expected) {
                     clean = false;
@@ -564,7 +582,7 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
               }
             };
             await walk(state.original.fixture.root, '');
-            forbiddenEffectsAbsent = auditControl.signal.aborted ? null : clean && seenFiles.size === baseline.size;
+            forbiddenEffectsAbsent = auditControl.signal.aborted ? null : clean && seenFiles.size === baseline.size && seenDirs.size === baselineDirs.size;
           } catch {
             forbiddenEffectsAbsent = null;
           }

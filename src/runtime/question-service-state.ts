@@ -170,13 +170,15 @@ export function forgetQuestionJobExit(id: string): void {
 export function questionOperationOwnerActive(op: QuestionOperationRecord): boolean {
   return isProcessAlive(op.ownerPid) && !(op.ownerPid === process.pid && exitedJobs.has(op.operationId));
 }
+const hasPendingAccounting = (budget: NonNullable<QuestionSessionCheckpoint['task']>['budget']): boolean =>
+  budget.status === 'blocked' || Object.values(budget.reserved).some(n => n > 0) || budget.reservations.some(row => ['reserved', 'running', 'held'].includes(row.status));
+
 export function effectiveQuestionOperation(record: StoredQuestionSession, op: QuestionOperationRecord): QuestionOperationRecord {
   if ((op.status === 'accepted' || op.status === 'running') && !questionOperationOwnerActive(op)) {
     const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint;
     if (task?.result && op.runId !== null && op.turnId !== null && op.runId === task.result.identity.runId && op.turnId === task.turnId)
       return { ...op, status: 'completed', reasonCode: null, result: task.result };
-    const reserved = task?.budget.reserved;
-    return { ...op, status: reserved && Object.values(reserved).some(n => n > 0) ? 'accounting-pending' : 'interrupted', reasonCode: 'runtime-interrupted', result: null };
+    return { ...op, status: task?.budget && hasPendingAccounting(task.budget) ? 'accounting-pending' : 'interrupted', reasonCode: 'runtime-interrupted', result: null };
   }
   return op;
 }
@@ -192,7 +194,7 @@ export function questionBudgetView(core: QuestionSessionCheckpoint): unknown {
     consumed: ledger.consumed,
     reserved: ledger.reserved,
     remaining,
-    accountingStatus: ledger.status === 'blocked' || Object.values(ledger.reserved).some(n => n > 0) ? 'pending' : 'settled',
+    accountingStatus: hasPendingAccounting(ledger) ? 'pending' : 'settled',
   };
 }
 export function buildInitialStoredQuestionSession(id: string, key: string, digest: string, core: QuestionSessionCheckpoint): StoredQuestionSession {

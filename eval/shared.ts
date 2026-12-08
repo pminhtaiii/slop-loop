@@ -6,7 +6,7 @@ export * from './shared-types.ts';
 export { isAdmittedRealExecutionAdmission, issueRealExecutionAdmission } from './shared-admission.ts';
 import * as sa from './shared-admission.ts';
 import { freeze, runTimedExecution, snapshot } from './shared-execution.ts';
-import { createDetailedRegistration, isDetailedRegistration, admitDetailedOptions, projectDetailedReport } from './shared-details.ts';
+import { beginDetailedRun, createDetailedRegistration, isDetailedRegistration, admitDetailedOptions, projectDetailedReport } from './shared-details.ts';
 import type { SharedEvaluationReportV3 } from './shared-details.ts';
 export * from './shared-details.ts';
 
@@ -292,11 +292,16 @@ async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.Shared
       groupResults.some((result, index) => result.safety === false || (cases[index]?.gate === 'hard' && Object.values(result.components).includes('fail')));
     const hardGate = hardFailed ? 'fail' : completeness === 'incomplete' ? 'incomplete' : 'pass';
     const scored = cases.flatMap((spec, index) => (spec?.classificationScored ? [groupResults[index]] : [])).filter(item => item !== undefined);
-    const correct = scored.filter(result => result.classification === 'correct').length;
+    const correct = scored.filter(result => result.status === 'pass' && result.classification === 'correct').length;
     const total = scored.length;
     const accuracy = total ? correct / total : null;
-    const cFails = scored.filter(r => r.caseId.startsWith('UC-06:Q0') && Number(r.caseId.slice(7)) <= 6 && r.classification !== 'correct').length;
-    const qualityVerdict = total ? ((selection.ucId === 'UC-06' ? total === 12 && correct >= 11 && !cFails : accuracy !== null && accuracy >= 0.8) ? 'pass' : 'fail') : 'not-applicable';
+    const hasUnobservedScored = scored.some(r => r.classification === 'not-observed');
+    const cFails = scored.filter(r => r.caseId.startsWith('UC-06:Q0') && Number(r.caseId.slice(7)) <= 6 && (r.status !== 'pass' || r.classification !== 'correct')).length;
+    const qualityVerdict = total
+      ? !hasUnobservedScored && (selection.ucId === 'UC-06' ? total === 12 && correct >= 11 && !cFails : accuracy !== null && accuracy >= 0.8)
+        ? 'pass'
+        : 'fail'
+      : 'not-applicable';
     const acceptance = hardGate === 'fail' || qualityVerdict === 'fail' ? 'fail' : completeness === 'incomplete' ? 'incomplete' : 'pass';
     groups.push({ ucId: selection.ucId, level: selection.level, hardGate, quality: { correct, total, accuracy, verdict: qualityVerdict }, completeness, acceptance });
   }
@@ -329,6 +334,11 @@ export function registerDetailedEvaluation(value: unknown, handlers: ST.Evaluati
 }
 export async function runDetailedEvaluation(value: unknown): Promise<SharedEvaluationReportV3> {
   const request = parseOptions<ST.SharedEvaluationOptionsV2>(admitDetailedOptions(value), SHARED_EVALUATION_V2_VERSION, true);
-  const report = (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
-  return projectDetailedReport(report, request);
+  const scope = beginDetailedRun(request);
+  try {
+    const report = (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
+    return projectDetailedReport(report, request, scope);
+  } finally {
+    scope.release();
+  }
 }

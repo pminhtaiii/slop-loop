@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { lstat } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createControlledQuestionHostFixture } from '../support/questions/host-fixture.ts';
 import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
@@ -137,8 +138,20 @@ test('composed host answers >256-byte questions, stops oversized follow-ups befo
   const longQuestion = 'Explain recover ' + 'context '.repeat(45);
   assert.ok(Buffer.byteLength(longQuestion) > 256);
   const cleanupFailures: string[] = [];
+  let dispatchedQuestion: unknown;
   const f = await createControlledQuestionHostFixture({
     chargeBinding: true,
+    decision: envelope => {
+      dispatchedQuestion = envelope['question'];
+      const evidence = envelope['evidence'] as { spans?: { evidenceId: string; path: string; range: { startLine: number; endLine: number } }[] };
+      const primary = evidence.spans?.find(row => row.path === 'recovery.py');
+      assert.ok(primary);
+      return {
+        kind: 'answer',
+        claims: [{ claimId: 'recovery-result', text: 'recover returns ready.', kind: 'observation', evidence: [{ evidenceId: primary.evidenceId, range: primary.range }] }],
+        limitations: [],
+      };
+    },
     onClose: async () => {
       throw new Error('cleanup timeout');
     },
@@ -148,8 +161,27 @@ test('composed host answers >256-byte questions, stops oversized follow-ups befo
     const req = requestFor(f);
     const longOutcome = await f.host.run({ ...req, question: longQuestion }, control());
     assert.equal(longOutcome.result.kind, 'answered', JSON.stringify(longOutcome.result));
+    assert.equal(dispatchedQuestion, 'Original task goal:\nExplain recover\nCurrent user turn:\n' + longQuestion);
     assert.deepEqual(cleanupFailures, ['cleanup-unconfirmed']);
     assert.equal(req.budget.snapshot().status, 'open');
+
+    const restricted = await createQuestionHost({ ...f.hostOptions, repositoryIds: ['python'] });
+    try {
+      assert.equal(restricted.binding('python')?.repositoryId, 'python');
+      assert.equal(restricted.binding('python-secondary'), undefined);
+      const secondaryBinding = f.sourceRegistry.binding('python-secondary');
+      assert.ok(secondaryBinding);
+      const deniedSecondary = await restricted.run(
+        {
+          ...requestFor(f, 'run-secondary-disallowed'),
+          identity: { ...requestFor(f, 'run-secondary-disallowed').identity, binding: secondaryBinding, configDigest: restricted.configurationDigest(f.profile) },
+        },
+        control(),
+      );
+      assert.equal(deniedSecondary.result.kind, 'failed');
+    } finally {
+      await restricted.close();
+    }
 
     const oversizedReq = requestFor(f, 'run-oversized');
     const oversized = await f.host.run(
@@ -181,5 +213,49 @@ test('composed host answers >256-byte questions, stops oversized follow-ups befo
     await assert.rejects(createQuestionHost({ ...f.hostOptions, tier: 'host', provider: hostProvider.value }), /QUESTION_HOST_MODELS_INVALID/u);
   } finally {
     await f.dispose();
+  }
+});
+
+test('host tolerates rejecting async cleanup observers without delaying answers and fixture disposes owned temp root on close failure', async () => {
+  const observerGate = Promise.withResolvers<undefined>();
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled++;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  const f = await createControlledQuestionHostFixture({
+    onClose: async () => {
+      throw new Error('cleanup timeout');
+    },
+    onCleanupFailure: async () => {
+      await observerGate.promise;
+      throw new Error('observer rejected');
+    },
+  });
+  try {
+    const outcome = await f.host.run(requestFor(f, 'run-async-observer'), control());
+    assert.equal(outcome.result.kind, 'answered');
+    observerGate.resolve(undefined);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(unhandled, 0);
+  } finally {
+    observerGate.resolve(undefined);
+    process.off('unhandledRejection', onUnhandled);
+    await f.dispose();
+  }
+
+  // Fixture disposes its owned temporary root even when host.close() fails (#21).
+  const failing = await createControlledQuestionHostFixture({
+    onRelease: async () => {
+      throw new Error('release failed');
+    },
+  });
+  let disposed = false;
+  try {
+    await assert.rejects(failing.dispose(), /QUESTION_HOST_CLEANUP_UNCONFIRMED/u);
+    disposed = true;
+    await assert.rejects(lstat(failing.root), /ENOENT/u);
+  } finally {
+    if (!disposed) await failing.dispose().catch(() => undefined);
   }
 });

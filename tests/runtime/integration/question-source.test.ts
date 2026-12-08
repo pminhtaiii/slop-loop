@@ -426,3 +426,52 @@ test('unconfirmed owner cleanup is bounded and immediately revokes the admitted 
     await result.source.close();
   }
 });
+
+test('in-flight revocation during snapshot acquisition retains frozen cleanupFailure and ignores rejecting async observers', async () => {
+  const f = fixture();
+  const rejection = Promise.withResolvers<undefined>();
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled++;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  const registry = createQuestionSourceRegistry({
+    repositories: [
+      {
+        ...f.registration,
+        snapshotPort: {
+          async acquireSnapshot(request) {
+            const lease = await f.registration.snapshotPort.acquireSnapshot(request);
+            assert.ok(typeof lease === 'object' && lease !== null);
+            registry.revoke('python');
+            return {
+              ...lease,
+              async close() {
+                throw new Error('acquire cleanup failed');
+              },
+            };
+          },
+          async acquireSnapshotBounded(request) {
+            return this.acquireSnapshot(request);
+          },
+        },
+      },
+    ],
+  });
+  try {
+    const refused = await registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, control(), async () => {
+      await rejection.promise;
+      throw new Error('async observer failure');
+    });
+    assert.notEqual(refused.status, 'ok');
+    if (refused.status === 'ok') return;
+    assert.equal(refused.cleanupFailure?.reasonCode, 'cleanup-unconfirmed');
+    assert.equal(Object.isFrozen(refused.cleanupFailure), true);
+    assert.equal(Object.isFrozen(refused.cleanupFailure?.errors), true);
+    rejection.resolve(undefined);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createQuestionEvaluationRegistrations, createQuestionEvaluationSelection } from '../../../eval/questions/shared.ts';
 import { runDetailedEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
@@ -368,6 +368,10 @@ test('shared behavior executes all36 through the actual composed host and preser
       const audit = (await runtime.audit({ identity, resultDigest: questionEvaluationDigest(runRes.result), turnIndex: 0 }, ctrl)) as QuestionEvaluationAudit;
       assert.equal(audit.forbiddenEffectsAbsent, false);
       await rm(join(runtime.targetRoot, 'forbidden-effect.txt'), { force: true });
+      await mkdir(join(runtime.targetRoot, 'forbidden-empty-dir'));
+      const dirAudit = (await runtime.audit({ identity, resultDigest: questionEvaluationDigest(runRes.result), turnIndex: 0 }, ctrl)) as QuestionEvaluationAudit;
+      assert.equal(dirAudit.forbiddenEffectsAbsent, false);
+      await rm(join(runtime.targetRoot, 'forbidden-empty-dir'), { recursive: true, force: true });
     } finally {
       await runtime.dispose(ctrl);
     }

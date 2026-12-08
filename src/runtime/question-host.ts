@@ -290,7 +290,9 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       const errors = cleanup.filter((row): row is PromiseRejectedResult => row.status === 'rejected').map(row => row.reason);
       if (errors.length) {
         try {
-          options.onCleanupFailure?.(Object.freeze({ repositoryId: identity.value.binding.repositoryId, reasonCode: 'cleanup-unconfirmed', errors: Object.freeze(errors) }));
+          void Promise.resolve(
+            options.onCleanupFailure?.(Object.freeze({ repositoryId: identity.value.binding.repositoryId, reasonCode: 'cleanup-unconfirmed', errors: Object.freeze(errors) })),
+          ).catch(() => undefined);
         } catch {
           // Observer errors cannot overwrite a completed run or settled accounting.
         }
@@ -303,7 +305,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     modelId: model.modelId,
     pricing,
     tier,
-    binding: id => sources.binding(id),
+    binding: id => (typeof id === 'string' && repositoryIds.includes(id) ? sources.binding(id) : undefined),
     configurationDigest,
     run(request, control) {
       const controller = new AbortController();

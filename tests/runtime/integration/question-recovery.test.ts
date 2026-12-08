@@ -55,16 +55,59 @@ test('durable acceptance precedes effects and exact retries after reconstruction
   };
   try {
     const options = { root: join(temp, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } };
-    const first = createQuestionService({ store: await createQuestionStore(options), host, maxOperationsPerSession: 50, maxTasksPerSession: 10, maxOperationMs: 10000 });
+    const rawStore = await createQuestionStore(options);
+    const enteredAskWrite = Promise.withResolvers<undefined>();
+    const releaseAskWrite = Promise.withResolvers<undefined>();
+    const releaseJob = Promise.withResolvers<undefined>();
+    let holdAsk = true;
+    const gatedStore: typeof rawStore = {
+      load: id => rawStore.load(id),
+      list: input => rawStore.list(input),
+      async compareAndSet(id, expectedVersion, payload, opts) {
+        if (holdAsk && expectedVersion === 1) {
+          holdAsk = false;
+          enteredAskWrite.resolve(undefined);
+          await releaseAskWrite.promise;
+        }
+        return rawStore.compareAndSet(id, expectedVersion, payload, opts);
+      },
+    };
+    const first = createQuestionService({
+      store: gatedStore,
+      host,
+      maxOperationsPerSession: 50,
+      maxTasksPerSession: 10,
+      maxOperationMs: 10000,
+      async checkpoint(stage) {
+        if (stage === 'accepted') await releaseJob.promise;
+      },
+    });
     const created = value(await first.command({ kind: 'create-session', idempotencyKey: 'session-key', input: {} })),
       sessionId = String(created['sessionId']);
     const request = { kind: 'start-task' as const, sessionId, idempotencyKey: 'ask-1', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain the flow' } };
-    const accepted = await first.command(request),
+    const pendingAsk = first.command(request);
+    try {
+      const entered = await Promise.race([
+        enteredAskWrite.promise.then(() => 'entered' as const),
+        pendingAsk.then(() => 'responded' as const),
+        new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 5000)),
+      ]);
+      assert.equal(entered, 'entered');
+      const whileHeld = await Promise.race([pendingAsk.then(() => 'responded'), new Promise<string>(resolve => setTimeout(() => resolve('blocked'), 25))]);
+      assert.equal(whileHeld, 'blocked');
+    } finally {
+      releaseAskWrite.resolve(undefined);
+    }
+    const accepted = await pendingAsk,
       receipt = value(accepted),
       operationId = String(receipt['operationId']);
     assert.equal(accepted.ok && accepted.httpStatus, 202);
     assert.equal(calls, 0);
-    assert.equal((await createQuestionStore(options)).load instanceof Function, true);
+    const persisted = await (await createQuestionStore(options)).load(sessionId);
+    const savedOp = (persisted?.payload as { operations?: { operationId: string; status: string; receipt: unknown }[] } | undefined)?.operations?.find(op => op.operationId === operationId);
+    assert.equal(savedOp?.status, 'accepted');
+    assert.deepEqual(savedOp?.receipt, receipt);
+    releaseJob.resolve(undefined);
     await first.drain();
     assert.equal(calls, 1);
     const result = value(await first.operation(operationId));
@@ -106,15 +149,18 @@ for (const stage of ['accepted', 'reservation', 'dispatch', 'response', 'settlem
       child.stderr.on('data', chunk => {
         stderr += String(chunk);
       });
-      await new Promise<void>((resolve, reject) => {
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         child.once('error', reject);
-        child.once('exit', () => resolve());
+        child.once('exit', (code, signal) => resolve({ code, signal }));
       });
+      assert.ok(exit.signal !== null || exit.code !== 0, `Expected crash exit at ${stage}: ${stderr}`);
       const saved = JSON.parse(await readFile(join(temp, 'receipt.json'), 'utf8')) as {
         request: Parameters<ReturnType<typeof createQuestionService>['command']>[0];
         receipt: Record<string, unknown>;
         pid: number;
       };
+      const marker = JSON.parse(await readFile(join(temp, 'checkpoint.json'), 'utf8')) as { stage: string; pid: number };
+      assert.deepEqual(marker, { stage, pid: saved.pid });
       assert.notEqual(saved.pid, process.pid);
       const count = async () => {
         const text = await readFile(join(temp, 'dispatches.txt'), 'utf8').catch(error => {

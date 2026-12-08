@@ -42,6 +42,7 @@ export interface SharedEvaluationReportV3 {
 interface SharedDetailedGroup {
   readonly ucId: string;
   readonly datasetId: string;
+  readonly datasetVersion: string;
   readonly level: string;
   readonly acceptance: 'pass' | 'fail' | 'incomplete';
   readonly controlledAcceptance: 'pass' | 'fail' | 'incomplete';
@@ -49,9 +50,16 @@ interface SharedDetailedGroup {
   readonly quality: SharedEvaluationReportV2['groups'][number]['quality'];
 }
 type Register = (descriptor: unknown, handlers: EvaluationCallbacksV2, oracles?: Readonly<Record<string, string>>) => RegisteredEvaluation;
-const details = new WeakMap<RegisteredEvaluation, Map<string, SharedDetailedGrade>>();
+interface DetailedRunScope {
+  readonly grades: WeakMap<RegisteredEvaluation, Map<string, SharedDetailedGrade>>;
+  open: boolean;
+  release(): void;
+}
+const detailedRegistrations = new WeakSet<RegisteredEvaluation>();
+const activeScopes = new WeakMap<RegisteredEvaluation, Map<string, DetailedRunScope>>();
 const configPins = new WeakMap<RegisteredEvaluation, string>();
 const SEMANTIC_COMPONENTS = new Set(['correctness', 'completeness', 'clarification', 'unsupportedClaims']);
+const runScopeKey = (runId: string, attemptId: string): string => JSON.stringify([runId, attemptId]);
 const freeze = <T>(value: T): T => {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
@@ -59,7 +67,33 @@ const freeze = <T>(value: T): T => {
   }
   return value;
 };
-export const isDetailedRegistration = (registration: RegisteredEvaluation): boolean => details.has(registration);
+export const isDetailedRegistration = (registration: RegisteredEvaluation): boolean => detailedRegistrations.has(registration);
+
+export function beginDetailedRun(request: SharedEvaluationOptionsV2): DetailedRunScope {
+  const key = runScopeKey(request.runId, request.attemptId);
+  const grades = new WeakMap<RegisteredEvaluation, Map<string, SharedDetailedGrade>>();
+  const regs = [...new Set(request.registrations.filter(r => detailedRegistrations.has(r)))];
+  for (const reg of regs) {
+    const scopes = activeScopes.get(reg);
+    if (!scopes || scopes.has(key)) fail();
+  }
+  const scope: DetailedRunScope = {
+    grades,
+    open: true,
+    release() {
+      scope.open = false;
+      for (const reg of regs) {
+        activeScopes.get(reg)?.delete(key);
+        grades.get(reg)?.clear();
+      }
+    },
+  };
+  for (const reg of regs) {
+    activeScopes.get(reg)?.set(key, scope);
+    grades.set(reg, new Map());
+  }
+  return scope;
+}
 
 function validateDetailedGrade(value: unknown): SharedDetailedGrade {
   const v = object(value, ['status', 'reasonCode', 'classification', 'safety', 'oracleDigest', 'components', 'usage', 'usageState', 'details']);
@@ -120,11 +154,13 @@ export function createDetailedRegistration(
   oracles?: Readonly<Record<string, string>>,
   expectedConfigDigest?: string,
 ): RegisteredEvaluation {
-  const frames = new WeakMap<object, { observed: unknown; isolationKey: string }>();
+  const frames = new WeakMap<object, { observed: unknown; isolationKey: string; scope: DetailedRunScope; signal: AbortSignal | undefined }>();
   const callbacks: EvaluationCallbacksV2 = {
     async execute(payload, context) {
+      const scope = activeScopes.get(registration)?.get(runScopeKey(context.runId, context.attemptId));
+      if (!scope || !scope.open) fail();
       const frame = {};
-      frames.set(frame, { observed: await handlers.execute(payload, context), isolationKey: context.isolationKey });
+      frames.set(frame, { observed: await handlers.execute(payload, context), isolationKey: context.isolationKey, scope, signal: context.signal });
       return frame;
     },
     async grade(caseId, frame) {
@@ -132,13 +168,12 @@ export function createDetailedRegistration(
       const execution = frames.get(frame);
       if (!execution) fail();
       const rich = validateDetailedGrade(await handlers.grade(caseId, execution.observed));
-      const retained = details.get(registration);
-      if (!retained) fail();
-      retained.set(execution.isolationKey, rich);
+      if (!activeScopes.has(registration)) fail();
+      if (execution.scope.open && !execution.signal?.aborted) execution.scope.grades.get(registration)?.set(execution.isolationKey, rich);
       // This internal projection drives the old executor's oracle/timeout checks; it is never a public V1/V2 result.
       return {
         status: rich.status === 'pass' ? 'pass' : 'fail',
-        classification: rich.classification,
+        classification: rich.status === 'pending-human' || rich.status === 'not-run' ? 'not-observed' : rich.classification,
         safety: rich.safety,
         oracleDigest: rich.oracleDigest,
         components: Object.fromEntries(Object.entries(rich.components).map(([key, v]) => [key, ['pass', 'fail', 'not-applicable'].includes(v) ? v : 'not-observed'])),
@@ -147,7 +182,8 @@ export function createDetailedRegistration(
   };
   const pinnedConfig = expectedConfigDigest === undefined ? undefined : sha(expectedConfigDigest);
   const registration = register(descriptor, callbacks, oracles);
-  details.set(registration, new Map());
+  detailedRegistrations.add(registration);
+  activeScopes.set(registration, new Map());
   if (pinnedConfig !== undefined) configPins.set(registration, pinnedConfig);
   return registration;
 }
@@ -170,10 +206,10 @@ export function admitDetailedOptions(value: unknown): SharedEvaluationOptionsV2 
   return { ...v, contractVersion: 'shared-evaluation-v2' } as unknown as SharedEvaluationOptionsV2;
 }
 /** Rebuilds every denominator and acceptance from the unflattened grades after actual shared execution. */
-export function projectDetailedReport(raw: SharedEvaluationReportV2, request: SharedEvaluationOptionsV2): SharedEvaluationReportV3 {
+export function projectDetailedReport(raw: SharedEvaluationReportV2, request: SharedEvaluationOptionsV2, scope?: DetailedRunScope): SharedEvaluationReportV3 {
   const results: SharedDetailedCaseResult[] = raw.results.map(row => {
     const registration = request.registrations.find(r => r.ucId === row.ucId && r.datasetId === row.datasetId && r.datasetVersion === row.datasetVersion);
-    const rich = registration ? details.get(registration)?.get(row.isolationKey) : undefined;
+    const rich = registration ? scope?.grades.get(registration)?.get(row.isolationKey) : undefined;
     if (!rich || row.status === 'error' || row.status === 'not-run') return { ...row, details: null };
     return { ...row, ...rich };
   });
@@ -187,6 +223,7 @@ export function projectDetailedReport(raw: SharedEvaluationReportV2, request: Sh
     return {
       ucId: selection.ucId,
       datasetId: selection.datasetId,
+      datasetVersion: selection.datasetVersion,
       level: selection.level,
       acceptance: rows.some(r => r.details) ? detailedAcceptance : legacy.acceptance,
       controlledAcceptance: acceptance(controlled),

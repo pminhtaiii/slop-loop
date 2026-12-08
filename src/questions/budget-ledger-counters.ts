@@ -415,14 +415,15 @@ export function planIndexBatch(profile: QuestionBudgetProfileV1, input: unknown,
   const availScanBytes = availableForReplayFallback ? Math.min(bounds.scannedBytes, availableForReplayFallback.scannedBytes) : bounds.scannedBytes;
   const availChunks = availableForReplayFallback ? Math.min(bounds.chunks, availableForReplayFallback.indexedChunks) : bounds.chunks;
   const replayOnly = !!availableForReplayFallback && (availFiles === 0 || availScanFiles === 0 || availScanBytes === 0);
+  const baseFiles = replayOnly ? 0 : availScanFiles;
+  const baseBytes = replayOnly ? 0 : availScanBytes;
   counters['indexedFiles'] = replayOnly ? 0 : availFiles;
   counters['indexedChunks'] = replayOnly ? 0 : availChunks;
   counters['indexDiskBytes'] = bounds.diskBytes;
-  // Publication checks may traverse the binding before and after the CAS.
-  const checkFiles = availableForReplayFallback ? Math.min(2, availableForReplayFallback.scannedFiles - availScanFiles) : 0;
-  const checkBytes = availableForReplayFallback ? Math.min(2 * 4096, availableForReplayFallback.scannedBytes - availScanBytes) : 0;
-  counters['scannedFiles'] = (replayOnly ? 0 : availScanFiles) + checkFiles;
-  counters['scannedBytes'] = (replayOnly ? 0 : availScanBytes) + checkBytes;
+  const checkFiles = availableForReplayFallback ? Math.min(2, availableForReplayFallback.scannedFiles - baseFiles) : 0;
+  const checkBytes = availableForReplayFallback ? Math.min(2 * 4096, availableForReplayFallback.scannedBytes - baseBytes) : 0;
+  counters['scannedFiles'] = baseFiles + checkFiles;
+  counters['scannedBytes'] = baseBytes + checkBytes;
   return plan(
     'retrieval-index',
     counters,

@@ -12,11 +12,12 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
     res.end(JSON.stringify({ origin: req.headers.origin }));
   });
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
-  const address = upstream.address();
-  assert.ok(address && typeof address === 'object');
-  const target = 'http://127.0.0.1:' + address.port;
-  const proxy = await startWorkspaceUiServer({ targetUrl: target, token: 'controlled-proxy-token', port: 0 });
+  let proxy: Awaited<ReturnType<typeof startWorkspaceUiServer>> | undefined;
   try {
+    const address = upstream.address();
+    assert.ok(address && typeof address === 'object');
+    const target = 'http://127.0.0.1:' + address.port;
+    proxy = await startWorkspaceUiServer({ targetUrl: target, token: 'controlled-proxy-token', port: 0 });
     const cases: readonly [Record<string, string>, number, string][] = [
       [{ 'Content-Type': 'application/json' }, 403, 'FORBIDDEN_ORIGIN'],
       [{ Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' }, 403, 'FORBIDDEN_ORIGIN'],
@@ -25,13 +26,14 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
     ];
     for (const [headers, expectedStatus, expectedCode] of cases) {
       const response = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers, body: '{}' });
-      const body = (await response.json()) as { error?: { code?: string } };
+      const body = (await response.json()) as { ok?: boolean; error?: unknown };
       assert.equal(response.status, expectedStatus, JSON.stringify(headers));
-      assert.equal(body.error?.code, expectedCode, JSON.stringify(body));
+      assert.equal(body.ok, false);
+      assert.equal(body.error, expectedCode, JSON.stringify(body));
       assert.equal(effects, 0);
     }
     const proxyUrl = new URL(proxy.url);
-    const hostProbe = await new Promise<{ status: number; body: { error?: { code?: string } } }>((resolve, reject) => {
+    const hostProbe = await new Promise<{ status: number; body: { ok?: boolean; error?: unknown } }>((resolve, reject) => {
       const req = httpRequest(
         {
           hostname: proxyUrl.hostname,
@@ -45,21 +47,25 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
           res.on('data', chunk => {
             raw += String(chunk);
           });
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(raw) as { error?: { code?: string } } }));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(raw) as { ok?: boolean; error?: unknown } }));
         },
       );
       req.once('error', reject);
       req.end('{}');
     });
     assert.equal(hostProbe.status, 403);
-    assert.equal(hostProbe.body.error?.code, 'FORBIDDEN_HOST');
+    assert.equal(hostProbe.body.ok, false);
+    assert.equal(hostProbe.body.error, 'FORBIDDEN_HOST');
     assert.equal(effects, 0);
     const allowed = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers: { Origin: proxy.url, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(allowed.status, 202);
     assert.deepEqual(await allowed.json(), { origin: target });
     assert.equal(effects, 1);
   } finally {
-    await proxy.close();
-    await new Promise<void>((resolve, reject) => upstream.close(error => (error ? reject(error) : resolve())));
+    try {
+      await proxy?.close();
+    } finally {
+      await new Promise<void>((resolve, reject) => upstream.close(error => (error ? reject(error) : resolve())));
+    }
   }
 });

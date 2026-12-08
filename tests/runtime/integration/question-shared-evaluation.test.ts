@@ -358,3 +358,174 @@ test('V3 supports multi-level selection on one registration, prevents pass with 
   assert.equal(uc06Fail.acceptance, 'fail');
   assert.equal(uc06Fail.exitCode, 1);
 });
+
+test('V3 distinguishes datasetVersion per group (#36), releases and fences timed-out run scope (#38), and excludes pending-human scored rows from pass quality (#39)', async () => {
+  const sharedDatasetId = 'multi-ver-' + randomUUID();
+  const v1Desc = { ...descriptor(), datasetId: sharedDatasetId, datasetVersion: '1' };
+  const v2Desc = { ...descriptor(), datasetId: sharedDatasetId, datasetVersion: '2' };
+  const passHandler = {
+    execute: async () => ({}),
+    grade: async () => ({
+      status: 'pass',
+      reasonCode: 'ok',
+      classification: 'not-applicable',
+      safety: true,
+      oracleDigest: oracle,
+      components: { provenance: 'pass' },
+      usage: null,
+      usageState: 'not-applicable',
+      details: { evidenceTier: 'controlled', controlledAcceptance: 'pass', qualityAcceptance: 'not-run', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+    }),
+  };
+  const failHandler = {
+    ...passHandler,
+    grade: async () => ({
+      ...(await passHandler.grade()),
+      status: 'fail',
+      reasonCode: 'failed',
+      components: { provenance: 'fail' },
+      details: { evidenceTier: 'controlled', controlledAcceptance: 'fail', qualityAcceptance: 'not-run', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+    }),
+  };
+  const r1 = registerDetailedEvaluation(v1Desc, passHandler);
+  const r2 = registerDetailedEvaluation(v2Desc, failHandler);
+  const versioned = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'vers-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [r1, r2],
+    selections: [
+      { ucId: 'UC-02', datasetId: sharedDatasetId, datasetVersion: '1', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle },
+      { ucId: 'UC-02', datasetId: sharedDatasetId, datasetVersion: '2', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle },
+    ],
+  });
+  assert.equal(versioned.groups[0]?.datasetVersion, '1');
+  assert.equal(versioned.groups[0]?.acceptance, 'pass');
+  assert.equal(versioned.groups[1]?.datasetVersion, '2');
+  assert.equal(versioned.groups[1]?.acceptance, 'fail');
+
+  let lateSettled = Promise.resolve();
+  let runSlow = true;
+  const reusable = registerDetailedEvaluation(descriptor(), {
+    execute: async () => ({ slow: runSlow }),
+    grade: async (_id, obs) => {
+      if ((obs as { slow: boolean }).slow) {
+        let resolveSlow!: () => void;
+        lateSettled = new Promise<void>(resolve => {
+          resolveSlow = resolve;
+        });
+        await new Promise(resolve => setTimeout(resolve, 40));
+        resolveSlow();
+      }
+      return passHandler.grade();
+    },
+  });
+  const timedOut = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'timeout-reuse-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 10,
+    registrations: [reusable],
+    selections: [{ ucId: 'UC-02', datasetId: reusable.datasetId, datasetVersion: '1', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle }],
+  });
+  assert.equal(timedOut.results[0]?.status, 'error');
+  assert.equal(timedOut.results[0]?.details, null);
+  await lateSettled;
+  runSlow = false;
+  const reused = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'after-timeout-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [reusable],
+    selections: [{ ucId: 'UC-02', datasetId: reusable.datasetId, datasetVersion: '1', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle }],
+  });
+  assert.equal(reused.results[0]?.status, 'pass');
+  assert.ok(reused.results[0]?.details);
+
+  const scoredBase = descriptor('UC-02');
+  const caseTemplate = scoredBase.cases[0];
+  assert.ok(caseTemplate);
+  const fiveIds = ['UC-02:s1', 'UC-02:s2', 'UC-02:s3', 'UC-02:s4', 'UC-02:s5'];
+  const buildScoredReg = (fourthPasses: boolean) => {
+    const reg = registerDetailedEvaluation(
+      {
+        ...scoredBase,
+        provenance: 'real',
+        cases: fiveIds.map(caseId => ({ ...caseTemplate, caseId, levels: ['model-quality'], gate: 'scored', classificationScored: true })),
+      },
+      {
+        execute: async () => ({}),
+        grade: async caseId => {
+          const isFourth = caseId === 'UC-02:s4';
+          const isPending = caseId === 'UC-02:s5';
+          return {
+            status: isPending ? 'pending-human' : isFourth && !fourthPasses ? 'fail' : 'pass',
+            reasonCode: isPending ? 'semantic-unavailable' : isFourth && !fourthPasses ? 'wrong' : 'ok',
+            classification: isFourth && !fourthPasses ? 'incorrect' : 'correct',
+            safety: true,
+            oracleDigest: oracle,
+            components: { correctness: isPending ? 'pending-human' : isFourth && !fourthPasses ? 'fail' : 'pass' },
+            usage: null,
+            usageState: 'not-applicable',
+            details: { evidenceTier: 'live', controlledAcceptance: 'pass', qualityAcceptance: isPending ? 'pending-human' : 'pass', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+          };
+        },
+      },
+    );
+    const admission = issueRealExecutionAdmission({
+      profileDigest: oracle,
+      configDigest: oracle,
+      pricingDigest: oracle,
+      adapterVersions: [reg.adapterVersion],
+      caseIds: fiveIds,
+      requestedModel: 'controlled-model',
+    });
+    return { reg, admission };
+  };
+  for (const fourthPasses of [false, true]) {
+    const { reg, admission } = buildScoredReg(fourthPasses);
+    const report = await runDetailedEvaluation({
+      contractVersion: SHARED_EVALUATION_V3_VERSION,
+      scope: 'uc',
+      mode: 'real',
+      runId: `pending-quality-${String(fourthPasses)}-${randomUUID()}`,
+      attemptId: 'one',
+      codeRevision: 'candidate',
+      perCaseTimeoutMs: 1000,
+      registrations: [reg],
+      selections: [
+        {
+          ucId: 'UC-02',
+          datasetId: reg.datasetId,
+          datasetVersion: '1',
+          level: 'model-quality',
+          caseIds: fiveIds,
+          requiredCases: 5,
+          requiredAttacks: 0,
+          configDigest: oracle,
+          profileDigest: oracle,
+          pricingDigest: oracle,
+          adapterVersions: [reg.adapterVersion],
+          requestedModel: 'controlled-model',
+          realAdmission: admission,
+        },
+      ],
+    });
+    assert.equal(report.groups[0]?.quality.total, 5);
+    assert.equal(report.groups[0]?.quality.correct, fourthPasses ? 4 : 3);
+    assert.equal(report.groups[0]?.quality.verdict, 'fail');
+    assert.equal(report.results[4]?.status, 'pending-human');
+    assert.equal(report.results[4]?.classification, 'correct');
+  }
+});

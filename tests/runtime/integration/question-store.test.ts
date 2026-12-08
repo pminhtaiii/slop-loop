@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, mkdir, writeFile, readFile, unlink, link, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rm, mkdir, writeFile, readFile, unlink, link, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -290,4 +290,44 @@ test('a staged catalog commits only when its exact terminal record has reached d
       assert.equal(await readFile(catalogPath, 'utf8'), committed ? released : held);
       await assert.rejects(readFile(staged), { code: 'ENOENT' });
     }
+  }));
+
+test('question store initialization rejects over-quota initial catalog before creating root directory and keeps empty-dir invariant', async () =>
+  fixture(async (_options, dir) => {
+    const missingRoot = join(dir, 'fresh-root');
+    const options: QuestionStoreOptions = {
+      root: missingRoot,
+      targetRoots: [],
+      quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 100 },
+    };
+    await assert.rejects(createQuestionStore(options), err => err instanceof QuestionStoreError && err.reasonCode === 'quota-exhausted');
+    await assert.rejects(lstat(missingRoot), { code: 'ENOENT' });
+
+    const created = await createQuestionStore({
+      root: missingRoot,
+      targetRoots: [],
+      quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4096 },
+    });
+    assert.equal(await created.load('missing'), null);
+
+    const existingEmptyDir = join(dir, 'existing-empty');
+    await mkdir(existingEmptyDir, { recursive: true });
+    await assert.rejects(
+      createQuestionStore({
+        root: existingEmptyDir,
+        targetRoots: [],
+        quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4096 },
+      }),
+      err => err instanceof QuestionStoreError && err.reasonCode === 'store-unavailable',
+    );
+    await mkdir(join(existingEmptyDir, 'records'));
+    await mkdir(join(existingEmptyDir, 'locks'));
+    await assert.rejects(
+      createQuestionStore({
+        root: existingEmptyDir,
+        targetRoots: [],
+        quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4096 },
+      }),
+      invalidRecord,
+    );
   }));

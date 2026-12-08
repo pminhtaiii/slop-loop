@@ -324,3 +324,148 @@ test('a live peer fences a running job and durably recovers its receipt once the
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('settled operations allow exact idempotent settlement retries during active continuations and report elapsed-only pending accounting', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-accounting-retry-')));
+  const raw = await createQuestionStore({ root: join(root, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+  const enteredFollow = Promise.withResolvers<undefined>();
+  const releaseFollow = Promise.withResolvers<undefined>();
+  let holdCall = 0;
+  let heldReservationId = '';
+  const host: QuestionRuntimeHost = {
+    ...recoveryHost(root),
+    async run(req, ctrl) {
+      holdCall++;
+      if (holdCall === 1) {
+        const call = req.budget.reserveModelCall(10);
+        assert.ok(call.ok);
+        heldReservationId = call.value.id;
+        await call.value.execute(
+          async () => true,
+          () => ({ kind: 'model-usage', usage: { status: 'unknown', reasonCode: 'timeout' } }),
+        );
+        return {
+          result: {
+            schemaVersion: 'repository-question/1',
+            identity: req.identity,
+            kind: 'insufficient-evidence',
+            usage: { status: 'unknown', reasonCode: 'timeout' },
+            explanation: 'Controlled fixture held reservation for settlement.',
+            claims: [],
+            citations: [],
+            limitations: [],
+          },
+          retrieval: null,
+        };
+      }
+      if (holdCall === 2) {
+        enteredFollow.resolve(undefined);
+        await releaseFollow.promise;
+      }
+      return recoveryHost(root).run(req, ctrl);
+    },
+  };
+  const service = createQuestionService({ store: raw, host, maxOperationsPerSession: 20, maxTasksPerSession: 5, maxOperationMs: 10000 });
+  try {
+    const created = await service.command({ kind: 'create-session', idempotencyKey: 's', input: {} });
+    assert.ok(created.ok);
+    const sessionId = (created.value as { sessionId: string }).sessionId;
+    const ask1 = await service.command({ kind: 'start-task', sessionId, idempotencyKey: 'ask1', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'First' } });
+    assert.ok(ask1.ok);
+    await service.drain();
+    const afterCrash = await raw.load(sessionId);
+    assert.ok(afterCrash);
+    const crashed = afterCrash.payload as StoredQuestionSession;
+    const firstOp = crashed.operations[0];
+    const firstTask = crashed.tasks[0];
+    assert.ok(firstOp && firstTask && heldReservationId);
+    const req = {
+      sessionId,
+      operationId: firstOp.operationId,
+      taskId: firstTask.taskId,
+      runId: firstOp.runId,
+      turnId: firstOp.turnId,
+      reservationId: heldReservationId,
+      providerId: host.providerId,
+      modelId: host.modelId,
+      configDigest: firstTask.configDigest,
+      pricingDigest: budgetRecordDigest(host.pricing),
+      receipt: { kind: 'model-usage' as const, usage: { status: 'complete' as const, inputTokens: 10, outputTokens: 1 } },
+      elapsedMs: 1,
+    };
+    assert.ok((await reconcileQuestionServiceAccounting({ store: raw, host }, req)).ok);
+
+    // Start continuation B and hold it active; retrying A's exact settlement stays idempotent without OPERATION_ACTIVE (#26).
+    const afterSettle = await raw.load(sessionId);
+    assert.ok(afterSettle);
+    const ask2 = await service.command({
+      kind: 'continue-task',
+      sessionId,
+      taskId: firstTask.taskId,
+      idempotencyKey: 'ask2',
+      input: { expectedSessionVersion: (afterSettle.payload as StoredQuestionSession).version, expectedTurnId: firstOp.turnId, question: 'Second' },
+    });
+    assert.ok(ask2.ok);
+    const entered = await Promise.race([enteredFollow.promise.then(() => 'entered' as const), new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 5000))]);
+    assert.equal(entered, 'entered');
+    assert.deepEqual(await reconcileQuestionServiceAccounting({ store: raw, host }, req), {
+      ok: true,
+      value: { operationId: firstOp.operationId, reservationId: heldReservationId, accountingStatus: 'settled' },
+    });
+    assert.deepEqual(await reconcileQuestionServiceAccounting({ store: raw, host }, { ...req, elapsedMs: 2 }), {
+      ok: false,
+      status: 'blocked',
+      reasonCode: 'duplicate-settlement',
+    });
+    releaseFollow.resolve(undefined);
+    await service.drain();
+
+    // Elapsed-only model-compilation reservation (all reserved counters 0) still projects accounting-pending (#30).
+    const loaded = await raw.load(sessionId);
+    assert.ok(loaded);
+    const zeroCounterSession = structuredClone(loaded.payload) as {
+      core: { task: { budget: { nextReservation: number; consumed: Record<string, number>; reservations: Record<string, unknown>[] } } };
+      tasks: { checkpoint: { budget: { nextReservation: number; consumed: Record<string, number>; reservations: Record<string, unknown>[] } } }[];
+      operations: { status: string; ownerPid: number; reservationIds: string[] }[];
+    };
+    const firstZeroTask = zeroCounterSession.tasks[0];
+    const firstZeroOp = zeroCounterSession.operations[0];
+    assert.ok(firstZeroTask && firstZeroOp);
+    const zeroCounters = Object.fromEntries(Object.keys(firstZeroTask.checkpoint.budget.consumed).map(k => [k, 0]));
+    const compileReservation = {
+      id: 'qb-99',
+      kind: 'model-compilation',
+      counters: zeroCounters,
+      maximumWork: {},
+      maximumInputTokens: null,
+      maximumOutputTokens: null,
+      status: 'running',
+      holdReason: null,
+      maxElapsedMs: 1000,
+      settlementDigest: null,
+    };
+    firstZeroOp.status = 'running';
+    firstZeroOp.ownerPid = 999_999_999;
+    firstZeroOp.reservationIds.push('qb-99');
+    for (const b of [firstZeroTask.checkpoint.budget, zeroCounterSession.core.task.budget]) {
+      b.nextReservation = 100;
+      b.reservations.push(structuredClone(compileReservation));
+    }
+    const zeroStore = await createQuestionStore({ root: join(root, 'zero-store'), targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+    await zeroStore.compareAndSet(sessionId, 0, zeroCounterSession);
+    const zeroService = createQuestionService({ store: zeroStore, host, maxOperationsPerSession: 20, maxTasksPerSession: 5, maxOperationMs: 10000 });
+    try {
+      const opView = await zeroService.operation(firstOp.operationId);
+      assert.ok(opView.ok, JSON.stringify(opView));
+      const val = opView.value as { status: string; budget: { accountingStatus: string } };
+      assert.equal(val.status, 'accounting-pending');
+      assert.equal(val.budget.accountingStatus, 'pending');
+    } finally {
+      await zeroService.close();
+    }
+  } finally {
+    releaseFollow.resolve(undefined);
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

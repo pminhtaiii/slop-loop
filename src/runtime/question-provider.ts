@@ -215,6 +215,7 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
       const interrupted = new Promise<never>((_resolve, reject) => {
         rejectInterrupted = () => reject(new Error('QUESTION_PROVIDER_INTERRUPTED'));
       });
+      void interrupted.catch(() => undefined);
       const onAbort = () => rejectInterrupted?.();
       abort.signal.addEventListener('abort', onAbort, { once: true });
       const closed = () => abort.signal.aborted || control.signal.aborted || !control.hasTime() || Date.now() >= deadline;

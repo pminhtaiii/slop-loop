@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -230,7 +230,7 @@ test('session lifecycle evaluation drives compact rebind switch cancel and close
 });
 
 test('shared case timeout cancels integration fixture creation without subsequent store or HTTP effects', async () => {
-  let fixtureDisposed = false;
+  const disposed = Promise.withResolvers<undefined>();
   let fixtureCalls = 0;
   let fetchCalls = 0;
   const fixture = await createComposedQuestionEvaluationFixture();
@@ -246,8 +246,11 @@ test('shared case timeout cancels integration fixture creation without subsequen
           return {
             ...host,
             async dispose() {
-              fixtureDisposed = true;
-              await host.dispose();
+              try {
+                await host.dispose();
+              } finally {
+                disposed.resolve(undefined);
+              }
             },
           };
         },
@@ -282,10 +285,31 @@ test('shared case timeout cancels integration fixture creation without subsequen
       selections: [{ ...integrationSel, caseIds: ['UC-02:ask-citations'], requiredCases: 1, requiredAttacks: 0 }],
     });
     assert.equal(report.results[0]?.status, 'error');
-    await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal(fixtureDisposed, true);
+    const cleanup = await Promise.race([disposed.promise.then(() => 'disposed' as const), new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 5000))]);
+    assert.equal(cleanup, 'disposed');
     assert.equal(fetchCalls, 0);
   } finally {
     await fixture.dispose();
   }
+});
+
+test('integration teardown disposes fixture temp root and surfaces cleanup errors when host close fails (#37)', async () => {
+  let fixtureRoot = '';
+  await assert.rejects(
+    executeQuestionIntegration('http-security', {
+      createFixture: async options => {
+        const host = await createControlledQuestionHostFixture({
+          ...options,
+          onRelease: () => {
+            throw new Error('forced-host-release-fail');
+          },
+        });
+        fixtureRoot = host.root;
+        return host;
+      },
+    }),
+    err => err instanceof AggregateError && err.errors.length >= 2 && err.errors.some(e => /QUESTION_HOST_CLEANUP_UNCONFIRMED/u.test(String(e))),
+  );
+  assert.ok(fixtureRoot);
+  await assert.rejects(lstat(fixtureRoot), { code: 'ENOENT' });
 });

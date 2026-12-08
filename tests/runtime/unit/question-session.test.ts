@@ -810,6 +810,8 @@ test('cancelled turns persist terminal state before returning completed and rout
   const saved: unknown[] = [];
   let persistCount = 0;
   let failSecondPersist = false;
+  const enteredSecond = Promise.withResolvers<undefined>();
+  const releaseSecond = Promise.withResolvers<undefined>();
   const abort = new AbortController();
   const made = openSession({
     sessionId: 'durable-cancel',
@@ -818,14 +820,28 @@ test('cancelled turns persist terminal state before returning completed and rout
       persist: async record => {
         persistCount++;
         if (persistCount === 1) abort.abort();
-        if (persistCount === 2 && failSecondPersist) throw new Error('disk full');
+        if (persistCount === 2) {
+          enteredSecond.resolve(undefined);
+          await releaseSecond.promise;
+          if (failSecondPersist) throw new Error('disk full');
+        }
         saved.push(record);
       },
     },
     run: async request => reply(request),
   });
   assert.ok(made.ok);
-  const outcome = await made.value.startTask(task(), { signal: abort.signal, deadlineEpochMs: Date.now() + 10_000 });
+  const pending = made.value.startTask(task(), { signal: abort.signal, deadlineEpochMs: Date.now() + 10_000 });
+  const gate = await Promise.race([
+    enteredSecond.promise.then(() => 'entered' as const),
+    pending.then(() => 'resolved-early' as const),
+    new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 1000)),
+  ]);
+  assert.equal(gate, 'entered');
+  const whileHeld = await Promise.race([pending.then(() => 'resolved-early'), new Promise<string>(resolve => setTimeout(() => resolve('held'), 25))]);
+  assert.equal(whileHeld, 'held');
+  releaseSecond.resolve(undefined);
+  const outcome = await pending;
   assert.equal(outcome.status, 'completed');
   if (outcome.status === 'completed') assert.equal(outcome.result.kind, 'cancelled');
   const lastSaved = saved.at(-1) as { task?: { result?: { kind: string } } };

@@ -258,14 +258,16 @@ test('redirect, network errors and oversized streamed bodies retain unknown usag
   }
 });
 
-test('cancellation, caller expiry and uncooperative fetch or body cannot deliver late decisions', async () => {
+test('cancellation, caller expiry and uncooperative fetch or body cannot deliver late decisions', async t => {
   let calls = 0;
+  let entered = Promise.withResolvers<undefined>();
   const abort = new AbortController();
   abort.abort();
   const provider = createQuestionProvider(
     options({
       fetch: async () => {
         calls++;
+        entered.resolve(undefined);
         return new Promise<Response>(() => undefined);
       },
     }),
@@ -274,9 +276,18 @@ test('cancellation, caller expiry and uncooperative fetch or body cannot deliver
   await provider.value.transport.send(request, control({ signal: abort.signal }));
   await provider.value.transport.send(request, control({ deadlineEpochMs: Date.now() - 1 }));
   assert.equal(calls, 0);
-  const timeout = await provider.value.transport.send(request, control({ remainingMs: 10 }));
-  assert.deepEqual(timeout, { decision: null, usage: { status: 'unknown', reasonCode: 'timeout' } });
-  assert.equal(calls, 1);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  try {
+    const pending = provider.value.transport.send(request, control({ remainingMs: 10 }));
+    await entered.promise;
+    t.mock.timers.tick(10);
+    const timeout = await pending;
+    assert.deepEqual(timeout, { decision: null, usage: { status: 'unknown', reasonCode: 'timeout' } });
+    assert.equal(calls, 1);
+  } finally {
+    t.mock.timers.reset();
+    entered = Promise.withResolvers<undefined>();
+  }
   const bodyProvider = createQuestionProvider(
     options({
       fetch: async () =>
@@ -462,5 +473,69 @@ test('dispatch never extends the earlier of the absolute deadline and the ledger
     now.mock.mockImplementationOnce(() => 1000);
     await provider.value.transport.send(request, control({ deadlineEpochMs, remainingMs }));
     assert.equal(fetch.mock.callCount(), 0);
+  }
+});
+
+test('pre-fetch invalid-metadata refusal settling at elapsed-deadline reports missing usage and synchronous fetch abort-throw avoids unhandled rejection', async () => {
+  let clock = 10;
+  let countCalls = 0;
+  let fetchCalls = 0;
+  const base = options();
+  const profile = QUESTION_FIXTURE_PROFILES[2]?.profile;
+  assert.ok(profile);
+  const provider = createQuestionProvider(
+    options({
+      counter: {
+        ...base.counter,
+        countWireRequest: () => {
+          countCalls++;
+          if (countCalls === 2) {
+            clock += profile.runtime.maxElapsedMsTask;
+            return 0;
+          }
+          return 100;
+        },
+      },
+      fetch: async () => {
+        fetchCalls++;
+        throw new Error('must not fetch');
+      },
+    }),
+  );
+  assert.ok(provider.ok);
+  const budget = createQuestionBudgetLedger(profile, { pricing: provider.value.pricing, now: () => clock });
+  assert.ok(budget.ok);
+  const model = createQuestionModelPort({ identity, profile, budget: budget.value, ...provider.value });
+  assert.ok(model.ok);
+  const decided = await model.value.decide({ question: 'Explain recovery.' }, new AbortController().signal);
+  assert.equal(fetchCalls, 0);
+  assert.equal(decided.status, 'stopped');
+  if (decided.status === 'stopped') assert.equal(decided.reasonCode, 'elapsed-deadline');
+  assert.equal(decided.usage.status, 'missing');
+  assert.equal(budget.value.snapshot().reserved.billableTokens, 0);
+  assert.equal(budget.value.snapshot().status, 'exhausted');
+
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled++;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const abort = new AbortController();
+    const throwingProvider = createQuestionProvider(
+      options({
+        fetch: async () => {
+          abort.abort();
+          throw new Error('sync abort failure');
+        },
+      }),
+    );
+    assert.ok(throwingProvider.ok);
+    const cancelled = await throwingProvider.value.transport.send(request, control({ signal: abort.signal }));
+    assert.deepEqual(cancelled, { decision: null, usage: { status: 'unknown', reasonCode: 'cancelled' } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
   }
 });

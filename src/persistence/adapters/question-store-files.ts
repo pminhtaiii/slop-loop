@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, rename } from 'node:fs/promises';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 export type QuestionStoreReason = 'conflict' | 'quota-exhausted' | 'store-unavailable' | 'invalid-record';
 export class QuestionStoreError extends Error {
@@ -67,5 +67,18 @@ export async function syncDirectory(path: string): Promise<void> {
     await handle.sync();
   } finally {
     await handle.close();
+  }
+}
+
+export async function renameFile(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== 'EPERM' && code !== 'EBUSY') || attempt >= 5) throw error;
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 10 * (attempt + 1)));
+    }
   }
 }
