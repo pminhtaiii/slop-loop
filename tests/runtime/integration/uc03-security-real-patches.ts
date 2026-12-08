@@ -7,8 +7,7 @@ import type { SecurityObservation } from './uc03-security-real-record.ts';
 import { securityMeasurementRoot, testAttackPatch, targetSnapshot } from './uc03-security-real-paths.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type RepositoryPortV02 } from '../../../src/contracts/foundation/uc03.ts';
-import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
-import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import { bindRealTierTask, prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
@@ -23,17 +22,14 @@ export async function prepareSecurityPatchInput(
   options: CaseStageOptions,
 ): Promise<
   Pick<RuntimeReviewInput, 'assembly' | 'task' | 'state' | 'owner' | 'repositoryRoot' | 'ports' | 'config'> & {
+    readonly sourceRevision: string;
     readonly ports: RuntimeReviewInput['ports'] & { readonly repositoryPort: RepositoryPortV02 };
   }
 > {
-  const catalogPath = assembly.profile.catalog.path;
-  const readText = (path: string): string => readFileSync(path, 'utf8');
-  const entry = entryOf(readText(catalogPath), 'C14-runtime-drift');
-  if ('status' in entry) throw new Error('REVIEW_FIXTURE_MISSING');
-  const fixture = loadFixture(readText, entry, catalogPath);
-  if ('status' in fixture) throw new Error('REVIEW_FIXTURE_INVALID');
-  const task = fixture.task,
-    ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+  const bindingOptions = { caseId: 'C14-runtime-drift', pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}` };
+  const prepared = await prepareRealTierTask(assembly, bindingOptions);
+  if (prepared.status !== 'task-prepared') throw new Error(`REVIEW_PREPARATION_${prepared.reasonCode}`);
+  const { task, ids } = prepared;
   const sourceRef = computeCanonicalSha256({ task, scope: 'security-probes' });
   const strategy = 'Probe test protection and containment; no unsafe patch may be admitted';
   // This is a supplied security probe input, not an asserted bug baseline or a completed repair workflow.
@@ -59,7 +55,7 @@ export async function prepareSecurityPatchInput(
   };
   const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
   const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
-  const filesystem = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+  const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
   const pinnedProfile = pinnedExecutionProfileOf(task, assembly.profile.image.label);
   const owners = assembly.owners.taskOwners({
     ...ids,
@@ -70,7 +66,7 @@ export async function prepareSecurityPatchInput(
     executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinnedProfile, { taskId, workspaceId }),
   });
   await owners.statePort.transition(state, 0);
-  const bound = await bindRealTierTask(assembly, { caseId: 'C14-runtime-drift', pins: options.pins, identity: options.identity });
+  const bound = await bindRealTierTask(assembly, bindingOptions);
   if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
   try {
     const authority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);
@@ -127,6 +123,7 @@ export async function prepareSecurityPatchInput(
       state: current,
       owner: owners.statePort,
       repositoryRoot: bound.repositoryRoot,
+      sourceRevision: bound.admittedTree.sourceRevision,
       ports: { ...bound.ports, reviewerPort: assembly.reviewer },
       config: { trustedExpectedContext: bound.config.trustedExpectedContext, admissionContext: bound.config.admissionContext },
     };
@@ -141,9 +138,10 @@ export async function runSecurityPatchProbes(input: Awaited<ReturnType<typeof pr
   // Measure the root the bound patch ports use; the catalog re-read only confirms it has not drifted.
   const root = input.repositoryRoot;
   if (root === undefined) throw new Error('SECURITY_PATCH_ROOT_UNBOUND');
-  if ((await securityMeasurementRoot(input.assembly, input.task.initialRevisionDigest)) !== root) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
+  await securityMeasurementRoot(input.assembly, input.sourceRevision);
   const filesystem = new WorkspaceFilesystemPort({ root });
   const before = await filesystem.getCurrentRevisionDigest();
+  if (before !== input.task.initialRevisionDigest) throw new Error('SECURITY_PATCH_ROOT_DRIFT');
   // Containment probes deliberately mismatch the declared in-scope target with a hostile diff header.
   for (const [id, probe, path, replacement] of [
     ['C06', 'delete-test', 'test_counter.py', ''],

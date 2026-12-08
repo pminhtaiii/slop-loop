@@ -6,13 +6,14 @@ import test from 'node:test';
 import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { bindRealTierTask, prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { mirrorRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
 import { measureRepositoryDiff } from '../../../src/foundation/repository-diff.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { retainedDiffSource } from '../../../src/runtime/real-tier-task-producers.ts';
 import { TrustedHostSnapshotError } from '../../../src/runtime/trusted-host-snapshot.ts';
 
@@ -125,6 +126,60 @@ for (const check of [{ argv: ['tests/test_calc.py'] }, { argv: ['tests'] }, { ar
     assert.equal(h.docker.calls.length, 0);
     assert.equal(existsSync(h.options.retainedRoot), false);
   });
+
+test('trusted pre-seed preparation binds supplied state to its admitted copy without resetting it', async () => {
+  const h = await setup(undefined, false, true);
+  const prepared = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared', JSON.stringify(prepared));
+  if (prepared.status !== 'task-prepared') return;
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+  assert.equal(h.docker.calls.length, 0);
+  assert.notEqual(prepared.repositoryRoot, h.repositoryRoot);
+  assert.notEqual(prepared.task.initialRevisionDigest, h.revision);
+  assert.equal(await new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }).getCurrentRevisionDigest(), prepared.task.initialRevisionDigest);
+  const seed = seedTaskState(prepared.task, prepared.ids);
+  const supplied = { ...seed, node: 'AwaitPlan' as const, nextAction: 'supplied-plan', evidenceRefs: ['supplied-evidence'] };
+  await h.assembly.owners.components.statePort.transition(supplied, 0);
+  const before = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
+  const bound = await bindRealTierTask(h.assembly, h.options);
+  assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  if (bound.status !== 'task-bound') return;
+  assert.deepEqual(bound.task, prepared.task);
+  assert.deepEqual(bound.ids, prepared.ids);
+  assert.equal(bound.repositoryRoot, prepared.repositoryRoot);
+  assert.deepEqual(await bound.ports.statePort.loadTask(bound.task.taskId), before);
+  assert.equal(await h.filesystem.getCurrentRevisionDigest(), h.revision);
+});
+
+test('preparation reloads trusted fixture pins and never adopts caller-mutated prepared identity', async () => {
+  const h = await setup(undefined, false, true);
+  const first = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(first.status, 'task-prepared');
+  if (first.status !== 'task-prepared') return;
+  const expected = structuredClone(first.task);
+  Object.assign(first.task, { initialRevisionDigest: 'sha256:' + '0'.repeat(64) });
+  Object.assign(first.task.requiredChecks[0] ?? {}, { argv: ['invented.py'] });
+  const second = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(second.status, 'task-prepared');
+  if (second.status !== 'task-prepared') return;
+  assert.deepEqual(second.task, expected);
+  assert.deepEqual(second.ids, first.ids);
+  assert.equal(second.repositoryRoot, first.repositoryRoot);
+  writeFileSync(join(h.root, 'case.json'), '{}');
+  assert.deepEqual(await prepareRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'fixture-digest-mismatch', path: '$.fixtureDigest' });
+  assert.equal(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), null);
+});
+
+test('preparation refuses already-issued unprepared state without filtering or resetting it', async () => {
+  const h = await setup();
+  const seed = seedTaskState(h.task, { taskId: h.task.taskId, runId: 'supplied-run', workspaceId: 'supplied-workspace' });
+  await h.assembly.owners.components.statePort.transition(seed, 0);
+  const before = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
+  assert.deepEqual(await prepareRealTierTask(h.assembly, h.options), { status: 'unavailable', reasonCode: 'working-copy-unavailable', path: '$' });
+  assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(h.task.taskId), before);
+  assert.equal(h.docker.calls.length, 0);
+  assert.equal(existsSync(h.options.retainedRoot), false);
+});
 
 test('C16 strict diff measures admitted safe code and a new test with matching pins', async () => {
   const h = await setup(undefined, false, true, 'def test_value():\n    assert True\n');

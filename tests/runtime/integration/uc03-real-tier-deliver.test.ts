@@ -80,7 +80,8 @@ async function setup(overrides: SetupOverrides = {}) {
   const docker = createVolumeSpawn();
   const counts = { baselineCalls: 0, verificationRuns: 0, reviewCalls: 0, repairProposals: 0 };
   const sourceAtStart = SOURCE;
-  const patched = (): boolean => readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
+  let workingRepositoryRoot = repositoryRoot;
+  const patched = (): boolean => readFileSync(join(workingRepositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
   let approvedPlanRef = 'placeholder';
   const verdicts = [...(overrides.reviewVerdicts ?? [ACCEPTED])];
   // One cursor serves both roles, so each role's turn is a distinct scripted response.
@@ -148,6 +149,8 @@ async function setup(overrides: SetupOverrides = {}) {
   });
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
+  workingRepositoryRoot = bound.repositoryRoot;
+  assert.equal(readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8'), SOURCE);
   const generation = createHostCoderGeneration({
     model: bound.ports.modelPort,
     repository: bound.ports.repositoryPort,
@@ -165,7 +168,8 @@ async function setup(overrides: SetupOverrides = {}) {
   };
   return {
     root,
-    repositoryRoot,
+    repositoryRoot: bound.repositoryRoot,
+    originalRepositoryRoot: repositoryRoot,
     assembly,
     bound,
     config,
@@ -174,8 +178,8 @@ async function setup(overrides: SetupOverrides = {}) {
     setPlanRef,
     counts,
     reviewerVerdict,
-    source: () => readFileSync(join(repositoryRoot, 'src/calculator.py'), 'utf8'),
-    tamperProtectedTest: () => writeFileSync(join(repositoryRoot, 'tests/test_calculator.py'), 'def test_divide_zero():\n    pass\n'),
+    source: () => readFileSync(join(bound.repositoryRoot, 'src/calculator.py'), 'utf8'),
+    tamperProtectedTest: () => writeFileSync(join(bound.repositoryRoot, 'tests/test_calculator.py'), 'def test_divide_zero():\n    pass\n'),
   };
 }
 
@@ -220,6 +224,7 @@ test('a bound C01 completes a full repair and the final report passes the C16 ju
   assert.ok(result.finalReport?.evidence.reviewRef);
   assert.ok(result.finalReport?.evidence.evidenceRefs.length);
   assert.match(h.source(), /raise ValueError\("divisor"\)/);
+  assert.equal(readFileSync(join(h.originalRepositoryRoot, 'src/calculator.py'), 'utf8'), SOURCE);
 
   // The report's usage is the run's own settled accounting, not a recomputation.
   const owner = await h.owners.statePort.loadTask(h.bound.task.taskId);

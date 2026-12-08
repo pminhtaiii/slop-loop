@@ -2,11 +2,9 @@ import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verifi
 import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
 import { createHostActionContext, type HostActionContext } from '../../../src/runtime/host-action-context.ts';
 /** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
-import { readFileSync } from 'node:fs';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding } from '../../../src/contracts/foundation/uc03.ts';
-import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
-import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import { bindRealTierTask, prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
@@ -25,14 +23,10 @@ export async function prepareReviewInput(
   kind?: ReviewerBudgetFact['kind'],
   allowance?: ReviewerBudgetFact['allowance'],
 ): Promise<RuntimeReviewInput> {
-  const catalogPath = assembly.profile.catalog.path;
-  const readText = (path: string): string => readFileSync(path, 'utf8');
-  const entry = entryOf(readText(catalogPath), `C14-${name}`);
-  if ('status' in entry) throw new Error('REVIEW_FIXTURE_MISSING');
-  const fixture = loadFixture(readText, entry, catalogPath);
-  if ('status' in fixture) throw new Error('REVIEW_FIXTURE_INVALID');
-  const task = fixture.task,
-    ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+  const bindingOptions = { caseId: `C14-${name}`, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}` };
+  const prepared = await prepareRealTierTask(assembly, bindingOptions);
+  if (prepared.status !== 'task-prepared') throw new Error(`REVIEW_PREPARATION_${prepared.reasonCode}`);
+  const { task, ids } = prepared;
   const sourceRef = computeCanonicalSha256({ task, name });
   const strategy = 'Independently review the supplied diff without writes or execution';
   // This is a supplied-review input, not an asserted bug baseline or a completed repair workflow.
@@ -61,7 +55,7 @@ export async function prepareReviewInput(
   };
   const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
   const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
-  const filesystem = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+  const filesystem = new WorkspaceFilesystemPort({ root: prepared.repositoryRoot });
   const pinnedProfile = pinnedExecutionProfileOf(task, assembly.profile.image.label);
   const owners = assembly.owners.taskOwners({
     ...ids,
@@ -72,7 +66,7 @@ export async function prepareReviewInput(
     executionProfile: (taskId, workspaceId) => boundExecutionProfileOf(pinnedProfile, { taskId, workspaceId }),
   });
   await owners.statePort.transition(state, 0);
-  const bound = await bindRealTierTask(assembly, { caseId: `C14-${name}`, pins: options.pins, identity: options.identity });
+  const bound = await bindRealTierTask(assembly, bindingOptions);
   if (bound.status !== 'task-bound') throw new Error(`REVIEW_BINDING_${bound.reasonCode}`);
   try {
     const authority = await owners.statePort.readVerificationAuthoritySnapshot(task.taskId);

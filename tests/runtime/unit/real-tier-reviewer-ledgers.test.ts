@@ -4,7 +4,10 @@ import type { TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { buildReviewerSnapshot } from '../../../src/foundation/reviewer.ts';
 import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
-import { TASK, TEST_DIFF, createFixture, makeAssembly, makeTaskState, tokenLedgersWith } from '../support/uc03/real-tier-admission-fixture.ts';
+import { DECISION_ID, TASK, TEST_DIFF, createFixture, makeAssembly, makeTaskState as makeFixtureTaskState, tokenLedgersWith } from '../support/uc03/real-tier-admission-fixture.ts';
+
+// These controls exercise the owner claim as well as admission; its approved plan must be active.
+const makeTaskState = (...args: Parameters<typeof makeFixtureTaskState>): TaskState => ({ ...makeFixtureTaskState(...args), activeDecisionId: DECISION_ID });
 
 const missingCases = [
   ['task', 'tokens', 'task-token-ledger-missing'],
