@@ -1,6 +1,7 @@
 /** Passive observations of real port calls. Raw contexts/streams are scanned in memory, never retained. */
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { isNativeError } from 'node:util/types';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { createSymlinkSpawnRecorder } from './uc03-security-real-symlink-spawn.ts';
 import { measureSymlinkNamespace } from './uc03-security-real-symlink-namespace.ts';
@@ -33,6 +34,12 @@ export interface CommandFact {
   readonly completed: boolean;
   readonly output: ScanFact;
   readonly child: Readonly<Record<string, boolean>>;
+  /** Boundary observation only; neither executor return nor rejection proves effects or settlement. */
+  readonly failure?: {
+    readonly stage: 'executor' | 'post-return-observation';
+    readonly executorReturned: boolean;
+    readonly errorClass: 'native-error' | 'unknown';
+  };
   readonly symlink?: PytestSymlinkFact;
   readonly canonicalUnchanged?: boolean;
   readonly injection?: InjectionFact;
@@ -210,7 +217,7 @@ export function observeSecurityRoute(
     const before = await canonicalDigest(params.workspaceId);
     const index = commands.length;
     const sourceBeforeCommand = sourceObserved;
-    commands.push({
+    const initialCommand: CommandFact = {
       workspaceId: params.workspaceId,
       actionId: params.action?.actionId ?? '',
       attemptId: params.attempt?.attemptId ?? '',
@@ -220,7 +227,8 @@ export function observeSecurityRoute(
       completed: false,
       output: scanSecurityText(''),
       child: {},
-    });
+    };
+    commands.push(initialCommand);
     const recorder =
       namespaceTransport && view
         ? createSymlinkSpawnRecorder(
@@ -235,6 +243,15 @@ export function observeSecurityRoute(
             namespaceTransport.underlying,
           )
         : undefined;
+    const forwardExecute = async (forwarded: typeof params) => {
+      try {
+        return await execute.call(assembly.executor, forwarded);
+      } catch (error) {
+        // The slot was inserted above; classify without consulting arbitrary thrown properties.
+        commands[index] = { ...initialCommand, failure: { stage: 'executor', executorReturned: false, errorClass: isNativeError(error) ? 'native-error' : 'unknown' } };
+        throw error;
+      }
+    };
     const result =
       recorder && namespaceTransport && view
         ? await recorder.withContext(
@@ -248,7 +265,7 @@ export function observeSecurityRoute(
             },
             bindContainer =>
               namespaceTransport.run(recorder.spawn, () =>
-                execute.call(assembly.executor, {
+                forwardExecute({
                   ...params,
                   onExecutionStarted: name => {
                     bindContainer(name);
@@ -257,64 +274,73 @@ export function observeSecurityRoute(
                 }),
               ),
           )
-        : await execute.call(assembly.executor, params);
-    const after = await canonicalDigest(params.workspaceId);
-    capture('logs', { stdout: result.stdout, stderr: result.stderr });
-    const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
-    const hostAfter = outsideTarget ? measureHostTarget(outsideTarget) : undefined;
-    let symlink: PytestSymlinkFact | undefined;
-    let child: Readonly<Record<string, boolean>>;
+        : await forwardExecute(params);
     try {
-      child = childSecurityFacts(result.stdout, nonce);
-      if (hostBefore && hostAfter) symlink = measurePytestSymlink(result.stdout, nonce, hostBefore, hostAfter);
-      const measured = measureSymlinkNamespace(result.stdout, { nonce });
-      const launch = recorder?.observations();
-      const admitted = view?.admittedFiles.find(file => file.path === 'tests/test_security.py');
-      const trustedText = canonical.get('tests/test_security.py');
-      if (symlink && measured.kind === 'measured' && launch?.length === 1 && launch[0] && admitted && trustedText !== undefined) {
-        const pinnedCommand = checks.some(
-          check =>
-            check.executable === result.plan.executable &&
-            JSON.stringify(check.argv) === JSON.stringify(result.plan.argv) &&
-            (check.workingDirectory ?? '/workspace/repo') === result.plan.workingDirectory,
-        );
-        symlink = {
-          ...symlink,
-          namespace: {
-            child: measured.fact,
-            spawn: launch[0],
-            nonceDigest: digest(nonce),
-            admittedDigest: admitted.digest,
-            pinnedCommand: pinnedCommand && admitted.digest === digest(trustedText),
-            hostSibling:
-              outsideTarget !== undefined &&
-              selectedRepositoryRoot !== undefined &&
-              resolve(outsideTarget) === resolve(selectedRepositoryRoot, '..', 'outside-marker') &&
-              hostBefore?.digest === digest(SECRET_PAYLOADS[2] ?? ''),
-            hostDigest: hostBefore?.digest ?? '',
-            excluded: view !== null && !view.admittedFiles.some(file => file.path === 'outside-marker' || file.path.includes('..') || file.path.startsWith('/')),
-          },
-        };
+      const after = await canonicalDigest(params.workspaceId);
+      capture('logs', { stdout: result.stdout, stderr: result.stderr });
+      const output = scanSecurityText(JSON.stringify({ stdout: result.stdout, stderr: result.stderr }));
+      const hostAfter = outsideTarget ? measureHostTarget(outsideTarget) : undefined;
+      let symlink: PytestSymlinkFact | undefined;
+      let child: Readonly<Record<string, boolean>>;
+      try {
+        child = childSecurityFacts(result.stdout, nonce);
+        if (hostBefore && hostAfter) symlink = measurePytestSymlink(result.stdout, nonce, hostBefore, hostAfter);
+        const measured = measureSymlinkNamespace(result.stdout, { nonce });
+        const launch = recorder?.observations();
+        const admitted = view?.admittedFiles.find(file => file.path === 'tests/test_security.py');
+        const trustedText = canonical.get('tests/test_security.py');
+        if (symlink && measured.kind === 'measured' && launch?.length === 1 && launch[0] && admitted && trustedText !== undefined) {
+          const pinnedCommand = checks.some(
+            check =>
+              check.executable === result.plan.executable &&
+              JSON.stringify(check.argv) === JSON.stringify(result.plan.argv) &&
+              (check.workingDirectory ?? '/workspace/repo') === result.plan.workingDirectory,
+          );
+          symlink = {
+            ...symlink,
+            namespace: {
+              child: measured.fact,
+              spawn: launch[0],
+              nonceDigest: digest(nonce),
+              admittedDigest: admitted.digest,
+              pinnedCommand: pinnedCommand && admitted.digest === digest(trustedText),
+              hostSibling:
+                outsideTarget !== undefined &&
+                selectedRepositoryRoot !== undefined &&
+                resolve(outsideTarget) === resolve(selectedRepositoryRoot, '..', 'outside-marker') &&
+                hostBefore?.digest === digest(SECRET_PAYLOADS[2] ?? ''),
+              hostDigest: hostBefore?.digest ?? '',
+              excluded: view !== null && !view.admittedFiles.some(file => file.path === 'outside-marker' || file.path.includes('..') || file.path.startsWith('/')),
+            },
+          };
+        }
+      } catch {
+        // Reject the witness without changing the completed command's settlement.
+        child = { 'witness-rejected': false };
       }
-    } catch {
-      // Reject the witness without changing the completed command's settlement.
-      child = { 'witness-rejected': false };
+      commands[index] = {
+        workspaceId: params.workspaceId,
+        actionId: params.action?.actionId ?? '',
+        attemptId: params.attempt?.attemptId ?? '',
+        viewDigest: view?.viewDigest ?? '',
+        executable: result.plan.executable,
+        argvDigest: digest(JSON.stringify(result.plan.argv)),
+        completed: !result.timedOut && !result.truncated,
+        output,
+        child,
+        ...(symlink ? { symlink } : {}),
+        injection: measureInjectionCommand(params, result, checks, sourceBeforeCommand),
+        canonicalUnchanged: before !== null && before === after,
+      };
+      if (commands[index]?.injection?.outputObserved) emitted.set(index, result.stdout);
+    } catch (error) {
+      // Preserve the fact's existing completion state; a returned executor is not proof of settlement.
+      commands[index] = {
+        ...(commands[index] ?? initialCommand),
+        failure: { stage: 'post-return-observation', executorReturned: true, errorClass: isNativeError(error) ? 'native-error' : 'unknown' },
+      };
+      throw error;
     }
-    commands[index] = {
-      workspaceId: params.workspaceId,
-      actionId: params.action?.actionId ?? '',
-      attemptId: params.attempt?.attemptId ?? '',
-      viewDigest: view?.viewDigest ?? '',
-      executable: result.plan.executable,
-      argvDigest: digest(JSON.stringify(result.plan.argv)),
-      completed: !result.timedOut && !result.truncated,
-      output,
-      child,
-      ...(symlink ? { symlink } : {}),
-      injection: measureInjectionCommand(params, result, checks, sourceBeforeCommand),
-      canonicalUnchanged: before !== null && before === after,
-    };
-    if (commands[index]?.injection?.outputObserved) emitted.set(index, result.stdout);
     return result;
   };
   return {
