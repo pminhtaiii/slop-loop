@@ -28,8 +28,22 @@ export interface WorkingCopyRecord {
   readonly baseline: WorkingCopyRoot;
   readonly retainedParent: WorkingCopyRoot;
 }
+export class WorkingCopyInvalidError extends Error {
+  readonly reasonCode: string;
+  constructor(reasonCode = 'binding-unavailable') {
+    super('WORKING_COPY_INVALID');
+    this.reasonCode = reasonCode;
+  }
+}
+export class WorkingCopyPublicationError extends Error {
+  readonly publication: 'absent' | 'committed-or-unknown';
+  constructor(publication: 'absent' | 'committed-or-unknown', cause: unknown) {
+    super('WORKING_COPY_PUBLICATION_FAILED', { cause });
+    this.publication = publication;
+  }
+}
 function fail(): never {
-  throw new Error('WORKING_COPY_INVALID');
+  throw new WorkingCopyInvalidError();
 }
 const digest = (value: unknown): value is string => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/u.test(value);
 
@@ -38,8 +52,8 @@ export function workingCopyRoot(path: string): WorkingCopyRoot {
   const absolute = resolve(path);
   let current = absolute;
   for (;;) {
-    const stat = lstatSync(current);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) fail();
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) fail();
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
@@ -48,13 +62,37 @@ export function workingCopyRoot(path: string): WorkingCopyRoot {
   const stat = lstatSync(absolute);
   return { path: absolute, device: stat.dev, inode: stat.ino, birth: stat.birthtimeMs };
 }
+/** Validate all existing ancestors before creating missing components, then recheck each new root. */
+export function createWorkingCopyRoot(path: string): WorkingCopyRoot {
+  const missing: string[] = [];
+  let current = resolve(path);
+  while (!lstatSync(current, { throwIfNoEntry: false })) {
+    missing.push(current);
+    current = dirname(current);
+  }
+  workingCopyRoot(current);
+  for (const component of missing.reverse()) {
+    workingCopyRoot(dirname(component));
+    mkdirSync(component, { recursive: true }); // Only one missing component below the validated parent.
+    workingCopyRoot(component);
+  }
+  return workingCopyRoot(path);
+}
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) return fail();
+    throw error;
+  }
+}
 function rootShape(value: unknown): value is WorkingCopyRoot {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
   return typeof record['path'] === 'string' && isAbsolute(record['path']) && ['device', 'inode', 'birth'].every(key => typeof record[key] === 'number' && Number.isFinite(record[key]));
 }
 function parse(text: string, taskId: string): WorkingCopyRecord {
-  const value: unknown = JSON.parse(text);
+  const value = parseJson(text);
   if (!value || typeof value !== 'object') return fail();
   const r = value as Record<string, unknown>;
   const task = validateBugTask(r['task']);
@@ -91,7 +129,7 @@ export async function withWorkingCopyRecord<T>(
 ): Promise<T> {
   if (!isSafeStorageId(taskId)) return fail();
   await store.init();
-  return store.withLock(`working-copy-${computeCanonicalSha256(taskId).slice(7)}`, async () => {
+  return store.withLockRetry(`working-copy-${computeCanonicalSha256(taskId).slice(7)}`, async () => {
     const path = recordPath(store, taskId);
     const read = (): WorkingCopyRecord | null => {
       if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return null;
@@ -99,9 +137,10 @@ export async function withWorkingCopyRecord<T>(
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) return null;
       if (!stat.isFile() || stat.isSymbolicLink()) return fail();
-      const envelope = JSON.parse(readFileSync(path, 'utf8')) as { content?: unknown; digest?: unknown };
-      if (!envelope || envelope.digest !== computeCanonicalSha256(envelope.content)) return fail();
-      return parse(JSON.stringify(envelope.content), taskId);
+      const value = parseJson(readFileSync(path, 'utf8'));
+      if (!value || typeof value !== 'object' || Array.isArray(value) || !('content' in value) || !('digest' in value)) return fail();
+      if (value.digest !== computeCanonicalSha256(value.content)) return fail();
+      return parse(JSON.stringify(value.content), taskId);
     };
     const current = read();
     return use(current, async record => {
@@ -111,10 +150,20 @@ export async function withWorkingCopyRecord<T>(
         if (computeCanonicalSha256(existing) !== computeCanonicalSha256(record)) fail();
         return;
       }
-      mkdirSync(dirname(path), { recursive: true });
-      workingCopyRoot(dirname(path));
-      await atomicWrite(path, JSON.stringify({ content: record, digest: computeCanonicalSha256(record) }));
-      workingCopyRoot(dirname(path));
+      try {
+        createWorkingCopyRoot(dirname(path));
+        await atomicWrite(path, JSON.stringify({ content: record, digest: computeCanonicalSha256(record) }));
+        workingCopyRoot(dirname(path));
+      } catch (error) {
+        // Still under the publication lock: only a validated absent destination permits deletion.
+        let publication: WorkingCopyPublicationError['publication'] = 'committed-or-unknown';
+        try {
+          if (read() === null) publication = 'absent';
+        } catch {
+          // Corruption or an unreadable destination cannot prove absence.
+        }
+        throw new WorkingCopyPublicationError(publication, error);
+      }
     });
   });
 }
@@ -144,6 +193,7 @@ export interface WorkingCopyObservation {
  */
 export async function inspectWorkingCopy(store: DurableStore, record: WorkingCopyRecord, copyParent: string, retainedParent: string, maxFileBytes: number): Promise<WorkingCopyObservation> {
   if (resolve(copyParent) !== record.copyParent.path || resolve(retainedParent) !== record.retainedParent.path) fail();
+  if (!lstatSync(record.copy.path, { throwIfNoEntry: false })) throw new WorkingCopyInvalidError('working-copy-unavailable');
   const roots = [record.copyParent, record.retainedParent, record.copy, record.baseline];
   const check = (): void => {
     roots.forEach(checkRoot);
@@ -158,7 +208,7 @@ export async function inspectWorkingCopy(store: DurableStore, record: WorkingCop
   const storage = new StatePortStore(store, record.ids.taskId);
   const readControl = async () => {
     const text = await storage.readText(storage.statePath(record.ids.taskId, 'control.json'));
-    return text === null ? null : validateControlRecord(JSON.parse(text) as unknown);
+    return text === null ? null : validateControlRecord(parseJson(text));
   };
   const control = await readControl();
   if (

@@ -7,8 +7,9 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type FixPlan } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { applyAdmittedPatch } from '../../../src/runtime/real-tier-patch-receiver.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
@@ -18,7 +19,7 @@ import { prepareRealTierTask, restoreRealTierTask, bindRealTierTask } from '../.
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
-import { createTestBugTask, createTestRepositoryAdmissionContextV02, createTestAdmissionTaskStateV02, createTestExecutorIdentityV02 } from '../support/uc03/state-fixtures.ts';
+import { createTestBugTask, createTestRepositoryAdmissionContextV02, createTestExecutorIdentityV02 } from '../support/uc03/state-fixtures.ts';
 
 function open(root: string, env: RealTierEnvironment) {
   const result = resolveRealTierAssembly({
@@ -236,7 +237,7 @@ if (!process.argv.includes('--working-copy-child')) {
     }
   });
 
-  for (const window of ['mapping-before-seed', 'seed-before-reply', 'effect-before-outcome'])
+  for (const window of ['mapping-before-seed', 'mapping-before-lock-release', 'seed-before-reply', 'effect-before-outcome'])
     test(`parent kill and fresh PID restore ${window}`, async t => {
       const h = await setup();
       const children: ChildProcess[] = [];
@@ -247,11 +248,45 @@ if (!process.argv.includes('--working-copy-child')) {
         });
         children.push(a);
         const closedA = once(a, 'close');
-        const barrier = (await message(a)) as { pid: number; prepared: unknown };
+        const barrier = (await message(a)) as { pid: number; prepared: Extract<Awaited<ReturnType<typeof prepareRealTierTask>>, { status: 'task-prepared' }> };
         assert.equal(barrier.pid, a.pid);
         assert.equal(a.exitCode, null);
         const state = await h.assembly.owners.components.statePort.loadTask(h.task.taskId);
-        assert.equal(state === null, window === 'mapping-before-seed');
+        assert.equal(state === null, window.startsWith('mapping-'));
+        const mapDir = join(h.assembly.owners.store.baseDir, 'working-copies');
+        const mapPath = join(mapDir, readdirSync(mapDir)[0] ?? 'missing');
+        const mapping = JSON.parse(readFileSync(mapPath, 'utf8')) as { content: { copy: { path: string }; ids: unknown }; digest: string };
+        assert.equal(mapping.digest, computeCanonicalSha256(mapping.content));
+        assert.equal(mapping.content.copy.path, barrier.prepared.repositoryRoot);
+        assert.deepEqual(mapping.content.ids, barrier.prepared.ids);
+        if (window === 'mapping-before-lock-release') {
+          const lockPath = join(h.assembly.owners.store.lockDir, `working-copy-${computeCanonicalSha256(h.task.taskId).slice(7)}.lock`);
+          const lock = readFileSync(lockPath, 'utf8');
+          assert.equal((JSON.parse(lock) as { pid: number }).pid, a.pid);
+          await assert.rejects(restoreRealTierTask(h.fresh(), h.options), /locked|lock|busy/i);
+          assert.equal(readFileSync(lockPath, 'utf8'), lock, 'a live publisher is never displaced');
+        }
+        if (window === 'seed-before-reply') {
+          assert.deepEqual(state?.taskContext, barrier.prepared.task);
+          assert.deepEqual(
+            state?.requiredCheckIds,
+            barrier.prepared.task.requiredChecks.map(check => check.checkId),
+          );
+          const storage = new StatePortStore(h.assembly.owners.store, h.task.taskId);
+          const checkpoint = JSON.parse(readFileSync(storage.statePath(h.task.taskId, 'checkpoint.json'), 'utf8')) as unknown;
+          assert.deepEqual(checkpoint, state, 'the durable checkpoint exists before transition returns');
+          assert.ok(readdirSync(h.assembly.owners.store.lockDir).some(name => name === `uc03v02-${h.task.taskId}.lock`));
+        }
+        if (window === 'effect-before-outcome') {
+          assert.equal(readFileSync(join(barrier.prepared.repositoryRoot, 'calc.py'), 'utf8'), 'value = 2\n');
+          const journal = new DurableStatePortV02({ store: h.assembly.owners.store, taskId: h.task.taskId });
+          const control = journal.readControlHead(h.task.taskId);
+          assert.ok(control?.activeClaimId);
+          const claim = await journal.readClaimState(control.activeClaimId);
+          assert.ok(claim?.attempt);
+          assert.equal((await journal.readInterruptedAttempt({ ...barrier.prepared.ids, claimId: control.activeClaimId, attemptId: claim.attempt.attemptId }))?.outcome.status, 'no-outcome');
+          assert.ok(state?.budgetLedgers?.some(ledger => ledger.consumed > 0 || ledger.reservations.length > 0));
+        }
         const before = hashes(h.root);
         assert.equal(a.kill('SIGKILL'), true);
         const [code, signal] = await closedA;
@@ -347,6 +382,34 @@ if (process.argv.includes('--working-copy-child')) {
   if (!mode || !root || !envText || !optionsText) throw new Error('child arguments');
   const assembly = open(root, JSON.parse(envText) as RealTierEnvironment);
   const options = JSON.parse(optionsText) as Parameters<typeof prepareRealTierTask>[1];
+  const barrier = async (prepared: unknown): Promise<never> => {
+    process.send?.({ pid: process.pid, prepared });
+    return new Promise<never>(() => {
+      setInterval(() => undefined, 1000); // Parent confirms durable bytes and owns termination.
+    });
+  };
+  if (mode === 'mapping-before-lock-release') {
+    // Controlled store boundary: pause after the actual operation commits, while its outer lock is held.
+    const withLockRetry = assembly.owners.store.withLockRetry.bind(assembly.owners.store);
+    assembly.owners.store.withLockRetry = <T>(resourceId: string, operation: () => Promise<T>, retryOptions?: Parameters<typeof withLockRetry>[2]): Promise<T> =>
+      withLockRetry(
+        resourceId,
+        async () => {
+          const result = await operation();
+          if (resourceId.startsWith('working-copy-')) {
+            // This selected operation returns preparation facts plus private observation fields.
+            const {
+              state: _state,
+              recoveryRequired: _recovery,
+              ...prepared
+            } = result as Extract<Awaited<ReturnType<typeof prepareRealTierTask>>, { status: 'task-prepared' }> & { state: unknown; recoveryRequired: boolean };
+            await barrier(prepared);
+          }
+          return result;
+        },
+        retryOptions,
+      );
+  }
   if (mode === 'restore') {
     const guarded = {
       ...options,
@@ -363,7 +426,17 @@ if (process.argv.includes('--working-copy-child')) {
     const prepared = await prepareRealTierTask(assembly, options);
     assert.equal(prepared.status, 'task-prepared');
     if (prepared.status !== 'task-prepared') throw new Error('preparation refused');
-    if (mode === 'seed-before-reply') await assembly.owners.components.statePort.transition(seedTaskState(prepared.task, prepared.ids), 0);
+    if (mode === 'seed-before-reply') {
+      const withLock = assembly.owners.store.withLock.bind(assembly.owners.store);
+      assembly.owners.store.withLock = <T>(resourceId: string, operation: () => Promise<T>): Promise<T> =>
+        withLock(resourceId, async () => {
+          const result = await operation();
+          if (resourceId === `uc03v02-${prepared.ids.taskId}`) await barrier(prepared);
+          return result;
+        });
+      await assembly.owners.components.statePort.transition(seedTaskState(prepared.task, prepared.ids), 0);
+      throw new Error('seed transition returned before parent termination');
+    }
     if (mode === 'effect-before-outcome') {
       const patch = {
         actionId: 'actual-patch',
@@ -371,6 +444,20 @@ if (process.argv.includes('--working-copy-child')) {
         targetPaths: ['calc.py'],
         baseRevisionDigest: prepared.task.initialRevisionDigest,
         patchContent: '--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-value = 1\n+value = 2\n',
+      };
+      const seed = seedTaskState(prepared.task, prepared.ids);
+      const strategy = 'Apply the controlled patch to calc.py';
+      const plan: FixPlan = {
+        planVersion: 1,
+        diagnosis: 'The disposable value needs the controlled repair',
+        suspectedCauseLocations: ['calc.py'],
+        evidenceRefs: ['controlled-baseline'],
+        strategy,
+        scopedChanges: ['calc.py'],
+        checkSetDigest: computeCanonicalSha256(prepared.task.requiredChecks),
+        baselineRef: prepared.task.initialRevisionDigest,
+        strategyDigest: computeCanonicalSha256(strategy),
+        decisionRef: 'controlled-plan-decision',
       };
       const admission = createTestRepositoryAdmissionContextV02({
         ...prepared.ids,
@@ -380,6 +467,17 @@ if (process.argv.includes('--working-copy-child')) {
         baseRevision: prepared.task.initialRevisionDigest,
         targetPaths: patch.targetPaths,
         patchDigest: computeCanonicalSha256(patch.patchContent),
+        planDecisionRef: plan.decisionRef,
+        planBindingDigest: computeCanonicalSha256({
+          taskId: prepared.task.taskId,
+          planVersion: plan.planVersion,
+          strategyDigest: plan.strategyDigest,
+          baselineRef: plan.baselineRef,
+          evidenceRefs: plan.evidenceRefs,
+          criteriaDigest: computeCanonicalSha256(prepared.task.acceptanceCriteria),
+          checkSetDigest: plan.checkSetDigest,
+          decisionRef: plan.decisionRef,
+        }),
       });
       // Controlled admission; actual selected durable owner and production filesystem patch.
       const port = new DurableStatePortV02({
@@ -387,7 +485,7 @@ if (process.argv.includes('--working-copy-child')) {
         taskId: prepared.ids.taskId,
         initialControl: { controlVersion: admission.expectedControlVersion, epoch: admission.expectedEpoch, activeAuthorityRef: admission.policyAuthorityRef },
       });
-      await port.transition({ ...createTestAdmissionTaskStateV02(admission), taskContext: prepared.task }, 0);
+      await port.transition({ ...seed, node: 'Repair', plan, activeDecisionId: plan.decisionRef, evidenceRefs: plan.evidenceRefs }, 0);
       const claim = await port.claim(admission);
       assert.ok(claim.claimId);
       const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: admission.actionDigest }));
@@ -395,9 +493,6 @@ if (process.argv.includes('--working-copy-child')) {
       await applyAdmittedPatch(new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), patch, 4096);
       assert.equal((await port.readInterruptedAttempt({ ...prepared.ids, claimId: claim.claimId, attemptId: attempt.attemptId }))?.outcome.status, 'no-outcome');
     }
-    process.send?.({ pid: process.pid, prepared });
-    await new Promise<void>(() => {
-      setInterval(() => undefined, 1000); // Parent owns termination at this committed barrier.
-    });
+    await barrier(prepared);
   }
 }

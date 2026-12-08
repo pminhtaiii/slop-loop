@@ -57,8 +57,9 @@ export interface RealTierBindingOptions {
   /** Overrides the profile's `artifacts.retainRoot`; tests point it at a temp directory. */
   readonly retainedRoot?: string | undefined;
   /**
-   * Parent for the unique admitted working copy; defaults to the host temporary directory.
-   * Persisted as an approved parent; restoration refuses missing or substituted roots.
+   * Expected parent for the unique admitted working copy. When omitted, reuse the owner-recorded
+   * parent or allocate under the canonical host temporary directory. Explicit constraints must match.
+   * Restoration refuses missing or substituted roots and grants no workspace authority.
    */
   readonly workingCopyRoot?: string | undefined;
   /**

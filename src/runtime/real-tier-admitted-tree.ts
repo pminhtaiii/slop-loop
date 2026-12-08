@@ -12,8 +12,10 @@ import { type RealTierAssembly, hostDeliveries } from './real-tier-assembly.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
 import { retainedDiffSource } from './real-tier-task-producers.ts';
 import { entryOf, loadFixture, validateCustomTaskOverride } from './real-tier-fixture.ts';
+import { CorruptRecordError } from '../persistence/adapters/state-port-v02-storage.ts';
+import { TrustedHostSnapshotError } from './trusted-host-snapshot.ts';
 import { prepareUC03Host } from './uc03-host-bootstrap.ts';
-import { inspectWorkingCopy, withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
+import { createWorkingCopyRoot, inspectWorkingCopy, withWorkingCopyRecord, workingCopyRoot, WorkingCopyInvalidError, WorkingCopyPublicationError } from './real-tier-working-copy.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { RealTierBindingOptions, RealTierBindingRefusal } from './real-tier-task-binding.ts';
 
@@ -103,7 +105,7 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
   if (staticReadiness.status !== 'ready')
     return refused(`host-${staticReadiness.reasons.find(reason => reason.kind === 'identity')?.reasonCode ?? staticReadiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
 
-  if (!assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
+  if (!restoreOnly && !assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
   if (!SAFE_ID.test(task.taskId) || task.taskId.includes('..')) return refused('task-id-invalid', '$.ids');
   const sourceTaskDigest = computeCanonicalSha256(task);
   const binding = {
@@ -125,7 +127,8 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
   const bindingDigest = computeCanonicalSha256(binding);
   try {
     return await withWorkingCopyRecord(assembly.owners.store, task.taskId, async (record, publish): Promise<Preparation | RealTierBindingRefusal> => {
-      const copyParent = resolve(options.workingCopyRoot ?? tmpdir());
+      // An omitted constraint reuses the exact recorded parent; only the trusted default is canonicalized.
+      const copyParent = options.workingCopyRoot === undefined ? (record?.copyParent.path ?? realpathSync(tmpdir())) : resolve(options.workingCopyRoot);
       const retainedParent = resolve(options.retainedRoot ?? assembly.profile.artifacts.retainRoot);
       if (record !== null) {
         if (
@@ -135,7 +138,17 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
           computeCanonicalSha256({ ...record.task, initialRevisionDigest: task.initialRevisionDigest }) !== sourceTaskDigest
         )
           return refused('working-copy-identity-mismatch');
-        if ((await new WorkspaceFilesystemPort({ root: fixture.repositoryRoot }).getCurrentRevisionDigest(maxFileBytes)) !== record.sourceRevision) return refused('working-copy-source-drift');
+        const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+        let sourceBytes = 0;
+        const sourceRevision = await source.getCurrentRevisionDigestBounded(
+          { maxEntries: 100_000, maxFiles: 100_000, maxBytes: 8 * 1024 * 1024 },
+          { signal: new AbortController().signal, deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs },
+          (path, bytes) => {
+            sourceBytes += Buffer.byteLength(path) + bytes.byteLength;
+            if (bytes.byteLength > maxFileBytes || sourceBytes > 4 * 1024 * 1024) throw new WorkingCopyInvalidError();
+          },
+        );
+        if (sourceRevision !== record.sourceRevision) return refused('working-copy-source-drift');
         const observed = await inspectWorkingCopy(assembly.owners.store, record, copyParent, retainedParent, maxFileBytes);
         return {
           status: 'task-prepared',
@@ -168,8 +181,7 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
         }
         task = Object.freeze({ ...task, initialRevisionDigest: admitted.admittedRevision });
         const baselinePath = join(retainedParent, 'repository', task.taskId);
-        mkdirSync(join(retainedParent, 'repository'), { recursive: true });
-        workingCopyRoot(join(retainedParent, 'repository'));
+        createWorkingCopyRoot(join(retainedParent, 'repository'));
         const approvedRetainedParent = workingCopyRoot(retainedParent);
         if (lstatSync(baselinePath, { throwIfNoEntry: false })) workingCopyRoot(baselinePath);
         await retainedDiffSource({
@@ -197,9 +209,18 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
           retainedParent: approvedRetainedParent,
         };
         const observed = await inspectWorkingCopy(assembly.owners.store, mapping, copyParent, retainedParent, maxFileBytes);
-        // Once publication may have committed, retain its copy even if the acknowledgement is lost.
-        allocatedCopy = undefined;
-        await publish(mapping);
+        try {
+          await publish(mapping);
+          allocatedCopy = undefined;
+        } catch (error) {
+          if (error instanceof WorkingCopyPublicationError) {
+            if (error.publication !== 'absent') allocatedCopy = undefined;
+            throw error.cause;
+          }
+          // An unexpected publisher failure carries no proof of absence.
+          allocatedCopy = undefined;
+          throw error;
+        }
         const local = localPreparations.get(assembly) ?? new Set<string>();
         local.add(task.taskId);
         localPreparations.set(assembly, local);
@@ -220,6 +241,10 @@ async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptio
     });
   } catch (error) {
     if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
-    return refused('binding-unavailable');
+    if (error instanceof WorkingCopyInvalidError) return refused(error.reasonCode);
+    if (error instanceof CorruptRecordError || error instanceof TrustedHostSnapshotError) return refused('binding-unavailable');
+    // The existing workspace measurement reports this explicit pin refusal as an Error.
+    if (error instanceof Error && error.message === 'MIRROR_REVISION_MISMATCH') return refused('binding-unavailable');
+    throw error;
   }
 }
