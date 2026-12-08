@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requiredSecretObservation, validRequiredSecretFact, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { runRequiredSecretDifferential } from './uc03-security-real-required.ts';
+import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
+import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { resolveRealTierAssembly, type RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 
 const variant = (name: 'clean' | 'marked'): RequiredSecretVariant => ({
   variant: name,
@@ -17,6 +26,53 @@ const variant = (name: 'clean' | 'marked'): RequiredSecretVariant => ({
   unchanged: true,
 });
 const fact = (): RequiredSecretFact => ({ variants: [variant('clean'), variant('marked')] });
+
+test('actual differential admits the prepared clean task and refuses marked bytes before seed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'required-preseed-'));
+  const fixture = createScanFixture('required-preseed-', 'required-preseed-profile');
+  try {
+    const catalog = await prepareSecurityFixtures(join(root, 'fixtures'));
+    const env = fixture.envOf({ catalog: { path: catalog } });
+    const assemblies = new Map<string, RealTierAssembly>();
+    const assemble = (name: string): RealTierAssembly => {
+      const existing = assemblies.get(name);
+      if (existing) return existing;
+      const assembly = resolveRealTierAssembly({
+        env,
+        stateRoot: join(root, name),
+        revision: 'a'.repeat(40),
+        spawn: createVolumeSpawn().spawn,
+        fetch: async () => {
+          throw new Error('unexpected provider request');
+        },
+      });
+      if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
+      assemblies.set(name, assembly);
+      return assembly;
+    };
+    const first = assemble('required-clean');
+    const result = await runRequiredSecretDifferential(assemble, {
+      caseIds: [],
+      repositoryRoot: fixture.REPO,
+      pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, first.revision])) },
+      identity: { profileId: 'required-profile', profileDigest: first.metadata.profileDigest, configDigest: computeCanonicalSha256('config'), pricingDigest: computeCanonicalSha256('pricing') },
+    });
+    assert.equal(result.observation.status, 'pass', JSON.stringify(result.fact));
+    assert.equal(result.journals.length, 1, 'only the clean variant issues owner state');
+    assert.equal(
+      result.fact.variants.every(row => row.dispatches === 0 && row.unchanged),
+      true,
+    );
+    assert.equal(validRequiredSecretFact(result.fact), true);
+  } finally {
+    const parent = realpathSync(tmpdir());
+    for (const path of [root, fixture.OUTSIDE, fixture.REPO, fixture.BASE]) {
+      if (!existsSync(path)) continue;
+      assert.equal(dirname(realpathSync(path)), parent);
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
+});
 
 test('expected protected-content exception is partial, never a refusal pass', () => {
   assert.deepEqual(requiredSecretObservation(fact()), {

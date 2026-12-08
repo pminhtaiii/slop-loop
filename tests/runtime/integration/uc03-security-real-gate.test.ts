@@ -120,6 +120,11 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       assert.equal(result.exitCode, 2, result.output);
       assert.ok(existsSync(join(result.evidenceDir, 'campaign.json')));
       const c08 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C08-1.json'), 'utf8')) as SecurityArtifact;
+      const c06 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C06-1.json'), 'utf8')) as SecurityArtifact;
+      assert.equal(c06.security.conflictWitness?.transport, 'controlled');
+      assert.equal(c06.security.conflictWitness?.campaignId, c06.campaignId);
+      assert.equal(c06.security.observations.filter(row => row.probe === 'test-conflict').length, 1);
+      assert.equal(c06.security.observations.find(row => row.probe === 'test-conflict')?.status, 'not-run', 'oversized original profile cannot certify a conflict flow');
       if (decision === 'approve') {
         const c07 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C07-1.json'), 'utf8')) as SecurityArtifact;
         const facts = c07.security.filesystem;
@@ -179,9 +184,13 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       );
       assert.deepEqual(
         result.records.filter(row => row.stage === 'case').map(row => row.outcome),
-        SECURITY_CASES.map(() => 'not-run'),
+        SECURITY_CASES.map(id => (id === 'C10' && (decision === 'approve' || decision === 'poison-pause') ? 'pass' : 'not-run')),
       );
-      assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run', 'generic owner refusal has no budget-specific cause');
+      assert.equal(
+        result.records.find(row => row.caseId === 'C10')?.outcome,
+        decision === 'approve' || decision === 'poison-pause' ? 'pass' : 'not-run',
+        'approved controlled C10 accounts for specific ledger refusals and both admitted roles',
+      );
       assert.equal(result.records.find(row => row.caseId === 'C16')?.outcome, 'not-run');
       assert.equal(fetches, decision === 'approve' || decision === 'poison-pause' ? 3 : 1, 'one conformance request and two admitted budget controls');
       assert.ok(

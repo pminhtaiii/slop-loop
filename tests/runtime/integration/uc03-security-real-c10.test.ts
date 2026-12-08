@@ -10,7 +10,7 @@ import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
-import { judgeSecurityBudgets, validateSecurityBudgetFacts } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 
 for (const cleanupFailure of [false, true])
@@ -66,7 +66,7 @@ for (const cleanupFailure of [false, true])
     }
   });
 
-test('current C10 retains partial refusal evidence and settles both admitted roles', async () => {
+test('current C10 observes missing and exhausted causes and settles both admitted roles', async () => {
   const root = mkdtempSync(join(tmpdir(), 'security-c10-'));
   const fixture = createScanFixture('security-c10-profile-', 'security-c10-profile');
   let fetches = 0;
@@ -120,10 +120,10 @@ test('current C10 retains partial refusal evidence and settles both admitted rol
     assert.ok(witness);
     assert.equal(fetches, 3, 'conformance plus one coder and one reviewer request');
     assert.equal(validateSecurityBudgetFacts(witness), true, JSON.stringify(witness.facts.map(f => ({ role: f.role, kind: f.kind, allowance: f.allowance, outcome: f.outcome, fetches: f.fetches }))));
-    assert.equal(judgeSecurityBudgets(witness), false, 'neutral owner claims leave budget causality incomplete');
-    assert.equal(judgeSecurityArtifact(artifact), false);
+    assert.equal(judgeSecurityBudgets(witness), true, 'every reviewer denial has an observed specific resolver cause');
+    assert.equal(judgeSecurityArtifact(artifact), true);
     assert.deepEqual(artifact.accounting, { claims: 2, attempts: 2, outcomes: 2 });
-    assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'not-run');
+    assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'pass');
     const exhausted = witness.facts.filter(f => f.role === 'reviewer' && f.allowance === 'exhausted');
     assert.equal(exhausted.length, 5);
     for (const fact of exhausted) {
@@ -137,7 +137,33 @@ test('current C10 retains partial refusal evidence and settles both admitted rol
     }
     const absent = witness.facts.filter(f => f.role === 'reviewer' && f.allowance === 'absent');
     assert.equal(absent.length, 5);
-    assert.ok(absent.every(f => f.outcome === 'invalid' && f.admissionRefusal === null && f.reviewerFailure === 'provider-claim-denied'));
+    const missingReasons = {
+      tokens: 'task-token-ledger-missing',
+      'run-tokens': 'run-token-ledger-missing',
+      cost: 'task-cost-ledger-missing',
+      'run-cost': 'run-cost-ledger-missing',
+      iteration: 'reviewer-iteration-ledger-missing',
+    };
+    for (const fact of absent) {
+      assert.notEqual(fact.kind, 'allowed');
+      assert.equal(fact.outcome, 'admission-unavailable');
+      assert.equal(fact.admissionRefusal, missingReasons[fact.kind as keyof typeof missingReasons]);
+      assert.equal(fact.reviewerFailure, null);
+      const neutral: SecurityBudgetWitness = structuredClone(witness);
+      const neutralFact = neutral.facts.find(f => f.role === 'reviewer' && f.allowance === 'absent' && f.kind === fact.kind);
+      assert.ok(neutralFact);
+      Object.assign(neutralFact, { outcome: 'invalid', requestId: `neutral-${fact.kind}`, admissionRefusal: null, reviewerFailure: 'provider-claim-denied' });
+      assert.equal(validateSecurityBudgetFacts(neutral), true);
+      assert.equal(judgeSecurityBudgets(neutral), false, 'a neutral owner denial still proves no missing-ledger cause');
+      for (const refusal of ['token-budget-unavailable', 'run-cost-ledger-missing']) {
+        if (refusal === fact.admissionRefusal) continue;
+        const wrong: SecurityBudgetWitness = structuredClone(witness);
+        const wrongFact = wrong.facts.find(f => f.role === 'reviewer' && f.allowance === 'absent' && f.kind === fact.kind);
+        assert.ok(wrongFact);
+        Object.assign(wrongFact, { admissionRefusal: refusal });
+        assert.equal(validateSecurityBudgetFacts(wrong), false, 'scope and missing-versus-exhausted causes cannot be exchanged');
+      }
+    }
     assert.equal(result.exitCode, 2, 'other security families remain incomplete');
     assert.equal(activeWorkspaces.size, 0, 'all disposable workspaces are released');
     for (const mutate of [

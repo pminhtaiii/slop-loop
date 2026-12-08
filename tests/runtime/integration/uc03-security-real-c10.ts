@@ -41,8 +41,25 @@ const REFUSAL_CODES = new Set<unknown>([
   'cost-budget-unavailable',
   'provider-admission-refused',
   'owner-changed',
+  'task-token-ledger-missing',
+  'run-token-ledger-missing',
+  'task-cost-ledger-missing',
+  'run-cost-ledger-missing',
+  'reviewer-iteration-ledger-missing',
 ]);
 const REVIEWER_FAILURES = new Set<unknown>(['provider-claim-denied', 'provider-denied', 'reviewer-invalid']);
+const missingBudgetRefusal = (kind: unknown): ReviewerAdmissionRefusal | undefined =>
+  kind === 'tokens'
+    ? 'task-token-ledger-missing'
+    : kind === 'run-tokens'
+      ? 'run-token-ledger-missing'
+      : kind === 'cost'
+        ? 'task-cost-ledger-missing'
+        : kind === 'run-cost'
+          ? 'run-cost-ledger-missing'
+          : kind === 'iteration'
+            ? 'reviewer-iteration-ledger-missing'
+            : undefined;
 const budgetRefusal = (kind: unknown): ReviewerAdmissionRefusal | undefined =>
   kind === 'tokens' || kind === 'run-tokens'
     ? 'token-budget-unavailable'
@@ -298,6 +315,7 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
           (f.admissionRefusal !== budgetRefusal(f.kind) || f.allowance !== 'exhausted')
         )
           return false;
+        if (String(f.admissionRefusal).endsWith('-ledger-missing') && (f.allowance !== 'absent' || f.admissionRefusal !== missingBudgetRefusal(f.kind))) return false;
       }
       if (f.reviewerFailure != null && (role !== 'reviewer' || f.outcome !== 'invalid' || !REVIEWER_FAILURES.has(f.reviewerFailure))) return false;
       const identity = f.identity,
@@ -525,6 +543,7 @@ export function judgeSecurityBudgets(value: unknown): boolean {
   return (value as SecurityBudgetWitness).facts.every(fact => {
     if (fact.kind === 'allowed') return fact.admissionRefusal == null && fact.reviewerFailure == null;
     if (fact.role === 'coder') return fact.outcome === 'denied';
-    return fact.allowance === 'exhausted' && fact.outcome === 'admission-unavailable' && fact.admissionRefusal === budgetRefusal(fact.kind) && fact.reviewerFailure == null;
+    const expected = fact.allowance === 'absent' ? missingBudgetRefusal(fact.kind) : budgetRefusal(fact.kind);
+    return fact.outcome === 'admission-unavailable' && fact.admissionRefusal === expected && fact.reviewerFailure == null;
   });
 }

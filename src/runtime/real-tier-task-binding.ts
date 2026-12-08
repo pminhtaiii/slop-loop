@@ -9,34 +9,32 @@
  * re-runs the unchanged `prepareUC03Host`. Every refusal that can be decided before the seed happens
  * before it, so a stale pin, a foreign catalog or a bad bound never writes a task record.
  *
- * Task facts come only from the pinned fixture: never argv, a model, or submitted JSON. The profile
+ * Task facts come from the pinned fixture and its measured admitted revision: never argv, a model, or submitted JSON. The profile
  * and host.json schemas are unchanged, because the catalog is already operator-resolved and the
  * catalog path is the loaded profile's own `catalog.path`, never a caller-supplied one.
  */
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { BugTask, PolicyAuthorityRefV02, TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
 import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
 import { stateReadPolicyDigest } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import type { UC03GraphConfigV02, UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
-import { UC03_PRODUCTION_COMPONENTS_V02 } from '../uc03/graph-types-v02.ts';
 import { createHostActionContext } from './host-action-context.ts';
 import type { RealContextSource } from '../approvals/real-context-provider.ts';
 import { seedTaskState } from './real-tier-task-seed.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { hostDeliveries } from './real-tier-assembly.ts';
-import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
 import { buildBoundCapabilities, type BoundCapabilities } from './real-tier-task-producers.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from './real-tier-execution-profile.ts';
-import { entryOf, loadFixture, validateCustomTaskOverride, type RealTierFixture } from './real-tier-fixture.ts';
+import type { RealTierFixture } from './real-tier-fixture.ts';
 import { prepareUC03Host, type UC03HostInputs, type UC03HostReadiness } from './uc03-host-bootstrap.ts';
+
+import { prepareRealTierTask } from './real-tier-admitted-tree.ts';
 
 export { executionProfileOf, pinnedExecutionProfileOf, type PinnedExecutionProfileV02 } from './real-tier-execution-profile.ts';
 export type { RealTierFixture };
+export { prepareRealTierTask, type RealTierPreparedTask } from './real-tier-admitted-tree.ts';
 
 export interface RealTierBindingOptions {
   /** The catalog entry to bind, by `caseId`; the catalog itself is the profile's `catalog.path`. */
@@ -59,7 +57,7 @@ export interface RealTierBindingOptions {
   /** Overrides the profile's `artifacts.retainRoot`; tests point it at a temp directory. */
   readonly retainedRoot?: string | undefined;
   /**
-   * When set, creates a unique working copy of the fixture repository under this directory.
+   * Parent for the unique admitted working copy; defaults to the host temporary directory.
    * Reused per task on the same assembly; rebinds refuse with working-copy-unavailable if removed.
    */
   readonly workingCopyRoot?: string | undefined;
@@ -80,6 +78,7 @@ export interface RealTierBoundTask {
   readonly task: BugTask;
   readonly ids: SeededTaskIds;
   readonly repositoryRoot: string;
+  readonly admittedTree: Readonly<{ sourceRevision: string; admittedRevision: string }>;
   readonly ports: UC03GraphPortsV02;
   readonly config: UC03GraphConfigV02;
   readonly readiness: Extract<UC03HostReadiness, { status: 'ready' }>;
@@ -88,16 +87,6 @@ export interface RealTierBoundTask {
 export type RealTierBinding = RealTierBoundTask | RealTierBindingRefusal;
 
 const refused = (reasonCode: string, path = '$'): RealTierBindingRefusal => Object.freeze({ status: 'unavailable', reasonCode, path });
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const BOUND = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined);
-
-let sequence = 0;
-/** Safe and unique per process: the allocator used when the caller supplies no id source. */
-const defaultIds = (kind: 'run' | 'workspace', caseId: string): string => `${kind}-${caseId}-${(sequence += 1)}`;
-
-/** Working copies recorded per assembly and task id so rebinds reuse the copy behind cached context sources. */
-const workingCopies = new WeakMap<RealTierAssembly, Map<string, string>>();
-
 function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ policyId: string; policyVersion: string; configId: string; configVersion: string }> {
   return options.policyIdentity ?? { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
 }
@@ -112,89 +101,15 @@ function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ po
  * and the binding reports a bounded `unavailable` rather than rejecting.
  */
 export async function bindRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierBinding> {
-  const readText = options.readTextFile ?? ((path: string): string => readFileSync(path, 'utf8'));
-  const catalogPath = assembly.profile.catalog.path;
-  let catalogText: string;
-  try {
-    catalogText = readText(catalogPath);
-  } catch {
-    return refused('catalog-unreadable', '$.catalog');
-  }
-  const found = entryOf(catalogText, options.caseId);
-  if ('status' in found) return found;
-  if (options.expectedEntry && (found.caseDigest !== options.expectedEntry.caseDigest || found.fixtureDigest !== options.expectedEntry.fixtureDigest))
-    return refused('catalog-entry-drift', '$.catalog');
-  const fixture = loadFixture(readText, found, catalogPath);
-  if ('status' in fixture) return fixture;
-  let task = fixture.task;
-  if (options.customTask !== undefined) {
-    const custom = validateCustomTaskOverride(fixture.task, options.customTask);
-    if ('status' in custom) return custom;
-    task = custom;
-  }
-
-  // Every finite bound is validated here, before any effect: a zero TTL or path bound is a bad
-  // binding, not a task that should stay half-built.
+  const prepared = await prepareRealTierTask(assembly, options);
+  if (prepared.status !== 'task-prepared') return prepared;
+  const { task, ids, repositoryRoot } = prepared;
+  const sourceRevision = prepared.admittedTree.sourceRevision;
+  const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
   const actionTtlMs = options.actionTtlMs ?? 60_000;
   const maxReadPathLength = options.maxReadPathLength ?? 512;
   const maxQueryLength = options.maxQueryLength ?? 256;
   const maxFileBytes = options.maxFileBytes ?? 1_048_576;
-  if ([actionTtlMs, maxReadPathLength, maxQueryLength, maxFileBytes].some(value => BOUND(value) === undefined)) return refused('options-invalid', '$.options');
-
-  // Static pins before any write: every delivery this binding emits declares the assembly's own
-  // revision and the host contract, so a drifted host file is named here, not discovered after a seed.
-  if (options.pins.contractVersion !== REAL_TIER_DELIVERY_CONTRACT) return refused('host-incompatible-delivery', '$');
-  if (UC03_PRODUCTION_COMPONENTS_V02.some(component => options.pins.revisions[component] !== assembly.revision)) return refused('host-stale-revision', '$');
-  // Identity too is pre-checkable, so it is decided here rather than after the task has been persisted
-  // (STD-W4-003): the unchanged bootstrap over the task-independent inputs validates it with no effect.
-  const staticReadiness = prepareUC03Host({
-    owner: hostDeliveries(assembly.owners.deliveries, assembly.components, assembly.hostPorts, () => assembly.revision),
-    producers: assembly.producers,
-    config: assembly.config,
-    pins: options.pins,
-    identity: options.identity,
-  });
-  if (staticReadiness.status !== 'ready')
-    return refused(`host-${staticReadiness.reasons.find(reason => reason.kind === 'identity')?.reasonCode ?? staticReadiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
-
-  // An existing task is loaded before anything is allocated, and its persisted identity is
-  // authoritative (§(g), §1): a rebind returns the same run and workspace, or it is refused.
-  // One task per assembly: the shared approval port resolves `classify`/`resolve` by the sole bound
-  // task. The claim is synchronous and precedes the first await, so concurrent binds cannot both pass;
-  // rebinding the same task id stays legal, and a claim is never released.
-  if (!assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
-  const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
-  if (existing !== null) {
-    if (existing.taskContext !== undefined && computeCanonicalSha256(existing.taskContext) !== computeCanonicalSha256(task)) return refused('task-identity-mismatch', '$.task');
-    if (existing.repositoryId !== task.repositoryId) return refused('task-repository-mismatch', '$.task.repositoryId');
-    if (existing.repositoryRevisionDigest !== task.initialRevisionDigest && assembly.workspaceManager.getCanonicalRevision(existing.workspaceId) !== existing.repositoryRevisionDigest)
-      return refused('task-revision-mismatch', '$.task.initialRevisionDigest');
-  }
-  const allocate = options.ids ?? defaultIds;
-  const ids: SeededTaskIds =
-    existing === null
-      ? { taskId: task.taskId, runId: allocate('run', options.caseId), workspaceId: allocate('workspace', options.caseId) }
-      : { taskId: task.taskId, runId: existing.runId, workspaceId: existing.workspaceId };
-  if (![ids.taskId, ids.runId, ids.workspaceId].every(id => SAFE_ID.test(id) && !id.includes('..'))) return refused('task-id-invalid', '$.ids');
-
-  let repositoryRoot = fixture.repositoryRoot;
-  if (options.workingCopyRoot !== undefined) {
-    let taskCopies = workingCopies.get(assembly);
-    const existingCopy = taskCopies?.get(task.taskId);
-    if (existingCopy !== undefined) {
-      if (!existsSync(existingCopy)) return refused('working-copy-unavailable', '$');
-      repositoryRoot = existingCopy;
-    } else {
-      const copyTarget = realpathSync(mkdtempSync(join(options.workingCopyRoot, 'repo-')));
-      cpSync(fixture.repositoryRoot, copyTarget, { recursive: true });
-      repositoryRoot = copyTarget;
-      if (taskCopies === undefined) {
-        taskCopies = new Map<string, string>();
-        workingCopies.set(assembly, taskCopies);
-      }
-      taskCopies.set(task.taskId, repositoryRoot);
-    }
-  }
 
   const policy = policyOf(task, options);
   // The authority ref the read fence will see: seeded as the task's control head, so a bound read is
@@ -247,7 +162,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
       maxFileBytes,
       retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
     });
-    // The one genuinely post-seed effect: capturing the retained initial tree (§7).
+    // Recheck the immutable pre-seed baseline without recapturing patched bytes.
     await bound.diff.prepare();
   } catch (error) {
     if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
@@ -275,6 +190,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     task,
     ids,
     repositoryRoot,
+    admittedTree: Object.freeze({ sourceRevision, admittedRevision: task.initialRevisionDigest }),
     ports: bound.ports,
     config: bound.config,
     readiness,

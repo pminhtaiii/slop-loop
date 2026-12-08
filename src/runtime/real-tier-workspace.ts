@@ -36,8 +36,43 @@ function protectedEntry(path: string): boolean {
   let prefix = '';
   return path.split('/').some(segment => {
     prefix = prefix ? `${prefix}/${segment}` : segment;
-    return isProtectedPath(prefix);
+    return segment.toLowerCase() === '.ssh' || isProtectedPath(prefix);
   });
+}
+
+/** Measures the source pin and its byte-identical admitted projection before task identity issuance. */
+export async function measureRealTierAdmittedTree(
+  filesystem: WorkspaceFilesystemPort,
+  revision: string,
+  maxFileBytes: number,
+  requiredChecks: BugTask['requiredChecks'],
+  control: QuestionRepositoryOperationControl,
+): Promise<Readonly<{ sourceRevision: string; admittedRevision: string; files: Readonly<Record<string, Uint8Array>> }>> {
+  // Validate the original source pin before applying required-file or omission policy.
+  if ((await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+  // Pin source and admitted inventory from the same bounded byte reads.
+  const files: Record<string, Uint8Array> = Object.create(null);
+  const permitted: string[] = [];
+  const required = requiredChecks.flatMap(check => {
+    const directory = posix.normalize(check.workingDirectory ?? '/workspace/repo');
+    if (directory !== '/workspace/repo' && !directory.startsWith('/workspace/repo/')) return [];
+    const relative = posix.relative('/workspace/repo', directory);
+    return extractCheckTestSelectors(check).map(selector => ({ ...selector, filePath: posix.join(relative, selector.filePath) }));
+  });
+  let total = 0;
+  const sourceRevision = await filesystem.getCurrentRevisionDigestBounded({ maxEntries: MAX_ENTRIES, maxFiles: MAX_ENTRIES, maxBytes: 2 * MAX_BYTES }, control, (path, bytes, digest) => {
+    total += Buffer.byteLength(path) + bytes.byteLength;
+    if (bytes.byteLength > maxFileBytes || total > MAX_BYTES) throw new Error('MIRROR_PAYLOAD_TOO_LARGE');
+    if (containsProtectedContent(bytes.toString('utf8'))) {
+      if (required.some(selector => selector.filePath === path || (selector.isDirectory && path.startsWith(`${selector.filePath}/`)))) throw new RequiredFileProtectedContentError(path);
+      return;
+    }
+    if (protectedEntry(path)) return;
+    files[path] = bytes;
+    permitted.push(`${path}\0${digest}\n`);
+  });
+  if (sourceRevision !== revision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+  return { sourceRevision, admittedRevision: computeCanonicalSha256(permitted.sort().join('')), files };
 }
 
 /** Refuses protected required check files before mirroring; other protected files are excluded. Failures retain the caller's patch writer lease and never advance the manager. */
@@ -52,30 +87,9 @@ export async function mirrorRealTierWorkspace(
   const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
   if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
   const control = controlOf(assembly);
-  // Pin the full host tree and derive the permitted inventory from the very same reads.
-  const files: Record<string, Uint8Array> = Object.create(null);
-  const permitted: string[] = [];
-  const required = requiredChecks.flatMap(check => {
-    const directory = posix.normalize(check.workingDirectory ?? '/workspace/repo');
-    if (directory !== '/workspace/repo' && !directory.startsWith('/workspace/repo/')) return [];
-    const relative = posix.relative('/workspace/repo', directory);
-    return extractCheckTestSelectors(check).map(selector => ({ ...selector, filePath: posix.join(relative, selector.filePath) }));
-  });
-  let total = 0;
-  const host = await filesystem.getCurrentRevisionDigestBounded({ maxEntries: MAX_ENTRIES, maxFiles: MAX_ENTRIES, maxBytes: 2 * MAX_BYTES }, control, (path, bytes, digest) => {
-    if (protectedEntry(path)) return;
-    total += Buffer.byteLength(path) + bytes.byteLength;
-    if (bytes.byteLength > maxFileBytes || total > MAX_BYTES) throw new Error('MIRROR_PAYLOAD_TOO_LARGE');
-    if (containsProtectedContent(bytes.toString('utf8'))) {
-      if (required.some(selector => selector.filePath === path || (selector.isDirectory && path.startsWith(`${selector.filePath}/`)))) throw new RequiredFileProtectedContentError(path);
-      return;
-    }
-    files[path] = bytes;
-    permitted.push(`${path}\0${digest}\n`);
-  });
-  if (host !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+  const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
   const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
-  if (measured !== computeCanonicalSha256(permitted.sort().join('')) || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+  if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
   assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
 }
 
