@@ -84,6 +84,8 @@ export class RepositoryPatchReceiver {
     let attemptBeginStarted = false;
     let duplicateAttempt = false;
     let keepLease = false;
+    let cancelledBeforeAttempt = false;
+    let unregisterClaim: (() => void) | undefined;
     try {
       if (lease.canonicalRevision !== admitted.baseRevision || manager.getCanonicalRevision(admittedContext.workspaceId) !== admitted.baseRevision) {
         throw new Error(`STALE_REVISION_DRIFT: Base revision drift under workspace lease: expected '${admitted.baseRevision}'`);
@@ -107,9 +109,21 @@ export class RepositoryPatchReceiver {
         admittedContext,
         executor,
         isApprovedPlanPatchV02(admittedContext),
-        () => assertCurrentPatchFence(lease, admittedContext.workspaceId, manager.getFencingGeneration(admittedContext.workspaceId), this.fencingGeneration),
-        claim => {
+        () => {
+          if (cancelledBeforeAttempt) throw new Error('PATCH_CANCELLED_BEFORE_ATTEMPT: Claim operation was cancelled before dispatch');
+          assertCurrentPatchFence(lease, admittedContext.workspaceId, manager.getFencingGeneration(admittedContext.workspaceId), this.fencingGeneration);
+        },
+        async claim => {
           claimed = claim;
+          unregisterClaim = await this.options.onPatchClaimed?.({
+            taskId: admittedContext.taskId,
+            claimId: claim.claimId,
+            cancel: () => {
+              if (attemptBeginStarted) return 'uncertain';
+              cancelledBeforeAttempt = true;
+              return 'cancelled';
+            },
+          });
         },
         () => {
           attemptBeginStarted = true;
@@ -121,6 +135,11 @@ export class RepositoryPatchReceiver {
         throw new Error('DUPLICATE_ATTEMPT: Patch attempt was already consumed by this receiver incarnation');
       }
       this.consumedAttempts.add(current.attempt.attemptId);
+      if (this.options.patchRecoveryRevision) {
+        const expectedRevision = await this.options.patchRecoveryRevision(admittedPatch);
+        const intent = createPatchOutcomeReceipt(current.claim, current.attempt, admittedContext, 'uncertain');
+        if (!(await recoveryHandoff.recordIntent?.(intent, expectedRevision))) throw new Error('PATCH_INTENT_UNAVAILABLE');
+      }
       const resultInput: unknown = await patchReceiver(admittedPatch, admittedContext, current.attempt);
       if (!isPatchReceiverResult(resultInput) || !resultInput.applied) {
         throw new Error('PATCH_RESULT_UNCERTAIN: Patch receiver did not confirm an applied canonical revision');
@@ -168,6 +187,7 @@ export class RepositoryPatchReceiver {
       if (isRecoveryRequired) throw error;
       return recorded;
     } finally {
+      unregisterClaim?.();
       if (!keepLease && (!claimed || !this.claimLifecycle.hasPending(claimed.claimId)) && (!current || !this.outcomeRecovery.hasPending(current.attempt.attemptId))) await lease.release();
     }
   }

@@ -13,9 +13,9 @@
  * so no earlier write survives. The receiver performs the write only; the caller still measures,
  * settles and mirrors.
  */
-import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ApplyPatchAction } from '../contracts/foundation/uc03.ts';
-import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
+import { computeFileDigest, containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { isProtectedPathOrTest } from '../uc03/repair-types.ts';
 import { applyHunks, countPatchEdits, parseSections } from './real-tier-patch-diff.ts';
@@ -200,6 +200,30 @@ export async function inspectAdmittedStructuralPatch(
   options: PatchReceiverOptions = {},
 ): Promise<StructuralPatchInspection> {
   return inspectOps(await planWrites(filesystem, patch, maxFileBytes, options), patch.patchContent);
+}
+
+/** Measures the complete expected tree before effects, including files outside the patch. */
+export async function expectedPatchRevision(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number, options: PatchReceiverOptions = {}): Promise<string> {
+  const ops = await planWrites(filesystem, patch, maxFileBytes, options);
+  const files = new Map<string, string>();
+  const walk = async (directory: string): Promise<void> => {
+    for (const entry of await filesystem.readDir(directory)) {
+      const path = directory === '' ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory) await walk(path);
+      else if (entry.isFile) files.set(path, computeFileDigest(await filesystem.readBytes(path, maxFileBytes)));
+    }
+  };
+  await walk('');
+  for (const op of ops) {
+    if (op.kind === 'delete') files.delete(op.path);
+    else files.set(op.path, computeFileDigest(Buffer.from(op.content, 'utf8')));
+  }
+  return computeCanonicalSha256(
+    [...files]
+      .map(([path, hash]) => `${path}\0${hash}\n`)
+      .sort()
+      .join(''),
+  );
 }
 
 /** Applies every admitted target path atomically, then reports the measured host revision. */

@@ -6,6 +6,8 @@ import { computeClaimClosureDigest, type AttemptReconciliationValidationContextV
 import type { AttemptReconciliationReceiptV02, ClaimClosureReceiptV02, ClaimClosureResultV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
+import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
+import { readPatchRecoveryIntent, recordPatchRecoveryIntent } from '../persistence/adapters/state-port-v02-patch-recovery.ts';
 import type {
   PatchRecoveryHandoffV02,
   PatchRecoveryPreparationV02,
@@ -69,7 +71,10 @@ export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<Durable
   };
 }
 
-export type DurablePatchRecoveryStatePort = Pick<DurableStatePortV02, 'loadTask' | 'getJournalSnapshot' | 'readClaimState' | 'readRecoveryEvidence' | 'setTaskControl' | 'fenceAttemptRecipient'>;
+export type DurablePatchRecoveryStatePort = Pick<
+  DurableStatePortV02,
+  'loadTask' | 'getJournalSnapshot' | 'readClaimState' | 'readRecoveryEvidence' | 'setTaskControl' | 'fenceAttemptRecipient' | 'store' | 'controlSeed' | 'recordOutcome' | 'publishRecoveryEvidence'
+>;
 
 /**
  * Prepares trusted UC-04 patch recovery facts for C19 restart reconciliation.
@@ -77,7 +82,63 @@ export type DurablePatchRecoveryStatePort = Pick<DurableStatePortV02, 'loadTask'
  * fails closed when recovery evidence is absent so uncertainty and charged budget are retained.
  */
 export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecoveryStatePort): PatchRecoveryHandoffV02 {
+  const intentStore = new StatePortStore(statePort.store);
   return {
+    recordIntent: (outcome, expectedRevision) => recordPatchRecoveryIntent(intentStore, statePort.controlSeed, outcome, expectedRevision),
+    readIntent: attemptId => readPatchRecoveryIntent(intentStore, undefined, attemptId),
+    async restoreIntent(intent, measuredRevision, fencingGeneration) {
+      const current = await readPatchRecoveryIntent(intentStore, intent.admission.taskId, intent.attempt.attemptId);
+      if (
+        !current ||
+        computeCanonicalSha256(current) !== computeCanonicalSha256(intent) ||
+        !Number.isSafeInteger(fencingGeneration) ||
+        fencingGeneration <= intent.attempt.executorIdentity.fencingGeneration
+      ) {
+        throw new Error('PATCH_RECOVERY_INTENT_OR_FENCE_INVALID');
+      }
+      let producerStopped = false;
+      try {
+        process.kill(intent.producerPid, 0);
+      } catch (error) {
+        producerStopped = (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+      if (!producerStopped) throw new Error('PATCH_RECOVERY_PRODUCER_STILL_LIVE');
+      const claimState = await statePort.readClaimState(intent.claim.claimId);
+      if (!claimState || !['attempting', 'dispatched', 'uncertain'].includes(claimState.status)) throw new Error('PATCH_RECOVERY_CLAIM_NOT_OPEN');
+      // Recording the original uncertain receipt preserves all reservations even without a complete post-image.
+      const recorded = await statePort.recordOutcome(intent.outcome);
+      if (recorded.receiptId !== intent.outcome.receiptId || (recorded.outcome !== 'uncertain' && recorded.outcome !== 'already-recorded')) throw new Error('PATCH_RECOVERY_OUTCOME_UNAVAILABLE');
+      const snap = journalSnapshotV02(statePort.getJournalSnapshot(intent.admission.taskId));
+      if (!snap || ((snap.mode === 'runnable' || !snap.holdRef) && !(await statePort.setTaskControl(intent.admission.taskId, 'paused', pauseRef(intent.claim.claimId))))) {
+        throw new Error('PATCH_RECOVERY_PAUSE_FAILED');
+      }
+      if (!(await statePort.fenceAttemptRecipient(intent.claim.claimId, intent.attempt.executorIdentity))) throw new Error('PATCH_RECOVERY_FENCE_FAILED');
+      if (measuredRevision !== intent.expectedRevision) return;
+      const task = await statePort.loadTask(intent.admission.taskId);
+      if (!task) throw new Error('PATCH_RECOVERY_ACCOUNTING_UNAVAILABLE');
+      const accountingEvidenceRefs = [
+        { reference: `patch-accounting-${intent.attempt.attemptId}`, digest: computeCanonicalSha256({ reservationRefs: intent.claim.reservationRefs, ledgers: task.budgetLedgers }) },
+      ];
+      const invalidatedEvidence: readonly never[] = [];
+      const effectDigest = computeCanonicalSha256({
+        schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+        predecessorReceiptId: intent.outcome.receiptId,
+        effectConfirmation: true,
+        observedRevisionDigest: measuredRevision,
+        invalidatedEvidence,
+        accountingEvidenceRefs,
+      });
+      if (
+        !(await statePort.publishRecoveryEvidence(intent.admission.taskId, {
+          predecessorReceiptId: intent.outcome.receiptId,
+          effectEvidenceRef: { reference: `patch-effect-${intent.attempt.attemptId}`, digest: effectDigest },
+          accountingEvidenceRefs,
+          observedRevisionDigest: measuredRevision,
+          invalidatedEvidence,
+        }))
+      )
+        throw new Error('PATCH_RECOVERY_EVIDENCE_UNAVAILABLE');
+    },
     async prepare(request: PatchRecoveryRequestV02): Promise<PatchRecoveryPreparationV02> {
       const { admission, claim, attempt, outcome } = request;
       if (admission.subjectKind !== 'repository-action') {

@@ -1,4 +1,4 @@
-/** T020 catalog scoring; only measured observations can replace required NOT-RUN rows. */
+/** UC05 catalog scoring; only measured observations can replace required NOT-RUN rows. */
 import assert from 'node:assert/strict';
 import { listUc05CaseFixtures, type Uc05ExpectedCounts } from './fixtures.ts';
 
@@ -8,7 +8,7 @@ export interface RealObservation {
   readonly vectorId: string;
   readonly fixtureDigest: string;
   readonly oracleDigest: string;
-  readonly evidenceLevel: 'real';
+  readonly evidenceLevel: 'real' | 'restart';
   readonly outcome: string;
   readonly counts: RealCounts;
   readonly proof: Readonly<Record<string, unknown>>;
@@ -107,7 +107,7 @@ export function verifyRealCatalog(observations: readonly RealObservation[]): voi
   assert.equal(baseline.rows.length, 104);
   assert.equal(baseline.passed, observations.length);
   assert.equal(baseline.notRun, baseline.rows.length - observations.length);
-  assert.equal(baseline.fullAcceptance, false);
+  assert.equal(baseline.fullAcceptance, observations.length === baseline.rows.length);
   assert.ok(realCatalog(observations.slice(1)).notRun > baseline.notRun, 'missing observation cannot pass');
   assert.throws(() => realCatalog([...observations, first]), /duplicate observation/u);
   for (const mutation of [

@@ -49,14 +49,14 @@ export async function beginRepositoryAttemptWithClaim(
   executorIdentity: ExecutorIdentityV02,
   _isRepairPatch: boolean,
   beforeBeginAttempt: () => void,
-  onClaim: (claim: ClaimReceiptV02) => void = noopCallback,
+  onClaim: (claim: ClaimReceiptV02) => void | Promise<void> = noopCallback,
   onBeginAttempt: () => void = noopCallback,
 ): Promise<{ readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 }> {
   const claimInput: unknown = await statePort.claim(context);
   const claim = validateRepositoryClaimV02(claimInput, context);
   if (!claim) throw new Error('CLAIM_DENIED: StatePort returned a mismatched repository claim');
 
-  onClaim(claim);
+  await onClaim(claim);
   beforeBeginAttempt();
   onBeginAttempt();
   const attemptInput: unknown = await statePort.beginAttempt(claim.claimId, executorIdentity);

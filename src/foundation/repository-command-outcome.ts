@@ -154,7 +154,25 @@ export class RepositoryOutcomeRecoveryV02 {
     if (!statePort?.readOpenOutcome) throw notFoundRecoveryError(operation);
     this.recoveringIds.add(attemptId);
     try {
-      const raw = await statePort.readOpenOutcome(attemptId);
+      let raw = await statePort.readOpenOutcome(attemptId);
+      if ((!raw || raw.status === 'uncertain') && operation === 'apply-patch' && handoff?.readIntent && handoff.restoreIntent) {
+        const intent = await handoff.readIntent(attemptId);
+        const manager = this.options.workspaceManager;
+        if (intent && manager) {
+          const workspaceId = intent.admission.workspaceId;
+          if (manager.hasActiveWriterLease(workspaceId) || manager.hasActiveReaderLease(workspaceId)) throw new Error('REPOSITORY_OUTCOME_LEASE_HELD');
+          const lease = await manager.acquireWriteLease(workspaceId);
+          try {
+            const generation = manager.getFencingGeneration(workspaceId);
+            if (lease.fencingGeneration !== generation) throw new Error('FENCED_EXECUTOR');
+            const revision = await this.options.fsPort.getCurrentRevisionDigest();
+            await handoff.restoreIntent(intent, revision, generation);
+          } finally {
+            await lease.release();
+          }
+          raw = await statePort.readOpenOutcome(attemptId);
+        }
+      }
       const validated = raw
         ? validateOpenOutcomeLookupV02(raw, {
             expectedAttemptId: attemptId,

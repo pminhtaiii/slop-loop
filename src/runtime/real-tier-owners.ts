@@ -28,7 +28,13 @@ import { createBaselineEvidenceAdapter } from './baseline-evidence-adapter.ts';
 import { createConsoleApprovalPort } from './console-approval-port.ts';
 import type { ConsoleApprovalPort } from './console-server.ts';
 import { createRealTierPlanContext, observedSyntheticPlan } from './real-tier-plan-context.ts';
-import { createQuiescentApprovalActivity, loadRejectedApprovalTask, type ApprovalWorkspaceActivity, type RealTierInFlightTracker } from './real-tier-approval-control.ts';
+import {
+  createQuiescentApprovalActivity,
+  loadRejectedApprovalTask,
+  verifyMaterialRevisionDirection,
+  type ApprovalWorkspaceActivity,
+  type RealTierInFlightTracker,
+} from './real-tier-approval-control.ts';
 import { createRecoveryGate, type RecoveryGate } from './real-tier-recovery.ts';
 import type { UC03GraphPortsV02, MaterialReplanPortV02 } from '../uc03/graph-types-v02.ts';
 import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
@@ -139,7 +145,6 @@ export { observedSyntheticPlan };
 
 export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOwners {
   const { stateRoot, revision } = options;
-  const verifyDirection = options.verifyDirection ?? ((): false => false);
   // The host operator channel: an explicit approve/reject forwarded by the console records under this
   // fixed identity (the host default when none is given); no decision is ever fabricated.
   const operator = options.operator ?? HOST_OPERATOR;
@@ -234,7 +239,10 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
     const owners: RealTierBoundOwners = {
       statePort: taskStatePort,
       readFence: createStateReadFence(taskStatePort, binding),
-      replanPort: createMaterialReplanPort({ state: taskStatePort, verifyDirection }),
+      replanPort: createMaterialReplanPort({
+        state: taskStatePort,
+        verifyDirection: options.verifyDirection ?? ((state, direction) => verifyMaterialRevisionDirection(state, direction, approvalStore)),
+      }),
       approvalService,
       console: createConsoleApprovalPort(approvalService, () => binding.taskId),
       contextSource,

@@ -202,6 +202,7 @@ export async function createDomain(
     readonly scopedChanges?: readonly string[];
     readonly inFlightTracker?: RealTierInFlightTracker | undefined;
     readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
+    readonly onPatchClaimed?: ((entry: { readonly taskId: string; readonly claimId: string }) => Promise<void>) | undefined;
     readonly commandTimeoutMs?: number | undefined;
   },
 ): Promise<RealDomain> {
@@ -260,6 +261,7 @@ export async function createDomain(
       maxFileBytes: task.limits.maxOutputBytes,
       retainedRoot: join(root, 'retained'),
       ...(fixture?.onExecutionStarted === undefined ? {} : { onExecutionStarted: fixture.onExecutionStarted }),
+      ...(fixture?.onPatchClaimed === undefined ? {} : { onPatchClaimed: fixture.onPatchClaimed }),
     });
     await bound.diff.prepare();
     return { task, ids, filesystem, revision, repositoryRoot, owners, bound, plan };

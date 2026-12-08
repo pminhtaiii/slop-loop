@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -22,6 +22,7 @@ const profileVersion = 'uc05-local-v1';
 const marker = 'def answer():\n    return 42\n';
 const path = 'answer.py';
 const operator = { actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' as const };
+const metrics = { heldDispatches: 0, unrelatedDispatches: 0 };
 
 function runtime(root: string, taskId: string, initialize: boolean, targetPath = path, source = marker) {
   const workspaceId = `workspace-${taskId}`;
@@ -45,7 +46,7 @@ function runtime(root: string, taskId: string, initialize: boolean, targetPath =
     createContext: () => createHostActionContext({ filesystem, workspaceId, repositoryId: task.repositoryId, policyIdentity, ttlMs: 60_000 }),
   });
   const store = new DurableApprovalStore({ storageDir: join(stateRoot, 'approvals'), durableStore: host.store, profile: realTierApprovalProfile(profileVersion, policyIdentity), provenance: 'real' });
-  return { owners, store, task, filesystem, identity, runId, targetPath, decisionId: `plan-${taskId}` };
+  return { owners, store, durable: host.store, task, filesystem, identity, runId, targetPath, decisionId: `plan-${taskId}` };
 }
 
 type Runtime = ReturnType<typeof runtime>;
@@ -214,7 +215,7 @@ async function decide(d: Runtime, decisionId: string, choice: 'approve' | 'rejec
   return view.control.version;
 }
 
-async function lostCommitReply(root: string, phase: 'commit' | 'restore') {
+async function lostCommitReply(root: string, phase: 'commit' | 'restore', vector: string | undefined) {
   const d = runtime(root, 'uc05-restart-lost-reply', phase === 'commit', 'pyproject.toml', '[tool.example]\n');
   const checkpoint = join(root, 'lost-reply.json');
   if (phase === 'commit') {
@@ -241,20 +242,119 @@ async function lostCommitReply(root: string, phase: 'commit' | 'restore') {
     }
     assert.ok('assembly' in host, 'reasonCode' in host ? host.reasonCode : undefined);
     const task = { ...d.task, initialRevisionDigest: state.repositoryRevisionDigest };
-    const pending = await patchAdmission(host.assembly, task, d.owners, d.filesystem, {
+    const request = {
       task,
       state,
       patchContent: '--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1 +1 @@\n-[tool.example]\n+[tool.updated]\n',
       targetPaths: [d.targetPath],
-      reportRefusal: reason => assert.fail(reason),
-    });
+      reportRefusal: (reason: string) => assert.fail(reason),
+    };
+    if (vector === 'pending-request-race') {
+      const peer = runtime(root, 'uc05-restart-lost-reply', false, 'pyproject.toml', '[tool.example]\n');
+      const mutation = DurableApprovalStore.prototype.createPendingAndPause;
+      const inputs: unknown[] = [];
+      const lockPath = join(d.durable.lockDir, `uc03v02-${d.identity.taskId}.lock`);
+      const observer = mock.method(DurableApprovalStore.prototype, 'createPendingAndPause', function (this: DurableApprovalStore, input: unknown) {
+        inputs.push(structuredClone(input));
+        const lock = openSync(lockPath, 'wx', 0o600);
+        try {
+          return mutation.call(this, input);
+        } finally {
+          closeSync(lock);
+          unlinkSync(lockPath);
+        }
+      });
+      try {
+        for (const [owners, actionId] of [
+          [d.owners, 'race-request-a'],
+          [peer.owners, 'race-request-b'],
+        ] as const) {
+          await assert.rejects(
+            patchAdmission(host.assembly, task, owners, d.filesystem, { ...request, actionId }),
+            (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'unavailable',
+          );
+        }
+      } finally {
+        observer.mock.restore();
+      }
+      assert.equal(inputs.length, 2);
+      const profile = realTierApprovalProfile(profileVersion, { policyId: d.task.configId, policyVersion: d.task.configVersion, configId: d.task.configId, configVersion: d.task.configVersion });
+      const { racePendingTransactions } = await import(new URL(import.meta.url.endsWith('.js') ? './restart-transactions.js' : './restart-transactions.ts', import.meta.url).href);
+      const storeOutcomes = await racePendingTransactions(root, profile, inputs);
+      assert.deepEqual(storeOutcomes.map((item: { outcome: string }) => item.outcome).sort(), ['conflict', 'pending'], JSON.stringify(storeOutcomes));
+      assert.notEqual(storeOutcomes[0]?.pid, storeOutcomes[1]?.pid);
+      const control = d.store.loadTaskControl(d.identity.taskId);
+      assert.ok(control.value?.pendingDecisionId);
+      const before = await observation(d, control.value.pendingDecisionId);
+      assert.equal(before.control.mode, 'waiting');
+      assert.equal(before.events.filter(event => event.type === 'approval-request-created' && event.decisionId !== d.decisionId).length, 1);
+      assert.equal(before.resolutions.filter(row => row.decisionId !== d.decisionId).length, 0);
+      writeFileSync(checkpoint, JSON.stringify({ decisionId: control.value.pendingDecisionId, priorVersion: before.control.version, before, storeOutcomes }));
+      return { ...before, race: storeOutcomes };
+    }
+    if (vector === 'pending-transaction-fails') {
+      const before = await observation(d);
+      const original = DurableApprovalStore.prototype.createPendingAndPause;
+      let mutationCalls = 0;
+      const lockPath = join(d.durable.lockDir, `uc03v02-${d.identity.taskId}.lock`);
+      const fault = mock.method(DurableApprovalStore.prototype, 'createPendingAndPause', function (this: DurableApprovalStore, input: unknown) {
+        mutationCalls++;
+        const lock = openSync(lockPath, 'wx', 0o600);
+        try {
+          return original.call(this, input);
+        } finally {
+          closeSync(lock);
+          unlinkSync(lockPath);
+        }
+      });
+      try {
+        await assert.rejects(patchAdmission(host.assembly, task, d.owners, d.filesystem, request), (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'unavailable');
+      } finally {
+        fault.mock.restore();
+      }
+      assert.equal(mutationCalls, 1);
+      assert.deepEqual(await observation(d), before);
+      writeFileSync(checkpoint, JSON.stringify({ decisionId: d.decisionId, priorVersion: before.control.version, before }));
+      return before;
+    }
+    const pending = await patchAdmission(host.assembly, task, d.owners, d.filesystem, request);
     assert.ok(pending && 'outcome' in pending && pending.outcome === 'pending-approval');
+    if (vector === 'decision-transaction-fails') {
+      const before = await observation(d, pending.decisionId);
+      const view = await d.owners.approvalService.show(d.identity.taskId, pending.decisionId);
+      await d.durable.withLock(`uc03v02-${d.identity.taskId}`, async () => {
+        await assert.rejects(
+          d.owners.approvalService.decide({
+            taskId: d.identity.taskId,
+            decisionId: pending.decisionId,
+            taskVersion: view.control.version,
+            requestVersion: view.presentation.requestVersion,
+            presentationDigest: view.presentation.presentationDigest,
+            decision: 'approve',
+            responseKey: 'restart-failed-decision',
+          }),
+          (error: unknown) => error instanceof ApprovalServiceError && error.outcome === 'unavailable',
+        );
+      });
+      assert.deepEqual(await observation(d, pending.decisionId), before);
+      writeFileSync(checkpoint, JSON.stringify({ decisionId: pending.decisionId, priorVersion: before.control.version, before }));
+      return before;
+    }
     const priorVersion = await decide(d, pending.decisionId, 'approve', 'restart-lost-reply');
     // Persist the fixture's retry selector. The parent gets an observation, never the service reply.
     writeFileSync(checkpoint, JSON.stringify({ decisionId: pending.decisionId, priorVersion }));
   }
-  const { decisionId, priorVersion } = JSON.parse(readFileSync(checkpoint, 'utf8')) as { decisionId: string; priorVersion: number };
+  const { decisionId, priorVersion, before, storeOutcomes } = JSON.parse(readFileSync(checkpoint, 'utf8')) as { decisionId: string; priorVersion: number; before?: unknown; storeOutcomes?: unknown };
   const observed = await observation(d, decisionId);
+  if (vector === 'pending-transaction-fails' || vector === 'decision-transaction-fails' || vector === 'pending-request-race') {
+    assert.deepEqual(observed, before, 'failed persistence must preserve the exact owner state across process death');
+    assert.equal(observed.control.mode, vector === 'pending-transaction-fails' ? 'runnable' : 'waiting');
+    assert.equal(observed.resolutions.filter(row => row.decisionId === decisionId && row.responseKey === 'restart-failed-decision').length, 0);
+    assert.deepEqual(observed.journal.claims, []);
+    assert.deepEqual(observed.journal.attempts, []);
+    assert.equal(await d.filesystem.readTextFile(d.targetPath, 1024), '[tool.example]\n');
+    return vector === 'pending-request-race' ? { ...observed, race: storeOutcomes } : observed;
+  }
   assert.equal(observed.request.binding.actionKind, 'action');
   assert.equal(observed.control.mode, 'runnable');
   assert.equal(observed.control.version, priorVersion + 1);
@@ -346,6 +446,7 @@ async function runHold(root: string, phase: 'commit' | 'restore', mode: 'waiting
       /READ_POLICY_DENIED|READ_CONTROL_NOT_RUNNABLE/u,
     );
     assert.equal(heldDispatches, 0);
+    metrics.heldDispatches = heldDispatches;
     if (vector && vector !== 'store-timeout' && !operatorInput) {
       assert.ok(mode === 'waiting' && Object.hasOwn(invalidInput, vector));
       const args = [
@@ -372,6 +473,7 @@ async function runHold(root: string, phase: 'commit' | 'restore', mode: 'waiting
       let unrelatedDispatches = 0;
       assert.equal(await attemptRead(other, () => unrelatedDispatches++), marker);
       assert.equal(unrelatedDispatches, 1);
+      metrics.unrelatedDispatches = unrelatedDispatches;
     }
     assert.deepEqual(await observation(held), beforeRead);
   }
@@ -379,15 +481,22 @@ async function runHold(root: string, phase: 'commit' | 'restore', mode: 'waiting
 }
 
 const [root, phase, mode, vector] = process.argv.slice(2);
-assert.ok(root && (phase === 'commit' || phase === 'restore') && (mode === 'waiting' || mode === 'rejected' || mode === 'runnable'));
-const observed = mode === 'runnable' ? await lostCommitReply(root, phase) : await runHold(root, phase, mode, vector);
+assert.ok(root && (phase === 'commit' || phase === 'restore') && (mode === 'waiting' || mode === 'rejected' || mode === 'runnable' || mode === 'plans' || mode === 'claims'));
+const observed =
+  mode === 'claims'
+    ? await (await import(new URL(import.meta.url.endsWith('.js') ? './restart-claims.js' : './restart-claims.ts', import.meta.url).href)).runClaimRestartPhase(root, phase, vector)
+    : mode === 'plans'
+      ? await (await import(new URL(import.meta.url.endsWith('.js') ? './restart-plans.js' : './restart-plans.ts', import.meta.url).href)).runPlanRestartPhase(root, phase)
+      : mode === 'runnable'
+        ? await lostCommitReply(root, phase, vector)
+        : await runHold(root, phase, mode, vector);
 if (phase === 'commit') {
   // Stay alive at the observed commit boundary until the parent terminates the process.
   process.on('disconnect', () => process.exit(1));
   process.channel?.ref();
 }
 assert.ok(process.send);
-process.send({ pid: process.pid, phase, observation: observed }, error => {
+process.send({ pid: process.pid, phase, observation: observed, metrics }, error => {
   if (error) throw error;
   if (phase === 'restore') process.disconnect?.();
 });

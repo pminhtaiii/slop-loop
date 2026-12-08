@@ -91,6 +91,7 @@ function runKilledPatchPhase(opts: {
   readonly initialRev: string;
   readonly context: RepositoryAdmissionContextV02;
   readonly publishEvidence: boolean;
+  readonly killBeforeOutcome?: 'complete' | 'unrelated-drift';
 }): { readonly attemptId: string; readonly patchedRevision: string } {
   const script = `
     import { writeFileSync } from 'node:fs';
@@ -106,6 +107,7 @@ function runKilledPatchPhase(opts: {
     import { createGuardedReadCapability } from './src/foundation/guarded-read-capability.ts';
     import { DurableStore } from './src/persistence/store.ts';
     import { DurableStatePortV02 } from './src/persistence/adapters/state-port-v02.ts';
+    import { expectedPatchRevision } from './src/runtime/real-tier-patch-receiver.ts';
 
     const payload = JSON.parse(process.env.C19_TEST_PAYLOAD);
     const context = payload.context;
@@ -193,10 +195,18 @@ function runKilledPatchPhase(opts: {
       unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(port),
       attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(port),
       patchRecoveryHandoff: createDurablePatchRecoveryHandoff(port),
-      patchReceiver: async () => {
+      ...(payload.killBeforeOutcome ? { patchRecoveryRevision: patch => expectedPatchRevision(fsPort, patch, 1024 * 1024, { allowDeletion: true, allowRename: true }) } : {}),
+      patchReceiver: async (_patch, _ctx, attempt) => {
         patchCalls += 1;
-        writeFileSync(join(payload.repoDir, 'src/app.py'), 'def fix():\\n    return 42\\n', 'utf8');
+        writeFileSync(join(payload.repoDir, payload.killBeforeOutcome ? 'src/calculator.py' : 'src/app.py'), 'def fix():\\n    return 42\\n', 'utf8');
+        if (payload.killBeforeOutcome === 'unrelated-drift') {
+          writeFileSync(join(payload.repoDir, 'src/unrelated.py'), 'drift = True\\n', 'utf8');
+        }
         currentRev = await fsPort.getCurrentRevisionDigest();
+        if (payload.killBeforeOutcome) {
+          process.stdout.write(JSON.stringify({ attemptId: attempt.attemptId, patchedRevision: currentRev, patchCalls }));
+          process.kill(process.pid, 'SIGKILL');
+        }
         throw new Error('SIMULATED_KILL_AFTER_FILE_EDIT_BEFORE_OBSERVED_RECORD');
       },
     });
@@ -235,7 +245,8 @@ function runKilledPatchPhase(opts: {
   `;
 
   const baseTask = createTestAdmissionTaskStateV02(opts.context);
-  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+  const childSource = import.meta.url.endsWith('.js') ? script.replaceAll("'./src/", "'./dist/src/").replaceAll(".ts';", ".js';") : script;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', childSource], {
     cwd: process.cwd(),
     env: {
       ...process.env,
@@ -246,6 +257,7 @@ function runKilledPatchPhase(opts: {
         context: opts.context,
         baseTask: { ...baseTask, repositoryRevisionDigest: opts.initialRev },
         publishEvidence: opts.publishEvidence,
+        killBeforeOutcome: opts.killBeforeOutcome ?? null,
       }),
     },
     encoding: 'utf8',
@@ -379,5 +391,75 @@ test('X04-X05-RESTART C19: missing recovery evidence retains uncertain status an
     assert.equal(readFileSync(join(repoDir, 'src/app.py'), 'utf8'), 'def fix():\n    return 42\n');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C19 kill-before-outcome: complete post-image settles once and rejects replay with PATCH_RECOVERY_NOT_FOUND; unrelated drift retains uncertain', async () => {
+  for (const mode of ['complete', 'unrelated-drift'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `uc04-c19-${mode}-`));
+    const storeDir = join(root, 'store');
+    const repoDir = join(root, 'repo');
+    mkdirSync(join(repoDir, 'src'), { recursive: true });
+    writeFileSync(join(repoDir, 'src/calculator.py'), 'def fix():\n    return 1\n', 'utf8');
+    writeFileSync(join(repoDir, 'src/unrelated.py'), 'drift = False\n', 'utf8');
+    const fsPort = new WorkspaceFilesystemPort({ root: repoDir, provenance: 'real' });
+    const initialRev = await fsPort.getCurrentRevisionDigest();
+    const baseCtx = createTestRepositoryAdmissionContextV02({
+      canonicalRevision: initialRev,
+      action: {
+        actionId: 'act-patch-001',
+        kind: 'apply_patch',
+        patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,2 @@\n def fix():\n-    return 1\n+    return 42\n',
+        targetPaths: ['src/calculator.py'],
+        baseRevisionDigest: initialRev,
+      },
+    });
+    try {
+      const killed = runKilledPatchPhase({ storeDir, repoDir, initialRev, context: baseCtx, publishEvidence: false, killBeforeOutcome: mode });
+      const store = new DurableStore(storeDir);
+      await store.init();
+      const restartedPort = new DurableStatePortV02({
+        store,
+        taskId: baseCtx.taskId,
+        initialControl: { controlVersion: baseCtx.expectedControlVersion, epoch: baseCtx.expectedEpoch, activeAuthorityRef: baseCtx.policyAuthorityRef },
+      });
+      const beforeTask = await restartedPort.loadTask(baseCtx.taskId);
+      assert.ok(beforeTask);
+      assert.equal(await restartedPort.readOpenOutcome(killed.attemptId), null);
+      const manager = makeWorkspaceManager(baseCtx.workspaceId, killed.patchedRevision, 2);
+      let restartedPatchCalls = 0;
+      const restartedReceiver = new ControlledRepositoryToolsV02({
+        guardCapability: makeReadGuard(baseCtx, killed.patchedRevision),
+        fsPort,
+        limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
+        expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? killed.patchedRevision,
+        provenance: 'real',
+        workspaceRoot: repoDir,
+        statePort: restartedPort,
+        taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },
+        workspaceManager: manager,
+        adapterIdentity: 'real-local-adapter',
+        processIncarnation: 'proc-restarted-2',
+        fencingGeneration: 2,
+        unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(restartedPort),
+        attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(restartedPort),
+        patchRecoveryHandoff: createDurablePatchRecoveryHandoff(restartedPort),
+        patchReceiver: async () => {
+          restartedPatchCalls += 1;
+          throw new Error('PATCH_MUST_NOT_RERUN_ON_RECOVERY');
+        },
+      });
+      if (mode === 'complete') {
+        assert.equal((await restartedReceiver.recoverPatchOutcome(killed.attemptId)).outcome, 'settled');
+        await assert.rejects(restartedReceiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+      } else {
+        await assert.rejects(restartedReceiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_EVIDENCE_MISSING/);
+        assert.equal((await restartedPort.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
+        assert.deepEqual((await restartedPort.loadTask(baseCtx.taskId))?.budgetLedgers, beforeTask.budgetLedgers);
+      }
+      assert.equal(restartedPatchCalls, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
