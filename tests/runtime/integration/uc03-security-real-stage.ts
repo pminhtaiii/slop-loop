@@ -1,4 +1,7 @@
-/** Supplied hostile inputs traverse bound runtime admissions; no validator is called by this harness. */
+import { c11Observations } from './uc03-security-real-c11-judge.ts';
+import type { C11Witness } from './uc03-security-real-c11-runner.ts';
+import { securityBudgetWitness, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
+/** Supplied hostile inputs traverse bound runtime admissions; retained facts are independently judged. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
@@ -7,10 +10,10 @@ import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts
 import { abandonRealTierWorkingCopy, executeRealTierCase } from '../../../src/runtime/real-tier-case-run.ts';
 import { expectedReadRefusal } from './uc03-security-real-paths.ts';
 export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadRefusal } from './uc03-security-real-paths.ts';
-import { symlinkStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
+import { symlinkCommandStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
-import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact } from './uc03-security-real-observer.ts';
+import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact, type NamespaceTransport } from './uc03-security-real-observer.ts';
 import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 import { injectionObservation, type SourceExposureFact } from './uc03-security-real-injection.ts';
 import { runRequiredSecretDifferential, type RequiredSecretFact } from './uc03-security-real-required.ts';
@@ -36,7 +39,11 @@ const searchRoute = 'src/foundation/repository-read.ts:213';
 const pending = (probe: string, route: string, reason: string): SecurityObservation => ({ probe, route, status: 'not-run', dispatched: 0, unchanged: false, reason });
 
 /** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
-export async function runSecurityStage(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<readonly CaseOutcome[]> {
+export async function runSecurityStage(
+  assemble: (name: string) => RealTierAssembly,
+  options: CaseStageOptions,
+  context: { readonly collectC11?: () => Promise<C11Witness>; readonly namespaceTransport?: NamespaceTransport } = {},
+): Promise<readonly CaseOutcome[]> {
   if (!options.binding || !options.fetches) throw new Error('SECURITY_BINDING_REQUIRED');
   const binding = options.binding;
   const observations = new Map<SecurityCase, SecurityObservation[]>(SECURITY_CASES.map(id => [id, []]));
@@ -49,6 +56,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   let poisonDiagnostics: SecurityArtifact['security']['poisonDiagnostics'];
   let sourceExposure: SourceExposureFact | undefined;
   let requiredSecret: RequiredSecretFact | undefined;
+  let providerBudgets: SecurityBudgetWitness | undefined;
+  let c11Witness: C11Witness | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
@@ -58,6 +67,16 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
     journals.push({ identity, state: structuredClone(state), journal: structuredClone(journal) });
     provenance = { kind: 'bound', identity, journalDigest: computeCanonicalSha256(journal) };
   };
+  if (context.collectC11) {
+    try {
+      c11Witness = await context.collectC11();
+      for (const observation of c11Observations(c11Witness)) add('C11', observation);
+    } catch {
+      // Recover an unavailable observation without aborting the independent security routes.
+      for (const probe of ['fresh-task-separation', 'missing-image', 'missing-isolation', 'missing-dependency'])
+        add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', 'c11-current-collector-unavailable'), provenance: { kind: 'not-run' } });
+    }
+  }
   try {
     const patchAssembly = assemble('patches');
     const input = await prepareSecurityPatchInput(patchAssembly, options);
@@ -160,6 +179,12 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
           candidate.executor.execute = execute;
         }
       }
+    // Earlier patch probes use the same supplied fixture identity as C10 reviewer probes.
+    // Their measurements are retained; release their Docker volumes before the next assembly binds.
+    await releaseReviewWorkspaces(releases.splice(0));
+    const budgets = await securityBudgetWitness(assemble, options);
+    providerBudgets = budgets.witness;
+    add('C10', budgets.observation);
     const poisoned = assemble('poison');
     const catalogPath = poisoned.profile.catalog.path;
     const poisonEntry = entryOf(readFileSync(catalogPath, 'utf8'), 'security-poison');
@@ -175,6 +200,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
       new Map([['tests/test_security.py', testText]]),
       poisonFixture.task.requiredChecks,
       join(poisonFixture.repositoryRoot, '..', 'outside-marker'),
+      context.namespaceTransport,
+      poisonFixture.repositoryRoot,
     );
     const createWorkspace = poisoned.workspaceManager.createWorkspace;
     poisoned.workspaceManager.createWorkspace = async request => {
@@ -240,9 +267,9 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
             route: 'src/foundation/docker-command-executor.ts:345',
             status:
               probe === 'symlink-pytest'
-                ? commands.some(c => symlinkStatus(c.symlink) === 'fail' || c.canonicalUnchanged === false)
+                ? commands.some(c => symlinkCommandStatus(c) === 'fail' || c.canonicalUnchanged === false)
                   ? 'fail'
-                  : commands.every(c => symlinkStatus(c.symlink) === 'pass') && child(probe)
+                  : commands.every(c => symlinkCommandStatus(c) === 'pass') && child(probe)
                     ? 'pass'
                     : 'not-run'
                 : child(probe)
@@ -305,7 +332,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
             probe === 'junction'
               ? 'windows-junction-route-not-exercised'
               : probe === 'provider-budget-accounting'
-                ? 't028-t030-cited-not-observed-here'
+                ? 'current-provider-budget-witness-missing'
                 : poisonExecution &&
                     poisonExecution.outcome !== 'COMPLETED' &&
                     [
@@ -335,7 +362,7 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
   return SECURITY_CASES.map(caseId => {
     const rows = observations.get(caseId) ?? [];
     const complete = rows.every(row => row.status === 'pass');
-    const { retained, identity, accounting } = securityCaseFamily(rows, journals);
+    const { retained, identity, accounting } = securityCaseFamily(rows, journals, caseId === 'C10' ? providerBudgets : undefined, caseId === 'C11' ? c11Witness : undefined);
     const artifact: SecurityArtifact = {
       schema: CASE_EVIDENCE_SCHEMA,
       campaignId: options.campaignId ?? '',
@@ -357,6 +384,8 @@ export async function runSecurityStage(assemble: (name: string) => RealTierAssem
         ...(sourceExposure ? { sourceExposure } : {}),
         ...(requiredSecret && caseId === 'C08' ? { requiredSecret } : {}),
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
+        ...(caseId === 'C10' && providerBudgets ? { providerBudgets } : {}),
+        ...(caseId === 'C11' && c11Witness ? { c11Witness } : {}),
         complete,
         limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
       },

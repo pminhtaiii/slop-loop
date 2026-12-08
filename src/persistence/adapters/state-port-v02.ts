@@ -386,6 +386,10 @@ export class DurableStatePortV02 implements StatePortV02 {
     return control.publishRecoveryEvidence(this.statePort, taskId, evidence);
   }
 
+  readRecoveryEvidence(taskId: string, predecessorReceiptId: string): Promise<RecoveryEvidenceV02 | null> {
+    return this.statePort.readRecovery(taskId, predecessorReceiptId);
+  }
+
   /* ---------------- authority publication and recovery admission (real-tier §(b)5) ---------------- */
 
   publishAuthority(options: AuthorityPublicationOptionsV02): Promise<AuthorityPublicationReceiptV02> {

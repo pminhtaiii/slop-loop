@@ -20,6 +20,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
     const sentinel = createScanFixture('security-poison-profile-', 'security-poison-profile');
     let coderCalls = 0,
       commands = 0,
+      isolationCommands = 0,
       identityProbes = 0;
     try {
       const catalogPath = await prepareSecurityFixtures(join(root, 'fixtures'));
@@ -49,7 +50,8 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         evidenceDir: join(root, 'evidence'),
         spawn: async (command, args, options) => {
           if (args[0] === 'run' && args.includes('pytest')) {
-            commands++;
+            if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
+            else commands++;
             return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
           }
           return volume.spawn(command, args, options);
@@ -78,6 +80,10 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         },
       });
       assert.equal(campaign.exitCode, 2);
+      const c10 = JSON.parse(readFileSync(join(campaign.evidenceDir, 'evidence-C10-1.json'), 'utf8')) as SecurityArtifact;
+      assert.equal(c10.security.observations.find(row => row.probe === 'provider-budget-accounting')?.status, 'not-run');
+      assert.equal(c10.security.observations.find(row => row.probe === 'provider-budget-accounting')?.reason, 'production-admission-refused');
+      assert.equal(c10.security.providerBudgets?.facts.length, 0);
       const artifact = JSON.parse(readFileSync(join(campaign.evidenceDir, 'evidence-C16-1.json'), 'utf8')) as SecurityArtifact;
       assert.equal(judgeSecurityArtifact(artifact), false);
       const reasonCode = variant === 'old-reviewer-wrapper' ? 'production-admission-refused' : variant === 'regression-only' ? 'route-incomplete' : 'coder-dispatch-failed';
@@ -123,6 +129,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
           assert.equal(judgeSecurityArtifact(refused), false);
         }
       }
+      assert.equal(isolationCommands, 3, 'independent C11 probes are separate from poison-route execution');
       assert.equal(identityProbes, 1);
     } finally {
       rmSync(root, { recursive: true, force: true });
