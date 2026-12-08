@@ -105,14 +105,14 @@ Sequential T001–T016; story tasks carry [US1], [US2] or [US3]. Thai owns all l
 
 ## Phase 6: Real integration and cross-cutting acceptance
 
-- [ ] T011 Compose real shared adapters in src/uc01/compose.ts and tests/runtime/uc01/composition.test.ts.
+- [X] T011 Compose real shared adapters in src/uc01/compose.ts and tests/runtime/uc01/composition.test.ts.
   - **Owner**: Thai; adapters delivered by external owners.
   - **Dependencies**: T010; external X-READ-MODEL, X04-STATE, X05-GATE and A-PRODUCTION.
   - **Owned Paths**: src/uc01/compose.ts; src/uc01/production-profile.ts; src/uc01/shared-adapters.ts; src/uc01/assessment-ports.ts; src/uc01/assessment-protocol.ts; src/uc01/assess.ts; tests/runtime/uc01/composition.test.ts; tests/runtime/uc01/shared-adapters.test.ts.
   - **Acceptance Checks**: Record owner-approved contract versions/adapter revisions; bind selected workspace/config/policy and durable accounting. Reject mock/missing/incompatible adapter before constrained call (C20). Consume shared guards; no implementation under src/foundation/, src/persistence/ or src/approvals/.
   - **Evaluation & Evidence**: Before composition: define C20 real-adapter admission criteria and exact required versions/config/accounting/policy evidence. Run available admission checks immediately and regress mock composition cases separately. Missing external delivery is not-run with owner/retry condition; a mock negative-admission test is not real integration acceptance.
 
-- [ ] T012 Prove guarded real integration and restart behavior in tests/runtime/uc01/integration.test.ts.
+- [X] T012 Prove guarded real integration and restart behavior in tests/runtime/uc01/integration.test.ts.
   - **Owner**: Thai; joint evidence with Tai, Thanh Tan and Trong Tan.
   - **Dependencies**: T011; external real-delivery checks for X04-STATE and X05-GATE.
   - **Owned Paths**: tests/runtime/uc01/integration.test.ts.
