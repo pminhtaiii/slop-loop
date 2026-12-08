@@ -59,8 +59,8 @@ export async function requireRealTierWorkspaceOwner(assembly: RealTierAssembly, 
         executor: { adapter, incarnation, generation },
       };
       const storage = new StatePortStore(store, ids.taskId);
-      // Same lock resource as StatePortStore.locked, with existing bounded dead-owner recovery.
-      await store.withLockRetry(`uc03v02-${ids.taskId}`, async () => {
+      // The same strict task owner lock as every StatePortStore operation: no age-based reaping.
+      await storage.locked(ids.taskId, async () => {
         const taskPath = storage.statePath(ids.taskId, 'task.json');
         const controlPath = storage.statePath(ids.taskId, 'control.json');
         if (!regular(taskPath)) refuse();
