@@ -30,11 +30,11 @@ import { boundExecutionProfileOf, pinnedExecutionProfileOf } from './real-tier-e
 import type { RealTierFixture } from './real-tier-fixture.ts';
 import { prepareUC03Host, type UC03HostInputs, type UC03HostReadiness } from './uc03-host-bootstrap.ts';
 
-import { prepareRealTierTask } from './real-tier-admitted-tree.ts';
+import { prepareRealTierTask, hasLocalRealTierPreparation } from './real-tier-admitted-tree.ts';
 
 export { executionProfileOf, pinnedExecutionProfileOf, type PinnedExecutionProfileV02 } from './real-tier-execution-profile.ts';
 export type { RealTierFixture };
-export { prepareRealTierTask, type RealTierPreparedTask } from './real-tier-admitted-tree.ts';
+export { prepareRealTierTask, restoreRealTierTask, type RealTierPreparedTask, type RealTierHostRestoration } from './real-tier-admitted-tree.ts';
 
 export interface RealTierBindingOptions {
   /** The catalog entry to bind, by `caseId`; the catalog itself is the profile's `catalog.path`. */
@@ -57,8 +57,9 @@ export interface RealTierBindingOptions {
   /** Overrides the profile's `artifacts.retainRoot`; tests point it at a temp directory. */
   readonly retainedRoot?: string | undefined;
   /**
-   * Parent for the unique admitted working copy; defaults to the host temporary directory.
-   * Reused per task on the same assembly; rebinds refuse with working-copy-unavailable if removed.
+   * Expected parent for the unique admitted working copy. When omitted, reuse the owner-recorded
+   * parent or allocate under the canonical host temporary directory. Explicit constraints must match.
+   * Restoration refuses missing or substituted roots and grants no workspace authority.
    */
   readonly workingCopyRoot?: string | undefined;
   /**
@@ -103,6 +104,7 @@ function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ po
 export async function bindRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierBinding> {
   const prepared = await prepareRealTierTask(assembly, options);
   if (prepared.status !== 'task-prepared') return prepared;
+  if (!hasLocalRealTierPreparation(assembly, prepared.task.taskId)) return refused('workspace-reattachment-required');
   const { task, ids, repositoryRoot } = prepared;
   const sourceRevision = prepared.admittedTree.sourceRevision;
   const existing = await assembly.owners.components.statePort.loadTask(task.taskId);

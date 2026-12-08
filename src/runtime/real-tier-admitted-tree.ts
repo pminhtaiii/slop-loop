@@ -1,10 +1,10 @@
 /** Trusted fixture-driven admitted-tree preparation before any TaskContext or owner state is issued.
- * Shares one assembly-local identity/copy mapping with binding; grants no plan or owner authority.
+ * Shares one durable immutable identity/copy mapping with binding; grants no plan or owner authority.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { computeCanonicalSha256, type BugTask } from '../contracts/foundation/uc03.ts';
+import { dirname, join, resolve } from 'node:path';
+import { computeCanonicalSha256, type BugTask, type TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { measureRealTierAdmittedTree, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../uc03/graph-types-v02.ts';
@@ -12,7 +12,10 @@ import { type RealTierAssembly, hostDeliveries } from './real-tier-assembly.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
 import { retainedDiffSource } from './real-tier-task-producers.ts';
 import { entryOf, loadFixture, validateCustomTaskOverride } from './real-tier-fixture.ts';
+import { CorruptRecordError } from '../persistence/adapters/state-port-v02-storage.ts';
+import { TrustedHostSnapshotError } from './trusted-host-snapshot.ts';
 import { prepareUC03Host } from './uc03-host-bootstrap.ts';
+import { createWorkingCopyRoot, inspectWorkingCopy, withWorkingCopyRecord, workingCopyRoot, WorkingCopyInvalidError, WorkingCopyPublicationError } from './real-tier-working-copy.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { RealTierBindingOptions, RealTierBindingRefusal } from './real-tier-task-binding.ts';
 
@@ -23,14 +26,21 @@ export interface RealTierPreparedTask {
   readonly repositoryRoot: string;
   readonly admittedTree: Readonly<{ sourceRevision: string; admittedRevision: string }>;
 }
-interface CachedPreparation {
-  readonly sourceTaskDigest: string;
-  readonly task: BugTask;
-  readonly sourceRevision: string;
-  readonly ids: SeededTaskIds;
-  readonly repositoryRoot: string;
+// Only locally allocated preparations may reach Docker binding until W2 reattachment exists.
+const localPreparations = new WeakMap<RealTierAssembly, Set<string>>();
+export function hasLocalRealTierPreparation(assembly: RealTierAssembly, taskId: string): boolean {
+  return localPreparations.get(assembly)?.has(taskId) === true;
 }
-const preparedTasks = new WeakMap<RealTierAssembly, Map<string, CachedPreparation>>();
+export type RealTierHostRestoration = (Omit<RealTierPreparedTask, 'status'> & Readonly<{ status: 'host-restored' | 'recovery-required'; state: TaskState | null }>) | RealTierBindingRefusal;
+type Preparation = RealTierPreparedTask & Readonly<{ state: TaskState | null; recoveryRequired: boolean }>;
+
+/** Restore detached, validated host facts only. Never allocates, seeds, builds ports or enables binding. */
+export async function restoreRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierHostRestoration> {
+  const result = await prepare(assembly, options, true);
+  if (result.status !== 'task-prepared') return result;
+  const { recoveryRequired, ...facts } = result;
+  return { ...facts, status: recoveryRequired ? 'recovery-required' : 'host-restored' };
+}
 const refused = (reasonCode: string, path = '$'): RealTierBindingRefusal => Object.freeze({ status: 'unavailable', reasonCode, path });
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const BOUND = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined);
@@ -41,9 +51,15 @@ const defaultIds = (kind: 'run' | 'workspace', caseId: string): string => `${kin
  * Reloads the assembly's trusted catalog and pinned fixture, validates host/source pins, and prepares
  * the measured task copy and retained baseline before issuing a task. Returns detached task facts
  * for a caller's public seed path; binding reuses the private preparation, never caller revisions.
- * Reuses only this assembly's mapping. Already-issued unprepared state refuses without effects.
+ * Reuses committed owner mappings. Already-issued state without a valid mapping refuses.
  */
 export async function prepareRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierPreparedTask | RealTierBindingRefusal> {
+  const result = await prepare(assembly, options, false);
+  if (result.status !== 'task-prepared') return result;
+  if (result.recoveryRequired) return refused('working-copy-recovery-required');
+  return { status: result.status, task: result.task, ids: result.ids, repositoryRoot: result.repositoryRoot, admittedTree: result.admittedTree };
+}
+async function prepare(assembly: RealTierAssembly, options: RealTierBindingOptions, restoreOnly: boolean): Promise<Preparation | RealTierBindingRefusal> {
   const readText = options.readTextFile ?? ((path: string): string => readFileSync(path, 'utf8'));
   const catalogPath = assembly.profile.catalog.path;
   let catalogText: string;
@@ -89,86 +105,146 @@ export async function prepareRealTierTask(assembly: RealTierAssembly, options: R
   if (staticReadiness.status !== 'ready')
     return refused(`host-${staticReadiness.reasons.find(reason => reason.kind === 'identity')?.reasonCode ?? staticReadiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
 
-  // An existing task is loaded before anything is allocated, and its persisted identity is
-  // authoritative (§(g), §1): a rebind returns the same run and workspace, or it is refused.
-  // One task per assembly: the shared approval port resolves `classify`/`resolve` by the sole bound
-  // task. The claim is synchronous and precedes the first await, so concurrent binds cannot both pass;
-  // rebinding the same task id stays legal, and a claim is never released.
-  if (!assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
-  const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
+  if (!restoreOnly && !assembly.owners.claimTask(task.taskId)) return refused('assembly-task-bound', '$.task.taskId');
+  if (!SAFE_ID.test(task.taskId) || task.taskId.includes('..')) return refused('task-id-invalid', '$.ids');
   const sourceTaskDigest = computeCanonicalSha256(task);
-  const prepared = preparedTasks.get(assembly)?.get(task.taskId);
-  if (prepared !== undefined) {
-    if (prepared.sourceTaskDigest !== sourceTaskDigest) return refused('task-identity-mismatch', '$.task');
-    task = prepared.task;
-  }
-
-  if (existing !== null) {
-    if (existing.taskContext !== undefined && computeCanonicalSha256(existing.taskContext) !== computeCanonicalSha256(task)) return refused('task-identity-mismatch', '$.task');
-    if (existing.repositoryId !== task.repositoryId) return refused('task-repository-mismatch', '$.task.repositoryId');
-    if (existing.repositoryRevisionDigest !== task.initialRevisionDigest && assembly.workspaceManager.getCanonicalRevision(existing.workspaceId) !== existing.repositoryRevisionDigest)
-      return refused('task-revision-mismatch', '$.task.initialRevisionDigest');
-  }
-  const allocate = options.ids ?? defaultIds;
-  const ids: SeededTaskIds =
-    existing === null
-      ? (prepared?.ids ?? { taskId: task.taskId, runId: allocate('run', options.caseId), workspaceId: allocate('workspace', options.caseId) })
-      : { taskId: task.taskId, runId: existing.runId, workspaceId: existing.workspaceId };
-  if (prepared !== undefined && computeCanonicalSha256(ids) !== computeCanonicalSha256(prepared.ids)) return refused('task-identity-mismatch', '$.ids');
-  if (![ids.taskId, ids.runId, ids.workspaceId].every(id => SAFE_ID.test(id) && !id.includes('..'))) return refused('task-id-invalid', '$.ids');
-
-  let repositoryRoot = prepared?.repositoryRoot ?? fixture.repositoryRoot;
-  let sourceRevision = prepared?.sourceRevision ?? task.initialRevisionDigest;
-  if (existing !== null && prepared === undefined) return refused('working-copy-unavailable', '$');
-  if (!existsSync(repositoryRoot)) return refused('working-copy-unavailable', '$');
-  if (existing === null && prepared === undefined) {
-    let allocatedCopy: { root: string; parent: string } | undefined;
-    try {
-      const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
-      const admitted = await measureRealTierAdmittedTree(source, task.initialRevisionDigest, maxFileBytes, task.requiredChecks, {
-        signal: new AbortController().signal,
-        deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs,
-      });
-      sourceRevision = admitted.sourceRevision;
-      const copyParent = realpathSync(options.workingCopyRoot ?? tmpdir());
-      repositoryRoot = realpathSync(mkdtempSync(join(copyParent, 'repo-')));
-      allocatedCopy = { root: repositoryRoot, parent: copyParent };
-      for (const [path, bytes] of Object.entries(admitted.files)) {
-        const target = join(repositoryRoot, path);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, bytes);
+  const binding = {
+    sourceTask: structuredClone(task),
+    sourceTaskDigest,
+    catalog: computeCanonicalSha256(catalogText),
+    entry: found,
+    sourceRoot: fixture.repositoryRoot,
+    revision: assembly.revision,
+    profile: assembly.metadata,
+    pins: options.pins,
+    identity: options.identity,
+    policy: options.policyIdentity ?? null,
+    actionTtlMs,
+    maxReadPathLength,
+    maxQueryLength,
+    maxFileBytes,
+  };
+  const bindingDigest = computeCanonicalSha256(binding);
+  try {
+    return await withWorkingCopyRecord(assembly.owners.store, task.taskId, async (record, publish): Promise<Preparation | RealTierBindingRefusal> => {
+      // An omitted constraint reuses the exact recorded parent; only the trusted default is canonicalized.
+      const copyParent = options.workingCopyRoot === undefined ? (record?.copyParent.path ?? realpathSync(tmpdir())) : resolve(options.workingCopyRoot);
+      const retainedParent = resolve(options.retainedRoot ?? assembly.profile.artifacts.retainRoot);
+      if (record !== null) {
+        if (
+          record.bindingDigest !== bindingDigest ||
+          record.sourceTaskDigest !== sourceTaskDigest ||
+          record.sourceRevision !== task.initialRevisionDigest ||
+          computeCanonicalSha256({ ...record.task, initialRevisionDigest: task.initialRevisionDigest }) !== sourceTaskDigest
+        )
+          return refused('working-copy-identity-mismatch');
+        const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+        let sourceBytes = 0;
+        const sourceRevision = await source.getCurrentRevisionDigestBounded(
+          { maxEntries: 100_000, maxFiles: 100_000, maxBytes: 8 * 1024 * 1024 },
+          { signal: new AbortController().signal, deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs },
+          (path, bytes) => {
+            sourceBytes += Buffer.byteLength(path) + bytes.byteLength;
+            if (bytes.byteLength > maxFileBytes || sourceBytes > 4 * 1024 * 1024) throw new WorkingCopyInvalidError();
+          },
+        );
+        if (sourceRevision !== record.sourceRevision) return refused('working-copy-source-drift');
+        const observed = await inspectWorkingCopy(assembly.owners.store, record, copyParent, retainedParent, maxFileBytes);
+        return {
+          status: 'task-prepared',
+          task: structuredClone(record.task),
+          ids: { ...record.ids },
+          repositoryRoot: record.copy.path,
+          admittedTree: { sourceRevision: record.sourceRevision, admittedRevision: record.task.initialRevisionDigest },
+          ...observed,
+        };
       }
-      task = Object.freeze({ ...task, initialRevisionDigest: admitted.admittedRevision });
-      // Capture the same actual admitted tree before any durable TaskContext is issued.
-      await retainedDiffSource({
-        retainedRoot: join(options.retainedRoot ?? assembly.profile.artifacts.retainRoot, 'repository', task.taskId),
-        repositoryRoot,
-        taskId: task.taskId,
-        workspaceId: ids.workspaceId,
-        repositoryId: task.repositoryId,
-        baseRevision: task.initialRevisionDigest,
-        maxFileBytes,
-        maxDiffBytes: Math.min(task.limits.maxOutputBytes, 1_048_576),
-      }).prepare();
-      const tasks = preparedTasks.get(assembly) ?? new Map<string, CachedPreparation>();
-      tasks.set(task.taskId, { sourceTaskDigest, task, sourceRevision, ids: Object.freeze(ids), repositoryRoot });
-      preparedTasks.set(assembly, tasks);
-      allocatedCopy = undefined;
-    } catch (error) {
-      if (allocatedCopy) {
-        if (dirname(realpathSync(allocatedCopy.root)) !== allocatedCopy.parent) throw new Error('ADMITTED_COPY_CLEANUP_SCOPE');
-        rmSync(allocatedCopy.root, { recursive: true, force: true });
+      const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
+      if (existing !== null || restoreOnly) return refused('working-copy-unavailable');
+      const allocate = options.ids ?? defaultIds;
+      const ids: SeededTaskIds = { taskId: task.taskId, runId: allocate('run', options.caseId), workspaceId: allocate('workspace', options.caseId) };
+      if (![ids.taskId, ids.runId, ids.workspaceId].every(id => SAFE_ID.test(id) && !id.includes('..'))) return refused('task-id-invalid', '$.ids');
+      let allocatedCopy: string | undefined;
+      try {
+        const source = new WorkspaceFilesystemPort({ root: fixture.repositoryRoot });
+        const admitted = await measureRealTierAdmittedTree(source, task.initialRevisionDigest, maxFileBytes, task.requiredChecks, {
+          signal: new AbortController().signal,
+          deadlineEpochMs: Date.now() + assembly.profile.limits.commandTimeoutMs,
+        });
+        const approvedCopyParent = workingCopyRoot(copyParent);
+        const repositoryRoot = realpathSync(mkdtempSync(join(copyParent, 'repo-')));
+        allocatedCopy = repositoryRoot;
+        for (const [path, bytes] of Object.entries(admitted.files)) {
+          const target = join(repositoryRoot, path);
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, bytes);
+        }
+        task = Object.freeze({ ...task, initialRevisionDigest: admitted.admittedRevision });
+        const baselinePath = join(retainedParent, 'repository', task.taskId);
+        createWorkingCopyRoot(join(retainedParent, 'repository'));
+        const approvedRetainedParent = workingCopyRoot(retainedParent);
+        if (lstatSync(baselinePath, { throwIfNoEntry: false })) workingCopyRoot(baselinePath);
+        await retainedDiffSource({
+          retainedRoot: baselinePath,
+          repositoryRoot,
+          taskId: task.taskId,
+          workspaceId: ids.workspaceId,
+          repositoryId: task.repositoryId,
+          baseRevision: task.initialRevisionDigest,
+          maxFileBytes,
+          maxDiffBytes: Math.min(task.limits.maxOutputBytes, 1_048_576),
+        }).prepare();
+        const mapping = {
+          schemaVersion: 1 as const,
+          binding: structuredClone(binding),
+          bindingDigest,
+          sourceTaskDigest,
+          sourceRevision: admitted.sourceRevision,
+          task,
+          taskDigest: computeCanonicalSha256(task),
+          ids,
+          copy: workingCopyRoot(repositoryRoot),
+          copyParent: approvedCopyParent,
+          baseline: workingCopyRoot(baselinePath),
+          retainedParent: approvedRetainedParent,
+        };
+        const observed = await inspectWorkingCopy(assembly.owners.store, mapping, copyParent, retainedParent, maxFileBytes);
+        try {
+          await publish(mapping);
+          allocatedCopy = undefined;
+        } catch (error) {
+          if (error instanceof WorkingCopyPublicationError) {
+            if (error.publication !== 'absent') allocatedCopy = undefined;
+            throw error.cause;
+          }
+          // An unexpected publisher failure carries no proof of absence.
+          allocatedCopy = undefined;
+          throw error;
+        }
+        const local = localPreparations.get(assembly) ?? new Set<string>();
+        local.add(task.taskId);
+        localPreparations.set(assembly, local);
+        return {
+          status: 'task-prepared',
+          task: structuredClone(task),
+          ids: { ...ids },
+          repositoryRoot,
+          admittedTree: { sourceRevision: admitted.sourceRevision, admittedRevision: task.initialRevisionDigest },
+          ...observed,
+        };
+      } finally {
+        if (allocatedCopy !== undefined) {
+          if (dirname(realpathSync(allocatedCopy)) !== copyParent) throw new Error('ADMITTED_COPY_CLEANUP_SCOPE');
+          rmSync(allocatedCopy, { recursive: true, force: true });
+        }
       }
-      if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
-      return refused('binding-unavailable', '$');
-    }
+    });
+  } catch (error) {
+    if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
+    if (error instanceof WorkingCopyInvalidError) return refused(error.reasonCode);
+    if (error instanceof CorruptRecordError || error instanceof TrustedHostSnapshotError) return refused('binding-unavailable');
+    // The existing workspace measurement reports this explicit pin refusal as an Error.
+    if (error instanceof Error && error.message === 'MIRROR_REVISION_MISMATCH') return refused('binding-unavailable');
+    throw error;
   }
-
-  return Object.freeze({
-    status: 'task-prepared',
-    task: structuredClone(task),
-    ids: Object.freeze({ ...ids }),
-    repositoryRoot,
-    admittedTree: Object.freeze({ sourceRevision, admittedRevision: task.initialRevisionDigest }),
-  });
 }
