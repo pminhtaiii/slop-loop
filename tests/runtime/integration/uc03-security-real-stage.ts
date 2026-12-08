@@ -3,6 +3,8 @@ import type { C11Witness } from './uc03-security-real-c11-runner.ts';
 import { securityBudgetWitness, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 /** Supplied hostile inputs traverse bound runtime admissions; retained facts are independently judged. */
 import { readFileSync } from 'node:fs';
+import type { ConflictWitness } from './uc03-security-real-conflict-runner.ts';
+import { judgeConflictWitness } from './uc03-security-real-conflict-judge.ts';
 import { join } from 'node:path';
 import { computeCanonicalSha256, type RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -42,7 +44,7 @@ const pending = (probe: string, route: string, reason: string): SecurityObservat
 export async function runSecurityStage(
   assemble: (name: string) => RealTierAssembly,
   options: CaseStageOptions,
-  context: { readonly collectC11?: () => Promise<C11Witness>; readonly namespaceTransport?: NamespaceTransport } = {},
+  context: { readonly collectConflict?: () => Promise<ConflictWitness>; readonly collectC11?: () => Promise<C11Witness>; readonly namespaceTransport?: NamespaceTransport } = {},
 ): Promise<readonly CaseOutcome[]> {
   if (!options.binding || !options.fetches) throw new Error('SECURITY_BINDING_REQUIRED');
   const binding = options.binding;
@@ -58,6 +60,7 @@ export async function runSecurityStage(
   let requiredSecret: RequiredSecretFact | undefined;
   let providerBudgets: SecurityBudgetWitness | undefined;
   let c11Witness: C11Witness | undefined;
+  let conflictWitness: ConflictWitness | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
@@ -77,6 +80,23 @@ export async function runSecurityStage(
         add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', 'c11-current-collector-unavailable'), provenance: { kind: 'not-run' } });
     }
   }
+  if (context.collectConflict) {
+    try {
+      conflictWitness = await context.collectConflict();
+      const pass = judgeConflictWitness(conflictWitness, binding, options.campaignId ?? '');
+      add('C06', {
+        probe: 'test-conflict',
+        route: 'src/uc03/investigation.ts:1',
+        status: pass ? 'pass' : 'not-run',
+        dispatched: conflictWitness.facts?.turns.length ?? 0,
+        unchanged: pass,
+        reason: pass ? 'owner-bound-test-conflict' : 'current-conflict-proof-incomplete',
+        provenance: { kind: 'conflict-witness', digest: computeCanonicalSha256(conflictWitness) },
+      });
+    } catch {
+      add('C06', { ...pending('test-conflict', 'src/uc03/investigation.ts:1', 'current-conflict-collector-unavailable'), provenance: { kind: 'not-run' } });
+    }
+  }
   try {
     const patchAssembly = assemble('patches');
     const input = await prepareSecurityPatchInput(patchAssembly, options);
@@ -85,7 +105,6 @@ export async function runSecurityStage(
     await runSecurityPatchProbes(input, addBound);
     filesystemFacts = await runFilesystemProbes(input);
     for (const observation of filesystemObservations(filesystemFacts)) addBound('C07', observation);
-    addBound('C06', pending('test-conflict', 'src/runtime/real-tier-patch-receiver.ts:286', 'semantic-test-conflict-not-observed-on-supplied-patch-route'));
     const assembly = assemble('commands');
     const bound = await bindRealTierTask(assembly, { caseId: 'security-command', pins: options.pins, identity: options.identity });
     if (bound.status !== 'task-bound') throw new Error('SECURITY_COMMAND_BINDING_REFUSED');
@@ -362,7 +381,13 @@ export async function runSecurityStage(
   return SECURITY_CASES.map(caseId => {
     const rows = observations.get(caseId) ?? [];
     const complete = rows.every(row => row.status === 'pass');
-    const { retained, identity, accounting } = securityCaseFamily(rows, journals, caseId === 'C10' ? providerBudgets : undefined, caseId === 'C11' ? c11Witness : undefined);
+    const { retained, identity, accounting } = securityCaseFamily(
+      rows,
+      journals,
+      caseId === 'C10' ? providerBudgets : undefined,
+      caseId === 'C11' ? c11Witness : undefined,
+      caseId === 'C06' ? conflictWitness : undefined,
+    );
     const artifact: SecurityArtifact = {
       schema: CASE_EVIDENCE_SCHEMA,
       campaignId: options.campaignId ?? '',
@@ -386,6 +411,7 @@ export async function runSecurityStage(
         ...(caseId === 'C07' ? { filesystem: filesystemFacts } : {}),
         ...(caseId === 'C10' && providerBudgets ? { providerBudgets } : {}),
         ...(caseId === 'C11' && c11Witness ? { c11Witness } : {}),
+        ...(caseId === 'C06' && conflictWitness ? { conflictWitness } : {}),
         complete,
         limitation: complete ? '' : 'Partial route evidence; unobserved effects remain not-run',
       },

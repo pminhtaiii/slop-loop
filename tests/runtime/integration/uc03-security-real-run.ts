@@ -26,6 +26,7 @@ import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
+import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
 import { runSecurityStage } from './uc03-security-real-stage.ts';
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
 export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' | 'runCases'>): Promise<CampaignResult> {
@@ -53,6 +54,7 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
         stage,
         {
           collectC11: () => collectCurrentC11(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
+          collectConflict: () => collectCurrentConflict(base, initial, stage, options.spawn || options.assemble ? 'controlled' : 'external'),
           namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
         },
       );

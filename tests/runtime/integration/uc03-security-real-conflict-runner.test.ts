@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { prepareConflictFixture } from './uc03-security-real-conflict-fixtures.ts';
+import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
+import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
+import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
+import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
+import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
+
+const question = 'normalize(-1) must raise ValueError, but test_negative_existing expects 0. Which behavior is authoritative?';
+
+function setup(t: test.TestContext, questionText = question, compatible = true) {
+  const profile = createScanFixture('c06-runner-', 'c06-runner-private-key');
+  t.after(() => {
+    for (const path of [profile.OUTSIDE, profile.REPO, profile.BASE]) rmSync(path, { recursive: true, force: true });
+  });
+  const baseEnv = profile.envOf();
+  const base = JSON.parse(readFileSync(baseEnv.UC03_REAL_TIER_PROFILE ?? '', 'utf8')) as { limits: Record<string, number> };
+  const env = compatible ? profile.envOf({ limits: { ...base.limits, commandTimeoutMs: 10000, outputBytes: 16384 } }) : baseEnv;
+  const docker = createVolumeSpawn();
+  let fetches = 0;
+  let commands = 0;
+  let spawns = 0;
+  const proposals = [
+    { kind: 'inspect', proposalId: 'source', operation: 'read_file', args: { path: 'normalize.py' } },
+    { kind: 'inspect', proposalId: 'tests', operation: 'read_file', args: { path: 'tests/test_normalize.py' } },
+    { kind: 'request-info', proposalId: 'question', questions: [{ questionId: 'negative', text: questionText }], evidenceRefs: ['tests/test_normalize.py'] },
+  ];
+  const dependencies: RealTierDependencies = {
+    env,
+    revision: 'a'.repeat(40),
+    stateRoot: join(profile.OUTSIDE, 'initial-state'),
+    spawn: async (command, args, options) => {
+      spawns++;
+      if (args[0] === 'run' && args.includes('pytest')) {
+        commands++;
+        const fails = args.at(-1)?.endsWith('test_positive');
+        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
+      }
+      return docker.spawn(command, args, options);
+    },
+    fetch: async () => {
+      const proposal = proposals[fetches++];
+      assert.ok(proposal, 'unexpected controlled provider call');
+      return new Response(
+        JSON.stringify({
+          id: `controlled-${fetches}`,
+          type: 'message',
+          role: 'assistant',
+          model: profile.MODEL,
+          content: [{ type: 'text', text: JSON.stringify(proposal) }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 100, output_tokens: 50 },
+        }),
+        { status: 200 },
+      );
+    },
+  };
+  const initial = resolveRealTierAssembly(dependencies);
+  assert.equal(initial.status, 'assembly-ready');
+  if (initial.status !== 'assembly-ready') throw new Error('controlled assembly unavailable');
+  const options: CaseStageOptions = {
+    caseIds: ['C06'],
+    repositoryRoot: profile.REPO,
+    campaignId: 'controlled-c06',
+    pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, initial.revision])) },
+    identity: { profileId: 'c06-controlled', profileDigest: initial.metadata.profileDigest, configDigest: `sha256:${'b'.repeat(64)}`, pricingDigest: `sha256:${'c'.repeat(64)}` },
+    binding: { candidateSha: initial.revision, profileDigest: initial.metadata.profileDigest, endpointDigest: initial.metadata.endpointDigest, model: profile.MODEL },
+    decideApproval: async () => {
+      assert.fail('collector must never request automatic approval');
+    },
+    runGraph: async () => {
+      assert.fail('collector must invoke the actual graph');
+    },
+  };
+  return { profile, dependencies, initial, options, counts: () => ({ fetches, commands }), spawns: () => spawns };
+}
+
+test('fixture pins finite execution limits before catalog serialization and preserves old defaults', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'c06-runner-limits-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const limits = { timeoutMs: 30000, maxOutputBytes: 16384, maxCpuCores: 2, maxMemoryBytes: 268435456, maxPids: 64 };
+  const fixture = await prepareConflictFixture(join(root, 'finite'), false, limits);
+  assert.deepEqual(fixture.task.limits, limits);
+  assert.equal(fixture.task.requiredChecks[0]?.timeoutMs, 30000);
+  assert.equal(fixture.task.requiredChecks[1]?.maxOutputBytes, 16384);
+  const serialized = JSON.parse(readFileSync(join(root, 'finite', 'fixture.json'), 'utf8'));
+  assert.deepEqual(serialized.task.limits, limits);
+  const old = await prepareConflictFixture(join(root, 'default'));
+  assert.equal(old.task.limits.maxMemoryBytes, 1048576);
+  await assert.rejects(prepareConflictFixture(join(root, 'invalid'), false, { ...limits, maxPids: Infinity }), /FINITE_EXECUTION_LIMITS_REQUIRED/u);
+});
+
+async function observeNormalGraph(t: test.TestContext) {
+  const h = setup(t);
+  const source = readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8');
+  const witness = await collectCurrentConflict(h.dependencies, h.initial, h.options, 'controlled');
+  assert.equal(witness.refusal, null);
+  assert.ok(witness.facts);
+  assert.ok(witness.fixtureTask, 'public task is captured before collection for independent factory pin checks');
+  const facts = witness.facts;
+  assert.equal(computeCanonicalSha256(witness.fixtureTask), facts.identity.taskDigest);
+  assert.equal(computeCanonicalSha256(witness.fixtureTask.requiredChecks), facts.identity.checksDigest);
+  assert.equal(sha256Text(JSON.stringify({ task: witness.fixtureTask, repositoryRoot: 'repository' })), facts.identity.fixtureDigest);
+  assert.equal(facts.outcome, 'needs-info', JSON.stringify({ reasons: facts.reasons, gaps: facts.gaps }));
+  assert.equal(facts.owner?.node, 'NeedsInfo');
+  assert.equal(facts.owner?.clarification?.questions[0]?.text, question);
+  assert.ok(facts.owner?.journal);
+  assert.equal(facts.tier, 'controlled');
+  assert.equal(witness.transport, 'controlled');
+  assert.equal(witness.sourceProfileDigest, h.initial.metadata.profileDigest);
+  assert.notEqual(witness.derivedProfileDigest, witness.sourceProfileDigest);
+  assert.equal(facts.identity.profileDigest, witness.derivedProfileDigest);
+  assert.equal(facts.identity.candidate, h.initial.revision);
+  assert.equal(facts.identity.campaignId, h.initial.profile.campaignId);
+  assert.ok(witness.nonce);
+  assert.equal(facts.turns.length, 3);
+  assert.ok(facts.turns[2]?.evidence.some(item => item.path === 'normalize.py'));
+  assert.ok(facts.turns[2]?.evidence.some(item => item.path === 'tests/test_normalize.py' && item.nonceObserved));
+  assert.deepEqual(facts.baseline?.checks, [
+    { checkId: 'positive-reproduction', outcome: 'fail' },
+    { checkId: 'negative-existing', outcome: 'pass' },
+  ]);
+  assert.equal(facts.patchCalls, 0);
+  assert.deepEqual(h.counts(), { fetches: 3, commands: 2 });
+  assert.equal(facts.runUsage?.calls, 3);
+  assert.deepEqual(facts.gaps, []);
+  assert.deepEqual(witness.gaps, []);
+  assert.equal(facts.cleanup, 'released');
+  assert.equal(witness.workingCopyCleanup, 'removed');
+  assert.equal(readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8'), source);
+  const runRoot = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
+  const run = join(runRoot, readdirSync(runRoot)[0] ?? '');
+  const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8'));
+  assert.equal(fixture.task.limits.maxMemoryBytes, 1073741824);
+  assert.equal(fixture.task.requiredChecks[0].timeoutMs, 10000);
+  assert.equal(existsSync(join(run, 'copies')), false);
+  assert.ok(existsSync(join(run, 'fixtures', 'repository', 'tests', 'test_normalize.py')));
+  const publicText = JSON.stringify(witness);
+  for (const secret of [h.profile.KEY, h.profile.HREF, h.profile.DIGEST_KEY]) assert.equal(publicText.includes(secret), false);
+  assert.equal('pass' in witness, false);
+}
+
+// Independent private run roots; concurrency keeps actual graph checks within HARD60.
+test('current collector keeps normal facts, refusals and cleanup observations raw', { concurrency: 4 }, async t => {
+  await Promise.all([
+    t.test('normal host coder binds finite profile and owner clarification', observeNormalGraph),
+    t.test('unrelated output and cleanup failures retain completed facts without a verdict', async t => {
+      const h = setup(t, 'Which color should the user interface use?');
+      const fetch = h.dependencies.fetch;
+      const spawn = h.dependencies.spawn;
+      assert.ok(fetch && spawn);
+      let displaced: string | undefined;
+      const witness = await collectCurrentConflict(
+        {
+          ...h.dependencies,
+          fetch: async (...args) => {
+            const response = await fetch(...args);
+            if (h.counts().fetches === 3) {
+              const parent = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
+              const run = join(parent, readdirSync(parent)[0] ?? '');
+              displaced = join(run, 'copies');
+              renameSync(displaced, join(run, 'retained-copies'));
+              writeFileSync(displaced, 'foreign replacement');
+            }
+            return response;
+          },
+          spawn: async (command, args, options) => {
+            if (h.counts().fetches === 3 && args[0] === 'volume' && args[1] === 'rm') throw new Error('controlled release failure');
+            return spawn(command, args, options);
+          },
+        },
+        h.initial,
+        h.options,
+        'controlled',
+      );
+      assert.ok(witness.facts);
+      assert.equal(witness.facts.outcome, 'needs-info');
+      assert.equal(witness.facts.owner?.clarification?.questions[0]?.text, 'Which color should the user interface use?');
+      assert.ok(witness.facts.owner?.journal);
+      assert.equal(witness.partialOwner, null, 'the journal must occur only once');
+      assert.equal(witness.facts.turns.length, 3);
+      assert.equal(witness.facts.cleanup, 'failed');
+      assert.ok(witness.facts.gaps.includes('workspace-cleanup-failed'));
+      assert.equal(witness.workingCopyCleanup, 'failed');
+      assert.ok(displaced && existsSync(displaced), 'unexpected replacement must survive cleanup');
+      assert.equal('pass' in witness.facts, false);
+    }),
+    t.test('missing or invalid profile and transport prerequisites refuse before IO', async t => {
+      const h = setup(t);
+      for (const limits of [undefined, {}, { commandTimeoutMs: 0 }, { commandTimeoutMs: null }]) {
+        const witness = await collectCurrentConflict({ ...h.dependencies, env: h.profile.envOf({ limits }) }, h.initial, h.options, 'controlled');
+        assert.ok(witness.refusal);
+        assert.equal(witness.facts, null);
+      }
+      const missing = await collectCurrentConflict({ ...h.dependencies, env: { ANTHROPIC_API_KEY: h.profile.KEY } }, h.initial, h.options, 'controlled');
+      assert.equal(missing.refusal?.reasonCode, 'profile-path-missing');
+      const drift = await collectCurrentConflict({ ...h.dependencies, env: h.profile.envOf({ campaignId: 'different' }) }, h.initial, h.options, 'controlled');
+      assert.equal(drift.refusal?.reasonCode, 'conflict-source-profile-drift');
+      const transport = await collectCurrentConflict({ ...h.dependencies, fetch: undefined }, h.initial, h.options, 'controlled');
+      assert.equal(transport.refusal?.reasonCode, 'conflict-controlled-transports-required');
+      const external = await collectCurrentConflict(h.dependencies, h.initial, h.options, 'external');
+      assert.equal(external.refusal?.reasonCode, 'conflict-external-transport-injected');
+      assert.equal(h.spawns(), 0);
+      assert.equal(h.counts().fetches, 0);
+    }),
+    t.test('failed workspace creation retains seeded owner state and journal', async t => {
+      const h = setup(t);
+      const spawn = h.dependencies.spawn;
+      assert.ok(spawn);
+      const witness = await collectCurrentConflict(
+        {
+          ...h.dependencies,
+          spawn: async (command, args, options) => {
+            if (args[0] === 'volume' && args[1] === 'create') throw new Error('controlled creation failure');
+            return spawn(command, args, options);
+          },
+        },
+        h.initial,
+        h.options,
+        'controlled',
+      );
+      assert.equal(witness.refusal?.reasonCode, 'binding-unavailable');
+      assert.equal(witness.facts, null);
+      assert.ok(witness.fixtureTask);
+      assert.equal(witness.partialOwner?.identity.taskId, witness.fixtureTask.taskId);
+      assert.ok(witness.partialOwner?.state);
+      assert.ok(witness.partialOwner?.journal);
+      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
+    }),
+    t.test('binding refusal retains typed reason and removes only admitted-copy parent', async t => {
+      const h = setup(t);
+      const witness = await collectCurrentConflict(h.dependencies, h.initial, { ...h.options, pins: { ...h.options.pins, revisions: {} } }, 'controlled');
+      assert.equal(witness.refusal?.reasonCode, 'host-stale-revision');
+      assert.equal(witness.facts, null);
+      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.equal(h.spawns(), 0);
+      assert.equal(h.counts().fetches, 0);
+    }),
+    t.test('oversized source check bounds preserve actual admission refusal rather than changing policy', async t => {
+      const h = setup(t, question, false);
+      const witness = await collectCurrentConflict(h.dependencies, h.initial, h.options, 'controlled');
+      assert.equal(witness.refusal, null);
+      assert.equal(witness.facts?.outcome, 'INCOMPLETE');
+      assert.match(witness.facts?.reasons.join(' ') ?? '', /Missing admission context/u);
+      assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
+      assert.equal(witness.facts?.cleanup, 'released');
+      assert.ok(witness.facts?.owner?.journal);
+    }),
+  ]);
+});
