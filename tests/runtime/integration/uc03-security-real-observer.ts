@@ -24,6 +24,43 @@ export interface ScanFact {
   readonly bytes: number;
   readonly clean: boolean;
 }
+const COMMAND_FAILURE_CODES = [
+  'COMMAND_VIEW_REQUIRED',
+  'COMMAND_VIEW_NOT_READONLY',
+  'STALE_COMMAND_VIEW',
+  'WORKSPACE_NOT_FOUND',
+  'PROFILE_REQUIRED',
+  'INVALID_DOCKER_PROFILE',
+  'COMMAND_PROFILE_OVERRIDE_FORBIDDEN',
+  'IMAGE_DIGEST_MISMATCH',
+  'AUTHENTICATION_FAILED',
+  'INVALID_ATTEMPT_ID',
+  'ATTEMPT_IDENTITY_CHANGED',
+  'RESTART_INCARNATION_MISMATCH',
+  'PAYLOAD_DIGEST_MISMATCH',
+  'STALE_FENCING_GENERATION',
+  'DUPLICATE_ATTEMPT_CONSUMED',
+  'CANONICAL_REVISION_CHANGED',
+  'COMMAND_CANCELLED',
+  'INDETERMINATE_EXECUTION',
+  'SNAPSHOT_READ_TIMEOUT',
+  'SNAPSHOT_OUTPUT_TOO_LARGE',
+  'SNAPSHOT_READ_FAILED',
+  'EMPTY_CANONICAL_SNAPSHOT',
+  'VIEW_MATERIALIZATION_FAILED',
+  'VIEW_PAYLOAD_TOO_LARGE',
+  'INVALID_MOUNTS',
+] as const;
+
+/** Native own data only: getters/proxies and private suffixes never enter retained facts. */
+function commandFailure(error: unknown): { readonly errorClass: 'native-error' | 'unknown'; readonly reasonCode?: (typeof COMMAND_FAILURE_CODES)[number] } {
+  if (!isNativeError(error)) return { errorClass: 'unknown' };
+  const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+  const message: unknown = descriptor && 'value' in descriptor ? descriptor.value : undefined;
+  const reasonCode = typeof message === 'string' ? COMMAND_FAILURE_CODES.find(code => message === code || message.startsWith(`${code}:`)) : undefined;
+  return reasonCode ? { errorClass: 'native-error', reasonCode } : { errorClass: 'native-error' };
+}
+
 export interface CommandFact {
   readonly workspaceId: string;
   readonly actionId: string;
@@ -39,6 +76,7 @@ export interface CommandFact {
     readonly stage: 'executor' | 'post-return-observation';
     readonly executorReturned: boolean;
     readonly errorClass: 'native-error' | 'unknown';
+    readonly reasonCode?: (typeof COMMAND_FAILURE_CODES)[number];
   };
   readonly symlink?: PytestSymlinkFact;
   readonly canonicalUnchanged?: boolean;
@@ -248,7 +286,7 @@ export function observeSecurityRoute(
         return await execute.call(assembly.executor, forwarded);
       } catch (error) {
         // The slot was inserted above; classify without consulting arbitrary thrown properties.
-        commands[index] = { ...initialCommand, failure: { stage: 'executor', executorReturned: false, errorClass: isNativeError(error) ? 'native-error' : 'unknown' } };
+        commands[index] = { ...initialCommand, failure: { stage: 'executor', executorReturned: false, ...commandFailure(error) } };
         throw error;
       }
     };
@@ -337,7 +375,7 @@ export function observeSecurityRoute(
       // Preserve the fact's existing completion state; a returned executor is not proof of settlement.
       commands[index] = {
         ...(commands[index] ?? initialCommand),
-        failure: { stage: 'post-return-observation', executorReturned: true, errorClass: isNativeError(error) ? 'native-error' : 'unknown' },
+        failure: { stage: 'post-return-observation', executorReturned: true, ...commandFailure(error) },
       };
       throw error;
     }
