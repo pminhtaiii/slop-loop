@@ -9,13 +9,84 @@ import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
-import { validateC11WitnessFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
+import { validateC11WitnessFacts, validateC11PythonPackageFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
 import { collectC11Prerequisite, collectC11Separation } from './uc03-security-real-c11.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { createPythonReadinessObserver } from '../../../src/foundation/docker-python-readiness.ts';
+
+test('C11 Python package facts reject foreign bindings and preserve an explicit unpinned gap', () => {
+  const binding = {
+    observationVersion: 'uc03-python-readiness/1',
+    imageId: `sha256:${'a'.repeat(64)}`,
+    platform: 'linux/amd64',
+    user: '1000:1000',
+    interpreter: 'python3',
+    package: 'pytest',
+    commandDigest: `sha256:${'b'.repeat(64)}`,
+  };
+  const witness = {
+    profileCampaignId: 'campaign',
+    separationProfileDigest: `sha256:${'c'.repeat(64)}`,
+    binding: { candidateSha: 'd'.repeat(40) },
+    separation: { tasks: [{ taskId: 'first' }, { taskId: 'second' }] },
+  };
+  const decision = (taskId: string) => ({
+    taskId,
+    node: 'Investigate',
+    checkId: 'c11-seed',
+    classification: 'admitted',
+    observation: 'present',
+    reasonCode: null,
+    observed: true,
+    binding,
+    interpreterVersion: '3.12.4',
+    packageVersion: '8.3.2',
+  });
+  const decisions: [ReturnType<typeof decision>, ReturnType<typeof decision>] = [decision('first'), decision('second')];
+  const facts = { schema: 'uc03-c11-python-package/1', binding, separation: { decisions, observationOperations: 2 }, controls: [], gaps: ['matched-images-unpinned'] };
+  assert.equal(validateC11PythonPackageFacts(facts, witness), true);
+  for (const mutate of [
+    (value: typeof facts) => {
+      value.separation.decisions[0].binding = { ...binding, imageId: `sha256:${'e'.repeat(64)}` };
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[0].binding = { ...binding, commandDigest: `sha256:${'e'.repeat(64)}` };
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[0].taskId = 'foreign';
+    },
+    (value: typeof facts) => {
+      value.separation.observationOperations = 3;
+    },
+    (value: typeof facts) => {
+      value.gaps = [];
+    },
+  ]) {
+    const changed = structuredClone(facts);
+    mutate(changed);
+    assert.equal(validateC11PythonPackageFacts(changed, witness), false);
+  }
+});
+
+test('C11 Python compatibility substrate observes prepared pytest without repository volumes', async () => {
+  const docker = createVolumeSpawn();
+  const observer = createPythonReadinessObserver({
+    spawn: docker.spawn,
+    target: { imageId: `sha256:${'a'.repeat(64)}`, platform: 'linux/amd64', user: '1000:1000', limits: { maxMemoryBytes: 268_435_456, maxCpuCores: 1, maxPids: 32 } },
+  });
+  const result = await observer.observe();
+  assert.equal(result.status, 'present');
+  assert.equal(docker.calls.length, 1);
+  assert.equal(docker.volumes.size, 0);
+  assert.equal(
+    docker.calls[0]?.args.some(arg => arg.startsWith('--mount')),
+    false,
+  );
+});
 
 test('C11 collector retains production preflight controls and specific zero-dispatch refusals', async () => {
   const f = createScanFixture('c11-collector-', 'c11-collector');

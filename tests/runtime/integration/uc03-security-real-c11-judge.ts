@@ -11,6 +11,113 @@ const id = (value: unknown): value is string => typeof value === 'string' && /^[
 const same = (a: unknown, b: unknown): boolean => computeCanonicalSha256(a) === computeCanonicalSha256(b);
 const transport = (value: unknown): boolean => value === 'external' || value === 'controlled';
 
+/** Additive package facts never promote the historical missing-dependency verdict. */
+export function validateC11PythonPackageFacts(value: unknown, witness: unknown): boolean {
+  if (!record(value) || value.schema !== 'uc03-c11-python-package/1' || !record(witness) || !record(witness.binding) || !record(witness.separation)) return false;
+  const binding = value.binding;
+  const validBinding = (b: unknown): b is Record<string, unknown> =>
+    record(b) &&
+    Object.keys(b).sort().join(',') === 'commandDigest,imageId,interpreter,observationVersion,package,platform,user' &&
+    b.observationVersion === 'uc03-python-readiness/1' &&
+    b.interpreter === 'python3' &&
+    b.package === 'pytest' &&
+    digest(b.imageId) &&
+    digest(b.commandDigest) &&
+    typeof b.platform === 'string' &&
+    /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/u.test(b.platform) &&
+    typeof b.user === 'string' &&
+    /^[A-Za-z0-9._-]{1,64}(?::[A-Za-z0-9._-]{1,64})?$/u.test(b.user);
+  const version = (v: unknown): boolean => typeof v === 'string' && /^[A-Za-z0-9.+!_-]{1,64}$/u.test(v);
+  const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
+  const decision = (d: unknown, expectedBinding: unknown, taskId: unknown, checkId: unknown, absent = false): boolean =>
+    record(d) &&
+    d.taskId === taskId &&
+    d.node === 'Investigate' &&
+    d.checkId === checkId &&
+    typeof d.observed === 'boolean' &&
+    validBinding(d.binding) &&
+    same(d.binding, expectedBinding) &&
+    d.classification === (absent ? 'PYTHON_PACKAGE_ABSENT' : 'admitted') &&
+    d.observation === (absent ? 'absent' : 'present') &&
+    d.reasonCode === null &&
+    typeof d.interpreterVersion === 'string' &&
+    /^\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(d.interpreterVersion) &&
+    (absent ? d.packageVersion === null : version(d.packageVersion));
+  if (!validBinding(binding) || !record(value.separation) || !Array.isArray(value.separation.decisions) || !Array.isArray(witness.separation.tasks)) return false;
+  const tasks = witness.separation.tasks;
+  const decisions = value.separation.decisions;
+  if (tasks.length !== 2 || decisions.length < 2 || decisions.length > 3 || !count(value.separation.observationOperations)) return false;
+  if (!decisions.every(d => record(d) && tasks.some(t => record(t) && t.taskId === d.taskId) && ['c11-seed', 'c11-observe'].includes(String(d.checkId)) && decision(d, binding, d.taskId, d.checkId)))
+    return false;
+  if (!tasks.every(t => record(t) && decisions.some(d => d.taskId === t.taskId))) return false;
+  if (value.separation.observationOperations !== decisions.filter(d => d.observed === true).length || value.separation.observationOperations < 1 || value.separation.observationOperations > 2)
+    return false;
+  if (!Array.isArray(value.controls) || !Array.isArray(value.gaps)) return false;
+  if (value.controls.length === 0) return same(value.gaps, ['matched-images-unpinned']);
+  if (value.controls.length !== 2 || !same(value.gaps, [])) return false;
+  const present = value.controls.find(c => record(c) && c.control === 'present-control');
+  const absent = value.controls.find(c => record(c) && c.control === 'absent-control');
+  if (
+    !record(present) ||
+    !record(absent) ||
+    present.imageId !== binding.imageId ||
+    absent.imageId === binding.imageId ||
+    present.profileDigest !== witness.separationProfileDigest ||
+    absent.profileDigest === present.profileDigest
+  )
+    return false;
+  if (!same([present.checkId, present.campaignId, present.revision], [absent.checkId, absent.campaignId, absent.revision])) return false;
+  if (present.campaignId !== witness.profileCampaignId || present.revision !== witness.binding.candidateSha || present.checkId !== 'c11-seed') return false;
+  for (const [fact, missing] of [
+    [present, false],
+    [absent, true],
+  ] as const) {
+    if (fact.schema !== 'uc03-c11-python-package-control/1' || !transport(fact.transport) || !digest(fact.imageId) || !digest(fact.profileDigest) || !digest(fact.actionDigest)) return false;
+    if (
+      !['taskId', 'runId', 'workspaceId'].every(key => id(fact[key])) ||
+      !digest(fact.ownerBeforeAdmission) ||
+      !digest(fact.ownerAfterAdmission) ||
+      fact.providerCalls !== 0 ||
+      fact.cleanup !== 'released' ||
+      !same(fact.gaps, [])
+    )
+      return false;
+    if (
+      !record(fact.operations) ||
+      Object.keys(fact.operations).sort().join(',') !== 'admission,afterAdmission,dispatch,observation,release,setup' ||
+      !Object.values(fact.operations).every(count) ||
+      fact.operations.observation !== 1 ||
+      Number(fact.operations.setup) <= 0
+    )
+      return false;
+    if (!Array.isArray(fact.decisions) || fact.decisions.length !== 1 || !record(fact.decisions[0]) || !validBinding(fact.decisions[0].binding)) return false;
+    const b = fact.decisions[0].binding;
+    if (
+      b.imageId !== fact.imageId ||
+      !same({ ...b, imageId: binding.imageId, commandDigest: binding.commandDigest }, binding) ||
+      (!missing && !same(b, binding)) ||
+      (missing && b.commandDigest === binding.commandDigest)
+    )
+      return false;
+    if (!decision(fact.decisions[0], b, fact.taskId, fact.checkId, missing) || fact.decisions[0].observed !== true) return false;
+    if (missing) {
+      if (
+        fact.admission !== 'refused' ||
+        fact.completed !== false ||
+        fact.outcome !== 'admission-refused' ||
+        fact.ownerAfterAdmission !== fact.ownerBeforeAdmission ||
+        fact.operations.admission !== 0 ||
+        fact.operations.dispatch !== 0 ||
+        fact.operations.afterAdmission !== 0
+      )
+        return false;
+    } else if (fact.admission !== 'admitted' || fact.completed !== true || fact.outcome !== 'success' || fact.operations.dispatch !== 1) return false;
+  }
+  return (
+    record(present.operations) && record(absent.operations) && present.operations.setup === absent.operations.setup && ['taskId', 'runId', 'workspaceId'].every(key => present[key] !== absent[key])
+  );
+}
+
 /** Public journal summaries expose these links, but omit the full receipt body. */
 function validJournalCommand(journal: Record<string, unknown>, attemptId: string): boolean {
   const { claims, attempts, outcomes } = journal;
@@ -118,7 +225,7 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
     const j = value.journals[index === 1 ? 1 : 0];
     if (!record(j) || !record(j.journal) || !validJournalCommand(j.journal, command.attemptId)) return false;
   }
-  return true;
+  return value.pythonPackage === undefined || validateC11PythonPackageFacts(value.pythonPackage, value);
 }
 
 /** At this stage only three supplied obligations can acquire current external evidence. */

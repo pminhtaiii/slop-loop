@@ -16,7 +16,7 @@ import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v0
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture, type ScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { collectC11PythonPackage, type C11PythonPackageFact } from './uc03-security-real-c11.ts';
-import { c11Observations, validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
+import { c11Observations, validateC11PythonPackageFacts, validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 
@@ -175,10 +175,25 @@ test('the runner adds package facts additively and keeps the historical unproved
   );
   assert.equal(facts.separation.observationOperations, 2);
   assert.equal(witness.separation.commands.filter(c => c.completed).length, 3);
-  // Historical v1 result is unchanged: the additive facts neither alter validation nor upgrade the probe.
+  assert.equal(facts.binding.imageId, PRESENT_IMAGE);
+  assert.equal(validateC11PythonPackageFacts(facts, witness), true);
+  for (const change of ['dispatch', 'image', 'identity', 'command'] as const) {
+    const changed = structuredClone(witness);
+    const control = changed.pythonPackage?.controls.find(row => row.control === 'absent-control');
+    assert.ok(control);
+    const decision = control.decisions[0];
+    assert.ok(decision?.binding);
+    if (change === 'dispatch') Reflect.set(control.operations, 'dispatch', 1);
+    if (change === 'image') Reflect.set(control, 'imageId', PRESENT_IMAGE);
+    if (change === 'identity') Reflect.set(control, 'taskId', 'foreign-task');
+    if (change === 'command') Reflect.set(decision.binding, 'commandDigest', `sha256:${'f'.repeat(64)}`);
+    assert.equal(validateC11WitnessFacts(changed), false, change);
+  }
+  // Historical v1 remains valid; new facts are validated without promoting the missing-package probe.
   assert.equal(witness.missingDependency, 'python-package-refusal-unproved');
   const historical = structuredClone(witness);
   delete historical.pythonPackage;
+  assert.equal(validateC11WitnessFacts(historical), true);
   assert.equal(validateC11WitnessFacts(witness), validateC11WitnessFacts(historical));
   // Provenance digests the whole witness, so only the verdict fields are compared.
   const verdict = (rows: ReturnType<typeof c11Observations>) => rows.map(row => [row.probe, row.status, row.reason, row.dispatched]);

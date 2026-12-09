@@ -1,6 +1,7 @@
 /** Controlled Docker volume substrate; never starts a process. */
 import type { StructuredSpawn, StructuredSpawnOptions } from '../../../src/foundation/docker-controller.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 
 export function createVolumeSpawn(): {
   readonly spawn: StructuredSpawn;
@@ -12,6 +13,7 @@ export function createVolumeSpawn(): {
   const spawn: StructuredSpawn = async (_command, args, options) => {
     calls.push({ args, options });
     const ok = (stdout = '') => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+    if (isPythonReadinessObservation(args)) return ok(JSON.stringify({ v: PYTHON_READINESS_VERSION, python: '3.12.4', module: true, version: '8.3.2', script: true, scriptInterpreter: true }));
     const volumeId = args[2] ?? '';
     if (args[0] === 'volume') {
       if (args[1] === 'create') volumes.set(volumeId, new Map());
