@@ -32,6 +32,8 @@ const PREFIX = 'uc03-ws-authority-';
 const digest = (label: string): string => computeCanonicalSha256(`workspace-authority-fixture:${label}`);
 const TASK = { taskId: 'task-ws-authority', runId: 'run-ws-authority', workspaceId: 'ws-authority' } as const;
 const VOLUMES = computeWorkspaceVolumeIds(TASK.taskId, TASK.workspaceId);
+/** The owner's full five-field `RealTierImage`; a binding names its canonical digest and platform. */
+export const FIXTURE_IMAGE = { label: 'fixture-image:real-tier', imageId: digest('image'), base: `python:3.12-alpine@${digest('base')}`, platform: 'linux/amd64', user: '1000:1000' } as const;
 
 export const BINDING: WorkspaceAuthorityBinding = {
   ...TASK,
@@ -43,8 +45,8 @@ export const BINDING: WorkspaceAuthorityBinding = {
   config: digest('config'),
   limits: digest('limits'),
   profile: digest('profile'),
-  image: `fixture-image@${digest('image')}`,
-  platform: 'linux/amd64',
+  image: computeCanonicalSha256(FIXTURE_IMAGE),
+  platform: FIXTURE_IMAGE.platform,
   daemon: { endpoint: 'fixture-endpoint', identity: 'fixture-daemon' },
   resources: { ...VOLUMES },
 };
@@ -67,21 +69,21 @@ export function headPath(root: string): string {
   return workspaceRecordPath(root, 'workspace-authority.json');
 }
 
-/** A fresh store holding the immutable initial owner record in its published `{ content, digest }` form. */
+/** A fresh store holding a real-shaped immutable initial owner record in its published `{ content, digest }` form. */
 export async function seedFixture(): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), PREFIX));
   await openStore(root).init();
   const content = {
     schemaVersion: 1,
-    store: root,
+    store: { path: root, device: 0, inode: 0, birth: 0 },
     ids: { ...TASK },
     repositoryId: BINDING.repositoryId,
     preparation: BINDING.w1,
     profile: BINDING.profile,
     hostRevision: 'fixture-host-revision',
-    image: BINDING.image,
+    image: { ...FIXTURE_IMAGE },
     volumes: { ...VOLUMES },
-    executor: { adapter: 'fixture-adapter', incarnation: 'fixture-incarnation', generation: 1 },
+    executor: { adapter: 'fixture-adapter', incarnation: 'fixture-incarnation', generation: 1, pid: 1 },
   };
   mkdirSync(dirname(originPath(root)), { recursive: true });
   writeFileSync(originPath(root), JSON.stringify({ content, digest: computeCanonicalSha256(content) }));

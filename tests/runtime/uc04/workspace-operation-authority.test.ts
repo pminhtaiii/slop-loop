@@ -1,8 +1,19 @@
 /** Public selected-workspace supplement over an actual DurableStore; outcomes and durable bytes are asserted separately. */
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { bindRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
+import { requireRealTierWorkspaceOwner } from '../../../src/runtime/real-tier-workspace-owner.ts';
+import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
+import { sha256Text } from '../../../src/uc01/contracts.ts';
 import {
   activateWorkspaceRecipient,
   beginWorkspaceOperation,
@@ -18,7 +29,22 @@ import {
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
-import { BINDING, durableHashes, headPath, openStore, originPath, REQUEST, removeFixture, seedFixture, TERMINAL, workspaceRecordPath } from '../support/uc03/workspace-operation-authority-child.ts';
+import {
+  BINDING,
+  durableHashes,
+  FIXTURE_IMAGE,
+  headPath,
+  openStore,
+  originPath,
+  REQUEST,
+  removeFixture,
+  seedFixture,
+  TERMINAL,
+  workspaceRecordPath,
+} from '../support/uc03/workspace-operation-authority-child.ts';
+import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
+import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
 interface Outcome {
   readonly status: string;
@@ -320,4 +346,218 @@ fixtureTest('workspace-freeze-successor: a torn transition tail is applied once 
   await refusesUnchanged(root, [[() => issueWorkspaceSuccessor(store, BINDING, successorRequest(1, computeCanonicalSha256('other'))), 'conflict']]);
   const third = expectStatus(await issueWorkspaceSuccessor(store, BINDING, successorRequest(2)), 'committed');
   assert.deepEqual([third.view.generation, third.handle.generation], [3, 3]);
+});
+
+/**
+ * The actual selected immutable owner, published through the public workspace composition with a
+ * controlled Docker substrate and no provider. The binding is derived independently of the owner's
+ * image field: the full profile image tuple's canonical digest and its exact platform.
+ */
+async function realOwner() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'uc03-ws-image-origin-')));
+  const profile = createScanFixture('uc03-ws-image-profile-', 'ws-image-profile');
+  const cleanup = (): void => {
+    for (const path of [root, profile.OUTSIDE, profile.REPO, profile.BASE]) {
+      assert.equal(dirname(realpathSync(path)), realpathSync(tmpdir()));
+      rmSync(path, { recursive: true, force: true });
+    }
+  };
+  try {
+    mkdirSync(join(root, 'repository'));
+    writeFileSync(join(root, 'repository', 'calc.py'), 'value = 1\n');
+    const revision = await new WorkspaceFilesystemPort({ root: join(root, 'repository') }).getCurrentRevisionDigest();
+    const task = createTestBugTask({
+      initialRevisionDigest: revision,
+      requiredChecks: [{ checkId: 'repro', executable: 'pytest', argv: ['calc.py'], workingDirectory: '/workspace/repo', purpose: 'reproduction' }],
+    });
+    const fixturePath = join(root, 'case.json');
+    const document = JSON.stringify({ task, repositoryRoot: 'repository' });
+    writeFileSync(fixturePath, document);
+    const catalogPath = join(root, 'catalog.json');
+    writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
+    const docker = createVolumeSpawn();
+    const resolved = resolveRealTierAssembly({
+      env: profile.envOf({ catalog: { path: catalogPath } }),
+      stateRoot: join(root, 'state'),
+      revision: 'a'.repeat(40),
+      spawn: docker.spawn,
+      fetch: () => Promise.reject(new Error('provider forbidden')),
+    });
+    if (resolved.status !== 'assembly-ready') throw new Error(`assembly unavailable: ${resolved.status}`);
+    const assembly = resolved;
+    const prepared = await prepareRealTierTask(assembly, {
+      caseId: 'C01',
+      pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, assembly.revision])) },
+      identity: { profileId: 'owner-profile', profileDigest: assembly.metadata.profileDigest, configDigest: revision, pricingDigest: revision },
+      workingCopyRoot: root,
+      retainedRoot: join(root, 'retained'),
+    });
+    if (prepared.status !== 'task-prepared') throw new Error(`preparation unavailable: ${prepared.reasonCode}`);
+    const { ids } = prepared;
+    const owners = assembly.owners.taskOwners({
+      ...ids,
+      repositoryId: task.repositoryId,
+      authorityRef: {
+        policyId: task.configId,
+        policyVersion: task.configVersion,
+        configId: task.configId,
+        configVersion: task.configVersion,
+        issuerKeyRef: 'controlled-host',
+        decisionAuthorityGeneration: 1,
+      },
+    });
+    await owners.statePort.transition(seedTaskState(prepared.task, ids), 0);
+    assert.equal(await bindRealTierWorkspace(assembly, ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), revision, 1048576), true, 'the composition published the owner');
+    await requireRealTierWorkspaceOwner(assembly, ids);
+    const store = assembly.owners.store;
+    const ownerPath = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
+    const owner = JSON.parse(readFileSync(ownerPath, 'utf8')) as { content: Record<string, unknown> };
+    const image = assembly.profile.image;
+    assert.deepEqual(owner.content['image'], { ...image }, 'the published owner keeps the full five-field image object');
+    assert.deepEqual(Object.keys(image).sort(), ['base', 'imageId', 'label', 'platform', 'user']);
+    const binding: WorkspaceAuthorityBinding = {
+      taskId: ids.taskId,
+      runId: ids.runId,
+      workspaceId: ids.workspaceId,
+      repositoryId: task.repositoryId,
+      workingRoot: root,
+      w1: String(owner.content['preparation']),
+      criteria: BINDING.criteria,
+      check: BINDING.check,
+      config: BINDING.config,
+      limits: BINDING.limits,
+      profile: computeCanonicalSha256(assembly.profile),
+      image: computeCanonicalSha256(image),
+      platform: image.platform,
+      daemon: BINDING.daemon,
+      resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+    };
+    const request = { ...REQUEST, resources: [binding.resources['repoVolumeId'] ?? ''] };
+    return { state: join(root, 'state'), store, binding, request, image, ownerPath, assembly, ids, docker, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+type RealOwner = Awaited<ReturnType<typeof realOwner>>;
+
+function realOwnerTest(name: string, body: (owner: RealOwner) => Promise<void>): void {
+  test(`workspace image origin: ${name}`, async () => {
+    const owner = await realOwner();
+    try {
+      await body(owner);
+    } finally {
+      owner.cleanup();
+    }
+  });
+}
+
+/** Rewrites the owner record with a valid outer digest over changed content (a test-side rehash). */
+function rehashOwner(path: string, change: (content: Record<string, unknown>) => void): void {
+  const { content } = JSON.parse(readFileSync(path, 'utf8')) as { content: Record<string, unknown> };
+  change(content);
+  writeFileSync(path, JSON.stringify({ content, digest: computeCanonicalSha256(content) }));
+}
+
+const IMAGE_FIELDS = ['label', 'imageId', 'base', 'platform', 'user'] as const;
+
+realOwnerTest('the published owner binds its full image tuple digest and platform through initialize, read, begin, end, freeze and successor without touching origin bytes', async o => {
+  const origin = readFileSync(o.ownerPath);
+  const calls = o.docker.calls.length;
+  const initialized = expectStatus(await initializeWorkspaceAuthority(o.store, o.binding), 'committed');
+  assert.deepEqual(expectStatus(await readWorkspaceAuthority(o.store, o.binding), 'observed').view.generation, 1);
+  const begun = expectStatus(await beginWorkspaceOperation(initialized.handle, o.request), 'committed').operation;
+  expectStatus(await endWorkspaceOperation(begun, TERMINAL), 'committed');
+  expectStatus(await endWorkspaceOperation(begun, TERMINAL), 'replayed');
+  expectStatus(await freezeWorkspaceAuthority(o.store, o.binding), 'committed');
+  const successor = expectStatus(await issueWorkspaceSuccessor(o.store, o.binding, successorRequest(1)), 'committed');
+  expectStatus(await activateWorkspaceRecipient(successor.handle), 'committed');
+  const next = expectStatus(await beginWorkspaceOperation(successor.handle, o.request), 'committed').operation;
+  expectStatus(await endWorkspaceOperation(next, TERMINAL), 'committed');
+  const settled = expectStatus(await readWorkspaceAuthority(o.store, o.binding), 'observed').view;
+  assert.deepEqual([settled.generation, settled.mode, settled.pending, settled.tail], [2, 'active', null, 'none']);
+  assert.deepEqual(readFileSync(o.ownerPath), origin, 'origin bytes are never rewritten');
+  assert.equal(o.docker.calls.length, calls, 'the state supplement performs no substrate effects');
+  await requireRealTierWorkspaceOwner(o.assembly, o.ids);
+});
+
+realOwnerTest('legacy, partial, foreign, changed-field and platform-only bindings refuse with zero durable effects', async o => {
+  const { handle } = expectStatus(await initializeWorkspaceAuthority(o.store, o.binding), 'committed');
+  const begun = expectStatus(await beginWorkspaceOperation(handle, o.request), 'committed').operation;
+  const changed = IMAGE_FIELDS.map(field => ({ ...o.binding, image: computeCanonicalSha256({ ...o.image, [field]: `${o.image[field]}-other` }) }));
+  const bindings: WorkspaceAuthorityBinding[] = [
+    { ...o.binding, image: o.image.imageId },
+    { ...o.binding, image: o.image.label },
+    { ...o.binding, image: computeCanonicalSha256(o.image.imageId) },
+    { ...o.binding, image: computeCanonicalSha256({ imageId: o.image.imageId, platform: o.image.platform }) },
+    { ...o.binding, image: computeCanonicalSha256({ ...o.image, extra: 'x' }) },
+    { ...o.binding, image: computeCanonicalSha256({ ...FIXTURE_IMAGE }) },
+    { ...o.binding, platform: o.image.platform === 'linux/arm64' ? 'linux/amd64' : 'linux/arm64' },
+    ...changed,
+  ];
+  await refusesUnchanged(
+    o.state,
+    bindings.flatMap(binding => [
+      [() => readWorkspaceAuthority(o.store, binding), 'foreign'] as const,
+      [() => freezeWorkspaceAuthority(o.store, binding), 'foreign'] as const,
+      [() => issueWorkspaceSuccessor(o.store, binding, successorRequest(1)), 'foreign'] as const,
+    ]),
+  );
+  await refusesUnchanged(o.state, [[() => readWorkspaceAuthority(o.store, { ...o.binding, image: '' }), 'invalid-input']]);
+  expectStatus(await endWorkspaceOperation(begun, TERMINAL), 'committed');
+});
+
+realOwnerTest('missing, malformed and legacy-string owner image facts refuse initialization with zero durable effects', async o => {
+  const origin = readFileSync(o.ownerPath);
+  const owner: unknown[] = [
+    undefined,
+    o.image.imageId,
+    `${o.image.label}@${o.image.imageId}`,
+    null,
+    [o.image],
+    { ...o.image, extra: 'x' },
+    Object.fromEntries(Object.entries(o.image).filter(([key]) => key !== 'user')),
+    { ...o.image, label: '' },
+    { ...o.image, user: 1000 },
+    { ...o.image, platform: 'linux/amd64\n' },
+  ];
+  for (const image of owner) {
+    rehashOwner(o.ownerPath, content => {
+      if (image === undefined) delete content['image'];
+      else content['image'] = image;
+    });
+    const derived = image === undefined ? o.binding : { ...o.binding, image: computeCanonicalSha256(image) };
+    const legacy = typeof image === 'string' ? [[() => initializeWorkspaceAuthority(o.store, { ...o.binding, image }), 'foreign'] as const] : [];
+    await refusesUnchanged(o.state, [
+      [() => initializeWorkspaceAuthority(o.store, o.binding), 'foreign'],
+      [() => initializeWorkspaceAuthority(o.store, derived), 'foreign'],
+      [() => readWorkspaceAuthority(o.store, derived), 'foreign'],
+      ...legacy,
+    ]);
+  }
+  writeFileSync(o.ownerPath, origin);
+  expectStatus(await initializeWorkspaceAuthority(o.store, o.binding), 'committed');
+});
+
+realOwnerTest('a rehashed changed owner image fact refuses existing authority for original and re-derived bindings without writes', async o => {
+  const origin = readFileSync(o.ownerPath);
+  const { handle } = expectStatus(await initializeWorkspaceAuthority(o.store, o.binding), 'committed');
+  const begun = expectStatus(await beginWorkspaceOperation(handle, o.request), 'committed').operation;
+  for (const field of IMAGE_FIELDS) {
+    const image = { ...o.image, [field]: field === 'platform' ? 'linux/arm64' : `${o.image[field]}-other` };
+    rehashOwner(o.ownerPath, content => {
+      content['image'] = image;
+    });
+    const derived = { ...o.binding, image: computeCanonicalSha256(image), platform: image.platform };
+    await refusesUnchanged(o.state, [
+      [() => readWorkspaceAuthority(o.store, o.binding), 'foreign'],
+      [() => readWorkspaceAuthority(o.store, derived), 'foreign'],
+      [() => freezeWorkspaceAuthority(o.store, derived), 'foreign'],
+      [() => beginWorkspaceOperation(handle, o.request), 'foreign'],
+      [() => endWorkspaceOperation(begun, TERMINAL), 'foreign'],
+    ]);
+    writeFileSync(o.ownerPath, origin);
+  }
+  expectStatus(await endWorkspaceOperation(begun, TERMINAL), 'committed');
+  assert.deepEqual(readFileSync(o.ownerPath), origin);
 });
