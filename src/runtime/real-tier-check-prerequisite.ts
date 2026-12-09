@@ -165,17 +165,19 @@ export function checkPrerequisiteGate(prerequisite: RealTierCheckPrerequisite | 
       // Recover: the diagnostic is passive, so an observer failure can neither grant nor change a refusal.
     }
   };
-  const decide = async (taskId: string, node: string, checkId: string | null): Promise<CheckPrerequisiteRefusal | undefined> => {
-    if (prerequisite === undefined) {
+  const decide = async (taskId: string, node: string, checkId: string | null, command: Pick<RunCommandAction, 'executable' | 'argv'>): Promise<CheckPrerequisiteRefusal | undefined> => {
+    // The observation attests only the PATH-selected pytest script and its exact isolated interpreter.
+    const matchesObservation = command.executable === 'pytest' || (command.executable === 'python3' && command.argv[0] === '-I' && command.argv[1] === '-m' && command.argv[2] === 'pytest');
+    if (prerequisite === undefined || !matchesObservation) {
       emit({
         classification: PYTHON_PACKAGE_UNAVAILABLE,
         taskId,
         node,
         checkId,
         observation: 'unavailable',
-        reasonCode: 'prerequisite-unconfigured',
+        reasonCode: prerequisite === undefined ? 'prerequisite-unconfigured' : 'observation-binding-mismatch',
         observed: false,
-        binding: null,
+        binding: prerequisite?.binding ?? null,
         interpreterVersion: null,
         packageVersion: null,
       });
@@ -206,11 +208,11 @@ export function checkPrerequisiteGate(prerequisite: RealTierCheckPrerequisite | 
       // An unpinned check, or an action unlike its pinned executable, is refused by the existing resolver
       // without any observation; a pinned non-pytest check keeps the existing rules unchanged.
       if (required === undefined || !requiresPytest(required)) return undefined;
-      return decide(taskId, node, required.checkId);
+      return decide(taskId, node, required.checkId, required);
     },
     refusalForCommand: async ({ action, node, taskId }: Parameters<CheckPrerequisiteGate['refusalForCommand']>[0]) => {
       if (taskId !== task.taskId || !CONSTRAINED_NODES.has(node) || action.kind !== 'run_command' || !requiresPytest(action)) return undefined;
-      return decide(taskId, node, null);
+      return decide(taskId, node, null, action);
     },
   });
 }

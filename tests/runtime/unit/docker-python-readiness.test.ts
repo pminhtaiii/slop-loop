@@ -1,7 +1,7 @@
 /** Fixed prepared-pytest observation through a controlled structured spawn; no daemon or process. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { StructuredSpawnOptions, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
+import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import {
   createPythonReadinessObserver,
   derivePythonReadinessBinding,
@@ -45,6 +45,19 @@ test('construction is effect-free and rejects unpinned or shell-bearing targets'
     assert.throws(() => createPythonReadinessObserver({ spawn, target: bad }), /PYTHON_READINESS_TARGET_INVALID/u);
   }
   assert.throws(() => createPythonReadinessObserver({ spawn: undefined as never, target: TARGET }), /PYTHON_READINESS_TARGET_INVALID/u);
+});
+
+test('fractional memory and process limits refuse before binding or spawning', () => {
+  const { calls, spawn } = controlled({ stdout: json(PRESENT) });
+  for (const limits of [
+    { ...TARGET.limits, maxMemoryBytes: 0.5 },
+    { ...TARGET.limits, maxMemoryBytes: 1.5 },
+    { ...TARGET.limits, maxPids: 1.5 },
+  ]) {
+    assert.throws(() => createPythonReadinessObserver({ spawn, target: { ...TARGET, limits } }), /PYTHON_READINESS_TARGET_INVALID/u);
+    assert.throws(() => derivePythonReadinessBinding({ ...TARGET, limits }), /PYTHON_READINESS_TARGET_INVALID/u);
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('present is one fixed isolated image-bound command with no repository, mount, shell, network or installer', async () => {
@@ -194,6 +207,35 @@ for (const [name, killed, reasonCode] of [
     assert.ok(cleanup.options.timeoutMs > 0 && cleanup.options.timeoutMs <= 10_000);
     assert.deepEqual(observation, { status: 'unavailable', binding: observation.binding, reasonCode, cleanup: 'removed' });
   });
+
+test('concurrent timeout cleanup debt blocks a launch after the initial pending check', async () => {
+  let finishRun: ((result: StructuredSpawnResult) => void) | undefined;
+  let finishCleanup: ((result: StructuredSpawnResult) => void) | undefined;
+  let observations = 0;
+  const spawn: StructuredSpawn = (_command, args) => {
+    if (isPythonReadinessCleanup(args))
+      return new Promise(resolve => {
+        finishCleanup = resolve;
+      });
+    observations++;
+    return observations === 1
+      ? new Promise(resolve => {
+          finishRun = resolve;
+        })
+      : Promise.resolve(ok(json(PRESENT)));
+  };
+  const observer = createPythonReadinessObserver({ spawn, target: TARGET });
+  const first = observer.observe();
+  await Promise.resolve();
+  assert.ok(finishRun);
+  finishRun({ ...ok(), timedOut: true, exitCode: null });
+  const second = await observer.observe();
+  assert.ok(finishCleanup);
+  finishCleanup({ ...ok(), exitCode: 1 });
+  await first;
+  assert.deepEqual(second, { status: 'unavailable', binding: observer.binding, reasonCode: 'observation-cleanup-unconfirmed', cleanup: 'unconfirmed' });
+  assert.equal(observations, 1);
+});
 
 test('arbitrary or reshaped removal commands are not recognised as owned cleanup', () => {
   assert.equal(isPythonReadinessCleanup(['rm', '--force', `uc03-python-readiness-${'a'.repeat(32)}`]), true);

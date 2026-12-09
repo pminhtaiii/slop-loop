@@ -1,9 +1,59 @@
 /** Pure recognition of pytest launched through a Python interpreter with options before `-m`. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requiresPytest } from '../../../src/runtime/real-tier-check-prerequisite.ts';
+import { checkPrerequisiteGate, PYTHON_PACKAGE_UNAVAILABLE, requiresPytest, type CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
+import { derivePythonReadinessBinding } from '../../../src/foundation/docker-python-readiness.ts';
+import { createFixtureBugTask, createFixtureCheckDefinition } from '../support/uc03/port-fixtures.ts';
 
 const run = (executable: string, ...argv: string[]) => requiresPytest({ executable, argv });
+
+test('a cached isolated python3 observation cannot attest to foreign interpreters or lookup policies', async () => {
+  const checks = [
+    createFixtureCheckDefinition({ checkId: 'direct', executable: 'pytest', argv: ['-q', 'tests/test_calculator.py'] }),
+    createFixtureCheckDefinition({ checkId: 'isolated', executable: 'python3', argv: ['-I', '-m', 'pytest', 'tests/test_calculator.py'] }),
+    ...[
+      { executable: 'python', argv: ['-m', 'pytest', 'tests/test_calculator.py'] },
+      { executable: '/other/bin/python3', argv: ['-I', '-m', 'pytest', 'tests/test_calculator.py'] },
+      { executable: 'python3', argv: ['-S', '-m', 'pytest', 'tests/test_calculator.py'] },
+      { executable: 'python3', argv: ['-m', 'pytest', 'tests/test_calculator.py'] },
+      { executable: '/other/bin/pytest', argv: ['tests/test_calculator.py'] },
+      { executable: 'py.test', argv: ['tests/test_calculator.py'] },
+    ].map((command, i) => createFixtureCheckDefinition({ checkId: `foreign-${i}`, ...command })),
+  ];
+  const task = createFixtureBugTask({ requiredChecks: checks });
+  const binding = derivePythonReadinessBinding({ imageId: `sha256:${'a'.repeat(64)}`, platform: 'linux/amd64', user: '1000', limits: { maxMemoryBytes: 268435456, maxCpuCores: 1, maxPids: 32 } });
+  const diagnostics: CheckPrerequisiteDiagnostic[] = [];
+  let observations = 0;
+  const gate = checkPrerequisiteGate(
+    {
+      binding,
+      observer: {
+        binding,
+        observe: async () => {
+          observations++;
+          return { status: 'present', binding, interpreterVersion: '3.12.4', packageVersion: '8.3.2' };
+        },
+      },
+      onDiagnostic: d => diagnostics.push(d),
+    },
+    task,
+  );
+  for (const [index, check] of checks.entries()) {
+    const action = {
+      actionId: `action-${index}`,
+      kind: 'run_command' as const,
+      executable: check.executable,
+      argv: check.argv,
+      workingDirectory: check.workingDirectory ?? '/workspace/repo',
+      purpose: check.purpose,
+    };
+    const expected = index < 2 ? undefined : PYTHON_PACKAGE_UNAVAILABLE;
+    assert.equal(await gate.refusalForCheck({ check, action, node: 'Investigate', taskId: task.taskId }), expected, check.checkId);
+    assert.equal(await gate.refusalForCommand({ action, node: 'Repair', taskId: task.taskId }), expected, check.checkId);
+    if (index >= 2) assert.equal(diagnostics.at(-1)?.reasonCode, 'observation-binding-mismatch');
+  }
+  assert.equal(observations, 1, 'unsupported policies neither reuse presence nor spawn another observation');
+});
 
 test('interpreter options before -m pytest still launch pytest and are gated', () => {
   for (const argv of [

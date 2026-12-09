@@ -175,7 +175,14 @@ function pinTarget(target: PythonReadinessTarget): PythonReadinessTarget {
   if (typeof target.imageId !== 'string' || !SHA256_HEX_REGEX.test(target.imageId)) return invalid();
   if (typeof target.platform !== 'string' || !PLATFORM_RE.test(target.platform)) return invalid();
   if (typeof target.user !== 'string' || !USER_RE.test(target.user)) return invalid();
-  if (!positive(target.limits?.maxMemoryBytes) || !positive(target.limits.maxCpuCores) || !positive(target.limits.maxPids) || target.limits.maxPids < 1) return invalid();
+  if (
+    !Number.isSafeInteger(target.limits?.maxMemoryBytes) ||
+    target.limits.maxMemoryBytes < 1 ||
+    !positive(target.limits.maxCpuCores) ||
+    !Number.isSafeInteger(target.limits.maxPids) ||
+    target.limits.maxPids < 1
+  )
+    return invalid();
   return Object.freeze({ ...target, limits: Object.freeze({ ...target.limits }) });
 }
 
@@ -257,6 +264,7 @@ export function createPythonReadinessObserver(options: { readonly spawn: Structu
     if (signal?.aborted) return unavailable('observation-cancelled');
     if (!(await settlePending())) return unavailable('observation-cleanup-unconfirmed', 'unconfirmed');
     if (signal?.aborted) return unavailable('observation-cancelled');
+    if (pending.size > 0) return unavailable('observation-cleanup-unconfirmed', 'unconfirmed');
     const name = `${NAME_PREFIX}${randomBytes(16).toString('hex')}`;
     const spawnOptions: StructuredSpawnOptions = signal === undefined ? { ...PYTHON_READINESS_OPTIONS } : { ...PYTHON_READINESS_OPTIONS, signal };
     let result: StructuredSpawnResult;

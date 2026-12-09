@@ -134,18 +134,24 @@ export async function collectCurrentC11(
       prerequisiteGaps.push({ scenario, reason: 'collection-unavailable' });
     }
   }
-  const pythonPackage = await collectPackageControls(packageControl, {
-    image,
-    env,
-    root,
-    separated,
-    nonce,
-    limits: initial.profile.limits,
-    dependencies,
-    transport,
-    // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
-    bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest } }),
-  });
+  let pythonPackage: Awaited<ReturnType<typeof collectPackageControls>>;
+  try {
+    pythonPackage = await collectPackageControls(packageControl, {
+      image,
+      env,
+      root,
+      separated,
+      nonce,
+      limits: initial.profile.limits,
+      dependencies,
+      transport,
+      // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
+      bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest } }),
+    });
+  } catch {
+    // Optional preparation cannot discard completed separation, prerequisites or owner records.
+    pythonPackage = { schema: 'uc03-c11-python-package/1', controls: [], gaps: ['package-preparation-unavailable'] };
+  }
   const imageFact = prerequisites.find(fact => fact.scenario === 'missing-image');
   return {
     schema: 'uc03-c11-witness/1',
@@ -168,7 +174,7 @@ export async function collectCurrentC11(
         imageId: separationAssembly.checkPrerequisite.binding.imageId,
         platform: separationAssembly.checkPrerequisite.binding.platform,
         user: separationAssembly.checkPrerequisite.binding.user,
-        limits: { maxMemoryBytes: initial.profile.limits.maxMemoryBytes, maxCpuCores: initial.profile.limits.maxCpuCores, maxPids: initial.profile.limits.maxPids },
+        limits: { maxMemoryBytes: initial.profile.limits.memoryBytes, maxCpuCores: initial.profile.limits.cpus, maxPids: initial.profile.limits.processes },
       },
       separation: { decisions: separationDecisions, observationOperations: separationObservations },
     },
@@ -198,16 +204,10 @@ async function collectPackageControls(
 ): Promise<Omit<C11PythonPackageWitness, 'separation' | 'binding' | 'target'>> {
   if (packageControl === undefined) return { schema: 'uc03-c11-python-package/1', controls: [], gaps: ['matched-images-unpinned'] };
   const { absentImage } = packageControl;
-  if (!/^sha256:[a-f0-9]{64}$/u.test(absentImage.imageId) || absentImage.imageId === (input.image as { imageId?: unknown }).imageId) throw new Error('C11_PACKAGE_IMAGE_INVALID');
   // Same policy, probe content, check and limits as the separation profile. The absent control's catalog is
   // prepared fresh with its own task/repository identity before any binding, so the controls never share a task.
   const present = input.separated;
   const absent = join(input.root, 'python-absent-profile.json');
-  const separatedRaw = JSON.parse(readFileSync(present, 'utf8')) as Record<string, unknown>;
-  const separatedCatalog = separatedRaw.catalog;
-  if (typeof separatedCatalog !== 'object' || separatedCatalog === null) throw new Error('C11_CATALOG_PROFILE_REQUIRED');
-  const absentCatalog = await prepareC11ControlFixtures(join(input.root, 'fixtures-absent-control'), input.nonce, input.limits, 'absent-control');
-  writeFileSync(absent, JSON.stringify({ ...separatedRaw, catalog: { ...separatedCatalog, path: absentCatalog }, image: { ...input.image, ...absentImage } }), { flag: 'wx', mode: 0o600 });
   const controls: C11PythonPackageFact[] = [];
   const gaps: string[] = [];
   for (const [control, profile] of [
@@ -215,6 +215,14 @@ async function collectPackageControls(
     ['absent-control', absent],
   ] as const) {
     try {
+      if (control === 'absent-control') {
+        if (!/^sha256:[a-f0-9]{64}$/u.test(absentImage.imageId) || absentImage.imageId === (input.image as { imageId?: unknown }).imageId) throw new Error('C11_PACKAGE_IMAGE_INVALID');
+        const separatedRaw = JSON.parse(readFileSync(present, 'utf8')) as Record<string, unknown>;
+        const separatedCatalog = separatedRaw.catalog;
+        if (typeof separatedCatalog !== 'object' || separatedCatalog === null) throw new Error('C11_CATALOG_PROFILE_REQUIRED');
+        const absentCatalog = await prepareC11ControlFixtures(join(input.root, 'fixtures-absent-control'), input.nonce, input.limits, 'absent-control');
+        writeFileSync(absent, JSON.stringify({ ...separatedRaw, catalog: { ...separatedCatalog, path: absentCatalog }, image: { ...input.image, ...absentImage } }), { flag: 'wx', mode: 0o600 });
+      }
       controls.push(
         await collectC11PythonPackage({
           dependencies: { ...input.dependencies, env: { ...input.env, UC03_REAL_TIER_PROFILE: profile }, stateRoot: join(input.root, control) },

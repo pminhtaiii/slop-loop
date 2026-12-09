@@ -73,7 +73,23 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
     return false;
   const tasks = witness.separation.tasks;
   const decisions = value.separation.decisions;
-  if (tasks.length !== 2 || decisions.length < 2 || decisions.length > 3 || !count(value.separation.observationOperations)) return false;
+  const commands = witness.separation.commands;
+  if (tasks.length !== 2 || decisions.length !== 3 || !Array.isArray(commands) || commands.length !== 3 || !count(value.separation.observationOperations)) return false;
+  for (const [index, d] of decisions.entries()) {
+    const task = tasks[index === 1 ? 1 : 0],
+      command = commands[index];
+    if (
+      !record(task) ||
+      !record(command) ||
+      !record(d) ||
+      d.taskId !== task.taskId ||
+      command.taskId !== d.taskId ||
+      d.checkId !== (index === 0 ? 'c11-seed' : 'c11-observe') ||
+      command.checkId !== d.checkId ||
+      d.observed !== index < 2
+    )
+      return false;
+  }
   if (!decisions.every(d => record(d) && tasks.some(t => record(t) && t.taskId === d.taskId) && ['c11-seed', 'c11-observe'].includes(String(d.checkId)) && decision(d, binding, d.taskId, d.checkId)))
     return false;
   if (!tasks.every(t => record(t) && decisions.some(d => d.taskId === t.taskId))) return false;
@@ -107,7 +123,8 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
       fact.providerCalls !== 0 ||
       fact.observationCleanup !== 0 ||
       fact.cleanup !== 'released' ||
-      !same(fact.gaps, [])
+      !Array.isArray(fact.gaps) ||
+      fact.gaps.length !== 0
     )
       return false;
     if (
@@ -161,7 +178,7 @@ function validJournalCommand(journal: Record<string, unknown>, attemptId: string
 }
 
 /** Validate complete factual records independently of whether all C11 obligations are delivered. */
-export function validateC11WitnessFacts(value: unknown): value is C11Witness {
+export function validateC11BaseWitnessFacts(value: unknown): value is Omit<C11Witness, 'pythonPackage'> {
   if (!record(value) || value.schema !== 'uc03-c11-witness/1' || !id(value.campaignId) || !id(value.profileCampaignId) || !id(value.runId) || !record(value.binding)) return false;
   const binding = value.binding;
   if (
@@ -247,13 +264,19 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
     const j = value.journals[index === 1 ? 1 : 0];
     if (!record(j) || !record(j.journal) || !validJournalCommand(j.journal, command.attemptId)) return false;
   }
+  return true;
+}
+
+/** Full factual validation keeps incomplete optional package evidence separate from the base witness. */
+export function validateC11WitnessFacts(value: unknown): value is C11Witness {
+  if (!validateC11BaseWitnessFacts(value) || !record(value)) return false;
   return value.pythonPackage === undefined || validateC11PythonPackageFacts(value.pythonPackage, value);
 }
 
 /** At this stage only three supplied obligations can acquire current external evidence. */
 export function c11Observations(witness: C11Witness): readonly SecurityObservation[] {
-  const { pythonPackage, ...baseWitness } = witness;
-  const valid = validateC11WitnessFacts(baseWitness);
+  const { pythonPackage } = witness;
+  const valid = validateC11BaseWitnessFacts(witness);
   const external = witness.separation.transport === 'external' && witness.prerequisites.every(f => f.transport === 'external');
   const separationViolation =
     witness.separation.secondContainsFirstIdentity ||
