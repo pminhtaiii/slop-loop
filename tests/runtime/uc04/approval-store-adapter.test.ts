@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ApprovalRequestRecord, DecisionEvent, DeveloperDirection, HumanResolution } from '../../../src/contracts/approvals/contracts.ts';
-import { computeActionDigest } from '../../../src/contracts/foundation/uc03.ts';
+import { computeActionDigest, computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '../../../src/runtime/real-tier-approval-control.ts';
 import { ApprovalServiceError, createApprovalService } from '../../../src/approvals/service.ts';
 import type { ApprovalStore } from '../../../src/approvals/service.ts';
 import { UC04_SCHEMA_VERSION, type TaskState } from '../../../src/persistence/contracts.ts';
@@ -910,4 +911,113 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  for (const cancellationState of ['cancelled', 'completed'] as const) {
+    await t.test(`ApprovalService reject and end accept ${cancellationState} claim-only operationId entries via createQuiescentApprovalActivity`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'uc05-claim-only-cancel-'));
+      try {
+        const durable = new DurableStore(dir);
+        await durable.init();
+        const port = new DurableStatePortV02({
+          store: durable,
+          taskId: interopTaskId,
+          initialControl: {
+            controlVersion: 1,
+            epoch: 1,
+            mode: 'runnable',
+            activeAuthorityRef: {
+              policyId: DEFAULT_POLICY_PROFILE.policyIdentity.policyId,
+              policyVersion: DEFAULT_POLICY_PROFILE.policyIdentity.policyVersion,
+              configId: DEFAULT_POLICY_PROFILE.policyIdentity.configId,
+              configVersion: DEFAULT_POLICY_PROFILE.policyIdentity.configVersion,
+              issuerKeyRef: 'issuer-1',
+              decisionAuthorityGeneration: 1,
+            },
+          },
+        });
+        await port.transition(createTestAdmissionTaskStateV02(contextFor(interopTaskId, 'repo-1', 'workspace-1')), 0);
+        const approvals = new DurableApprovalStore({ storageDir: dir, durableStore: durable, provenance: 'real' });
+        const tracker = createRealTierInFlightTracker();
+        let activeClaimId: string | null = null;
+        const activity = createQuiescentApprovalActivity(
+          interopTaskId,
+          'workspace-1',
+          {
+            getJournalSnapshot: () => {
+              const snap = port.getJournalSnapshot(interopTaskId) as unknown as Record<string, unknown>;
+              return {
+                ...snap,
+                activeClaimId,
+                claims: activeClaimId ? [{ claimId: activeClaimId, status: 'claimed', attemptId: null }] : [],
+              };
+            },
+          },
+          {
+            getWorkspace: () => ({
+              taskId: interopTaskId,
+              workspaceId: 'workspace-1',
+              containerImageDigest: computeCanonicalSha256({ image: 'test' }),
+              repoVolumeId: 'vol-repo-1',
+              scratchVolumeId: 'vol-scratch-1',
+              expectedRepoState: computeCanonicalSha256({ repo: 'empty' }),
+            }),
+            hasActiveReaderLease: () => false,
+            hasActiveWriterLease: () => activeClaimId !== null,
+          },
+          tracker,
+        );
+        const service = createApprovalService({
+          taskId: interopTaskId,
+          profile: DEFAULT_POLICY_PROFILE,
+          store: approvals as unknown as ApprovalStore,
+          provenance: 'real',
+          context: {
+            loadForAction: async () => contextOf('repo-1', 'workspace-1'),
+            loadForDecision: async () => contextOf('repo-1', 'workspace-1'),
+            loadForTask: async () => ({
+              taskId: interopTaskId,
+              repositoryId: 'repo-1',
+              workspaceId: 'workspace-1',
+              runId: 'run-interop',
+              safeScopeRef: 'continuation-interop',
+              policyIdentity: DEFAULT_POLICY_PROFILE.policyIdentity,
+            }),
+          },
+          activity,
+          operator: { identity: { actorId: 'operator-1', channelRef: 'host-1', provenance: 'real' } },
+          now: () => '2026-12-08T00:00:00Z',
+        });
+
+        const pending = await service.requestDecision(bindingOf());
+        const view = await service.show(interopTaskId, pending.decisionId);
+        activeClaimId = 'claim-pre-attempt-1';
+        tracker.registerCancellable({ taskId: interopTaskId, claimId: activeClaimId, operationId: activeClaimId, releasesWorkspaceLease: true, cancel: () => cancellationState });
+
+        const rejected = await service.decide({
+          taskId: interopTaskId,
+          decisionId: pending.decisionId,
+          taskVersion: view.control.version,
+          requestVersion: view.presentation.requestVersion,
+          presentationDigest: view.presentation.presentationDigest,
+          decision: 'reject',
+          responseKey: 'reject-claim-only',
+        });
+        assert.ok(rejected.outcome === 'ok' || rejected.outcome === 'paused');
+        assert.equal((await service.list(interopTaskId)).control.mode, 'rejected');
+        assert.equal(tracker.recordsFor(interopTaskId)[0]?.operationId, 'claim-pre-attempt-1');
+        assert.equal(tracker.recordsFor(interopTaskId)[0]?.state, cancellationState);
+
+        activeClaimId = 'claim-pre-attempt-2';
+        tracker.registerCancellable({ taskId: interopTaskId, claimId: activeClaimId, operationId: activeClaimId, releasesWorkspaceLease: true, cancel: () => cancellationState });
+        const afterReject = (await service.list(interopTaskId)).control;
+        const ended = await service.control({ taskId: interopTaskId, taskVersion: afterReject.version, direction: 'end', responseKey: 'end-claim-only' });
+        assert.ok(ended.outcome === 'ok' || ended.outcome === 'paused');
+        assert.equal((await service.list(interopTaskId)).control.mode, 'ended');
+        assert.equal(tracker.recordsFor(interopTaskId)[0]?.operationId, 'claim-pre-attempt-2');
+        assert.equal(tracker.recordsFor(interopTaskId)[0]?.state, cancellationState);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });

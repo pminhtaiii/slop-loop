@@ -66,6 +66,8 @@ export interface SettlementBindingV02 {
 }
 
 export interface StoredClaimV02 {
+  /** Private issuer process identity; a retained patch receipt cannot grant a fresh process launch authority. */
+  readonly patchClaimIncarnation?: string | undefined;
   readonly receipt: ClaimReceiptV02;
   readonly context: AdmissionContextV02;
   readonly taskSnapshot: TaskState;

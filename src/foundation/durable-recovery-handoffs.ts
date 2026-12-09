@@ -69,7 +69,19 @@ export function createDurableAttemptStartRecoveryHandoff(statePort: Pick<Durable
   };
 }
 
-export type DurablePatchRecoveryStatePort = Pick<DurableStatePortV02, 'loadTask' | 'getJournalSnapshot' | 'readClaimState' | 'readRecoveryEvidence' | 'setTaskControl' | 'fenceAttemptRecipient'>;
+export type DurablePatchRecoveryStatePort = Pick<
+  DurableStatePortV02,
+  | 'loadTask'
+  | 'getJournalSnapshot'
+  | 'readClaimState'
+  | 'readRecoveryEvidence'
+  | 'setTaskControl'
+  | 'fenceAttemptRecipient'
+  | 'recordPatchRecoveryIntent'
+  | 'readPatchRecoveryIntent'
+  | 'recordOutcome'
+  | 'publishRecoveryEvidence'
+>;
 
 /**
  * Prepares trusted UC-04 patch recovery facts for C19 restart reconciliation.
@@ -78,6 +90,70 @@ export type DurablePatchRecoveryStatePort = Pick<DurableStatePortV02, 'loadTask'
  */
 export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecoveryStatePort): PatchRecoveryHandoffV02 {
   return {
+    recordIntent: (outcome, expectedRevision) => statePort.recordPatchRecoveryIntent(outcome, expectedRevision),
+    readIntent: attemptId => statePort.readPatchRecoveryIntent(attemptId),
+    async restoreIntent(intent, measuredRevision, fencingGeneration) {
+      const current = await statePort.readPatchRecoveryIntent(intent.attempt.attemptId);
+      if (
+        !current ||
+        computeCanonicalSha256(current) !== computeCanonicalSha256(intent) ||
+        !Number.isSafeInteger(fencingGeneration) ||
+        fencingGeneration <= intent.attempt.executorIdentity.fencingGeneration
+      ) {
+        throw new Error('PATCH_RECOVERY_INTENT_OR_FENCE_INVALID');
+      }
+      let producerStopped = false;
+      try {
+        process.kill(intent.producerPid, 0);
+      } catch (error) {
+        producerStopped = (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+      if (!producerStopped) throw new Error('PATCH_RECOVERY_PRODUCER_STILL_LIVE');
+      const claimState = await statePort.readClaimState(intent.claim.claimId);
+      if (!claimState || !['attempting', 'dispatched', 'uncertain'].includes(claimState.status)) throw new Error('PATCH_RECOVERY_CLAIM_NOT_OPEN');
+      // Recording the original uncertain receipt preserves all reservations even without a complete post-image.
+      const recorded = await statePort.recordOutcome(intent.outcome);
+      if (recorded.receiptId !== intent.outcome.receiptId || (recorded.outcome !== 'uncertain' && recorded.outcome !== 'already-recorded')) throw new Error('PATCH_RECOVERY_OUTCOME_UNAVAILABLE');
+      const snap = journalSnapshotV02(statePort.getJournalSnapshot(intent.admission.taskId));
+      if (!snap || ((snap.mode === 'runnable' || !snap.holdRef) && !(await statePort.setTaskControl(intent.admission.taskId, 'paused', pauseRef(intent.claim.claimId))))) {
+        throw new Error('PATCH_RECOVERY_PAUSE_FAILED');
+      }
+      if (!(await statePort.fenceAttemptRecipient(intent.claim.claimId, intent.attempt.executorIdentity))) throw new Error('PATCH_RECOVERY_FENCE_FAILED');
+      if (intent.expectedRevision === intent.admission.canonicalRevision) {
+        throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: An unchanged post-image cannot prove the interrupted effect ran');
+      }
+      const priorEvidence = await statePort.readRecoveryEvidence(intent.admission.taskId, intent.outcome.receiptId);
+      if (measuredRevision !== intent.expectedRevision) {
+        if (priorEvidence && priorEvidence.observedRevisionDigest !== measuredRevision) {
+          throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: Workspace drifted after recorded recovery evidence');
+        }
+        return;
+      }
+      const task = await statePort.loadTask(intent.admission.taskId);
+      if (!task) throw new Error('PATCH_RECOVERY_ACCOUNTING_UNAVAILABLE');
+      const accountingEvidenceRefs = [
+        { reference: `patch-accounting-${intent.attempt.attemptId}`, digest: computeCanonicalSha256({ reservationRefs: intent.claim.reservationRefs, ledgers: task.budgetLedgers }) },
+      ];
+      const invalidatedEvidence: readonly never[] = [];
+      const effectDigest = computeCanonicalSha256({
+        schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+        predecessorReceiptId: intent.outcome.receiptId,
+        effectConfirmation: true,
+        observedRevisionDigest: measuredRevision,
+        invalidatedEvidence,
+        accountingEvidenceRefs,
+      });
+      if (
+        !(await statePort.publishRecoveryEvidence(intent.admission.taskId, {
+          predecessorReceiptId: intent.outcome.receiptId,
+          effectEvidenceRef: { reference: `patch-effect-${intent.attempt.attemptId}`, digest: effectDigest },
+          accountingEvidenceRefs,
+          observedRevisionDigest: measuredRevision,
+          invalidatedEvidence,
+        }))
+      )
+        throw new Error('PATCH_RECOVERY_EVIDENCE_UNAVAILABLE');
+    },
     async prepare(request: PatchRecoveryRequestV02): Promise<PatchRecoveryPreparationV02> {
       const { admission, claim, attempt, outcome } = request;
       if (admission.subjectKind !== 'repository-action') {
@@ -171,14 +247,18 @@ export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecover
           trustedEvidenceRefs: [...outcome.evidenceRefs],
           trustedAccountingIdentityDigest: accountingIdentityDigest,
         };
-        return { receipt, validationContext };
+        return { receipt, validationContext, ...(outcome.repositoryOperation === 'apply-patch' ? { observedRevisionDigest: outcome.observedResultRevisionDigest } : {}) };
       }
       if (outcome.outcome !== 'uncertain') {
         throw new Error(`PATCH_RECOVERY_UNSUPPORTED_OUTCOME: Unsupported open outcome '${String(outcome.outcome)}'`);
       }
 
       const evidence = await statePort.readRecoveryEvidence(admission.taskId, outcome.receiptId);
-      if (!evidence) {
+      const intent = await statePort.readPatchRecoveryIntent(attempt.attemptId);
+      if (intent?.expectedRevision === admission.canonicalRevision && evidence?.effectEvidenceRef.reference === `patch-effect-${attempt.attemptId}`) {
+        throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: An unchanged post-image cannot prove the interrupted effect ran');
+      }
+      if (!evidence || (outcome.repositoryOperation === 'apply-patch' && !/^sha256:[a-f0-9]{64}$/u.test(evidence.observedRevisionDigest ?? ''))) {
         throw new Error('PATCH_RECOVERY_EVIDENCE_MISSING: No trusted UC-04 recovery evidence for uncertain patch attempt');
       }
       let fence = claimState.fence;
@@ -234,7 +314,7 @@ export function createDurablePatchRecoveryHandoff(statePort: DurablePatchRecover
           proofRef: fence.proofRef,
         },
       };
-      return { receipt, validationContext };
+      return { receipt, validationContext, ...(outcome.repositoryOperation === 'apply-patch' ? { observedRevisionDigest: evidence.observedRevisionDigest } : {}) };
     },
   };
 }
