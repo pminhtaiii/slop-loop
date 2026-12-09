@@ -197,10 +197,12 @@ test('next-run prepares the pinned checkout and T031 profile then launches the r
       ['checkout', '--detach', 'a'.repeat(40)],
       ['install', '--frozen-lockfile', '--offline'],
       ['run', 'build'],
-      ['dist/tests/runtime/integration/uc03-security-real-run.js', '--prepare-fixtures', join(runRoot, 'fixtures')],
+      ['dist/tests/runtime/integration/uc03-security-real-run.js', '--prepare-fixtures', join(runRoot, 'fixtures'), '--prepared-profile', config.baseProfile],
       [calls[6].args[0], 'start', join(runRoot, 'relay-config.json')],
     ],
   );
+  // Preparation reads the explicit trusted base profile; the private run profile does not exist yet.
+  assert.equal(calls[5].options.env.PROVIDER_API_KEY, undefined);
   assert.match(calls[6].args[0], /campaign-relay\.mjs$/u);
   assert.equal(calls[6].options.env.UC03_REAL_TIER_PROFILE, join(runRoot, 'profile.json'));
   assert.equal(calls[6].options.env.PROVIDER_API_KEY, undefined);
@@ -270,4 +272,20 @@ test('summarize CLI checks retained campaign evidence, scans with the run profil
   const repeated = invoke();
   assert.equal(repeated.status, 2);
   assert.match(repeated.stderr, /retained-run-exists/u);
+});
+
+test('next-run hands fixture preparation the explicit base profile before the private run profile exists', async t => {
+  const { config } = fixture(t);
+  writeFileSync(config.credentialFiles.PROVIDER_API_KEY, 'fake-only');
+  const seen = [];
+  await nextRun(config, 'abcdef0', 'bounded', {
+    execute: (command, args, options) => {
+      if (args.includes('--prepare-fixtures')) {
+        const profile = args[args.indexOf('--prepared-profile') + 1];
+        seen.push({ profile, base: existsSync(profile), runProfile: existsSync(join(config.runsRoot, 'bounded', 'profile.json')), envProfile: options.env.UC03_REAL_TIER_PROFILE });
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.deepEqual(seen, [{ profile: config.baseProfile, base: true, runProfile: false, envProfile: join(config.runsRoot, 'bounded', 'profile.json') }]);
 });

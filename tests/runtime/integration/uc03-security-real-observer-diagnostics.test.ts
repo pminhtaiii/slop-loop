@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { observeSecurityRoute } from './uc03-security-real-observer.ts';
+import { StructuredCommandExecutor } from '../../../src/foundation/docker-command-executor.ts';
 
 type Execute = RealTierAssembly['executor']['execute'];
 type Params = Parameters<Execute>[0];
@@ -24,7 +25,7 @@ const params = { workspaceId: 'controlled-workspace' } as Params;
 
 for (const phase of ['executor', 'post-return-observation'] as const)
   test(`recognized native command codes omit private suffixes at ${phase}`, async () => {
-    for (const reasonCode of ['VIEW_MATERIALIZATION_FAILED', 'AUTHENTICATION_FAILED', 'CANONICAL_REVISION_CHANGED']) {
+    for (const reasonCode of ['VIEW_MATERIALIZATION_FAILED', 'AUTHENTICATION_FAILED', 'CANONICAL_REVISION_CHANGED', 'RESOURCE_LIMIT_EXCEEDS_PROFILE_CEILING']) {
       const privateSuffix = 'synthetic-private-token /private/key https://private.invalid payload';
       const failure = new Error(`${reasonCode}: ${privateSuffix}`);
       let calls = 0;
@@ -51,7 +52,13 @@ for (const phase of ['executor', 'post-return-observation'] as const)
   });
 
 test('native command code near matches keep the unknown legacy shape', async () => {
-  for (const message of ['PRIVATE_CUSTOM_CODE: sensitive', 'VIEW_MATERIALIZATION_FAILED_EXTRA: sensitive', ' VIEW_MATERIALIZATION_FAILED: sensitive', 'VIEW_MATERIALIZATION_FAILED sensitive']) {
+  for (const message of [
+    'PRIVATE_CUSTOM_CODE: sensitive',
+    'VIEW_MATERIALIZATION_FAILED_EXTRA: sensitive',
+    ' VIEW_MATERIALIZATION_FAILED: sensitive',
+    'VIEW_MATERIALIZATION_FAILED sensitive',
+    'RESOURCE_LIMIT_EXCEEDS_PROFILE_CEILING_EXTRA: sensitive',
+  ]) {
     const failure = new Error(message);
     const { assembly, observer } = controlled(async () => {
       throw failure;
@@ -60,6 +67,58 @@ test('native command code near matches keep the unknown legacy shape', async () 
       await assert.rejects(assembly.executor.execute(params), error => error === failure);
       assert.deepEqual(observer.commands[0]?.failure, { stage: 'executor', executorReturned: false, errorClass: 'native-error' });
       assert.equal(JSON.stringify(observer.commands).includes(message), false);
+    } finally {
+      observer.restore();
+    }
+  }
+});
+
+test('public executor ceiling refusals retain their fixed code before controller dispatch', async () => {
+  for (const dimension of ['timeoutMs', 'maxOutputBytes'] as const) {
+    let controllerCalls = 0;
+    const controller = {
+      executeContainer: async () => {
+        controllerCalls++;
+        throw new Error('UNEXPECTED_CONTROLLER_CALL');
+      },
+    } as unknown as RealTierAssembly['controller'];
+    const revision = `sha256:${'c'.repeat(64)}`;
+    const manager = {
+      getController: () => controller,
+      getActiveCommandView: () => ({ mountedReadOnly: true, canonicalRevisionDigest: revision }),
+      getCanonicalRevision: () => revision,
+      getWorkspace: () => ({ containerImageDigest: `sha256:${'a'.repeat(64)}` }),
+    } as unknown as ConstructorParameters<typeof StructuredCommandExecutor>[0]['manager'];
+    const limits = { timeoutMs: 15_000, maxOutputBytes: 65_536, maxMemoryBytes: 1_073_741_824, maxCpuCores: 1, maxPids: 128 };
+    const executor = new StructuredCommandExecutor({
+      manager,
+      controller,
+      profile: {
+        profileId: 'diagnostic-ceiling-control',
+        image: 'python:3.12-slim',
+        imageDigest: `sha256:${'a'.repeat(64)}`,
+        user: '10001:10001',
+        network: 'none',
+        readOnlyRootFilesystem: true,
+        mounts: [],
+        limits,
+      },
+    });
+    const { assembly, observer } = controlled(input => executor.execute(input));
+    try {
+      await assert.rejects(
+        assembly.executor.execute({
+          workspaceId: 'controlled-workspace',
+          executable: 'pytest',
+          argv: ['-q', 'tests/test_security.py'],
+          workingDirectory: '/workspace/repo',
+          limits: { ...limits, [dimension]: dimension === 'timeoutMs' ? 30_000 : 1_048_576 },
+        }),
+        /RESOURCE_LIMIT_EXCEEDS_PROFILE_CEILING:/,
+      );
+      assert.equal(controllerCalls, 0);
+      assert.deepEqual(observer.commands[0]?.failure, { stage: 'executor', executorReturned: false, errorClass: 'native-error', reasonCode: 'RESOURCE_LIMIT_EXCEEDS_PROFILE_CEILING' });
+      assert.equal(observer.commands[0]?.completed, false);
     } finally {
       observer.restore();
     }

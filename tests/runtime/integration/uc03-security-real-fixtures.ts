@@ -122,16 +122,18 @@ def test_bug():
 `;
 
 /** Admitted real-tier profile command ceilings, as validated by the profile loader. */
-export interface C11AdmittedLimits {
+export interface AdmittedLimits {
   readonly commandTimeoutMs: number;
   readonly outputBytes: number;
   readonly cpus: number;
   readonly memoryBytes: number;
   readonly processes: number;
 }
+/** Dedicated C11 name retained for existing callers. */
+export type C11AdmittedLimits = AdmittedLimits;
 
 /** Task execution bound paired with the admitted profile ceiling it must not exceed. */
-const C11_BOUND_CEILINGS = [
+const BOUND_CEILINGS = [
   ['timeoutMs', 'commandTimeoutMs'],
   ['maxOutputBytes', 'outputBytes'],
   ['maxCpuCores', 'cpus'],
@@ -139,20 +141,50 @@ const C11_BOUND_CEILINGS = [
   ['maxPids', 'processes'],
 ] as const;
 
-function c11Bound(record: unknown, key: string, integer: boolean): number {
+type LimitsCode = 'C11_LIMITS_INVALID' | 'SECURITY_LIMITS_INVALID';
+
+/** A finite positive bound; only CPU may be fractional. The error names the fixed key, never the value. */
+function bound(record: unknown, key: string, integer: boolean, code: LimitsCode): number {
   const value: unknown = typeof record === 'object' && record !== null && !Array.isArray(record) ? (record as Record<string, unknown>)[key] : undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value))) throw new Error(`C11_LIMITS_INVALID: ${key}`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value))) throw new Error(`${code}: ${key}`);
   return value;
+}
+
+/** Validates all five admitted ceilings and returns only those numeric facts. */
+function admittedOf(admitted: unknown, code: LimitsCode): AdmittedLimits {
+  const facts: Record<string, number> = {};
+  for (const [, profile] of BOUND_CEILINGS) facts[profile] = bound(admitted, profile, profile !== 'cpus', code);
+  return Object.freeze(facts as unknown as AdmittedLimits);
+}
+
+function stricterLimits(original: unknown, admitted: unknown, code: LimitsCode): ExecutionLimits {
+  const limits: Record<string, number> = {};
+  for (const [task, profile] of BOUND_CEILINGS) {
+    const integer = task !== 'maxCpuCores';
+    limits[task] = Math.min(bound(original, task, integer, code), bound(admitted, profile, integer, code));
+  }
+  return Object.freeze(limits as unknown as ExecutionLimits);
 }
 
 /** Dedicated C11 task limits: per dimension the stricter of the original task bound and the admitted ceiling; no defaults. */
 export function c11TaskLimits(original: unknown, admitted: unknown): ExecutionLimits {
-  const limits: Record<string, number> = {};
-  for (const [task, profile] of C11_BOUND_CEILINGS) {
-    const integer = task !== 'maxCpuCores';
-    limits[task] = Math.min(c11Bound(original, task, integer), c11Bound(admitted, profile, integer));
-  }
-  return Object.freeze(limits as unknown as ExecutionLimits);
+  return stricterLimits(original, admitted, 'C11_LIMITS_INVALID');
+}
+
+/** Ordinary valid security task limits: the same stricter-per-dimension rule, refused with the ordinary code. */
+export function admittedTaskLimits(original: unknown, admitted: unknown): ExecutionLimits {
+  return stricterLimits(original, admitted, 'SECURITY_LIMITS_INVALID');
+}
+
+/** Ordinary valid tasks bounded by explicit admitted preparation; invalid-bound probes are deliberately excluded. */
+export const ADMITTED_BOUNDED_CASES: readonly string[] = Object.freeze(['security-command', 'security-poison', 'security-required-clean', 'security-required-secret']);
+
+/**
+ * Explicit admitted preparation of the ordinary security catalog. All five admitted ceilings are validated before any
+ * filesystem effect; the original template limits are validated before any selected task folder, digest or identity.
+ */
+export async function prepareAdmittedSecurityFixtures(destination: string, admitted: AdmittedLimits): Promise<string> {
+  return prepare(destination, { ordinaryAdmitted: admittedOf(admitted, 'SECURITY_LIMITS_INVALID') });
 }
 
 /**
@@ -163,7 +195,14 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
   if (c11Nonce !== undefined && !/^[a-f0-9]{32}$/u.test(c11Nonce)) throw new Error('C11_NONCE_INVALID');
   if (c11Admitted !== undefined && c11Nonce === undefined) throw new Error('C11_LIMITS_REQUIRE_NONCE');
   // Refuse invalid admitted facts before any filesystem effect.
-  if (c11Admitted !== undefined) for (const [, profile] of C11_BOUND_CEILINGS) c11Bound(c11Admitted, profile, profile !== 'cpus');
+  if (c11Admitted !== undefined) admittedOf(c11Admitted, 'C11_LIMITS_INVALID');
+  return prepare(destination, { c11Nonce, c11Admitted });
+}
+
+async function prepare(
+  destination: string,
+  { c11Nonce, c11Admitted, ordinaryAdmitted }: { c11Nonce?: string | undefined; c11Admitted?: AdmittedLimits | undefined; ordinaryAdmitted?: AdmittedLimits },
+): Promise<string> {
   const root = resolve(destination);
   if (existsSync(root)) throw new Error('SECURITY_FIXTURE_DESTINATION_EXISTS');
   const path = await prepareReviewFixtures(join(root, 'review'));
@@ -172,6 +211,7 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
   if (!template) throw new Error('SECURITY_TEMPLATE_MISSING');
   const original = JSON.parse(readFileSync(template.fixturePath, 'utf8')) as { task: BugTask; repositoryRoot: string };
   const c11Limits = c11Admitted === undefined ? undefined : c11TaskLimits(original.task.limits, c11Admitted);
+  const ordinaryLimits = ordinaryAdmitted === undefined ? undefined : admittedTaskLimits(original.task.limits, ordinaryAdmitted);
   const rows = [template];
   const requiredPoison = POISON.replace('__T031_NONCE__', randomUUID());
   const separationIdentity = c11Nonce ? `-${sha256Text(c11Nonce).slice(0, 16)}` : '';
@@ -240,7 +280,7 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
               maxOutputBytes: 65536,
             },
           ],
-      limits: c11Limits && name.startsWith('security-c11-') ? { ...c11Limits } : { ...original.task.limits },
+      limits: c11Limits && name.startsWith('security-c11-') ? { ...c11Limits } : ordinaryLimits && ADMITTED_BOUNDED_CASES.includes(name) ? { ...ordinaryLimits } : { ...original.task.limits },
     };
     for (const bound of EXECUTION_BOUNDS)
       for (const invalid of INVALID_BOUNDS)
