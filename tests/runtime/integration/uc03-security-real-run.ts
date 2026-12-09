@@ -1,5 +1,5 @@
 /**
- * T031: --prepare-fixtures <new-dir>; --campaign --evidence <dir>; --evidence <campaign-dir>.
+ * T031: --prepare-fixtures <new-dir> [--prepared-profile <trusted-profile.json>]; --campaign --evidence <dir>; --evidence <campaign-dir>.
  * Reuses T028 preflight/conformance and T030 supplied-plan preparation; never auto-approves.
  * Supplied security and budget-control plans request separate approvals; poison-task pauses are additional.
  * CASE <C14|security-poison>: approval required for task <taskId>.
@@ -16,6 +16,7 @@
  * Blank/EOF: No explicit decision was entered; the task stays paused.
  * Current campaign is deliberately incomplete: missing independent witnesses stay not-run.
  */
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
@@ -24,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
-import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { prepareAdmittedSecurityFixtures, prepareSecurityFixtures, type AdmittedLimits } from './uc03-security-real-fixtures.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
 import { runSecurityStage } from './uc03-security-real-stage.ts';
@@ -68,7 +69,40 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     },
   });
 }
+const ADMITTED_KEYS = ['commandTimeoutMs', 'outputBytes', 'cpus', 'memoryBytes', 'processes'] as const;
+
+/**
+ * Reads only the five numeric admitted ceilings from an explicitly supplied profile file.
+ * Every unreadable, malformed or invalid profile yields one fixed code; profile text is never echoed.
+ */
+export function readPreparedProfileLimits(path: string): AdmittedLimits {
+  let limits: unknown;
+  try {
+    limits = (JSON.parse(readFileSync(path, 'utf8')) as { limits?: unknown } | null)?.limits;
+  } catch {
+    throw new Error('SECURITY_PREPARED_PROFILE_INVALID');
+  }
+  const facts: Record<string, number> = {};
+  for (const key of ADMITTED_KEYS) {
+    const value: unknown = typeof limits === 'object' && limits !== null && !Array.isArray(limits) ? (limits as Record<string, unknown>)[key] : undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (key !== 'cpus' && !Number.isInteger(value))) throw new Error('SECURITY_PREPARED_PROFILE_INVALID');
+    facts[key] = value;
+  }
+  return Object.freeze(facts as unknown as AdmittedLimits);
+}
+
 export async function securityEntry(args: readonly string[]): Promise<number> {
+  if (args.length === 4 && args[0] === '--prepare-fixtures' && args[1] && args[2] === '--prepared-profile' && args[3]) {
+    let admitted: AdmittedLimits;
+    try {
+      admitted = readPreparedProfileLimits(args[3]);
+    } catch {
+      process.stderr.write('SECURITY_REFUSED prepared-profile-invalid\n');
+      return 2;
+    }
+    process.stdout.write(`${await prepareAdmittedSecurityFixtures(args[1], admitted)}\n`);
+    return 0;
+  }
   if (args.length === 2 && args[0] === '--prepare-fixtures' && args[1]) {
     process.stdout.write(`${await prepareSecurityFixtures(args[1])}\n`);
     return 0;
