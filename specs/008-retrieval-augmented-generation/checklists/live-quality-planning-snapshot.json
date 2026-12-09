@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "root": "D:\\UIT\\PROJECT\\SE373_PROJECT\\CODING_AGENT\\slop-loop",
+  "branch": "feat/rag-live-quality-acceptance",
+  "head": "6e092a602528f68660202e19b50bff3f1024e09b",
+  "files": [
+    {
+      "path": "docs/adr/0008-read-only-target-repository-questions.md",
+      "sha256": "f057166b1fef3d65f503a90fd3a6205632437c05c8ac76d2b9ba02e29c8aca77"
+    },
+    {
+      "path": "GLOSSARY.md",
+      "sha256": "ee19f2b17da107bcd47b63ef24351bbf8c02f7cead92dee0acfaba7e56b6b8d3"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/spec.md",
+      "sha256": "0e391f09b61ffc5c95681bedf11329b546bb56d1b2fc5b6e22787b4ca5f05c49"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/plan.md",
+      "sha256": "0ad4188979b8a33c3a53253db3b94830cd7df86b5b6eb0ad3d7bbfad0ec009e2"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/research.md",
+      "sha256": "e7666ff357541f2878bc8ac44259df625890ed1edb86e27133ec5711da05fb23"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/data-model.md",
+      "sha256": "7c9ae277d64d1ef637c601b5961d2f832cbedc4949198da0cc261399a8cc25b4"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/quickstart.md",
+      "sha256": "2322f979601d7b96d1394304d2fb86469616ef528cab7b0e90668c1d5a9df148"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/tasks.md",
+      "sha256": "4fa404d43708f725f56706dd9825905d6a8053f57cee07686a76648f32dc0045"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/decisions.md",
+      "sha256": "ff6040c7582ec1cb7c7c70445f12acb2e565d10431f5b8323dae98e619eddab3"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/repository-tools.md",
+      "sha256": "786a1786a4d01dd532b77de35b8d0ec06ef57ea5089892601a6a62698782e29b"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/question-runtime.md",
+      "sha256": "33b6cda0534393711c3950439e3e6cde4a20457ba226b3d2b6cfbc0088dda8da"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/retrieval.md",
+      "sha256": "87890e9b171b409c93b74a00c2e65ba6b64318df0cb92dfeb9ce8e74c928eb1d"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/runtime-integration.md",
+      "sha256": "2de7b1b7f4f8413ccdaad2ff9f5dccf4743b0d4c24443a21be2942285a15dbb2"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/durable-sessions.md",
+      "sha256": "990bc0ba0da2850124c13d4a55f1005deb3c978a386edeac2dee1906d5664997"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/http-api.md",
+      "sha256": "2cdb457d833a4187ed018faaaf77f339dc5aabceca6b2582971e848f768a0069"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/evaluation.md",
+      "sha256": "63d53178174bd2c071b08e541c24e5ef93fe7c6668a2ac46fb58268eb4d49b5d"
+    },
+    {
+      "path": "specs/008-retrieval-augmented-generation/contracts/shared-evaluation.md",
+      "sha256": "b3b6d6a8689cf7498377e0ebca6af51c8c69150f410836899b1e7ea5fc2e2481"
+    }
+  ]
+}

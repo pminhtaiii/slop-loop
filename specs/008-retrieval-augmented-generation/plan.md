@@ -1,6 +1,6 @@
 # Implementation Plan: Evidence-backed repository questions
 
-**Branch**: `feat/rag-runtime-integration` | **Date**: 2026-12-06 amendment (initial plan 2026-11-12) | **Spec**: [spec.md](spec.md)
+**Branch**: `feat/rag-live-quality-acceptance` | **Date**: 2026-12-09 amendment (initial plan 2026-11-12; runtime integration 2026-12-06) | **Spec**: [spec.md](spec.md)
 **Input**: [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md).
 
 ## Summary
@@ -96,3 +96,28 @@ The later 2026-12-07 release in the decision record authorizes paired Draft PR p
 ## UC-02 retrieval integration
 
 Freeze the retrieval contract with existing question contracts. Validate SQLite/extension compatibility on Windows and CI, then integrate a guarded corpus builder, bounded Python/Markdown chunker, persistent index (with contentless FTS5 BM25), 5-lane hybrid ranking (`linear 75:25`), and Stage 2 guarded-span cross-encoder reranking (`Mục 5` defaults: `multilingual-e5-small`, `P1`, `jina-reranker-v2-base-multilingual` `topN=15`, `P3` `exactLaneAlpha=0.5`, `fileDiversityCap=2`, `fileDiversityPenalty=0.65`) through the same Q&A graph. Use the guarded source reader to re-admit ranked spans before model context, then allow the existing bounded investigation loop. Use a trusted coverage receipt for scoped absence. Exercise physical restart and failed publication with a disposable on-disk database, and evaluate the pinned local embedding/reranking candidate independently of scripted answer quality. See [retrieval contract](contracts/retrieval.md), [decisions](contracts/decisions.md), and T019–T026.
+
+## 2026-12-09 G-LIVE and G-QUALITY plan amendment
+
+Branch `feat/rag-live-quality-acceptance` (from `development`) adds `T036`–`T041` over the accepted `T027`–`T035`/`T017`/`T018` base with **zero new npm dependencies** (Node 24 built-in `fetch`, `node:fs`, `node:crypto`, `node:readline/promises`), preserving Mục 5 locked retrieval defaults, `QUESTION_FIXTURE_PROFILES`, the Anthropic provider adapter, and all historical records. No Web UI / Workspace UI work is included.
+
+### Additional Source, Eval, CLI, and Test Paths
+
+```text
+src/runtime/{question-workspace-snapshot,question-provider-gemini,question-rate-limiter}.ts
+src/cli/{question-ask,question-eval}.ts
+eval/questions/{held-out-loader,live-campaign,report-html}.ts
+tests/runtime/unit/question-rate-limiter.test.ts
+tests/runtime/integration/{question-workspace-snapshot,question-provider-gemini,question-live-evaluation,question-live-campaign,question-ask-cli}.test.ts
+specs/008-retrieval-augmented-generation/checklists/live-quality-acceptance.md
+```
+
+Plus additive updates to `src/questions/{budget,budget-ledger-reservations,model-types,model-compiler,model,graph-types,graph}.ts`, `src/runtime/question-host.ts`, `eval/questions/{types,validation,runner-types,runner-admission,runner,grade-types,grade-admission,grade,compare}.ts`, and `specs/008-retrieval-augmented-generation/checklists/implementation-evidence.md`. `eval/questions/shared.ts` and `contracts/shared-evaluation.md` remain untouched (`controlled` shared evaluation stays intact).
+
+### Sequence (`T036`–`T041`)
+
+1. **Snapshot owner (`T036`)**: Implement read-only `TrustedQuestionRepositorySnapshotPort` + `QuestionRepositoryBindingPort` (`question-workspace-snapshot.ts`) over `WorkspaceFilesystemPort` supporting uncommitted add/edit/delete via two-pass `lstat` (`isFile`/`isSymbolicLink`/`size`), `realpath`, and `sha256` stability checks without OS locks, fail-closed `snapshot-unavailable` on concurrent writes, O(1) sealed-lease `checkBindingBounded` attestation avoiding `N`-file traversal exhaustion during `readSnapshotFile`, `inspectBinding()` for explicit `rebind`, and manifest-derived `revisionDigest` for Mục 5 incremental SQLite reuse.
+2. **Gemini Native REST, async 1× `:countTokens`, `"kind"` schema & pacer (`T037`)**: Clarify explicit `"kind"` discriminators in `model-compiler.ts`; make `runModelCompilation` (`budget.ts`, `budget-ledger-reservations.ts`) async-capable so local estimation (`Math.ceil(utf8Bytes / 3)` within `0.85 * maxInputTokensPerCall` optional-context headroom) plus one authoritative async `countRequestExact` (`:countTokens` on the exact Gemini wire body) are both metered on `elapsedMs` inside the ledger; attach `countRequestExact` on `QuestionRequestTokenCounterV1` (`counter.kind: 'exact-provider'`) and forward/digest it in `question-host.ts` (failing closed if omitted at `tier: 'host'` for Gemini); add `question-provider-gemini.ts` (`gemini-3.5-flash-lite` default, `temperature: 0`, JSON mode, thinking off, `0` micros free-tier pricing, `thoughtsTokenCount` folded into `outputTokens`, zero retries) and `question-rate-limiter.ts` (`<= 12 RPM`, `<= 220k TPM`, durable Pacific-Time `<= 480 RPD`, `rateLimitWaitMs` executed outside ledger reservations and propagated via `QuestionInvestigationRun`).
+3. **Live/held-out evaluation & `turnUsage` (`T038`)**: Admit `tier: 'live'` (`live-large`, `2` reps, `runtime.kind === 'live'`, `65,536`-byte live turn text cap, outer live deadline headroom for pacing), off-repo `>= 9` held-out cases via `held-out-loader.ts` + explicit isolation attestation (`heldOutBinding`), verified cumulative `turnUsage` in `runner.ts`/`grade.ts`/`compare.ts` (and `rateLimitWaitMs`), `grade-admission.ts` refusal of `model-assisted` plus mandatory human verdicts for all `tier: 'live'` cases, `2` or `3` live reps in `compare.ts`, and `limits-01/02/03` controlled-only `not-run (budget-exhaustion-controlled-only)`. Verify via injected fetch (zero live API calls).
+4. **Resumable campaign, HTML+JSON reporting & CLI (`T039`, `T040`)**: Build multi-day checkpointed campaign runner (`--smoke` / `--cases` / full 84-run mode, mid-case 429 discard-and-resume, config-mismatch refusal, `controlledLimitsEvidence` summary) + XSS-safe self-contained interactive HTML (normalizing single-line `rationale` for `human-adjudications.json`) & JSON reporter + `check`/`run`/`regrade` CLI (`T039`) and direct interactive `ask` CLI with `inspectBinding()`/`sourceRegistry.replace` `rebind` (`T040`).
+5. **Two-stage live closeout (`T041`)**: Pass all `T036`–`T040` controlled/regression/merger gates first. Then, only after explicit live-API release: (a) run the small representative **G-LIVE smoke-test subset** (`--smoke`) against real Gemini 3.5 Flash Lite to catch protocol/runtime issues before spending RPD quota; (b) execute the full `84`-run resumable G-QUALITY campaign across as many days as 500 RPD permits; (c) complete manual HTML adjudication (`human-adjudications.json`) and `regrade`; (d) record all evidence in `checklists/live-quality-acceptance.md`.
