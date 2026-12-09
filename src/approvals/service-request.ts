@@ -3,7 +3,7 @@ import { computeCanonicalSha256, parseApprovalBinding } from '../contracts/found
 import type { ApprovalRequestRecord, BindingAssessment, DecisionEvent } from '../contracts/approvals/contracts.ts';
 import { validateApprovalRequestRecord, validateSafeResult } from '../contracts/approvals/contracts.ts';
 import { containsProtectedContent } from '../foundation/repository-tools.ts';
-import { ApprovalServiceError } from './service-data.ts';
+import { ApprovalServiceError, fenceApprovalActivity } from './service-data.ts';
 import type { ApprovalService, ApprovalStore, StoreResponse, ServiceRuntime } from './service-data.ts';
 import { plainContextData } from './service-context.ts';
 import { readApprovalJournal, requireJournalEvent } from './history.ts';
@@ -236,7 +236,7 @@ export function createServiceRequest(
         )
           throw new ApprovalServiceError('unavailable');
       }
-      callPort(() => coordinator.fence(paused, false));
+      await fenceApprovalActivity(options, assertActive, coordinator, paused, false, callPort);
       admission.closed = false;
       return projection(record);
     });

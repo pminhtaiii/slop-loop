@@ -7,6 +7,7 @@ import { mirrorRepositoryVolume } from './docker-repository-mirror.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
 import { observeContainer, type ContainerObservation } from './docker-container-observation.ts';
 import type {
+  DockerControllerOptions,
   CanonicalRepositorySnapshot,
   ContainerExecutionOptions,
   ContainerExecutionOutput,
@@ -21,16 +22,7 @@ import { ambientWorkspaceOperation, withWorkspaceOperation } from './docker-work
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
 export type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
 
-export interface DockerControllerOptions {
-  readonly profile: DockerProfile;
-  readonly platform: string;
-  readonly spawn: StructuredSpawn;
-  /**
-   * Trusted host binding from workspace to its canonical repository volume and revision digest.
-   * The lifecycle port keys snapshots by workspaceId only, so this association cannot be derived here.
-   */
-  readonly resolveWorkspace: (workspaceId: string) => { readonly repoVolumeId: string; readonly canonicalRevisionDigest: string } | undefined;
-}
+export type { DockerControllerOptions } from './docker-workspace-types.ts';
 
 const PLATFORM_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
 const VOLUME_OP_OPTIONS: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
@@ -94,7 +86,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     const scope = outer ?? ambientWorkspaceOperation();
     if (scope !== undefined) {
       this.assertScope(workspaceId, scope);
-      return fn(scope);
+      return withWorkspaceOperation(scope, () => fn(scope));
     }
     const lifecycle = this.#lifecycles.get(workspaceId);
     if (!lifecycle) throw new Error(`WORKSPACE_AUTHORITY_REQUIRED: no selected workspace authority is installed for '${workspaceId}'`);
@@ -103,11 +95,19 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** Checks the installed open scope before metadata mutation. */
   assertScope(workspaceId: string, operation: WorkspaceEffectScope | undefined): void {
-    const lifecycle = openScopeLifecycle(operation ?? ambientWorkspaceOperation());
+    const scope = operation ?? ambientWorkspaceOperation();
+    const lifecycle = openScopeLifecycle(scope);
+    if (!lifecycle.transportScopeOpen(scope)) throw new Error('WORKSPACE_LIFECYCLE_HELD');
     if (this.#lifecycles.get(workspaceId) !== lifecycle) throw new Error(`FOREIGN_WORKSPACE_OPERATION: the operation does not govern '${workspaceId}'`);
   }
 
+  /** No ambient scope is lent: the callback can read manager-owned metadata only. */
+  observeApprovalActivity<T>(workspaceId: string, read: () => T): Promise<T | null> {
+    return this.#lifecycles.get(workspaceId)?.observeActivity(read) ?? Promise.resolve(null);
+  }
+
   hasJournalledAnchor(workspaceId: string): Promise<boolean> {
+    this.assertScope(workspaceId, undefined);
     return this.#lifecycles.get(workspaceId)?.hasAnchor() ?? Promise.resolve(false);
   }
 
@@ -167,6 +167,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
   getWorkspaceViewVolumes(workspaceId: string): readonly string[] {
+    this.assertScope(workspaceId, undefined);
     const out: string[] = [];
     const current = this.currentViewVolume.get(workspaceId);
     if (current !== undefined) out.push(current);

@@ -219,6 +219,8 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
             created,
           );
     const inFlightTracker = binding.inFlightTracker ?? options.inFlightTracker;
+    const activity =
+      options.workspaceManager === undefined ? undefined : createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker);
     const approvalService = createApprovalService({
       taskId: binding.taskId,
       profile,
@@ -229,11 +231,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
         loadForTask: id =>
           id === binding.taskId ? loadRejectedApprovalTask(id, taskStatePort, approvalStore, operator, profile.policyIdentity) : Promise.reject(new ApprovalServiceError('unavailable')),
       },
-      ...(options.workspaceManager === undefined
-        ? {}
-        : {
-            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker),
-          }),
+      ...(activity === undefined ? {} : { activity, activityInterval: activity.within }),
       operator: { identity: operator },
     });
     const owners: RealTierBoundOwners = {

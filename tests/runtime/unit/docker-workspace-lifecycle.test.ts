@@ -502,3 +502,58 @@ ingressTest('C02 fresh real repository facades and direct readers without select
   assert.equal(reads, 0);
   assert.deepEqual(durableHashes(w.root), before);
 });
+
+// G3 integrated checks: intentionally deferred locally while selected-store G2 source is mutable.
+ingressTest('G3 live observation lends metadata synchronously without another A begin or effect scope', async w => {
+  await create(w);
+  let opened: (() => void) | undefined;
+  const ready = new Promise<void>(resolve => {
+    opened = resolve;
+  });
+  let release: (() => void) | undefined;
+  const waiting = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let liveScope: WorkspaceEffectScope | undefined;
+  const operation = w.manager.within(BOUND.workspaceId, 'g3-live', undefined, async scope => {
+    liveScope = scope;
+    const lease = await w.manager.acquireReadLease(BOUND.workspaceId, undefined, scope);
+    opened?.();
+    await waiting;
+    await lease.release();
+  });
+  await ready;
+  const before = await revision(w);
+  try {
+    const calls = w.docker.calls.length;
+    await w.manager.observeApprovalActivity(BOUND.workspaceId, facts => {
+      assert.ok(facts?.reader);
+      const currentScope = liveScope;
+      assert.ok(currentScope);
+      assert.throws(() => w.controller.assertScope(BOUND.workspaceId, { ...currentScope }), /WORKSPACE_AUTHORITY_REQUIRED/u);
+      assert.throws(() => w.controller.assertScope('foreign', currentScope), /FOREIGN_WORKSPACE_OPERATION/u);
+      assert.equal(facts.workspace.taskId, BOUND.taskId);
+      assert.throws(() => w.manager.getWorkspace(BOUND.workspaceId), /WORKSPACE_AUTHORITY_REQUIRED/u);
+      assert.throws(() => w.manager.setCanonicalRevision(BOUND.workspaceId, REVISION), /WORKSPACE_AUTHORITY_REQUIRED/u);
+      Object.assign(facts.workspace, { taskId: 'detached' });
+    });
+    assert.deepEqual(await revision(w), before);
+    assert.equal(w.docker.calls.length, calls);
+  } finally {
+    release?.();
+  }
+  await operation;
+  assert.throws(() => w.controller.assertScope(BOUND.workspaceId, liveScope), /STALE_WORKSPACE_OPERATION/u);
+  const idle = await revision(w);
+  await w.manager.observeApprovalActivity(BOUND.workspaceId, facts => {
+    assert.ok(facts);
+    assert.equal(facts.workspace.taskId, BOUND.taskId);
+    assert.equal(facts.reader, false);
+  });
+  const after = await revision(w);
+  assert.equal(after.revision, idle.revision + 2);
+  assert.equal(after.pending, null);
+  w.lifecycle.hold('g3-unknown');
+  await w.manager.observeApprovalActivity(BOUND.workspaceId, facts => assert.equal(facts, null));
+  assert.deepEqual(await revision(w), after);
+});
