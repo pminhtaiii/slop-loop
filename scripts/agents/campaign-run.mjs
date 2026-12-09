@@ -91,7 +91,8 @@ export async function nextRun(config, commit, name, { execute: run = execute } =
   checked(run, 'checkout-failed', 'git', ['checkout', '--detach', commit], options);
   checked(run, 'install-failed', 'pnpm', ['install', '--frozen-lockfile', '--offline'], options);
   checked(run, 'build-failed', 'pnpm', ['run', 'build'], options);
-  checked(run, 'fixtures-failed', process.execPath, [entry, '--prepare-fixtures', join(p.root, 'fixtures')], options);
+  // The private run profile does not exist yet; preparation receives the trusted base profile explicitly.
+  checked(run, 'fixtures-failed', process.execPath, [entry, '--prepare-fixtures', join(p.root, 'fixtures'), '--prepared-profile', config.baseProfile], options);
   profile.campaignId = name;
   profile.stateRoot = join(p.root, 'state');
   profile.artifacts.retainRoot = join(p.root, 'artifacts');
