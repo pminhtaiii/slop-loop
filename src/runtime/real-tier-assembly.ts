@@ -1,4 +1,5 @@
 import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
+import type { WorkspaceProvisioningCapability } from '../foundation/docker-workspace-provisioning.ts';
 /** Effect-free real-tier construction; binding lazily installs workspace authority. */
 import { randomUUID } from 'node:crypto';
 import type { HostProduction } from '../cli/evaluate-host.ts';
@@ -40,6 +41,8 @@ export interface RealTierDependencies {
   readonly env?: RealTierEnvironment | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
+  /** Opaque original operator issuance, never loaded from the task/profile. Missing authority stays closed. */
+  readonly workspaceProvisioning?: WorkspaceProvisioningCapability | undefined;
   /** Overrides the profile's `stateRoot`; tests point it at a temp directory. */
   readonly stateRoot?: string | undefined;
   /** Pinned revision every delivery declares; host.json supplies it (T060). */
@@ -288,7 +291,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
 
   return Object.freeze({
     status: 'assembly-ready',
-    workspaceHost: workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle),
+    workspaceHost: workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
     providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
     profile,
