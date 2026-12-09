@@ -195,7 +195,7 @@ export function createMaterialReplanPort(options: MaterialReplanPortOptions): Ma
       let writing = false;
 
       try {
-        return await state.store.withLockRetry(`uc03v02-${owned.taskId}`, async (): Promise<MaterialReplanResultV02> => {
+        return await store.locked(owned.taskId, async (): Promise<MaterialReplanResultV02> => {
           const prior = await store.readTask(owned.taskId);
           if (!prior) return denied('task-not-found');
 

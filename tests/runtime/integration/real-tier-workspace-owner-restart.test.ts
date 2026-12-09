@@ -263,17 +263,13 @@ if (!process.argv.includes('--workspace-owner-child')) {
   const prepared = await prepareRealTierTask(assembly, JSON.parse(optionsText) as Options);
   if (prepared.status !== 'task-prepared') throw new Error('preparation unavailable');
   if (mode === 'committed-before-reply') {
-    const locked = assembly.owners.store.withLockRetry.bind(assembly.owners.store);
-    assembly.owners.store.withLockRetry = <T>(id: string, operation: () => Promise<T>, options?: Parameters<typeof locked>[2]): Promise<T> =>
-      locked(
-        id,
-        async () => {
-          const result = await operation();
-          if (id === `uc03v02-${prepared.ids.taskId}`) await barrier(mode);
-          return result;
-        },
-        options,
-      );
+    const locked = assembly.owners.store.withLock.bind(assembly.owners.store);
+    assembly.owners.store.withLock = <T>(id: string, operation: () => Promise<T>): Promise<T> =>
+      locked(id, async () => {
+        const result = await operation();
+        if (id === `uc03v02-${prepared.ids.taskId}`) await barrier(mode);
+        return result;
+      });
   }
   try {
     await bindRealTierWorkspace(assembly, prepared.ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), prepared.task.initialRevisionDigest, 1048576);

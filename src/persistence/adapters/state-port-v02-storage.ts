@@ -10,6 +10,7 @@ import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v
 import { validateAdmissionV02, validateAttemptReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type { AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02, TaskState } from '../../contracts/foundation/uc03.ts';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../store.ts';
+import { withStrictTaskLock } from './state-port-v02-task-lock.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES } from './state-port-v02-types.ts';
 import { isRepairPatch } from './state-port-v02-admission.ts';
@@ -91,8 +92,9 @@ export class StatePortStore {
     await atomicWrite(path, JSON.stringify(value, null, 2));
   }
 
+  /** Forwards to the strict adapter-owned task lock; see `withStrictTaskLock` for its contract. */
   locked<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
-    return this.store.withLock(`uc03v02-${taskId}`, operation);
+    return withStrictTaskLock(this.store, taskId, operation);
   }
 
   async readControl(taskId: string, fallback: ControlRecordV02): Promise<ControlRecordV02> {
