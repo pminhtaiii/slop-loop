@@ -50,7 +50,7 @@ const VIEW = {
 } as CommandView;
 
 /** The unchanged public executor prefix under the admitted-profile mapping; the controller double never fakes a result. */
-async function executorPrefix(limits: unknown, check: { executable: string; argv: readonly string[]; workingDirectory: string }, admitted: Admitted = ADMITTED) {
+async function executorPrefix(limits: unknown, check: { executable: string; argv: readonly string[]; workingDirectory?: string | undefined }, admitted: Admitted = ADMITTED) {
   const plans: { limits: ExecutionLimits; argv: readonly string[] }[] = [];
   const controller = {
     getCanonicalSnapshot: async () => ({ entries: [] }),
