@@ -10,12 +10,12 @@ import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
-import { bindRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
 import { requireRealTierWorkspaceOwner } from '../../../src/runtime/real-tier-workspace-owner.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import {
   activateWorkspaceRecipient,
+  beginWorkspaceRecoveryObservation,
   beginWorkspaceOperation,
   endWorkspaceOperation,
   freezeWorkspaceAuthority,
@@ -407,7 +407,7 @@ async function realOwner() {
       },
     });
     await owners.statePort.transition(seedTaskState(prepared.task, ids), 0);
-    assert.equal(await bindRealTierWorkspace(assembly, ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), revision, 1048576), true, 'the composition published the owner');
+    await requireRealTierWorkspaceOwner(assembly, ids, true);
     await requireRealTierWorkspaceOwner(assembly, ids);
     const store = assembly.owners.store;
     const ownerPath = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
@@ -560,4 +560,16 @@ realOwnerTest('a rehashed changed owner image fact refuses existing authority fo
   }
   expectStatus(await endWorkspaceOperation(begun, TERMINAL), 'committed');
   assert.deepEqual(readFileSync(o.ownerPath), origin);
+});
+
+fixtureTest('recovery observation: genuine held recipient measures without ordinary operation authority', async root => {
+  const { store } = await initialized(root);
+  expectStatus(await freezeWorkspaceAuthority(store, BINDING), 'committed');
+  const next = expectStatus(await issueWorkspaceSuccessor(store, BINDING, successorRequest(1)), 'committed');
+  refused(await beginWorkspaceOperation(next.handle, REQUEST), 'not-active');
+  const before = durableHashes(root);
+  refused(await beginWorkspaceRecoveryObservation({ ...next.handle }), 'unauthentic-handle');
+  assert.deepEqual(durableHashes(root), before);
+  const result = await beginWorkspaceRecoveryObservation(next.handle);
+  expectStatus(result, 'committed');
 });

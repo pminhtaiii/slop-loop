@@ -13,6 +13,7 @@ import { DurableApprovalStore } from '../../../src/persistence/adapters/approval
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approval-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { createTestAdmissionTaskStateV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
 
 const actionDigest = `sha256:${'a'.repeat(64)}`;
@@ -20,6 +21,42 @@ const presentationDigest = `sha256:${'b'.repeat(64)}`;
 const repoDigest = `sha256:${'d'.repeat(64)}`;
 const policyRef = { policyId: 'policy-1', policyVersion: '1.0.0', configId: 'config-1', configVersion: '1.0.0' };
 const trustedOperator = { actorId: 'developer-local', channelRef: 'channel-local', provenance: 'real' as const };
+
+test('recovery task lock excludes real approval initialization and standalone history writers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'approval-recovery-lock-'));
+  try {
+    const durable = new DurableStore(dir);
+    await durable.init();
+    const approvals = new DurableApprovalStore({ storageDir: dir, durableStore: durable, provenance: 'real' });
+    const taskId = 'task-lock-initial';
+    const event: DecisionEvent = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      eventId: 'event-lock',
+      taskId,
+      runId: 'run-1',
+      decisionId: 'decision-1',
+      directionId: null,
+      claimId: null,
+      type: 'approval-request-created',
+      outcome: 'pending',
+      policyRef,
+      safeReasonCode: 'approval-requested',
+      timestamp: '2026-10-26T07:00:01.000Z',
+    };
+    await new StatePortStore(durable).locked(taskId, async () => {
+      assert.equal(approvals.loadTaskControl(taskId).safe.outcome, 'unavailable');
+      assert.equal(approvals.appendEvent(taskId, event).ok, false);
+      assert.equal(approvals.appendEvents(taskId, [event]).ok, false);
+      assert.equal(existsSync(join(dir, 'tasks', taskId, 'approvals', 'control.json')), false);
+      assert.deepEqual(approvals.readEvents(taskId).value, []);
+    });
+    assert.equal(approvals.loadTaskControl(taskId).safe.outcome, 'ok');
+    assert.equal(approvals.appendEvent(taskId, event).ok, true);
+    assert.equal(approvals.readEvents(taskId).value?.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
   const tempDir = mkdtempSync(join(tmpdir(), 'uc05-approval-store-test-'));
