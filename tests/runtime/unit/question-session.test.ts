@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { openSession } from '../../../src/questions/session.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
 import type { QuestionBudgetReservation } from '../../../src/questions/budget.ts';
+import { captureQuestionSession, flushQuestionSession } from '../../../src/questions/session-recovery.ts';
 
 const digest = 'sha256:' + 'a'.repeat(64);
 const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest, policyDigest: digest };
@@ -53,6 +54,94 @@ const reply = (request: QuestionSessionRunRequest) => ({
     limitations: [],
   },
   retrieval: null,
+});
+
+test('session question input is independent of the literal search query cap while preserving context admission', async () => {
+  let calls = 0;
+  const created = openSession({
+    sessionId: 'independent-input',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    run: async request => {
+      calls++;
+      return reply(request);
+    },
+  });
+  assert.ok(created.ok);
+  const request = { ...task(), question: 'Explain '.repeat(50), profile: { ...profile, repository: { ...profile.repository, maxQueryBytes: 256 } } };
+  const first = await created.value.startTask(request, control());
+  assert.equal(first.status, 'completed');
+  assert.equal(calls, 1);
+  if (first.status !== 'completed') return;
+  const next = await created.value.continueTask({ taskId: 'task', turnId: first.turnId, question: 'Clarify '.repeat(45) }, control());
+  assert.equal(next.status, 'completed');
+  assert.equal(calls, 2);
+  assert.deepEqual(await created.value.startTask({ ...request, taskId: 'oversized', question: 'a'.repeat(65537) }, control()), { status: 'refused', reasonCode: 'invalid-request' });
+  assert.equal(calls, 2);
+});
+
+test('trusted session restore preserves exact turns and settled task allowance without replaying the runner', async () => {
+  let calls = 0,
+    writes = 0;
+  const run = async (request: QuestionSessionRunRequest) => {
+    calls++;
+    const reservation = request.budget.reserveModelCall(10);
+    assert.ok(reservation.ok);
+    await reservation.value.execute(
+      async () => true,
+      () => ({ kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } }),
+    );
+    return reply(request);
+  };
+  const made = openSession({
+    sessionId: 'restorable',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    run,
+    now: () => 10,
+    durability: {
+      persist: async () => {
+        writes++;
+      },
+    },
+  });
+  assert.ok(made.ok);
+  const first = await made.value.startTask(task(), control());
+  assert.equal(first.status, 'completed');
+  assert.ok(writes >= 4);
+  const saved = captureQuestionSession(made.value);
+  assert.ok(saved);
+  const restored = openSession({
+    sessionId: 'restorable',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    run,
+    now: () => 1_000_000,
+    durability: {
+      restore: saved,
+      persist: async () => {
+        writes++;
+      },
+    },
+  });
+  assert.ok(restored.ok);
+  assert.equal(calls, 1);
+  assert.equal(restored.value.snapshot().budget?.consumed.billableTokens, 11);
+  assert.equal(restored.value.snapshot().turnId, first.status === 'completed' ? first.turnId : null);
+  assert.equal((await restored.value.continueTask({ taskId: 'task', turnId: 'wrong', question: 'Again' }, control())).status, 'refused');
+  if (first.status !== 'completed') return;
+  assert.equal((await restored.value.continueTask({ taskId: 'task', turnId: first.turnId, question: 'Explain the next step' }, control())).status, 'completed');
+  assert.equal(calls, 2);
+  assert.equal(restored.value.snapshot().budget?.consumed.billableTokens, 22);
+  restored.value.closeSession();
+  await flushQuestionSession(restored.value);
+  const closed = captureQuestionSession(restored.value);
+  assert.equal(closed?.closed, true);
+  assert.equal(closed?.task?.budget.consumed.billableTokens, 22);
+  const invalid = openSession({
+    sessionId: 'different-session',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    run,
+    durability: { restore: saved, persist: async () => undefined },
+  });
+  assert.equal(invalid.ok, false);
 });
 
 test('session validates one captured binding and refuses invalid snapshots without replacing the current task', async () => {
@@ -716,3 +805,64 @@ for (const change of ['close', 'replace'] as const) {
     }
   });
 }
+
+test('cancelled turns persist terminal state before returning completed and route persist failure to accounting-pending', async () => {
+  const saved: unknown[] = [];
+  let persistCount = 0;
+  let failSecondPersist = false;
+  const enteredSecond = Promise.withResolvers<undefined>();
+  const releaseSecond = Promise.withResolvers<undefined>();
+  const abort = new AbortController();
+  const made = openSession({
+    sessionId: 'durable-cancel',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    durability: {
+      persist: async record => {
+        persistCount++;
+        if (persistCount === 1) abort.abort();
+        if (persistCount === 2) {
+          enteredSecond.resolve(undefined);
+          await releaseSecond.promise;
+          if (failSecondPersist) throw new Error('disk full');
+        }
+        saved.push(record);
+      },
+    },
+    run: async request => reply(request),
+  });
+  assert.ok(made.ok);
+  const pending = made.value.startTask(task(), { signal: abort.signal, deadlineEpochMs: Date.now() + 10_000 });
+  const gate = await Promise.race([
+    enteredSecond.promise.then(() => 'entered' as const),
+    pending.then(() => 'resolved-early' as const),
+    new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 1000)),
+  ]);
+  assert.equal(gate, 'entered');
+  const whileHeld = await Promise.race([pending.then(() => 'resolved-early'), new Promise<string>(resolve => setTimeout(() => resolve('held'), 25))]);
+  assert.equal(whileHeld, 'held');
+  releaseSecond.resolve(undefined);
+  const outcome = await pending;
+  assert.equal(outcome.status, 'completed');
+  if (outcome.status === 'completed') assert.equal(outcome.result.kind, 'cancelled');
+  const lastSaved = saved.at(-1) as { task?: { result?: { kind: string } } };
+  assert.equal(lastSaved.task?.result?.kind, 'cancelled');
+
+  persistCount = 0;
+  failSecondPersist = true;
+  const abort2 = new AbortController();
+  const made2 = openSession({
+    sessionId: 'durable-cancel-fail',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    durability: {
+      persist: async record => {
+        persistCount++;
+        if (persistCount === 1) abort2.abort();
+        if (persistCount >= 2 && failSecondPersist) throw new Error('disk full');
+        saved.push(record);
+      },
+    },
+    run: async request => reply(request),
+  });
+  assert.ok(made2.ok);
+  assert.deepEqual(await made2.value.startTask(task(), { signal: abort2.signal, deadlineEpochMs: Date.now() + 10_000 }), { status: 'refused', reasonCode: 'accounting-pending' });
+});

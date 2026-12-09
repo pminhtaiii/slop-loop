@@ -2,7 +2,7 @@
 
 See [architecture.md](architecture.md) for runtime authority and flow.
 
-The controlled `eval/questions/` harness has 36 cases, finite profiles, isolated sessions and evaluator-only rubrics. Pricing and turn bindings, cancellation/disposal, exact or partial usage, counter regressions, clarification failures and bounded discovery are covered in [testing](testing.md). Compact settlements join the next same-task delta. T024–T026 passed controlled checks; live quality stays gated.
+UC-02 shared v3 reuses native graders: original 36 behavior cases plus ten integration cases. It preserves denominators, pending semantics and three multi-call usage not-run dimensions despite settled ledgers. Retrieval/comparison selections remain explicit; v1/v2 and other UCs stay compatible. See [testing](testing.md). Controlled fixtures prove integration only; live quality remains gated.
 
 UC-02 index checks use disposable on-disk SQLite with controlled embedding and repository ports. They exercise incremental refresh, atomic publication, explicit reopen admission, vector reuse, interruption, revocation and finite resources through the public index boundary. These local-store observations do not establish real embedding quality, Recall@5, graph delivery or durable question-session recovery; the [retrieval contract](../specs/008-retrieval-augmented-generation/contracts/retrieval.md) and task ledger keep those scopes separate.
 

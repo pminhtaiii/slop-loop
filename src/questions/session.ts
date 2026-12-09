@@ -1,15 +1,17 @@
 /** Owns in-memory task identity, serialized turns and advisory context; run effects stay behind the injected boundary. */
-import type { QuestionBudgetProfileV1, QuestionResultV1, RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
+import type { QuestionResultV1 } from '../contracts/questions/contracts.ts';
 import { validateQuestionBudgetProfile, validateQuestionIdentity, validateQuestionResult, validateRepositoryBinding } from '../contracts/questions/validation.ts';
 import { validateId, validateDigest, isRecord } from '../contracts/questions/validation/shared.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
-import { createQuestionBudgetLedger, type QuestionBudgetLedger } from './budget.ts';
+import { createQuestionBudgetLedger } from './budget.ts';
 import { copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
 import { copyQuestionSourceReferences } from './graph-continuation.ts';
-import type { QuestionSourceReference } from './graph-types.ts';
+import { captureQuestionSessionState, restoreQuestionSessionState, registerQuestionSessionRecovery, type RecoverableQuestionTask as Task } from './session-recovery.ts';
 import { sameBinding } from './retrieval-admission.ts';
 import { withRetrievalControl } from './retrieval-control.ts';
-import type { OpenQuestionSessionOptions, QuestionSessionCreation, QuestionSessionProjection, QuestionSessionRefusal, QuestionSessionTurn } from './session-types.ts';
+import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
+import { captureSessionControl, createQuestionSessionControls, onlySessionKeys, sessionRefused as refused } from './session-controls.ts';
+import type { OpenQuestionSessionOptions, QuestionSession, QuestionSessionCreation, QuestionSessionTurn } from './session-types.ts';
 export type {
   OpenQuestionSessionOptions,
   QuestionSession,
@@ -20,25 +22,10 @@ export type {
   QuestionSessionTurn,
 } from './session-types.ts';
 
-interface Task {
-  readonly id: string;
-  readonly configDigest: string;
-  readonly profile: QuestionBudgetProfileV1;
-  readonly budget: QuestionBudgetLedger;
-  readonly binding: RepositoryBindingV1;
-  projection: QuestionSessionProjection;
-  turnId: string | null;
-  result: QuestionResultV1 | null;
-  contextBlocked: boolean;
-  sourceReferences: readonly QuestionSourceReference[];
-  ownerBlocked: boolean;
-}
 interface PreparedTask {
   readonly task: Task;
   readonly control: QuestionRepositoryOperationControl;
 }
-const refused = (reasonCode: QuestionSessionRefusal): Extract<QuestionSessionTurn, { status: 'refused' }> => Object.freeze({ status: 'refused', reasonCode });
-const onlyKeys = (input: Record<string, unknown>, allowed: readonly string[]) => Object.keys(input).every(key => allowed.includes(key));
 
 /** Creates a fresh process-local capability. No serialized session, summary or result can reopen it. */
 export function openSession(options: OpenQuestionSessionOptions): QuestionSessionCreation {
@@ -50,6 +37,8 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     (expiry !== undefined && (!Number.isFinite(expiry) || expiry <= Date.now()))
   )
     return { ok: false, reasonCode: 'invalid-config' };
+  const durability = options.durability;
+  if (durability && typeof durability.persist !== 'function') return { ok: false, reasonCode: 'invalid-config' };
   const sessionId = suppliedId as string;
   const pricing = isRecord(suppliedPricing) ? Object.freeze({ ...suppliedPricing }) : suppliedPricing;
   let closed = false;
@@ -60,8 +49,26 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
   let inFlight: Promise<QuestionSessionTurn> | undefined;
   let sequence = 0;
   let active: Task | undefined;
+  let retainedClosedTask: Task | undefined;
   let controller: AbortController | undefined;
   const usedTasks = new Set<string>();
+  const checkpoint = () => captureQuestionSessionState(sessionId, sequence, closed, usedTasks, active ?? retainedClosedTask);
+  const persist = async () => {
+    await durability?.persist(checkpoint());
+  };
+  const ledgerDurability = (restore?: unknown) => (durability ? { persist: async () => persist(), ...(restore === undefined ? {} : { restore }) } : undefined);
+  if (durability?.restore !== undefined) {
+    const restored = restoreQuestionSessionState(durability.restore, sessionId, (profile, record) => {
+      const made = createQuestionBudgetLedger(profile, { pricing, ...(now ? { now } : {}), durability: { ...durability, restore: record, persist: async () => persist() } });
+      return made.ok ? made.value : undefined;
+    });
+    if (!restored) return { ok: false, reasonCode: 'invalid-config' };
+    sequence = restored.sequence;
+    closed = restored.closed;
+    for (const id of restored.usedTasks) usedTasks.add(id);
+    if (closed) retainedClosedTask = restored.task;
+    else active = restored.task;
+  }
   function isClosed() {
     if (expiry !== undefined && Date.now() >= expiry) closeSession();
     return closed;
@@ -70,16 +77,11 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     closed = true;
     controller?.abort();
     active?.budget.cancel();
+    retainedClosedTask = active ?? retainedClosedTask;
     active = undefined;
   }
   function gate() {
     return isClosed() ? refused('closed') : busy || switching || preparing ? refused('busy') : undefined;
-  }
-  function captureControl(control: QuestionRepositoryOperationControl): QuestionRepositoryOperationControl | undefined {
-    const { signal, deadlineEpochMs, work } = control ?? {};
-    return signal instanceof AbortSignal && Number.isFinite(deadlineEpochMs) && !signal.aborted && Date.now() < deadlineEpochMs
-      ? Object.freeze({ signal, deadlineEpochMs, ...(work ? { work } : {}) })
-      : undefined;
   }
   async function execute(task: Task, question: string, control: QuestionRepositoryOperationControl): Promise<QuestionSessionTurn> {
     busy = true;
@@ -115,9 +117,28 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       task.sourceReferences = [];
       return Object.freeze({ status: 'completed', turnId, result, retrieval: null });
     };
+    let persistFailed = false;
+    const save = async () => {
+      try {
+        await persist();
+      } catch (error) {
+        persistFailed = true;
+        throw error;
+      }
+    };
+    const finishStop = async (turn: QuestionSessionTurn): Promise<QuestionSessionTurn> => {
+      if (turn.status === 'refused') return turn;
+      if (durability) await save();
+      return isClosed() ? refused('closed') : turn;
+    };
     try {
-      const before = stop();
-      if (before) return before;
+      const early = stop();
+      if (early) return await finishStop(early);
+      if (durability) {
+        await save();
+        const before = stop();
+        if (before) return await finishStop(before);
+      }
       const run = await withRetrievalControl<Awaited<ReturnType<typeof runner>> | null>(
         Object.freeze({ ...control, deadlineEpochMs, signal: current.signal }),
         bounded =>
@@ -132,7 +153,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
         },
       );
       const after = stop();
-      if (after) return after;
+      if (after) return await finishStop(after);
       if (!run) return refused('accounting-pending');
       const checked = validateQuestionResult(run.result);
       const result: QuestionResultV1 = current.signal.aborted
@@ -145,19 +166,31 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       const pending = result.kind === 'awaiting-clarification' ? result.clarification.question : null;
       const projected = projectQuestionSession({ ...task.projection, pendingClarification: pending }, task.profile.runtime.maxConversationBytes);
       if (!projected) {
+        const blocked: QuestionResultV1 = Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: result.usage, kind: 'blocked', reasonCode: 'context-limit' });
         task.contextBlocked = true;
-        return Object.freeze({
-          status: 'completed',
-          turnId,
-          result: Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: result.usage, kind: 'blocked', reasonCode: 'context-limit' }),
-          retrieval: null,
-        });
+        task.result = blocked;
+        if (durability) await save();
+        const late = stop();
+        return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, result: blocked, retrieval: null });
       }
       task.projection = projected;
-      return stop() ?? Object.freeze({ status: 'completed', turnId, result, retrieval: run.retrieval });
+      if (durability) await save();
+      const late = stop();
+      return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, result, retrieval: run.retrieval });
     } catch {
-      const stopped = stop();
-      if (stopped) return stopped;
+      if (isClosed()) return refused('closed');
+      if (!persistFailed) {
+        const stopped = stop();
+        if (stopped) {
+          if (stopped.status === 'refused' || !durability) return stopped;
+          try {
+            await save();
+            return isClosed() ? refused('closed') : stopped;
+          } catch {
+            // Fall through to mark ownerBlocked when terminal checkpoint fails.
+          }
+        }
+      }
       task.ownerBlocked = true;
       task.budget.cancel();
       return refused('accounting-pending');
@@ -168,13 +201,13 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     }
   }
   function prepareTask(input: unknown, control: QuestionRepositoryOperationControl): PreparedTask | Extract<QuestionSessionTurn, { status: 'refused' }> {
-    if (!isRecord(input) || !onlyKeys(input, ['taskId', 'question', 'constraints', 'binding', 'configDigest', 'profile'])) return refused('invalid-request');
+    if (!isRecord(input) || !onlySessionKeys(input, ['taskId', 'question', 'constraints', 'binding', 'configDigest', 'profile'])) return refused('invalid-request');
     const { taskId, question, constraints: suppliedConstraints, binding: suppliedBinding, configDigest, profile: suppliedProfile } = input;
-    const capturedControl = captureControl(control);
+    const capturedControl = captureSessionControl(control);
     if (!capturedControl || validateId(taskId, 'taskId') || usedTasks.has(taskId as string) || validateDigest(configDigest, 'configDigest')) return refused('invalid-request');
     const profile = validateQuestionBudgetProfile(suppliedProfile);
     const binding = validateRepositoryBinding(isRecord(suppliedBinding) ? { ...suppliedBinding } : suppliedBinding);
-    if (!profile.ok || !binding.ok || !safeSessionText(question, profile.value.repository.maxQueryBytes)) return refused('invalid-request');
+    if (!profile.ok || !binding.ok || !safeSessionText(question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return refused('invalid-request');
     const constraints = copySessionConstraints(suppliedConstraints ?? [], profile.value.runtime.maxConversationBytes);
     if (!constraints) return refused('invalid-request');
     const projection = projectQuestionSession(
@@ -182,7 +215,8 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       profile.value.runtime.maxConversationBytes,
     );
     if (!projection) return refused('context-limit');
-    const budget = createQuestionBudgetLedger(profile.value, { pricing, ...(now ? { now } : {}) });
+    const durableLedger = ledgerDurability();
+    const budget = createQuestionBudgetLedger(profile.value, { pricing, ...(now ? { now } : {}), ...(durableLedger ? { durability: durableLedger } : {}) });
     if (!budget.ok) return refused('invalid-request');
     const task: Task = {
       id: projection.taskId,
@@ -241,7 +275,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       }
       if ('status' in prepared) return prepared;
       if (isClosed()) return refused('closed');
-      if (!captureControl(prepared.control)) return refused('invalid-request');
+      if (!captureSessionControl(prepared.control)) return refused('invalid-request');
       const old = active;
       if (old) {
         controller?.abort();
@@ -261,7 +295,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       }
       if (isClosed()) return refused('closed');
       if (old && accountingPending(old)) return refused('accounting-pending');
-      if (!captureControl(prepared.control)) return refused('invalid-request');
+      if (!captureSessionControl(prepared.control)) return refused('invalid-request');
       return launch(prepared.task, prepared.task.projection.intent, prepared.control);
     } finally {
       switching = false;
@@ -272,21 +306,21 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
     if (denial) return denial;
     preparing = true;
     try {
-      if (!active || !isRecord(input) || !onlyKeys(input, ['taskId', 'turnId', 'question', 'clarificationId', 'rebind'])) return refused('invalid-request');
+      if (!active || !isRecord(input) || !onlySessionKeys(input, ['taskId', 'turnId', 'question', 'clarificationId', 'rebind'])) return refused('invalid-request');
       const { taskId, turnId, question, clarificationId, rebind } = input;
-      const capturedControl = captureControl(control);
+      const capturedControl = captureSessionControl(control);
       if (isClosed()) return refused('closed');
       if (!capturedControl) return refused('invalid-request');
       if (taskId !== active.id) return refused(usedTasks.size > 1 && taskId === undefined ? 'clarification-required' : 'task-mismatch');
       if (turnId !== active.turnId) return refused('turn-mismatch');
       if (active.contextBlocked) return refused('context-limit');
       if (active.result?.kind === 'awaiting-clarification' && clarificationId !== active.result.clarification.clarificationId) return refused('clarification-required');
-      if (!safeSessionText(question, active.profile.repository.maxQueryBytes)) return refused('invalid-request');
+      if (!safeSessionText(question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return refused('invalid-request');
       if (active.result?.kind === 'stale-repository' && rebind === undefined) return refused('rebind-required');
       if (active.budget.snapshot().status !== 'open') return refused('budget-closed');
       let task = active;
       if (rebind !== undefined) {
-        if (!isRecord(rebind) || !onlyKeys(rebind, ['binding'])) return refused('invalid-request');
+        if (!isRecord(rebind) || !onlySessionKeys(rebind, ['binding'])) return refused('invalid-request');
         const rawBinding = rebind['binding'];
         const binding = validateRepositoryBinding(isRecord(rawBinding) ? { ...rawBinding } : rawBinding);
         if (!binding.ok) return refused('invalid-request');
@@ -304,63 +338,55 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       preparing = false;
     }
   }
-  return Object.freeze({
-    ok: true,
-    value: Object.freeze({
-      startTask,
-      submitQuestion: startTask,
-      continueTask,
-      switchRepository,
-      closeSession,
-      async compactSession() {
-        const denial = gate();
-        if (denial) return denial;
-        compacting = true;
-        busy = true;
-        try {
-          if (!active) return refused('invalid-request');
-          if (active.contextBlocked) return refused('context-limit');
-          const task = active;
-          const projection = projectQuestionSession(task.projection, task.profile.runtime.maxConversationBytes);
-          if (!projection) return refused('context-limit');
-          const admission = task.budget.reserveSummary(Buffer.byteLength(JSON.stringify(projection)));
-          if (!admission.ok) return refused('budget-closed');
-          const result = await admission.value.execute(
-            async () => projection,
-            () => ({ kind: 'work', work: { conversationBytes: Buffer.byteLength(JSON.stringify(projection)) } }),
-          );
-          if (isClosed()) return refused('closed');
-          if (!result.ok) return refused('budget-closed');
-          task.projection = projection;
-          return Object.freeze({ status: 'compacted' as const, projection });
-        } finally {
-          compacting = false;
-          busy = false;
-        }
-      },
-      cancelTask(input: unknown) {
-        if (isClosed()) return refused('closed');
-        const task = active;
-        if (!task || !isRecord(input) || !onlyKeys(input, ['taskId'])) return refused('task-mismatch');
-        const taskId = input['taskId'];
-        if (isClosed()) return refused('closed');
-        if (active !== task || taskId !== task.id) return refused('task-mismatch');
-        controller?.abort();
-        task.budget.cancel();
-        return Object.freeze({ status: 'cancelled' as const });
-      },
-      snapshot() {
-        isClosed();
-        return Object.freeze({
-          sessionId,
-          closed,
-          busy: busy || switching || preparing,
-          taskId: active?.id ?? null,
-          turnId: active?.turnId ?? null,
-          projection: active?.projection ?? null,
-          budget: active?.budget.snapshot() ?? null,
-        });
-      },
-    }),
+  const controls = createQuestionSessionControls({
+    sessionId,
+    current: () => active,
+    isClosed,
+    isBusy: () => busy || switching || preparing,
+    gate,
+    busy: value => {
+      busy = value;
+    },
+    compacting: value => {
+      compacting = value;
+    },
+    abort: () => controller?.abort(),
+    ...(durability ? { persist } : {}),
   });
+  const session: QuestionSession = Object.freeze({
+    startTask,
+    submitQuestion: startTask,
+    continueTask,
+    switchRepository,
+    closeSession,
+    ...controls,
+  });
+  registerQuestionSessionRecovery(session, {
+    capture: checkpoint,
+    flush: persist,
+    ledger: () => (active ?? retainedClosedTask)?.budget,
+    prepare(input, control) {
+      const denial = gate();
+      if (denial) return denial;
+      preparing = true;
+      try {
+        const prepared = prepareTask(input, control);
+        if ('status' in prepared) return prepared;
+        if (active && accountingPending(active)) return refused('accounting-pending');
+        if (active && (active.binding.repositoryId !== prepared.task.binding.repositoryId || active.binding.workspaceId !== prepared.task.binding.workspaceId)) return refused('switch-required');
+        active = prepared.task;
+        usedTasks.add(active.id);
+        return { status: 'prepared' };
+      } finally {
+        preparing = false;
+      }
+    },
+    async runPrepared(taskId, control) {
+      const denial = gate();
+      if (denial) return denial;
+      if (!active || active.id !== taskId || active.turnId !== null) return refused('task-mismatch');
+      return launch(active, active.projection.intent, control);
+    },
+  });
+  return Object.freeze({ ok: true, value: session });
 }

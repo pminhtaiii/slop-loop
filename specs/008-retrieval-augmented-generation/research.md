@@ -1,5 +1,16 @@
 # Research and resolved choices
 
+## 2026-12-06 — Approved integration choices
+
+The sections below retain the original decisions and rationale. Their no-product-default, no-durable-session and no-shared-registration boundaries are prospectively amended by user-approved Q1–Q14 and the subsequent shared-evaluation selection; exact decisions are in [contracts/decisions.md](contracts/decisions.md).
+
+- Reuse filesystem atomic writes/cross-process locks from UC-04 with additive question-specific records, rather than a second persistence backend or fabricated feature/repair state. Graph checkpoints alone cannot restore private budget reservation identity or prove non-dispatch.
+- Compose the question-specific Anthropic-compatible provider boundary using existing protocol helpers; do not reuse repair prompt/state constructors. Exact or host-certified complete-wire token counting remains a required capability, with actual certification/live provider evidence at G-LIVE. Controlled fetch tests establish wire/accounting behavior only.
+- Stable immutable acquisition requires source-owner guarantees; cooperative locks and mutable-tree before/after digests do not protect against outside writers. Dirty/untracked support is conditional on valid admission, without automatic retry.
+- Product default large is copied into versioned product config; original fixture profiles and locked Mục 5 pipeline remain unchanged. Question text has an independent existing 65,536-byte ceiling, not literal-search's 256-byte ceiling.
+- Use Node HTTP loopback with auth on all routes, durable asynchronous receipts and explicit retry/version semantics. Persist interrupted operations and require explicit continuation after restart.
+- Extend shared report compatibility to retain UC-02 verdicts/accounting; reuse original evaluators and keep optional retrieval measurements distinct from default controlled behavior/integration. Ordinary tests are not mislabeled evaluation cases.
+
 ## Historical retrieval baseline (superseded for UC-02)
 
 **Decision**: Bounded agentic exploration with literal search/navigation/span reads, no BM25/embeddings.

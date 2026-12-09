@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feat/rag-uc02-spec-alignment`; initial planning was authored on `feat/uc03-repair-id-storage-safety`, which remains untouched for concurrent work.
 **Created**: 2026-11-12 (Asia/Saigon)
-**Status**: Planning candidate; implementation not authorized
+**Status**: T027–T035 and T017/T018 verified at source/controlled tier after the approved runtime integration amendment. Independent review, current evidence and remaining G-LIVE/G-QUALITY gates are recorded in the task ledger and implementation evidence; official feature acceptance remains gated.
 **Input**: User discussion and [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md): read-only questions about a separate target Python repository, improved existing search/read tools, active-session follow-ups, and evidence/clarification evaluation. The 2026-11-13 decision adds persistent hybrid retrieval for UC-02.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -74,7 +74,7 @@ Empty/no-doc repository; poor identifiers; late definitions; Unicode/CRLF/empty 
 - **FR-005**: Validate citations against evidence admitted for the question/revision; label inference and never claim executed behavior from inspection.
 - **FR-006**: Clarify material unresolved ambiguity without invented goals/premises/author intent; evaluate excessive clarification too.
 - **FR-007**: Require finite configured limits and stop on exhaustion, cancellation, invalid config, unresolved usage or drift. Follow-ups/compaction cannot reset task budgets.
-- **FR-008**: Support active-session follow-ups, explicit new tasks and repository switching with current evidence checks; no restart recovery.
+- **FR-008**: Support follow-ups, explicit new tasks and repository switching with current evidence checks. The initial in-memory-only scope is extended by the 2026-12-06 amendment below to durable sessions without automatic investigation replay.
 - **FR-009**: Retain compliant inspectable metadata/references and sanitized final results; no raw prompts/source/tool dumps or secrets in logs.
 - **FR-010**: Evaluate identifier, paraphrase, cross-file, architecture, clarification, insufficient-evidence and adversarial cases; separate development/regression and held-out sets.
 - **FR-011**: Report citation validity, semantic correctness, clarification, evidence discovery, limits, latency and usage separately; humans resolve disputed semantic grades.
@@ -98,8 +98,22 @@ Product session; question task/run; repository binding; admitted source span; an
 ## Assumptions
 
 - Initial targets: Python repositories around 1,000–10,000 LOC; a larger synthetic band probes limits without monorepo promises.
-- Python syntax-based chunking, Markdown heading segmentation, 5-lane hybrid ranking (exact symbol/path + cosine + contentless FTS5 BM25 `75:25`), and guarded Stage 2 cross-encoder reranking are in scope per [retrieval contract](contracts/retrieval.md) and [decisions](contracts/decisions.md) (`Mục 5` locked local retrieval defaults). Web retrieval, target mutation/execution, a new UI/CLI framework and durable question sessions remain outside the initial scope.
-- Planning/reviews only authorized; shared owner/real-provider gates remain. Fixture budget numbers are not production defaults.
+- Python syntax-based chunking, Markdown heading segmentation, 5-lane hybrid ranking (exact symbol/path + cosine + contentless FTS5 BM25 `75:25`), and guarded Stage 2 cross-encoder reranking follow [retrieval](contracts/retrieval.md) and [decisions](contracts/decisions.md). The 2026-12-06 amendment adds durable sessions and HTTP using Node built-ins; web retrieval, target mutation/execution and a new UI framework remain excluded.
+- Historical authorization remains in the decision record. The amended source/controlled integration is released after its planning gate; actual live operations and quality acceptance retain G-LIVE/G-QUALITY. Evaluator fixture profiles remain unchanged.
+
+## 2026-12-06 — Approved runtime integration amendment
+
+This extends the existing specification; earlier decisions, task evidence, locked datasets and acceptance criteria remain historical records. Sources: user-approved Q1–Q14 and subsequent shared-evaluation scope approval, recorded in [decisions](contracts/decisions.md).
+
+- **FR-018**: Supply a product runtime host composing the existing question graph, guarded snapshot reader, persistent retrieval index, pinned local embedding/reranker and question-specific Anthropic-compatible transport. No fabricated repair state, execution capability, source mutation or live LLM calls. Missing trusted provider counting/output-cap/source/accounting prerequisites fail closed. See [runtime integration](contracts/runtime-integration.md).
+- **FR-019**: Select a versioned product `large` budget at task admission when no profile is specified, copying existing large limits without importing evaluator inventories. Keep all `QUESTION_FIXTURE_PROFILES`, host-selected alternatives and locked Mục 5 retrieval parameters unchanged. Pin profile/config/pricing identities for the task; continuation/restart cannot replace them.
+- **FR-020**: Persist session/task/run/turn identities, bounded sanitized conversational context, source references, results, cumulative consumed/reserved counters and operation/reservation/dispatch/settlement records under UC-04 ownership. Restore via validated versioned records, never summaries or aggregate-counter guesses. See [durable sessions](contracts/durable-sessions.md).
+- **FR-021**: After process restart, expose restored state without dispatch. Explicit continuation is required; uncertain operations remain held until bound authoritative reconciliation. Retain replay receipts and accounting through close/cancel/expiry; no unauthorized replenishment, double settlement or revived citation authority.
+- **FR-022**: Expose the approved authenticated loopback HTTP API for Frontend, durable asynchronous operations, clarification/follow-up, explicit rebind/switch, cancellation, compaction, session listing/history and close. Return typed results, validated citations, examined binding and honest budget/accounting projections. See [HTTP API](contracts/http-api.md).
+- **FR-023**: Register existing question behavior, retrieval and comparison evaluators in shared evaluation without rewriting graders or changing inventories. Add a separate controlled integration inventory for host/HTTP/recovery; retain denominators, pending/not-run, usage and evidence tiers. See [shared evaluation](contracts/shared-evaluation.md).
+- **SC-009**: Separate-process crash/recovery checks at reservation, dispatch uncertainty, settlement and result-delivery boundaries preserve identity, accounting, clarification and replay receipts; conflicting/replayed inputs cause no duplicate effects.
+- **SC-010**: Controlled HTTP journeys prove exact identity/version/idempotency admission, authenticated reads/writes, source drift/revocation, honest terminal results and no forbidden effects.
+- **SC-011**: Shared controlled evaluation executes all 36 original behavior cases and the new integration inventory, reuses existing graders, exposes incomplete semantic/live acceptance, and preserves existing UC registrations. Benchmark adapters retain original bindings and do not imply new local-model measurements.
 
 ## UC-02 retrieval requirements
 

@@ -26,85 +26,11 @@ import {
   type BudgetCounters,
 } from './budget-ledger-counters.ts';
 import { BudgetReservationEngine, executeModelCompilation, reservationElapsed, type InternalReservation, type ReservationLedgerPortV1 } from './budget-ledger-reservations.ts';
+import type { QuestionBudgetDurability } from './budget-recovery.ts';
+import { QuestionBudgetRecoveryOwner } from './budget-recovery-owner.ts';
 
-/** Integer micro-USD rates per million billable tokens; each call rounds its weighted total up once. */
-export interface QuestionBudgetPricingV1 {
-  readonly inputMicrosPerMillionTokens: number;
-  readonly outputMicrosPerMillionTokens: number;
-}
-
-export interface CreateQuestionBudgetLedgerOptionsV1 {
-  readonly pricing: unknown;
-  readonly now?: () => number;
-}
-
-export type QuestionBudgetCountersV1 = Readonly<BudgetCounters>;
-
-export interface QuestionBudgetWorkV1 {
-  readonly scannedFiles?: number;
-  readonly scannedBytes?: number;
-  readonly returnedBytes?: number;
-  readonly finalBytes?: number;
-  readonly indexedFiles?: number;
-  readonly indexedChunks?: number;
-  readonly indexDiskBytes?: number;
-  readonly scannedVectors?: number;
-  readonly conversationBytes?: number;
-  readonly clarificationRounds?: number;
-}
-
-export interface QuestionBudgetLedgerSnapshotV1 {
-  readonly status: 'open' | 'blocked' | 'cancelled' | 'exhausted';
-  readonly reasonCode?: QuestionBudgetRefusalCodeV1;
-  readonly consumed: QuestionBudgetCountersV1;
-  readonly reserved: QuestionBudgetCountersV1;
-  readonly remainingElapsedMs: number;
-}
-
-export type QuestionBudgetRefusalCodeV1 =
-  | 'tool-limit'
-  | 'model-limit'
-  | 'scan-limit'
-  | 'output-limit'
-  | 'token-limit'
-  | 'cost-limit'
-  | 'elapsed-deadline'
-  | 'cancelled'
-  | 'accounting-unknown'
-  | 'busy'
-  | 'invalid-work'
-  | 'over-reservation'
-  | 'duplicate-settlement';
-
-export type QuestionBudgetOperationKindV1 =
-  | 'snapshot-admission'
-  | 'repository-list'
-  | 'repository-search'
-  | 'repository-read'
-  | 'retrieval-index'
-  | 'retrieval-query'
-  | 'model-call'
-  | 'model-compilation'
-  | 'final-validation'
-  | 'summary'
-  | 'clarification';
-
-export type QuestionBudgetAccountingReceiptV1 =
-  | { readonly kind: 'model-not-dispatched' }
-  | { readonly kind: 'work'; readonly work: unknown }
-  | { readonly kind: 'work-exhausted'; readonly work: unknown; readonly reasonCode: 'scan-limit' | 'output-limit' | 'elapsed-deadline' }
-  | { readonly kind: 'model-usage'; readonly usage: unknown };
-
-export interface QuestionBudgetExecutionContextV1 {
-  /** Synchronous predicate in the trusted task clock, without accounting side effects. */
-  hasTime(): boolean;
-  readonly signal: AbortSignal;
-  readonly deadlineAt: number;
-  /** Remaining operation time in the ledger clock at dispatch. */
-  readonly remainingMs: number;
-}
-
-export type QuestionBudgetExecutionResultV1<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reasonCode: QuestionBudgetRefusalCodeV1 };
+export type * from './budget-ledger-types.ts';
+import type { QuestionBudgetPricingV1, QuestionBudgetLedgerSnapshotV1, QuestionBudgetRefusalCodeV1, QuestionBudgetExecutionContextV1, QuestionBudgetExecutionResultV1 } from './budget-ledger-types.ts';
 
 class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedgerPortV1 {
   private readonly profile: QuestionBudgetProfileV1;
@@ -117,11 +43,42 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
   private nextReservation = 1;
   private activeReservationId: string | undefined;
   private readonly reservations = new Map<string, InternalReservation>();
+  private readonly recovery: QuestionBudgetRecoveryOwner;
 
-  public constructor(profile: QuestionBudgetProfileV1, pricing: QuestionBudgetPricingV1, now: () => number) {
+  public constructor(profile: QuestionBudgetProfileV1, pricing: QuestionBudgetPricingV1, now: () => number, durability?: QuestionBudgetDurability) {
     this.profile = profile;
     this.pricing = pricing;
     this.now = now;
+
+    this.recovery = new QuestionBudgetRecoveryOwner(
+      this,
+      {
+        profile,
+        pricing,
+        now,
+        consumed: this.consumed,
+        reserved: this.reserved,
+        reservations: this.reservations,
+        next: () => this.nextReservation,
+        setNext: value => {
+          this.nextReservation = value;
+        },
+        status: () => this.status,
+        reason: () => this.terminalReason,
+        setStatus: (status, reason) => {
+          this.status = status;
+          this.terminalReason = reason;
+        },
+        active: () => (this.activeReservationId ? this.reservations.get(this.activeReservationId) : undefined),
+        hold: row => this.hold(row, 'accounting-unknown'),
+        complete: (row, receipt) => this.complete(row, receipt, true),
+      },
+      durability,
+    );
+  }
+
+  public _persist(): Promise<void> | undefined {
+    return this.recovery.persist();
   }
 
   public snapshot(): QuestionBudgetLedgerSnapshotV1 {
@@ -250,7 +207,10 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
       return { ok: false, reasonCode: this.terminalReason ?? 'cancelled' };
     }
     const terminalWork =
-      isRecord(receipt) && receipt['kind'] === 'work-exhausted' && (receipt['reasonCode'] === 'scan-limit' || receipt['reasonCode'] === 'output-limit' || receipt['reasonCode'] === 'elapsed-deadline')
+      isRecord(receipt) &&
+      Object.keys(receipt).sort().join(',') === 'kind,reasonCode,work' &&
+      receipt['kind'] === 'work-exhausted' &&
+      (receipt['reasonCode'] === 'scan-limit' || receipt['reasonCode'] === 'output-limit' || receipt['reasonCode'] === 'elapsed-deadline')
         ? receipt['reasonCode']
         : undefined;
     const accounting = terminalWork && isRecord(receipt) ? { kind: 'work', work: receipt['work'] } : receipt;
@@ -270,14 +230,17 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
     if (internal.kind.startsWith('repository-') || internal.kind === 'final-validation') settlement.counters['toolCalls'] = 1;
     const settled = this.settleCounters(internal, settlement.counters);
     if (!settled.ok) return settled;
-    if (undispatched && this.consumed['elapsedMs'] >= this.profile.runtime.maxElapsedMsTask) return this.exhaust('elapsed-deadline');
+    if (undispatched && this.consumed['elapsedMs'] >= this.profile.runtime.maxElapsedMsTask) {
+      this.exhaust('elapsed-deadline');
+      return reconciled ? settled : { ok: false, reasonCode: 'elapsed-deadline' };
+    }
     if (reconciled && this.status === 'blocked') {
       this.status = 'open';
       this.terminalReason = undefined;
     }
     if (terminalWork === undefined) return settled;
     this.exhaust(terminalWork);
-    return { ok: false, reasonCode: terminalWork };
+    return reconciled ? settled : { ok: false, reasonCode: terminalWork };
   }
 
   private settleCounters(internal: InternalReservation, actual: BudgetCounters): QuestionBudgetExecutionResultV1<undefined> {
@@ -435,6 +398,11 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
 }
 
 /** @internal Instantiates the ledger after the public entry point validates configuration. */
-export function createQuestionBudgetLedgerEngine(profile: QuestionBudgetProfileV1, pricing: QuestionBudgetPricingV1, now: () => number): QuestionBudgetLedgerPortV1 {
-  return new BudgetLedgerEngine(profile, pricing, now);
+export function createQuestionBudgetLedgerEngine(
+  profile: QuestionBudgetProfileV1,
+  pricing: QuestionBudgetPricingV1,
+  now: () => number,
+  durability?: QuestionBudgetDurability,
+): QuestionBudgetLedgerPortV1 {
+  return new BudgetLedgerEngine(profile, pricing, now, durability);
 }
