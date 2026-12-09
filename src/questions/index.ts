@@ -48,11 +48,31 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
     if (closed || revoked) return unavailable();
     if (control.signal.aborted) return failure('cancelled', 'cancelled');
     if (Date.now() >= control.deadlineEpochMs) return failure('exhausted', 'deadline');
-    const authorized = await waitForIndexControl(options.authorize(snapshot), control);
+    const meter = control.work;
+    let limited = false;
+    const checkedControl = meter
+      ? {
+          ...control,
+          work: {
+            remaining(key: Parameters<typeof meter.remaining>[0]) {
+              const left = meter.remaining(key);
+              if (key !== 'returnedBytes' && left <= 0) limited = true;
+              return left;
+            },
+            charge(work: Parameters<typeof meter.charge>[0]) {
+              const ok = meter.charge(work);
+              if (!ok) limited = true;
+              return ok;
+            },
+          },
+        }
+      : control;
+    const authorized = await waitForIndexControl(options.authorize(snapshot, checkedControl), control);
     if (closed || revoked) return unavailable();
     if (control.signal.aborted) return failure('cancelled', 'cancelled');
     if (Date.now() >= control.deadlineEpochMs) return failure('exhausted', 'deadline');
     if (typeof authorized !== 'boolean') return authorized;
+    if (!authorized && limited) return failure('exhausted', 'scan-limit');
     return authorized === true ? undefined : failure('stale', 'binding-mismatch');
   }
   async function read(request: QuestionIndexReference & { readonly maxChunks: number }, control: QuestionRepositoryOperationControl): Promise<QuestionIndexReadResult> {
@@ -151,6 +171,14 @@ export function createQuestionIndex(input: QuestionIndexOptions): QuestionIndex 
   });
   const synchronize = refresh.synchronize;
   return Object.freeze({
+    async inspectCurrent(snapshot: SourceSnapshotV1, control: QuestionRepositoryOperationControl) {
+      const denied = await guard(snapshot, control);
+      if (denied) return denied;
+      const result = await rpc({ kind: 'current' }, control);
+      if (result.status !== 'ok') return result;
+      if (result.generation && !validateQuestionIndexGeneration(result.generation).ok) return unavailable();
+      return { status: 'ok' as const, generationId: result.generation?.generationId ?? null };
+    },
     synchronize,
     read,
     searchLexical,

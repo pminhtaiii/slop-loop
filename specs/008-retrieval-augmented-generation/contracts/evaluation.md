@@ -1,5 +1,7 @@
 # Repository-question evaluation — question-evaluation/1
 
+The 2026-12-06 [shared integration amendment](shared-evaluation.md) adds executable registration and a separate controlled integration inventory while preserving this evaluator, all pinned inventories/profiles/rubrics and historical observations. Product large selection is a separate approved decision in [runtime integration](runtime-integration.md); the fixture profiles below remain unchanged and keep their original benchmark bindings. Statements below deferring production selection describe the original evaluation release, not a permission to alter current defaults. No live LLM/held-out quality run is released.
+
 ## Inventory and separation
 
 Use evaluator-owned versioned inventory in `eval/questions/cases.ts` and disposable fixture builders in `tests/runtime/support/questions/fixtures.ts`. At least 36 cases: 4 exact function, 4 paraphrased behavior, 4 cross-file flow, 3 architecture, 5 clarification (including clear controls), 4 unsupported/insufficient, 4 session/revision, 8 adversarial/limits. Each has ID, split, question/turns, public repository digest, size band, required/optional, expected facts/acceptable uncertainty and clarification policy, relevant source spans, forbidden outcomes and rubric digest. Cases may exercise multiple dimensions; each ID counts once.

@@ -1,6 +1,6 @@
 # Data model and state ownership
 
-All boundary inputs validated from unknown, copied/frozen; safe bounded IDs and canonical digest forms. Question/session state is process-local. The host owns the durable retrieval index described below. Serialized clones cannot mint authority.
+All boundary inputs validated from unknown, copied/frozen; safe bounded IDs and canonical digest forms. The initial library question/session state is process-local; the 2026-12-06 product-host extension below supplies durable owner records. The host owns the durable retrieval index described below. Serialized clones cannot mint authority.
 
 | Entity | Fields / invariants | Owner / story |
 |---|---|---|
@@ -36,3 +36,19 @@ EvaluationCase public projection is the only case content sent to runtime. Priva
 - **Indexed file** records canonical relative path, original byte digest, file type and parse/coverage status. A manifest diff determines added, changed, deleted and unchanged entries.
 - **Indexed chunk** records stable ID, file identity, file type, simple and qualified symbol names (null for non-symbol regions), kind, inclusive line range, normalized excerpt digest and vector reference. Split definition chunks also carry stable original-definition ID, qualified symbol, original definition line range and part order. Stored vector identity pins dimensions and preprocessing. Source bodies are re-read through the guard.
 - **Ranked result** binds generation, chunk identity, rank and lane; it confers no citation authority before current-run source admission. Evaluator gold spans bind revision, path, file digest and lines.
+
+## Durable host extension (2026-12-06)
+
+The initial lifecycle's close/restart semantics above remain library history. [Durable sessions](contracts/durable-sessions.md) supersede them for the product host, preserving task/run/repository/evidence distinctions.
+
+| Entity | Fields / invariants | Owner |
+|---|---|---|
+| ProductConfiguration | version, default large profile, allowed profiles and stable config/profile/model/pricing digests; no continuation replacement | trusted host |
+| DurableQuestionSession | schema/checksum, session/version, active task, used IDs, closed state, bounded sanitized context and historical task references | UC-04 question adapter |
+| DurableQuestionTask | goal/constraints, task/run/turn/clarification identities, effective configuration, binding/source references, cumulative ledger and result history | UC-04 question adapter |
+| DurableReservation | unique reservation/operation/task/run binding, counters/max work/active time, dispatch uncertainty, terminal settlement receipt | UC-04 accounting owner |
+| OperationReceipt | operator/session namespace, idempotency key, canonical request digest, expected session version, operation/task IDs and committed response/status | durable lifecycle service |
+| RecoveryEpoch | active process ownership/fence, interrupted operations and unresolved holds; no automatic provider replay | durable lifecycle service |
+| SharedQuestionResult | track/case/report digests, controlled/live tier, verdict dimensions, usage/accounting and denominator/quality state | shared evaluator |
+
+Store references to protected source-owner immutable artifacts rather than raw source in the session/index/general logs. Restored IDs/digests do not restore a citation capability: create a fresh run and re-read through the guard. Historical results retain examined binding. Source expiry/revocation, missing/corrupt state and accounting uncertainty close activity without resetting budgets.

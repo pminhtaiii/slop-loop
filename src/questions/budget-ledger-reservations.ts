@@ -24,9 +24,12 @@ export interface InternalReservation {
   holdReason: QuestionBudgetRefusalCodeV1 | undefined;
   startedAt: number | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
+  settlementDigest?: string | undefined;
+  recoveryElapsedMs?: number | undefined;
 }
 
 export interface ReservationLedgerPortV1 {
+  _persist?(): Promise<void> | undefined;
   _hasTime(internal: InternalReservation): boolean;
   _start(internal: InternalReservation): QuestionBudgetExecutionResultV1<number>;
   _releaseBeforeDispatch(internal: InternalReservation): QuestionBudgetExecutionResultV1<void>;
@@ -113,6 +116,17 @@ export class BudgetReservationEngine implements QuestionBudgetReservationPortV1 
   ): Promise<QuestionBudgetExecutionResultV1<T>> {
     const started = this.owner._start(this.internal);
     if (!started.ok) return started;
+    // Persist a conservative possible-dispatch record before entering any adapter.
+    const persistence = this.owner._persist?.();
+    if (persistence) {
+      await persistence;
+      const persistedStatus = this.owner._checkResponse(this.internal);
+      if (persistedStatus) {
+        const pending = this.owner._persist?.();
+        if (pending) await pending;
+        return { ok: false, reasonCode: persistedStatus };
+      }
+    }
     const aborted = Symbol('reservation-aborted');
     const cancellation = Promise.withResolvers<typeof aborted>();
     const onAbort = () => cancellation.resolve(aborted);
@@ -127,9 +141,11 @@ export class BudgetReservationEngine implements QuestionBudgetReservationPortV1 
       if (this.signal.aborted) {
         this.owner._ignoreLate(this.internal);
         const responseStatus = this.owner._checkResponse(this.internal);
+        await this.owner._persist?.();
         return { ok: false, reasonCode: responseStatus ?? 'cancelled' };
       }
       this.owner._hold(this.internal, 'accounting-unknown');
+      await this.owner._persist?.();
       throw error;
     } finally {
       this.signal.removeEventListener('abort', onAbort);
@@ -139,6 +155,7 @@ export class BudgetReservationEngine implements QuestionBudgetReservationPortV1 
     const responseStatus = undispatched ? undefined : this.owner._checkResponse(this.internal);
     if (value === aborted || responseStatus !== undefined) {
       this.owner._ignoreLate(this.internal);
+      await this.owner._persist?.();
       return { ok: false, reasonCode: responseStatus ?? 'cancelled' };
     }
     let receipt: QuestionBudgetAccountingReceiptV1;
@@ -146,13 +163,16 @@ export class BudgetReservationEngine implements QuestionBudgetReservationPortV1 
       receipt = account(value);
     } catch (error) {
       this.owner._hold(this.internal, 'accounting-unknown');
+      await this.owner._persist?.();
       throw error;
     }
     if ((receipt?.kind === 'model-not-dispatched') !== undispatched) {
       this.owner._hold(this.internal, 'accounting-unknown');
+      await this.owner._persist?.();
       return { ok: false, reasonCode: 'accounting-unknown' };
     }
     const completion = this.owner._complete(this.internal, receipt);
+    await this.owner._persist?.();
     return completion.ok ? { ok: true, value } : completion;
   }
 }

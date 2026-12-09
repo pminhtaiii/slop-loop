@@ -1,6 +1,7 @@
 /** Public UC-02 budget entry: validates host configuration and creates one task ledger. */
 import type { QuestionValidationError } from '../contracts/questions/contracts.ts';
 import { validateQuestionBudgetProfile } from '../contracts/questions/validation.ts';
+import { validateQuestionBudgetCheckpoint } from './budget-recovery.ts';
 import {
   createQuestionBudgetLedgerEngine,
   type CreateQuestionBudgetLedgerOptionsV1,
@@ -107,11 +108,16 @@ export function createQuestionBudgetLedger(input: unknown, options: CreateQuesti
   if (!profile.ok) return { ok: false, reasonCode: 'invalid-config', errors: profile.errors };
   const pricing = validatePricing(options?.pricing);
   if (!pricing) return invalidConfig('pricing', 'invalid-limit');
+  if (
+    options.durability !== undefined &&
+    (typeof options.durability.persist !== 'function' || (options.durability.restore !== undefined && !validateQuestionBudgetCheckpoint(options.durability.restore, profile.value, pricing)))
+  )
+    return invalidConfig('durability');
   const now = options.now ?? (() => performance.now());
   const initialTime = now();
   if (!Number.isFinite(initialTime) || initialTime < 0) return invalidConfig('clock', 'invalid-limit');
   return {
     ok: true,
-    value: createQuestionBudgetLedgerEngine(profile.value, pricing, now),
+    value: createQuestionBudgetLedgerEngine(profile.value, pricing, now, options.durability),
   };
 }

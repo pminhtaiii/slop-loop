@@ -1,0 +1,93 @@
+# Runtime integration implementation evidence
+
+## Latest publication boundary
+
+The 2026-12-07 user release now permits paired Draft PR creation, followed by an explicit stop after both synchronized drafts exist. The user retains CI and CodeRabbit follow-up; publication uses `--skip-review-request`. Earlier permission statements below describe their historical checkpoints. Merge, live/provider quality and official acceptance remain gated, and this bounded publication handoff does not assert the later CI/app-linked contributor completion gate.
+
+## Candidate and evidence scope
+
+2026-12-06/07, branch `feat/rag-runtime-integration`, base `00b65447cbc2da2356b7a276a6060b67c93eac7a`. Seven non-overlapping development commits after the earlier `e01bb78a` base added UC-03 evidence and Workspace UI/proxy. Runtime verification used frozen uncommitted candidate `4c66471b643d8e54c06d5b2f6130ec5ee3c7c319998b1f374c5dfca8437c0aff`; corrected contributor-tooling verification used `c0e39acf6c4dbad8d1e5456633b244e2455e238a09b43b9285fdd457daf70482`. The sole code difference is the supported pnpm offline-install test invocation, with all assertions retained. The 189-file runtime snapshot remained unchanged. Later task/context/review records require their own candidate association; neither base HEAD nor an earlier pass proves those later documents current.
+
+The user's 2026-12-07 instruction authorizes scoped commit/push after verification/review. PR creation, merge, live LLM calls and official acceptance remain separately gated. T027–T035 and T017 have passing applicable source/controlled evidence below. T018 and the independent two-axis review have passed for the bounded source/controlled scope; final integrated receipts and review association are recorded below.
+
+Current receipts are under `.agent-work/2026-12-06/rag-runtime-integration-final/`. Each command receipt records arguments, exit status, elapsed time and log path. File snapshots and factory manifests bind the evaluated inputs; HEAD alone does not identify this uncommitted candidate.
+
+Continuation receipts are under `.agent-work/2026-12-07/rag-runtime-integration-completion/`. Predecessor interruptions and pre-freeze probes remain preparation evidence. Final independent merger `/root/final_verification`, registered `rag-runtime-final-verifier/T017`, retained its source/emitted verdict and contributor addendum under `.agent-work/2026-12-07/rag-runtime-verification-final/`. The final 189/189 source check and factory handoff passed at the evaluated runtime candidate; the independently assessed contributor-only delta permits reuse of unchanged runtime receipts. Eleven scoped worker handoff bindings passed at the corrected candidate, retained in `rag-runtime-integration-completion/acceptance/coordinator-pins.json`. Mechanical factory checks establish declared binding/coverage; the merger's criterion table supplies behavioral judgment.
+
+## Requirement mapping
+
+| Criteria | Public checks | Current evidence and limits |
+|---|---|---|
+| FR-019; T027 | question-config, question-session, question-budget | Product defaults/alternatives and independent question/literal limits; fixture profiles unchanged. Included in source question regression. |
+| FR-001/004/013/018; T028–T030 | question-source, question-provider, question-host, question-runtime, question-index | Actual guarded snapshot/index/graph composition with injected transport, embedding and reranker boundaries. No live provider/ONNX quality claim. |
+| FR-020/021; SC-005/009; T031/T032 | question-store, question-recovery, question-accounting, question-merger | Durable UC-04 writes/locks/CAS/quotas; seven child-process crash stages; no replay; conservative holds; operation-bound host reconciliation. Independent probes cover clarification recovery, exact retries, cumulative usage, closed/config-change refusal and historical identity. |
+| FR-022; SC-010; T033 | question-http and question-project-evaluation | All approved `/api/uc02` routes, authenticated reads/writes, allowed POST Origin/JSON, durable 202/idempotency/version checks, no polling redispatch. Frontend guide: [API](../../../docs/api/uc02.md). |
+| FR-010/011/023; SC-003/004/011; T034/T035 | question-registration, question-shared-evaluation, question-project-evaluation; existing evaluation/comparison/grade/recall tests | Original 36-case runner/grader plus separate ten-case product integration inventory; source and emitted reports contain all 46 rows. Ten integration cases pass; all 36 behavior cases preserve semantic pending, and exactly limits-01/02/03 retain native multi-call usage not-run. No fail/error is hidden. All six explicit retrieval routes and comparison reuse their native scorers; synthetic route checks preserve failing/diagnostic native verdicts. |
+| SC-001/002/008; T017 | Source/fresh emitted question and foundation regressions, quickstart scenarios, independent merger probes | Source regression: 1,166/1,166, no skips. Independent source probes: 9/9. Fresh emitted runtime: 281 files, 5,259 pass/0 fail/18 gated or platform skips of 5,277. Contributor regression: 579 pass/0 fail/5 platform skips of 584. Exact commands and candidate bindings are retained. |
+| T018 | Managed context update and context consistency checks | Eight affected context documents applied through `scripts/agents/update-context.mjs`, followed by managed command/prose/size corrections and the final progress update. Independent semantic verification passed; context checks pass (149 Markdown files; three canonical facts). |
+
+## Retained checks
+
+All following checks exited 0 unless explicitly identified as a retained failed/preparation run. Paths are relative to the two 2026-12-07 sessions above.
+
+| Check | Result | Receipt |
+|---|---|---|
+| Clean emitted build | Pinned TypeScript compiler succeeds after the verified workspace `dist` target is removed; no stale emission accepted | `rag-runtime-integration-completion/fresh-build.json` |
+| Source registration/native routes | 8/8; original 36 through actual composed host, three cold index preparations and 33 reopens without corpus embedding; native route failures/diagnostics preserved | `T034/accepted-source.json`, `accepted-source-report.json`, `native-shared-report.json` |
+| Source regression | 1,166/1,166 across UC-02/foundation/provider/UC-04 and existing shared UC registrations | `final-source-regression.json` and `.xml` |
+| Independent source project | 3/3 tests, actual 46-case report including seven child-process crash boundaries and lifecycle controls | `rag-runtime-verification-final/source-project.json`, `source-project-report.json` |
+| Independent boundary probes | 9/9; restored clarification, historical turn/binding, config/profile/pricing refusal, exact reconciliation and normalized proxy ingress | `source-probes.json` |
+| Full fresh emitted runtime | 281 test files; 5,259 pass, 0 fail, 18 existing gated/platform skips; inventory matches source | `emitted-full.json`, `emitted-runtime-results.xml`; report `emitted-project-report.json` |
+| Contributor regression | 60 files; 579 pass, 0 fail, 5 platform skips of 584, after the focused 7/7 correction | `final-contributors-fixed.json`, `contributor-focused-fixed.json`; independent `addendum-contributor.json` |
+| Lint / format | Full candidate checks pass; final document checks are repeated after context refresh | `final-lint.json`, `final-format.json` |
+| Focused fault detection | Existing emitted proxy test passes baseline, fails its intended assertion with an isolated mandatory-Origin guard fault, then passes restored baseline; original source/emitted bytes unchanged | `mutation/receipt.json`; one scoped manual mutation, no repository-wide score or new dependency |
+
+The original contributor run is retained as failed: 576 pass/3 fail/5 skip. Two failures arose from the local runner leaking `TEST_RESULTS_FILE` into reporter fixtures; the corrected ignored runner passes a reporter destination through arguments without that inherited environment. The unchanged package-manager test used `pnpm install --dry-run`, unsupported by pinned pnpm 12.5.1. The corrected test performs a real offline install in its existing dependency-free temporary project and preserves every assertion and negative-manager case. No dependency manifest/lockfile or product behavior changed. Focused and complete reruns pass; the independent addendum checks the exact one-line delta and runtime receipt applicability.
+
+Earlier preparation checks, retained without promoting them to final-candidate evidence:
+
+- `source-questions.json` / `source-questions.txt`: 36 source test files, 491 passed, 0 failed, 0 skipped; controlled boundaries only. This run precedes final specialized evaluation worker handoff.
+- `source-foundation.json` / `source-foundation.txt`: 35 existing source test files, 589 passed, 0 failed, 0 skipped. Existing provider and UC-04 behavior remains covered.
+- `root-lint.txt`: scoped coordinator-owned TypeScript lint passed before final all-candidate checks.
+- `merger-final/`: independent pre-freeze probes and criterion map. Five source probes passed; these are preparation evidence, not the final candidate verdict.
+
+## Independent findings and corrections
+
+| Finding | Reproduced failure | Correction and regression |
+|---|---|---|
+| M-FINAL-01 | Actual monotonic-clock checkpoint contained fractional reservation bounds; restored clarification continuation refused. | Round conservative checkpoint bounds upward within the existing limit. Validator unchanged. Deterministic fractional-clock regression and actual composed-host clarification restoration pass. |
+| M-FINAL-02 | Polling an original clarification operation after follow-up returned the newer turn and examined revision. | Project operation-owned turn/result binding, retaining current cumulative task accounting. Independent follow-up/rebind probes pass. |
+| Coordinator shutdown probe | Closing immediately after durable acceptance still dispatched the queued investigation. | Abort newly starting queued operations when service shutdown has begun. Regression confirms zero host investigation calls and retained cancellation result. |
+| Coordinator index reader probe | Cold corpus indexing consumed the question evidence reader's returned-byte cap despite having a separate refresh ledger. | Separate guarded index reader counters over the same immutable lease; finite refresh scanned-byte output bound, unchanged graph output allowance and current revocation. Focused source regression passes. No retrieval algorithm/profile tuning. |
+| Coordinator Workspace proxy probe | Existing upstream UI proxy rewrote Origin and injected a token before validating UC-02 requests; a POST missing Origin reached upstream (202). | Validate exact Host, original POST Origin, JSON media type and ambiguous headers on `/api/uc02` before proxy transformations. New proxy regression and existing UI suite pass 7/7 in controlled temporary state. |
+| M-DEC07-01 | URL normalization allowed three equivalent UC-02 paths to skip the workspace ingress check before forwarding. | Normalize the routing path consistently with the backend before selecting UC-02 policy. Three independent source/emitted regressions pass with no durable session created on refusal. |
+
+## Quickstart scenario coverage
+
+The amended quickstart is exercised through public library/HTTP/shared entry points, not a live operator profile. Original late-definition, paraphrase/cross-file, ambiguity, no-execution, revision/citation and bounded-navigation scenarios map to `question-runtime`, `question-repository`, `question-evidence`, `question-session` and native evaluation suites. The composed host/provider/source/index suites add actual source-to-SQLite-to-graph-to-controlled-transport delivery. The HTTP/project suites cover all approved routes, same-task clarification/follow-up, rebind/switch, compact/cancel/close, auth/Origin/media admission, durable receipts and zero polling redispatch. `question-recovery` and the shared crash inventory terminate distinct child processes at accepted/reservation/dispatch/response/settlement/result/completed, then inspect identity, holds/charges and original receipts without replay. The independent merger verifies these expectations against returned results and persisted records separately.
+
+Full source/emitted evidence remains controlled. Native evaluation intentionally reports multi-call directional usage as not-run for limits-01/02/03 despite each authoritative ledger settling 63 calls/6,300 tokens with zero reserved counters. Integration/reporting verification passes; full native semantic/usage acceptance is incomplete. No test expectation or grader was altered to turn that limitation into a pass.
+
+## Gates intentionally not run
+
+G-LIVE/G-QUALITY, real LLM calls, real-model semantic grading, answer-quality acceptance, live-provider cost/latency measurement and official acceptance remain unrun. Existing pinned retrieval measurements remain historical; this integration branch has not rerun the five actual ONNX datasets or changed locked retrieval settings, embedding/reranker models, inventories, gold spans or criteria. Controlled transport/embedding fixtures establish exercised integration behavior only. Scoped commit/push is authorized after verification/review; opening PRs and human merge remain separately unauthorized.
+
+## Final integrated candidate
+
+The final integration base is `5c16da5d5c4facc19e73e8a51d6b671d742493fa` (2026-12-07). Thirty-four development commits after the earlier `00b65447` verification base changed 41 paths; the checked fast-forward retained all 83 UC-02 file hashes with zero overlap. The reviewed correction candidate `a62043faaa7dc7cb38a684f9dce8b5c6a3d105eda2e47d767dec4abb3090744b` and integrated runtime candidate `f1e70c8b738b0d908982f30dac060919663d7111d09e9ca0ee6c4560ac0acc0c` have identical feature implementation bytes. Later task/status/evidence updates are metadata and receive their own final association. Earlier measurements above remain bound to their original candidates.
+
+Fresh integration checks exited 0: pinned clean build; source/foundation **1166/1166**, no failures/skips; full freshly emitted runtime **5262 pass, 0 fail, 18 skipped of 5280**; contributor checks **634 pass, 0 fail, 5 platform skips of 639**. Exact arguments, elapsed times, logs and JUnit files are retained as `integrated-{build,source,emitted,contributors}.{json,txt,xml}` in the completion session. No dependency or lockfile was changed by this feature.
+
+Independent merger `/root/final_verification` verified the correction with **62/62 source and 62/62 fresh emitted tests**, including original 36 behavior and ten integration cases, plus ten independent authority-refusal vectors per layout. Its immutable `correction-1/verdict.json` and factory evidence resolve the admission/context findings. Continuing merger `/root/final_binding` independently verifies the new base association, copies the public source/emitted authority probes to new paths, checks complete integrated receipts and validates the final metadata. Artifacts remain under `rag-runtime-verification-final/integrated/`; no earlier result is relabeled as a new run.
+
+### Standards
+
+ST001 (P2) found stale turn or missing/wrong pending-clarification authority accepted before durable refusal. The correction checks saved task/turn/clarification after idempotency lookup and shape validation, before session opening, version advancement, receipt persistence or dispatch. Actual HTTP/UC-04 regressions compare the entire stored envelope, cover turns/rebind and reconstruction, and prove a refused key remains unused. The intended RED returned 202 instead of 409; corrected checks pass. Independent Standards correction review resolves ST001 with zero open findings; original and corrected reports/bindings remain in `reviews/` and `reviews/correction-1/`.
+
+### Spec
+
+SPEC-001 (P2), independently reported for the same admission boundary against SC-010 and the durable-session/HTTP contracts, is resolved by that correction. Independent Spec correction review reports zero open findings. The shared native graders, inventories, fixture profiles, locked Mục 5 and all Q1–Q14 decisions remain unchanged. Convergence assessed 23 functional requirements, 11 success criteria, 16 acceptance scenarios and eight current integration plan steps; no new actionable source/controlled task was appended. Real-model/human acceptance remains externally gated.
+
+### Context and handoff boundary
+
+CTX-001 corrected the general OPEN sentence to include approved UC-02 numeric exceptions. DOC-SIZE-001 shortened three UC-02 context paragraphs while preserving canonical references and evidence tiers; each is below 20,000 normalized bytes. Managed update plans/receipts, final checks and independent semantic verification complete T018. T027–T035/T017/T018 completion records bounded technical evidence; it does not complete the contributor PR gate. Scoped commit/push is authorized; paired Draft PR creation, remote CI acceptance, merge, G-LIVE/G-QUALITY and official acceptance remain separate.

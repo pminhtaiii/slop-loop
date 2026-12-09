@@ -123,6 +123,8 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     let observedUsage: QuestionUsageV1 = { status: 'missing' };
     const noDispatchResult = Object.freeze({});
     let refusedBeforeSend = false;
+    let preDispatchReason: QuestionModelFailureReasonV1 | undefined;
+    let accountedNotDispatched = false;
     signal.addEventListener('abort', cancel, { once: true });
     try {
       if (signal.aborted) {
@@ -145,6 +147,10 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
             Object.freeze({
               ...control,
               ...(deadlineEpochMs === undefined ? {} : { deadlineEpochMs }),
+              notDispatched(reason: 'cancelled' | 'timeout' | 'invalid-metadata') {
+                preDispatchReason = reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'elapsed-deadline' : 'owner-unavailable';
+                return noDispatchResult;
+              },
               admission: Object.freeze({
                 reservationId: admission.value.id,
                 identity: config.identity,
@@ -155,7 +161,10 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
           );
         },
         response => {
-          if (response === noDispatchResult) return { kind: 'model-not-dispatched' };
+          if (response === noDispatchResult) {
+            accountedNotDispatched = true;
+            return { kind: 'model-not-dispatched' };
+          }
           const usage = validateQuestionUsage(record(response) ? response['usage'] : undefined);
           observedUsage = usage.ok ? usage.value : { status: 'unknown', reasonCode: 'invalid-metadata' };
           return { kind: 'model-usage', usage: observedUsage };
@@ -163,6 +172,11 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
         noDispatchResult,
       );
       if (refusedBeforeSend) return stopped('elapsed-deadline');
+      if (preDispatchReason && execution.ok) return stopped(preDispatchReason);
+      if (preDispatchReason && accountedNotDispatched && !execution.ok && execution.reasonCode === 'elapsed-deadline') {
+        const reserved = config.budget.snapshot().reserved;
+        if (reserved.modelCalls === 0 && reserved.billableTokens === 0) return stopped('elapsed-deadline');
+      }
       if (!execution.ok)
         return stopped(
           execution.reasonCode,

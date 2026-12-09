@@ -115,3 +115,11 @@ The searchable view of a repository bound to one source snapshot and one set of 
 ## Retrieved chunk
 
 A bounded contiguous passage selected by retrieval, with source coordinates and identity. It becomes evidence for an answer after admission for that question.
+
+## Question operation receipt
+
+A durable acknowledgement that the question service accepted one identified lifecycle command. Exact retries recover the same receipt; polling observes its state without repeating the investigation. Acceptance does not establish completion or answer quality.
+
+## Unsettled question accounting
+
+Consumed work and outstanding reservations whose final outcome or usage is not fully known. Restart, cancellation and conversation compaction retain those holds; only the trusted accounting owner can settle them using the bound operation and reservation evidence.

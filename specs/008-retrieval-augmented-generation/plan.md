@@ -1,6 +1,6 @@
 # Implementation Plan: Evidence-backed repository questions
 
-**Branch**: `feat/rag-uc02-spec-alignment` | **Date**: 2026-11-12 | **Spec**: [spec.md](spec.md)
+**Branch**: `feat/rag-runtime-integration` | **Date**: 2026-12-06 amendment (initial plan 2026-11-12) | **Spec**: [spec.md](spec.md)
 **Input**: [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md).
 
 ## Summary
@@ -11,10 +11,10 @@ Read-only repository Q&A with an adaptive search/read loop, span citations, hone
 
 **Language/Version**: Existing strict TypeScript 6.0.3, Node.js 24, pnpm 12.5.1.
 **Primary Dependencies**: Existing `@langchain/langgraph`, Node built-ins; planned Tree-sitter WASM/Python grammar, sqlite-vec and local Transformers.js/ONNX candidate.
-**Storage**: Host-memory session/evidence/budget state and host-admitted immutable source snapshot; evaluator metadata artifacts outside target workspace; durable host-owned SQLite retrieval index; question session recovery remains in-memory only.
+**Storage**: UC-04-owned versioned durable question sessions/accounting using existing filesystem atomic writes/locks, guarded source-owner immutable snapshots, host-owned SQLite retrieval index and evaluator-only artifacts. The initial in-memory session API remains compatible; the amended host uses durable recovery.
 **Testing**: Node runner over compiled TypeScript, controlled model/filesystem/clock/accounting ports and disposable filesystem fixtures; Python never imported/executed.
 **Target Platform**: Local host toolchain; Windows junction tests; canonical relative evidence paths.
-**Project Type**: Internal runtime library and evaluation module; no new service or delegated coding-agent product.
+**Project Type**: Runtime library, authenticated loopback Node HTTP service and shared evaluation adapter; no new service framework or delegated coding-agent product.
 **Performance Goals**: Measure quality/cost/latency under finite profiles; no invented production SLO.
 **Constraints**: Preserve owner fences, deny protected content/execution, keep judging private; controlled results do not establish real-model/owner readiness.
 **Scale/Scope**: One repo/question, sequential session tasks; synthetic ~1k/~10k/~30k LOC bands.
@@ -51,7 +51,7 @@ tests/runtime/support/questions/{fixtures,scripted-model}.ts
 - `guarded-read-capability.ts` observe/fence belongs to supplied owner. Q&A consumes it, never mints owner receipts.
 - Preserve `RepositoryPort` and `SourceEvidence`. New `QuestionRepositoryPort` exposes only list/read/search/binding checks; adapter wraps additive span operations, not fabricated coordinates on prefix results.
 - `foundation/model.ts` consumes repair state. Use a validated Q&A model port with supplied host transport/accounting, never fake a BugTask/approval. Live composition remains gated; scripted responses prove loop behavior only.
-- Leave `eval/shared.ts` and UC-03 runner unchanged. Q&A reports are independently versioned; later shared registration requires a separate compatibility release.
+- The original plan deliberately left shared evaluation unchanged. The 2026-12-06 amendment releases additive shared compatibility/registration while preserving existing UC-03 runner behavior and v1/v2 report consumers; Q&A grading remains independently versioned.
 
 ## Implementation sequence
 
@@ -75,6 +75,23 @@ Full feature acceptance requires human-reviewed semantic cases, all mandatory sa
 ## Complexity Tracking
 
 The local vector index is a derived cache of a guarded immutable snapshot. Keep its dependency and resource surface confined to a host-owned retrieval adapter. Additive spans are needed because prefix reads cannot access late definitions; private evidence issuance prevents invented coordinates. No implementation authority granted.
+
+## 2026-12-06 integration sequence and boundaries
+
+The preceding initial implementation sequence and evidence are historical. Current release is recorded in [decisions](contracts/decisions.md); execute T027–T035 before T017/T018. New contract owners: [runtime composition](contracts/runtime-integration.md), [UC-04 durability](contracts/durable-sessions.md), [HTTP/Frontend](contracts/http-api.md), [shared evaluation](contracts/shared-evaluation.md).
+
+1. Amend existing artifacts without rewriting historical approvals/evidence; validate and independently review standards/architecture plus testability. The user has approved Q1–Q14, evaluation selection, public verification seams and execution; review repairs within those decisions do not require renewed permission.
+2. Product config selects large once per new task; independent question byte admission leaves retrieval query caps unchanged (T027).
+3. Source adapter consumes real host-owned stable immutable acquisition and existing guarded reader (T028). Question provider adapter consumes exact/certified complete-wire counting, explicit pricing and controlled injected fetch (T029). These seams may be implemented independently after planning acceptance; no new provider/model/algorithm choice is delegated to workers.
+4. Assemble source/index/embedding/reranker/model into the existing graph with separate finite index-refresh budget and bounded cleanup (T030). No source capability includes repair state or commands.
+5. Add durable ledger hooks/export/validated restore and UC-04 versioned question storage, write-ahead reservations/receipts and host-only reconciliation (T031). Add durable session lifecycle, exact continuation references, process epoch fencing and physical crash recovery (T032). Store complete authority, not public snapshots reconstructed as live objects.
+6. Implement the approved HTTP routes and Frontend guide against that durable service, with auth on reads/writes and 202 only after durable acceptance (T033).
+7. Extend shared report compatibility and register all approved existing tracks, then run original behavior plus separate new integration inventory at controlled tier (T034/T035). Preserve original datasets/profiles and avoid repeating five-dataset ONNX experiments without a behavior change.
+8. T017 runs source/fresh emitted, foundation/full applicable regressions and quickstart, retaining requirement evidence. T018 refreshes affected Context Package through the required updater. The initial 2026-12-06 no-commit release used frozen uncommitted candidate hashes for independent merger/two-axis review. The 2026-12-07 releases authorize scoped commit/push after verification/review and paired Draft PR publication, stopping once both synchronized drafts exist (leaving CI and CodeRabbit follow-up to the user); linked-PR contributor completion and protected-branch merge remain pending separate user authorization.
+
+No new dependency is planned. Native Node 24 TypeScript/ESM, `node:http`, existing UC-04 primitives and question modules remain the implementation base. Actual live owner admission, token-bound certification, provider execution and quality/cost/latency experiments remain G-LIVE/G-QUALITY; no remaining source/controlled integration gap may be hidden under those labels.
+
+The later 2026-12-07 release in the decision record authorizes paired Draft PR publication. Its final user correction stops this run after both synchronized drafts exist; CI and CodeRabbit follow-up belong to the user. This bounded publication handoff does not claim full contributor completion, merge or live acceptance.
 
 ## UC-02 retrieval integration
 

@@ -21,19 +21,25 @@ export interface QuestionEmbeddingPort {
   readonly profile: QuestionEmbeddingProfile;
   count(input: QuestionEmbeddingInput, signal?: AbortSignal): Count;
   embed(input: QuestionEmbeddingInput, signal?: AbortSignal): Promise<Embedding>;
+  /** Host lifecycle closes native resources and fences all new/late results. */
+  release?(): Promise<void>;
 }
 
 function createAdapter<T>(
   profile: QuestionEmbeddingProfile,
   tokenize: (text: string) => { readonly tokens: number; readonly encoded: T },
   infer: (encoded: T) => readonly number[] | Promise<readonly number[]>,
+  onRelease?: () => Promise<void> | void,
 ): QuestionEmbeddingPort {
   if (!profile.id || !Number.isSafeInteger(profile.dimension) || profile.dimension < 1 || !Number.isSafeInteger(profile.maxTokens) || profile.maxTokens < 1) {
     throw new TypeError('Invalid embedding profile');
   }
   const pinned = Object.freeze({ ...profile });
+  let closed = false;
+  let release: Promise<void> | undefined;
   type Prepared = Failure | { readonly status: 'ok'; readonly tokens: number; readonly encoded: T };
   function prepare(input: QuestionEmbeddingInput, signal?: AbortSignal): Prepared {
+    if (closed) return { status: 'unavailable' };
     if (signal?.aborted) return { status: 'cancelled' };
     if (!input || (input.kind !== 'query' && input.kind !== 'passage') || typeof input.text !== 'string' || !input.text.isWellFormed() || !input.text.trim()) return { status: 'invalid' };
     try {
@@ -57,6 +63,7 @@ function createAdapter<T>(
       if (result.status !== 'ok') return result;
       try {
         const raw = await infer(result.encoded);
+        if (closed) return { status: 'unavailable' };
         if (signal?.aborted) return { status: 'cancelled' };
         if (raw.length !== pinned.dimension || Array.from(raw).some(value => !Number.isFinite(value))) {
           return { status: 'invalid' };
@@ -70,6 +77,11 @@ function createAdapter<T>(
         return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
       }
     },
+    release(): Promise<void> {
+      closed = true;
+      release ??= Promise.resolve().then(onRelease);
+      return release;
+    },
   });
 }
 
@@ -77,6 +89,7 @@ export function createControlledQuestionEmbedding(
   profile: QuestionEmbeddingProfile,
   tokenize: (input: string) => readonly number[],
   infer: (tokens: readonly number[]) => readonly number[] | Promise<readonly number[]>,
+  onRelease?: () => Promise<void> | void,
 ): QuestionEmbeddingPort {
   return createAdapter(
     profile,
@@ -88,6 +101,7 @@ export function createControlledQuestionEmbedding(
       return { tokens: encoded.length, encoded };
     },
     infer,
+    onRelease,
   );
 }
 
@@ -170,5 +184,6 @@ export async function loadLocalQuestionEmbedding(directory: string, artifactDige
       const pooled = mean_pooling(new Tensor(hidden), encoded.attention_mask);
       return Array.from(pooled.data as Float32Array);
     },
+    () => model.release(),
   );
 }
