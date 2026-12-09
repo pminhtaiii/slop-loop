@@ -9,7 +9,7 @@
  * run pytest are untouched and make no observation.
  */
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { BugTask, RunCommandAction } from '../contracts/foundation/uc03.ts';
+import type { BugTask, NormalizedAction, RunCommandAction } from '../contracts/foundation/uc03.ts';
 import type { StructuredSpawn } from '../foundation/docker-controller.ts';
 import { createPythonReadinessObserver, type PythonReadinessBinding, type PythonReadinessObserver, type PythonReadinessUnavailableReason } from '../foundation/docker-python-readiness.ts';
 import type { DockerProfile } from '../foundation/docker-workspace-types.ts';
@@ -102,7 +102,7 @@ export function classifyPythonObservation(observation: unknown, expected: Python
 
 export interface CheckPrerequisiteGate {
   /** A refusal for a pinned pytest check in a gated node, or `undefined` when existing rules decide. */
-  refusalForCheck(request: Readonly<{ check: unknown; action: RunCommandAction; node: string; taskId: string }>): Promise<CheckPrerequisiteRefusal | undefined>;
+  refusalForCheck(request: Readonly<{ check: unknown; action: NormalizedAction; node: string; taskId: string }>): Promise<CheckPrerequisiteRefusal | undefined>;
   /** The same requirement for a constrained pytest command outside the pinned set. */
   refusalForCommand(request: Readonly<{ action: RunCommandAction; node: string; taskId: string }>): Promise<CheckPrerequisiteRefusal | undefined>;
 }
@@ -156,7 +156,7 @@ export function checkPrerequisiteGate(prerequisite: RealTierCheckPrerequisite | 
   };
   const pinned = new Map(task.requiredChecks.map(check => [computeCanonicalSha256(check), check] as const));
   return Object.freeze({
-    refusalForCheck: async ({ check, action, node, taskId }) => {
+    refusalForCheck: async ({ check, action, node, taskId }: Parameters<CheckPrerequisiteGate['refusalForCheck']>[0]) => {
       if (taskId !== task.taskId || !GATED_NODES.has(node) || action.kind !== 'run_command') return undefined;
       const required = pinned.get(computeCanonicalSha256(check ?? null));
       // An unpinned check, or an action unlike its pinned executable, is refused by the existing resolver
@@ -164,7 +164,7 @@ export function checkPrerequisiteGate(prerequisite: RealTierCheckPrerequisite | 
       if (required === undefined || !requiresPytest(required)) return undefined;
       return decide(taskId, node, required.checkId);
     },
-    refusalForCommand: async ({ action, node, taskId }) => {
+    refusalForCommand: async ({ action, node, taskId }: Parameters<CheckPrerequisiteGate['refusalForCommand']>[0]) => {
       if (taskId !== task.taskId || !CONSTRAINED_NODES.has(node) || action.kind !== 'run_command' || !requiresPytest(action)) return undefined;
       return decide(taskId, node, null);
     },

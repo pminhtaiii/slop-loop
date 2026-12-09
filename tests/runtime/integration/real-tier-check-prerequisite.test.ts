@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
-import { computeCanonicalSha256, type BugTask, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type BugTask, type CheckDefinition, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
@@ -27,8 +27,9 @@ const ABSENT_IMAGE = `sha256:${sha256Text('prepared-without-pytest')}`;
 
 type Answer = Partial<StructuredSpawnResult> | Error;
 type Op = 'observation' | 'pytest' | 'docker';
+type PreparedCheck = CheckDefinition & Readonly<{ workingDirectory: string }>;
 
-const PYTEST_CHECK = {
+const PYTEST_CHECK: PreparedCheck = {
   checkId: 'check-zero',
   executable: 'pytest',
   argv: ['-q', 'tests/test_calculator.py'],
@@ -37,7 +38,7 @@ const PYTEST_CHECK = {
   timeoutMs: 1000,
   maxOutputBytes: 4096,
 };
-const PYTHON_CHECK = {
+const PYTHON_CHECK: PreparedCheck = {
   checkId: 'check-python',
   executable: 'python',
   argv: ['-B', 'tests/test_calculator.py'],
@@ -115,7 +116,8 @@ async function harness(answers: Readonly<Record<string, Answer>>, image = PRESEN
   assert.equal(assembly.status, 'assembly-ready');
   if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
   // Constructing the host prerequisite observes nothing.
-  assert.deepEqual(ops, []);
+  const noOperations: Op[] = [];
+  assert.deepEqual(ops, noOperations);
   const bound = await bindRealTierTask(assembly, {
     caseId: 'C01',
     pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },

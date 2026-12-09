@@ -192,7 +192,7 @@ test('the runner adds package facts additively and keeps the historical unproved
   // Historical v1 remains valid; new facts are validated without promoting the missing-package probe.
   assert.equal(witness.missingDependency, 'python-package-refusal-unproved');
   const historical = structuredClone(witness);
-  delete historical.pythonPackage;
+  assert.equal(Reflect.deleteProperty(historical, 'pythonPackage'), true);
   assert.equal(validateC11WitnessFacts(historical), true);
   assert.equal(validateC11WitnessFacts(witness), validateC11WitnessFacts(historical));
   // Provenance digests the whole witness, so only the verdict fields are compared.

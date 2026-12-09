@@ -25,9 +25,9 @@ interface Outcome {
   readonly reason?: string;
 }
 
-function expectStatus<T extends Outcome, S extends T['status']>(result: T, status: S): Extract<T, { status: S }> {
+function expectStatus<T extends Outcome, S extends T['status']>(result: T, status: S): T & { readonly status: S } {
   assert.equal(result.status, status, JSON.stringify(result));
-  return result as Extract<T, { status: S }>;
+  return result as T & { readonly status: S };
 }
 
 function refused(result: Outcome, reason: string): void {
