@@ -5,6 +5,7 @@ import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncate
 import { assertPlan, assertVolumeName, parseSnapshotEntries, runArguments, SNAPSHOT_SCRIPT, WRITE_SCRIPT, type RunArgumentSpec } from './docker-controller-argv.ts';
 import { confirmedContainerRemoval, mirrorRepositoryVolume, runRepositoryHelper } from './docker-repository-mirror.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
+import { observeContainer, type ContainerObservation } from './docker-container-observation.ts';
 import type {
   CanonicalRepositorySnapshot,
   ContainerExecutionOptions,
@@ -121,6 +122,10 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
         record.mirrorRunning = false;
       }
     });
+  }
+
+  observeContainer(id: string): Promise<ContainerObservation> {
+    return observeContainer(id, this.spawnProcess, VOLUME_OP_OPTIONS);
   }
 
   /** Workspaces whose last execution ended with unknown effects; their containers and volumes are preserved. */
