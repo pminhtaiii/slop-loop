@@ -378,3 +378,43 @@ test('refuses malformed tunnel private endpoints with a bounded, value-free reas
   assert.equal(reasonOf(load(profileOf({ privacy: { extra: [] } }))), 'UNKNOWN_FIELD');
   assert.equal(reasonOf(load(profileOf({ privacy: [TUNNEL] }))), 'INVALID_INPUT');
 });
+
+const LEGACY_FIELDS = ['schema', 'campaignId', 'stateRoot', 'endpoint', 'transport', 'pricing', 'runLimits', 'limits', 'image', 'catalog', 'artifacts', 'approvalPolicy'];
+const lifecycleConfig = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+  endpoint: 'tcp://127.0.0.1:2376',
+  daemonIdentity: 'synthetic-daemon-0001',
+  namespace: 'uc03w',
+  selectedStore: join(outsideRoot, 'state', 'store'),
+  provisioningReference: `sha256:${sha('provisioning')}`,
+  ...patch,
+});
+
+test('T032B host-config: a profile without workspaceLifecycle keeps its legacy serialized identity and grants nothing', () => {
+  const { profileDigest, ...fields } = loaded(load(profileOf()));
+  assert.deepEqual(Object.keys(fields), LEGACY_FIELDS);
+  assert.equal(profileDigest, sha256Text(JSON.stringify(fields)));
+  assert.equal('workspaceLifecycle' in fields, false);
+});
+
+test('T032B host-config: a pinned workspaceLifecycle section is validated, digested and bound to the selected store', () => {
+  const legacy = loaded(load(profileOf()));
+  const tls = { caCert: join(outsideRoot, 'tls', 'ca.pem'), clientCert: join(outsideRoot, 'tls', 'cert.pem'), clientKey: join(outsideRoot, 'tls', 'key.pem') };
+  const pinned = loaded(load(profileOf({ workspaceLifecycle: lifecycleConfig({ tls }) })));
+  assert.deepEqual(pinned.workspaceLifecycle, lifecycleConfig({ tls }));
+  assert.notEqual(pinned.profileDigest, legacy.profileDigest);
+  const { profileDigest, ...fields } = pinned;
+  assert.equal(profileDigest, sha256Text(JSON.stringify(fields)));
+});
+
+test('T032B host-config: invalid, drifted or boolean-asserted workspaceLifecycle sections refuse', () => {
+  const cases: [Record<string, unknown>, string][] = [
+    [lifecycleConfig({ exclusive: true }), 'workspace-lifecycle-invalid'],
+    [lifecycleConfig({ trusted: 'yes' }), 'workspace-lifecycle-invalid'],
+    [lifecycleConfig({ endpoint: 'unix://relative' }), 'workspace-lifecycle-invalid'],
+    [lifecycleConfig({ provisioningReference: 'host-is-exclusive' }), 'workspace-lifecycle-invalid'],
+    [lifecycleConfig({ tls: { caCert: 'ca.pem', clientCert: 'c.pem', clientKey: 'k.pem' } }), 'workspace-lifecycle-invalid'],
+    [lifecycleConfig({ selectedStore: join(outsideRoot, 'other-store') }), 'workspace-lifecycle-store-mismatch'],
+  ];
+  for (const [config, reason] of cases) assert.equal(reasonOf(load(profileOf({ workspaceLifecycle: config }))), reason);
+  assert.equal(reasonOf(load(profileOf({ workspaceLifecycle: true }))), 'workspace-lifecycle-invalid');
+});

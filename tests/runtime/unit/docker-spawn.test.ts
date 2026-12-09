@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SPAWN_ENV_ALLOWLIST, structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { PINNED_SPAWN_ENV_ALLOWLIST, pinnedDockerSpawn, SPAWN_ENV_ALLOWLIST, structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 
 const NODE = process.execPath;
 const OPTS = { timeoutMs: 5_000, maxOutputBytes: 64 * 1024 };
@@ -108,4 +108,27 @@ test('the child environment is the minimal allowlist; parent secrets never reach
 
 test('the allowlist is exactly the minimal docker/host set', () => {
   assert.deepEqual([...SPAWN_ENV_ALLOWLIST].sort(), ['DOCKER_CONFIG', 'DOCKER_HOST', 'HOME', 'PATH', 'SystemRoot', 'TEMP', 'TMP', 'USERPROFILE']);
+});
+
+test('T032B host-config: the pinned spawn never forwards hostile inherited Docker host, context or config selectors', async () => {
+  const hostile = { DOCKER_HOST: 'tcp://203.0.113.9:2375', DOCKER_CONTEXT: 'hostile', DOCKER_CONFIG: '/tmp/hostile-config' };
+  const saved = Object.fromEntries(Object.keys(hostile).map(key => [key, process.env[key]]));
+  Object.assign(process.env, hostile);
+  try {
+    const script = 'console.log(JSON.stringify([process.env.DOCKER_HOST ?? null, process.env.DOCKER_CONTEXT ?? null, process.env.DOCKER_CONFIG ?? null]))';
+    const pinned = await pinnedDockerSpawn(NODE, ['-e', script], OPTS);
+    assert.deepEqual(JSON.parse(pinned.stdout), [null, null, null]);
+    const legacy = await structuredSpawn(NODE, ['-e', script], OPTS);
+    assert.deepEqual(JSON.parse(legacy.stdout), [hostile.DOCKER_HOST, null, hostile.DOCKER_CONFIG]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+  }
+  assert.deepEqual(
+    PINNED_SPAWN_ENV_ALLOWLIST.filter(key => key.startsWith('DOCKER')),
+    [],
+  );
+  assert.ok(SPAWN_ENV_ALLOWLIST.includes('DOCKER_HOST'));
 });
