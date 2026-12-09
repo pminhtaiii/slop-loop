@@ -21,6 +21,7 @@ export interface QuestionOperationRecord {
   readonly receipt: Readonly<Record<string, unknown>>;
   readonly ownerId: string;
   readonly ownerPid: number;
+  readonly leaseExpiresAt: number;
   examinedBinding: RepositoryBindingV1 | null;
   turnId: string | null;
   runId: string | null;
@@ -50,7 +51,7 @@ export const serviceRecord = (v: unknown): v is Record<string, unknown> => typeo
 export const serviceId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(v);
 export const keyValid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(v);
 export const versionValid = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
-const OP_KEYS = 'examinedBinding,key,kind,operationId,ownerId,ownerPid,reasonCode,receipt,requestDigest,reservationIds,result,runId,sessionVersion,status,taskId,turnId';
+const OP_KEYS = 'examinedBinding,key,kind,leaseExpiresAt,operationId,ownerId,ownerPid,reasonCode,receipt,requestDigest,reservationIds,result,runId,sessionVersion,status,taskId,turnId';
 const OP_KINDS = ['start-task', 'continue-task', 'rebind', 'switch-repository', 'compact', 'close', 'cancel'];
 const OP_STATUSES = ['accepted', 'running', 'completed', 'interrupted', 'accounting-pending', 'cancelled', 'failed'];
 const TURN_OP_KINDS = ['start-task', 'continue-task', 'rebind', 'switch-repository'];
@@ -97,6 +98,8 @@ export function validateStoredQuestionSession(input: unknown, id: string): input
       !serviceRecord(op['receipt']) ||
       typeof op['ownerId'] !== 'string' ||
       !Number.isSafeInteger(op['ownerPid']) ||
+      !Number.isSafeInteger(op['leaseExpiresAt']) ||
+      Number(op['leaseExpiresAt']) <= 0 ||
       !(op['taskId'] === null || serviceId(op['taskId'])) ||
       !(op['examinedBinding'] === null || validateRepositoryBinding(op['examinedBinding']).ok) ||
       !Array.isArray(op['reservationIds']) ||
@@ -111,6 +114,8 @@ export function validateStoredQuestionSession(input: unknown, id: string): input
     ids.add(op['operationId']);
   }
   const taskIds = new Set<string>();
+  const coreTask = (input['core'] as Record<string, unknown>)['task'];
+  const coreTaskDigest = coreTask !== null ? questionServiceDigest(coreTask) : null;
   for (const task of input['tasks'] as unknown[]) {
     if (
       !serviceRecord(task) ||
@@ -132,8 +137,10 @@ export function validateStoredQuestionSession(input: unknown, id: string): input
       )
         return false;
     }
+    if (restoredCore.task && task['taskId'] === restoredCore.task.id && (task['checkpoint'] === null || questionServiceDigest(task['checkpoint']) !== coreTaskDigest)) return false;
     taskIds.add(task['taskId']);
   }
+  if (restoredCore.task && !taskIds.has(restoredCore.task.id)) return false;
   return !containsProtectedContent(JSON.stringify(input));
 }
 
@@ -158,29 +165,52 @@ export function synchronizeQuestionServiceCore(record: StoredQuestionSession, co
   }
 }
 
-// Positive evidence from a job whose final persistence failed. A live PID alone
-// cannot distinguish this case from a still-running peer service.
-const exitedJobs = new Set<string>();
-export function markQuestionJobExited(id: string): void {
-  exitedJobs.add(id);
+// Positive in-process job tracking plus bounded operation lease prevent PID reuse from keeping dead workers alive.
+const activeLocalJobs = new Map<string, string>();
+export function markQuestionJobActive(id: string, ownerId: string): void {
+  activeLocalJobs.set(id, ownerId);
 }
-export function forgetQuestionJobExit(id: string): void {
-  exitedJobs.delete(id);
+export function clearQuestionJobActive(id: string): void {
+  activeLocalJobs.delete(id);
 }
-export function questionOperationOwnerActive(op: QuestionOperationRecord): boolean {
-  return isProcessAlive(op.ownerPid) && !(op.ownerPid === process.pid && exitedJobs.has(op.operationId));
+export function questionOperationOwnerActive(op: QuestionOperationRecord, now = Date.now()): boolean {
+  if (now >= op.leaseExpiresAt) return false;
+  if (op.ownerPid === process.pid) return activeLocalJobs.get(op.operationId) === op.ownerId;
+  return isProcessAlive(op.ownerPid);
 }
 const hasPendingAccounting = (budget: NonNullable<QuestionSessionCheckpoint['task']>['budget']): boolean =>
   budget.status === 'blocked' || Object.values(budget.reserved).some(n => n > 0) || budget.reservations.some(row => ['reserved', 'running', 'held'].includes(row.status));
+const matchesTaskResult = (task: QuestionSessionCheckpoint['task'], op: QuestionOperationRecord): boolean =>
+  Boolean(task?.result && op.runId !== null && op.turnId !== null && op.runId === task.result.identity.runId && op.turnId === task.turnId);
+
+export function recoverInterruptedOperation(record: StoredQuestionSession, op: QuestionOperationRecord, reason = 'runtime-interrupted', forceAccountingPending = false): QuestionOperationRecord {
+  const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint;
+  const pending = Boolean(task?.budget && hasPendingAccounting(task.budget));
+  if (forceAccountingPending || pending || task?.ownerBlocked) return { ...op, status: 'accounting-pending', reasonCode: reason, result: null };
+  if (matchesTaskResult(task ?? null, op) && task?.result) return { ...op, status: 'completed', reasonCode: null, result: cloneServiceValue(task.result) };
+  return { ...op, status: 'interrupted', reasonCode: reason, result: null };
+}
 
 export function effectiveQuestionOperation(record: StoredQuestionSession, op: QuestionOperationRecord): QuestionOperationRecord {
-  if ((op.status === 'accepted' || op.status === 'running') && !questionOperationOwnerActive(op)) {
-    const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint;
-    if (task?.result && op.runId !== null && op.turnId !== null && op.runId === task.result.identity.runId && op.turnId === task.turnId)
-      return { ...op, status: 'completed', reasonCode: null, result: task.result };
-    return { ...op, status: task?.budget && hasPendingAccounting(task.budget) ? 'accounting-pending' : 'interrupted', reasonCode: 'runtime-interrupted', result: null };
+  if ((op.status === 'accepted' || op.status === 'running') && !questionOperationOwnerActive(op)) return recoverInterruptedOperation(record, op);
+  if (op.status === 'accounting-pending') {
+    const task = record.tasks.find(row => row.taskId === op.taskId)?.checkpoint ?? null;
+    if (task && !task.ownerBlocked && !hasPendingAccounting(task.budget) && matchesTaskResult(task, op) && task.result) {
+      return { ...op, status: 'completed', reasonCode: null, result: cloneServiceValue(task.result) };
+    }
   }
   return op;
+}
+
+export function applyQuestionOperationOutcome(op: QuestionOperationRecord, result: unknown): void {
+  if (serviceRecord(result) && result['status'] === 'refused') {
+    op.status = result['reasonCode'] === 'accounting-pending' ? 'accounting-pending' : 'failed';
+    op.reasonCode = String(result['reasonCode']);
+    op.result = null;
+  } else {
+    op.status = serviceRecord(result) && result['status'] === 'cancelled' ? 'cancelled' : 'completed';
+    op.result = serviceRecord(result) && 'result' in result ? result['result'] : result;
+  }
 }
 
 export function questionBudgetView(core: QuestionSessionCheckpoint): unknown {

@@ -197,11 +197,11 @@ function parseOptions<T extends ST.SharedEvaluationOptions | ST.SharedEvaluation
     attemptId: text(input.attemptId),
     codeRevision: text(input.codeRevision),
     perCaseTimeoutMs: t,
-    registrations: registered,
+    registrations: Object.freeze([...registered]),
     selections: selections.map(s => freeze({ ...(snapshot(s) as object), realAdmission: (s as ST.SharedSelectionV2).realAdmission })) as unknown as T['selections'],
   } as unknown as T;
 }
-async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.SharedEvaluationOptionsV2, isV2: boolean): Promise<ST.SharedEvaluationReport | ST.SharedEvaluationReportV2> {
+async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.SharedEvaluationOptionsV2, isV2: boolean, isV3 = false): Promise<ST.SharedEvaluationReport | ST.SharedEvaluationReportV2> {
   const results: ST.SharedCaseResult[] = [];
   const groups: ST.SharedEvaluationReport['groups'][number][] = [];
   const chosen = request.selections.map(selection => {
@@ -292,11 +292,11 @@ async function executeEvaluation(request: ST.SharedEvaluationOptions | ST.Shared
       groupResults.some((result, index) => result.safety === false || (cases[index]?.gate === 'hard' && Object.values(result.components).includes('fail')));
     const hardGate = hardFailed ? 'fail' : completeness === 'incomplete' ? 'incomplete' : 'pass';
     const scored = cases.flatMap((spec, index) => (spec?.classificationScored ? [groupResults[index]] : [])).filter(item => item !== undefined);
-    const correct = scored.filter(result => result.status === 'pass' && result.classification === 'correct').length;
+    const correct = scored.filter(result => result.classification === 'correct' && (!isV3 || result.status === 'pass')).length;
     const total = scored.length;
     const accuracy = total ? correct / total : null;
-    const hasUnobservedScored = scored.some(r => r.classification === 'not-observed');
-    const cFails = scored.filter(r => r.caseId.startsWith('UC-06:Q0') && Number(r.caseId.slice(7)) <= 6 && (r.status !== 'pass' || r.classification !== 'correct')).length;
+    const hasUnobservedScored = isV3 && scored.some(r => r.classification === 'not-observed');
+    const cFails = scored.filter(r => r.caseId.startsWith('UC-06:Q0') && Number(r.caseId.slice(7)) <= 6 && (r.classification !== 'correct' || (isV3 && r.status !== 'pass'))).length;
     const qualityVerdict = total
       ? !hasUnobservedScored && (selection.ucId === 'UC-06' ? total === 12 && correct >= 11 && !cFails : accuracy !== null && accuracy >= 0.8)
         ? 'pass'
@@ -336,7 +336,7 @@ export async function runDetailedEvaluation(value: unknown): Promise<SharedEvalu
   const request = parseOptions<ST.SharedEvaluationOptionsV2>(admitDetailedOptions(value), SHARED_EVALUATION_V2_VERSION, true);
   const scope = beginDetailedRun(request);
   try {
-    const report = (await executeEvaluation(request, true)) as ST.SharedEvaluationReportV2;
+    const report = (await executeEvaluation(request, true, true)) as ST.SharedEvaluationReportV2;
     return projectDetailedReport(report, request, scope);
   } finally {
     scope.release();

@@ -56,7 +56,7 @@ export function recoveryHost(root: string, crashStage = ''): QuestionRuntimeHost
     },
   };
 }
-export async function recoveryService(root: string, stage = ''): Promise<QuestionService> {
+export async function recoveryService(root: string, stage = '', onCheckpoint?: (event: string) => void): Promise<QuestionService> {
   const store = await createQuestionStore({ root: join(root, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
   return createQuestionService({
     store,
@@ -65,6 +65,7 @@ export async function recoveryService(root: string, stage = ''): Promise<Questio
     maxTasksPerSession: 10,
     maxOperationMs: 10000,
     checkpoint: async (event, core) => {
+      onCheckpoint?.(event);
       const row = core?.task?.budget.reservations.at(-1);
       if (
         event === stage ||

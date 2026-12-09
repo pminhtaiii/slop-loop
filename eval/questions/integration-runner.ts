@@ -131,6 +131,12 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     await fixture.dispose().catch(() => undefined);
     throw error;
   });
+  if (signal?.aborted) {
+    turnGate.resolve(undefined);
+    await initial.close().catch(() => undefined);
+    await fixture.dispose().catch(() => undefined);
+    throw new Error('Evaluation cancelled');
+  }
   let service = initial;
   let server = await createQuestionHttpServer({ service, operatorToken: 'controlled-integration-token' }).catch(async error => {
     turnGate.resolve(undefined);
@@ -217,6 +223,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       await server.close();
       checkCancelled(signal);
       service = await makeService();
+      checkCancelled(signal);
       server = await createQuestionHttpServer({ service, operatorToken: 'controlled-integration-token' });
       observed['restored'] = (await request('/operations/' + operationId)).value;
       observed['retry'] = await request(path, input, 'ask');

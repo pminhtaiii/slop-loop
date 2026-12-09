@@ -63,13 +63,13 @@ async function boundedBody(response: Response, maxBytes: number, isClosed: () =>
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let bytes = 0;
   let text = '';
-  try {
+  const readAll = (async (): Promise<string> => {
     while (true) {
       if (isClosed()) {
         abort.abort();
         throw new Error('QUESTION_PROVIDER_INTERRUPTED');
       }
-      const chunk = await Promise.race([reader.read(), interrupted]);
+      const chunk = await reader.read();
       if (isClosed()) {
         abort.abort();
         throw new Error('QUESTION_PROVIDER_INTERRUPTED');
@@ -79,6 +79,10 @@ async function boundedBody(response: Response, maxBytes: number, isClosed: () =>
       if (bytes > maxBytes) throw new Error('QUESTION_PROVIDER_BODY_INVALID');
       text += decoder.decode(chunk.value, { stream: true });
     }
+  })();
+  void readAll.catch(() => undefined);
+  try {
+    return await Promise.race([readAll, interrupted]);
   } finally {
     void reader.cancel().catch(() => undefined);
   }

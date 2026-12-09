@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
-import { lstat, open, realpath, rename } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join, parse, resolve, sep } from 'node:path';
+import { atomicWrite } from '../store.ts';
 export type QuestionStoreReason = 'conflict' | 'quota-exhausted' | 'store-unavailable' | 'invalid-record';
 export class QuestionStoreError extends Error {
   readonly reasonCode: QuestionStoreReason;
@@ -80,5 +82,55 @@ export async function renameFile(from: string, to: string): Promise<void> {
       if ((code !== 'EPERM' && code !== 'EBUSY') || attempt >= 5) throw error;
       await new Promise(resolveDelay => setTimeout(resolveDelay, 10 * (attempt + 1)));
     }
+  }
+}
+
+/** Stages initial directories and catalog before publishing root, syncing each newly created directory's parent. */
+export async function bootstrapStoreRoot(root: string, catalogContent: string): Promise<void> {
+  const parent = dirname(root);
+  const firstCreated = await mkdir(parent, { recursive: true, mode: 0o700 });
+  await safeComponents(parent);
+  const staging = join(parent, '.init-' + randomUUID());
+  let cleanupStaging = true;
+  try {
+    await mkdir(staging, { mode: 0o700 });
+    await mkdir(join(staging, 'records'), { mode: 0o700 });
+    await mkdir(join(staging, 'locks'), { mode: 0o700 });
+    await atomicWrite(join(staging, 'catalog.json'), catalogContent);
+    await syncDirectory(join(staging, 'records'));
+    await syncDirectory(join(staging, 'locks'));
+    await syncDirectory(staging);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(staging, root);
+          cleanupStaging = false;
+          break;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          const existing = await lstat(root).catch(() => null);
+          if (!existing && (code === 'EPERM' || code === 'EBUSY') && attempt < 5) {
+            await new Promise(resolveDelay => setTimeout(resolveDelay, 10 * (attempt + 1)));
+            continue;
+          }
+          throw error;
+        }
+      }
+    } catch (error) {
+      const existing = await lstat(root).catch(() => null);
+      if (existing && existing.isDirectory() && !existing.isSymbolicLink()) return;
+      throw error;
+    }
+    const stop = resolve(parent);
+    await syncDirectory(stop);
+    if (firstCreated) {
+      const ancestor = dirname(resolve(firstCreated));
+      for (let cur = dirname(stop); cur.length >= ancestor.length; cur = dirname(cur)) {
+        await syncDirectory(cur);
+        if (cur === ancestor || cur === dirname(cur)) break;
+      }
+    }
+  } finally {
+    if (cleanupStaging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
 }

@@ -524,7 +524,7 @@ test('pre-fetch invalid-metadata refusal settling at elapsed-deadline reports mi
     const abort = new AbortController();
     const throwingProvider = createQuestionProvider(
       options({
-        fetch: async () => {
+        fetch: () => {
           abort.abort();
           throw new Error('sync abort failure');
         },

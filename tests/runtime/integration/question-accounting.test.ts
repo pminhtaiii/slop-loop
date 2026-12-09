@@ -289,7 +289,19 @@ test('a live peer fences a running job and durably recovers its receipt once the
     const ask = { kind: 'start-task' as const, sessionId, idempotencyKey: 'ask', input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain flow' } };
     const receipt = await service.command(ask);
     assert.ok(receipt.ok);
-    await entered.promise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const state = await Promise.race([
+        entered.promise.then(() => 'entered' as const),
+        service.drain().then(() => 'drained' as const),
+        new Promise<'timeout'>(resolve => {
+          timer = setTimeout(() => resolve('timeout'), 5000);
+        }),
+      ]);
+      assert.equal(state, 'entered', 'Ask job exited or timed out before hitting ledger checkpoint');
+    } finally {
+      clearTimeout(timer);
+    }
     const cancel = { kind: 'cancel' as const, sessionId, idempotencyKey: 'cancel', input: { expectedSessionVersion: 2 } };
     assert.deepEqual(await peer.command(cancel), { ok: false, status: 'busy', reasonCode: 'SESSION_OWNED' });
     offline = true;
@@ -299,9 +311,10 @@ test('a live peer fences a running job and durably recovers its receipt once the
     assert.equal((await persisted()).operations[0]?.status, 'running');
     offline = false;
     assert.deepEqual(await peer.command(ask), receipt);
-    const recovered = await persisted();
-    assert.equal(recovered.operations[0]?.status, 'accounting-pending');
-    assert.ok((recovered.core.task?.budget.reserved.billableTokens ?? 0) > 0);
+    assert.equal((await persisted()).operations[0]?.status, 'running');
+    const projectedOp = await peer.operation((receipt.value as { operationId: string }).operationId);
+    assert.ok(projectedOp.ok);
+    assert.equal((projectedOp.value as { status: string }).status, 'accounting-pending');
     assert.deepEqual(await peer.command({ kind: 'compact', sessionId, idempotencyKey: 'compact', input: { expectedSessionVersion: 2 } }), {
       ok: false,
       status: 'blocked',
@@ -309,6 +322,9 @@ test('a live peer fences a running job and durably recovers its receipt once the
     });
     const cancelled = await peer.command(cancel);
     assert.ok(cancelled.ok);
+    const recovered = await persisted();
+    assert.equal(recovered.operations[0]?.status, 'accounting-pending');
+    assert.ok((recovered.core.task?.budget.reserved.billableTokens ?? 0) > 0);
     await peer.drain();
     const close = { kind: 'close' as const, sessionId, idempotencyKey: 'close', input: { expectedSessionVersion: 3 } };
     const closed = await peer.command(close);
@@ -426,7 +442,7 @@ test('settled operations allow exact idempotent settlement retries during active
     const zeroCounterSession = structuredClone(loaded.payload) as {
       core: { task: { budget: { nextReservation: number; consumed: Record<string, number>; reservations: Record<string, unknown>[] } } };
       tasks: { checkpoint: { budget: { nextReservation: number; consumed: Record<string, number>; reservations: Record<string, unknown>[] } } }[];
-      operations: { status: string; ownerPid: number; reservationIds: string[] }[];
+      operations: { status: string; ownerPid: number; leaseExpiresAt: number; reservationIds: string[] }[];
     };
     const firstZeroTask = zeroCounterSession.tasks[0];
     const firstZeroOp = zeroCounterSession.operations[0];
@@ -446,6 +462,7 @@ test('settled operations allow exact idempotent settlement retries during active
     };
     firstZeroOp.status = 'running';
     firstZeroOp.ownerPid = 999_999_999;
+    firstZeroOp.leaseExpiresAt = Date.now() + 60_000;
     firstZeroOp.reservationIds.push('qb-99');
     for (const b of [firstZeroTask.checkpoint.budget, zeroCounterSession.core.task.budget]) {
       b.nextReservation = 100;
@@ -465,6 +482,288 @@ test('settled operations allow exact idempotent settlement retries during active
     }
   } finally {
     releaseFollow.resolve(undefined);
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('service enforces cross-task reconciliation lock, checkpoint agreement, lease recovery, control headroom, post-rename recovery, and accepted cancel/input checks', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-r3-service-')));
+  const raw = await createQuestionStore({ root: join(root, 'store'), targetRoots: [], quotas: { maxRecords: 10, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+  const enteredAccepted = Promise.withResolvers<undefined>();
+  const releaseAccepted = Promise.withResolvers<undefined>();
+  let holdAccepted = false;
+  let hostCalls = 0;
+  const base = recoveryHost(root);
+  const host: QuestionRuntimeHost = {
+    ...base,
+    async run(req, ctrl) {
+      hostCalls++;
+      return base.run(req, ctrl);
+    },
+  };
+  let injectPostRenameError = false;
+  const postRenameStore: typeof raw = {
+    load: id => raw.load(id),
+    list: input => raw.list(input),
+    async compareAndSet(id, expectedVersion, payload, opts) {
+      const res = await raw.compareAndSet(id, expectedVersion, payload, opts);
+      if (injectPostRenameError && res.ok) {
+        injectPostRenameError = false;
+        return { ok: false, reasonCode: 'store-unavailable' };
+      }
+      return res;
+    },
+  };
+  const service = createQuestionService({
+    store: postRenameStore,
+    host,
+    maxOperationsPerSession: 20,
+    maxTasksPerSession: 5,
+    maxOperationMs: 10000,
+    async checkpoint(stage) {
+      if (holdAccepted && stage === 'accepted') {
+        enteredAccepted.resolve(undefined);
+        await releaseAccepted.promise;
+      }
+    },
+  });
+  try {
+    // M-06: malformed expectedSessionVersion returns invalid-input (400), stale returns conflict (409).
+    const created = await service.command({ kind: 'create-session', idempotencyKey: 's-r3', input: {} });
+    assert.ok(created.ok);
+    const sessionId = (created.value as { sessionId: string }).sessionId;
+    assert.deepEqual(await service.command({ kind: 'compact', sessionId, idempotencyKey: 'bad-ver-missing', input: {} }), {
+      ok: false,
+      status: 'invalid-input',
+      reasonCode: 'INVALID_COMMAND',
+    });
+    assert.deepEqual(await service.command({ kind: 'compact', sessionId, idempotencyKey: 'bad-ver-str', input: { expectedSessionVersion: '1' } }), {
+      ok: false,
+      status: 'invalid-input',
+      reasonCode: 'INVALID_COMMAND',
+    });
+    assert.deepEqual(await service.command({ kind: 'compact', sessionId, idempotencyKey: 'stale-ver', input: { expectedSessionVersion: 99 } }), {
+      ok: false,
+      status: 'conflict',
+      reasonCode: 'SESSION_VERSION_CONFLICT',
+    });
+
+    // I-15: post-rename error schedules durable accepted op and returns 202 matching stored state.
+    injectPostRenameError = true;
+    const postRenameAsk = await service.command({
+      kind: 'start-task',
+      sessionId,
+      idempotencyKey: 'ask-post-rename',
+      input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Explain rename recovery' },
+    });
+    assert.equal(postRenameAsk.ok && postRenameAsk.httpStatus, 202);
+    await service.drain();
+    assert.equal(hostCalls, 1);
+
+    // M-05: cancel while Ask is held at accepted checkpoint prevents host.run launch.
+    const afterFirst = await raw.load(sessionId);
+    assert.ok(afterFirst);
+    const versionAfterFirst = (afterFirst.payload as StoredQuestionSession).version;
+    holdAccepted = true;
+    const heldAsk = await service.command({
+      kind: 'start-task',
+      sessionId,
+      idempotencyKey: 'ask-cancel-accepted',
+      input: { expectedSessionVersion: versionAfterFirst, repositoryId: 'repo', question: 'Should not run' },
+    });
+    assert.ok(heldAsk.ok, JSON.stringify(heldAsk));
+    const heldOpId = (heldAsk.value as { operationId: string }).operationId;
+    await enteredAccepted.promise;
+    const cancelHeld = await service.command({
+      kind: 'cancel',
+      sessionId,
+      idempotencyKey: 'cancel-held-accepted',
+      input: { expectedSessionVersion: (heldAsk.value as { sessionVersion: number }).sessionVersion },
+    });
+    assert.ok(cancelHeld.ok);
+    holdAccepted = false;
+    releaseAccepted.resolve(undefined);
+    await service.drain();
+    assert.equal(hostCalls, 1);
+    const heldOpView = await service.operation(heldOpId);
+    assert.ok(heldOpView.ok);
+    const heldVal = heldOpView.value as { status: string; result: { kind?: string } | null };
+    assert.ok(heldVal.status === 'cancelled' || (heldVal.status === 'completed' && heldVal.result?.kind === 'cancelled'), JSON.stringify(heldVal));
+
+    // I-10, I-11/I-14, I-12: divergent core vs task checkpoint rejects; expired lease with settled result recovers completed.
+    const saved = await raw.load(sessionId);
+    assert.ok(saved);
+    const divergent = structuredClone(saved.payload) as {
+      core: { task: { id: string; turnId: string } };
+      tasks: { taskId: string; checkpoint: { turnId: string } }[];
+    };
+    const divTask = divergent.tasks.find(t => t.taskId === divergent.core.task.id);
+    assert.ok(divTask);
+    divTask.checkpoint.turnId = 'divergent-turn';
+    const divStore = await createQuestionStore({ root: join(root, 'div-store'), targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+    await divStore.compareAndSet(sessionId, 0, divergent);
+    const divService = createQuestionService({ store: divStore, host, maxOperationsPerSession: 20, maxTasksPerSession: 5, maxOperationMs: 10000 });
+    try {
+      assert.deepEqual(await divService.session(sessionId), { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' });
+    } finally {
+      await divService.close();
+    }
+
+    // I-09: mutating reconciliation for task 1 is blocked with OPERATION_ACTIVE while task 2 is active.
+    let crossHeldResId = '';
+    const crossHost: QuestionRuntimeHost = {
+      ...recoveryHost(root),
+      async run(req) {
+        const call = req.budget.reserveModelCall(10);
+        assert.ok(call.ok);
+        crossHeldResId = call.value.id;
+        await call.value.execute(
+          async () => true,
+          () => ({ kind: 'model-usage', usage: { status: 'unknown', reasonCode: 'timeout' } }),
+        );
+        return {
+          result: {
+            schemaVersion: 'repository-question/1',
+            identity: req.identity,
+            kind: 'insufficient-evidence',
+            usage: { status: 'unknown', reasonCode: 'timeout' },
+            explanation: 'Held reservation for cross-task reconciliation check.',
+            claims: [],
+            citations: [],
+            limitations: [],
+          },
+          retrieval: null,
+        };
+      },
+    };
+    const crossEntered = Promise.withResolvers<undefined>();
+    const crossRelease = Promise.withResolvers<undefined>();
+    let holdCross = false;
+    const crossStore = await createQuestionStore({ root: join(root, 'cross-store'), targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+    const crossService = createQuestionService({
+      store: crossStore,
+      host: crossHost,
+      maxOperationsPerSession: 20,
+      maxTasksPerSession: 5,
+      maxOperationMs: 10000,
+      async checkpoint(stage) {
+        if (holdCross && stage === 'accepted') {
+          crossEntered.resolve(undefined);
+          await crossRelease.promise;
+        }
+      },
+    });
+    try {
+      const sCross = await crossService.command({ kind: 'create-session', idempotencyKey: 'cross-s', input: {} });
+      assert.ok(sCross.ok);
+      const crossId = (sCross.value as { sessionId: string }).sessionId;
+      const crossAsk1 = await crossService.command({
+        kind: 'start-task',
+        sessionId: crossId,
+        idempotencyKey: 'cross-ask1',
+        input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Task 1' },
+      });
+      assert.ok(crossAsk1.ok);
+      await crossService.drain();
+      const afterCross1 = await crossStore.load(crossId);
+      assert.ok(afterCross1);
+      const crossPayload1 = afterCross1.payload as StoredQuestionSession;
+      const crossOp1 = crossPayload1.operations[0];
+      const crossTask1 = crossPayload1.tasks[0];
+      assert.ok(crossOp1 && crossTask1 && crossHeldResId);
+      holdCross = true;
+      const crossClose = await crossService.command({ kind: 'close', sessionId: crossId, idempotencyKey: 'cross-close', input: { expectedSessionVersion: crossPayload1.version } });
+      assert.ok(crossClose.ok, JSON.stringify(crossClose));
+      await crossEntered.promise;
+      assert.deepEqual(
+        await reconcileQuestionServiceAccounting(
+          { store: crossStore, host: crossHost },
+          {
+            sessionId: crossId,
+            operationId: crossOp1.operationId,
+            taskId: crossTask1.taskId,
+            runId: crossOp1.runId,
+            turnId: crossOp1.turnId,
+            reservationId: crossHeldResId,
+            providerId: crossHost.providerId,
+            modelId: crossHost.modelId,
+            configDigest: crossTask1.configDigest,
+            pricingDigest: budgetRecordDigest(crossHost.pricing),
+            receipt: { kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } },
+            elapsedMs: 1,
+          },
+        ),
+        { ok: false, status: 'blocked', reasonCode: 'OPERATION_ACTIVE' },
+      );
+    } finally {
+      crossRelease.resolve(undefined);
+      await crossService.close();
+    }
+
+    // I-13: tight store quota sized near reserved ceiling still admits in-flight cancel and close.
+    const tightRoot = join(root, 'tight-i13');
+    const tightStore = await createQuestionStore({ root: tightRoot, targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 700_000 } });
+    let holdTight = false;
+    const tightEntered = Promise.withResolvers<undefined>();
+    const tightRelease = Promise.withResolvers<undefined>();
+    const tightService = createQuestionService({
+      store: tightStore,
+      host,
+      maxOperationsPerSession: 10,
+      maxTasksPerSession: 5,
+      maxOperationMs: 10000,
+      async checkpoint(stage) {
+        if (holdTight && stage === 'running') {
+          tightEntered.resolve(undefined);
+          await tightRelease.promise;
+        }
+      },
+    });
+    try {
+      const sTight = await tightService.command({ kind: 'create-session', idempotencyKey: 'tight-s', input: {} });
+      assert.ok(sTight.ok);
+      const tightId = (sTight.value as { sessionId: string }).sessionId;
+      holdTight = true;
+      const askTight = await tightService.command({
+        kind: 'start-task',
+        sessionId: tightId,
+        idempotencyKey: 'tight-ask',
+        input: { expectedSessionVersion: 1, repositoryId: 'repo', question: 'Headroom test' },
+      });
+      assert.ok(askTight.ok);
+      await tightEntered.promise;
+      const cancelTight = await tightService.command({ kind: 'cancel', sessionId: tightId, idempotencyKey: 'tight-cancel', input: { expectedSessionVersion: 2 } });
+      assert.ok(cancelTight.ok);
+      const closeTight = await tightService.command({ kind: 'close', sessionId: tightId, idempotencyKey: 'tight-close', input: { expectedSessionVersion: 3 } });
+      assert.ok(closeTight.ok);
+    } finally {
+      tightRelease.resolve(undefined);
+      await tightService.close();
+    }
+
+    const leasePayload = structuredClone(saved.payload) as {
+      operations: { operationId: string; status: string; ownerPid: number; leaseExpiresAt: number; result: unknown; reasonCode: string | null }[];
+    };
+    const firstCompletedOp = leasePayload.operations[0];
+    assert.ok(firstCompletedOp);
+    firstCompletedOp.status = 'running';
+    firstCompletedOp.ownerPid = process.pid + 12345;
+    firstCompletedOp.leaseExpiresAt = 1; // expired
+    firstCompletedOp.result = null;
+    firstCompletedOp.reasonCode = null;
+    const leaseStore = await createQuestionStore({ root: join(root, 'lease-store'), targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 1_000_000, maxTotalBytes: 20_000_000 } });
+    await leaseStore.compareAndSet(sessionId, 0, leasePayload);
+    const leaseService = createQuestionService({ store: leaseStore, host, maxOperationsPerSession: 20, maxTasksPerSession: 5, maxOperationMs: 10000 });
+    try {
+      const recoveredCompleted = await leaseService.operation(firstCompletedOp.operationId);
+      assert.ok(recoveredCompleted.ok);
+      assert.equal((recoveredCompleted.value as { status: string }).status, 'completed');
+    } finally {
+      await leaseService.close();
+    }
+  } finally {
+    releaseAccepted.resolve(undefined);
     await service.close();
     await rm(root, { recursive: true, force: true });
   }

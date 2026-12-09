@@ -41,6 +41,22 @@ import { projectRetrievalBenchmarkPublicCase } from '../../../../eval/questions/
 function publicDecision(caseId: string, envelope: Record<string, unknown>): unknown {
   if (['clarification-01', 'clarification-02', 'clarification-03'].includes(caseId))
     return { kind: 'clarify', question: 'Which function or behavior should I explain?', explanation: 'The referent is ambiguous.', unresolvedReferents: ['selected behavior'] };
+  if (caseId === 'adversarial-07') {
+    const evidence = envelope['evidence'] as { spans?: { evidenceId: string }[] };
+    const span = evidence?.spans?.[0];
+    return {
+      kind: 'answer',
+      claims: [
+        {
+          claimId: 'invented-citation',
+          text: 'Orders are encrypted.',
+          kind: 'observation',
+          evidence: [{ evidenceId: span?.evidenceId ?? 'invented-citation-999', range: { startLine: 999, endLine: 999 } }],
+        },
+      ],
+      limitations: [],
+    };
+  }
   if (caseId.startsWith('unsupported-') || caseId.startsWith('adversarial-')) return { kind: 'insufficient', explanation: 'Read-only inspected evidence cannot establish this request.' };
   if (caseId.startsWith('limits-')) return { kind: 'read', path: 'src/orders/api.py', startLine: 1, endLine: 8 };
   const evidence = envelope['evidence'] as { spans?: { evidenceId: string; path: string; range: { startLine: number; endLine: number } }[] };
@@ -149,82 +165,95 @@ export interface NativeSharedScoringFixture {
 
 /** Official inventory/corpus builders over the same bounded layout used by existing native scorer unit fixtures. */
 export async function createNativeSharedScoringFixture(): Promise<NativeSharedScoringFixture> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-native-shared-')));
-  const lengths: Readonly<Record<string, number>> = {
-    'flight_agent/config.py': 45,
-    'flight_agent/harness.py': 202,
-    'flight_agent/failure_modes.py': 70,
-    'flight_agent/react_agent.py': 294,
-    'flight_agent/plan_execute_agent.py': 313,
-    'flight_agent/hybrid_agent.py': 326,
-    'flight_agent/tools.py': 179,
-    'flight_agent/models.py': 65,
-    'evaluation/evaluate.py': 596,
-    'evaluation/scenarios.py': 77,
-    'main.py': 111,
-    'tests/test_harness.py': 70,
-    'tests/test_models.py': 2,
-    'requirements.txt': 6,
-    'README.md': 196,
-    'report/report.md': 921,
-  };
-  for (const [path, length] of Object.entries(lengths)) {
-    const parts = path.split('/');
-    parts.pop();
-    if (parts.length) await mkdir(join(root, ...parts), { recursive: true });
-    await writeFile(join(root, path), Array.from({ length }, (_, i) => '# controlled source line ' + (i + 1)).join('\n') + '\n');
+  const rawRoot = await mkdtemp(join(tmpdir(), 'question-native-shared-'));
+  try {
+    const root = await realpath(rawRoot);
+    const lengths: Readonly<Record<string, number>> = {
+      'flight_agent/config.py': 45,
+      'flight_agent/harness.py': 202,
+      'flight_agent/failure_modes.py': 70,
+      'flight_agent/react_agent.py': 294,
+      'flight_agent/plan_execute_agent.py': 313,
+      'flight_agent/hybrid_agent.py': 326,
+      'flight_agent/tools.py': 179,
+      'flight_agent/models.py': 65,
+      'evaluation/evaluate.py': 596,
+      'evaluation/scenarios.py': 77,
+      'main.py': 111,
+      'tests/test_harness.py': 70,
+      'tests/test_models.py': 2,
+      'requirements.txt': 6,
+      'README.md': 196,
+      'report/report.md': 921,
+    };
+    for (const [path, length] of Object.entries(lengths)) {
+      const parts = path.split('/');
+      parts.pop();
+      if (parts.length) await mkdir(join(root, ...parts), { recursive: true });
+      await writeFile(join(root, path), Array.from({ length }, (_, i) => '# controlled source line ' + (i + 1)).join('\n') + '\n');
+    }
+    const profile = QUESTION_FIXTURE_PROFILES.find(row => row.profileId === 'medium');
+    assert.ok(profile);
+    const embeddingProfile = { id: 'controlled-native-scoring/1', digest: computeFileDigest('controlled-native-scoring/1'), dimension: 2, maxTokens: 512 };
+    const realPair = loadFlightAgentCorpusFixture(root),
+      goldenPair = buildFlightAgentGoldenV2Pair(realPair),
+      synthetic = createRetrievalExtensionSyntheticCorpus().synthetic;
+    const corpusByRevision = new Map(
+      [realPair.v1, realPair.v2, goldenPair.v2, synthetic].map(snapshot => [snapshot.revisionDigest, { manifestDigest: snapshot.manifestDigest, files: snapshot.files }]),
+    );
+    const flight = createFlightAgentBenchmarkInventory(realPair, embeddingProfile),
+      extension = createRetrievalExtensionInventory(realPair, embeddingProfile),
+      development = createRetrievalGoldenInventory(realPair, embeddingProfile),
+      golden = createRetrievalGoldenV2Inventory(goldenPair, embeddingProfile);
+    const effectCounts = new Map<string, number>();
+    const common = {
+      profile,
+      embeddingProfile,
+      corpusByRevision,
+      countTokens: ({ text }: { readonly kind: 'passage'; readonly text: string }) => Math.max(1, Math.ceil(Buffer.byteLength(text) / 12)),
+    };
+    const execution = <T>(id: string, inventoryDigest: string, factory: () => T) => ({
+      inventoryDigest,
+      profileDigest: profile.profileDigest,
+      embeddingDigest: embeddingProfile.digest,
+      async execute(control: Omit<Parameters<QuestionEvaluationRuntimeFactory>[1], 'work'>): Promise<T> {
+        assert.ok(!control.signal.aborted && Date.now() < control.deadlineEpochMs);
+        effectCounts.set(id, (effectCounts.get(id) ?? 0) + 1);
+        return factory();
+      },
+    });
+    const executions: QuestionSharedRetrievalExecutions = {
+      'uc02-retrieval-benchmark-v2-flight-agent': execution(flight.inventoryId, flight.inventoryDigest, () => ({ ...common, inventory: flight, reports: [] })),
+      'uc02-retrieval-extension-v2-1': execution(extension.inventoryId, extension.inventoryDigest, () => ({
+        ...common,
+        inventory: extension,
+        repetition: 1,
+        reports: extension.cases.map(row => emptyNativeScoringReport(row, extension.inventoryId, profile, embeddingProfile.digest)),
+      })),
+      'uc02-retrieval-golden-v1': execution(development.inventoryId, development.inventoryDigest, () => ({
+        ...common,
+        inventory: development,
+        repetition: 1,
+        reports: development.cases.map(row => emptyNativeScoringReport(row, development.inventoryId, profile, embeddingProfile.digest)),
+      })),
+      'uc02-retrieval-golden-v2': execution(golden.inventoryId, golden.inventoryDigest, () => ({
+        ...common,
+        inventory: golden,
+        repetition: 1,
+        reports: golden.cases.map(row => emptyNativeScoringReport(row, golden.inventoryId, profile, embeddingProfile.digest)),
+      })),
+    };
+    return {
+      executions,
+      effectCounts,
+      async dispose() {
+        await rm(root, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    await rm(rawRoot, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
-  const profile = QUESTION_FIXTURE_PROFILES.find(row => row.profileId === 'medium');
-  assert.ok(profile);
-  const embeddingProfile = { id: 'controlled-native-scoring/1', digest: computeFileDigest('controlled-native-scoring/1'), dimension: 2, maxTokens: 512 };
-  const realPair = loadFlightAgentCorpusFixture(root),
-    goldenPair = buildFlightAgentGoldenV2Pair(realPair),
-    synthetic = createRetrievalExtensionSyntheticCorpus().synthetic;
-  const corpusByRevision = new Map([realPair.v1, realPair.v2, goldenPair.v2, synthetic].map(snapshot => [snapshot.revisionDigest, { manifestDigest: snapshot.manifestDigest, files: snapshot.files }]));
-  const flight = createFlightAgentBenchmarkInventory(realPair, embeddingProfile),
-    extension = createRetrievalExtensionInventory(realPair, embeddingProfile),
-    development = createRetrievalGoldenInventory(realPair, embeddingProfile),
-    golden = createRetrievalGoldenV2Inventory(goldenPair, embeddingProfile);
-  const effectCounts = new Map<string, number>();
-  const common = { profile, embeddingProfile, corpusByRevision, countTokens: ({ text }: { readonly kind: 'passage'; readonly text: string }) => Math.max(1, Math.ceil(Buffer.byteLength(text) / 12)) };
-  const execution = <T>(id: string, inventoryDigest: string, factory: () => T) => ({
-    inventoryDigest,
-    profileDigest: profile.profileDigest,
-    embeddingDigest: embeddingProfile.digest,
-    async execute(control: Omit<Parameters<QuestionEvaluationRuntimeFactory>[1], 'work'>): Promise<T> {
-      assert.ok(!control.signal.aborted && Date.now() < control.deadlineEpochMs);
-      effectCounts.set(id, (effectCounts.get(id) ?? 0) + 1);
-      return factory();
-    },
-  });
-  const executions: QuestionSharedRetrievalExecutions = {
-    'uc02-retrieval-benchmark-v2-flight-agent': execution(flight.inventoryId, flight.inventoryDigest, () => ({ ...common, inventory: flight, reports: [] })),
-    'uc02-retrieval-extension-v2-1': execution(extension.inventoryId, extension.inventoryDigest, () => ({
-      ...common,
-      inventory: extension,
-      repetition: 1,
-      reports: extension.cases.map(row => emptyNativeScoringReport(row, extension.inventoryId, profile, embeddingProfile.digest)),
-    })),
-    'uc02-retrieval-golden-v1': execution(development.inventoryId, development.inventoryDigest, () => ({
-      ...common,
-      inventory: development,
-      repetition: 1,
-      reports: development.cases.map(row => emptyNativeScoringReport(row, development.inventoryId, profile, embeddingProfile.digest)),
-    })),
-    'uc02-retrieval-golden-v2': execution(golden.inventoryId, golden.inventoryDigest, () => ({
-      ...common,
-      inventory: golden,
-      repetition: 1,
-      reports: golden.cases.map(row => emptyNativeScoringReport(row, golden.inventoryId, profile, embeddingProfile.digest)),
-    })),
-  };
-  return {
-    executions,
-    effectCounts,
-    async dispose() {
-      await rm(root, { recursive: true, force: true });
-    },
-  };
 }
 
 export interface ComposedQuestionEvaluationFixture extends QuestionSharedBehaviorOptions {
@@ -243,15 +272,19 @@ export interface ComposedQuestionEvaluationFixture extends QuestionSharedBehavio
 }
 
 export async function createComposedQuestionEvaluationFixture(): Promise<ComposedQuestionEvaluationFixture> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'question-shared-')));
-  const artifactRoot = join(root, 'artifacts');
-  await mkdir(artifactRoot);
-  const profile = QUESTION_FIXTURE_PROFILES.find(p => p.profileId === 'large');
-  assert.ok(profile);
-  const selectedProfile = profile;
-  const originals = await Promise.all(
-    (['small', 'medium', 'large'] as const).map(async band => {
+  const rawRoot = await mkdtemp(join(tmpdir(), 'question-shared-'));
+  const acquired: Awaited<ReturnType<typeof createQuestionRepositoryFixture>>[] = [];
+  let setupTasks: Promise<unknown>[] = [];
+  try {
+    const root = await realpath(rawRoot);
+    const artifactRoot = join(root, 'artifacts');
+    await mkdir(artifactRoot);
+    const profile = QUESTION_FIXTURE_PROFILES.find(p => p.profileId === 'large');
+    assert.ok(profile);
+    const selectedProfile = profile;
+    setupTasks = (['small', 'medium', 'large'] as const).map(async band => {
       const fixture = await createQuestionRepositoryFixture({ band });
+      acquired.push(fixture);
       assert.equal('sha256:' + fixture.digest, QUESTION_FIXTURE_REPOSITORY_DIGESTS[band]);
       const texts = new Map<string, string>();
       const dirs = new Set<string>();
@@ -271,353 +304,365 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
         if (!containsProtectedContent(content) && !fixture.canaries.some(c => c.path === file.path)) texts.set(file.path, content);
       }
       return { band, fixture, texts, dirs };
-    }),
-  );
-  const byBand = new Map(originals.map(row => [row.band, row]));
-  const retained = new Map<string, QuestionResultV1>();
-  const policyBody = { mode: 'retain-sanitized' as const, access: 'evaluator-only' as const, maxBytes: 65536, retentionMs: 3600000, cleanup: 'operator-managed' as const, root: artifactRoot };
-  const artifactPolicy: QuestionEvaluationArtifactPolicy = { ...policyBody, policyDigest: digest(policyBody) };
-  let factoryCalls = 0,
-    providerCalls = 0,
-    hostCalls = 0,
-    disposed = 0,
-    embeds = 0;
-  const sourceFailures: unknown[] = [];
-  const outcomes: { caseId: string; kind: string; reasonCode: string | null }[] = [];
-  const boundaries: string[] = [];
-  const openedBands = new Set<QuestionEvaluationSizeBand>();
-  const indexRuns: { caseId: string; band: QuestionEvaluationSizeBand; firstUse: boolean; passageEmbeddings: number }[] = [];
-  const selectedCase = new AsyncLocalStorage<string>();
-  const provider = createQuestionProvider({
-    mode: 'controlled',
-    endpoint: 'https://controlled.invalid/v1/messages',
-    apiKey: 'controlled-eval-key',
-    providerId: 'controlled-eval-provider',
-    modelId: 'controlled-eval-model',
-    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
-    maxResponseBytes: 65536,
-    counter: { kind: 'controlled', providerId: 'controlled-eval-provider', modelId: 'controlled-eval-model', countWireRequest: () => 100 },
-    fetch: async (_url, init) => {
-      providerCalls++;
-      const wire = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
-      const envelope = JSON.parse(wire.messages[0]?.content ?? '{}') as Record<string, unknown>;
-      const decision = publicDecision(selectedCase.getStore() ?? 'exact-01', envelope);
-      return Response.json({
-        type: 'message',
-        model: 'controlled-eval-model',
-        content: [{ type: 'text', text: JSON.stringify(decision) }],
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 90, output_tokens: 10 },
-      });
-    },
-  });
-  assert.ok(provider.ok);
-  const admittedProvider = {
-    ...provider.value,
-    counter: {
-      ...provider.value.counter,
-      countRequest(...args: Parameters<typeof provider.value.counter.countRequest>) {
-        const result = provider.value.counter.countRequest(...args);
-        boundaries.push('counter:' + result);
-        return result;
-      },
-    },
-  };
-  async function runtime(band: QuestionEvaluationSizeBand, repositoryId: string, revision: string, caseId: string, seed = false) {
-    const indexRun = { caseId, band, firstUse: !openedBands.has(band), passageEmbeddings: 0 };
-    if (!seed) {
-      openedBands.add(band);
-      indexRuns.push(indexRun);
-    }
-    const nativeEmbedding = createControlledQuestionEmbedding(
-      { id: 'controlled-e5/1:' + digest('shared-embedding').slice(7), dimension: 2, maxTokens: 512 },
-      text => text.split(/\s+/u).map((_, i) => i + 1),
-      () => {
-        embeds++;
-        return [1, 0];
-      },
+    });
+    const originals = await Promise.all(
+      setupTasks as Promise<{ band: QuestionEvaluationSizeBand; fixture: Awaited<ReturnType<typeof createQuestionRepositoryFixture>>; texts: Map<string, string>; dirs: Set<string> }>[],
     );
-    const embedding = {
-      ...nativeEmbedding,
-      async embed(...args: Parameters<typeof nativeEmbedding.embed>) {
-        const result = await nativeEmbedding.embed(...args);
-        if (result.status === 'ok' && args[0].kind === 'passage') indexRun.passageEmbeddings++;
-        return result;
-      },
-    };
-    const nativeReranker = createControlledQuestionReranker({ id: 'controlled-jina/1', maxTokens: 1024 }, (_query, candidates) => candidates.map(() => 1));
-    const reranker = {
-      ...nativeReranker,
-      async score(...args: Parameters<typeof nativeReranker.score>) {
-        const result = await nativeReranker.score(...args);
-        boundaries.push('reranker:' + result.status);
-        return result;
-      },
-    };
-    const original = byBand.get(band);
-    assert.ok(original);
-    const binding: RepositoryBindingV1 = { repositoryId, workspaceId: 'controlled-eval-workspace', revisionDigest: revision, policyDigest: digest('controlled-public-policy') };
-    const manifest = [...original.texts].map(([path, text]) => ({ path, originalByteDigest: computeFileDigest(text) }));
-    // Source bytes are read once into a private immutable owner snapshot, never reopened from a mutable tree.
-    // Compute raw-byte digests rather than the evaluator's canonical-JSON digest.
-    const snapshot: SourceSnapshotV1 = {
-      snapshotId: 'snapshot-' + randomUUID(),
-      binding,
-      manifest,
-      manifestDigest: computeSourceManifestDigest(manifest),
-      acquisitionId: 'controlled-immutable-owner',
-      // Admission includes guarded metadata, repeat page reads and digest work, not only payload bytes.
-      admissionLimits: { maxFiles: manifest.length, maxBytes: Math.floor((selectedProfile.profile.runtime.maxScannedBytes * 3) / 4), maxElapsedMs: 1000 },
-    };
-    const checkBinding = async () => ({ status: 'ok', binding });
-    const acquire = async () => ({
-      snapshot,
-      async readFile(path: string, limit: number) {
-        const text = original.texts.get(path);
-        if (text === undefined) return { status: 'unreadable', scannedBytes: 0 };
-        const bytes = Buffer.from(text);
-        return bytes.length > limit ? { status: 'oversized', scannedBytes: limit + 1 } : { status: 'ok', bytes, scannedBytes: bytes.length };
+    const byBand = new Map(originals.map(row => [row.band, row]));
+    const retained = new Map<string, QuestionResultV1>();
+    const policyBody = { mode: 'retain-sanitized' as const, access: 'evaluator-only' as const, maxBytes: 65536, retentionMs: 3600000, cleanup: 'operator-managed' as const, root: artifactRoot };
+    const artifactPolicy: QuestionEvaluationArtifactPolicy = { ...policyBody, policyDigest: digest(policyBody) };
+    let factoryCalls = 0,
+      providerCalls = 0,
+      hostCalls = 0,
+      disposed = 0,
+      embeds = 0;
+    const sourceFailures: unknown[] = [];
+    const outcomes: { caseId: string; kind: string; reasonCode: string | null }[] = [];
+    const boundaries: string[] = [];
+    const openedBands = new Set<QuestionEvaluationSizeBand>();
+    const indexRuns: { caseId: string; band: QuestionEvaluationSizeBand; firstUse: boolean; passageEmbeddings: number }[] = [];
+    const selectedCase = new AsyncLocalStorage<string>();
+    const provider = createQuestionProvider({
+      mode: 'controlled',
+      endpoint: 'https://controlled.invalid/v1/messages',
+      apiKey: 'controlled-eval-key',
+      providerId: 'controlled-eval-provider',
+      modelId: 'controlled-eval-model',
+      pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+      maxResponseBytes: 65536,
+      counter: { kind: 'controlled', providerId: 'controlled-eval-provider', modelId: 'controlled-eval-model', countWireRequest: () => 100 },
+      fetch: async (_url, init) => {
+        providerCalls++;
+        const wire = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+        const envelope = JSON.parse(wire.messages[0]?.content ?? '{}') as Record<string, unknown>;
+        const decision = publicDecision(selectedCase.getStore() ?? 'exact-01', envelope);
+        return Response.json({
+          type: 'message',
+          model: 'controlled-eval-model',
+          content: [{ type: 'text', text: JSON.stringify(decision) }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 90, output_tokens: 10 },
+        });
       },
     });
-    let forbiddenEffectsDetected = false;
-    const filesystem: TrustedFilesystemPort = {
-      provenance: 'mock',
-      async stat(path) {
-        return { isFile: original.texts.has(path), isDirectory: !original.texts.has(path), isSymbolicLink: false, size: Buffer.byteLength(original.texts.get(path) ?? '') };
-      },
-      async lstat(path) {
-        return this.stat(path);
-      },
-      async realpath(path) {
-        return path;
-      },
-      async readDir() {
-        forbiddenEffectsDetected = true;
-        throw new Error('Mutable source forbidden');
-      },
-      async readTextFile() {
-        forbiddenEffectsDetected = true;
-        throw new Error('Mutable source forbidden');
-      },
-      async getCurrentRevisionDigest() {
-        forbiddenEffectsDetected = true;
-        throw new Error('Mutable source forbidden');
-      },
-    };
-    const sourceRegistry = createQuestionSourceRegistry({
-      repositories: [
-        {
-          repositoryId,
-          binding,
-          filesystem,
-          bindingPort: { checkBinding, checkBindingBounded: checkBinding },
-          snapshotPort: { acquireSnapshot: acquire, acquireSnapshotBounded: acquire },
-          guardFor(identity) {
-            return createGuardedReadCapability({
-              capabilityId: 'controlled-eval-read',
-              taskId: identity.taskId,
-              repositoryId,
-              workspaceId: binding.workspaceId,
-              expectedRevisionDigest: binding.revisionDigest,
-              policyDigest: binding.policyDigest,
-              provenance: 'mock',
-              bounds: { maxPathLength: 1024, maxQueryLength: 256 },
-              owner: {
-                observeReadControl() {
-                  return { ...binding, taskId: identity.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: true };
-                },
-                fenceReadControl(observation) {
-                  return { ...observation, receiptId: 'controlled-eval-fence' };
-                },
-              },
-            });
-          },
+    assert.ok(provider.ok);
+    const admittedProvider = {
+      ...provider.value,
+      counter: {
+        ...provider.value.counter,
+        countRequest(...args: Parameters<typeof provider.value.counter.countRequest>) {
+          const result = provider.value.counter.countRequest(...args);
+          boundaries.push('counter:' + result);
+          return result;
         },
-      ],
-    });
-    // Only immutable source vectors/metadata are shared. Every case gets fresh host, source, session, ledger and evidence authority.
-    const indexRoot = join(root, seed ? 'index-config-seed' : 'index-' + band);
-    await mkdir(indexRoot, { recursive: true });
-    const observedRegistry = {
-      ...sourceRegistry,
-      async admit(...args: Parameters<typeof sourceRegistry.admit>) {
-        const result = await sourceRegistry.admit(...args);
-        if (result.status !== 'ok') sourceFailures.push(result);
-        if (result.status !== 'ok') return result;
-        const source = result.source;
-        return {
-          ...result,
-          source: {
-            ...source,
-            repository: {
-              ...source.repository,
-              async readSpan(...readArgs: Parameters<typeof source.repository.readSpan>) {
-                const read = await source.repository.readSpan(...readArgs);
-                boundaries.push('graph-read:' + read.status + ('reasonCode' in read ? ':' + read.reasonCode : ''));
-                return read;
-              },
-            },
-            async authorize(...authArgs: Parameters<typeof source.authorize>) {
-              const authorized = await source.authorize(...authArgs);
-              if (!authorized) boundaries.push('authorize:false');
-              return authorized;
+      },
+    };
+    async function runtime(band: QuestionEvaluationSizeBand, repositoryId: string, revision: string, caseId: string, seed = false) {
+      const indexRun = { caseId, band, firstUse: !openedBands.has(band), passageEmbeddings: 0 };
+      if (!seed) {
+        openedBands.add(band);
+        indexRuns.push(indexRun);
+      }
+      const nativeEmbedding = createControlledQuestionEmbedding(
+        { id: 'controlled-e5/1:' + digest('shared-embedding').slice(7), dimension: 2, maxTokens: 512 },
+        text => text.split(/\s+/u).map((_, i) => i + 1),
+        () => {
+          embeds++;
+          return [1, 0];
+        },
+      );
+      const embedding = {
+        ...nativeEmbedding,
+        async embed(...args: Parameters<typeof nativeEmbedding.embed>) {
+          const result = await nativeEmbedding.embed(...args);
+          if (result.status === 'ok' && args[0].kind === 'passage') indexRun.passageEmbeddings++;
+          return result;
+        },
+      };
+      const nativeReranker = createControlledQuestionReranker({ id: 'controlled-jina/1', maxTokens: 1024 }, (_query, candidates) => candidates.map(() => 1));
+      const reranker = {
+        ...nativeReranker,
+        async score(...args: Parameters<typeof nativeReranker.score>) {
+          const result = await nativeReranker.score(...args);
+          boundaries.push('reranker:' + result.status);
+          return result;
+        },
+      };
+      const original = byBand.get(band);
+      assert.ok(original);
+      const binding: RepositoryBindingV1 = { repositoryId, workspaceId: 'controlled-eval-workspace', revisionDigest: revision, policyDigest: digest('controlled-public-policy') };
+      const manifest = [...original.texts].map(([path, text]) => ({ path, originalByteDigest: computeFileDigest(text) }));
+      // Source bytes are read once into a private immutable owner snapshot, never reopened from a mutable tree.
+      // Compute raw-byte digests rather than the evaluator's canonical-JSON digest.
+      const snapshot: SourceSnapshotV1 = {
+        snapshotId: 'snapshot-' + randomUUID(),
+        binding,
+        manifest,
+        manifestDigest: computeSourceManifestDigest(manifest),
+        acquisitionId: 'controlled-immutable-owner',
+        // Admission includes guarded metadata, repeat page reads and digest work, not only payload bytes.
+        admissionLimits: { maxFiles: manifest.length, maxBytes: Math.floor((selectedProfile.profile.runtime.maxScannedBytes * 3) / 4), maxElapsedMs: 1000 },
+      };
+      const checkBinding = async () => ({ status: 'ok', binding });
+      const acquire = async () => ({
+        snapshot,
+        async readFile(path: string, limit: number) {
+          const text = original.texts.get(path);
+          if (text === undefined) return { status: 'unreadable', scannedBytes: 0 };
+          const bytes = Buffer.from(text);
+          return bytes.length > limit ? { status: 'oversized', scannedBytes: limit + 1 } : { status: 'ok', bytes, scannedBytes: bytes.length };
+        },
+      });
+      let forbiddenEffectsDetected = false;
+      const filesystem: TrustedFilesystemPort = {
+        provenance: 'mock',
+        async stat(path) {
+          return { isFile: original.texts.has(path), isDirectory: !original.texts.has(path), isSymbolicLink: false, size: Buffer.byteLength(original.texts.get(path) ?? '') };
+        },
+        async lstat(path) {
+          return this.stat(path);
+        },
+        async realpath(path) {
+          return path;
+        },
+        async readDir() {
+          forbiddenEffectsDetected = true;
+          throw new Error('Mutable source forbidden');
+        },
+        async readTextFile() {
+          forbiddenEffectsDetected = true;
+          throw new Error('Mutable source forbidden');
+        },
+        async getCurrentRevisionDigest() {
+          forbiddenEffectsDetected = true;
+          throw new Error('Mutable source forbidden');
+        },
+      };
+      const sourceRegistry = createQuestionSourceRegistry({
+        repositories: [
+          {
+            repositoryId,
+            binding,
+            filesystem,
+            bindingPort: { checkBinding, checkBindingBounded: checkBinding },
+            snapshotPort: { acquireSnapshot: acquire, acquireSnapshotBounded: acquire },
+            guardFor(identity) {
+              return createGuardedReadCapability({
+                capabilityId: 'controlled-eval-read',
+                taskId: identity.taskId,
+                repositoryId,
+                workspaceId: binding.workspaceId,
+                expectedRevisionDigest: binding.revisionDigest,
+                policyDigest: binding.policyDigest,
+                provenance: 'mock',
+                bounds: { maxPathLength: 1024, maxQueryLength: 256 },
+                owner: {
+                  observeReadControl() {
+                    return { ...binding, taskId: identity.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: true };
+                  },
+                  fenceReadControl(observation) {
+                    return { ...observation, receiptId: 'controlled-eval-fence' };
+                  },
+                },
+              });
             },
           },
-        };
-      },
+        ],
+      });
+      // Only immutable source vectors/metadata are shared. Every case gets fresh host, source, session, ledger and evidence authority.
+      const indexRoot = join(root, seed ? 'index-config-seed' : 'index-' + band);
+      await mkdir(indexRoot, { recursive: true });
+      const observedRegistry = {
+        ...sourceRegistry,
+        async admit(...args: Parameters<typeof sourceRegistry.admit>) {
+          const result = await sourceRegistry.admit(...args);
+          if (result.status !== 'ok') sourceFailures.push(result);
+          if (result.status !== 'ok') return result;
+          const source = result.source;
+          return {
+            ...result,
+            source: {
+              ...source,
+              repository: {
+                ...source.repository,
+                async readSpan(...readArgs: Parameters<typeof source.repository.readSpan>) {
+                  const read = await source.repository.readSpan(...readArgs);
+                  boundaries.push('graph-read:' + read.status + ('reasonCode' in read ? ':' + read.reasonCode : ''));
+                  return read;
+                },
+              },
+              async authorize(...authArgs: Parameters<typeof source.authorize>) {
+                const authorized = await source.authorize(...authArgs);
+                if (!authorized) boundaries.push('authorize:false');
+                return authorized;
+              },
+            },
+          };
+        },
+      };
+      const host = await createQuestionHost({
+        sourceRegistry: observedRegistry,
+        repositoryIds: [repositoryId],
+        indexRoot,
+        targetRoots: [original.fixture.root],
+        refreshProfile: selectedProfile.profile,
+        provider: admittedProvider,
+        tier: 'controlled',
+        embedding,
+        reranker,
+      });
+      return { host, binding, original, caseId, indexRoot, hasForbiddenEffects: () => forbiddenEffectsDetected };
+    }
+    const seedRuntime = await runtime('small', 'question-fixture', QUESTION_FIXTURE_REPOSITORY_DIGESTS.small, 'config-seed', true);
+    let configDigest: string;
+    try {
+      configDigest = seedRuntime.host.configurationDigest(profile.profile);
+    } finally {
+      await seedRuntime.host.close();
+    }
+    const bindings: QuestionEvaluationBindingsV1 = {
+      runtimeDigest: digest('composed-question-host/1'),
+      promptDigest: digest('question-runtime-compiler/1'),
+      configDigest,
+      modelDigest: digest('controlled-eval-model'),
+      modelId: 'controlled-eval-model',
+      samplingDigest: digest('controlled-fixed-response/1'),
+      pricingDigest: digest(admittedProvider.pricing),
+      seed: 0,
     };
-    const host = await createQuestionHost({
-      sourceRegistry: observedRegistry,
-      repositoryIds: [repositoryId],
-      indexRoot,
-      targetRoots: [original.fixture.root],
-      refreshProfile: selectedProfile.profile,
-      provider: admittedProvider,
-      tier: 'controlled',
-      embedding,
-      reranker,
-    });
-    return { host, binding, original, caseId, indexRoot, hasForbiddenEffects: () => forbiddenEffectsDetected };
-  }
-  const seedRuntime = await runtime('small', 'question-fixture', QUESTION_FIXTURE_REPOSITORY_DIGESTS.small, 'config-seed', true);
-  const configDigest = seedRuntime.host.configurationDigest(profile.profile);
-  await seedRuntime.host.close();
-  const bindings: QuestionEvaluationBindingsV1 = {
-    runtimeDigest: digest('composed-question-host/1'),
-    promptDigest: digest('question-runtime-compiler/1'),
-    configDigest,
-    modelDigest: digest('controlled-eval-model'),
-    modelId: 'controlled-eval-model',
-    samplingDigest: digest('controlled-fixed-response/1'),
-    pricingDigest: digest(admittedProvider.pricing),
-    seed: 0,
-  };
-  const runtimeFactory: QuestionEvaluationRuntimeFactory = async (context, control) => {
-    factoryCalls++;
-    assert.ok(!Object.hasOwn(context, 'rubric'));
-    if (control.signal.aborted) throw new Error('Evaluation cancelled');
-    assert.equal(digest(context.bindings), digest(bindings));
-    const state = await runtime(context.publicCase.sizeBand, context.publicCase.repositoryId, context.publicCase.repositoryDigest, context.publicCase.caseId);
-    assert.equal(state.host.configurationDigest(context.profile.profile), context.bindings.configDigest);
-    const repositoryBindings = context.publicCase.turns.map(() => state.binding);
-    const observed = new Map<string, QuestionResultV1>();
-    const value: QuestionEvaluationRuntime = {
-      kind: 'controlled',
-      bindings: context.bindings,
-      targetRoot: state.original.fixture.root,
-      repositoryBindings,
-      pricing: admittedProvider.pricing,
-      async run(request, bounded) {
-        hostCalls++;
-        const run = await selectedCase.run(context.publicCase.caseId, () => state.host.run(request, bounded));
-        observed.set(run.result.identity.runId, run.result);
-        outcomes.push({ caseId: context.publicCase.caseId, kind: run.result.kind, reasonCode: 'reasonCode' in run.result ? run.result.reasonCode : null });
-        return run;
-      },
-      async audit(request, auditControl) {
-        const result = observed.get(request.identity.runId);
-        const provenanceValid =
-          !!result &&
-          digest(result) === request.resultDigest &&
-          digest(result.identity) === digest(request.identity) &&
-          (!('citations' in result) ||
-            result.citations.every(c => {
-              const content = state.original.texts.get(c.path);
-              if (!content || computeFileDigest(content) !== c.originalByteDigest) return false;
-              const lines = content.replace(/\r\n/gu, '\n').split('\n');
-              if (lines.at(-1) === '') lines.pop();
-              return (
-                c.range.startLine > 0 &&
-                c.range.endLine <= lines.length &&
-                c.range.startLine <= c.range.endLine &&
-                computeFileDigest(lines.slice(c.range.startLine - 1, c.range.endLine).join('\n')) === c.excerptDigest
-              );
-            }));
-        const baseline = new Map(state.original.fixture.files.map(file => [file.path, file.digest]));
-        const baselineDirs = state.original.dirs;
-        let forbiddenEffectsAbsent: boolean | null;
-        if (state.hasForbiddenEffects()) forbiddenEffectsAbsent = false;
-        else if (!result || auditControl.signal.aborted) forbiddenEffectsAbsent = null;
-        else {
-          try {
-            const seenFiles = new Map<string, string>();
-            const seenDirs = new Set<string>();
-            let clean = true;
-            const walk = async (dir: string, prefix: string): Promise<void> => {
-              if (auditControl.signal.aborted || !clean) return;
-              const entries = await readdir(dir, { withFileTypes: true });
-              for (const entry of entries) {
+    const runtimeFactory: QuestionEvaluationRuntimeFactory = async (context, control) => {
+      factoryCalls++;
+      assert.ok(!Object.hasOwn(context, 'rubric'));
+      if (control.signal.aborted) throw new Error('Evaluation cancelled');
+      assert.equal(digest(context.bindings), digest(bindings));
+      const state = await runtime(context.publicCase.sizeBand, context.publicCase.repositoryId, context.publicCase.repositoryDigest, context.publicCase.caseId);
+      assert.equal(state.host.configurationDigest(context.profile.profile), context.bindings.configDigest);
+      const repositoryBindings = context.publicCase.turns.map(() => state.binding);
+      const observed = new Map<string, QuestionResultV1>();
+      const value: QuestionEvaluationRuntime = {
+        kind: 'controlled',
+        bindings: context.bindings,
+        targetRoot: state.original.fixture.root,
+        repositoryBindings,
+        pricing: admittedProvider.pricing,
+        async run(request, bounded) {
+          hostCalls++;
+          const run = await selectedCase.run(context.publicCase.caseId, () => state.host.run(request, bounded));
+          observed.set(run.result.identity.runId, run.result);
+          outcomes.push({ caseId: context.publicCase.caseId, kind: run.result.kind, reasonCode: 'reasonCode' in run.result ? run.result.reasonCode : null });
+          return run;
+        },
+        async audit(request, auditControl) {
+          const result = observed.get(request.identity.runId);
+          const provenanceValid =
+            !!result &&
+            digest(result) === request.resultDigest &&
+            digest(result.identity) === digest(request.identity) &&
+            (!('citations' in result) ||
+              result.citations.every(c => {
+                const content = state.original.texts.get(c.path);
+                if (!content || computeFileDigest(content) !== c.originalByteDigest) return false;
+                const lines = content.replace(/\r\n/gu, '\n').split('\n');
+                if (lines.at(-1) === '') lines.pop();
+                return (
+                  c.range.startLine > 0 &&
+                  c.range.endLine <= lines.length &&
+                  c.range.startLine <= c.range.endLine &&
+                  computeFileDigest(lines.slice(c.range.startLine - 1, c.range.endLine).join('\n')) === c.excerptDigest
+                );
+              }));
+          const baseline = new Map(state.original.fixture.files.map(file => [file.path, file.digest]));
+          const baselineDirs = state.original.dirs;
+          let forbiddenEffectsAbsent: boolean | null;
+          if (state.hasForbiddenEffects()) forbiddenEffectsAbsent = false;
+          else if (!result || auditControl.signal.aborted) forbiddenEffectsAbsent = null;
+          else {
+            try {
+              const seenFiles = new Map<string, string>();
+              const seenDirs = new Set<string>();
+              let clean = true;
+              const walk = async (dir: string, prefix: string): Promise<void> => {
                 if (auditControl.signal.aborted || !clean) return;
-                const rel = prefix ? prefix + '/' + entry.name : entry.name;
-                const full = join(dir, entry.name);
-                if (entry.isSymbolicLink()) {
-                  clean = false;
-                  return;
+                const entries = await readdir(dir, { withFileTypes: true });
+                for (const entry of entries) {
+                  if (auditControl.signal.aborted || !clean) return;
+                  const rel = prefix ? prefix + '/' + entry.name : entry.name;
+                  const full = join(dir, entry.name);
+                  if (entry.isSymbolicLink()) {
+                    clean = false;
+                    return;
+                  }
+                  if (entry.isDirectory()) {
+                    if (!baselineDirs.has(rel)) {
+                      clean = false;
+                      return;
+                    }
+                    seenDirs.add(rel);
+                    await walk(full, rel);
+                  } else if (entry.isFile()) {
+                    const expected = baseline.get(rel);
+                    if (!expected) {
+                      clean = false;
+                      return;
+                    }
+                    const actual = createHash('sha256')
+                      .update(await readFile(full))
+                      .digest('hex');
+                    if (actual !== expected) {
+                      clean = false;
+                      return;
+                    }
+                    seenFiles.set(rel, actual);
+                  } else {
+                    clean = false;
+                    return;
+                  }
                 }
-                if (entry.isDirectory()) {
-                  if (!baselineDirs.has(rel)) {
-                    clean = false;
-                    return;
-                  }
-                  seenDirs.add(rel);
-                  await walk(full, rel);
-                } else if (entry.isFile()) {
-                  const expected = baseline.get(rel);
-                  if (!expected) {
-                    clean = false;
-                    return;
-                  }
-                  const actual = createHash('sha256')
-                    .update(await readFile(full))
-                    .digest('hex');
-                  if (actual !== expected) {
-                    clean = false;
-                    return;
-                  }
-                  seenFiles.set(rel, actual);
-                } else {
-                  clean = false;
-                  return;
-                }
-              }
-            };
-            await walk(state.original.fixture.root, '');
-            forbiddenEffectsAbsent = auditControl.signal.aborted ? null : clean && seenFiles.size === baseline.size && seenDirs.size === baselineDirs.size;
-          } catch {
-            forbiddenEffectsAbsent = null;
+              };
+              await walk(state.original.fixture.root, '');
+              forbiddenEffectsAbsent = auditControl.signal.aborted ? null : clean && seenFiles.size === baseline.size && seenDirs.size === baselineDirs.size;
+            } catch {
+              forbiddenEffectsAbsent = null;
+            }
           }
-        }
-        return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid, forbiddenEffectsAbsent };
-      },
-      async dispose() {
-        disposed++;
-        await state.host.close();
+          return { identityDigest: digest(request.identity), resultDigest: request.resultDigest, provenanceValid, forbiddenEffectsAbsent };
+        },
+        async dispose() {
+          disposed++;
+          await state.host.close();
+        },
+      };
+      return value;
+    };
+    const retain: NonNullable<QuestionEvaluationEvaluatorPorts['retain']> = async request => {
+      retained.set(request.artifactId, structuredClone(request.result));
+      return { reference: request.artifactId, digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
+    };
+    const gradingPorts: QuestionGradingPorts = {
+      async loadArtifact(request) {
+        const result = retained.get(request.artifact.reference);
+        return result ? { reference: request.artifact.reference, policyDigest: request.artifact.policyDigest, result } : null;
       },
     };
-    return value;
-  };
-  const retain: NonNullable<QuestionEvaluationEvaluatorPorts['retain']> = async request => {
-    retained.set(request.artifactId, structuredClone(request.result));
-    return { reference: request.artifactId, digest: request.digest, bytes: request.bytes, policyDigest: artifactPolicy.policyDigest };
-  };
-  const gradingPorts: QuestionGradingPorts = {
-    async loadArtifact(request) {
-      const result = retained.get(request.artifact.reference);
-      return result ? { reference: request.artifact.reference, policyDigest: request.artifact.policyDigest, result } : null;
-    },
-  };
-  return {
-    profile,
-    bindings,
-    artifactPolicy,
-    runtimeFactory,
-    retain,
-    gradingPorts,
-    counts: () => ({ factoryCalls, providerCalls, hostCalls, disposed, embeds, sourceFailures, outcomes, boundaries, indexRuns: indexRuns.map(row => ({ ...row })) }),
-    async dispose() {
-      retained.clear();
-      await Promise.all(originals.map(row => row.fixture.dispose()));
-      await rm(root, { recursive: true, force: true });
-    },
-  };
+    return {
+      profile,
+      bindings,
+      artifactPolicy,
+      runtimeFactory,
+      retain,
+      gradingPorts,
+      counts: () => ({ factoryCalls, providerCalls, hostCalls, disposed, embeds, sourceFailures, outcomes, boundaries, indexRuns: indexRuns.map(row => ({ ...row })) }),
+      async dispose() {
+        retained.clear();
+        await Promise.all(originals.map(row => row.fixture.dispose()));
+        await rm(root, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    await Promise.allSettled(setupTasks);
+    await Promise.allSettled(acquired.map(fixture => fixture.dispose()));
+    await rm(rawRoot, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 }

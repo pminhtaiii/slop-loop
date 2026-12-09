@@ -395,10 +395,17 @@ test('an uncooperative source owner cannot keep admission open beyond its deadli
 test('unconfirmed owner cleanup is bounded and immediately revokes the admitted source', async () => {
   const f = fixture();
   const cleanup = Promise.withResolvers<undefined>();
+  let closeCalls = 0;
   const acquire = async () => {
     const lease = await f.registration.snapshotPort.acquireSnapshot({ binding: f.identity.binding, admissionLimits: f.snapshot.admissionLimits, control: control() });
     assert.ok(typeof lease === 'object' && lease !== null);
-    return { ...lease, close: () => cleanup.promise };
+    return {
+      ...lease,
+      close: () => {
+        closeCalls++;
+        return cleanup.promise;
+      },
+    };
   };
   const registry = createQuestionSourceRegistry({ repositories: [{ ...f.registration, snapshotPort: { acquireSnapshot: acquire, acquireSnapshotBounded: acquire } }] });
   const result = await registry.admit({ repositoryId: 'python', identity: f.identity, profile, budget: f.budget }, control());
@@ -407,23 +414,25 @@ test('unconfirmed owner cleanup is bounded and immediately revokes the admitted 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const closing = result.source.close();
+    const secondClosing = result.source.close();
     assert.equal(await result.source.authorize(f.snapshot, control()), false);
-    await assert.rejects(
+    const race = (p: Promise<void>) =>
       Promise.race([
-        closing,
+        p,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('unbounded source cleanup')), 2000);
         }),
-      ]),
-      /QUESTION_SOURCE_CLEANUP_UNCONFIRMED/u,
-    );
+      ]);
+    await assert.rejects(race(closing), /QUESTION_SOURCE_CLEANUP_UNCONFIRMED/u);
+    await assert.rejects(secondClosing, /QUESTION_SOURCE_CLEANUP_UNCONFIRMED/u);
+    assert.equal(closeCalls, 1);
     const reads = f.counts().reads;
     assert.notEqual((await result.source.repository.readSpan({ path: 'dirty.py', startLine: 1, endLine: 1 }, control())).status, 'ok');
     assert.equal(f.counts().reads, reads);
   } finally {
     clearTimeout(timer);
     cleanup.resolve(undefined);
-    await result.source.close();
+    await assert.rejects(result.source.close(), /QUESTION_SOURCE_CLEANUP_UNCONFIRMED/u);
   }
 });
 

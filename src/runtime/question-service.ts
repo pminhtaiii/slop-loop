@@ -1,27 +1,39 @@
 /** Durable asynchronous question lifecycle. Accepted receipts precede investigation; polling only reads stored state. */
 import { randomUUID } from 'node:crypto';
 import { createQuestionServiceReads } from './question-service-reads.ts';
-import { isProcessAlive } from '../persistence/lock.ts';
 import type { QuestionStore } from '../persistence/adapters/question-store.ts';
 import { QuestionStoreError } from '../persistence/adapters/question-store.ts';
 import { openSession } from '../questions/session.ts';
 import type { QuestionSession } from '../questions/session-types.ts';
-import { captureQuestionSession, runPreparedQuestionSessionTask, flushQuestionSession, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
-import { QUESTION_PRODUCT_PROFILES, QUESTION_DEFAULT_PROFILE_ID, selectQuestionProductProfile } from '../questions/config.ts';
+import { captureQuestionSession, flushQuestionSession, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
+import { QUESTION_PRODUCT_PROFILES, QUESTION_DEFAULT_PROFILE_ID } from '../questions/config.ts';
 import type { QuestionBudgetProfileV1 } from '../contracts/questions/contracts.ts';
-import { admitQuestionCommand, estimateOperationStorageBytes, prepareStartTaskCore, questionContinuationConflict, type QuestionCommandAdmission } from './question-service-admission.ts';
 import {
+  admitQuestionCommand,
+  buildAcceptedOperationRecord,
+  estimateOperationStorageBytes,
+  executeServiceOperation,
+  prepareStartTaskCore,
+  questionContinuationConflict,
+  validateQuestionServiceOptions,
+  type QuestionCommandAdmission,
+} from './question-service-admission.ts';
+import {
+  applyQuestionOperationOutcome,
   buildInitialStoredQuestionSession,
+  clearQuestionJobActive,
   cloneServiceValue as clone,
-  projectInterruptedJobs,
-  markQuestionJobExited,
-  forgetQuestionJobExit,
   keyValid,
+  markQuestionJobActive,
+  projectInterruptedJobs,
+  questionOperationOwnerActive,
   questionServiceDigest,
+  recoverInterruptedOperation,
   serviceId,
   serviceRecord,
   synchronizeQuestionServiceCore,
   validateStoredQuestionSession,
+  versionValid,
   type QuestionOperationRecord,
   type StoredQuestionSession,
 } from './question-service-state.ts';
@@ -55,20 +67,12 @@ class ServiceClosedError extends Error {}
 export function createQuestionService(options: QuestionServiceOptions): QuestionService {
   const { store, host } = options,
     profiles = options.profiles ?? QUESTION_PRODUCT_PROFILES;
-  if (
-    !store ||
-    !host ||
-    ![options.maxOperationsPerSession, options.maxTasksPerSession, options.maxOperationMs].every(n => Number.isSafeInteger(n) && n > 0) ||
-    options.maxOperationsPerSession > 10000 ||
-    options.maxTasksPerSession > 10000 ||
-    !selectQuestionProductProfile(QUESTION_DEFAULT_PROFILE_ID, profiles).ok
-  )
-    throw new TypeError('Invalid question service configuration');
+  validateQuestionServiceOptions(options, profiles);
   const ownerId = randomUUID(),
     live = new Map<string, LiveSession>(),
     pending = new Set<Promise<void>>(),
     admissions = new Set<Promise<unknown>>(),
-    controllers = new Map<string, AbortController>(),
+    controllers = new Map<string, { readonly controller: AbortController; readonly sessionId: string; readonly taskId: string | null }>(),
     admitting = new Set<string>();
   let closing = false;
   const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + options.maxOperationMs });
@@ -79,13 +83,29 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     if (!validateStoredQuestionSession(loaded.payload, id)) throw new QuestionStoreError('invalid-record');
     return { record: clone(loaded.payload), version: loaded.version };
   }
-  async function write(entry: LiveSession, mutate: (draft: StoredQuestionSession) => void, writeOptions?: Readonly<{ reserveBytes?: number; admission?: boolean }>): Promise<void> {
+  async function write(
+    entry: LiveSession,
+    mutate: (draft: StoredQuestionSession) => void,
+    writeOptions?: Readonly<{ reserveBytes?: number; admission?: boolean; control?: boolean; operationId?: string }>,
+  ): Promise<void> {
     const perform = async () => {
       const draft = clone(entry.record);
       mutate(draft);
-      const nextReserve = busyOperation(draft) ? (writeOptions?.reserveBytes ?? 1) : 0;
-      const written = await store.compareAndSet(draft.sessionId, entry.storeVersion, draft, { reserveBytes: nextReserve, newAdmission: writeOptions?.admission === true });
+      const reuseControl = writeOptions?.control === true && Boolean(busyOperation(entry.record));
+      const nextReserve = busyOperation(draft) ? (reuseControl ? 1 : (writeOptions?.reserveBytes ?? 1)) : 0;
+      const written = await store.compareAndSet(draft.sessionId, entry.storeVersion, draft, { reserveBytes: nextReserve, newAdmission: writeOptions?.admission === true && !reuseControl });
       if (!written.ok) {
+        if (writeOptions?.operationId && !['conflict', 'quota-exhausted'].includes(written.reasonCode)) {
+          const verified = await read(draft.sessionId).catch(() => null);
+          if (verified && verified.version === entry.storeVersion + 1 && verified.record.operations.some(row => row.operationId === writeOptions.operationId)) {
+            entry.record = verified.record;
+            entry.storeVersion = verified.version;
+            return;
+          }
+          if (entry.active > 0 && verified === null) entry.failed = true;
+          else if (entry.active === 0) live.delete(entry.record.sessionId);
+          throw new QuestionStoreError(written.reasonCode);
+        }
         if (!writeOptions?.admission) entry.failed = true;
         else if (entry.active === 0) live.delete(entry.record.sessionId);
         throw new QuestionStoreError(written.reasonCode);
@@ -131,7 +151,6 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       const saved = await store.compareAndSet(id, stored.version, stored.record);
       if (!saved.ok) throw new QuestionStoreError(saved.reasonCode);
       stored.version = saved.value.version;
-      recovered.forEach(forgetQuestionJobExit);
     }
     return stored;
   }
@@ -153,11 +172,10 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     }
     return saved.ok ? success(record.creation.receipt, 201) : failure(saved.reasonCode === 'conflict' ? 'conflict' : 'blocked', saved.reasonCode.toUpperCase().replaceAll('-', '_'));
   }
-  async function run(entry: LiveSession, operationId: string, kind: QuestionCommand['kind'], admission: QuestionCommandAdmission): Promise<void> {
-    const controller = new AbortController();
-    controllers.set(operationId, controller);
-    if (closing) controller.abort();
-    const bounded = { signal: controller.signal, deadlineEpochMs: Date.now() + options.maxOperationMs };
+  async function run(entry: LiveSession, operationId: string, kind: QuestionCommand['kind'], admission: QuestionCommandAdmission, leaseExpiresAt: number): Promise<void> {
+    const entryCtrl = controllers.get(operationId)?.controller ?? new AbortController();
+    if (closing) entryCtrl.abort();
+    const bounded = { signal: entryCtrl.signal, deadlineEpochMs: leaseExpiresAt };
     let committed = false;
     try {
       await options.checkpoint?.('accepted', clone(entry.record.core));
@@ -166,76 +184,47 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         if (op) op.status = 'running';
       });
       await options.checkpoint?.('running', clone(entry.record.core));
-      let result: unknown;
-      const i = admission.input,
-        taskId = admission.taskId;
-      if (kind === 'start-task') {
-        if (!taskId) throw new TypeError('Missing admitted task');
-        result = await runPreparedQuestionSessionTask(entry.session, taskId, bounded);
-      } else if (kind === 'switch-repository') {
-        const selected = admission.selected;
-        if (!selected) throw new TypeError('Missing admitted repository');
-        result = await entry.session.switchRepository(
-          { taskId, question: i['question'], constraints: i['constraints'] ?? [], binding: selected.binding, profile: selected.profile, configDigest: selected.configDigest },
-          bounded,
-        );
-      } else if (kind === 'continue-task' || kind === 'rebind') {
-        const binding = entry.record.core.task ? host.binding(entry.record.core.task.binding.repositoryId) : undefined;
-        result = await entry.session.continueTask(
-          {
-            taskId,
-            turnId: i['expectedTurnId'],
-            question: i['question'],
-            ...(i['clarificationId'] === undefined ? {} : { clarificationId: i['clarificationId'] }),
-            ...(kind === 'rebind' ? { rebind: { binding } } : {}),
-          },
-          bounded,
-        );
-      } else if (kind === 'compact') result = await entry.session.compactSession();
-      else if (kind === 'cancel') result = entry.session.cancelTask({ taskId });
-      else {
-        entry.session.closeSession();
-        result = { status: 'closed' };
-      }
+      const result = await executeServiceOperation(
+        entry.session,
+        kind,
+        admission,
+        bounded,
+        entry.record.core.task?.binding.repositoryId,
+        id => host.binding(id),
+        () => {
+          for (const [id, item] of controllers) {
+            if (id !== operationId && item.sessionId === entry.record.sessionId && item.taskId === admission.taskId) item.controller.abort();
+          }
+        },
+      );
       await flushQuestionSession(entry.session);
       await options.checkpoint?.('result', clone(entry.record.core));
       await write(entry, draft => {
         const op = draft.operations.find(row => row.operationId === operationId);
-        if (!op) return;
-        if (serviceRecord(result) && result['status'] === 'refused') {
-          op.status = result['reasonCode'] === 'accounting-pending' ? 'accounting-pending' : 'failed';
-          op.reasonCode = String(result['reasonCode']);
-          op.result = null;
-        } else {
-          op.status = serviceRecord(result) && result['status'] === 'cancelled' ? 'cancelled' : 'completed';
-          op.result = serviceRecord(result) && 'result' in result ? result['result'] : result;
-        }
+        if (op) applyQuestionOperationOutcome(op, result);
       });
       committed = true;
     } catch {
       if (!committed) {
+        clearQuestionJobActive(operationId);
         const core = captureQuestionSession(entry.session);
         try {
           await write(entry, draft => {
             if (core) synchronizeQuestionServiceCore(draft, core);
             const op = draft.operations.find(row => row.operationId === operationId);
-            if (op) {
-              op.status = 'accounting-pending';
-              op.reasonCode = 'STATE_OR_ACCOUNTING_UNAVAILABLE';
-              op.result = null;
-            }
+            if (op) Object.assign(op, recoverInterruptedOperation(draft, op, 'STATE_OR_ACCOUNTING_UNAVAILABLE', !core));
           });
         } catch {
           entry.failed = true;
-          markQuestionJobExited(operationId);
           try {
             await observe(entry.record.sessionId, true);
           } catch {
-            // Keep the exit fence for recovery on the next command.
+            // Keep the cleared active lease for recovery on the next read or command.
           }
         }
       }
     } finally {
+      clearQuestionJobActive(operationId);
       controllers.delete(operationId);
       entry.active--;
     }
@@ -249,9 +238,12 @@ export function createQuestionService(options: QuestionServiceOptions): Question
   }
   function schedule(entry: LiveSession, op: QuestionOperationRecord, admission: QuestionCommandAdmission): void {
     entry.active++;
+    const controller = new AbortController();
+    controllers.set(op.operationId, { controller, sessionId: entry.record.sessionId, taskId: op.taskId });
+    if (closing) controller.abort();
     const job = new Promise<void>(resolve => {
       setImmediate(() => {
-        void run(entry, op.operationId, op.kind, admission).finally(resolve);
+        void run(entry, op.operationId, op.kind, admission, op.leaseExpiresAt).finally(resolve);
       });
     });
     pending.add(job);
@@ -270,20 +262,23 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     const admissionId = captured.sessionId ?? 'create:' + captured.idempotencyKey;
     if (admitting.has(admissionId)) return failure('busy', 'SESSION_BUSY');
     admitting.add(admissionId);
+    let activeOpId: string | undefined;
+    let scheduled = false;
     try {
       if (captured.kind === 'create-session') return await create(captured, digest);
       if (!serviceId(captured.sessionId)) return failure('invalid-input', 'INVALID_SESSION_ID');
-      const stored = await observe(captured.sessionId, true);
+      const stored = await observe(captured.sessionId, false);
       if (closing) return failure('blocked', 'SERVICE_CLOSED');
       if (!stored) return failure('not-found', 'SESSION_NOT_FOUND');
       const retry = stored.record.operations.find(op => op.key === captured.idempotencyKey);
       if (retry) return retry.requestDigest === digest ? success(retry.receipt, 202) : failure('conflict', 'IDEMPOTENCY_CONFLICT');
-      if (!serviceRecord(captured.input) || captured.input['expectedSessionVersion'] !== stored.record.version) return failure('conflict', 'SESSION_VERSION_CONFLICT');
+      if (!serviceRecord(captured.input) || !versionValid(captured.input['expectedSessionVersion'])) return failure('invalid-input', 'INVALID_COMMAND');
+      if (captured.input['expectedSessionVersion'] !== stored.record.version) return failure('conflict', 'SESSION_VERSION_CONFLICT');
       if (stored.record.core.closed) return failure('conflict', 'SESSION_CLOSED');
       const busy = busyOperation(stored.record),
         interrupt = ['cancel', 'close', 'switch-repository'].includes(captured.kind);
       if (busy && !interrupt) return failure('busy', 'SESSION_BUSY');
-      if (busy && busy.ownerId !== ownerId && isProcessAlive(busy.ownerPid)) return failure('busy', 'SESSION_OWNED');
+      if (busy && busy.ownerId !== ownerId && questionOperationOwnerActive(busy)) return failure('busy', 'SESSION_OWNED');
       const admission = admitQuestionCommand(captured, stored.record, host, profiles);
       if (!admission) return failure('invalid-input', 'INVALID_COMMAND');
       if (captured.kind === 'continue-task' || captured.kind === 'rebind') {
@@ -301,6 +296,9 @@ export function createQuestionService(options: QuestionServiceOptions): Question
       const preparedCore = prepared;
       const reserveBytes = estimateOperationStorageBytes(captured.kind, admission, stored.record);
       const operationId = 'op_' + entry.record.sessionId + '__' + randomUUID();
+      const leaseExpiresAt = Date.now() + options.maxOperationMs;
+      activeOpId = operationId;
+      markQuestionJobActive(operationId, ownerId);
       let committedOp!: QuestionOperationRecord;
       let committedReceipt!: Readonly<Record<string, unknown>>;
       const expectedSessionVersion = stored.record.version;
@@ -308,51 +306,32 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         entry,
         draft => {
           if (closing) throw new ServiceClosedError();
+          projectInterruptedJobs(draft);
           if (draft.version !== expectedSessionVersion || draft.core.closed || draft.operations.some(op => op.key === captured.idempotencyKey)) {
             throw new QuestionStoreError('conflict');
           }
           if (preparedCore) synchronizeQuestionServiceCore(draft, preparedCore);
-          draft.version++;
-          const receipt = { operationId, sessionId: draft.sessionId, taskId: admission.taskId, sessionVersion: draft.version, status: 'accepted' };
-          const op: QuestionOperationRecord = {
+          ({ op: committedOp, receipt: committedReceipt } = buildAcceptedOperationRecord(draft, {
             operationId,
             kind: captured.kind,
             key: captured.idempotencyKey,
             requestDigest: digest,
-            taskId: admission.taskId,
-            sessionVersion: draft.version,
-            receipt,
+            admission,
             ownerId,
-            ownerPid: process.pid,
-            examinedBinding: captured.kind === 'start-task' && admission.selected ? clone(admission.selected.binding) : null,
-            turnId: null,
-            runId: null,
-            reservationIds: [],
-            status: 'accepted',
-            result: null,
-            reasonCode: null,
-          };
-          if (admission.selected && admission.taskId) {
-            draft.tasks.push({
-              taskId: admission.taskId,
-              profileId: admission.selected.profileId,
-              configDigest: admission.selected.configDigest,
-              checkpoint: captured.kind === 'start-task' ? clone(draft.core.task) : null,
-            });
-          }
-          draft.operations.push(op);
-          committedOp = op;
-          committedReceipt = receipt;
+            leaseExpiresAt,
+          }));
         },
-        { reserveBytes, admission: true },
+        { reserveBytes, admission: true, control: captured.kind === 'cancel' || captured.kind === 'close', operationId },
       );
       schedule(entry, committedOp, admission);
+      scheduled = true;
       return success(committedReceipt, 202);
     } catch (error) {
       if (error instanceof ServiceClosedError) return failure('blocked', 'SERVICE_CLOSED');
       if (error instanceof QuestionStoreError && error.reasonCode === 'conflict') return failure('conflict', 'SESSION_VERSION_CONFLICT');
       return failure('blocked', error instanceof QuestionStoreError ? error.reasonCode.toUpperCase().replaceAll('-', '_') : 'STATE_UNAVAILABLE');
     } finally {
+      if (!scheduled && activeOpId) clearQuestionJobActive(activeOpId);
       admitting.delete(admissionId);
     }
   }
@@ -382,10 +361,10 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     },
     async close() {
       closing = true;
-      for (const controller of controllers.values()) controller.abort();
+      for (const { controller } of controllers.values()) controller.abort();
       while (admissions.size || pending.size) {
         await Promise.allSettled([...admissions, ...pending]);
-        for (const controller of controllers.values()) controller.abort();
+        for (const { controller } of controllers.values()) controller.abort();
       }
       await host.close();
     },

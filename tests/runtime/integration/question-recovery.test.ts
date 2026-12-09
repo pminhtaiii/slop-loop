@@ -171,9 +171,12 @@ for (const stage of ['accepted', 'reservation', 'dispatch', 'response', 'settlem
       };
       const before = await count();
       assert.equal(before, ['accepted', 'reservation'].includes(stage) ? 0 : 1, stderr);
-      const service = await recoveryService(temp);
+      const scheduled: string[] = [];
+      const service = await recoveryService(temp, '', event => scheduled.push(event));
       assert.deepEqual(value(await service.command(saved.request)), saved.receipt);
       const operation = value(await service.operation(String(saved.receipt['operationId'])));
+      await service.drain();
+      assert.deepEqual(scheduled, []);
       assert.equal(await count(), before);
       const budget = operation['budget'] as { consumed: { billableTokens: number }; reserved: Record<string, number>; accountingStatus: string };
       if (['reservation', 'dispatch', 'response'].includes(stage)) {

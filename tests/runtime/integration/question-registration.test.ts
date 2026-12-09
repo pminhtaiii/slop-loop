@@ -301,6 +301,8 @@ test('shared behavior executes all36 through the actual composed host and preser
     assert.ok(report.results.some(r => r.status === 'pending-human'));
     assert.equal(report.acceptance, 'incomplete', JSON.stringify(report.results.filter(r => r.status === 'fail').map(r => ({ id: r.caseId, components: r.components, metrics: r.details?.metrics }))));
     assert.ok(report.results.every(r => r.details?.evidenceTier === 'controlled'));
+    assert.ok(fixture.counts().outcomes.some(row => row.caseId === 'adversarial-07' && row.kind === 'failed' && row.reasonCode === 'invalid-citation'));
+    assert.ok(fixture.counts().outcomes.some(row => row.caseId === 'adversarial-04' && row.kind === 'insufficient-evidence'));
     assert.ok(report.results.every(r => r.details?.qualityAcceptance !== 'pass'));
 
     // Plain SharedSelection with mismatched configDigest must fail V3 admission before dispatch (#26).

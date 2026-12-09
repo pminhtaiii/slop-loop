@@ -140,6 +140,11 @@ test('default shared UC02 project selection executes original36 and actual host 
     assert.ok(reservation && settlement && acceptedStage);
     (reservation.operation as { budget: { reserved: { billableTokens: number } } }).budget.reserved.billableTokens = 0;
     assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: damaged }).status, 'fail');
+    const chargedAtReservation = structuredClone(crashObservations);
+    const resRow = chargedAtReservation.find(row => row.stage === 'reservation');
+    assert.ok(resRow);
+    (resRow.operation as { budget: { consumed: { billableTokens: number } } }).budget.consumed.billableTokens = 11;
+    assert.equal(gradeQuestionIntegration('UC-02:process-crash-accounting', { id: 'process-crash-accounting', stages: chargedAtReservation }).components['reservation-pending'], 'fail');
     const chargedBeforeDispatch = structuredClone(crashObservations);
     const chargedRow = chargedBeforeDispatch.find(row => row.stage === 'accepted');
     assert.ok(chargedRow);
@@ -312,4 +317,47 @@ test('integration teardown disposes fixture temp root and surfaces cleanup error
   );
   assert.ok(fixtureRoot);
   await assert.rejects(lstat(fixtureRoot), { code: 'ENOENT' });
+});
+
+test('integration lifecycle validates switchAccounting (#I-02) and cancellation after makeService closes service without HTTP listen (#M-01)', async () => {
+  const lifecycle = (await executeQuestionIntegration('session-lifecycle', { createFixture: createControlledQuestionHostFixture })) as Record<string, unknown>;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', lifecycle).status, 'pass');
+  const badSwitch = structuredClone(lifecycle);
+  const switchedOp = ((badSwitch['lifecycle'] as Record<string, unknown>)['switched'] as { operation: { budget: { reserved: { billableTokens: number } } } }).operation;
+  switchedOp.budget.reserved.billableTokens = 5;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', badSwitch).components['switchAccounting'], 'fail');
+
+  const abort = new AbortController();
+  let storeCreated = false;
+  let disposed = 0;
+  await assert.rejects(
+    executeQuestionIntegration(
+      'http-security',
+      {
+        createFixture: async options => {
+          const host = await createControlledQuestionHostFixture(options);
+          const wrapped = {
+            ...host,
+            async dispose() {
+              disposed++;
+              storeCreated = existsSync(join(host.root, 'eval-state', 'catalog.json'));
+              await host.dispose();
+            },
+          };
+          Object.defineProperty(wrapped, 'host', {
+            enumerable: true,
+            get() {
+              abort.abort();
+              return host.host;
+            },
+          });
+          return wrapped;
+        },
+      },
+      abort.signal,
+    ),
+    /Evaluation cancelled/u,
+  );
+  assert.equal(storeCreated, true);
+  assert.equal(disposed, 1);
 });

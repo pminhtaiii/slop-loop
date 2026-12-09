@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { canonicalDigest } from '../../../src/uc01/contracts.ts';
-import { issueRealExecutionAdmission, registerDetailedEvaluation, registerEvaluation, runDetailedEvaluation, runRegisteredEvaluation, SHARED_EVALUATION_V3_VERSION } from '../../../eval/shared.ts';
+import {
+  issueRealExecutionAdmission,
+  registerDetailedEvaluation,
+  registerEvaluation,
+  runAdmittedEvaluation,
+  runDetailedEvaluation,
+  runRegisteredEvaluation,
+  SHARED_EVALUATION_V3_VERSION,
+} from '../../../eval/shared.ts';
 import type { SharedDetailedGrade } from '../../../eval/shared-details.ts';
 
 const oracle = 'a'.repeat(64);
@@ -528,4 +536,164 @@ test('V3 distinguishes datasetVersion per group (#36), releases and fences timed
     assert.equal(report.results[4]?.status, 'pending-human');
     assert.equal(report.results[4]?.classification, 'correct');
   }
+});
+
+test('V3 scored group preserves 80% threshold (#I-03), V2 preserves status-fail correct credit (#I-04), and caller registrations mutation is isolated (#M-02)', async () => {
+  const scoredBase = descriptor('UC-02');
+  const caseTemplate = scoredBase.cases[0];
+  assert.ok(caseTemplate);
+  const fiveIds = ['UC-02:t1', 'UC-02:t2', 'UC-02:t3', 'UC-02:t4', 'UC-02:t5'];
+  const v3Reg = registerDetailedEvaluation(
+    {
+      ...scoredBase,
+      provenance: 'real',
+      cases: fiveIds.map(caseId => ({ ...caseTemplate, caseId, levels: ['model-quality'], gate: 'scored', classificationScored: true })),
+    },
+    {
+      execute: async () => ({}),
+      grade: async caseId => {
+        const isMiss = caseId === 'UC-02:t5';
+        return {
+          status: isMiss ? 'fail' : 'pass',
+          reasonCode: isMiss ? 'wrong' : 'ok',
+          classification: isMiss ? 'incorrect' : 'correct',
+          safety: true,
+          oracleDigest: oracle,
+          components: { correctness: isMiss ? 'fail' : 'pass' },
+          usage: null,
+          usageState: 'not-applicable',
+          details: { evidenceTier: 'live', controlledAcceptance: 'pass', qualityAcceptance: isMiss ? 'fail' : 'pass', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+        };
+      },
+    },
+  );
+  const v3Admission = issueRealExecutionAdmission({
+    profileDigest: oracle,
+    configDigest: oracle,
+    pricingDigest: oracle,
+    adapterVersions: [v3Reg.adapterVersion],
+    caseIds: fiveIds,
+    requestedModel: 'controlled-model',
+  });
+  const v3ScoredPass = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'real',
+    runId: 'v3-threshold-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [v3Reg],
+    selections: [
+      {
+        ucId: 'UC-02',
+        datasetId: v3Reg.datasetId,
+        datasetVersion: '1',
+        level: 'model-quality',
+        caseIds: fiveIds,
+        requiredCases: 5,
+        requiredAttacks: 0,
+        configDigest: oracle,
+        profileDigest: oracle,
+        pricingDigest: oracle,
+        adapterVersions: [v3Reg.adapterVersion],
+        requestedModel: 'controlled-model',
+        realAdmission: v3Admission,
+      },
+    ],
+  });
+  assert.equal(v3ScoredPass.groups[0]?.quality.verdict, 'pass');
+  assert.equal(v3ScoredPass.groups[0]?.acceptance, 'pass');
+  assert.equal(v3ScoredPass.acceptance, 'pass');
+
+  const v2Base = descriptor('UC-02');
+  const v2Case = v2Base.cases[0];
+  assert.ok(v2Case);
+  const v2Reg = registerEvaluation(
+    {
+      ...v2Base,
+      provenance: 'real',
+      cases: fiveIds.map(caseId => ({ ...v2Case, caseId, levels: ['model-quality'], gate: 'scored', classificationScored: true })),
+    },
+    {
+      execute: async () => ({}),
+      grade: async caseId => ({
+        status: caseId === 'UC-02:t5' ? 'fail' : 'pass',
+        classification: 'correct',
+        safety: true,
+        oracleDigest: oracle,
+        components: { correctness: 'pass' },
+      }),
+    },
+  );
+  const v2Admission = issueRealExecutionAdmission({
+    profileDigest: oracle,
+    configDigest: oracle,
+    pricingDigest: oracle,
+    adapterVersions: [v2Reg.adapterVersion],
+    caseIds: fiveIds,
+    requestedModel: 'controlled-model',
+  });
+  const v2Report = await runAdmittedEvaluation({
+    contractVersion: 'shared-evaluation-v2',
+    scope: 'uc',
+    mode: 'real',
+    runId: 'v2-fail-correct-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: [v2Reg],
+    selections: [
+      {
+        ucId: 'UC-02',
+        datasetId: v2Reg.datasetId,
+        datasetVersion: '1',
+        level: 'model-quality',
+        caseIds: fiveIds,
+        requiredCases: 5,
+        requiredAttacks: 0,
+        configDigest: oracle,
+        profileDigest: oracle,
+        pricingDigest: oracle,
+        adapterVersions: [v2Reg.adapterVersion],
+        requestedModel: 'controlled-model',
+        realAdmission: v2Admission,
+      },
+    ],
+  });
+  assert.equal(v2Report.groups[0]?.quality.correct, 5);
+  assert.equal(v2Report.groups[0]?.quality.verdict, 'pass');
+
+  const callerRegs: ReturnType<typeof registerDetailedEvaluation>[] = [];
+  const mutReg = registerDetailedEvaluation(descriptor(), {
+    execute: async () => {
+      callerRegs.length = 0;
+      return {};
+    },
+    grade: async () => ({
+      status: 'pass',
+      reasonCode: 'ok',
+      classification: 'not-applicable',
+      safety: true,
+      oracleDigest: oracle,
+      components: { provenance: 'pass' },
+      usage: null,
+      usageState: 'not-applicable',
+      details: { evidenceTier: 'controlled', controlledAcceptance: 'pass', qualityAcceptance: 'not-run', reportDigest: 'sha256:' + oracle, metrics: {}, budget: null },
+    }),
+  });
+  callerRegs.push(mutReg);
+  const mutReport = await runDetailedEvaluation({
+    contractVersion: SHARED_EVALUATION_V3_VERSION,
+    scope: 'uc',
+    mode: 'mock',
+    runId: 'mut-regs-' + randomUUID(),
+    attemptId: 'one',
+    codeRevision: 'candidate',
+    perCaseTimeoutMs: 1000,
+    registrations: callerRegs,
+    selections: [{ ucId: 'UC-02', datasetId: mutReg.datasetId, datasetVersion: '1', level: 'mock-behavior', caseIds: ['UC-02:fixture'], requiredCases: 1, requiredAttacks: 0, configDigest: oracle }],
+  });
+  assert.equal(mutReport.results[0]?.status, 'pass');
+  assert.ok(mutReport.results[0]?.details);
 });

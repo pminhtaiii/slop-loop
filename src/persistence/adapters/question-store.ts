@@ -1,7 +1,7 @@
 /** UC-04-owned, question-specific records. Schema and accounting semantics remain with the host. */
 import { createHash } from 'node:crypto';
-import { readBounded, renameFile, safeComponents, syncDirectory, QuestionStoreError, fail, type QuestionStoreReason } from './question-store-files.ts';
-import { lstat, mkdir, opendir, realpath, unlink } from 'node:fs/promises';
+import { bootstrapStoreRoot, readBounded, renameFile, safeComponents, syncDirectory, QuestionStoreError, fail, type QuestionStoreReason } from './question-store-files.ts';
+import { lstat, opendir, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite } from '../store.ts';
 import { executeWithLockRetry } from '../lock.ts';
@@ -121,10 +121,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     const initial = { schemaVersion: 'question-session-catalog/1', ids: [] };
     const content = JSON.stringify({ ...initial, checksum: checksum(initial) });
     if (Buffer.byteLength(content) * 2 > maxTotalBytes) return fail('quota-exhausted');
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    await mkdir(recordsDir, { mode: 0o700 });
-    await mkdir(locksDir, { mode: 0o700 });
-    await atomicWrite(catalogPath, content);
+    await bootstrapStoreRoot(root, content);
   }
   async function guard(): Promise<void> {
     await safeComponents(root);
@@ -322,14 +319,17 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
           if (!previous && catalog.ids.length >= maxRecords) return { ok: false, reasonCode: 'quota-exhausted' };
           const catalogContent = catalogChanged ? encodeCatalog(nextIds, nextReservations) : undefined;
           const catalogSize = catalogContent ? Buffer.byteLength(catalogContent) : usage.catalogBytes;
-          // Each held record can reach its ceiling and stage another copy there.
-          // Keep catalog staging room too, including the release of the last hold.
+          const heldKeys = Object.keys(nextReservations);
+          const maxCatalogSize = heldKeys.length
+            ? Buffer.byteLength(encodeCatalog(nextIds, Object.fromEntries(heldKeys.map(key => [key, key === id ? ceiling : (usage.recordSizes.get(key) ?? 0) + (catalog.reservations[key] ?? 0)]))))
+            : catalogSize;
+          // Each held record can reach its ceiling and stage another copy; reserve worst-case catalog encoding.
           const diskPeak =
             usage.totalBytes +
             otherReserved +
             Math.max(
               bytes + (catalogChanged ? catalogSize : 0),
-              (reserveBytes > 0 ? 2 * ceiling : bytes) - previousSize + catalogSize - usage.catalogBytes + (Object.keys(nextReservations).length ? catalogSize : 0),
+              (reserveBytes > 0 ? 2 * ceiling : bytes) - previousSize + maxCatalogSize - usage.catalogBytes + (heldKeys.length ? maxCatalogSize : 0),
             );
           if (!Number.isSafeInteger(diskPeak) || diskPeak > maxTotalBytes) return { ok: false, reasonCode: 'quota-exhausted' };
           const staged = join(root, '.catalog-' + id + '.' + checksum(content));

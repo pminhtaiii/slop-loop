@@ -258,4 +258,37 @@ test('host tolerates rejecting async cleanup observers without delaying answers 
   } finally {
     if (!disposed) await failing.dispose().catch(() => undefined);
   }
+
+  // I-08 & M-03: Refresh uses refreshProfile.retrieval caps and propagates typed budget refusal instead of stale-repository.
+  const base = await createControlledQuestionHostFixture();
+  try {
+    const smallerRefresh = {
+      ...base.profile,
+      retrieval: { ...base.profile.retrieval, maxBatchSize: 2 },
+    };
+    const separateRefreshHost = await createQuestionHost({ ...base.hostOptions, refreshProfile: smallerRefresh });
+    try {
+      const baseReq = requestFor(base, 'run-i08');
+      const okOutcome = await separateRefreshHost.run({ ...baseReq, identity: { ...baseReq.identity, configDigest: separateRefreshHost.configurationDigest(base.profile) } }, control());
+      assert.equal(okOutcome.result.kind, 'answered', JSON.stringify(okOutcome.result));
+    } finally {
+      await separateRefreshHost.close();
+    }
+
+    const tinyRefresh = {
+      ...base.profile,
+      runtime: { ...base.profile.runtime, maxToolCalls: 1 },
+    };
+    const m03Host = await createQuestionHost({ ...base.hostOptions, refreshProfile: tinyRefresh });
+    try {
+      const m03Req = requestFor(base, 'run-m03');
+      const stopOutcome = await m03Host.run({ ...m03Req, identity: { ...m03Req.identity, configDigest: m03Host.configurationDigest(base.profile) } }, control());
+      assert.notEqual(stopOutcome.result.kind, 'answered');
+      if ('reasonCode' in stopOutcome.result) assert.notEqual(stopOutcome.result.reasonCode, 'stale-repository');
+    } finally {
+      await m03Host.close();
+    }
+  } finally {
+    await base.dispose();
+  }
 });

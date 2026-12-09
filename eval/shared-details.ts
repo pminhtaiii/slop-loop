@@ -203,7 +203,7 @@ export function admitDetailedOptions(value: unknown): SharedEvaluationOptionsV2 
     const pin = reg ? configPins.get(reg) : undefined;
     if (pin !== undefined && s.configDigest !== pin) fail();
   }
-  return { ...v, contractVersion: 'shared-evaluation-v2' } as unknown as SharedEvaluationOptionsV2;
+  return { ...v, registrations: Object.freeze([...regs]), contractVersion: 'shared-evaluation-v2' } as unknown as SharedEvaluationOptionsV2;
 }
 /** Rebuilds every denominator and acceptance from the unflattened grades after actual shared execution. */
 export function projectDetailedReport(raw: SharedEvaluationReportV2, request: SharedEvaluationOptionsV2, scope?: DetailedRunScope): SharedEvaluationReportV3 {
@@ -214,12 +214,17 @@ export function projectDetailedReport(raw: SharedEvaluationReportV2, request: Sh
     return { ...row, ...rich };
   });
   const groups = request.selections.map((selection, index): SharedDetailedGroup => {
+    const registration = request.registrations.find(r => r.ucId === selection.ucId && r.datasetId === selection.datasetId && r.datasetVersion === selection.datasetVersion);
     const rows = results.filter(r => r.ucId === selection.ucId && r.datasetId === selection.datasetId && r.datasetVersion === selection.datasetVersion && r.level === selection.level);
     const controlled = rows.map(r => r.details?.controlledAcceptance ?? (r.status === 'pass' ? 'pass' : r.status === 'fail' ? 'fail' : 'incomplete'));
-    const full = acceptance(rows.map(r => r.status));
+    const hardFail = rows.some(r => {
+      const spec = registration?.cases.find(c => c.caseId === r.caseId);
+      return r.safety === false || (spec?.gate !== 'scored' && (r.status === 'fail' || Object.values(r.components).includes('fail')));
+    });
+    const hasUnresolved = rows.some(r => r.status === 'pending-human' || r.status === 'not-run' || r.status === 'error');
     const legacy = raw.groups[index];
     if (!legacy) fail();
-    const detailedAcceptance = legacy.quality.verdict === 'fail' ? 'fail' : full;
+    const detailedAcceptance = hardFail || legacy.quality.verdict === 'fail' ? 'fail' : hasUnresolved ? 'incomplete' : 'pass';
     return {
       ucId: selection.ucId,
       datasetId: selection.datasetId,

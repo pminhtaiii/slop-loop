@@ -81,8 +81,20 @@ export function inspectQuestionLifecycle(observation: unknown, first: Record<str
     'summaryOperations',
     'conversationBytes',
   ]);
+  const switchBudget = integrationRecord(switched['budget']),
+    switchConsumed = integrationRecord(switchBudget['consumed']),
+    switchReserved = integrationRecord(switchBudget['reserved']),
+    switchUsage = integrationRecord(switchResult['usage']);
   checks['switchCreatesTask'] = switchResult['identity'] ? integrationRecord(switchResult['identity'])['taskId'] !== firstTask : false;
   checks['switchChangesRepository'] = firstBinding === 'python' && switchBinding === 'python-secondary' && switchResultBinding === 'python-secondary';
+  checks['switchAccounting'] =
+    switchBudget['accountingStatus'] === 'settled' &&
+    COUNTER_KEYS.every(key => switchReserved[key] === 0 && Number.isSafeInteger(switchConsumed[key]) && Number(switchConsumed[key]) >= 0) &&
+    switchUsage['status'] === 'complete' &&
+    switchConsumed['modelCalls'] === 1 &&
+    Number(switchConsumed['billableTokens']) > 0 &&
+    switchConsumed['billableTokens'] === Number(switchUsage['inputTokens']) + Number(switchUsage['outputTokens']) &&
+    switchConsumed['summaryOperations'] === 0;
   checks['rebindAnswered'] = validIntegrationAnswer(integrationRecord(rebind['result']), integrationRecord(o['rebind'])['issued'], 'recovery.py');
   checks['switchAnswered'] = validIntegrationAnswer(switchResult, integrationRecord(o['switched'])['issued'], 'secondary.py');
   checks['cancelled'] = integrationRecord(integrationRecord(integrationRecord(o['cancelled'])['operation'])['result'])['status'] === 'cancelled';
@@ -160,7 +172,8 @@ export function inspectQuestionCrashObservations(observation: Record<string, unk
       canonicalDigest('PublicCase', row['receipt'] as Json) === canonicalDigest('PublicCase', row['retry'] as Json);
     const noHold = b['accountingStatus'] === 'settled' && COUNTER_KEYS.every(k => record(b['reserved'])[k] === 0);
     if (['reservation', 'dispatch', 'response'].includes(stage))
-      checks[stage + '-pending'] = op['status'] === 'accounting-pending' && b['accountingStatus'] === 'pending' && Number(record(b['reserved'])['billableTokens']) > 0;
+      checks[stage + '-pending'] =
+        op['status'] === 'accounting-pending' && b['accountingStatus'] === 'pending' && Number(record(b['reserved'])['billableTokens']) > 0 && record(b['consumed'])['billableTokens'] === 0;
     else if (stage === 'accepted') checks[stage + '-interrupted'] = op['status'] === 'interrupted' && noHold && record(b['consumed'])['billableTokens'] === 0;
     else checks[stage + '-charged'] = record(b['consumed'])['billableTokens'] === 11 && noHold;
     if (['result', 'completed'].includes(stage)) checks[stage + '-result'] = op['status'] === 'completed' && record(op['result'])['kind'] === 'insufficient-evidence';

@@ -163,13 +163,7 @@ test('linked directory components refuse admission and do not write through the 
     const linked = join(temp, 'linked');
     await symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
     await assert.rejects(createQuestionStore({ ...options, root: join(linked, 'store') }));
-    assert.equal(
-      await readFile(join(outside, 'store', 'catalog.json')).then(
-        () => true,
-        () => false,
-      ),
-      false,
-    );
+    await assert.rejects(lstat(join(outside, 'store', 'catalog.json')), { code: 'ENOENT' });
   }));
 
 test('a distinct process restores and updates the same consumed and reserved session state', async () =>
@@ -330,4 +324,38 @@ test('question store initialization rejects over-quota initial catalog before cr
       }),
       invalidRecord,
     );
+
+    const nestedRoot = join(dir, 'nested', 'deep', 'store');
+    const nested = await createQuestionStore({
+      root: nestedRoot,
+      targetRoots: [],
+      quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4096 },
+    });
+    assert.equal(await nested.load('missing'), null);
+    await mkdir(join(dir, 'nested', 'deep', '.init-interrupted-leftover'), { recursive: true });
+    const reopenedNested = await createQuestionStore({ root: nestedRoot, targetRoots: [], quotas: { maxRecords: 5, maxRecordBytes: 4096, maxTotalBytes: 4096 } });
+    assert.equal(await reopenedNested.load('missing'), null);
+
+    // I-07: Held record shrinking (remaining 1 digit -> 4 digits) succeeds under tight maxTotalBytes.
+    const tightStore = await createQuestionStore({
+      root: join(dir, 'tight-i07'),
+      targetRoots: [],
+      quotas: { maxRecords: 4, maxRecordBytes: 4096, maxTotalBytes: 4500 },
+    });
+    assert.ok((await tightStore.compareAndSet('a', 0, { pad: 'x'.repeat(20) }, { reserveBytes: 1500, newAdmission: true })).ok);
+    const smallLoad = await tightStore.load('a');
+    assert.ok(smallLoad);
+    // Write near ceiling (leaving 1-digit remaining) then write sibling near budget limit, then shrink 'a' to expand digits.
+    const nearPeak = await tightStore.compareAndSet('a', 1, { pad: 'x'.repeat(1515) }, { reserveBytes: 1 });
+    assert.ok(nearPeak.ok);
+    let siblingVersion = 0;
+    for (const size of [600, 400, 200, 50, 10]) {
+      const wr = await tightStore.compareAndSet('b', siblingVersion, { p: 'y'.repeat(size) });
+      if (wr.ok) {
+        siblingVersion = wr.value.version;
+        break;
+      }
+    }
+    const shrunk = await tightStore.compareAndSet('a', 2, { pad: '' }, { reserveBytes: 1 });
+    assert.equal(shrunk.ok, true, JSON.stringify(shrunk));
   }));

@@ -1,13 +1,13 @@
 /** Pure command admission after durable idempotency lookup; the host owns profiles and repository bindings. */
 import { randomUUID } from 'node:crypto';
 import type { QuestionBudgetProfileV1, RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
-import { selectQuestionProductProfile } from '../questions/config.ts';
-import { captureQuestionSession, prepareQuestionSessionTask, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
+import { QUESTION_DEFAULT_PROFILE_ID, selectQuestionProductProfile } from '../questions/config.ts';
+import { captureQuestionSession, prepareQuestionSessionTask, runPreparedQuestionSessionTask, type QuestionSessionCheckpoint } from '../questions/session-recovery.ts';
 import type { QuestionSession } from '../questions/session-types.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { safeSessionText, copySessionConstraints } from '../questions/session-projection.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
-import { serviceRecord, serviceId, versionValid, type StoredQuestionSession } from './question-service-state.ts';
+import { cloneServiceValue as clone, serviceRecord, serviceId, versionValid, type QuestionOperationRecord, type StoredQuestionSession } from './question-service-state.ts';
 import type { QuestionCommand, QuestionRuntimeHost, QuestionServiceResult } from './question-service-types.ts';
 
 export interface QuestionCommandAdmission {
@@ -60,17 +60,86 @@ export function admitQuestionCommand(
   return { input: structuredClone(input), taskId: command.taskId ?? record.core.task?.id ?? null };
 }
 
+const CONTROL_HEADROOM = 4096;
+
 /** Estimates worst-case durable write headroom required before dispatching an accepted operation. */
 export function estimateOperationStorageBytes(kind: QuestionCommand['kind'], admission: QuestionCommandAdmission, record: StoredQuestionSession): number {
-  if (kind === 'cancel' || kind === 'close') return 4096;
+  if (kind === 'close') return CONTROL_HEADROOM;
+  if (kind === 'cancel') return 2 * CONTROL_HEADROOM;
   const profile = admission.selected?.profile ?? record.core.task?.profile;
-  if (!profile) return 4096;
-  if (kind === 'compact') return profile.runtime.maxConversationBytes + 8192;
+  if (!profile) return 2 * CONTROL_HEADROOM;
+  if (kind === 'compact') return profile.runtime.maxConversationBytes + 8192 + 2 * CONTROL_HEADROOM;
   const ledger = record.core.task?.budget;
   const freshTask = kind === 'start-task' || kind === 'switch-repository' || !ledger;
   const remainingToolCalls = freshTask ? profile.runtime.maxToolCalls : Math.max(0, profile.runtime.maxToolCalls - ledger.consumed.toolCalls);
   const remainingModelCalls = freshTask ? profile.runtime.maxModelCalls : Math.max(0, profile.runtime.maxModelCalls - ledger.consumed.modelCalls);
-  return 3 * profile.runtime.maxFinalBytes + 2 * profile.runtime.maxConversationBytes + (remainingToolCalls + remainingModelCalls) * 1200 + (kind === 'switch-repository' ? 16384 : 4096);
+  return (
+    3 * profile.runtime.maxFinalBytes +
+    2 * profile.runtime.maxConversationBytes +
+    (remainingToolCalls + remainingModelCalls) * 1200 +
+    (kind === 'switch-repository' ? 16384 : 4096) +
+    2 * CONTROL_HEADROOM
+  );
+}
+
+export function validateQuestionServiceOptions(
+  options: Readonly<{ store: unknown; host: unknown; maxOperationsPerSession: number; maxTasksPerSession: number; maxOperationMs: number }>,
+  profiles: Readonly<Record<string, QuestionBudgetProfileV1>>,
+): void {
+  if (
+    !options.store ||
+    !options.host ||
+    ![options.maxOperationsPerSession, options.maxTasksPerSession, options.maxOperationMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+    options.maxOperationsPerSession > 10000 ||
+    options.maxTasksPerSession > 10000 ||
+    !selectQuestionProductProfile(QUESTION_DEFAULT_PROFILE_ID, profiles).ok
+  )
+    throw new TypeError('Invalid question service configuration');
+}
+
+export function buildAcceptedOperationRecord(
+  draft: StoredQuestionSession,
+  params: Readonly<{
+    operationId: string;
+    kind: QuestionCommand['kind'];
+    key: string;
+    requestDigest: string;
+    admission: QuestionCommandAdmission;
+    ownerId: string;
+    leaseExpiresAt: number;
+  }>,
+): { op: QuestionOperationRecord; receipt: Readonly<Record<string, unknown>> } {
+  draft.version++;
+  const receipt = { operationId: params.operationId, sessionId: draft.sessionId, taskId: params.admission.taskId, sessionVersion: draft.version, status: 'accepted' };
+  const op: QuestionOperationRecord = {
+    operationId: params.operationId,
+    kind: params.kind,
+    key: params.key,
+    requestDigest: params.requestDigest,
+    taskId: params.admission.taskId,
+    sessionVersion: draft.version,
+    receipt,
+    ownerId: params.ownerId,
+    ownerPid: process.pid,
+    leaseExpiresAt: params.leaseExpiresAt,
+    examinedBinding: params.kind === 'start-task' && params.admission.selected ? clone(params.admission.selected.binding) : null,
+    turnId: null,
+    runId: null,
+    reservationIds: [],
+    status: 'accepted',
+    result: null,
+    reasonCode: null,
+  };
+  if (params.admission.selected && params.admission.taskId) {
+    draft.tasks.push({
+      taskId: params.admission.taskId,
+      profileId: params.admission.selected.profileId,
+      configDigest: params.admission.selected.configDigest,
+      checkpoint: params.kind === 'start-task' ? clone(draft.core.task) : null,
+    });
+  }
+  draft.operations.push(op);
+  return { op, receipt };
 }
 
 export function prepareStartTaskCore(
@@ -96,4 +165,49 @@ export function prepareStartTaskCore(
   );
   if (prepared.status !== 'prepared') return { ok: false, status: 'conflict', reasonCode: prepared.reasonCode };
   return captureQuestionSession(session) ?? { ok: false, status: 'blocked', reasonCode: 'STATE_UNAVAILABLE' };
+}
+
+export async function executeServiceOperation(
+  session: QuestionSession,
+  kind: QuestionCommand['kind'],
+  admission: QuestionCommandAdmission,
+  bounded: QuestionRepositoryOperationControl,
+  currentRepoId: string | undefined,
+  resolveBinding: (id: string) => RepositoryBindingV1 | undefined,
+  onCancelAccepted: () => void,
+): Promise<unknown> {
+  const i = admission.input,
+    taskId = admission.taskId;
+  if (kind === 'start-task') {
+    if (!taskId) throw new TypeError('Missing admitted task');
+    return runPreparedQuestionSessionTask(session, taskId, bounded);
+  }
+  if (kind === 'switch-repository') {
+    if (!admission.selected) throw new TypeError('Missing admitted repository');
+    return session.switchRepository(
+      { taskId, question: i['question'], constraints: i['constraints'] ?? [], binding: admission.selected.binding, profile: admission.selected.profile, configDigest: admission.selected.configDigest },
+      bounded,
+    );
+  }
+  if (kind === 'continue-task' || kind === 'rebind') {
+    const binding = currentRepoId ? resolveBinding(currentRepoId) : undefined;
+    return session.continueTask(
+      {
+        taskId,
+        turnId: i['expectedTurnId'],
+        question: i['question'],
+        ...(i['clarificationId'] === undefined ? {} : { clarificationId: i['clarificationId'] }),
+        ...(kind === 'rebind' ? { rebind: { binding } } : {}),
+      },
+      bounded,
+    );
+  }
+  if (kind === 'compact') return session.compactSession();
+  if (kind === 'cancel') {
+    const result = session.cancelTask({ taskId });
+    if (!serviceRecord(result) || result['status'] !== 'refused') onCancelAccepted();
+    return result;
+  }
+  session.closeSession();
+  return { status: 'closed' };
 }

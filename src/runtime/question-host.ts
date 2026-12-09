@@ -3,13 +3,14 @@ import type { QuestionRuntimeHost } from './question-service-types.ts';
 import type { QuestionSourceRegistry } from './question-source.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
 import type { QuestionBudgetProfileV1, QuestionIdentityV1 } from '../contracts/questions/contracts.ts';
+import type { QuestionIndexFailure } from '../questions/index-types.ts';
 import { loadLocalQuestionEmbedding, type QuestionEmbeddingPort, type LocalQuestionEmbeddingVariant } from '../questions/embedding.ts';
 import { loadLocalQuestionReranker, type QuestionRerankerPort, type LocalQuestionRerankerVariant, type LocalQuestionRerankerOnnxPath } from '../questions/reranker.ts';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { validateQuestionBudgetProfile, validateQuestionIdentity } from '../contracts/questions/validation.ts';
-import { createQuestionBudgetLedger } from '../questions/budget.ts';
+import { createQuestionBudgetLedger, type QuestionBudgetRefusalCodeV1 } from '../questions/budget.ts';
 import { budgetRecordDigest, captureQuestionBudget } from '../questions/budget-recovery.ts';
 import { createQuestionIndex } from '../questions/index.ts';
 import { createQuestionInvestigation } from '../questions/graph.ts';
@@ -219,10 +220,18 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     }
     let ownedIndex: ReturnType<typeof createQuestionIndex> | undefined;
     try {
+      const authBudgetFailure = (reason: QuestionBudgetRefusalCodeV1): QuestionIndexFailure =>
+        reason === 'cancelled'
+          ? { status: 'cancelled', reasonCode: 'cancelled' }
+          : reason === 'elapsed-deadline'
+            ? { status: 'exhausted', reasonCode: 'deadline' }
+            : reason === 'accounting-unknown' || reason === 'over-reservation'
+              ? { status: 'unavailable', reasonCode: 'store-unavailable' }
+              : { status: 'exhausted', reasonCode: 'scan-limit' };
       const index = createQuestionIndex({
         databasePath: join(indexRoot, computeCanonicalSha256([identity.value.binding.repositoryId, identity.value.binding.workspaceId, identity.value.configDigest]).slice(7) + '.sqlite'),
         targetRoots,
-        limits: profile.value.retrieval,
+        limits: refreshProfile.retrieval,
         configDigest: identity.value.configDigest,
         embeddingDigest,
         embedding: admittedEmbedding,
@@ -230,7 +239,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
         async authorize(snapshot, bounded) {
           if (bounded.work) return source.source.authorize(snapshot, bounded);
           const admission = refreshBudget.value.reserveSnapshotAdmission();
-          if (!admission.ok) return false;
+          if (!admission.ok) return authBudgetFailure(admission.reasonCode);
           const work = trackRepositoryWork(admission.value.maximumWork);
           const result = await admission.value.execute(
             ctx =>
@@ -241,7 +250,8 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
               }),
             () => ({ kind: 'work', work: work.consumed }),
           );
-          return result.ok && result.value;
+          if (!result.ok) return authBudgetFailure(result.reasonCode);
+          return result.value;
         },
       });
       ownedIndex = index;

@@ -142,24 +142,31 @@ export function createQuestionSourceRegistry(options: { readonly repositories: r
     const tracked = trackRepositoryWork(reservation.value.maximumWork, control.work);
     let closed = false;
     let release: (() => Promise<void>) | undefined;
+    let closePromise: Promise<void> | undefined;
     const current = () => !closed && registrations.get(registration.repositoryId) === registration;
     const close = async () => {
       closed = true;
+      if (closePromise) return closePromise;
       const cleanup = release;
       release = undefined;
       if (!cleanup) return;
-      const confirmed = await waitForIndexControl(
-        cleanup().then(() => true),
-        { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 1000 },
-      );
-      if (confirmed !== true) throw new Error('QUESTION_SOURCE_CLEANUP_UNCONFIRMED');
+      closePromise = (async () => {
+        const confirmed = await waitForIndexControl(
+          cleanup().then(() => true),
+          { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 1000 },
+        );
+        if (confirmed !== true) throw new Error('QUESTION_SOURCE_CLEANUP_UNCONFIRMED');
+      })();
+      return closePromise;
     };
     let recordedCleanupFailure: QuestionSourceCleanupFailure | undefined;
     const closeRefusedLease = async (): Promise<QuestionSourceCleanupFailure | undefined> => {
+      if (recordedCleanupFailure) return recordedCleanupFailure;
       try {
         await close();
         return undefined;
       } catch (error) {
+        if (recordedCleanupFailure) return recordedCleanupFailure;
         const outcome: QuestionSourceCleanupFailure = Object.freeze({
           repositoryId: registration.repositoryId,
           reasonCode: 'cleanup-unconfirmed' as const,
