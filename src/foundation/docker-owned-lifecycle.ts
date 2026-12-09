@@ -1,3 +1,4 @@
+import { assertWorkspaceActivity, finishWorkspaceActivity, liveActivityScope, WorkspaceActivityCustody } from './docker-workspace-activity.ts';
 /**
  * Journalled retained-volume effects and leases; unknown work keeps the selected-store A operation pending.
  */
@@ -10,15 +11,16 @@ import {
   endWorkspaceOperation,
   readWorkspaceAuthority,
   type WorkspaceAuthorityBinding,
-  type WorkspaceOperationHandle,
   type WorkspaceRecipientHandle,
 } from '../persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../persistence/store.ts';
 import { anchorRunSpec, assertVolumeName, createArguments, inspectMatchesIntent, type RunArgumentSpec } from './docker-controller-argv.ts';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
 import { callPinnedHost, inspectPinnedVolume, removeAndConfirmPinned, spawnSucceeded as ok, spawnSettled, startAndWaitPinned } from './docker-spawn.ts';
-import { pinnedHostOf, type PinnedDockerHost, type TrustedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
+import { pinnedHostOf, type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
 import {
+  type CreateLifecycleOptions,
+  type LifecycleScopeState,
   closeLifecycleOperation,
   inspectOnlyVolume,
   LIFECYCLE_PROTOCOL,
@@ -36,24 +38,17 @@ import {
 const JOURNAL = 'docker-lifecycle.json';
 const OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
 const FULL_ID = /^[a-f0-9]{64}$/u;
-interface ScopeState {
-  lifecycle: DockerOwnedLifecycle;
-  host: PinnedDockerHost;
-  operation: WorkspaceOperationHandle;
-  open: boolean;
-  retained: number;
-}
 export type LifecycleRunSpec = Omit<RunArgumentSpec, 'name'>;
 
 const lifecycles = new WeakSet<object>();
-const scopes = new WeakMap<object, ScopeState>();
+const scopes = new WeakMap<object, LifecycleScopeState>();
 
 const fail = (code: string): never => {
   throw new Error(code);
 };
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;
+export type { CreateLifecycleOptions } from './docker-workspace-types.ts';
 
 /** Binds an authentic lifecycle to the selected store, recipient and trusted host. */
 export async function createDockerOwnedLifecycle(options: CreateLifecycleOptions): Promise<DockerOwnedLifecycle | WorkspaceLifecycleRefusal> {
@@ -109,6 +104,9 @@ export class DockerOwnedLifecycle {
   readonly #profile: DockerProfile;
   #active: WorkspaceEffectScope | null = null;
   #held: string | null = null;
+  readonly #activity = new WorkspaceActivityCustody(() =>
+    liveActivityScope(lifecycles.has(this), this.#held, this.#active, this.#active ? scopes.get(this.#active) : undefined, this, this.#recipient.generation),
+  );
 
   constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, bound: string, profile: DockerProfile) {
     this.#host = host;
@@ -144,11 +142,18 @@ export class DockerOwnedLifecycle {
     return this.#active === scope && this.#held === null;
   }
 
-  /** Ends A only after every effect and lease closes. */
+  /** Ends A after effects and leases close. */
   async withOperation<T>(kind: string, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
-    if (!lifecycles.has(this)) fail('UNAUTHENTIC_LIFECYCLE');
-    if (this.#held) fail(`WORKSPACE_LIFECYCLE_HELD: ${this.#held}`);
-    if (this.#active) fail('WORKSPACE_OPERATION_PENDING: one workspace operation at a time');
+    assertWorkspaceActivity(lifecycles.has(this), this.#held, this.#active);
+    return this.#activity.run(() => this.#operate(kind, fn));
+  }
+
+  /** Metadata grants no scope. */
+  observeActivity<T>(read: () => T): Promise<T | null> {
+    return this.#activity.observe(read, use => this.withOperation('approval-activity', async () => use()));
+  }
+
+  async #operate<T>(kind: string, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     const daemon = await this.verifyDaemon();
     if (daemon) fail(`WORKSPACE_DAEMON_REFUSED: ${daemon}`);
     await this.#verifyAnchor();
@@ -168,30 +173,26 @@ export class DockerOwnedLifecycle {
       return fail('WORKSPACE_AUTHORITY_REFUSED: operation is not pending in the selected store');
     }
     const scope: WorkspaceEffectScope = Object.freeze({ kind: 'workspace-effect-scope', operationId: operation.operationId });
-    const state: ScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0 };
+    const state: LifecycleScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0 };
     scopes.set(scope, state);
     this.#active = scope;
-    let result: { value: T } | { error: unknown };
-    try {
-      result = { value: await fn(scope) };
-    } catch (error) {
-      // Reconcile before surfacing the failure.
-      result = { error };
-    }
-    state.open = false;
-    this.#active = null;
-    const evidence = this.#held || state.retained > 0 ? null : await this.#close(operation.operationId).catch(() => null);
-    const failed = 'error' in result;
-    const ended = evidence && (await endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest: evidence }));
-    if (!ended || ended.status === 'refused' || ended.status === 'uncertain') {
-      this.#held = evidence ? 'end-not-recorded' : 'unresolved-effects';
-      throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending', 'error' in result ? { cause: result.error } : undefined);
-    }
-    if ('error' in result) throw result.error;
-    return result.value;
+    return finishWorkspaceActivity(
+      () => fn(scope),
+      async failed => {
+        state.open = false;
+        this.#active = null;
+        const evidence = this.#held || state.retained > 0 ? null : await this.#close(operation.operationId).catch(() => null);
+        const ended = evidence && (await endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest: evidence }));
+        if (!ended || ended.status === 'refused' || ended.status === 'uncertain') {
+          this.#held = evidence ? 'end-not-recorded' : 'unresolved-effects';
+          return false;
+        }
+        return true;
+      },
+    );
   }
 
-  /** Retains A until this scope releases the lease. */
+  /** Retains A through lease release. */
   retain(scope: WorkspaceEffectScope): () => void {
     this.#own(scope);
     const state = scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE');

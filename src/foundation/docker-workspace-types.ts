@@ -1,3 +1,7 @@
+import type { DockerOwnedLifecycle } from './docker-owned-lifecycle.ts';
+import type { PinnedDockerHost, TrustedDockerHost } from './docker-workspace-host.ts';
+import type { DurableStore } from '../persistence/store.ts';
+import type { WorkspaceAuthorityBinding, WorkspaceOperationHandle, WorkspaceRecipientHandle } from '../persistence/adapters/workspace-operation-authority.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { computeCanonicalSha256, type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
@@ -284,3 +288,33 @@ export interface AdmitCommandViewParams {
 export interface DockerEnvironmentPolicy {
   readonly allowedKeys?: readonly string[] | ReadonlySet<string> | undefined;
 }
+
+export type CommandExecutorEnvironmentPolicy =
+  | DockerEnvironmentPolicy
+  | readonly string[]
+  | ReadonlySet<string>
+  | {
+      readonly environmentPolicy?: DockerEnvironmentPolicy | undefined;
+      readonly allowedEnvKeys?: readonly string[] | ReadonlySet<string> | undefined;
+    };
+
+export interface DockerControllerOptions {
+  readonly profile: DockerProfile;
+  readonly platform: string;
+  readonly spawn: StructuredSpawn;
+  /**
+   * Trusted host binding from workspace to its canonical repository volume and revision digest.
+   * The lifecycle port keys snapshots by workspaceId only, so this association cannot be derived here.
+   */
+  readonly resolveWorkspace: (workspaceId: string) => { readonly repoVolumeId: string; readonly canonicalRevisionDigest: string } | undefined;
+}
+
+export interface LifecycleScopeState {
+  lifecycle: DockerOwnedLifecycle;
+  host: PinnedDockerHost;
+  operation: WorkspaceOperationHandle;
+  open: boolean;
+  retained: number;
+}
+
+export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;

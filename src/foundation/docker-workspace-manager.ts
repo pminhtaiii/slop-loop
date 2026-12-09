@@ -1,3 +1,4 @@
+import { createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
 import { ambientWorkspaceOperation } from './docker-workspace-types.ts';
 import { openScopeLifecycle } from './docker-owned-lifecycle.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -8,6 +9,7 @@ import { StructuredCommandExecutor } from './docker-command-executor.ts';
 import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
 import { computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, validateDockerProfile } from './docker-workspace-policy.ts';
 import type {
+  CommandExecutorEnvironmentPolicy,
   AdmitCommandViewParams,
   CreateWorkspaceParams,
   DockerEnvironmentPolicy,
@@ -37,11 +39,7 @@ export class DockerWorkspaceManager {
   private readonly fencingGenerations = new Map<string, number>();
 
   private wakeNextLeaseWaiter(workspaceId: string): void {
-    if (this.activeWriterLeases.has(workspaceId)) return;
-    const waiters = this.leaseWaiters.get(workspaceId);
-    if (!waiters) return;
-    this.leaseWaiters.delete(workspaceId);
-    for (const wake of waiters) wake();
+    wakeWorkspaceLeaseWaiters(workspaceId, this.activeWriterLeases, this.leaseWaiters);
   }
 
   constructor(options: { readonly controller: DockerLifecycleController }) {
@@ -55,9 +53,14 @@ export class DockerWorkspaceManager {
     this.#real = RealDockerLifecycleController.isAuthentic(options.controller) ? options.controller : null;
   }
 
-  /** Reuses or begins an operation; mocks run directly. */
+  /** Real operations nest; mocks run directly. */
   within<T>(workspaceId: string, kind: string, operation: WorkspaceEffectScope | undefined, fn: (operation?: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     return this.#real ? this.#real.operate(workspaceId, kind, operation, fn) : fn(operation);
+  }
+
+  /** Authenticated detached metadata. */
+  observeApprovalActivity<T>(workspaceId: string, use: (facts: WorkspaceActivityObservation | null) => T): Promise<T> {
+    return observeManagerActivity(workspaceId, { workspaces: this.workspaces, readers: this.activeReaderLeases, writers: this.activeWriterLeases }, this.#real, use);
   }
 
   #requireScope(workspaceId: string, operation: WorkspaceEffectScope | undefined): void {
@@ -65,10 +68,12 @@ export class DockerWorkspaceManager {
   }
 
   getCanonicalRevision(workspaceId: string): string | undefined {
+    this.#requireScope(workspaceId, undefined);
     return this.canonicalRevisions.get(workspaceId);
   }
 
   getWorkspace(workspaceId: string): TaskWorkspace | undefined {
+    this.#requireScope(workspaceId, undefined);
     const workspace = this.workspaces.get(workspaceId);
     return workspace ? { ...workspace } : undefined;
   }
@@ -78,6 +83,7 @@ export class DockerWorkspaceManager {
   }
 
   getFencingGeneration(workspaceId: string): number {
+    this.#requireScope(workspaceId, undefined);
     return this.fencingGenerations.get(workspaceId) ?? 1;
   }
 
@@ -86,17 +92,19 @@ export class DockerWorkspaceManager {
     if (!isValidFencingGeneration(generation)) {
       throw new Error('INVALID_FENCING_GENERATION: Fencing generation must be a positive safe integer');
     }
-    if (generation < this.getFencingGeneration(workspaceId)) {
+    if (generation < (this.fencingGenerations.get(workspaceId) ?? 1)) {
       throw new Error('STALE_FENCING_GENERATION: Workspace fencing generation cannot move backwards');
     }
     this.fencingGenerations.set(workspaceId, generation);
   }
 
   hasActiveWriterLease(workspaceId: string): boolean {
+    this.#requireScope(workspaceId, undefined);
     return this.activeWriterLeases.has(workspaceId);
   }
 
   hasActiveReaderLease(workspaceId: string): boolean {
+    this.#requireScope(workspaceId, undefined);
     const readers = this.activeReaderLeases.get(workspaceId);
     return readers !== undefined && readers.size > 0;
   }
@@ -127,37 +135,15 @@ export class DockerWorkspaceManager {
   }
 
   #lease(workspaceId: string, kind: 'read' | 'write', canonicalRevision: string, operation: WorkspaceEffectScope | undefined, onRelease: (lease: WorkspaceLease) => void): WorkspaceLease {
-    const leaseId = `lease-${kind[0]}-${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const releaseOperation = this.#real ? openScopeLifecycle(operation).retain(operation as WorkspaceEffectScope) : undefined;
-    let released = false;
-    const lease: WorkspaceLease = {
-      leaseId,
-      workspaceId,
-      kind,
-      fencingGeneration: this.fencingGenerations.get(workspaceId) ?? 1,
-      canonicalRevision,
-      release: () => {
-        if (released) return;
-        this.#requireScope(workspaceId, operation);
-        releaseOperation?.();
-        released = true;
-        onRelease(lease);
-      },
-    };
-    return lease;
+    return createActivityLease(
+      { workspaceId, kind, fencingGeneration: this.fencingGenerations.get(workspaceId) ?? 1, canonicalRevision },
+      () => this.#requireScope(workspaceId, operation),
+      () => (this.#real ? openScopeLifecycle(operation).retain(operation as WorkspaceEffectScope) : undefined),
+      onRelease,
+    );
   }
 
-  createCommandExecutor(
-    profile?: DockerProfile,
-    environmentPolicy?:
-      | DockerEnvironmentPolicy
-      | readonly string[]
-      | ReadonlySet<string>
-      | {
-          readonly environmentPolicy?: DockerEnvironmentPolicy | undefined;
-          readonly allowedEnvKeys?: readonly string[] | ReadonlySet<string> | undefined;
-        },
-  ): StructuredCommandExecutor {
+  createCommandExecutor(profile?: DockerProfile, environmentPolicy?: CommandExecutorEnvironmentPolicy): StructuredCommandExecutor {
     let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
     let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
 
@@ -324,7 +310,7 @@ export class DockerWorkspaceManager {
     grant: (revision: string) => WorkspaceLease,
   ): Promise<WorkspaceLease> {
     this.#requireScope(workspaceId, operation);
-    const currentRev = this.getCanonicalRevision(workspaceId);
+    const currentRev = this.canonicalRevisions.get(workspaceId);
     if (!currentRev) throw new Error(`WORKSPACE_NOT_FOUND: Workspace '${workspaceId}' not found`);
     const drift = (revision: string | undefined, when: string) => {
       if (expectedRevision !== undefined && revision !== expectedRevision) throw new Error(`STALE_REVISION_DRIFT: Revision changed from '${expectedRevision}' to '${revision}' ${when} ${kind} lease`);
@@ -338,7 +324,7 @@ export class DockerWorkspaceManager {
         waiters.push(() => resolve());
       });
       try {
-        const revAfterWait = this.getCanonicalRevision(workspaceId);
+        const revAfterWait = this.canonicalRevisions.get(workspaceId);
         this.#requireScope(workspaceId, operation);
         drift(revAfterWait, 'while waiting for');
       } catch (error) {
@@ -347,7 +333,7 @@ export class DockerWorkspaceManager {
         throw error;
       }
     }
-    return grant(this.getCanonicalRevision(workspaceId) ?? currentRev);
+    return grant(this.canonicalRevisions.get(workspaceId) ?? currentRev);
   }
 
   getActiveCommandView(workspaceId: string): CommandView | null {
