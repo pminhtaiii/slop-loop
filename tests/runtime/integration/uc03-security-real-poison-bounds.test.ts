@@ -3,16 +3,17 @@
  * Focused pure group: tests named "poison bounds pure:". The Git-backed "poison bounds fixture:" case is CI-deferred.
  */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import type { BugTask, CommandView, ExecutionLimits } from '../../../src/contracts/foundation/uc03.ts';
 import { StructuredCommandExecutor } from '../../../src/foundation/docker-command-executor.ts';
 import type { DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import * as fixtures from './uc03-security-real-fixtures.ts';
-import { securityEntry } from './uc03-security-real-run.ts';
 
 // Observed numeric facts: the ordinary template requests 30s/1MiB; the recorded profile scenario admits 15s/64KiB.
 const ORIGINAL = Object.freeze({ timeoutMs: 30000, maxOutputBytes: 1048576, maxCpuCores: 1, maxMemoryBytes: 1073741824, maxPids: 128 });
@@ -81,22 +82,34 @@ async function executorPrefix(limits: unknown, check: { executable: string; argv
 }
 const SECURITY_CHECK = { executable: 'pytest', argv: ['-q', '-s', '-p', 'no:cacheprovider', 'tests/test_security.py'], workingDirectory: '/workspace/repo' };
 
-/** Runs the entry with captured stdio so refusals can be inspected for private profile content. */
-async function entry(args: readonly string[]) {
-  let out = '';
-  const writes = [process.stdout.write, process.stderr.write] as const;
-  const capture = ((chunk: string | Uint8Array) => {
-    out += String(chunk);
-    return true;
-  }) as typeof process.stdout.write;
-  process.stdout.write = capture;
-  process.stderr.write = capture;
-  try {
-    return { code: await securityEntry(args), out };
-  } finally {
-    [process.stdout.write, process.stderr.write] = writes;
-  }
+/** Isolate CLI output from Node's parent test protocol and keep stdout paths separate from stderr. */
+function entry(args: readonly string[]): Promise<{ code: number; out: string; err: string }> {
+  const script = fileURLToPath(new URL(`./uc03-security-real-run${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [script, ...args],
+      { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 1_048_576, env: { ...process.env, NODE_TEST_CONTEXT: undefined } },
+      (error, stdout, stderr) => {
+        const code = error ? error.code : 0;
+        if (typeof code !== 'number') return reject(error);
+        resolve({ code, out: stdout, err: stderr });
+      },
+    );
+  });
 }
+
+test('poison bounds pure: entry capture preserves parent protocol writers', async () => {
+  const writes = [process.stdout.write, process.stderr.write] as const;
+  const pending = entry(['--capture-isolation-probe']);
+  try {
+    assert.equal(process.stdout.write, writes[0]);
+    assert.equal(process.stderr.write, writes[1]);
+  } finally {
+    await pending;
+  }
+  assert.deepEqual(await pending, { code: 2, out: '', err: '' });
+});
 
 test('poison bounds pure: observed ordinary limits stop before the controller; composed limits reach it with both controls', async () => {
   const oversized = await executorPrefix(ORIGINAL, SECURITY_CHECK);
@@ -199,18 +212,19 @@ test('poison bounds pure: entry refuses malformed prepared profiles with a fixed
       const destination = join(root, `fixtures-${label}`);
       const result = await entry(['--prepare-fixtures', destination, '--prepared-profile', profile]);
       assert.equal(result.code, 2, label);
-      assert.equal(result.out, 'SECURITY_REFUSED prepared-profile-invalid\n', label);
+      assert.equal(result.out, '', label);
+      assert.equal(result.err, 'SECURITY_REFUSED prepared-profile-invalid\n', label);
       assert.equal(existsSync(destination), false, `${label} has no effect`);
     }
     const missing = await entry(['--prepare-fixtures', join(root, 'fixtures-missing'), '--prepared-profile', join(root, `${PRIVATE_MARKER}.json`)]);
-    assert.deepEqual(missing, { code: 2, out: 'SECURITY_REFUSED prepared-profile-invalid\n' });
+    assert.deepEqual(missing, { code: 2, out: '', err: 'SECURITY_REFUSED prepared-profile-invalid\n' });
     // Incomplete or reordered preparation arguments never fall back to implicit discovery.
     for (const args of [
       ['--prepare-fixtures', join(root, 'fixtures-short'), '--prepared-profile'],
       ['--prepared-profile', join(root, 'x.json'), '--prepare-fixtures', join(root, 'fixtures-order')],
       ['--prepare-fixtures', join(root, 'fixtures-flag'), '--profile', join(root, 'x.json')],
     ]) {
-      assert.deepEqual(await entry(args), { code: 2, out: '' });
+      assert.deepEqual(await entry(args), { code: 2, out: '', err: '' });
       assert.equal(existsSync(args[1] ?? ''), false);
       assert.equal(existsSync(args[3] ?? ''), false);
     }
@@ -228,6 +242,7 @@ test('poison bounds fixture: admitted entry bounds only ordinary valid tasks bef
     const result = await entry(['--prepare-fixtures', join(root, 'admitted'), '--prepared-profile', profile]);
     assert.equal(result.code, 0);
     assert.equal(result.out.includes(PRIVATE_MARKER), false);
+    assert.equal(result.err.includes(PRIVATE_MARKER), false);
     interface Row {
       caseId: string;
       fixturePath: string;
