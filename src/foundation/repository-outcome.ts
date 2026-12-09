@@ -1,5 +1,4 @@
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, isApprovedPlanPatchV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type {
@@ -76,20 +75,6 @@ export class RepositoryPatchReceiver {
     const processIncarnation = this.options.processIncarnation ?? this.options.commandExecutor?.getProcessIncarnation?.() ?? '';
     if (!adapterIdentity || !processIncarnation || !Number.isSafeInteger(this.fencingGeneration) || this.fencingGeneration <= 0) {
       throw new Error('EXECUTOR_IDENTITY_REQUIRED: Patch execution requires a configured adapter incarnation and fencing generation');
-    }
-
-    const claimProbe = statePort as {
-      getJournalSnapshot?: (taskId: string) => unknown;
-      readClaimState?: (claimId: string) => Promise<{ readonly claim?: { readonly claimId?: string }; readonly status?: string } | null>;
-    };
-    const snapshot = journalSnapshotV02(this.options.taskControl?.getJournalSnapshot?.() ?? claimProbe.getJournalSnapshot?.(admittedContext.taskId));
-    if (snapshot && (snapshot.activeClaimId !== null || snapshot.claims.some(c => c.status !== 'settled' && c.status !== 'closed'))) {
-      throw new Error(`CLAIM_DENIED: Task '${admittedContext.taskId}' has an existing open claim and cannot replay blindly`);
-    }
-    const priorClaimId = `claim-${admittedContext.action.actionId}`;
-    const priorClaim = await claimProbe.readClaimState?.(priorClaimId);
-    if (priorClaim && priorClaim.status !== 'settled' && priorClaim.status !== 'closed') {
-      throw new Error(`CLAIM_DENIED: Claim '${priorClaim.claim?.claimId ?? priorClaimId}' is already '${priorClaim.status}' and cannot replay blindly`);
     }
 
     const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision);

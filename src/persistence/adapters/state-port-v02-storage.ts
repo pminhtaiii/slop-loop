@@ -152,6 +152,12 @@ export class StatePortStore {
         admission.errors.map(error => error.message),
       );
     if (!CLAIM_STATUSES.includes(claim.status)) corrupt('claim record', ['invalid claim status']);
+    if (Object.prototype.hasOwnProperty.call(claim, 'patchClaimIncarnation')) {
+      const incarnation = (claim as unknown as Record<string, unknown>)['patchClaimIncarnation'];
+      if (typeof incarnation !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(incarnation)) {
+        corrupt('claim record', ['invalid patchClaimIncarnation']);
+      }
+    }
     if (claim.attemptId !== undefined && !isSafeStorageId(claim.attemptId)) corrupt('claim record', ['invalid attemptId']);
     if (Object.prototype.hasOwnProperty.call(claim, 'dispatchConfirmed')) {
       const marker = (claim as unknown as Record<string, unknown>)['dispatchConfirmed'];
