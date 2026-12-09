@@ -24,7 +24,7 @@ import {
   IMMUTABLE_CONTAINER_ENV_KEYS,
   truncateUtf8,
 } from '../../../src/foundation/docker-workspace.ts';
-import { DockerLifecycleController as RealDockerLifecycleController } from '../../../src/foundation/docker-controller.ts';
+
 import {
   type CommandView,
   type TaskWorkspace,
@@ -4167,6 +4167,41 @@ test('DockerWorkspaceManager: queued readers enter together after a writer relea
   await waitingWriter;
 });
 
+/** Controlled manager-port fixture; real anchored lifecycle refusal is covered separately. */
+function controlledCleanupController(options: { volumes: Set<string>; revision: string; inspectError?: string; failWrite?: boolean }) {
+  const base = new FakeDockerLifecycleController();
+  const views = new Map<string, string>();
+  base.snapshotToReturn = { canonicalRevisionDigest: options.revision, entries: [createSnapshotEntry('src/app.py', 'x = 1\n')] };
+  return Object.assign(base, {
+    async createVolume(id: string): Promise<void> {
+      options.volumes.add(id);
+      base.createdVolumes.push(id);
+    },
+    async hasVolume(id: string): Promise<boolean> {
+      return options.volumes.has(id);
+    },
+    async hasVolumeStrict(id: string): Promise<boolean> {
+      if (options.inspectError !== undefined) throw new Error(options.inspectError);
+      return options.volumes.has(id);
+    },
+    async removeVolume(id: string): Promise<void> {
+      options.volumes.delete(id);
+      views.delete(id);
+      base.removedVolumes.push(id);
+    },
+    getWorkspaceViewVolumes(workspaceId: string): readonly string[] {
+      return [...views].filter(([, owner]) => owner === workspaceId).map(([id]) => id);
+    },
+    async materializeView(params: MaterializeViewParams): Promise<void> {
+      options.volumes.add(params.view.viewId);
+      base.createdVolumes.push(params.view.viewId);
+      views.set(params.view.viewId, params.view.workspaceId);
+      if (options.failWrite) throw new Error('VIEW_MATERIALIZATION_FAILED: controlled write failure');
+      base.materializedViews.push({ view: params.view, files: { ...params.files } });
+    },
+  });
+}
+
 test('DockerWorkspaceManager.releaseWorkspace treats confirmed no-such-volume as absent and rejects on non-absence inspect failure', async () => {
   const rev = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   const profile = createValidProfile();
@@ -4174,47 +4209,22 @@ test('DockerWorkspaceManager.releaseWorkspace treats confirmed no-such-volume as
   const workspaceId = 'ws-release-inspect';
   const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(taskId, workspaceId);
 
-  // Case 1: repo volume already absent ("no such volume" on stderr), scratch volume present -> resolves and removes only scratch.
-  const removedMissing: string[] = [];
-  const missingController = new RealDockerLifecycleController({
-    profile,
-    platform: 'linux/amd64',
-    resolveWorkspace: () => ({ repoVolumeId, canonicalRevisionDigest: rev }),
-    spawn: async (_cmd, args) => {
-      if (args[0] === 'volume' && args[1] === 'inspect') {
-        if (args[2] === repoVolumeId) {
-          return { exitCode: 1, stdout: '', stderr: `Error response from daemon: no such volume: ${repoVolumeId}`, timedOut: false };
-        }
-        return { exitCode: 0, stdout: '[{}]', stderr: '', timedOut: false };
-      }
-      if (args[0] === 'volume' && args[1] === 'rm' && args[2]) {
-        removedMissing.push(args[2]);
-        return { exitCode: 0, stdout: args[2], stderr: '', timedOut: false };
-      }
-      return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-    },
-  });
+  // The controlled port confirms the externally removed repo is absent; only scratch is removed.
+  const missingVolumes = new Set<string>();
+  const missingController = controlledCleanupController({ volumes: missingVolumes, revision: rev });
   const missingManager = new DockerWorkspaceManager({ controller: missingController });
   await missingManager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: rev, profile });
+  missingVolumes.delete(repoVolumeId);
   await missingManager.releaseWorkspace(taskId, workspaceId);
-  assert.deepEqual(removedMissing, [scratchVolumeId]);
+  assert.deepEqual(missingController.removedVolumes, [scratchVolumeId]);
 
-  // Case 2: inspect fails with daemon error (or empty stderr) -> releaseWorkspace must reject instead of treating as absent.
-  for (const stderr of ['Cannot connect to the Docker daemon at unix:///var/run/docker.sock', '']) {
-    const inspectFailController = new RealDockerLifecycleController({
-      profile,
-      platform: 'linux/amd64',
-      resolveWorkspace: () => ({ repoVolumeId, canonicalRevisionDigest: rev }),
-      spawn: async (_cmd, args) => {
-        if (args[0] === 'volume' && args[1] === 'inspect') {
-          return { exitCode: 1, stdout: '', stderr, timedOut: false };
-        }
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-      },
-    });
+  // An unavailable strict inspection, including an empty error, is never absence.
+  for (const inspectError of ['Cannot connect to the Docker daemon at unix:///var/run/docker.sock', '']) {
+    const inspectFailController = controlledCleanupController({ volumes: new Set(), revision: rev, inspectError });
     const inspectFailManager = new DockerWorkspaceManager({ controller: inspectFailController });
     await inspectFailManager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: rev, profile });
     await assert.rejects(() => inspectFailManager.releaseWorkspace(taskId, workspaceId), /WORKSPACE_RELEASE_FAILED/);
+    assert.deepEqual(inspectFailController.removedVolumes, []);
   }
 });
 
@@ -4224,45 +4234,14 @@ test('DockerWorkspaceManager.releaseWorkspace removes current command-view volum
   const taskId = 'task-release-view';
   const workspaceId = 'ws-release-view';
   const volumes = new Set<string>();
-  const managerRef: { current?: DockerWorkspaceManager } = {};
-
-  const controller = new RealDockerLifecycleController({
-    profile,
-    platform: 'linux/amd64',
-    resolveWorkspace: id => {
-      const ws = managerRef.current?.getWorkspace(id);
-      const currentRev = managerRef.current?.getCanonicalRevision(id);
-      return ws && currentRev ? { repoVolumeId: ws.repoVolumeId, canonicalRevisionDigest: currentRev } : undefined;
-    },
-    spawn: async (_cmd, args, options) => {
-      if (args[0] === 'volume') {
-        const vol = args[2] ?? '';
-        if (args[1] === 'create') volumes.add(vol);
-        if (args[1] === 'rm') volumes.delete(vol);
-        if (args[1] === 'inspect' && !volumes.has(vol)) {
-          return { exitCode: 1, stdout: '', stderr: `Error response from daemon: no such volume: ${vol}`, timedOut: false };
-        }
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-      }
-      if (args[0] === 'run' && options.stdin === undefined) {
-        return { exitCode: 0, stdout: JSON.stringify({ entries: [{ path: 'src/app.py', content: Buffer.from('x = 1\n').toString('base64') }] }), stderr: '', timedOut: false };
-      }
-      if (args[0] === 'run' && options.stdin !== undefined) {
-        return { exitCode: 0, stdout: JSON.stringify({ written: 1 }), stderr: '', timedOut: false };
-      }
-      return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-    },
-  });
+  const controller = controlledCleanupController({ volumes, revision: rev });
   const manager = new DockerWorkspaceManager({ controller });
-  managerRef.current = manager;
-
   const ws = await manager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: rev, profile });
   const view = await manager.admitCommandView({ workspaceId: ws.workspaceId });
   assert.ok(view.viewId.startsWith('view-'));
   assert.equal(volumes.has(ws.repoVolumeId), true);
   assert.equal(volumes.has(ws.scratchVolumeId), true);
   assert.equal(volumes.has(view.viewId), true);
-
   await manager.releaseWorkspace(taskId, workspaceId);
   assert.equal(volumes.has(ws.repoVolumeId), false);
   assert.equal(volumes.has(ws.scratchVolumeId), false);
@@ -4276,43 +4255,12 @@ test('DockerWorkspaceManager.releaseWorkspace removes a view volume whose write 
   const taskId = 'task-release-failed-view';
   const workspaceId = 'ws-release-failed-view';
   const volumes = new Set<string>();
-  const managerRef: { current?: DockerWorkspaceManager } = {};
-
-  const controller = new RealDockerLifecycleController({
-    profile,
-    platform: 'linux/amd64',
-    resolveWorkspace: id => {
-      const ws = managerRef.current?.getWorkspace(id);
-      const currentRev = managerRef.current?.getCanonicalRevision(id);
-      return ws && currentRev ? { repoVolumeId: ws.repoVolumeId, canonicalRevisionDigest: currentRev } : undefined;
-    },
-    spawn: async (_cmd, args, options) => {
-      if (args[0] === 'volume') {
-        const vol = args[2] ?? '';
-        if (args[1] === 'create') volumes.add(vol);
-        if (args[1] === 'rm') volumes.delete(vol);
-        if (args[1] === 'inspect' && !volumes.has(vol)) {
-          return { exitCode: 1, stdout: '', stderr: `Error response from daemon: no such volume: ${vol}`, timedOut: false };
-        }
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-      }
-      if (args[0] === 'run' && options.stdin === undefined) {
-        return { exitCode: 0, stdout: JSON.stringify({ entries: [{ path: 'src/app.py', content: Buffer.from('x = 1\n').toString('base64') }] }), stderr: '', timedOut: false };
-      }
-      if (args[0] === 'run' && options.stdin !== undefined) {
-        return { exitCode: 1, stdout: '', stderr: 'write failed', timedOut: false };
-      }
-      return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-    },
-  });
+  const controller = controlledCleanupController({ volumes, revision: rev, failWrite: true });
   const manager = new DockerWorkspaceManager({ controller });
-  managerRef.current = manager;
-
   const ws = await manager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: rev, profile });
   await assert.rejects(() => manager.admitCommandView({ workspaceId: ws.workspaceId }), /VIEW_MATERIALIZATION_FAILED/);
   const viewVolume = [...volumes].find(volume => volume.startsWith('view-'));
   assert.ok(viewVolume, 'the failed write must have created a view volume');
-
   await manager.releaseWorkspace(taskId, workspaceId);
   assert.equal(volumes.has(ws.repoVolumeId), false);
   assert.equal(volumes.has(ws.scratchVolumeId), false);
