@@ -92,6 +92,7 @@ function runKilledPatchPhase(opts: {
   readonly context: RepositoryAdmissionContextV02;
   readonly publishEvidence: boolean;
   readonly killBeforeOutcome?: 'complete' | 'unrelated-drift';
+  readonly killBeforeEffect?: boolean;
 }): { readonly attemptId: string; readonly patchedRevision: string } {
   const script = `
     import { writeFileSync } from 'node:fs';
@@ -179,6 +180,7 @@ function runKilledPatchPhase(opts: {
       return await originalRecordOutcome(receipt);
     };
 
+    const recovery = createDurablePatchRecoveryHandoff(port);
     const receiver = new ControlledRepositoryToolsV02({
       guardCapability: guard,
       fsPort,
@@ -194,8 +196,18 @@ function runKilledPatchPhase(opts: {
       fencingGeneration: 1,
       unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(port),
       attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(port),
-      patchRecoveryHandoff: createDurablePatchRecoveryHandoff(port),
-      ...(payload.killBeforeOutcome ? { patchRecoveryRevision: patch => expectedPatchRevision(fsPort, patch, 1024 * 1024, { allowDeletion: true, allowRename: true }) } : {}),
+      patchRecoveryHandoff: {
+        ...recovery,
+        async recordIntent(outcome, expectedRevision) {
+          const recorded = await recovery.recordIntent(outcome, expectedRevision);
+          if (recorded && payload.killBeforeEffect) {
+            process.stdout.write(JSON.stringify({ attemptId: outcome.attemptId, patchedRevision: currentRev, patchCalls }));
+            process.kill(process.pid, 'SIGKILL');
+          }
+          return recorded;
+        },
+      },
+      ...(payload.killBeforeOutcome || payload.killBeforeEffect ? { patchRecoveryRevision: patch => expectedPatchRevision(fsPort, patch, 1024 * 1024, { allowDeletion: true, allowRename: true }) } : {}),
       patchReceiver: async (_patch, _ctx, attempt) => {
         patchCalls += 1;
         writeFileSync(join(payload.repoDir, payload.killBeforeOutcome ? 'src/calculator.py' : 'src/app.py'), 'def fix():\\n    return 42\\n', 'utf8');
@@ -258,13 +270,14 @@ function runKilledPatchPhase(opts: {
         baseTask: { ...baseTask, repositoryRevisionDigest: opts.initialRev },
         publishEvidence: opts.publishEvidence,
         killBeforeOutcome: opts.killBeforeOutcome ?? null,
+        killBeforeEffect: opts.killBeforeEffect ?? false,
       }),
     },
     encoding: 'utf8',
   });
   assert.ok(res.stdout.trim().length > 0, `Child failed before output: ${res.stderr}`);
   const parsed = JSON.parse(res.stdout.trim()) as { attemptId: string; patchedRevision: string; patchCalls: number };
-  assert.equal(parsed.patchCalls, 1);
+  assert.equal(parsed.patchCalls, opts.killBeforeEffect ? 0 : 1);
   return { attemptId: parsed.attemptId, patchedRevision: parsed.patchedRevision };
 }
 
@@ -464,7 +477,171 @@ test('C19 kill-before-outcome: complete post-image settles once and rejects repl
   }
 });
 
-test('C19 task-bound intent isolation and crash after publishRecoveryEvidence fails closed on subsequent workspace drift', async () => {
+test('C19 unchanged post-image after death before effect retains uncertainty and accounting on every retry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc04-c19-noop-'));
+  try {
+    const storeDir = join(root, 'store');
+    const repoDir = join(root, 'repo');
+    mkdirSync(join(repoDir, 'src'), { recursive: true });
+    writeFileSync(join(repoDir, 'src/calculator.py'), 'def fix():\n    return 1\n', 'utf8');
+    const fsPort = new WorkspaceFilesystemPort({ root: repoDir, provenance: 'real' });
+    const initialRev = await fsPort.getCurrentRevisionDigest();
+    const context = createTestRepositoryAdmissionContextV02({
+      canonicalRevision: initialRev,
+      action: {
+        actionId: 'act-patch-noop',
+        kind: 'apply_patch',
+        targetPaths: ['src/calculator.py'],
+        baseRevisionDigest: initialRev,
+        patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,2 @@\n def fix():\n-    return 1\n+    return 1\n',
+      },
+    });
+    const killed = runKilledPatchPhase({ storeDir, repoDir, initialRev, context, publishEvidence: false, killBeforeEffect: true });
+    assert.equal(killed.patchedRevision, initialRev);
+    const store = new DurableStore(storeDir);
+    await store.init();
+    const port = new DurableStatePortV02({ store, taskId: context.taskId });
+    const intent = await port.readPatchRecoveryIntent(killed.attemptId);
+    assert.ok(intent);
+    assert.equal(intent.expectedRevision, initialRev);
+    const before = await port.loadTask(context.taskId);
+    const receiver = new ControlledRepositoryToolsV02({
+      guardCapability: makeReadGuard(context, initialRev),
+      fsPort,
+      limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
+      expectedRevisionDigest: () => initialRev,
+      provenance: 'real',
+      workspaceRoot: repoDir,
+      statePort: port,
+      taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(context.taskId) },
+      workspaceManager: makeWorkspaceManager(context.workspaceId, initialRev, 2),
+      patchRecoveryHandoff: createDurablePatchRecoveryHandoff(port),
+      patchReceiver: async () => {
+        assert.fail('Recovery must not replay an effect');
+      },
+    });
+    for (let retry = 0; retry < 2; retry += 1) {
+      await assert.rejects(receiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_EVIDENCE_MISSING/);
+      assert.equal((await port.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
+      assert.equal(await port.readRecoveryEvidence(context.taskId, intent.outcome.receiptId), null);
+      assert.deepEqual(await port.loadTask(context.taskId), before);
+      const journal = port.getJournalSnapshot(context.taskId) as { mode: string; activeClaimId: string; claims: unknown[]; attempts: unknown[]; fenceProofs: unknown[] };
+      assert.equal(journal.mode, 'paused');
+      assert.equal(journal.activeClaimId, intent.claim.claimId);
+      assert.equal(journal.claims.length, 1);
+      assert.equal(journal.attempts.length, 1);
+      assert.equal(journal.fenceProofs.length, 1);
+    }
+    // A prior version could have persisted this inferred proof; preparation must not reuse it.
+    const accountingEvidenceRefs = [{ reference: 'legacy-noop-accounting', digest: computeCanonicalSha256(before?.budgetLedgers) }];
+    const effectDigest = computeCanonicalSha256({
+      schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
+      predecessorReceiptId: intent.outcome.receiptId,
+      effectConfirmation: true,
+      observedRevisionDigest: initialRev,
+      invalidatedEvidence: [],
+      accountingEvidenceRefs,
+    });
+    assert.equal(
+      await port.publishRecoveryEvidence(context.taskId, {
+        predecessorReceiptId: intent.outcome.receiptId,
+        effectEvidenceRef: { reference: `patch-effect-${killed.attemptId}`, digest: effectDigest },
+        accountingEvidenceRefs,
+        observedRevisionDigest: initialRev,
+        invalidatedEvidence: [],
+      }),
+      true,
+    );
+    await assert.rejects(createDurablePatchRecoveryHandoff(port).prepare(intent), /PATCH_RECOVERY_EVIDENCE_MISSING/);
+    await assert.rejects(receiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_EVIDENCE_MISSING/);
+    assert.equal((await port.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
+    assert.deepEqual(await port.loadTask(context.taskId), before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('C19 drift during recovery awaits and cached receipt retries is refused before owner settlement', async () => {
+  for (const phase of ['restore', 'prepare', 'cached-retry'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `uc04-c19-await-${phase}-`));
+    try {
+      const storeDir = join(root, 'store');
+      const repoDir = join(root, 'repo');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      writeFileSync(join(repoDir, 'src/calculator.py'), 'def fix():\n    return 1\n', 'utf8');
+      const fsPort = new WorkspaceFilesystemPort({ root: repoDir, provenance: 'real' });
+      const initialRev = await fsPort.getCurrentRevisionDigest();
+      const context = createTestRepositoryAdmissionContextV02({
+        canonicalRevision: initialRev,
+        action: {
+          actionId: 'act-patch-drift',
+          kind: 'apply_patch',
+          targetPaths: ['src/calculator.py'],
+          baseRevisionDigest: initialRev,
+          patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,2 @@\n def fix():\n-    return 1\n+    return 42\n',
+        },
+      });
+      const killed = runKilledPatchPhase({ storeDir, repoDir, initialRev, context, publishEvidence: false, killBeforeOutcome: 'complete' });
+      const store = new DurableStore(storeDir);
+      await store.init();
+      const port = new DurableStatePortV02({ store, taskId: context.taskId });
+      const before = await port.loadTask(context.taskId);
+      const recovery = createDurablePatchRecoveryHandoff(port);
+      const drift = () => writeFileSync(join(repoDir, 'src/drift.py'), 'changed = True\n');
+      let ownerCalls = 0;
+      const reconcile = port.reconcileUncertain.bind(port);
+      port.reconcileUncertain = async (...args) => {
+        ownerCalls += 1;
+        if (phase === 'cached-retry' && ownerCalls === 1) throw new Error('OWNER_REPLY_UNAVAILABLE');
+        return reconcile(...args);
+      };
+      const receiver = new ControlledRepositoryToolsV02({
+        guardCapability: makeReadGuard(context, killed.patchedRevision),
+        fsPort,
+        limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
+        expectedRevisionDigest: () => killed.patchedRevision,
+        provenance: 'real',
+        workspaceRoot: repoDir,
+        statePort: port,
+        taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(context.taskId) },
+        workspaceManager: makeWorkspaceManager(context.workspaceId, killed.patchedRevision, 2),
+        patchRecoveryHandoff: {
+          ...recovery,
+          async restoreIntent(...args) {
+            assert.ok(recovery.restoreIntent);
+            await recovery.restoreIntent(...args);
+            if (phase === 'restore') drift();
+          },
+          async prepare(request) {
+            const prepared = await recovery.prepare(request);
+            if (phase === 'prepare') drift();
+            return prepared;
+          },
+        },
+        patchReceiver: async () => {
+          assert.fail('Recovery must not replay an effect');
+        },
+        onSettledPatch: async () => {
+          assert.fail('Drift must be refused before settlement or mirror');
+        },
+      });
+      if (phase === 'cached-retry') {
+        await assert.rejects(receiver.recoverPatchOutcome(killed.attemptId), /OWNER_REPLY_UNAVAILABLE/);
+        drift();
+      }
+      for (let retry = 0; retry < 2; retry += 1) {
+        await assert.rejects(receiver.recoverPatchOutcome(killed.attemptId), /PATCH_RECOVERY_REVISION_DRIFT/);
+        assert.equal((await port.readOpenOutcome(killed.attemptId))?.status, 'uncertain');
+        assert.deepEqual(await port.loadTask(context.taskId), before);
+        assert.equal(ownerCalls, phase === 'cached-retry' ? 1 : 0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('C19 task-bound intent isolation and post-evidence workspace drift fail closed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'uc04-c19-post-evidence-drift-'));
   const storeDir = join(root, 'store');
   const repoDir = join(root, 'repo');

@@ -25,6 +25,7 @@ export async function runRemainingRestartVectors(root: string): Promise<readonly
     const checkpoints = await runRestartScenario(selected, scenario);
     const observed = asRecord(checkpoints.restored.observation);
     const counts = counters();
+    let outcome = scenario.outcome;
     if (scenario.mode === 'runnable') {
       const events = observed['events'];
       const resolutions = observed['resolutions'];
@@ -42,6 +43,8 @@ export async function runRemainingRestartVectors(root: string): Promise<readonly
     } else {
       if (scenario.mode === 'claims') {
         assert.equal(observed['restoreOutcome'], scenario.outcome);
+        outcome = String(observed['restoreOutcome']);
+        if (scenario.vector === 'claim-commits-before-pause') assert.equal(observed['replayOutcome'], 'uncertain-effect');
       }
       const measured = asRecord(observed['counts']);
       for (const [key, value] of Object.entries(measured)) {
@@ -58,7 +61,7 @@ export async function runRemainingRestartVectors(root: string): Promise<readonly
       fixtureDigest: fixture.fixtureDigest,
       oracleDigest: fixture.oracle.digest,
       evidenceLevel: 'restart',
-      outcome: scenario.outcome,
+      outcome,
       counts,
       proof: { host: process.platform, checkpoints },
     });

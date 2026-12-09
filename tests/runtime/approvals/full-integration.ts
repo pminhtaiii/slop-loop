@@ -28,7 +28,7 @@ function git(...args: string[]): string {
 }
 
 function sourceInputs() {
-  const paths = git('ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'tests/runtime/support/uc05', 'tests/runtime/approvals', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json');
+  const paths = git('ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'tests/runtime', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json');
   return [...new Set(paths.split(/\r?\n/u).filter(Boolean))].sort().map(path => ({ path, digest: computeCanonicalSha256(readFileSync(path).toString('base64')) }));
 }
 

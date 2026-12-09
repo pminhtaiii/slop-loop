@@ -34,7 +34,7 @@ function cancellationRecord(value: unknown): value is Record<string, unknown> {
     typeof record['epoch'] === 'number' &&
     record['epoch'] > 0 &&
     record['cancellationRequested'] === true &&
-    (record['state'] === 'cancelled' || record['state'] === 'uncertain')
+    (record['state'] === 'cancelled' || record['state'] === 'completed' || record['state'] === 'uncertain')
   );
 }
 

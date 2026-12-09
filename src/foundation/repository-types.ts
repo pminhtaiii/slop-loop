@@ -151,6 +151,8 @@ export interface PatchRecoveryRequestV02 {
 export interface PatchRecoveryPreparationV02 {
   readonly receipt: AttemptReconciliationReceiptV02;
   readonly validationContext: AttemptReconciliationValidationContextV02;
+  /** Owner-observed patch revision to recheck immediately before settlement, including receipt retries. */
+  readonly observedRevisionDigest?: string | undefined;
 }
 
 /** Supplies UC-04's trusted recovery facts; StatePortV02 remains the authority. */

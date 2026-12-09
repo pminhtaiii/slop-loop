@@ -102,6 +102,7 @@ export async function runPlanRestartPhase(root: string, phase: 'commit' | 'resto
   const file = join(root, 'plan-restart.json');
   let domainToRelease: { readonly taskId: string; readonly workspaceId: string } | undefined;
   let releaseOnExit = phase === 'restore';
+  let failed = false;
   try {
     let d: Pick<RealDomain, 'task' | 'ids' | 'filesystem' | 'owners'>;
     let setup: unknown[] = [];
@@ -225,8 +226,16 @@ export async function runPlanRestartPhase(root: string, phase: 'commit' | 'resto
     };
   } catch (error) {
     releaseOnExit = true;
+    failed = true;
     throw error;
   } finally {
-    if (domainToRelease && releaseOnExit) await assembly.workspaceManager.releaseWorkspace(domainToRelease.taskId, domainToRelease.workspaceId).catch(() => undefined);
+    if (domainToRelease && releaseOnExit) {
+      try {
+        await assembly.workspaceManager.releaseWorkspace(domainToRelease.taskId, domainToRelease.workspaceId);
+      } catch (cleanupError) {
+        if (!failed) throw cleanupError;
+        console.error('UC05_RESTART_CLEANUP_FAILED', JSON.stringify(domainToRelease));
+      }
+    }
   }
 }

@@ -291,7 +291,15 @@ function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore,
 export async function prepareMaterialRevision(state: DurableStatePortV02, store: DurableApprovalStore, taskId: string, operator?: TrustedOperatorIdentity): Promise<TaskState> {
   const current = await state.loadTask(taskId);
   const journal = journalSnapshotV02(state.getJournalSnapshot(taskId));
-  if (!current || !currentRevisionAuthority(current, store, operator) || !journal || journal.activeClaimId || journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled'))
+  if (
+    !current ||
+    !currentRevisionAuthority(current, store, operator) ||
+    !journal ||
+    journal.mode !== 'runnable' ||
+    journal.holdRef !== null ||
+    journal.activeClaimId ||
+    journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled')
+  )
     throw new ApprovalServiceError('denied', 'material-revision-authority-required');
   if (current.node === 'Patch') {
     return state.transition({ ...current, node: 'Repair', nextAction: 'revise-rejected-action', stateVersion: current.stateVersion + 1 }, current.stateVersion);

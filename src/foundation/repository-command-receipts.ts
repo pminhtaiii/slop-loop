@@ -31,6 +31,7 @@ export interface RecoveryTargetV02 {
   readonly attempt: AttemptReceiptV02;
   readonly outcome: RepositoryActionOutcomeReceiptV02;
   reconciliationReceipt?: AttemptReconciliationReceiptV02 | undefined;
+  recoveryObservedRevision?: string | undefined;
   reconciledPatchRevision?: string;
   settledReceiptId?: string | undefined;
 }
@@ -193,6 +194,13 @@ export function validateRecoveryPreparation(prepared: PatchRecoveryPreparationV0
   }
   const { receipt, validationContext: vc } = prepared;
   const { context, claim, attempt, outcome } = target;
+  if (
+    prepared.observedRevisionDigest !== undefined &&
+    (!isSha256(prepared.observedRevisionDigest) ||
+      outcome.repositoryOperation !== 'apply-patch' ||
+      (outcome.outcome === 'observed' && prepared.observedRevisionDigest !== outcome.observedResultRevisionDigest))
+  )
+    throw new Error('REPOSITORY_RECOVERY_EVIDENCE_INVALID: Invalid owner-observed patch revision');
   const expectedKind = outcome.outcome === 'uncertain' ? 'uncertain-attempt' : 'observed-unsettled';
   if (
     receipt.reconciliationKind !== expectedKind ||

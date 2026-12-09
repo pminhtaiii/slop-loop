@@ -125,9 +125,13 @@ export class RepositoryOutcomeRecoveryV02 {
       receipt = prepared.receipt;
       // ponytail: retain exact receipt across ambiguous owner throws before awaiting statePort.
       target.reconciliationReceipt = receipt;
+      target.recoveryObservedRevision = prepared.observedRevisionDigest;
     }
     const needsRevision =
       !!this.options.onSettledPatch && target.outcome.repositoryOperation === 'apply-patch' && receipt.reconciliationKind === 'uncertain-attempt' && receipt.disposition === 'observed-and-accounted';
+    if (target.recoveryObservedRevision !== undefined && (await this.options.fsPort.getCurrentRevisionDigest()) !== target.recoveryObservedRevision) {
+      throw new Error('PATCH_RECOVERY_REVISION_DRIFT: Workspace changed after the owner observed the patch effect');
+    }
     const result = validateReconciliationResult(
       receipt.reconciliationKind === 'observed-unsettled' ? await statePort.reconcileObservedOutcome(receipt) : await statePort.reconcileUncertain(receipt, needsRevision),
       receipt.reconciliationId,
@@ -140,6 +144,7 @@ export class RepositoryOutcomeRecoveryV02 {
       if (onSettled) await onSettled();
     } else {
       target.reconciliationReceipt = undefined;
+      target.recoveryObservedRevision = undefined;
     }
     return result;
   }

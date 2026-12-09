@@ -97,6 +97,7 @@ export class RepositoryPatchReceiver {
 
       const generation = manager.getFencingGeneration(admittedContext.workspaceId);
       assertCurrentPatchFence(lease, admittedContext.workspaceId, generation, this.fencingGeneration);
+      const expectedRevision = await this.options.patchRecoveryRevision?.(admittedPatch);
       const executor: ExecutorIdentityV02 = {
         adapterIdentity,
         processIncarnation,
@@ -135,8 +136,7 @@ export class RepositoryPatchReceiver {
         throw new Error('DUPLICATE_ATTEMPT: Patch attempt was already consumed by this receiver incarnation');
       }
       this.consumedAttempts.add(current.attempt.attemptId);
-      if (this.options.patchRecoveryRevision) {
-        const expectedRevision = await this.options.patchRecoveryRevision(admittedPatch);
+      if (expectedRevision !== undefined) {
         const intent = createPatchOutcomeReceipt(current.claim, current.attempt, admittedContext, 'uncertain');
         if (!(await recoveryHandoff.recordIntent?.(intent, expectedRevision))) throw new Error('PATCH_INTENT_UNAVAILABLE');
       }

@@ -10,6 +10,8 @@ import { validateControlRecord } from './state-port-v02-storage.ts';
 import { equal } from './state-port-v02-admission.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from './state-port-v02-types.ts';
+import { journalSnapshotV02 } from '../../approvals/control-v02.ts';
+import { getJournalSnapshot } from './state-port-v02-journal.ts';
 
 export interface StagedCompletionBinding {
   readonly candidateDigest?: string | undefined;
@@ -120,6 +122,13 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   const result = validateStateTransition(prior, state, { allowSameNode: false, ...(trusted !== undefined ? { trusted } : {}) });
   if (!result.ok) throw new Error(`State transition validation failed: ${result.errors.map(error => `${error.path}: ${error.message}`).join(', ')}`);
   if (state.runId !== prior.runId) throw new Error('Run changes are unsupported');
+
+  if (prior.node === 'Patch' && state.node === 'Repair' && state.nextAction === 'revise-rejected-action') {
+    const journal = journalSnapshotV02(getJournalSnapshot({ store, initialControl: options.controlSeed ?? DEFAULT_CONTROL }, state.taskId));
+    if (!journal || journal.mode !== 'runnable' || journal.holdRef !== null || journal.activeClaimId || journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled')) {
+      throw new Error('MATERIAL_REVISION_CONTROL_REQUIRED: Owner control must permit revision under the task lock');
+    }
+  }
 
   const saved: TaskState = { ...result.value, budgetLedgers: prior.budgetLedgers ?? [] };
 

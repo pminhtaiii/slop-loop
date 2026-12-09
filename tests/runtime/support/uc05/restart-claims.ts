@@ -86,7 +86,7 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
     const tracker = createRealTierInFlightTracker();
     const committed = Promise.withResolvers<string>();
     const released = Promise.withResolvers<undefined>();
-    const holdClaim = vector === 'claim-committed-before-dispatch' || vector === 'claim-commits-before-pause';
+    const holdClaim = vector === 'claim-committed-before-dispatch' || vector === 'claim-commits-before-pause' || vector === 'claim-cancelled-before-restart';
     d = await createDomain(assembly, root, 'ordinary-patch', {
       path: 'src/calculator.py',
       source: original,
@@ -122,11 +122,11 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
         assert.equal(await d.owners.statePort.setTaskControl(d.ids.taskId, 'paused', 'restart-pause-winner'), true);
         const result = await d.bound.ports.executionGuard.validateAndExecute(action, state, admission.context);
         assert.notEqual(result.outcome, 'success');
-      } else if (vector === 'claim-committed-before-dispatch' || vector === 'claim-commits-before-pause') {
+      } else if (holdClaim) {
         const running = d.bound.ports.executionGuard.validateAndExecute(action, state, admission.context);
         const claimId = await committed.promise;
         assert.equal(journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.ids.taskId))?.attempts.length, 0);
-        if (vector === 'claim-commits-before-pause') {
+        if (vector === 'claim-commits-before-pause' || vector === 'claim-cancelled-before-restart') {
           const operations = tracker.listOutstanding(d.ids.taskId);
           assert.equal(operations.length, 1);
           assert.equal(operations[0]?.operationId, claimId);
@@ -149,12 +149,20 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
             outstandingClaimRefs: [claimId],
           };
           createApprovalControl({ taskId: d.ids.taskId, provenance: 'real', activity, load: () => controlSnapshot }).fence(controlSnapshot, true);
-          released.resolve(undefined);
-          const result = await running;
-          assert.notEqual(result.outcome, 'success');
           cancellations = tracker.recordsFor(d.ids.taskId);
           assert.equal(cancellations.filter(item => typeof item === 'object' && item !== null && 'state' in item && item.state === 'cancelled').length, 1);
-          assert.equal((await d.owners.statePort.readClaimState(claimId))?.status, 'closed');
+          if (vector === 'claim-cancelled-before-restart') {
+            released.resolve(undefined);
+            const result = await running;
+            assert.notEqual(result.outcome, 'success');
+            assert.equal((await d.owners.statePort.readClaimState(claimId))?.status, 'closed');
+          } else {
+            const claim = await d.owners.statePort.readClaimState(claimId);
+            assert.ok(claim && claim.status !== 'closed' && claim.status !== 'settled');
+            assert.equal(journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.ids.taskId))?.activeClaimId, claimId);
+            // Cancellation ran, but the receiver still awaits onPatchClaimed. The parent kills it before closure.
+            void running.catch(error => assert.fail(String(error)));
+          }
         } else {
           // The real receiver is suspended after its durable claim. The parent kills it here.
           void running.catch(error => assert.fail(String(error)));
@@ -171,7 +179,8 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
   } else {
     saved = JSON.parse(readFileSync(file, 'utf8')) as Saved;
     d = await restore(assembly, saved, root);
-    let restoreOutcome = vector === 'pause-commits-before-claim' ? 'paused' : 'uncertain';
+    let restoreOutcome: string;
+    let replayOutcome: string | undefined;
     try {
       assert.deepEqual(await snapshot(d), saved.boundary);
       const reloadedState = await d.owners.statePort.loadTask(d.ids.taskId);
@@ -196,14 +205,23 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
       } else {
         const result = await d.bound.ports.executionGuard.validateAndExecute(saved.action, reloadedState, saved.admission.context);
         assert.notEqual(result.outcome, 'success', 'restoration may not replay a held or already claimed patch');
+        replayOutcome = result.outcome;
         assert.equal(await d.filesystem.readTextFile('src/calculator.py', 4096), original);
-        restoreOutcome = vector === 'pause-commits-before-claim' ? 'paused' : 'uncertain';
+        if (vector === 'claim-commits-before-pause') {
+          assert.equal(result.outcome, 'uncertain-effect');
+          const current = await snapshot(d);
+          const claim = current.journal.claims[0];
+          assert.ok(claim && claim.status !== 'closed' && claim.status !== 'settled');
+          assert.equal(current.journal.activeClaimId, claim.claimId);
+          assert.deepEqual(current, saved.boundary, 'uncertain replay preserves the original claim and charged reservations');
+          restoreOutcome = result.outcome === 'uncertain-effect' ? 'uncertain' : assert.fail('unmeasured uncertainty');
+        } else restoreOutcome = 'paused';
       }
       const final = await snapshot(d);
       const expectedClaims = vector === 'pause-commits-before-claim' ? 0 : 1;
       assert.equal(final.journal.claims.length, expectedClaims);
       assert.equal(final.journal.attempts.length, vector === 'approval-committed-before-claim' ? 1 : 0);
-      return await buildClaimObservation(d, vector, saved, final, restoreOutcome);
+      return { ...(await buildClaimObservation(d, vector, saved, final, restoreOutcome)), ...(replayOutcome === undefined ? {} : { replayOutcome }) };
     } finally {
       await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
