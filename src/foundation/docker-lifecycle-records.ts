@@ -83,8 +83,54 @@ export function closeLifecycleOperation(journal: LifecycleJournal, bound: string
   if (mine.some(([, c]) => c.state !== 'removed') || Object.values(journal.volumes).some(v => v.operationId === operationId && v.state.endsWith('intent'))) return null;
   const evidence = computeCanonicalSha256({ bound, operationId, containers: Object.fromEntries(mine), volumes: journal.volumes, anchor: journal.anchor });
   journal.containers = Object.fromEntries(Object.entries(journal.containers).filter(([, c]) => c.operationId !== operationId || c.kind === 'anchor'));
-  journal.volumes = Object.fromEntries(Object.entries(journal.volumes).filter(([, v]) => v.state !== 'removed'));
+  journal.volumes = Object.fromEntries(Object.entries(journal.volumes).filter(([, v]) => v.operationId !== operationId || v.state !== 'removed'));
   return evidence;
+}
+
+/** Prepare on a detached clone; retain exact evidence until A confirms its terminal. */
+export function prepareLifecycleClosure(journal: LifecycleJournal, bound: string, operationId: string): { evidenceDigest: string; before: string; after: LifecycleJournal } | null {
+  const after = structuredClone(journal);
+  const evidenceDigest = closeLifecycleOperation(after, bound, operationId);
+  return evidenceDigest === null ? null : { evidenceDigest, before: computeCanonicalSha256(journal), after };
+}
+
+/** Compare-and-prune once under the existing journal lock; an acknowledged retry writes nothing. */
+export async function commitLifecycleClosure(
+  storage: { locked<T>(task: string, use: () => Promise<T>): Promise<T>; statePath(task: string, name: string): string; writeJson(path: string, value: unknown): Promise<void> },
+  task: string,
+  read: () => Promise<LifecycleJournal>,
+  prepared: NonNullable<ReturnType<typeof prepareLifecycleClosure>>,
+  bound: string,
+  tier: string,
+): Promise<void> {
+  await storage.locked(task, async () => {
+    const current = computeCanonicalSha256(await read());
+    if (current === computeCanonicalSha256(prepared.after)) return;
+    if (current !== prepared.before) throw new Error('LIFECYCLE_JOURNAL_DRIFT');
+    await storage.writeJson(storage.statePath(task, 'docker-lifecycle.json'), sealLifecycleJournal(bound, tier, prepared.after));
+  });
+}
+
+/** An original same-process closure reuses its exact prepared evidence across release retries. */
+export function createLifecycleClosure(
+  storage: Parameters<typeof commitLifecycleClosure>[0],
+  task: string,
+  read: () => Promise<LifecycleJournal>,
+  bound: string,
+  tier: string,
+  taskOperation: string,
+): { close(): Promise<string | null>; prune(): Promise<void> } {
+  let prepared: ReturnType<typeof prepareLifecycleClosure> = null;
+  return {
+    close: async () => {
+      prepared ??= prepareLifecycleClosure(await read(), bound, taskOperation);
+      return prepared?.evidenceDigest ?? null;
+    },
+    prune: async () => {
+      if (!prepared) throw new Error('LIFECYCLE_CLOSURE_UNPREPARED');
+      await commitLifecycleClosure(storage, task, read, prepared, bound, tier);
+    },
+  };
 }
 
 /** Append-only verification pairs: an interrupted/failed observation is never reopened by a healthy later one. */

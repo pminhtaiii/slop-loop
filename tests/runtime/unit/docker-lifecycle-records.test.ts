@@ -230,3 +230,38 @@ test('caught effect failure drains and records failed A status without replacing
   assert.equal(result, 'handled');
   assert.equal(failed, true);
 });
+
+test('terminal-first-source: detached closure preserves history, scopes pruning and rejects CAS drift', { timeout: 5000 }, async () => {
+  const { prepareLifecycleClosure, commitLifecycleClosure, createLifecycleClosure } = await import('../../../src/foundation/docker-lifecycle-records.ts');
+  const journal = settled();
+  journal.containers['closed'] = { kind: 'helper', state: 'removed', id: 'c'.repeat(64), intent: `sha256:${'d'.repeat(64)}`, operationId: 'op-mine', exitCode: 0 };
+  journal.volumes['view-other'] = { role: 'view', state: 'removed', operationId: 'op-other' };
+  const before = structuredClone(journal);
+  const prepared = required(prepareLifecycleClosure(journal, 'bound', 'op-mine'));
+  assert.deepEqual(journal, before);
+  assert.equal(prepared.after.containers['closed'], undefined);
+  assert.deepEqual(prepared.after.volumes['view-other'], journal.volumes['view-other']);
+  let current = journal;
+  let writes = 0;
+  const storage = {
+    locked: async <T>(_task: string, use: () => Promise<T>) => use(),
+    statePath: () => 'journal',
+    writeJson: async (_path: string, value: unknown) => {
+      writes++;
+      current = (value as { content: LifecycleJournal }).content;
+    },
+  };
+  const closure = createLifecycleClosure(storage, 'task', async () => current, 'bound', 'controlled', 'op-mine');
+  const digest = await closure.close();
+  await closure.prune();
+  assert.equal(await closure.close(), digest, 'retry never computes evidence from pruned history');
+  await closure.prune();
+  assert.equal(writes, 1);
+  current = structuredClone(before);
+  current.volumes['view-drift'] = { role: 'view', operationId: 'op-other', state: 'created' };
+  await assert.rejects(
+    commitLifecycleClosure(storage, 'task', async () => current, prepared, 'bound', 'controlled'),
+    /LIFECYCLE_JOURNAL_DRIFT/u,
+  );
+  assert.equal(writes, 1);
+});

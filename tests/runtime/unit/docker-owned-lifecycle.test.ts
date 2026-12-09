@@ -4,6 +4,7 @@
  * they make no real daemon, namespace-exclusion or volume-continuity claim.
  */
 import assert from 'node:assert/strict';
+import { basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -13,6 +14,7 @@ import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLif
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, validateWorkspaceLifecycleHostConfig, type TrustedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
+import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-workspace-activity.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import {
   freezeWorkspaceAuthority,
@@ -192,7 +194,7 @@ async function world(): Promise<World> {
 }
 
 function lifecycleTest(name: string, body: (w: World) => Promise<void>): void {
-  test(name, async () => {
+  test(name, { timeout: 15000 }, async () => {
     const w = await world();
     try {
       await body(w);
@@ -745,3 +747,159 @@ for (const unknown of [false, true]) {
     assert.equal((await authority(w)).pending === null, !unknown);
   });
 }
+
+lifecycleTest('terminal-first-source: A commit precedes B prune and replay of pruned history writes nothing', async w => {
+  await allocate(w);
+  const write = StatePortStore.prototype.writeJson;
+  const order: string[] = [];
+  let id = '';
+  StatePortStore.prototype.writeJson = async function (path, value) {
+    const name = basename(path);
+    if (name === `workspace-operation-${id}.json`) {
+      assert.ok(Object.values(journal(w).content.containers).some(c => c.kind === 'helper' && c.state === 'removed'));
+      order.push('A-terminal');
+    }
+    if (name === 'docker-lifecycle.json' && order.includes('A-terminal')) {
+      const current = JSON.parse(readFileSync(new StatePortStore(w.store, BOUND.taskId).statePath(BOUND.taskId, 'workspace-authority.json'), 'utf8')) as { content: { pending: unknown } };
+      assert.equal(current.content.pending, null);
+      order.push('B-prune');
+    }
+    return write.call(this, path, value);
+  };
+  try {
+    await w.lifecycle.withOperation('command', async op => {
+      id = op.operationId;
+      await w.lifecycle.run(op, 'helper', helper(), OPTS);
+    });
+  } finally {
+    StatePortStore.prototype.writeJson = write;
+  }
+  assert.deepEqual(order, ['A-terminal', 'B-prune']);
+  const hashes = durableHashes(w.root);
+  const calls = w.docker.calls.length;
+  const replay = await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation: { operationId: id, kind: 'command', generation: 1 } });
+  assert.equal(replay.status, 'replayed');
+  if (replay.status === 'replayed') assert.equal(replay.pruned, false);
+  assert.equal(w.docker.calls.length, calls);
+  assert.deepEqual(durableHashes(w.root), hashes);
+});
+
+lifecycleTest('terminal-first-source: uncertain A end preserves B history and exact retained lease retries prune once', async w => {
+  await allocate(w);
+  let release!: () => Promise<void>;
+  let id = '';
+  await assert.rejects(
+    w.lifecycle.withOperation('command', async op => {
+      id = op.operationId;
+      await w.lifecycle.run(op, 'helper', helper(), OPTS);
+      release = w.lifecycle.retain(op);
+    }),
+    /WORKSPACE_EFFECT_UNRESOLVED/u,
+  );
+  const write = StatePortStore.prototype.writeJson;
+  let refuse = true;
+  let terminals = 0;
+  StatePortStore.prototype.writeJson = async function (path, value) {
+    if (basename(path) === `workspace-operation-${id}.json`) {
+      terminals++;
+      if (refuse) throw new Error('controlled terminal write refused');
+    }
+    return write.call(this, path, value);
+  };
+  try {
+    await assert.rejects(release(), /original-operation-closure-unknown/u);
+    const before = journal(w);
+    assert.ok(Object.values(before.content.containers).some(c => c.kind === 'helper' && c.state === 'removed'));
+    refuse = false;
+    await release();
+    const hashes = durableHashes(w.root);
+    await release();
+    assert.deepEqual(durableHashes(w.root), hashes);
+    assert.equal(Object.values(journal(w).content.containers).filter(c => c.kind === 'helper').length, 0);
+    assert.equal((await authority(w)).pending, null);
+    assert.equal(terminals, 2);
+  } finally {
+    StatePortStore.prototype.writeJson = write;
+  }
+});
+
+lifecycleTest('PR437 public failed settled start preserves failure despite wait zero', async w => {
+  await allocate(w);
+  w.docker.setOverride(args => (args[1] === 'start' ? { exitCode: 125, stderr: 'rejected' } : args[1] === 'wait' ? { stdout: '0\n' } : undefined));
+  const result = await w.lifecycle.withOperation('command', op => w.lifecycle.run(op, 'execution', helper(), OPTS));
+  assert.equal(result.exitCode, 125);
+  assert.equal(result.stderr, 'rejected');
+  assert.equal((await authority(w)).pending, null);
+});
+
+lifecycleTest('terminal-first-source: unknown B pruning holds new effects and fresh acknowledgement prunes only retained history', async w => {
+  await allocate(w);
+  const write = StatePortStore.prototype.writeJson;
+  let terminal = false;
+  let id = '';
+  StatePortStore.prototype.writeJson = async function (path, value) {
+    const name = basename(path);
+    if (name === `workspace-operation-${id}.json`) terminal = true;
+    if (terminal && name === 'docker-lifecycle.json') throw new Error('controlled prune uncertainty');
+    return write.call(this, path, value);
+  };
+  try {
+    await assert.rejects(
+      w.lifecycle.withOperation('command', async op => {
+        id = op.operationId;
+        await w.lifecycle.run(op, 'helper', helper(), OPTS);
+      }),
+      /controlled prune uncertainty/u,
+    );
+  } finally {
+    StatePortStore.prototype.writeJson = write;
+  }
+  const effects = w.docker.effects();
+  await assert.rejects(
+    w.lifecycle.withOperation('command', async () => undefined),
+    /WORKSPACE_LIFECYCLE_HELD/u,
+  );
+  assert.equal(w.docker.effects(), effects);
+  assert.ok(Object.values(journal(w).content.containers).some(c => c.kind === 'helper'));
+  const calls = w.docker.calls.length;
+  const replay = await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation: { operationId: id, kind: 'command', generation: 1 } });
+  assert.equal(replay.status, 'replayed');
+  if (replay.status === 'replayed') assert.equal(replay.pruned, true);
+  assert.equal(w.docker.calls.length, calls);
+});
+
+lifecycleTest('terminal-first-source: original retained release survives acknowledged prune with lost reply using cached evidence', async w => {
+  await allocate(w);
+  let release!: () => Promise<void>;
+  let id = '';
+  await assert.rejects(
+    w.lifecycle.withOperation('command', async op => {
+      id = op.operationId;
+      await w.lifecycle.run(op, 'helper', helper(), OPTS);
+      release = w.lifecycle.retain(op);
+    }),
+    /WORKSPACE_EFFECT_UNRESOLVED/u,
+  );
+  const write = StatePortStore.prototype.writeJson;
+  let terminal = false;
+  let prunes = 0;
+  StatePortStore.prototype.writeJson = async function (path, value) {
+    await write.call(this, path, value);
+    if (basename(path) === `workspace-operation-${id}.json`) terminal = true;
+    if (terminal && basename(path) === 'docker-lifecycle.json' && ++prunes === 1) throw new Error('controlled lost prune reply');
+  };
+  try {
+    await assert.rejects(release(), /controlled lost prune reply/u);
+    assert.equal((await authority(w)).pending, null);
+    assert.equal(Object.values(journal(w).content.containers).filter(c => c.kind === 'helper').length, 0);
+    const hashes = durableHashes(w.root);
+    const calls = w.docker.calls.length;
+    await release();
+    await release();
+    assert.deepEqual(durableHashes(w.root), hashes);
+    assert.equal(w.docker.calls.length, calls);
+    assert.equal(prunes, 1);
+  } finally {
+    StatePortStore.prototype.writeJson = write;
+  }
+});

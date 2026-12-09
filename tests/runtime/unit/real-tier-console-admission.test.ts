@@ -897,6 +897,7 @@ test('PR437 lifecycle loader and console agree on digest, absent legacy field an
     assert.equal(admitted.ok, true, admitted.ok ? '' : admitted.reasonCode);
     assert.notEqual(lifecycle.profileDigest, legacy.profileDigest);
     const mismatched = { ...lifecycle, workspaceLifecycle: { ...config, selectedStore: join(fixture.OUTSIDE, 'foreign', 'store') } };
+    Object.defineProperty(mismatched, 'endpointDigestKey', { value: lifecycle.endpointDigestKey, enumerable: false });
     const refused = admitRealTierConsole({ profile: mismatched, configuration });
     assert.equal(refused.ok ? '' : refused.reasonCode, 'INVALID_WORKSPACE_LIFECYCLE');
     assert.equal(JSON.stringify(admitted).includes(config.endpoint), false);

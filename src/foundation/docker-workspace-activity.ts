@@ -1,4 +1,6 @@
-import type { LifecycleScopeState, WorkspaceEffectScope, WorkspaceLease } from './docker-workspace-types.ts';
+import type { WorkspacePendingOperation, WorkspaceTerminalFacts } from '../persistence/adapters/workspace-operation-authority.ts';
+import type { WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
+import type { LifecycleScopeState, WorkspaceEffectScope, WorkspaceLease, CreateLifecycleOptions } from './docker-workspace-types.ts';
 /** Metadata-only observation: never installs an effect scope in the observing async context. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -277,10 +279,19 @@ export async function closeWorkspaceActivity(
     hold(reason: string | null): void;
     close(): Promise<string | null>;
     end(evidence: string): Promise<{ status: string }>;
+    prune(): Promise<void>;
     retain(close: () => Promise<void>): void;
     release(): void;
   },
 ): Promise<boolean> {
+  const prune = async () => {
+    try {
+      await control.prune();
+    } catch (error) {
+      control.hold('lifecycle-prune-unknown');
+      throw error;
+    }
+  };
   state.open = false;
   control.deactivate();
   if (!control.held() && state.retained > 0) {
@@ -292,6 +303,7 @@ export async function closeWorkspaceActivity(
         control.hold('original-operation-closure-unknown');
         throw new Error('WORKSPACE_EFFECT_UNRESOLVED: original-operation-closure-unknown');
       }
+      await prune();
       control.hold(null);
       control.release();
     });
@@ -303,6 +315,7 @@ export async function closeWorkspaceActivity(
     control.hold(evidence ? 'end-not-recorded' : 'unresolved-effects');
     return false;
   }
+  await prune();
   return true;
 }
 
@@ -318,4 +331,78 @@ export function assertCurrentPatchFence(lease: WorkspaceLease, workspaceId: stri
   ) {
     throw new Error('FENCED_EXECUTOR: Patch receiver is stale at the invocation boundary');
   }
+}
+
+/** Durable acknowledgement only: no scope, recipient, transport, activation or snapshot is issued.
+ * A may acknowledge its canonical terminal even when B refuses its own mismatching retained history.
+ */
+export async function replayDockerLifecycleTerminal(
+  options: Pick<CreateLifecycleOptions, 'store' | 'binding' | 'host'> & {
+    readonly operation: Pick<WorkspacePendingOperation, 'operationId' | 'kind' | 'generation'>;
+  },
+): Promise<
+  | Readonly<{
+      status: 'replayed';
+      pruned: boolean;
+      operation: WorkspacePendingOperation;
+      terminal: WorkspaceTerminalFacts;
+    }>
+  | WorkspaceLifecycleRefusal
+> {
+  const { pinnedHostOf } = await import('./docker-workspace-host.ts');
+  const { realpath } = await import('node:fs/promises');
+  const { computeCanonicalSha256: hash } = await import('../contracts/foundation/uc03.ts');
+  const { StatePortStore } = await import('../persistence/adapters/state-port-v02-storage.ts');
+  const { replayWorkspaceOperationTerminal } = await import('../persistence/adapters/workspace-operation-authority.ts');
+  const { LIFECYCLE_PROTOCOL, openLifecycleJournal, prepareLifecycleClosure, commitLifecycleClosure } = await import('./docker-lifecycle-records.ts');
+  const refused = (reason: string) => ({ status: 'refused' as const, reason });
+  const host = pinnedHostOf(options?.host);
+  if (!host) return refused('unauthentic-host');
+  const { store } = options;
+  const binding = structuredClone(options.binding);
+  const expected = structuredClone(options.operation);
+  const selected = await realpath(store.baseDir);
+  if ((host.store !== null && host.store !== selected) || binding.daemon.endpoint !== host.endpoint || binding.daemon.identity !== host.daemonIdentity) return refused('foreign-binding');
+  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
+  const bound = hash({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
+  const storage = new StatePortStore(store, binding.taskId);
+  const read = async () => {
+    const raw = await storage.readText(storage.statePath(binding.taskId, 'docker-lifecycle.json'));
+    return raw === null ? null : openLifecycleJournal(raw, bound, tier);
+  };
+  const journal = await read();
+  if (!journal) return refused('lifecycle-journal-unavailable');
+  const prepared = prepareLifecycleClosure(journal, bound, expected.operationId);
+  if (!prepared) return refused('lifecycle-effects-unresolved');
+  const replay = await replayWorkspaceOperationTerminal(store, binding, expected.operationId);
+  if (replay.status !== 'replayed') return refused(`terminal-${replay.reason}`);
+  const { operation, terminal, view } = replay;
+  if (
+    operation.operationId !== expected.operationId ||
+    operation.kind !== expected.kind ||
+    operation.generation !== expected.generation ||
+    view.generation !== expected.generation ||
+    hash([...operation.resources].sort()) !== hash(Object.values(binding.resources).sort())
+  )
+    return refused('terminal-operation-mismatch');
+  // Original volumes and the lifetime anchor retain provenance after operation history is pruned.
+  const retained =
+    Object.values(journal.containers).some(c => c.operationId === operation.operationId && c.kind !== 'anchor') ||
+    Object.values(journal.volumes).some(v => v.operationId === operation.operationId && v.state === 'removed');
+  if (retained && terminal.evidenceDigest !== prepared.evidenceDigest) return refused('terminal-evidence-mismatch');
+  if (retained) {
+    await commitLifecycleClosure(
+      storage,
+      binding.taskId,
+      async () => {
+        const current = await read();
+        if (!current) throw new Error('LIFECYCLE_JOURNAL_UNAVAILABLE');
+        return current;
+      },
+      prepared,
+      bound,
+      tier,
+    );
+  }
+  return { status: 'replayed', pruned: retained, operation, terminal };
 }

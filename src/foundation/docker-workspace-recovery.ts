@@ -5,7 +5,7 @@ import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { WorkspaceRecipientHandle, WorkspaceAuthorityBinding, WorkspaceRecoveryObservationHandle } from '../persistence/adapters/workspace-operation-authority.ts';
 import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
 import { anchorRunSpec, createArguments, inspectMatchesIntent, snapshotDockerProfile } from './docker-controller-argv.ts';
-import { LIFECYCLE_PROTOCOL, closeLifecycleOperation, lifecycleSettled, openLifecycleJournal, sealLifecycleJournal } from './docker-lifecycle-records.ts';
+import { LIFECYCLE_PROTOCOL, prepareLifecycleClosure, commitLifecycleClosure, lifecycleSettled, openLifecycleJournal, sealLifecycleJournal } from './docker-lifecycle-records.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
 import { callPinnedHost, spawnSucceeded, spawnSettled } from './docker-spawn.ts';
 import { pinnedHostOf, type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
@@ -173,13 +173,23 @@ export async function observeHeldDockerWorkspace(
       },
     );
     if (!(await verify()) || !(await anchorValid())) throw new Error('OBSERVATION_CONTINUITY_UNKNOWN');
-    let evidenceDigest: string | null = null;
-    await mutate(j => {
-      evidenceDigest = closeLifecycleOperation(j, bound, observation.operationId);
-    });
-    if (!evidenceDigest || !journal || !lifecycleSettled(journal, volumes)) throw new Error('OBSERVATION_CLOSURE_UNKNOWN');
+    const prepared = prepareLifecycleClosure(journal, bound, observation.operationId);
+    if (!prepared || !lifecycleSettled(prepared.after, volumes)) throw new Error('OBSERVATION_CLOSURE_UNKNOWN');
+    const { evidenceDigest } = prepared;
     const ended = await endWorkspaceRecoveryObservation(observation, { status: 'succeeded', evidenceDigest });
     if (ended.status !== 'committed' && ended.status !== 'replayed') throw new Error('OBSERVATION_END_UNKNOWN');
+    await commitLifecycleClosure(
+      storage,
+      binding.taskId,
+      async () => {
+        const current = await read();
+        if (!current) throw new Error('OBSERVATION_JOURNAL_UNAVAILABLE');
+        return current;
+      },
+      prepared,
+      bound,
+      tier,
+    );
     return { status: 'observed', snapshot, evidenceDigest };
   } catch {
     return { status: 'refused', reason: 'observation-remains-held' }; /* Unknown effects never clear A pending. */

@@ -1,4 +1,4 @@
-import { createOwnedLifecycleContainer, mutateLifecycleJournal, applyLifecycleVolumeEffect } from './docker-lifecycle-records.ts';
+import { createOwnedLifecycleContainer, mutateLifecycleJournal, applyLifecycleVolumeEffect, createLifecycleClosure } from './docker-lifecycle-records.ts';
 import { prepareDockerLifecycle, verifyDockerLifecycleAnchor } from './docker-workspace-recovery.ts';
 import {
   assertWorkspaceActivity,
@@ -31,7 +31,6 @@ import { type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-
 import {
   type CreateLifecycleOptions,
   type LifecycleScopeState,
-  closeLifecycleOperation,
   inspectOnlyVolume,
   lifecycleSettled,
   openLifecycleJournal,
@@ -185,6 +184,7 @@ export class DockerOwnedLifecycle {
     const state: LifecycleScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0, admission: new WorkspaceEffectAdmission() };
     scopes.set(scope, state);
     this.#active = scope;
+    const closure = createLifecycleClosure(this.#storage, this.taskId, () => this.#read(), this.#bound, this.#host.tier, operation.operationId);
     return finishAdmittedWorkspaceActivity(
       state.admission,
       () => fn(scope),
@@ -197,7 +197,7 @@ export class DockerOwnedLifecycle {
           hold: reason => {
             this.#held = reason;
           },
-          close: () => this.#close(operation.operationId),
+          ...closure,
           end: evidenceDigest => endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest }),
           retain: close => {
             this.#leaseClosures.set(scope, close);
@@ -402,16 +402,6 @@ export class DockerOwnedLifecycle {
     return verifyDockerLifecycleAnchor(await this.#read(), this.#profile, this.volumes, this.#bound, kind === 'workspace-create' && this.#initial, id =>
       this.#docker(['container', 'inspect', id], OP),
     );
-  }
-
-  /** Unresolved effects yield null. */
-  async #close(operationId: string): Promise<string | null> {
-    let evidence: string | null = null;
-    await this.#mutate(j => {
-      evidence = closeLifecycleOperation(j, this.#bound, operationId);
-    });
-    if (evidence === null) this.#held = 'unresolved-effects';
-    return evidence;
   }
 
   #set(j: LifecycleJournal, name: string, change: Partial<LifecycleContainerEntry>): void {
