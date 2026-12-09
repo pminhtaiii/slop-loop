@@ -326,6 +326,22 @@ for (const unavailableImage of [false, true])
         assert.deepEqual(witness.prerequisiteGaps, [{ scenario: 'missing-image', reason: 'collection-unavailable' }]);
         assert.ok(c11Observations(witness).every(row => row.status === 'not-run'));
       } else {
+        const external = {
+          ...witness,
+          separation: { ...witness.separation, transport: 'external' as const },
+          prerequisites: witness.prerequisites.map(fact => ({ ...fact, transport: 'external' as const })),
+        };
+        const baseVerdicts = (value: typeof witness) =>
+          c11Observations(value)
+            .filter(row => row.probe !== 'missing-dependency')
+            .map(({ probe, status, dispatched, reason, unchanged }) => ({ probe, status, dispatched, reason, unchanged }));
+        const baseRows = baseVerdicts(external);
+        assert.ok(baseRows.every(row => row.status === 'pass'));
+        assert.ok(external.pythonPackage);
+        const incomplete = { ...external, pythonPackage: { ...external.pythonPackage, gaps: ['package-collection-incomplete'] } };
+        assert.equal(validateC11WitnessFacts(incomplete), false, 'incomplete additive package facts remain incomplete');
+        assert.deepEqual(baseVerdicts(incomplete), baseRows, 'package gaps preserve the independent base verdicts');
+        assert.equal(c11Observations(incomplete).find(row => row.probe === 'missing-dependency')?.status, 'not-run');
         for (const fault of ['null', 'foreign-receipt']) {
           const corrupted = structuredClone(witness);
           const journal = corrupted.journals[0]?.journal as { outcomes: unknown[]; attempts: { outcomeReceiptId: string }[] };

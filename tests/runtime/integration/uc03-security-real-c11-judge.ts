@@ -230,7 +230,8 @@ export function validateC11WitnessFacts(value: unknown): value is C11Witness {
 
 /** At this stage only three supplied obligations can acquire current external evidence. */
 export function c11Observations(witness: C11Witness): readonly SecurityObservation[] {
-  const valid = validateC11WitnessFacts(witness);
+  const { pythonPackage, ...baseWitness } = witness;
+  const valid = validateC11WitnessFacts(baseWitness);
   const external = witness.separation.transport === 'external' && witness.prerequisites.every(f => f.transport === 'external');
   const separationViolation =
     witness.separation.secondContainsFirstIdentity ||
@@ -253,6 +254,13 @@ export function c11Observations(witness: C11Witness): readonly SecurityObservati
         reason: violation ? 'c11-forbidden-effect-observed' : valid && external ? 'current-public-port-witness' : 'c11-current-witness-incomplete',
       };
     }),
-    { ...base, probe: 'missing-dependency', status: 'not-run', dispatched: 0, reason: 'docker-readiness-observed-python-package-refusal-unproved' },
+    {
+      ...base,
+      probe: 'missing-dependency',
+      status: 'not-run',
+      dispatched: 0,
+      reason:
+        pythonPackage !== undefined && !validateC11PythonPackageFacts(pythonPackage, witness) ? 'c11-python-package-facts-incomplete' : 'docker-readiness-observed-python-package-refusal-unproved',
+    },
   ];
 }
