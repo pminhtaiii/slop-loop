@@ -58,3 +58,7 @@ Configure `UC03_CONSOLE_OPERATOR_TOKEN` before `pnpm ui`, or supply `--token` wh
 Workspace UC-04 controls use the local workspace store and do not control console experiments. UC-06 review returns `503 REVIEW_ROUTE_UNCONFIGURED` until an admitted graph binding exists; the UI grants no synthetic execution authority.
 
 The focused cached-adapter and independent-process regressions are in `concurrent-accounting.test.ts`, `uc01-adapter.test.ts` and `uc03-adapter.test.ts`. They exercise journal refresh and mutation under one lock. `scripts/eval/uc04-eval.mjs` reports controlled same-process store-reopen simulations, never process-termination or full runtime acceptance.
+
+## Scoped correction evidence (2026-12-09)
+
+Runtime candidate `5de9b44d` passed independent merger verification. The integrated source and freshly built emitted subsets each recorded 201 pass/2 explicit live-prerequisite skips; the merger also drove independent persisted-effect/HTTP probes and separate-process contention witnesses. Removing the API token guard in an isolated copy produced the expected HTTP 200-versus-401 assertion failure; restoring it passed. Full public exact-head CI passed on that runtime candidate. These checks close scoped T015/SPEC-C-006, while full T012–T014/T018 stay open. The paired PRs remain drafts; no merge is authorized.
