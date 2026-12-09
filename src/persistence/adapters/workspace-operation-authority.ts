@@ -132,11 +132,9 @@ async function readOrigin(store: DurableStore, b: Binding) {
   const record = stat.isFile() && stat.nlink === 1 ? parse(await readFile(path, 'utf8')) : null;
   if (!shape({ content: isObject, digest })(record) || !isObject(record) || record['digest'] !== computeCanonicalSha256(record['content'])) return refuse('corrupt');
   const c = record['content'] as Record<string, unknown>;
-  const expected = [{ taskId: b.taskId, runId: b.runId, workspaceId: b.workspaceId }, b.repositoryId, b.w1, b.profile, b.image, b.resources];
-  return same(
-    ['ids', 'repositoryId', 'preparation', 'profile', 'image', 'volumes'].map(key => c[key]),
-    expected,
-  )
+  const ids = Object.fromEntries(ID_KEYS.map(k => [k, b[k]]));
+  return shape({ ...each(['label', 'imageId', 'base', 'user'], text), platform: v => v === b.platform })(c['image']) &&
+    same([c['ids'], c['repositoryId'], c['preparation'], c['profile'], c['volumes'], computeCanonicalSha256(c['image'])], [ids, b.repositoryId, b.w1, b.profile, b.resources, b.image])
     ? String(record['digest'])
     : refuse('foreign');
 }

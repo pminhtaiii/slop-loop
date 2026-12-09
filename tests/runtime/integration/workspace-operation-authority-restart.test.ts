@@ -11,6 +11,7 @@ import {
   headPath,
   killLiveChild,
   launchChild,
+  originPath,
   removeFixture,
   seedFixture,
   stopChild,
@@ -30,6 +31,7 @@ interface Proof {
 /** Kill at the cut, prove the old PID is gone, then restore in a distinct fresh process. */
 async function crashAndRestore(cut: Cut): Promise<Proof> {
   const root = await seedFixture();
+  const origin = readFileSync(originPath(root));
   const children: OwnedChild[] = [];
   try {
     const first = launchChild(['cut', root, cut]);
@@ -49,6 +51,7 @@ async function crashAndRestore(cut: Cut): Promise<Proof> {
     assert.notEqual(restored.pid, barrier.pid, 'restoration ran in a distinct fresh process');
     assert.deepEqual(await second.closed, { code: 0, signal: null }, second.output());
     assert.ok(Object.keys(before).length > 0);
+    assert.deepEqual(readFileSync(originPath(root)), origin, 'the immutable owner record bytes survive cut and restore');
     console.log(`PROCESS-PROOF ${JSON.stringify({ cut, killedPid: barrier.pid, death, freshPid: restored.pid })}`);
     return { barrier, raw, restored };
   } finally {
