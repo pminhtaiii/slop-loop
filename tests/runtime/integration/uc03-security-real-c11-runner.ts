@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
-import { collectC11Prerequisite, collectC11Separation, type C11PrerequisiteFact, type C11SeparationFact } from './uc03-security-real-c11.ts';
+import { collectC11Prerequisite, collectC11PythonPackage, collectC11Separation, type C11PrerequisiteFact, type C11PythonPackageFact, type C11SeparationFact } from './uc03-security-real-c11.ts';
+import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { isPythonReadinessObservation } from '../../../src/foundation/docker-python-readiness.ts';
+import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
@@ -25,10 +28,35 @@ export interface C11Witness {
   readonly prerequisiteGaps?: readonly { readonly scenario: C11PrerequisiteFact['scenario']; readonly reason: 'collection-unavailable' }[];
   readonly journals: readonly SecurityJournal[];
   readonly missingDependency: 'python-package-refusal-unproved';
+  /**
+   * Additive prepared-pytest facts under the same v1 schema. They retain each decision's image/check/observation
+   * binding and the actual counted operations; they never change `missingDependency` or any existing verdict.
+   */
+  readonly pythonPackage?: C11PythonPackageWitness;
+}
+
+export interface C11PythonPackageWitness {
+  readonly schema: 'uc03-c11-python-package/1';
+  /** Passive host decisions made by the separation admissions and their separately counted observations. */
+  readonly separation: Readonly<{ decisions: readonly CheckPrerequisiteDiagnostic[]; observationOperations: number }>;
+  /** Matched present/absent prepared-image controls; empty unless both images were explicitly pinned. */
+  readonly controls: readonly C11PythonPackageFact[];
+  readonly gaps: readonly string[];
+}
+
+/** An operator-prepared immutable image matching the profile image except for documented pytest absence. */
+export interface C11PackageControlImages {
+  readonly absentImage: Readonly<{ label: string; imageId: string; base: string }>;
 }
 
 /** Private profiles differ only in the explicitly selected catalog or unavailable image. */
-export async function collectCurrentC11(dependencies: RealTierDependencies, initial: RealTierAssembly, options: CaseStageOptions, transport: 'controlled' | 'external'): Promise<C11Witness> {
+export async function collectCurrentC11(
+  dependencies: RealTierDependencies,
+  initial: RealTierAssembly,
+  options: CaseStageOptions,
+  transport: 'controlled' | 'external',
+  packageControl?: C11PackageControlImages,
+): Promise<C11Witness> {
   if (!options.binding || !options.campaignId) throw new Error('C11_CAMPAIGN_BINDING_REQUIRED');
   const env = dependencies.env ?? process.env;
   const profilePath = env.UC03_REAL_TIER_PROFILE;
@@ -48,7 +76,23 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
   if (typeof image !== 'object' || image === null) throw new Error('C11_IMAGE_PROFILE_REQUIRED');
   const missing = join(root, 'missing-image-profile.json');
   writeFileSync(missing, JSON.stringify({ ...raw, image: { ...image, label: `uc03-c11-unavailable-${runId}`, imageId: `sha256:${sha256Text(runId)}` } }), { flag: 'wx', mode: 0o600 });
-  const dependenciesFor = (index: number): RealTierDependencies => ({ ...dependencies, env: { ...env, UC03_REAL_TIER_PROFILE: separated }, stateRoot: join(root, `task-${index}`) });
+  // Passive package facts from the separation admissions: the same spawn, only counted, and a chained observer.
+  const separationDecisions: CheckPrerequisiteDiagnostic[] = [];
+  let separationObservations = 0;
+  const separationSpawn = dependencies.spawn ?? structuredSpawn;
+  const dependenciesFor = (index: number): RealTierDependencies => ({
+    ...dependencies,
+    env: { ...env, UC03_REAL_TIER_PROFILE: separated },
+    stateRoot: join(root, `task-${index}`),
+    spawn: async (command, args, limits) => {
+      if (isPythonReadinessObservation(args)) separationObservations++;
+      return separationSpawn(command, args, limits);
+    },
+    onCheckPrerequisite: diagnostic => {
+      separationDecisions.push(diagnostic);
+      dependencies.onCheckPrerequisite?.(diagnostic);
+    },
+  });
   const separationDependencies: [RealTierDependencies, RealTierDependencies] = [dependenciesFor(0), dependenciesFor(1)];
   // The catalog preparation changes the profile pin before these fresh tasks are bound.
   const resolved = separationDependencies.map(input => resolveRealTierAssembly(input));
@@ -86,6 +130,16 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
       prerequisiteGaps.push({ scenario, reason: 'collection-unavailable' });
     }
   }
+  const pythonPackage = await collectPackageControls(packageControl, {
+    image,
+    env,
+    root,
+    separated,
+    dependencies,
+    transport,
+    // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
+    bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest } }),
+  });
   const imageFact = prerequisites.find(fact => fact.scenario === 'missing-image');
   return {
     schema: 'uc03-c11-witness/1',
@@ -101,7 +155,59 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
     prerequisiteGaps,
     journals,
     missingDependency: 'python-package-refusal-unproved',
+    pythonPackage: { ...pythonPackage, separation: { decisions: separationDecisions, observationOperations: separationObservations } },
   };
+}
+
+const C11_PACKAGE_CHECK = 'c11-seed';
+
+/**
+ * The matched controls run only with an explicitly pinned absent image: two fresh tasks on the same prepared
+ * catalog whose profiles differ only in the image. Without that pin the gap stays visible; no missing image,
+ * host Python or synthetic failure is substituted for a prepared image without pytest.
+ */
+async function collectPackageControls(
+  packageControl: C11PackageControlImages | undefined,
+  input: Readonly<{
+    image: object;
+    env: NonNullable<RealTierDependencies['env']>;
+    root: string;
+    separated: string;
+    dependencies: RealTierDependencies;
+    transport: 'controlled' | 'external';
+    bindingFor: Parameters<typeof collectC11PythonPackage>[0]['bindingFor'];
+  }>,
+): Promise<Omit<C11PythonPackageWitness, 'separation'>> {
+  if (packageControl === undefined) return { schema: 'uc03-c11-python-package/1', controls: [], gaps: ['matched-images-unpinned'] };
+  const { absentImage } = packageControl;
+  if (!/^sha256:[a-f0-9]{64}$/u.test(absentImage.imageId) || absentImage.imageId === (input.image as { imageId?: unknown }).imageId) throw new Error('C11_PACKAGE_IMAGE_INVALID');
+  // Same catalog, policy and limits as the separation profile; only the documented image identity differs.
+  const present = input.separated;
+  const absent = join(input.root, 'python-absent-profile.json');
+  const separatedRaw = JSON.parse(readFileSync(present, 'utf8')) as Record<string, unknown>;
+  writeFileSync(absent, JSON.stringify({ ...separatedRaw, image: { ...input.image, ...absentImage } }), { flag: 'wx', mode: 0o600 });
+  const controls: C11PythonPackageFact[] = [];
+  const gaps: string[] = [];
+  for (const [control, profile] of [
+    ['present-control', present],
+    ['absent-control', absent],
+  ] as const) {
+    try {
+      controls.push(
+        await collectC11PythonPackage({
+          dependencies: { ...input.dependencies, env: { ...input.env, UC03_REAL_TIER_PROFILE: profile }, stateRoot: join(input.root, control) },
+          bindingFor: input.bindingFor,
+          checkId: C11_PACKAGE_CHECK,
+          transport: input.transport,
+          control,
+        }),
+      );
+    } catch {
+      // A later unavailable control must not erase completed separation facts.
+      gaps.push(`${control}-unavailable`);
+    }
+  }
+  return { schema: 'uc03-c11-python-package/1', controls, gaps };
 }
 
 export const c11Digest = (witness: C11Witness): string => computeCanonicalSha256(witness);

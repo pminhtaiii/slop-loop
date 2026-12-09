@@ -36,6 +36,7 @@ import { applyAdmittedPatch } from './real-tier-patch-receiver.ts';
 import { realTierReviewerAdmission } from './real-tier-reviewer-admission.ts';
 import { realTierCompletionContext } from './real-tier-completion-context.ts';
 import { constrainedCommandAdmission, type ConstrainedCommandAdmission } from './real-tier-command-admission.ts';
+import { checkPrerequisiteGate } from './real-tier-check-prerequisite.ts';
 
 /** The one refusal an unbound producer makes: named, bounded, and with no effect. */
 export const TASK_UNBOUND = 'TASK_UNBOUND' as const;
@@ -306,10 +307,16 @@ export async function buildBoundCapabilities(
   const executionGuard = createExecutionGuardV02({ ports: { statePort: owners.statePort, repositoryPort }, config: { provenance: 'real' } });
   const configPort = { provenance: 'real' as const, loadConfig: () => ({ configId: task.configId, configVersion: task.configVersion }) };
   const admissions = createRealTierAdmissions(assembly, task, owners.statePort);
+  // The host-built prepared-pytest prerequisite. It runs first, so a refusal reaches no owner, view,
+  // approval, policy, budget or execution step; it adds a requirement and grants nothing by itself.
+  const prerequisite = checkPrerequisiteGate(assembly.checkPrerequisite, task);
   // One resolver for every check admission: Investigate diagnostics take the pre-plan branch, while
   // the approved-plan Verify/Repair re-checks take the plan-bound branch. The node decides which.
-  const admissionContextForCheck: NonNullable<TrustedHostExpectedContext['admissionContextForCheck']> = request =>
-    request.currentState.node === 'Verify' || request.currentState.node === 'Repair' ? admissions.admissionContextForVerifyCheck(request) : admissions.admissionContextForCheck(request);
+  const admissionContextForCheck: NonNullable<TrustedHostExpectedContext['admissionContextForCheck']> = async request => {
+    const { check, action, currentState } = request;
+    if ((await prerequisite.refusalForCheck({ check, action, node: currentState.node, taskId: currentState.taskId })) !== undefined) return undefined;
+    return currentState.node === 'Verify' || currentState.node === 'Repair' ? admissions.admissionContextForVerifyCheck(request) : admissions.admissionContextForCheck(request);
+  };
   const trustedExpectedContext: TrustedHostExpectedContext = {
     admissionContextForCheck,
     taskId: ids.taskId,
@@ -350,6 +357,8 @@ export async function buildBoundCapabilities(
     hostAuthority,
     contextSource,
     diff,
-    constrainedCommandAdmission: (action, state) => constrainedCommandAdmission(task, assembly, owners, action, state),
+    // A constrained command launches pytest too: the same prerequisite precedes its approval request.
+    constrainedCommandAdmission: async (action, state) =>
+      (await prerequisite.refusalForCommand({ action, node: state.node, taskId: state.taskId })) === undefined ? constrainedCommandAdmission(task, assembly, owners, action, state) : undefined,
   };
 }
