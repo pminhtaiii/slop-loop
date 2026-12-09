@@ -269,8 +269,9 @@ export function validateC11BaseWitnessFacts(value: unknown): value is Omit<C11Wi
 
 /** Full factual validation keeps incomplete optional package evidence separate from the base witness. */
 export function validateC11WitnessFacts(value: unknown): value is C11Witness {
-  if (!validateC11BaseWitnessFacts(value) || !record(value)) return false;
-  return value.pythonPackage === undefined || validateC11PythonPackageFacts(value.pythonPackage, value);
+  if (!record(value)) return false;
+  const packageFacts = value.pythonPackage;
+  return validateC11BaseWitnessFacts(value) && (packageFacts === undefined || validateC11PythonPackageFacts(packageFacts, value));
 }
 
 /** At this stage only three supplied obligations can acquire current external evidence. */
