@@ -127,6 +127,7 @@ export function withApprovalJournal<T>(
   storageDir: string,
   profile: PolicyProfile,
   operation: (journal?: ApprovalJournalControl) => StoreResponse<T>,
+  journalRequired = true,
 ): StoreResponse<T> {
   if (!real) return operation();
   if (!taskId || !isSafeStorageId(taskId)) return makeFailure('unknown', 1, 'invalid', 'invalid-mutation-identity');
@@ -134,17 +135,18 @@ export function withApprovalJournal<T>(
   const state = new StatePortStore(store);
   const path = join(store.lockDir, `uc03v02-${taskId}.lock`);
   let fd: number;
+  let hasCanonicalState = false;
   try {
     const task = lstatSync(state.statePath(taskId, 'task.json'), { throwIfNoEntry: false });
     const head = lstatSync(state.statePath(taskId, 'control.json'), { throwIfNoEntry: false });
-    if (!task && !head) return operation();
+    hasCanonicalState = !!(task || head);
     if (task?.isSymbolicLink() || head?.isSymbolicLink()) throw new Error('shared-control-unavailable');
     const base = realpathSync(store.baseDir);
     const requireContained = (directory: string): void => {
       const selected = relative(base, realpathSync(directory));
       if (selected.startsWith('..') || isAbsolute(selected)) throw new Error('shared-control-path-refused');
     };
-    requireContained(dirname(state.statePath(taskId, 'task.json')));
+    if (hasCanonicalState) requireContained(dirname(state.statePath(taskId, 'task.json')));
     mkdirSync(store.lockDir, { recursive: true });
     requireContained(store.lockDir);
     fd = openSync(path, 'wx', 0o600);
@@ -156,7 +158,11 @@ export function withApprovalJournal<T>(
   try {
     writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
     fsyncSync(fd);
-    return operation(new ApprovalJournalControl(state, taskId, storageDir, profile));
+    const task = lstatSync(state.statePath(taskId, 'task.json'), { throwIfNoEntry: false });
+    const head = lstatSync(state.statePath(taskId, 'control.json'), { throwIfNoEntry: false });
+    if (task?.isSymbolicLink() || head?.isSymbolicLink()) throw new Error('shared-control-unavailable');
+    hasCanonicalState = !!(task || head);
+    return operation(journalRequired && hasCanonicalState ? new ApprovalJournalControl(state, taskId, storageDir, profile) : undefined);
   } catch {
     return makeFailure(taskId, 1, 'unavailable', 'shared-control-unavailable');
   } finally {

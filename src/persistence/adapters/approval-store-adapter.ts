@@ -29,6 +29,7 @@ import {
   isSafeId,
   loadDirectionTaskControl,
   makeFailure,
+  makeResponse,
   initialControlMapping,
   initialControl,
   makeInitialControl,
@@ -79,6 +80,11 @@ export class DurableApprovalStore implements ApprovalStore {
 
   /** Loads or initializes task control metadata. */
   loadTaskControl(taskId: string): StoreResponse<ApprovalTaskControl> {
+    if (!isSafeId(taskId)) return makeFailure<ApprovalTaskControl>('unknown', 1, 'denied', 'invalid-id');
+    return withApprovalJournal(this.durableStore, this.provenance === 'real', taskId, this.storageDir, this.profile, () => this.loadTaskControlLocked(taskId), false);
+  }
+
+  private loadTaskControlLocked(taskId: string): StoreResponse<ApprovalTaskControl> {
     if (!isSafeId(taskId)) return makeFailure<ApprovalTaskControl>('unknown', 1, 'denied', 'invalid-id');
     const res = this.readTaskControl(taskId);
     if (res.safe.safeReasonCode !== 'control-not-found') return res;
@@ -161,7 +167,7 @@ export class DurableApprovalStore implements ApprovalStore {
     let eventRef: string | null;
     try {
       writeJsonAtomic(reqPath, request);
-      const evRes = this.appendEvent(request.taskId, payload.event);
+      const evRes = this.appendEventLocked(request.taskId, payload.event);
       if (!evRes.ok) {
         rmSync(reqPath, { force: true });
         return makeFailure<ApprovalRequestRecord>(request.taskId, currentControl.version, evRes.error, evRes.reason, request.decisionId);
@@ -244,7 +250,7 @@ export class DurableApprovalStore implements ApprovalStore {
     };
 
     if (priorResolution === undefined) {
-      const evRes = this.appendEvent(request.taskId, payload.event);
+      const evRes = this.appendEventLocked(request.taskId, payload.event);
       if (!evRes.ok) {
         return makeFailure<HumanResolution>(request.taskId, currentControl.version, evRes.error, evRes.reason, decisionId);
       }
@@ -262,7 +268,6 @@ export class DurableApprovalStore implements ApprovalStore {
     return resolutionResponse(updatedControl, resolution, priorResolution?.eventId ?? committedEventId(payload.event, this.profile), priorResolution !== undefined);
   }
 
-  /** Records an operator direction to pause, resume, or end task execution. */
   recordDirection(input: unknown): StoreResponse<DeveloperDirection> {
     return withApprovalJournal(
       this.durableStore,
@@ -325,7 +330,7 @@ export class DurableApprovalStore implements ApprovalStore {
     };
 
     if (priorDirection === undefined) {
-      const evRes = this.appendEvent(direction.taskId, payload.event);
+      const evRes = this.appendEventLocked(direction.taskId, payload.event);
       if (!evRes.ok) {
         return makeFailure<DeveloperDirection>(direction.taskId, currentControl.version, evRes.error, evRes.reason);
       }
@@ -343,7 +348,6 @@ export class DurableApprovalStore implements ApprovalStore {
     return directionResponse(updatedControl, direction, directionReceiptId(this.storageDir, direction, priorDirection !== undefined, payload.event, this.profile));
   }
 
-  /** Replaces a stale pending approval request with a refreshed request. */
   replaceStalePending(input: unknown): StoreResponse<ApprovalRequestRecord> {
     return withApprovalJournal(
       this.durableStore,
@@ -395,7 +399,7 @@ export class DurableApprovalStore implements ApprovalStore {
     let eventRef: string | null;
     try {
       writeJsonAtomic(repFile, replacement);
-      const evRes = this.appendEvents(replacement.taskId, payload.events);
+      const evRes = this.appendEventsLocked(replacement.taskId, payload.events);
       if (!evRes.ok) {
         rmSync(repFile, { force: true });
         return makeFailure<ApprovalRequestRecord>(replacement.taskId, currentControl.version, evRes.error, evRes.reason, replacement.decisionId);
@@ -410,12 +414,28 @@ export class DurableApprovalStore implements ApprovalStore {
     return requestReplacedResponse(updatedControl, replacement, eventRef);
   }
 
-  /** Appends a decision event to the task audit log. */
   appendEvent(taskId: string, event: unknown): EventAppendResult {
+    return this.appendEvents(taskId, event === undefined ? undefined : [event]);
+  }
+
+  private appendEventLocked(taskId: string, event: unknown): EventAppendResult {
     return appendEvent(this.storageDir, taskId, event, this.profile);
   }
 
   appendEvents(taskId: string, events: readonly unknown[] | undefined): EventAppendResult {
+    const result = withApprovalJournal(
+      this.durableStore,
+      this.provenance === 'real',
+      taskId,
+      this.storageDir,
+      this.profile,
+      () => makeResponse({ taskId, version: 1 }, 'ok', 'events-appended', this.appendEventsLocked(taskId, events)),
+      false,
+    );
+    return result.value ?? { ok: false, error: 'unavailable', reason: result.safe.safeReasonCode };
+  }
+
+  private appendEventsLocked(taskId: string, events: readonly unknown[] | undefined): EventAppendResult {
     return appendEvents(this.storageDir, taskId, events, this.profile);
   }
 }

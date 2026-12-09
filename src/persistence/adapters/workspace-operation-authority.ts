@@ -1,36 +1,52 @@
 /** `selected-workspace-recovery/1` slice A under the strict task lock. Only process-local handles carry authority; checksums detect drift. */
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync } from 'node:fs';
-import { readdir, readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
-import { isSafeStorageId, type DurableStore } from '../store.ts';
+import type { DurableStore } from '../store.ts';
+import { withRecoveryBinding, readLockedRecoveryEligibility, type WorkspaceRecoveryReader, type RecoveryReaderFacts } from './workspace-recovery-eligibility.ts';
+export { createWorkspaceRecoveryReader, type WorkspaceRecoveryReader, type WorkspaceRecoveryInput } from './workspace-recovery-eligibility.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
+import {
+  load,
+  refuse,
+  Refusal,
+  shape,
+  isObject,
+  digest,
+  kind,
+  count,
+  resources,
+  same,
+  checksum,
+  opFile,
+  trFile,
+  validBinding,
+  validOperation,
+  validTerminal,
+  type Head,
+  type Put,
+  type Context,
+  type Stored,
+  type Operation,
+  type Transition,
+} from './workspace-authority-records.ts';
 
 const PROTOCOL = 'selected-workspace-recovery/1';
 const HEAD = 'workspace-authority.json';
-const MODES = ['active', 'freezing', 'attached-held'] as const;
-const TERMINALS = ['succeeded', 'failed', 'aborted'] as const;
-const ID_KEYS = ['taskId', 'runId', 'workspaceId'] as const;
-const DIGEST_KEYS = ['w1', 'criteria', 'check', 'config', 'limits', 'profile'] as const;
-const TEXT_KEYS = ['repositoryId', 'workingRoot', 'image', 'platform'] as const;
-type BindingKey = (typeof ID_KEYS | typeof DIGEST_KEYS | typeof TEXT_KEYS)[number];
+type BindingKey = 'taskId' | 'runId' | 'workspaceId' | 'repositoryId' | 'workingRoot' | 'image' | 'platform' | 'w1' | 'criteria' | 'check' | 'config' | 'limits' | 'profile';
 
 /** Workspace (not UC-05) modes; begin needs `active`. */
-export type WorkspaceModeV1 = (typeof MODES)[number];
+export type WorkspaceModeV1 = 'active' | 'freezing' | 'attached-held';
 export type WorkspaceAuthorityBinding = Readonly<Record<BindingKey, string> & { daemon: Readonly<{ endpoint: string; identity: string }>; resources: Readonly<Record<string, string>> }>;
 export type WorkspaceOperationRequest = Readonly<{ kind: string; payloadDigest: string; resources: readonly string[] }>;
-export type WorkspaceTerminalFacts = Readonly<{ status: (typeof TERMINALS)[number]; evidenceDigest: string }>;
+export type WorkspaceTerminalFacts = Readonly<{ status: 'succeeded' | 'failed' | 'aborted'; evidenceDigest: string }>;
 export type WorkspacePendingOperation = WorkspaceOperationRequest & Readonly<{ operationId: string; generation: number }>;
-type Link = Readonly<{ generation: number; checksum: string }>;
-type Head = Readonly<{ generation: number; revision: number; mode: WorkspaceModeV1; recipient: string; pending: Pending | null; lastTransition: Link | null }>;
 /** Authority-free copy; `tail` names a committed record whose head update is due. */
 export type WorkspaceAuthorityView = Head & Readonly<{ tail: 'none' | 'operation-terminal' | 'transition' }>;
 type Handle<K, X = unknown> = Readonly<{ kind: K; taskId: string; generation: number } & X>;
 export type WorkspaceRecipientHandle = Handle<'workspace-recipient'>;
 export type WorkspaceOperationHandle = Handle<'workspace-operation', { operationId: string }>;
 type StateRefusal = 'frozen' | 'not-active' | 'not-frozen' | 'not-held' | 'pending' | 'tail-unresolved' | 'exists' | 'absent';
-export type WorkspaceRefusalReason = StateRefusal | 'invalid-input' | 'unauthentic-handle' | 'foreign' | 'corrupt' | 'stale' | 'conflict' | 'exhausted';
+export type WorkspaceRefusalReason = StateRefusal | 'invalid-input' | 'unauthentic-handle' | 'foreign' | 'corrupt' | 'stale' | 'conflict' | 'exhausted' | 'ineligible';
 /** `refused` wrote nothing; `uncertain`: re-read. */
 export type WorkspaceAuthorityFailure = Readonly<{ status: 'refused'; reason: Reason } | { status: 'uncertain'; reason: 'write-outcome-unknown' }>;
 export type WorkspaceAuthorityResult<T, S extends string = 'committed' | 'replayed'> = (Readonly<{ status: S }> & T) | Failure;
@@ -45,126 +61,22 @@ type Failure = WorkspaceAuthorityFailure;
 type Result<T, S extends string> = WorkspaceAuthorityResult<T, S>;
 type Reason = WorkspaceRefusalReason;
 type Pending = WorkspacePendingOperation;
-type Check = (v: unknown) => boolean;
-type Stored<T> = Readonly<{ protocol: typeof PROTOCOL; binding: string; content: T; checksum: string }>;
-type Operation = Readonly<{ operation: Pending; terminal: WorkspaceTerminalFacts }>;
-type Transition = Readonly<{ from: Readonly<{ generation: number; revision: number; head: string }>; to: Readonly<{ generation: number; recipient: string }>; evidenceDigest: string }>;
-type Tail = Readonly<{ kind: 'none' } | { kind: 'operation-terminal'; record: Stored<Operation> } | { kind: 'transition'; record: Stored<Transition> }>;
-type Read = <T>(name: string, check: Check) => Promise<Stored<T> | null>;
-type Put = <T>(name: string, content: T) => Promise<Stored<T>>;
-type Context = Readonly<{ head: Stored<Head> | null; transition: Stored<Transition> | null; tail: Tail; read: Read; put: Put }>;
-type Issued = Readonly<{ store: DurableStore; binding: Binding; recipient: string; generation: number; operation?: Pending }>;
+type Issued = Readonly<{
+  store: DurableStore;
+  binding: Binding;
+  recipient: string;
+  generation: number;
+  recovery?: Readonly<{ reader: WorkspaceRecoveryReader; digest: string }>;
+  observation?: boolean;
+  operation?: Pending;
+}>;
 type Step<R> = (ctx: Context, head: Head, facts: Issued) => Promise<R>;
 type Out<R> = Promise<R | Failure>;
 
-class Refusal extends Error {}
-const refuse = (reason: Reason): never => {
-  throw new Refusal(reason);
-};
 const COMMITTED = 'committed' as const;
 const REPLAYED = 'replayed' as const;
 const refused = (reason: Reason): Failure => ({ status: 'refused', reason });
 const issued = new WeakMap<object, Issued>();
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-function shape(spec: Readonly<Record<string, Check>>): Check {
-  const keys = Object.keys(spec);
-  return v => isObject(v) && Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key) && spec[key]?.(v[key]));
-}
-const among =
-  (values: readonly unknown[]): Check =>
-  v =>
-    values.includes(v);
-const resources =
-  (allowed: readonly string[] | null): Check =>
-  v =>
-    Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && Array.from(v).every(id => isSafeStorageId(id) && (!allowed || allowed.includes(id)));
-const text: Check = v => typeof v === 'string' && /^[^\p{Cc}]{1,1024}$/u.test(v);
-const digest: Check = v => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/u.test(v);
-const kind: Check = v => typeof v === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(v);
-const count: Check = v => Number.isSafeInteger(v) && (v as number) >= 1;
-const orNull =
-  (check: Check): Check =>
-  v =>
-    v === null || check(v);
-const each = (keys: readonly string[], check: Check) => Object.fromEntries(keys.map(key => [key, check]));
-const same = (a: unknown, b: unknown) => computeCanonicalSha256(a) === computeCanonicalSha256(b);
-const checksum = (binding: unknown, content: unknown) => computeCanonicalSha256({ protocol: PROTOCOL, binding, content });
-const opFile = (operationId: string) => `workspace-operation-${operationId}.json`;
-const trFile = (generation: number) => `workspace-transition-${generation}.json`;
-
-const validBinding = shape({
-  ...each(ID_KEYS, isSafeStorageId),
-  ...each(DIGEST_KEYS, digest),
-  ...each(TEXT_KEYS, text),
-  daemon: shape({ endpoint: text, identity: text }),
-  resources: v => isObject(v) && Object.keys(v).length > 0 && Object.values(v).every(isSafeStorageId),
-});
-const validPending = shape({ operationId: isSafeStorageId, kind, payloadDigest: digest, resources: resources(null), generation: count });
-const validTerminal = shape({ status: among(TERMINALS), evidenceDigest: digest });
-const headShape = shape({
-  generation: count,
-  revision: count,
-  mode: among(MODES),
-  recipient: isSafeStorageId,
-  pending: orNull(validPending),
-  lastTransition: orNull(shape({ generation: count, checksum: digest })),
-});
-const validHead: Check = v => {
-  const h = v as Head;
-  return headShape(v) && (!h.pending || (h.pending.generation === h.generation && h.mode !== 'attached-held')) && (h.lastTransition?.generation ?? 1) === h.generation;
-};
-const validOperation = shape({ operation: validPending, terminal: validTerminal });
-const transitionShape = shape({ from: shape({ generation: count, revision: count, head: digest }), to: shape({ generation: count, recipient: isSafeStorageId }), evidenceDigest: digest });
-const validTransition: Check = v => transitionShape(v) && (v as Transition).to.generation - (v as Transition).from.generation === 1;
-
-function parse(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return refuse('corrupt');
-  }
-}
-
-async function readOrigin(store: DurableStore, b: Binding) {
-  const path = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(b.taskId).slice(7) + '.json');
-  const stat = lstatSync(path, { throwIfNoEntry: false }) ?? refuse('absent');
-  const record = stat.isFile() && stat.nlink === 1 ? parse(await readFile(path, 'utf8')) : null;
-  if (!shape({ content: isObject, digest })(record) || !isObject(record) || record['digest'] !== computeCanonicalSha256(record['content'])) return refuse('corrupt');
-  const c = record['content'] as Record<string, unknown>;
-  const ids = Object.fromEntries(ID_KEYS.map(k => [k, b[k]]));
-  return shape({ ...each(['label', 'imageId', 'base', 'user'], text), platform: v => v === b.platform })(c['image']) &&
-    same([c['ids'], c['repositoryId'], c['preparation'], c['profile'], c['volumes'], computeCanonicalSha256(c['image'])], [ids, b.repositoryId, b.w1, b.profile, b.resources, b.image])
-    ? String(record['digest'])
-    : refuse('foreign');
-}
-
-async function load(store: DurableStore, binding: Binding, storage: StatePortStore, put: Put): Promise<Context & { readonly bound: string }> {
-  const bound = computeCanonicalSha256({ store: await realpath(store.baseDir), origin: await readOrigin(store, binding), binding });
-  const read: Read = async <T>(name: string, check: Check): Promise<Stored<T> | null> => {
-    const raw = await storage.readText(storage.statePath(binding.taskId, name));
-    const v = raw === null ? null : parse(raw);
-    if (raw === null || !isObject(v)) return raw === null ? null : refuse('corrupt');
-    if (!shape({ protocol: v => v === PROTOCOL, binding: digest, content: check, checksum: digest })(v) || v['checksum'] !== checksum(v['binding'], v['content'])) refuse('corrupt');
-    return v['binding'] === bound ? (v as Stored<T>) : refuse('foreign');
-  };
-  const head = await read<Head>(HEAD, validHead);
-  const none = { kind: 'none' } as const;
-  if (!head) {
-    const directory = storage.statePath(binding.taskId, '.');
-    if (existsSync(directory) && (await readdir(directory)).some(name => name.startsWith('workspace-'))) refuse('corrupt');
-    return { bound, head, read, put, transition: null, tail: none };
-  }
-  const { generation, revision, pending, lastTransition } = head.content;
-  const transition = lastTransition && (await read<Transition>(trFile(generation), validTransition));
-  if (transition?.checksum !== lastTransition?.checksum) refuse('corrupt');
-  const next = await read<Transition>(trFile(generation + 1), validTransition);
-  const terminal = pending && (await read<Operation>(opFile(pending.operationId), validOperation));
-  if (next && (pending || !same(next.content.from, { generation, revision, head: head.checksum }))) refuse('corrupt');
-  if (terminal && !same(terminal.content.operation, pending)) refuse('corrupt');
-  const tail: Tail = terminal ? { kind: 'operation-terminal', record: terminal } : next ? { kind: 'transition', record: next } : none;
-  return { bound, head, read, put, transition, tail };
-}
 
 function viewOf(ctx: Context, head: Head = ctx.head?.content ?? refuse('absent')): View {
   return structuredClone({ ...head, tail: head === ctx.head?.content ? ctx.tail.kind : 'none' });
@@ -253,9 +165,14 @@ export function beginWorkspaceOperation(handle: WorkspaceRecipientHandle, reques
 
 /** Terminal record, then head clear; exact repeats replay, others conflict. */
 export function endWorkspaceOperation(handle: WorkspaceOperationHandle, terminal: WorkspaceTerminalFacts): Viewed {
+  return finishWorkspaceOperation(handle, terminal, false);
+}
+
+function finishWorkspaceOperation(handle: WorkspaceOperationHandle | WorkspaceRecoveryObservationHandle, terminal: WorkspaceTerminalFacts, observation: boolean): Viewed {
   if (!validTerminal(terminal)) return Promise.resolve(refused(issued.has(handle) ? 'invalid-input' : 'unauthentic-handle'));
   const outcome = structuredClone(terminal);
   return handleStep(handle, true, async (ctx, head, facts) => {
+    if (!!facts.observation !== observation) refuse('unauthentic-handle');
     const operation = facts.operation ?? refuse('unauthentic-handle');
     if (head.pending?.operationId !== operation.operationId) {
       const ended = await ctx.read<Operation>(opFile(operation.operationId), validOperation);
@@ -284,30 +201,137 @@ export function issueWorkspaceSuccessor(store: DurableStore, binding: Binding, r
   if (!shape({ expected: count, evidenceDigest: digest })(request)) return Promise.resolve(refused('invalid-input'));
   const { evidenceDigest, expected: generation } = request;
   return bindingStep<Exclude<WorkspaceSuccessorResult, Failure>>(store, binding, async (ctx, head, facts) => {
-    const last = ctx.transition?.content;
-    if (ctx.tail.kind !== 'none') refuse('tail-unresolved');
-    if (last?.to.generation === head.generation && last.from.generation === generation) {
-      return last.evidenceDigest === evidenceDigest ? { status: 'replayed', view: viewOf(ctx) } : refuse('conflict');
-    }
-    if (head.pending) refuse('pending');
-    if (head.mode !== 'freezing') refuse('not-frozen');
-    if (head.generation !== generation) refuse('stale');
-    const to = generation + 1;
-    if (!Number.isSafeInteger(to)) refuse('exhausted');
-    const { recipient, handle } = newRecipient(facts, to);
-    const record = await ctx.put<Transition>(trFile(to), {
-      from: { generation, revision: head.revision, head: (ctx.head ?? refuse('absent')).checksum },
-      to: { generation: to, recipient },
-      evidenceDigest,
-    });
-    return { status: 'committed', view: await writeHead(ctx, applyTransition(head, record)), handle };
+    return successorStep(ctx, head, facts, generation, evidenceDigest);
   });
+}
+
+async function successorStep(ctx: Context, head: Head, facts: Issued, generation: number, evidenceDigest: string): Promise<Exclude<WorkspaceSuccessorResult, Failure>> {
+  const last = ctx.transition?.content;
+  if (ctx.tail.kind !== 'none') refuse('tail-unresolved');
+  if (last?.to.generation === head.generation && last.from.generation === generation) {
+    return last.evidenceDigest === evidenceDigest ? { status: 'replayed', view: viewOf(ctx) } : refuse('conflict');
+  }
+  if (head.pending) refuse('pending');
+  if (head.mode !== 'freezing') refuse('not-frozen');
+  if (head.generation !== generation) refuse('stale');
+  const to = generation + 1;
+  if (!Number.isSafeInteger(to)) refuse('exhausted');
+  const { recipient, handle } = newRecipient(facts, to);
+  const record = await ctx.put<Transition>(trFile(to), {
+    from: { generation, revision: head.revision, head: (ctx.head ?? refuse('absent')).checksum },
+    to: { generation: to, recipient },
+    evidenceDigest,
+  });
+  return { status: 'committed', view: await writeHead(ctx, applyTransition(head, record)), handle };
 }
 
 /** State only: B/C must revalidate enforcement before effects. */
 export function activateWorkspaceRecipient(handle: WorkspaceRecipientHandle): Viewed<'committed'> {
+  const recovery = issued.get(handle)?.recovery;
+  if (recovery) return activateEligibleWorkspaceRecipient(handle, recovery.digest);
   return handleStep(handle, false, async (ctx, head) => {
+    if (head.pending) refuse('pending');
     if (head.mode !== 'attached-held') refuse('not-held');
     return { status: COMMITTED, view: await writeHead(ctx, nextHead(head, { mode: 'active' })) };
   });
+}
+
+export type WorkspaceRecoveryObservationHandle = Handle<'workspace-recovery-observation', { operationId: string }>;
+export function beginWorkspaceRecoveryObservation(handle: WorkspaceRecipientHandle): Committed<{ observation: WorkspaceRecoveryObservationHandle }> {
+  return handleStep(handle, false, async (ctx, head, facts) => {
+    if (head.mode !== 'attached-held') refuse('not-held');
+    if (head.pending) refuse('pending');
+    const operation: Pending = {
+      kind: 'recovery-observation',
+      payloadDigest: computeCanonicalSha256({ binding: facts.binding, purpose: 'original-bytes-anchor-launch-closure' }),
+      resources: Object.values(facts.binding.resources),
+      operationId: 'observation-' + randomUUID(),
+      generation: facts.generation,
+    };
+    await ctx.put(HEAD, nextHead(head, { pending: operation }));
+    const observation = issue<WorkspaceRecoveryObservationHandle>(
+      { kind: 'workspace-recovery-observation', taskId: facts.binding.taskId, generation: facts.generation, operationId: operation.operationId },
+      { ...facts, operation, observation: true },
+    );
+    return { status: COMMITTED, observation };
+  });
+}
+
+/** B may consume only this separate read-only purpose; it is never a normal operation handle. */
+export function readWorkspaceRecoveryObservation(handle: WorkspaceRecoveryObservationHandle): Promise<Result<{ binding: Binding; operation: Pending }, 'observed'>> {
+  return handleStep(handle, true, async (ctx, head, facts) => {
+    if (!facts.observation) refuse('unauthentic-handle');
+    if (head.mode !== 'attached-held' || head.generation !== facts.generation || head.recipient !== facts.recipient || !same(head.pending, facts.operation) || ctx.tail.kind !== 'none')
+      refuse('stale');
+    return { status: 'observed' as const, binding: structuredClone(facts.binding), operation: structuredClone(facts.operation ?? refuse('corrupt')) };
+  });
+}
+
+export function endWorkspaceRecoveryObservation(handle: WorkspaceRecoveryObservationHandle, terminal: WorkspaceTerminalFacts): Viewed {
+  return finishWorkspaceOperation(handle, terminal, true);
+}
+
+async function recoveryStep<T>(reader: WorkspaceRecoveryReader, step: (facts: RecoveryReaderFacts) => Out<T>): Out<T> {
+  let entered = false;
+  try {
+    return (
+      (await withRecoveryBinding(reader, facts => {
+        entered = true;
+        return step(facts);
+      })) ?? refused('ineligible')
+    );
+  } catch {
+    return entered ? { status: 'uncertain', reason: 'write-outcome-unknown' } : refused('ineligible');
+  }
+}
+
+export function readWorkspaceRecoveryEligibility(reader: WorkspaceRecoveryReader): Promise<Result<{ eligibilityDigest: string; headChecksum: string; generation: number }, 'observed'>> {
+  return recoveryStep(reader, facts =>
+    bindingStep(facts.store, facts.binding, async (ctx, head) => {
+      if (head.mode !== 'freezing' || head.pending || ctx.tail.kind !== 'none') refuse('ineligible');
+      const eligibilityDigest = (await readLockedRecoveryEligibility(facts)) ?? refuse('ineligible');
+      return { status: 'observed' as const, eligibilityDigest, headChecksum: (ctx.head ?? refuse('absent')).checksum, generation: head.generation };
+    }),
+  );
+}
+
+export interface EligibleWorkspaceSuccessorRequest {
+  readonly expectedGeneration: number;
+  readonly expectedHeadChecksum: string;
+  readonly expectedEligibilityDigest: string;
+  readonly evidenceDigest: string;
+}
+
+/** Fixed eligibility and head CAS in A's single task-lock section, before any successor write. */
+export function issueEligibleWorkspaceSuccessor(reader: WorkspaceRecoveryReader, request: EligibleWorkspaceSuccessorRequest): Promise<WorkspaceSuccessorResult> {
+  if (!shape({ expectedGeneration: count, expectedHeadChecksum: digest, expectedEligibilityDigest: digest, evidenceDigest: digest })(request)) return Promise.resolve(refused('invalid-input'));
+  const pinned = structuredClone(request);
+  return recoveryStep(reader, facts =>
+    bindingStep<Exclude<WorkspaceSuccessorResult, Failure>>(facts.store, facts.binding, async (ctx, head, issuedFacts) => {
+      if (ctx.tail.kind !== 'none') refuse('tail-unresolved');
+      const eligibility = await readLockedRecoveryEligibility(facts);
+      if (eligibility !== pinned.expectedEligibilityDigest) refuse('ineligible');
+      const evidence = computeCanonicalSha256(pinned);
+      if (ctx.transition?.content.from.generation === pinned.expectedGeneration && ctx.transition.content.evidenceDigest === evidence) return { status: REPLAYED, view: viewOf(ctx) };
+      if (ctx.head?.checksum !== pinned.expectedHeadChecksum) refuse('stale');
+      const result = await successorStep(ctx, head, issuedFacts, pinned.expectedGeneration, evidence);
+      if (result.status === 'committed') issued.set(result.handle, { ...(issued.get(result.handle) ?? refuse('corrupt')), recovery: { reader, digest: eligibility } });
+      return result;
+    }),
+  );
+}
+
+/** Rechecks the complete current read-set; a later writer leaves the recipient held. */
+export function activateEligibleWorkspaceRecipient(handle: WorkspaceRecipientHandle, expectedEligibilityDigest: string): Viewed<'committed'> {
+  const recovery = issued.get(handle)?.recovery;
+  if (!recovery) return Promise.resolve(refused('unauthentic-handle'));
+  if (expectedEligibilityDigest !== recovery.digest) return Promise.resolve(refused('stale'));
+  return recoveryStep(recovery.reader, facts =>
+    handleStep(handle, false, async (ctx, head) => {
+      if (head.mode !== 'attached-held') refuse('not-held');
+      if (head.pending) refuse('pending');
+      if ((await readLockedRecoveryEligibility(facts)) !== expectedEligibilityDigest) refuse('ineligible');
+      return { status: COMMITTED, view: await writeHead(ctx, nextHead(head, { mode: 'active' })) };
+    }),
+  );
 }
