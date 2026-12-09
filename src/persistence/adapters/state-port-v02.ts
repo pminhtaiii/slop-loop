@@ -14,6 +14,7 @@ import type {
   OutcomeRecordResultV02,
   PortProvenance,
   ReconciliationResultV02,
+  RepositoryActionOutcomeReceiptV02,
   SafeReferenceV02,
   SettledPatchAncestryRequestV02,
   SettledPatchAncestryV02,
@@ -45,6 +46,8 @@ import * as control from './state-port-v02-control.ts';
 import * as journal from './state-port-v02-journal.ts';
 import * as interrupted from './state-port-v02-interrupted-attempt.ts';
 import * as tasks from './state-port-v02-task.ts';
+import * as patchRecovery from './state-port-v02-patch-recovery.ts';
+import type { PatchRecoveryIntentV02 } from '../../foundation/repository-types.ts';
 import { DurableVerificationAuthority } from './state-port-v02-verification-authority.ts';
 import {
   readInvalidatedEvidence as readJournalInvalidatedEvidence,
@@ -262,47 +265,7 @@ export class DurableStatePortV02 implements StatePortV02 {
       readonly decisionAuthorityGeneration?: number;
     },
   ): Promise<boolean> {
-    const taskId = this.boundTaskId;
-    if (!taskId) return false;
-    return this.statePort.locked(taskId, async () => {
-      const task = await this.loadTask(taskId);
-      if (!task) return false;
-      const expectedReviewHead = binding?.expectedReviewHead ?? ((trusted as Record<string, unknown>).expectedReviewHead as number | undefined);
-      if (expectedReviewHead !== undefined && task.stateVersion !== expectedReviewHead) {
-        return false;
-      }
-      const controlHead = await this.statePort.readControl(taskId, this.controlSeed);
-      const controlVersion = binding?.controlVersion ?? ((trusted.completion as Record<string, unknown> | undefined)?.controlVersion as number | undefined) ?? controlHead?.controlVersion;
-      const decisionAuthorityGeneration =
-        binding?.decisionAuthorityGeneration ??
-        ((trusted.completion as Record<string, unknown> | undefined)?.decisionAuthorityGeneration as number | undefined) ??
-        (((trusted.completion as Record<string, unknown> | undefined)?.review as Record<string, unknown> | undefined)?.decisionAuthorityGeneration as number | undefined) ??
-        controlHead?.activeAuthorityRef?.decisionAuthorityGeneration;
-
-      if (controlVersion === undefined) {
-        return false;
-      }
-
-      if (controlHead?.controlVersion !== controlVersion) {
-        return false;
-      }
-      if (decisionAuthorityGeneration !== undefined && controlHead?.activeAuthorityRef?.decisionAuthorityGeneration !== decisionAuthorityGeneration) {
-        return false;
-      }
-
-      const candidateDigest = binding?.candidateDigest ?? ((trusted as Record<string, unknown>).candidateDigest as string | undefined);
-      const targetVersion = (expectedReviewHead !== undefined ? expectedReviewHead : task.stateVersion) + 1;
-      this.taskOptions.trustedTransitions[targetVersion] = trusted;
-      if (this.taskOptions.stagedBindings) {
-        this.taskOptions.stagedBindings[targetVersion] = {
-          candidateDigest,
-          expectedReviewHead,
-          controlVersion,
-          decisionAuthorityGeneration,
-        };
-      }
-      return true;
-    });
+    return tasks.stageCompletionReceipt(this.taskOptions, this.boundTaskId, this.controlSeed, id => this.loadTask(id), trusted, binding);
   }
 
   /** Whether the recorded plan decision still stands as a human approval at the named authority. */
@@ -391,6 +354,14 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   readRecoveryEvidence(taskId: string, predecessorReceiptId: string): Promise<RecoveryEvidenceV02 | null> {
     return this.statePort.readRecovery(taskId, predecessorReceiptId);
+  }
+
+  recordPatchRecoveryIntent(outcome: RepositoryActionOutcomeReceiptV02, expectedRevision: string): Promise<boolean> {
+    return patchRecovery.recordPatchRecoveryIntent(this.statePort, this.controlSeed, outcome, expectedRevision);
+  }
+
+  readPatchRecoveryIntent(attemptId: string): Promise<PatchRecoveryIntentV02 | null> {
+    return patchRecovery.readPatchRecoveryIntent(this.statePort, this.boundTaskId, attemptId);
   }
 
   /* ---------------- authority publication and recovery admission (real-tier §(b)5) ---------------- */

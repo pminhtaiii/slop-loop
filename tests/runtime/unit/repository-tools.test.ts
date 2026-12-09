@@ -1589,7 +1589,7 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
     return { action, context, journal, tools, manager, controller, executor, attempts, attemptStartRecoveryHandoff, recoveryBehavior };
   }
 
-  async function createJournalBackedPatchHarness(actionId: string) {
+  async function createJournalBackedPatchHarness(actionId: string, patchRecoveryRevision?: (patch: ApplyPatchAction) => Promise<string>) {
     const patch: ApplyPatchAction = {
       actionId,
       kind: 'apply_patch',
@@ -1626,6 +1626,7 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
       processIncarnation: `inc-${actionId}`,
       fencingGeneration: 1,
       patchRecoveryHandoff: createJournalBackedRecoveryHandoff(journal, recoveryBehavior),
+      ...(patchRecoveryRevision ? { patchRecoveryRevision } : {}),
       attemptStartRecoveryHandoff,
       unattemptedClaimClosureHandoff: createRefusingClaimClosureHandoff(),
       patchReceiver: async () => {
@@ -1635,6 +1636,19 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
     });
     return { patch, context, journal, tools, manager, attempts, recoveryBehavior, patchCalls: () => patchCalls };
   }
+
+  it('expected revision scan failure releases the lease before any claim, attempt or charge', async () => {
+    const patch = await createJournalBackedPatchHarness('act-patch-scan-failure', async () => {
+      throw new Error('SCAN_DEADLINE');
+    });
+    const before = await patch.journal.loadTask(patch.context.taskId);
+    await assert.rejects(patch.tools.applyPatch(patch.patch, patch.context));
+    assert.equal(patch.journal.getJournalSnapshot().claims.length, 0);
+    assert.equal(patch.attempts.length, 0);
+    assert.equal(patch.patchCalls(), 0);
+    assert.equal(patch.manager.hasActiveWriterLease(patch.context.workspaceId), false);
+    assert.deepEqual(await patch.journal.loadTask(patch.context.taskId), before);
+  });
 
   it('diagnostic patch settles once without repair charge and preserves Investigate', async () => {
     const context = createTestDiagnosticPatchAdmissionContextV02();

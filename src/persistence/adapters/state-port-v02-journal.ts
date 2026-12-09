@@ -142,7 +142,7 @@ function isStableNonOpen(claim: StoredClaimV02, attempt: StoredAttemptV02, contr
   return false;
 }
 
-async function resolveAttemptTaskId(store: StatePortStore, attemptId: string): Promise<string | null> {
+export async function resolveAttemptTaskId(store: StatePortStore, attemptId: string): Promise<string | null> {
   if (!isSafeStorageId(attemptId)) return null;
   const attemptFile = `attempt-${attemptId}.json`;
   if (store.taskId !== undefined) {

@@ -1,9 +1,5 @@
-/**
- * Claim lifecycle for the durable UC-03 v0.2 state port: claim, begin attempt, record outcome.
- *
- * Every operation re-reads the journal under the task lock, re-validates the receipt against the
- * facts it finds, and only then writes. A refusal returns the neutral result, never a partial write.
- */
+/** Durable claim/attempt/outcome operations revalidate under the task lock before writing. */
+import { randomUUID } from 'node:crypto';
 import { computeCanonicalSha256, validateAttemptOutcomeReceiptV02, validateAttemptReceiptV02, validateProtocolVersionProgressionV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type {
   AdmissionContextV02,
@@ -41,6 +37,8 @@ import type { EvidenceRevisionStoresV02, PatchInvalidationPlan } from './state-p
 import { replaceLedgers, reviewerIterationSpecs, stageClaimReservations, stageReservation } from './state-port-v02-ledgers.ts';
 import { finishOrReplayOutcome, inspectAttemptOutcomeFiles, nextOutcomeControlVersion, resolveObservedOutcomeLedgers, writeOutcomeLink } from './state-port-v02-outcome-replay.ts';
 import { checkPriorSettledPatchBeforeOutcome } from './state-port-v02-reconcile-predecessor.ts';
+
+const patchClaimIncarnation = randomUUID();
 
 export interface ClaimOperationOptions {
   readonly store: StatePortStore;
@@ -127,6 +125,7 @@ export async function claim(options: ClaimOperationOptions, context: AdmissionCo
       authorityRef,
       trustedAdmissionContext: deriveTrustedContext(snapshot, profile),
       status: 'claimed',
+      ...(isRepositoryPatch(snapshot) ? { patchClaimIncarnation } : {}),
     });
     await store.writeControl(taskId, { ...control, controlVersion: postClaimControlVersion, activeClaimId: claimId });
     return structuredClone(receipt);
@@ -150,6 +149,7 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
     if (
       !claimRecord ||
       claimRecord.status !== 'claimed' ||
+      (isRepositoryPatch(claimRecord.context) && claimRecord.patchClaimIncarnation !== patchClaimIncarnation) ||
       control.activeClaimId !== claimId ||
       control.mode !== 'runnable' ||
       control.epoch !== claimRecord.receipt.epoch ||

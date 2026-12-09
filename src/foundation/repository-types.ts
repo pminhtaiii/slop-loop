@@ -151,11 +151,21 @@ export interface PatchRecoveryRequestV02 {
 export interface PatchRecoveryPreparationV02 {
   readonly receipt: AttemptReconciliationReceiptV02;
   readonly validationContext: AttemptReconciliationValidationContextV02;
+  /** Owner-observed patch revision to recheck immediately before settlement, including receipt retries. */
+  readonly observedRevisionDigest?: string | undefined;
 }
 
 /** Supplies UC-04's trusted recovery facts; StatePortV02 remains the authority. */
 export interface PatchRecoveryHandoffV02 {
   prepare(request: PatchRecoveryRequestV02): Promise<PatchRecoveryPreparationV02>;
+  recordIntent?(outcome: RepositoryActionOutcomeReceiptV02, expectedRevision: string): Promise<boolean>;
+  readIntent?(attemptId: string): Promise<PatchRecoveryIntentV02 | null>;
+  restoreIntent?(intent: PatchRecoveryIntentV02, measuredRevision: string, fencingGeneration: number): Promise<void>;
+}
+
+export interface PatchRecoveryIntentV02 extends PatchRecoveryRequestV02 {
+  readonly expectedRevision: string;
+  readonly producerPid: number;
 }
 
 export interface UnattemptedClaimClosureRequestV02 {
@@ -205,6 +215,12 @@ export interface ControlledRepositoryToolsOptions {
   readonly patchReceiver?:
     ((patch: ApplyPatchAction, context: RepositoryAdmissionContextV02, attempt: AttemptReceiptV02) => Promise<{ readonly applied: boolean; readonly newRevisionDigest: string }>) | undefined;
   readonly patchRecoveryHandoff?: PatchRecoveryHandoffV02 | undefined;
+  /** Registers the live claim-only operation before any attempt can start; cancellation fences this receiver path. */
+  readonly onPatchClaimed?:
+    | ((entry: { readonly taskId: string; readonly claimId: string; readonly cancel: () => 'cancelled' | 'completed' | 'uncertain' }) => (() => void) | undefined | Promise<(() => void) | undefined>)
+    | undefined;
+  /** Computes the full expected post-image before any patch effect, under the writer lease. */
+  readonly patchRecoveryRevision?: ((patch: ApplyPatchAction) => Promise<string>) | undefined;
   /** Runs under the held writer lease after owner settlement, including recovery. Failure keeps the lease held. */
   readonly onSettledPatch?: ((revision: string) => Promise<void>) | undefined;
   readonly attemptStartRecoveryHandoff?: RepositoryAttemptStartRecoveryHandoffV02 | undefined;

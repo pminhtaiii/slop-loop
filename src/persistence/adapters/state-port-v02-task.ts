@@ -10,6 +10,8 @@ import { validateControlRecord } from './state-port-v02-storage.ts';
 import { equal } from './state-port-v02-admission.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from './state-port-v02-types.ts';
+import { journalSnapshotV02 } from '../../approvals/control-v02.ts';
+import { getJournalSnapshot } from './state-port-v02-journal.ts';
 
 export interface StagedCompletionBinding {
   readonly candidateDigest?: string | undefined;
@@ -121,6 +123,13 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   if (!result.ok) throw new Error(`State transition validation failed: ${result.errors.map(error => `${error.path}: ${error.message}`).join(', ')}`);
   if (state.runId !== prior.runId) throw new Error('Run changes are unsupported');
 
+  if (prior.node === 'Patch' && state.node === 'Repair' && state.nextAction === 'revise-rejected-action') {
+    const journal = journalSnapshotV02(getJournalSnapshot({ store, initialControl: options.controlSeed ?? DEFAULT_CONTROL }, state.taskId));
+    if (!journal || journal.mode !== 'runnable' || journal.holdRef !== null || journal.activeClaimId || journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled')) {
+      throw new Error('MATERIAL_REVISION_CONTROL_REQUIRED: Owner control must permit revision under the task lock');
+    }
+  }
+
   const saved: TaskState = { ...result.value, budgetLedgers: prior.budgetLedgers ?? [] };
 
   if (prior.node === 'AwaitPlan' && result.value.node === 'Patch' && options.commitApproval) {
@@ -152,6 +161,47 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   await store.writeTask(state.taskId, saved);
   consumeStaged(options, state.stateVersion);
   return structuredClone(saved);
+}
+
+/** Stages a host-verified completion transition binding inside the task lock. */
+export async function stageCompletionReceipt(
+  options: TaskOperationOptions,
+  taskId: string | undefined,
+  controlSeed: ControlRecordV02,
+  loadTaskState: (taskId: string) => Promise<TaskState | null>,
+  trusted: NonNullable<NonNullable<Parameters<typeof validateStateTransition>[2]>['trusted']>,
+  binding?: {
+    readonly expectedReviewHead?: number;
+    readonly candidateDigest?: string;
+    readonly controlVersion?: number;
+    readonly decisionAuthorityGeneration?: number;
+  },
+): Promise<boolean> {
+  if (!taskId) return false;
+  return options.store.locked(taskId, async () => {
+    const task = await loadTaskState(taskId);
+    if (!task) return false;
+    const expectedReviewHead = binding?.expectedReviewHead ?? ((trusted as Record<string, unknown>).expectedReviewHead as number | undefined);
+    if (expectedReviewHead !== undefined && task.stateVersion !== expectedReviewHead) return false;
+    const controlHead = await options.store.readControl(taskId, controlSeed);
+    const completion = trusted.completion as Record<string, unknown> | undefined;
+    const review = completion?.review as Record<string, unknown> | undefined;
+    const controlVersion = binding?.controlVersion ?? (completion?.controlVersion as number | undefined) ?? controlHead?.controlVersion;
+    const decisionAuthorityGeneration =
+      binding?.decisionAuthorityGeneration ??
+      (completion?.decisionAuthorityGeneration as number | undefined) ??
+      (review?.decisionAuthorityGeneration as number | undefined) ??
+      controlHead?.activeAuthorityRef?.decisionAuthorityGeneration;
+    if (controlVersion === undefined || controlHead?.controlVersion !== controlVersion) return false;
+    if (decisionAuthorityGeneration !== undefined && controlHead?.activeAuthorityRef?.decisionAuthorityGeneration !== decisionAuthorityGeneration) return false;
+    const candidateDigest = binding?.candidateDigest ?? ((trusted as Record<string, unknown>).candidateDigest as string | undefined);
+    const targetVersion = (expectedReviewHead !== undefined ? expectedReviewHead : task.stateVersion) + 1;
+    options.trustedTransitions[targetVersion] = trusted;
+    if (options.stagedBindings) {
+      options.stagedBindings[targetVersion] = { candidateDigest, expectedReviewHead, controlVersion, decisionAuthorityGeneration };
+    }
+    return true;
+  });
 }
 
 /** Consumes the staged facts for one version, only after its task write succeeded, so a failed write can retry. */

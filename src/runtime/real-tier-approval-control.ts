@@ -2,10 +2,12 @@
 import { ApprovalServiceError } from '../approvals/service.ts';
 import type { ApprovalActivity } from '../approvals/control.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
-import { validateApprovalRequestRecord, validateHumanResolution, type PolicyIdentity, type TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
+import { validateApprovalRequestRecord, validateDeveloperDirection, validateHumanResolution, type PolicyIdentity, type TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
 import type { DockerWorkspaceManager } from '../foundation/docker-workspace-manager.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { DurableApprovalStore } from '../persistence/adapters/approval-store-adapter.ts';
+import type { TaskState } from '../contracts/foundation/uc03.ts';
+import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
 
 export type ApprovalWorkspaceActivity = Pick<DockerWorkspaceManager, 'getWorkspace' | 'hasActiveReaderLease' | 'hasActiveWriterLease'>;
 
@@ -17,13 +19,16 @@ export type InFlightCancelOutcome = 'cancelled' | 'completed' | 'uncertain';
 export interface InFlightOperationSpec {
   readonly taskId: string;
   readonly claimId: string;
-  readonly attemptId: string;
+  readonly attemptId?: string | undefined;
+  /** Claim-only operations have an operation identity before the owner issues an attempt. */
+  readonly operationId?: string | undefined;
   readonly releasesWorkspaceLease?: boolean | undefined;
   readonly cancel: () => InFlightCancelOutcome;
 }
 
 export interface InFlightCancellationRecord {
-  readonly attemptId: string;
+  readonly attemptId: string | null;
+  readonly operationId?: string | undefined;
   readonly claimId: string;
   readonly taskId: string;
   readonly epoch: number;
@@ -52,10 +57,17 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
 
   return {
     registerCancellable(spec) {
-      if (!ACTIVITY_ID_RE.test(spec.taskId) || !ACTIVITY_ID_RE.test(spec.claimId) || !ACTIVITY_ID_RE.test(spec.attemptId)) {
+      const operationId = spec.attemptId ?? spec.operationId;
+      if (
+        !ACTIVITY_ID_RE.test(spec.taskId) ||
+        !ACTIVITY_ID_RE.test(spec.claimId) ||
+        !operationId ||
+        !ACTIVITY_ID_RE.test(operationId) ||
+        (spec.attemptId !== undefined && spec.operationId !== undefined)
+      ) {
         throw new ApprovalServiceError('invalid');
       }
-      const key = `${spec.taskId}\0${spec.attemptId}`;
+      const key = `${spec.taskId}\0${operationId}`;
       outstanding.set(key, spec);
       return () => {
         if (outstanding.get(key) === spec) outstanding.delete(key);
@@ -87,8 +99,9 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
 
       const byAttempt = new Map<string, InFlightCancellationRecord>();
       const pushRecord = (record: InFlightCancellationRecord): boolean => {
-        if (!ACTIVITY_ID_RE.test(record.attemptId) || !ACTIVITY_ID_RE.test(record.claimId)) return false;
-        byAttempt.set(record.attemptId, record);
+        const operationId = record.attemptId ?? record.operationId;
+        if (!operationId || !ACTIVITY_ID_RE.test(operationId) || !ACTIVITY_ID_RE.test(record.claimId)) return false;
+        byAttempt.set(operationId, record);
         return true;
       };
 
@@ -112,7 +125,17 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       for (const [key, item] of activeEntries) {
         const state = item.cancel();
         outstanding.delete(key);
-        if (!pushRecord({ attemptId: item.attemptId, claimId: item.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state })) {
+        if (
+          !pushRecord({
+            attemptId: item.attemptId ?? null,
+            ...(item.operationId === undefined ? {} : { operationId: item.operationId }),
+            claimId: item.claimId,
+            taskId,
+            epoch: journal.epoch,
+            cancellationRequested: true,
+            state,
+          })
+        ) {
           return { outcome: 'unavailable', value: [] };
         }
       }
@@ -148,7 +171,7 @@ export function createQuiescentApprovalActivity(
     const claims = current.claims.filter(claim => claim.status !== 'settled' && claim.status !== 'closed');
     const attempts = current.attempts.filter(attempt => attempt.status !== 'settled' && attempt.status !== 'closed');
     const tracked = tracker?.listOutstanding(task) ?? [];
-    const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId }))];
+    const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId ?? null }))];
     if (current.activeClaimId !== null) outstanding.push({ activeClaimId: current.activeClaimId });
     if (workspace.hasActiveReaderLease(workspaceId)) outstanding.push({ kind: 'workspace-reader' });
     if (workspace.hasActiveWriterLease(workspaceId)) outstanding.push({ kind: 'workspace-writer' });
@@ -212,4 +235,107 @@ export async function loadRejectedApprovalTask(
   )
     throw new ApprovalServiceError('unavailable');
   return { taskId, repositoryId: current.repositoryId, workspaceId: current.workspaceId, runId: current.runId, safeScopeRef: request.actionRef, policyIdentity };
+}
+
+const DEFAULT_HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' });
+
+/** Reads the current durable revise direction and the rejection it releases. */
+function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore, operator: TrustedOperatorIdentity = DEFAULT_HOST_OPERATOR) {
+  const control = store.loadTaskControl(state.taskId);
+  const history = store.readHistory(state.taskId);
+  const direction = history.value?.directions.at(-1);
+  const resolution = history.value?.resolutions.at(-1);
+  if (
+    control.safe.outcome !== 'ok' ||
+    control.value?.mode !== 'runnable' ||
+    history.safe.outcome !== 'ok' ||
+    !direction ||
+    direction.direction !== 'revise' ||
+    !resolution ||
+    resolution.decision !== 'rejected' ||
+    direction.taskId !== state.taskId ||
+    direction.expectedVersion !== control.value.version - 1 ||
+    direction.expectedEpoch !== control.value.epoch - 1 ||
+    !validateDeveloperDirection(direction, {
+      expectedTaskId: state.taskId,
+      expectedVersion: direction.expectedVersion,
+      expectedEpoch: direction.expectedEpoch,
+      trustedOperator: operator,
+    }).ok
+  )
+    return undefined;
+  const request = store.readRequest(resolution.decisionId);
+  if (
+    request.safe.outcome !== 'ok' ||
+    !request.value ||
+    !validateApprovalRequestRecord(request.value).ok ||
+    !validateHumanResolution(resolution, {
+      expectedDecisionId: request.value.decisionId,
+      expectedRequestVersion: request.value.requestVersion,
+      trustedOperator: operator,
+    }).ok ||
+    direction.safeScopeRef !== request.value.actionRef ||
+    request.value.taskId !== state.taskId ||
+    request.value.createdRunId !== state.runId ||
+    request.value.workspaceId !== state.workspaceId ||
+    request.value.repositoryId !== state.repositoryId ||
+    request.value.binding.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
+    !state.plan ||
+    state.activeDecisionId !== state.plan.decisionRef
+  )
+    return undefined;
+  return { direction, resolution, request: request.value };
+}
+
+/** A rejected action can enter Repair only after its current explicit revise, without issuing consent. */
+export async function prepareMaterialRevision(state: DurableStatePortV02, store: DurableApprovalStore, taskId: string, operator?: TrustedOperatorIdentity): Promise<TaskState> {
+  const current = await state.loadTask(taskId);
+  const journal = journalSnapshotV02(state.getJournalSnapshot(taskId));
+  if (
+    !current ||
+    !currentRevisionAuthority(current, store, operator) ||
+    !journal ||
+    journal.mode !== 'runnable' ||
+    journal.holdRef !== null ||
+    journal.activeClaimId ||
+    journal.claims.some(claim => claim.status !== 'closed' && claim.status !== 'settled')
+  )
+    throw new ApprovalServiceError('denied', 'material-revision-authority-required');
+  if (current.node === 'Patch') {
+    return state.transition({ ...current, node: 'Repair', nextAction: 'revise-rejected-action', stateVersion: current.stateVersion + 1 }, current.stateVersion);
+  }
+  if (current.node !== 'Repair' && current.node !== 'AwaitFeedback') throw new ApprovalServiceError('denied', 'material-revision-node-invalid');
+  return current;
+}
+
+/** Binds material plan replacement to the latest persisted human revise and its original rejected action. */
+export function verifyMaterialRevisionDirection(state: TaskState, direction: TrustedReplanDirection, store: DurableApprovalStore, operator?: TrustedOperatorIdentity): boolean {
+  return (
+    !!currentRevisionAuthority(state, store, operator) &&
+    direction.taskId === state.taskId &&
+    direction.workspaceId === state.workspaceId &&
+    direction.repositoryRevisionDigest === state.repositoryRevisionDigest &&
+    direction.stateVersion === state.stateVersion &&
+    direction.planVersion === state.planVersion &&
+    direction.rejectedDecisionId === state.activeDecisionId &&
+    direction.strategyDigest === state.plan?.strategyDigest
+  );
+}
+
+/** Registers claim-only patch operations before attempt dispatch and invokes any runtime pause hook safely. */
+export function bindPatchClaimCancellation(
+  tracker: RealTierInFlightTracker | undefined,
+  hook: ((entry: { readonly taskId: string; readonly claimId: string }) => Promise<void>) | undefined,
+): ((entry: { readonly taskId: string; readonly claimId: string; readonly cancel: () => InFlightCancelOutcome }) => Promise<(() => void) | undefined>) | undefined {
+  if (!tracker && !hook) return undefined;
+  return async entry => {
+    const unregister = tracker?.registerCancellable({ ...entry, operationId: entry.claimId, releasesWorkspaceLease: true });
+    try {
+      await hook?.(entry);
+      return unregister;
+    } catch (error) {
+      unregister?.();
+      throw error;
+    }
+  };
 }

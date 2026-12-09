@@ -1,11 +1,10 @@
 /** Manual real-tier UC05 acceptance: CI never selects this non-*.test entry point. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHostAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { runC01 } from '../support/uc05/real-domain.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { createDomainRoot, runC01 } from '../support/uc05/real-domain.ts';
 import { runC02 } from '../support/uc05/real-c02.ts';
 import { runC09 } from '../support/uc05/real-c09.ts';
 import { runC08 } from '../support/uc05/real-c08.ts';
@@ -16,6 +15,7 @@ import { runC13, runC14PrePlan, runC16NonContainer } from '../support/uc05/real-
 import { runC12, runC14Docker, runC16Docker } from '../support/uc05/real-c12-c14-c16.ts';
 import { runC21, runC22, runC23 } from '../support/uc05/real-c21-c23.ts';
 import { realCatalog, verifyRealCatalog } from '../support/uc05/real-results.ts';
+import type { RealObservation } from '../support/uc05/real-results.ts';
 import { isSupportedSnapshotPlatform } from '../../../src/runtime/trusted-host-snapshot.ts';
 
 const args = process.argv.slice(2);
@@ -23,12 +23,20 @@ const outAt = args.indexOf('--out');
 const output = outAt < 0 ? undefined : args[outAt + 1];
 assert.ok(args.length === 0 || (args.length === 2 && outAt === 0 && output), 'Usage: real-integration [--out <report.json>]');
 
-function emit(catalog: ReturnType<typeof realCatalog>, status: 'passed' | 'failed' | 'not-run', reason: string | null, supplemental: readonly Readonly<Record<string, unknown>>[] = []): void {
+function emit(
+  catalog: ReturnType<typeof realCatalog>,
+  status: 'passed' | 'failed' | 'not-run',
+  reason: string | null,
+  supplemental: readonly Readonly<Record<string, unknown>>[] = [],
+  observations: readonly RealObservation[] = [],
+): void {
   const report = {
     ...catalog,
     status,
     reason,
     supplemental,
+    observations,
+    profileDigest: 'assembly' in created ? computeCanonicalSha256(created.assembly.profile) : null,
     host: { platform: process.platform, arch: process.arch, node: process.version },
     sourceInputs: [
       'tests/runtime/approvals/real-integration.ts',
@@ -66,7 +74,7 @@ if (!isSupportedSnapshotPlatform(process.platform)) {
     emit(realCatalog([]), 'not-run', ready.reasonCode);
     process.exitCode = 3;
   } else {
-    const root = mkdtempSync(join(tmpdir(), 'uc05-real-c01-'));
+    const root = createDomainRoot(created.assembly, 'uc05-real-c01-');
     try {
       const c01 = await runC01(root);
       const c02 = await runC02(root);
@@ -147,11 +155,13 @@ if (!isSupportedSnapshotPlatform(process.platform)) {
           }
         }
       }
-      emit(catalog, passed ? 'passed' : 'failed', passed ? null : 'real-observation-mismatch', [
-        ...c02.supplemental,
-        ...c09.supplemental,
-        { kind: 'new-vector-counter-challenges', measuredVectors: c08.length + c10.length, counterChallenges, alteredCopiesEnteredCatalog: false },
-      ]);
+      emit(
+        catalog,
+        passed ? 'passed' : 'failed',
+        passed ? null : 'real-observation-mismatch',
+        [...c02.supplemental, ...c09.supplemental, { kind: 'new-vector-counter-challenges', measuredVectors: c08.length + c10.length, counterChallenges, alteredCopiesEnteredCatalog: false }],
+        observations,
+      );
       process.exitCode = passed ? 0 : 1;
     } finally {
       rmSync(root, { recursive: true, force: true });

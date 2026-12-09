@@ -32,7 +32,8 @@ import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import { mirrorRealTierWorkspace } from './real-tier-workspace.ts';
 import { patchAdmission } from './real-tier-patch-admission.ts';
 import { retainedPatchFor } from './real-tier-patch-gate.ts';
-import { applyAdmittedPatch } from './real-tier-patch-receiver.ts';
+import { applyAdmittedPatch, expectedPatchRevision } from './real-tier-patch-receiver.ts';
+import { bindPatchClaimCancellation } from './real-tier-approval-control.ts';
 import { realTierReviewerAdmission } from './real-tier-reviewer-admission.ts';
 import { realTierCompletionContext } from './real-tier-completion-context.ts';
 import { constrainedCommandAdmission, type ConstrainedCommandAdmission } from './real-tier-command-admission.ts';
@@ -232,6 +233,7 @@ export async function buildBoundCapabilities(
     maxFileBytes: number;
     retainedRoot: string;
     onExecutionStarted?: ((containerName: string) => void) | undefined;
+    onPatchClaimed?: ((entry: { readonly taskId: string; readonly claimId: string }) => Promise<void>) | undefined;
   }>,
 ): Promise<BoundCapabilities> {
   const expectedTestFiles = resolveExpectedTestFiles(task);
@@ -269,6 +271,7 @@ export async function buildBoundCapabilities(
     maxFileBytes: bounds.maxFileBytes,
     maxDiffBytes: Math.min(task.limits.maxOutputBytes, 1_048_576),
   });
+  const onPatchClaimed = bindPatchClaimCancellation(owners.inFlightTracker, bounds.onPatchClaimed);
   const repositoryPort = createRepositoryReceiverV02({
     guardCapability: guardedRead,
     fsPort: filesystem,
@@ -287,6 +290,8 @@ export async function buildBoundCapabilities(
     unattemptedClaimClosureHandoff: createDurableUnattemptedClaimClosureHandoff(owners.statePort),
     attemptStartRecoveryHandoff: createDurableAttemptStartRecoveryHandoff(owners.statePort),
     patchRecoveryHandoff: createDurablePatchRecoveryHandoff(owners.statePort),
+    ...(onPatchClaimed ? { onPatchClaimed } : {}),
+    patchRecoveryRevision: patch => expectedPatchRevision(filesystem, patch, bounds.maxFileBytes, { allowDeletion: true, allowRename: true }),
     ...(owners.inFlightTracker
       ? {
           onCommandInFlight: entry => owners.inFlightTracker?.registerCancellable({ ...entry, releasesWorkspaceLease: true }),
