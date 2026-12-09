@@ -1,4 +1,4 @@
-import type { CommandView, ExecutionLimits, RunCommandAction, TaskWorkspace } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 
 export interface DockerResourceLimits {
@@ -45,9 +45,81 @@ export interface CanonicalRepositorySnapshot {
   readonly exclusionsPolicyVersion?: string;
 }
 
+/**
+ * Opaque process-local workspace operation scope, minted only after a committed selected-store
+ * `beginWorkspaceOperation`. Copies, serialized forms and closed scopes carry no authority.
+ */
+export interface WorkspaceEffectScope {
+  readonly kind: 'workspace-effect-scope';
+  readonly operationId: string;
+}
+
+export type LifecycleContainerKind = 'helper' | 'execution' | 'anchor';
+export type LifecycleVolumeRole = 'repo' | 'scratch' | 'view';
+/** One journalled volume effect in `docker-owned-lifecycle/1`. */
+export interface LifecycleVolumeEntry {
+  role: LifecycleVolumeRole;
+  state: 'create-intent' | 'created' | 'remove-intent' | 'removed';
+  operationId: string;
+}
+/** One journalled container launch: its intent digest, validated full ID and resolution state. */
+export interface LifecycleContainerEntry {
+  kind: LifecycleContainerKind;
+  operationId: string;
+  intent: string;
+  id: string | null;
+  state: 'create-intent' | 'rejected' | 'created' | 'start-intent' | 'remove-intent' | 'removed';
+  exitCode: number | null;
+}
+/** The selected-store lifecycle journal content: unresolved or retained effects plus the anchor pointer. */
+export interface LifecycleJournal {
+  volumes: Record<string, LifecycleVolumeEntry>;
+  containers: Record<string, LifecycleContainerEntry>;
+  anchor: string | null;
+}
+
+export const LIFECYCLE_PROTOCOL = 'docker-owned-lifecycle/1';
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The stored envelope: content checksummed and bound to one store/binding/host digest and tier. */
+export function sealLifecycleJournal(bound: string, tier: string, content: LifecycleJournal): Record<string, unknown> {
+  return { protocol: LIFECYCLE_PROTOCOL, binding: bound, tier, content, checksum: computeCanonicalSha256({ binding: bound, content }) };
+}
+
+/** The journal content of a valid envelope for this binding and tier; null for torn, corrupt or foreign records. */
+export function openLifecycleJournal(raw: string, bound: string, tier: string): LifecycleJournal | null {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(raw);
+  } catch {
+    // Recover: a torn journal is reported as invalid, and the caller holds the workspace.
+    return null;
+  }
+  if (!isObject(stored) || stored['protocol'] !== LIFECYCLE_PROTOCOL || stored['binding'] !== bound || stored['tier'] !== tier || !isObject(stored['content'])) return null;
+  if (stored['checksum'] !== computeCanonicalSha256({ binding: bound, content: stored['content'] })) return null;
+  const content = stored['content'] as unknown as LifecycleJournal;
+  const shaped = isObject(content.volumes) && isObject(content.containers) && (content.anchor === null || typeof content.anchor === 'string');
+  return shaped ? content : null;
+}
+
+/**
+ * Closes one operation in `journal` when all of its effects are resolved and the anchor is intact: returns the
+ * evidence digest binding the closed history and prunes it; otherwise returns null and changes nothing.
+ */
+export function closeLifecycleOperation(journal: LifecycleJournal, bound: string, operationId: string): string | null {
+  const mine = Object.entries(journal.containers).filter(([, c]) => c.operationId === operationId && c.kind !== 'anchor');
+  const open = mine.some(([, c]) => c.state !== 'removed') || Object.values(journal.volumes).some(v => v.operationId === operationId && v.state.endsWith('intent'));
+  if (open || (journal.anchor !== null && journal.containers[journal.anchor]?.state !== 'created')) return null;
+  const evidence = computeCanonicalSha256({ bound, operationId, containers: Object.fromEntries(mine), volumes: journal.volumes, anchor: journal.anchor });
+  journal.containers = Object.fromEntries(Object.entries(journal.containers).filter(([, c]) => c.operationId !== operationId || c.kind === 'anchor'));
+  journal.volumes = Object.fromEntries(Object.entries(journal.volumes).filter(([, v]) => v.state !== 'removed'));
+  return evidence;
+}
+
 export interface MaterializeViewParams {
   readonly view: CommandView;
   readonly files: Readonly<Record<string, string | Uint8Array>>;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface DockerContainerPlan {
@@ -110,28 +182,34 @@ export interface ExecuteCommandParams {
   readonly attempt?: AttemptReceiptV02 | undefined;
   readonly preInvokeBarrier?: (() => Promise<void> | void) | undefined;
   readonly signal?: AbortSignal | undefined;
+  /** Diagnostic generated container name, reported before create; never launch evidence. */
   readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
+  /** Enclosing workspace operation; real controllers otherwise open one for the whole execution. */
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface ContainerExecutionOptions {
   readonly signal?: AbortSignal | undefined;
+  /** Diagnostic generated container name, reported before create; never launch evidence. */
   readonly onStarted?: ((containerName: string) => void) | undefined;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
+/** Trailing `operation` arguments are required by real controllers and ignored by controlled mocks. */
 export interface DockerLifecycleController {
   readonly provenance: 'mock' | 'real';
-  createVolume(volumeId: string): Promise<void>;
-  hasVolume(volumeId: string): Promise<boolean>;
+  createVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void>;
+  hasVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean>;
   /** Strictly distinguishes confirmed absence from inspect failures for terminal release retryability. */
-  hasVolumeStrict?(volumeId: string): Promise<boolean>;
-  removeVolume(volumeId: string): Promise<void>;
+  hasVolumeStrict?(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean>;
+  removeVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void>;
   /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
   getWorkspaceViewVolumes?(workspaceId: string): readonly string[];
-  getCanonicalSnapshot?(workspaceId: string): Promise<CanonicalRepositorySnapshot>;
+  getCanonicalSnapshot?(workspaceId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot>;
   materializeView?(params: MaterializeViewParams): Promise<void>;
   executeContainer?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
   executePlan?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
-  cleanup?(): Promise<void> | void;
+  cleanup?(operation?: WorkspaceEffectScope): Promise<void> | void;
 }
 
 export interface CreateWorkspaceParams {
@@ -139,12 +217,14 @@ export interface CreateWorkspaceParams {
   readonly workspaceId: string;
   readonly initialRevisionDigest: string;
   readonly profile: DockerProfile;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface ResumeWorkspaceParams {
   readonly workspace: TaskWorkspace;
   readonly profile: DockerProfile;
   readonly expectedRevisionDigest?: string;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface AdmitCommandViewParams {
