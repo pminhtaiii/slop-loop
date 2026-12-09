@@ -185,9 +185,9 @@ function spawnWith(allowlist: readonly string[], ...[command, args, options]: Pa
 }
 
 /** A known exit code that did not time out, get cancelled or truncate. */
-export const spawnSettled = (r: StructuredSpawnResult | null): r is StructuredSpawnResult => r !== null && r.exitCode !== null && !r.timedOut && r.cancelled !== true && r.truncated !== true;
+export const spawnSettled = (r: StructuredSpawnResult | null): r is StructuredSpawnResult & { exitCode: number } => r !== null && r.exitCode !== null && !r.timedOut && r.cancelled !== true && r.truncated !== true;
 /** A settled zero exit. */
-export const spawnSucceeded = (r: StructuredSpawnResult | null): r is StructuredSpawnResult => spawnSettled(r) && r.exitCode === 0;
+export const spawnSucceeded = (r: StructuredSpawnResult | null): r is StructuredSpawnResult & { exitCode: 0 } => spawnSettled(r) && r.exitCode === 0;
 
 /** One pinned-host Docker call; a thrown client is an unknown outcome, represented as null. */
 export async function callPinnedHost(host: PinnedDockerHost, args: readonly string[], options: StructuredSpawnOptions): Promise<StructuredSpawnResult | null> {
