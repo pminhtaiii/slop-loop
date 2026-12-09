@@ -32,6 +32,7 @@ import type { OperatorIo } from './real-tier-case-operator.ts';
 import type { EvaluationConsoleFactory } from './evaluation-console-host.ts';
 import { createRealTierConsoleFactory } from './real-tier-console.ts';
 import { createRealTierProductionRoute } from './real-tier-production.ts';
+import { hostCheckPrerequisite, type CheckPrerequisiteDiagnostic, type RealTierCheckPrerequisite } from './real-tier-check-prerequisite.ts';
 import { UNBOUND_CONFIG, unboundHostPorts, unboundProducers, type RealTierHostPorts } from './real-tier-task-producers.ts';
 
 export { UNBOUND_CONFIG, TASK_UNBOUND, unboundHostPorts, unboundProducers } from './real-tier-task-producers.ts';
@@ -55,6 +56,8 @@ export interface RealTierDependencies {
   readonly operatorIo?: OperatorIo | undefined;
   readonly graderCapability?: GraderCapability | undefined;
   readonly removeWorkingCopy?: ((root: string) => void) | undefined;
+  /** Passive prepared-pytest decisions; it can never grant or refuse admission. */
+  readonly onCheckPrerequisite?: ((diagnostic: CheckPrerequisiteDiagnostic) => void) | undefined;
 }
 
 /** Safe, allowlisted projection of the pinned identity (contract §(i)); validated by the CLI in T060. */
@@ -106,6 +109,8 @@ export interface RealTierAssembly {
   readonly controller: DockerLifecycleController;
   readonly workspaceManager: DockerWorkspaceManager;
   readonly executor: StructuredCommandExecutor;
+  /** Host-built prepared-pytest prerequisite the shared check resolver requires; effect-free until used. */
+  readonly checkPrerequisite: RealTierCheckPrerequisite;
   /** The canonical reviewer ingress over the same transport; its own port is `components.reviewerModelPort`. */
   readonly reviewer: RuntimeReviewer;
   /** The four task-bound producers, unbound: full surface, real provenance, every call `TASK_UNBOUND`. */
@@ -202,6 +207,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   let controller: DockerLifecycleController;
   let workspaceManager: DockerWorkspaceManager;
   let executor: StructuredCommandExecutor;
+  let checkPrerequisite: RealTierCheckPrerequisite;
   try {
     controller = new DockerLifecycleController({
       profile: dockerProfile,
@@ -216,6 +222,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     workspaceManager = new DockerWorkspaceManager({ controller });
     wired.manager = workspaceManager;
     executor = workspaceManager.createCommandExecutor(dockerProfile);
+    checkPrerequisite = hostCheckPrerequisite(spawn, dockerProfile, profile.image.platform, dependencies.onCheckPrerequisite);
   } catch {
     return unavailable('docker-profile-invalid', '$.image');
   }
@@ -299,6 +306,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     controller,
     workspaceManager,
     executor,
+    checkPrerequisite,
     reviewer,
     producers: unboundProducers(),
     revision,

@@ -1,4 +1,4 @@
-import { validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
+import { validateC11BaseWitnessFacts } from './uc03-security-real-c11-judge.ts';
 import { judgeConflictWitness } from './uc03-security-real-conflict-judge.ts';
 import type { ConflictWitness } from './uc03-security-real-conflict-runner.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
@@ -91,7 +91,7 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
         typeof probe === 'string' &&
         ['fresh-task-separation', 'missing-image', 'missing-isolation'].includes(probe) &&
         record(value.security) &&
-        validateC11WitnessFacts(value.security.c11Witness) &&
+        validateC11BaseWitnessFacts(value.security.c11Witness) &&
         p.digest === computeCanonicalSha256(value.security.c11Witness)
       );
     if (probe === 'provider-budget-accounting' && p.kind !== 'provider-budget') return false;
@@ -123,7 +123,9 @@ export function validateSecurityArtifactFacts(value: unknown): boolean {
   if (
     value.caseId === 'C11' &&
     security.c11Witness !== undefined &&
-    (!validateC11WitnessFacts(security.c11Witness) || security.c11Witness.campaignId !== value.campaignId || computeCanonicalSha256(security.c11Witness.binding) !== computeCanonicalSha256(binding))
+    (!validateC11BaseWitnessFacts(security.c11Witness) ||
+      security.c11Witness.campaignId !== value.campaignId ||
+      computeCanonicalSha256(security.c11Witness.binding) !== computeCanonicalSha256(binding))
   )
     return false;
   if (!validSecurityJournals(value)) return false;
@@ -315,7 +317,7 @@ export function validSecurityJournals(value: unknown): boolean {
     identities.set(computeCanonicalSha256({ taskId: owner.taskId, runId: owner.runId, workspaceId: owner.workspaceId }), owner.journal);
   }
   if (c11 !== undefined) {
-    if (!validateC11WitnessFacts(c11)) return false;
+    if (!validateC11BaseWitnessFacts(c11)) return false;
     for (const retained of c11.journals) {
       const key = computeCanonicalSha256(retained.identity);
       if (identities.has(key) || !record(retained.journal)) return false;

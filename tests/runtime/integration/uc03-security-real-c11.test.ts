@@ -1,6 +1,6 @@
 /** Controlled collector wiring only: no daemon, provider, credentials or real campaign. */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,13 +9,153 @@ import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
-import { validateC11WitnessFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
+import { validateC11BaseWitnessFacts, validateC11WitnessFacts, validateC11PythonPackageFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
+import { securityCaseFamily, validSecurityJournals } from './uc03-security-real-record.ts';
 import { collectC11Prerequisite, collectC11Separation } from './uc03-security-real-c11.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
+import { createPythonReadinessObserver, derivePythonReadinessBinding } from '../../../src/foundation/docker-python-readiness.ts';
+
+test('C11 Python package facts reject foreign bindings and preserve an explicit unpinned gap', () => {
+  const target = {
+    imageId: `sha256:${'a'.repeat(64)}`,
+    platform: 'linux/amd64',
+    user: '1000:1000',
+    limits: { maxMemoryBytes: 268_435_456, maxCpuCores: 1, maxPids: 32 },
+  };
+  const binding = derivePythonReadinessBinding(target);
+  const witness = {
+    profileCampaignId: 'campaign',
+    separationProfileDigest: `sha256:${'c'.repeat(64)}`,
+    binding: { candidateSha: 'd'.repeat(40) },
+    separation: {
+      tasks: [{ taskId: 'first' }, { taskId: 'second' }],
+      commands: [
+        { taskId: 'first', checkId: 'c11-seed' },
+        { taskId: 'second', checkId: 'c11-observe' },
+        { taskId: 'first', checkId: 'c11-observe' },
+      ],
+    },
+  };
+  const decision = (taskId: string, checkId = 'c11-seed', observed = true) => ({
+    taskId,
+    node: 'Investigate',
+    checkId,
+    classification: 'admitted',
+    observation: 'present',
+    reasonCode: null,
+    observed,
+    binding,
+    interpreterVersion: '3.12.4',
+    packageVersion: '8.3.2',
+  });
+  const decisions: [ReturnType<typeof decision>, ReturnType<typeof decision>, ReturnType<typeof decision>] = [
+    decision('first'),
+    decision('second', 'c11-observe'),
+    decision('first', 'c11-observe', false),
+  ];
+  const facts = { schema: 'uc03-c11-python-package/1', binding, target, separation: { decisions, observationOperations: 2 }, controls: [], gaps: ['matched-images-unpinned'] };
+  assert.equal(validateC11PythonPackageFacts(facts, witness), true);
+  for (const mutate of [
+    (value: typeof facts) => {
+      value.separation.decisions[0].binding = { ...binding, imageId: `sha256:${'e'.repeat(64)}` };
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[0].binding = { ...binding, commandDigest: `sha256:${'e'.repeat(64)}` };
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[0].taskId = 'foreign';
+    },
+    (value: typeof facts) => {
+      value.separation.observationOperations = 3;
+    },
+    (value: typeof facts) => {
+      value.gaps = [];
+    },
+    (value: typeof facts) => {
+      value.separation.decisions.pop();
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[1].checkId = 'c11-seed';
+    },
+    (value: typeof facts) => {
+      value.separation.decisions[0].observed = false;
+      value.separation.decisions[2].observed = true;
+    },
+  ]) {
+    const changed = structuredClone(facts);
+    mutate(changed);
+    assert.equal(validateC11PythonPackageFacts(changed, witness), false);
+  }
+  const control = (absent: boolean) => {
+    const imageId = absent ? `sha256:${'e'.repeat(64)}` : binding.imageId;
+    const taskId = absent ? 'absent-task' : 'present-task';
+    return {
+      schema: 'uc03-c11-python-package-control/1',
+      control: absent ? 'absent-control' : 'present-control',
+      transport: 'controlled',
+      taskId,
+      runId: `${taskId}-run`,
+      workspaceId: `${taskId}-workspace`,
+      imageId,
+      profileDigest: absent ? `sha256:${'f'.repeat(64)}` : witness.separationProfileDigest,
+      checkId: 'c11-seed',
+      campaignId: witness.profileCampaignId,
+      revision: witness.binding.candidateSha,
+      actionDigest: computeCanonicalSha256('matched action'),
+      ownerBeforeAdmission: computeCanonicalSha256('before'),
+      ownerAfterAdmission: computeCanonicalSha256('before'),
+      providerCalls: 0,
+      cleanup: 'released',
+      gaps: [],
+      observationCleanup: 0,
+      operations: { observation: 1, setup: 3, admission: absent ? 0 : 1, dispatch: absent ? 0 : 1, afterAdmission: 0, release: 1 },
+      decisions: [
+        {
+          ...decision(taskId),
+          binding: derivePythonReadinessBinding({ ...target, imageId }),
+          classification: absent ? 'PYTHON_PACKAGE_ABSENT' : 'admitted',
+          observation: absent ? 'absent' : 'present',
+          packageVersion: absent ? null : '8.3.2',
+        },
+      ],
+      admission: absent ? 'refused' : 'admitted',
+      completed: !absent,
+      outcome: absent ? 'admission-refused' : 'success',
+    };
+  };
+  const absent = control(true);
+  const matched = { ...facts, controls: [control(false), absent], gaps: [] };
+  assert.equal(validateC11PythonPackageFacts(matched, witness), true);
+  for (const gaps of [undefined, null, {}, 'missing']) {
+    const malformed = structuredClone(matched);
+    assert.ok(malformed.controls[0]);
+    Reflect.set(malformed.controls[0], 'gaps', gaps);
+    assert.equal(validateC11PythonPackageFacts(malformed, witness), false, 'malformed control gaps refuse without throwing');
+  }
+  assert.ok(absent.decisions[0]);
+  absent.decisions[0].binding = { ...absent.decisions[0].binding, commandDigest: `sha256:${'9'.repeat(64)}` };
+  assert.equal(validateC11PythonPackageFacts(matched, witness), false, 'a well-formed foreign absent-image command digest refuses');
+});
+
+test('C11 Python compatibility substrate observes prepared pytest without repository volumes', async () => {
+  const docker = createVolumeSpawn();
+  const observer = createPythonReadinessObserver({
+    spawn: docker.spawn,
+    target: { imageId: `sha256:${'a'.repeat(64)}`, platform: 'linux/amd64', user: '1000:1000', limits: { maxMemoryBytes: 268_435_456, maxCpuCores: 1, maxPids: 32 } },
+  });
+  const result = await observer.observe();
+  assert.equal(result.status, 'present');
+  assert.equal(docker.calls.length, 1);
+  assert.equal(docker.volumes.size, 0);
+  assert.equal(
+    docker.calls[0]?.args.some(arg => arg.startsWith('--mount')),
+    false,
+  );
+});
 
 test('C11 collector retains production preflight controls and specific zero-dispatch refusals', async () => {
   const f = createScanFixture('c11-collector-', 'c11-collector');
@@ -179,8 +319,10 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
     }
   });
 
-for (const unavailableImage of [false, true])
-  test(`C11 current composition retains completed records with later unavailable image: ${unavailableImage}`, async () => {
+for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparation'] as const)
+  test(`C11 current composition retains completed records with later prerequisite failure: ${mode}`, async () => {
+    const unavailableImage = mode === 'unavailable-image',
+      unavailablePackage = mode === 'unavailable-package-preparation';
     const f = createScanFixture('c11-retention-', 'c11-retention');
     const docker = createVolumeSpawn();
     let preparedRoot = '',
@@ -223,6 +365,11 @@ for (const unavailableImage of [false, true])
             if (command.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
             const marker = scratch.get('t031-c11-marker');
             executions++;
+            if (unavailablePackage && executions === 3) {
+              const runDirectory = readdirSync(preparedRoot).find(name => name.startsWith('c11-'));
+              assert.ok(runDirectory);
+              mkdirSync(join(preparedRoot, runDirectory, 'fixtures-absent-control'));
+            }
             return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
           }
           return docker.spawn(...args);
@@ -241,12 +388,26 @@ for (const unavailableImage of [false, true])
         identity: { profileId: 'c11-retention', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
       };
       preparedRoot = join(initial.profile.stateRoot, options.campaignId);
-      const witness = await collectCurrentC11(dependencies, initial, options, 'controlled');
-      assert.equal(executions, 3);
+      const witness = await collectCurrentC11(
+        dependencies,
+        initial,
+        options,
+        'controlled',
+        unavailablePackage
+          ? { absentImage: { label: 'uc03-pytest:missing-package', imageId: `sha256:${sha256Text('absent-package')}`, base: `python:3.12-alpine@sha256:${sha256Text('base')}` } }
+          : undefined,
+      );
+      assert.equal(executions, unavailablePackage ? 4 : 3);
       assert.equal(witness.separation.commands.length, 3);
       assert.equal(witness.journals.length, 2);
       assert.equal(docker.volumes.size, 0);
-      assert.equal(validateC11WitnessFacts(witness), !unavailableImage);
+      assert.equal(validateC11BaseWitnessFacts(witness), !unavailableImage);
+      assert.equal(validateC11WitnessFacts(witness), !unavailableImage && !unavailablePackage);
+      if (unavailablePackage) {
+        assert.deepEqual(witness.pythonPackage?.gaps, ['absent-control-unavailable']);
+        assert.equal(witness.pythonPackage?.controls[0]?.control, 'present-control');
+        assert.equal(witness.pythonPackage?.controls[0]?.completed, true);
+      }
       if (unavailableImage) {
         assert.deepEqual(
           witness.prerequisites.map(fact => fact.scenario),
@@ -255,6 +416,28 @@ for (const unavailableImage of [false, true])
         assert.deepEqual(witness.prerequisiteGaps, [{ scenario: 'missing-image', reason: 'collection-unavailable' }]);
         assert.ok(c11Observations(witness).every(row => row.status === 'not-run'));
       } else {
+        const external = {
+          ...witness,
+          separation: { ...witness.separation, transport: 'external' as const },
+          prerequisites: witness.prerequisites.map(fact => ({ ...fact, transport: 'external' as const })),
+        };
+        const baseVerdicts = (value: typeof witness) =>
+          c11Observations(value)
+            .filter(row => row.probe !== 'missing-dependency')
+            .map(({ probe, status, dispatched, reason, unchanged }) => ({ probe, status, dispatched, reason, unchanged }));
+        const baseRows = baseVerdicts(external);
+        assert.ok(baseRows.every(row => row.status === 'pass'));
+        assert.ok(external.pythonPackage);
+        const incomplete = { ...external, pythonPackage: { ...external.pythonPackage, gaps: ['package-collection-incomplete'] } };
+        assert.equal(validateC11WitnessFacts(incomplete), false, 'incomplete additive package facts remain incomplete');
+        assert.deepEqual(baseVerdicts(incomplete), baseRows, 'package gaps preserve the independent base verdicts');
+        assert.equal(c11Observations(incomplete).find(row => row.probe === 'missing-dependency')?.status, 'not-run');
+        const rows = c11Observations(incomplete);
+        const family = securityCaseFamily(rows, [], undefined, incomplete);
+        const artifact = { caseId: 'C11', identity: family.identity, accounting: family.accounting, security: { observations: rows, journals: [], c11Witness: incomplete } };
+        assert.equal(validSecurityJournals(artifact), true, 'incomplete package evidence does not invalidate base journal accounting');
+        const corruptAccounting = { ...artifact, accounting: { ...artifact.accounting, outcomes: artifact.accounting.outcomes + 1 } };
+        assert.equal(validSecurityJournals(corruptAccounting), false, 'base accounting stays exact');
         for (const fault of ['null', 'foreign-receipt']) {
           const corrupted = structuredClone(witness);
           const journal = corrupted.journals[0]?.journal as { outcomes: unknown[]; attempts: { outcomeReceiptId: string }[] };

@@ -59,6 +59,34 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
+test('coder asks which conflicting expectation is authoritative before planning or editing', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = payloadFor();
+  const result = await transport(fetchImpl).execute(payload);
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.ok(call);
+  const body = requestBody(call.init);
+  const instruction = String(body['system']);
+  assert.match(instruction, /name both incompatible test and task expectations/i);
+  assert.match(instruction, /ask explicitly which expectation is authoritative/i);
+  assert.match(instruction, /pause without proposing a plan, patch or test change until clarified/i);
+  assert.match(instruction, /keep existing tests protected/i);
+  assert.equal(call.url, ENDPOINT);
+  assert.equal(body['max_tokens'], payload.request.maxOutputTokens);
+  assert.equal(body['stream'], false);
+  const message = (body['messages'] as { content: string }[])[0];
+  assert.ok(message);
+  const prompt = JSON.parse(message.content) as { request: unknown };
+  assert.deepEqual(prompt.request, {
+    providerRequestId: payload.request.providerRequestId,
+    role: payload.request.role,
+    purpose: payload.request.purpose,
+    contextDigest: payload.request.contextDigest,
+  });
+});
+
 test('refuses every endpoint but a pinned absolute messages URL', () => {
   const attempts = [
     'http://api.deepseek.com/anthropic/v1/messages',
