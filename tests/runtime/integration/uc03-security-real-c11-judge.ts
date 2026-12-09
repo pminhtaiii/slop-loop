@@ -1,6 +1,7 @@
 /** Factory-owned C11 facts checks; Docker readiness is not a Python-package refusal. */
 import { computeCanonicalSha256, validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
+import { derivePythonReadinessBinding, type PythonReadinessTarget } from '../../../src/foundation/docker-python-readiness.ts';
 import type { C11Witness } from './uc03-security-real-c11-runner.ts';
 import type { SecurityObservation } from './uc03-security-real-record.ts';
 
@@ -15,6 +16,23 @@ const transport = (value: unknown): boolean => value === 'external' || value ===
 export function validateC11PythonPackageFacts(value: unknown, witness: unknown): boolean {
   if (!record(value) || value.schema !== 'uc03-c11-python-package/1' || !record(witness) || !record(witness.binding) || !record(witness.separation)) return false;
   const binding = value.binding;
+  const validTarget = (t: unknown): t is PythonReadinessTarget =>
+    record(t) &&
+    Object.keys(t).sort().join(',') === 'imageId,limits,platform,user' &&
+    digest(t.imageId) &&
+    typeof t.platform === 'string' &&
+    /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/u.test(t.platform) &&
+    typeof t.user === 'string' &&
+    /^[A-Za-z0-9._-]{1,64}(?::[A-Za-z0-9._-]{1,64})?$/u.test(t.user) &&
+    record(t.limits) &&
+    Object.keys(t.limits).sort().join(',') === 'maxCpuCores,maxMemoryBytes,maxPids' &&
+    Number.isSafeInteger(t.limits.maxMemoryBytes) &&
+    Number(t.limits.maxMemoryBytes) > 0 &&
+    Number.isSafeInteger(t.limits.maxPids) &&
+    Number(t.limits.maxPids) > 0 &&
+    typeof t.limits.maxCpuCores === 'number' &&
+    Number.isFinite(t.limits.maxCpuCores) &&
+    t.limits.maxCpuCores > 0;
   const validBinding = (b: unknown): b is Record<string, unknown> =>
     record(b) &&
     Object.keys(b).sort().join(',') === 'commandDigest,imageId,interpreter,observationVersion,package,platform,user' &&
@@ -43,7 +61,16 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
     typeof d.interpreterVersion === 'string' &&
     /^\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(d.interpreterVersion) &&
     (absent ? d.packageVersion === null : version(d.packageVersion));
-  if (!validBinding(binding) || !record(value.separation) || !Array.isArray(value.separation.decisions) || !Array.isArray(witness.separation.tasks)) return false;
+  const target = value.target;
+  if (
+    !validBinding(binding) ||
+    !validTarget(target) ||
+    !same(binding, derivePythonReadinessBinding(target)) ||
+    !record(value.separation) ||
+    !Array.isArray(value.separation.decisions) ||
+    !Array.isArray(witness.separation.tasks)
+  )
+    return false;
   const tasks = witness.separation.tasks;
   const decisions = value.separation.decisions;
   if (tasks.length !== 2 || decisions.length < 2 || decisions.length > 3 || !count(value.separation.observationOperations)) return false;
@@ -78,6 +105,7 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
       !digest(fact.ownerBeforeAdmission) ||
       !digest(fact.ownerAfterAdmission) ||
       fact.providerCalls !== 0 ||
+      fact.observationCleanup !== 0 ||
       fact.cleanup !== 'released' ||
       !same(fact.gaps, [])
     )
@@ -92,13 +120,7 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
       return false;
     if (!Array.isArray(fact.decisions) || fact.decisions.length !== 1 || !record(fact.decisions[0]) || !validBinding(fact.decisions[0].binding)) return false;
     const b = fact.decisions[0].binding;
-    if (
-      b.imageId !== fact.imageId ||
-      !same({ ...b, imageId: binding.imageId, commandDigest: binding.commandDigest }, binding) ||
-      (!missing && !same(b, binding)) ||
-      (missing && b.commandDigest === binding.commandDigest)
-    )
-      return false;
+    if (!same(b, derivePythonReadinessBinding({ ...target, imageId: fact.imageId }))) return false;
     if (!decision(fact.decisions[0], b, fact.taskId, fact.checkId, missing) || fact.decisions[0].observed !== true) return false;
     if (missing) {
       if (

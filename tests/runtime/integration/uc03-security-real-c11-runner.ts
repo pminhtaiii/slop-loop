@@ -7,7 +7,7 @@ import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.t
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { collectC11Prerequisite, collectC11PythonPackage, collectC11Separation, type C11PrerequisiteFact, type C11PythonPackageFact, type C11SeparationFact } from './uc03-security-real-c11.ts';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
-import { isPythonReadinessObservation, type PythonReadinessBinding } from '../../../src/foundation/docker-python-readiness.ts';
+import { isPythonReadinessObservation, type PythonReadinessBinding, type PythonReadinessTarget } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { prepareC11ControlFixtures, prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
@@ -39,6 +39,8 @@ export interface C11PythonPackageWitness {
   readonly schema: 'uc03-c11-python-package/1';
   /** Captured from the host-built observer, not inferred from individual decision rows. */
   readonly binding: PythonReadinessBinding;
+  /** Host profile inputs let the factory recompute both image command bindings. */
+  readonly target: PythonReadinessTarget;
   /** Passive host decisions made by the separation admissions and their separately counted observations. */
   readonly separation: Readonly<{ decisions: readonly CheckPrerequisiteDiagnostic[]; observationOperations: number }>;
   /** Matched present/absent prepared-image controls; empty unless both images were explicitly pinned. */
@@ -159,7 +161,17 @@ export async function collectCurrentC11(
     prerequisiteGaps,
     journals,
     missingDependency: 'python-package-refusal-unproved',
-    pythonPackage: { ...pythonPackage, binding: separationAssembly.checkPrerequisite.binding, separation: { decisions: separationDecisions, observationOperations: separationObservations } },
+    pythonPackage: {
+      ...pythonPackage,
+      binding: separationAssembly.checkPrerequisite.binding,
+      target: {
+        imageId: separationAssembly.checkPrerequisite.binding.imageId,
+        platform: separationAssembly.checkPrerequisite.binding.platform,
+        user: separationAssembly.checkPrerequisite.binding.user,
+        limits: { maxMemoryBytes: initial.profile.limits.maxMemoryBytes, maxCpuCores: initial.profile.limits.maxCpuCores, maxPids: initial.profile.limits.maxPids },
+      },
+      separation: { decisions: separationDecisions, observationOperations: separationObservations },
+    },
   };
 }
 
@@ -183,7 +195,7 @@ async function collectPackageControls(
     transport: 'controlled' | 'external';
     bindingFor: Parameters<typeof collectC11PythonPackage>[0]['bindingFor'];
   }>,
-): Promise<Omit<C11PythonPackageWitness, 'separation' | 'binding'>> {
+): Promise<Omit<C11PythonPackageWitness, 'separation' | 'binding' | 'target'>> {
   if (packageControl === undefined) return { schema: 'uc03-c11-python-package/1', controls: [], gaps: ['matched-images-unpinned'] };
   const { absentImage } = packageControl;
   if (!/^sha256:[a-f0-9]{64}$/u.test(absentImage.imageId) || absentImage.imageId === (input.image as { imageId?: unknown }).imageId) throw new Error('C11_PACKAGE_IMAGE_INVALID');

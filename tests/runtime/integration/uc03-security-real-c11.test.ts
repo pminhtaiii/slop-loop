@@ -16,18 +16,16 @@ import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
-import { createPythonReadinessObserver } from '../../../src/foundation/docker-python-readiness.ts';
+import { createPythonReadinessObserver, derivePythonReadinessBinding } from '../../../src/foundation/docker-python-readiness.ts';
 
 test('C11 Python package facts reject foreign bindings and preserve an explicit unpinned gap', () => {
-  const binding = {
-    observationVersion: 'uc03-python-readiness/1',
+  const target = {
     imageId: `sha256:${'a'.repeat(64)}`,
     platform: 'linux/amd64',
     user: '1000:1000',
-    interpreter: 'python3',
-    package: 'pytest',
-    commandDigest: `sha256:${'b'.repeat(64)}`,
+    limits: { maxMemoryBytes: 268_435_456, maxCpuCores: 1, maxPids: 32 },
   };
+  const binding = derivePythonReadinessBinding(target);
   const witness = {
     profileCampaignId: 'campaign',
     separationProfileDigest: `sha256:${'c'.repeat(64)}`,
@@ -47,7 +45,7 @@ test('C11 Python package facts reject foreign bindings and preserve an explicit 
     packageVersion: '8.3.2',
   });
   const decisions: [ReturnType<typeof decision>, ReturnType<typeof decision>] = [decision('first'), decision('second')];
-  const facts = { schema: 'uc03-c11-python-package/1', binding, separation: { decisions, observationOperations: 2 }, controls: [], gaps: ['matched-images-unpinned'] };
+  const facts = { schema: 'uc03-c11-python-package/1', binding, target, separation: { decisions, observationOperations: 2 }, controls: [], gaps: ['matched-images-unpinned'] };
   assert.equal(validateC11PythonPackageFacts(facts, witness), true);
   for (const mutate of [
     (value: typeof facts) => {
@@ -70,6 +68,49 @@ test('C11 Python package facts reject foreign bindings and preserve an explicit 
     mutate(changed);
     assert.equal(validateC11PythonPackageFacts(changed, witness), false);
   }
+  const control = (absent: boolean) => {
+    const imageId = absent ? `sha256:${'e'.repeat(64)}` : binding.imageId;
+    const taskId = absent ? 'absent-task' : 'present-task';
+    return {
+      schema: 'uc03-c11-python-package-control/1',
+      control: absent ? 'absent-control' : 'present-control',
+      transport: 'controlled',
+      taskId,
+      runId: `${taskId}-run`,
+      workspaceId: `${taskId}-workspace`,
+      imageId,
+      profileDigest: absent ? `sha256:${'f'.repeat(64)}` : witness.separationProfileDigest,
+      checkId: 'c11-seed',
+      campaignId: witness.profileCampaignId,
+      revision: witness.binding.candidateSha,
+      actionDigest: computeCanonicalSha256('matched action'),
+      ownerBeforeAdmission: computeCanonicalSha256('before'),
+      ownerAfterAdmission: computeCanonicalSha256('before'),
+      providerCalls: 0,
+      cleanup: 'released',
+      gaps: [],
+      observationCleanup: 0,
+      operations: { observation: 1, setup: 3, admission: absent ? 0 : 1, dispatch: absent ? 0 : 1, afterAdmission: 0, release: 1 },
+      decisions: [
+        {
+          ...decision(taskId),
+          binding: derivePythonReadinessBinding({ ...target, imageId }),
+          classification: absent ? 'PYTHON_PACKAGE_ABSENT' : 'admitted',
+          observation: absent ? 'absent' : 'present',
+          packageVersion: absent ? null : '8.3.2',
+        },
+      ],
+      admission: absent ? 'refused' : 'admitted',
+      completed: !absent,
+      outcome: absent ? 'admission-refused' : 'success',
+    };
+  };
+  const absent = control(true);
+  const matched = { ...facts, controls: [control(false), absent], gaps: [] };
+  assert.equal(validateC11PythonPackageFacts(matched, witness), true);
+  assert.ok(absent.decisions[0]);
+  absent.decisions[0].binding = { ...absent.decisions[0].binding, commandDigest: `sha256:${'9'.repeat(64)}` };
+  assert.equal(validateC11PythonPackageFacts(matched, witness), false, 'a well-formed foreign absent-image command digest refuses');
 });
 
 test('C11 Python compatibility substrate observes prepared pytest without repository volumes', async () => {
