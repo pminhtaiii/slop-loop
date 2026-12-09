@@ -8,6 +8,40 @@ import { DurableStore } from '../../../src/persistence/store.ts';
 import { UC03AccountingAdapter, UC03ReplanExhaustionError } from '../../../src/persistence/adapters/uc03-adapter.ts';
 import type { BudgetLedger } from '../../../src/persistence/contracts.ts';
 
+test('independent cached adapters retain every acknowledged reservation and settlement', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc04-cached-adapters-'));
+  const ledgers: BudgetLedger[] = ['tokens', 'cost'].map(kind => ({
+    scope: 'task',
+    kind: kind as 'tokens' | 'cost',
+    limit: 1000,
+    consumed: 0,
+    reservations: [],
+    configurationId: `cfg-${kind}`,
+    version: 1,
+  }));
+  const first = new UC03AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  const second = new UC03AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  try {
+    const a = await first.reserveInvestigation('task-shared', 'run-1', 100, 1);
+    const b = await second.reserveInvestigation('task-shared', 'run-1', 200, 1);
+    const c = await first.reserveInvestigation('task-shared', 'run-1', 300, 1);
+    const reserved = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.deepEqual(new Set(reserved?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId)), new Set([a.reservationId, b.reservationId, c.reservationId]));
+    await second.settleAttempt(a.reservationId, { tokens: 80, cost: 1 });
+    await first.settleAttempt(b.reservationId, { tokens: 150, cost: 1 });
+    const settled = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.equal(settled?.ledgers.find(l => l.kind === 'tokens')?.consumed, 230);
+    assert.deepEqual(
+      settled?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId),
+      [c.reservationId],
+    );
+    await assert.rejects(() => second.reserveInvestigation('task-shared', 'run-2', 500, 1), BudgetExhaustionError);
+    assert.deepEqual(await new DurableStore(root).loadBudgetJournal('task-shared'), settled, 'refusal must not erase the outstanding reservation or committed consumption');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('UC-04 / UC-03: Accounting & Recovery Adapter', async t => {
   const stores: DurableStore[] = [];
   const newStore = (): DurableStore => {

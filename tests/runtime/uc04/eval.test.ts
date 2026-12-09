@@ -9,6 +9,9 @@ test('UC-04: Standalone Benchmark & Evaluation Runner', async t => {
     const scriptPath = resolve(process.cwd(), 'scripts/eval/uc04-eval.mjs');
     const { runBenchmark } = (await import(pathToFileURL(scriptPath).href)) as {
       runBenchmark: () => Promise<{
+        evidenceTier: string;
+        processTerminationExercised: boolean;
+        runtimeAcceptance: string;
         metrics: {
           totalScenarios: number;
           successfulRecoveries: number;
@@ -24,6 +27,10 @@ test('UC-04: Standalone Benchmark & Evaluation Runner', async t => {
     };
 
     const report = await runBenchmark();
+
+    assert.equal(report.evidenceTier, 'local-controlled-simulation');
+    assert.equal(report.processTerminationExercised, false);
+    assert.equal(report.runtimeAcceptance, 'not-established');
 
     assert.equal(report.metrics.totalScenarios, 20);
     assert.equal(report.metrics.successfulRecoveries, 20);

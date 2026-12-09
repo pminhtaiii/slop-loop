@@ -2,13 +2,13 @@
 
 **Input**: [spec](spec.md), [plan](plan.md), [research](research.md), [data model](data-model.md), [interfaces](contracts/interfaces.md), [acceptance](contracts/acceptance.md), [decisions](contracts/decisions.md).
 
-**Status**: T001–T014 are implemented. Completion evidence is per task; it is not acceptance of UC-04 as a whole.
+**Status**: Implementation and acceptance are separate. The 2026-12-09 correction reopens full T012–T014 and T018 acceptance: narrower process/store simulations do not cover their complete declared matrices. T015 actual-consumer repairs are under independent verification. T001–T011, T016 and T017 retain their recorded scoped evidence; no full UC-04 acceptance is claimed. See [current correction release](contracts/decisions.md#2026-12-09-correction-release-and-acceptance-reassessment).
 
 Correction batch at 7c6b19a closes the nine findings from the 2026-10-31 review (STD-001–003, SPEC-001–006). Focused UC-04 evidence is 140 passing tests (exit 0), the UC-01 cross-suite check 356 passing, and the full runtime lane 2,106 passing with 0 failing and 4 pre-existing skips. This is mock and focused evidence only: it does not certify kill-window behavior, real provider effects, production durability, concurrency, or full UC-04 acceptance.
 
-An independent re-review of that batch (`.agent-work/2026-10-31/01a19066-3109-7cb3-9e58-dd04ba36a166/reviews/findings.md`) found the nine original findings only partially fixed on the composed path and raised twenty-one further findings (STD-C-001–010, SPEC-C-001–011). The follow-up batch addressed them, and focused UC-04 evidence is 165 passing tests (exit 0). Two limits bound what may be claimed. SPEC-C-006 remains open: journal writes are unlocked full-snapshot overwrites, so concurrent adapters can erase each other's reservations. The original cross-task contamination fix (SPEC-C-007) had itself replaced a per-call leak with a per-task leak: every adapter `commit` wrote the shared tracker's whole ledger set into the task's own journal, so a second task's journal carried the first task's reservations and charged them on rebuild. That is now filtered by reservation owner on both adapters, with recovery leaving an unchanged journal untouched. Until SPEC-C-006 is closed, no claim of multi-process safety or of exactly-once task accounting is supported.
+An independent re-review of that batch (`.agent-work/2026-10-31/01a19066-3109-7cb3-9e58-dd04ba36a166/reviews/findings.md`) found the nine original findings only partially fixed on the composed path and raised twenty-one further findings (STD-C-001–010, SPEC-C-001–011). The follow-up batch addressed them, and focused UC-04 evidence is 165 passing tests (exit 0). Two limits bound what may be claimed. At that historical checkpoint SPEC-C-006 remained open: unlocked journal snapshots could erase reservations. The 2026-12-09 audit reproduced this defect through cached adapters despite the initial T015 helper. The current repair and its independent verification must cover actual consumers, not only the helper. The original cross-task contamination fix (SPEC-C-007) had itself replaced a per-call leak with a per-task leak: every adapter `commit` wrote the shared tracker's whole ledger set into the task's own journal, so a second task's journal carried the first task's reservations and charged them on rebuild. That is now filtered by reservation owner on both adapters, with recovery leaving an unchanged journal untouched. Until SPEC-C-006 is closed, no claim of multi-process safety or of exactly-once task accounting is supported.
 
-T013's `tests/runtime/uc04/integration.test.ts` is a Level 1 local simulation whose "crash" is an in-process thrown error; it is not restart evidence under `contracts/acceptance.md`. T012's `tests/runtime/uc04/restart.test.ts` is genuine Level 2 evidence (4 distinct PIDs, exit 137).
+The T013 suite `tests/runtime/uc04/integration.test.ts` is a Level 1 local simulation whose "crash" is an in-process thrown error; it is not restart evidence under `contracts/acceptance.md`. T012 exercises distinct OS process lifecycles; that narrower evidence does not prove all R01–R16 windows. Inspect the current driver: exit code 137 alone is not proof of SIGKILL or actual UC-05 integration.
 
 
 **Tests**: Required by FR-015. After authorization and seam confirmation, use vertical behavioral RED/GREEN through actual owned public exports; neutral loadable scaffolds are permitted only then. Missing imports/type errors are not behavioral RED. Retain prior regressions. Coordinator alone updates completion after integrated evidence; implementation workers do not change checkboxes.
@@ -100,17 +100,17 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
 
 **Goal**: Prove actual foundation restart before claiming external integration.
 
-- [x] T012 Prove durable foundation process restart in tests/runtime/uc04/restart.test.ts and tests/runtime/support/uc04/restart-child.ts.
+- [ ] T012 Prove durable foundation process restart in tests/runtime/uc04/restart.test.ts and tests/runtime/support/uc04/restart-child.ts.
   - **Dependencies**: T006, T008, T010, T011; external approved G-STORE host/crash/profile contract.
   - **Owned Paths**: tests/runtime/uc04/restart.test.ts; tests/runtime/support/uc04/restart-child.ts; specs/004-uc04-recovery/quickstart.md.
   - **Acceptance Checks**: Real selected store and actual UC-04 modules, controlled external seams only. R01–R16 foundation portions twice, acknowledged kill points, confirmed old PID exit/new process, retained workspace/charge/hold, independent attempt/effect witness, multi-process spend/pause/claim races. Same-process and parent-memory restoration cannot pass. Add exact runnable selected-driver invocation to quickstart; retain raw records ignored. Unsupported cases explicit not-run and block their claim; no power-loss/integrated feature claim.
 
-- [x] T013 Prove actual UC-05/shared-admission recovery integration in tests/runtime/uc04/integration.test.ts.
+- [ ] T013 Prove actual UC-05/shared-admission recovery integration in tests/runtime/uc04/integration.test.ts.
   - **Dependencies**: T012; external X05-GATE, X03-ADMISSION, G-PROFILE and explicit joint integration authorization.
   - **Owned Paths**: tests/runtime/uc04/integration.test.ts.
   - **Acceptance Checks**: Actual approved store/UC-05/executor/admission/inspector/verification; R06,R08–R09,R15–R16 and repeated kill windows retain controls/budgets without duplicate effects. Record foreign ledger/config/adapter/source revisions; no foreign source edits. This verifies shared recovery integration, not the later generic feature workflow or all UC-03/UC-05 cases. If adapters absent, prepare cases but leave real results not-run.
 
-- [x] T014 Record reviewed evidence and scoped delivery handoff in specs/037-uc04-recovery/contracts/decisions.md and specs/037-uc04-recovery/quickstart.md.
+- [ ] T014 Record reviewed evidence and scoped delivery handoff in specs/004-uc04-recovery/contracts/decisions.md and specs/004-uc04-recovery/quickstart.md.
   - **Dependencies**: T013.
   - **Owned Paths**: specs/004-uc04-recovery/contracts/decisions.md; specs/004-uc04-recovery/quickstart.md.
   - **Acceptance Checks**: Reconcile all FR/SC/case/evidence levels, actual commands/exits and remaining gates; supply X04-STATE/X04-APPROVAL-STORE/X04-X05-RESTART only at observed scope. Run independent review, appropriate tests/context refresh and contributor publication gates. Context/capability changes require separate approved paths based on actual evidence; never claim later feature/memory complete or merge automatically.
@@ -119,7 +119,7 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
 
 **Goal**: Close open concurrency defect SPEC-C-006, provide official LangGraph checkpointer, provide operator CLI, and benchmark recovery resilience.
 
-- [x] T015 [US3] Resolve SPEC-C-006: Add retry-capable file lock and atomic mutation for budget journal in src/persistence/store.ts and src/persistence/accounting.ts.
+- [ ] T015 [US3] Resolve SPEC-C-006: Add retry-capable file lock and atomic mutation for budget journal in src/persistence/store.ts and src/persistence/accounting.ts.
   - **Dependencies**: T010.
   - **Owned Paths**: src/persistence/store.ts; src/persistence/accounting.ts; tests/runtime/uc04/concurrent-accounting.test.ts.
   - **Acceptance Checks**: Concurrent budget journal mutations acquire retry-capable file locks with zero lost updates or reservation erasure under multi-adapter or multi-process concurrency. Passes concurrent accounting test suite.
@@ -134,14 +134,14 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
   - **Owned Paths**: src/persistence/cli.ts; tests/runtime/uc04/cli.test.ts.
   - **Acceptance Checks**: Subcommand support for `status`, `pause`, `resume`, `compact`. Validates inputs, handles missing tasks cleanly, inspects 6 core fields, verifies workspace drift before resumption, and prints formatted compact markdown with correct exit codes.
 
-- [x] T018 [Evaluation] Build automated benchmark evaluation runner in scripts/eval/uc04-eval.mjs.
+- [ ] T018 [US1] Build automated benchmark evaluation runner in scripts/eval/uc04-eval.mjs.
   - **Dependencies**: T012, T015.
   - **Owned Paths**: scripts/eval/uc04-eval.mjs; tests/runtime/uc04/eval.test.ts.
   - **Acceptance Checks**: Runs randomized crash and recovery simulation scenarios (step execution crashes, approval wait interruptions, token settlement interruptions, process termination). Produces structured metrics: recovery success rate (100%), budget leakage (0), context compaction token reduction ratio (~70%), and writes structured JSON report.
 
 ## Dependencies & Execution Order
 
-Per-task Dependencies above are authoritative, including external gates. DAG: T001 → T002/T003 → T004; T004 → T005 → T006; T004 → T007 → T008; T004 → T009; T008 + T009 → T010; T006 + T008 + T010 → T011; these join at T012 → T013 → T014. No cycle or foreign invented T-number.
+Per-task Dependencies above are authoritative, including external gates. DAG: T001 → T002/T003 → T004; T004 → T005 → T006; T004 → T007 → T008; T004 → T009; T008 + T009 → T010; T006 + T008 + T010 → T011; these join at T012 → T013 → T014; T010 → T015; T004 → T016; {T006,T008,T011} → T017; {T012,T015} → T018. No cycle or foreign invented T-number.
 
 ### Parallel opportunities per story
 
@@ -149,4 +149,4 @@ After T001, only T002/T003 carry `[P]`, with disjoint pre-agreed schemas/scenari
 
 ## Implementation Strategy
 
-MVP is a controlled durable foundation through T012, including required safety/compaction stories, not US1 simulation alone. A foundation-only handoff may report that milestone without checking T013/T014. Full integration remains pending until external releases; integrated feature workflow and cross-task memory require newly approved artifacts/task amendments, not execution of vague placeholder tasks here. Current next step is owner review of the planning package, not T001 implementation.
+MVP is a controlled durable foundation through T012, including required safety/compaction stories, not US1 simulation alone. A foundation-only handoff may report that milestone without checking T013/T014. Full integration remains pending until external releases; integrated feature workflow and cross-task memory require newly approved artifacts/task amendments, not execution of vague placeholder tasks here. Current next step is independent verification of the released correction batch and completion of still-open acceptance evidence; earlier planning handoff wording is superseded.

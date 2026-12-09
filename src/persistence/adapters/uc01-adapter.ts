@@ -4,6 +4,7 @@ import type { DurableStore } from '../store.ts';
 import type { BudgetLedger, BudgetReservationItem, TaskState } from '../contracts.ts';
 import { UC04_SCHEMA_VERSION } from '../contracts.ts';
 import { captureWorkspaceBaseline } from '../recovery.ts';
+import { getJournalLockId } from '../lock.ts';
 
 export interface UC01Ceiling {
   readonly inputTokens: number;
@@ -82,7 +83,7 @@ export class UC01AccountingAdapter {
   private readonly budgetTracker: BudgetTracker;
   private readonly durableStore?: DurableStore | undefined;
   private readonly repoRoot: string;
-  private readonly restoredTasks = new Set<string>();
+  private readonly persistedTasks = new Set<string>();
   private readonly runIdsByTask = new Map<string, string>();
   private readonly replansByTask = new Map<string, number>();
   private readonly ownersById = new Map<string, string>();
@@ -95,10 +96,9 @@ export class UC01AccountingAdapter {
   }
 
   private async restore(taskId: string): Promise<void> {
-    if (this.restoredTasks.has(taskId)) return;
     const journal = await this.durableStore?.loadBudgetJournal(taskId);
+    if (this.durableStore && !journal && this.persistedTasks.has(taskId)) throw new Error('Acknowledged budget journal is missing');
     this.budgetTracker.restoreTask(taskId, journal?.ledgers);
-    this.restoredTasks.add(taskId);
     if (journal) {
       this.runIdsByTask.set(taskId, journal.runId);
       this.replansByTask.set(taskId, journal.replanCount);
@@ -108,6 +108,10 @@ export class UC01AccountingAdapter {
         }
       }
     }
+  }
+
+  private mutate<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    return this.budgetTracker.withMutation(() => (this.durableStore ? this.durableStore.withLockRetry(getJournalLockId(taskId), operation) : operation()));
   }
 
   private taskOf(reservation: BudgetReservationItem): string | undefined {
@@ -130,6 +134,7 @@ export class UC01AccountingAdapter {
         replanCount: this.replansByTask.get(taskId) ?? 0,
         updatedAt: new Date().toISOString(),
       });
+      this.persistedTasks.add(taskId);
     } catch (err) {
       this.budgetTracker.restoreSnapshot(before);
       throw err;
@@ -138,6 +143,10 @@ export class UC01AccountingAdapter {
 
   /** Reserves token and cost budget for a UC-01 triage operation. */
   async reserve(context: UC01OperationContext, ceiling: UC01Ceiling): Promise<UC01ReserveResult> {
+    return this.mutate(context.taskId, () => this.reserveLocked(context, ceiling));
+  }
+
+  private async reserveLocked(context: UC01OperationContext, ceiling: UC01Ceiling): Promise<UC01ReserveResult> {
     await this.restore(context.taskId);
     const availableTokens = this.budgetTracker.getAvailable('task', 'tokens');
     if (availableTokens < ceiling.totalTokens) {
@@ -187,7 +196,14 @@ export class UC01AccountingAdapter {
 
   /** Settles actual token and cost usage against a reserved ceiling. */
   async settle(context: UC01OperationContext, reservationRef: string, observed: UC01Usage): Promise<UC01SettleResult> {
+    return this.mutate(context.taskId, () => this.settleLocked(context, reservationRef, observed));
+  }
+
+  private async settleLocked(context: UC01OperationContext, reservationRef: string, observed: UC01Usage): Promise<UC01SettleResult> {
     await this.restore(context.taskId);
+    if (!this.ownedLedgers(context.taskId).some(l => l.reservations.some(r => r.reservationId === reservationRef || r.keyedId === reservationRef))) {
+      throw new Error('Reservation does not belong to the requested task');
+    }
     const before = this.budgetTracker.snapshot();
     if (observed.state === 'uncertain') {
       for (const ledger of before.ledgers) {
@@ -219,6 +235,10 @@ export class UC01AccountingAdapter {
 
   /** Reconciles unconfirmed call reservations without duplicate spend. */
   async reconcileAfterInterrupt(taskId: string, runId: string): Promise<UC01ReconciliationSummary> {
+    return this.mutate(taskId, () => this.reconcileAfterInterruptLocked(taskId, runId));
+  }
+
+  private async reconcileAfterInterruptLocked(taskId: string, runId: string): Promise<UC01ReconciliationSummary> {
     await this.restore(taskId);
     const before = this.budgetTracker.snapshot();
     let uncertainCount = 0;
@@ -243,6 +263,10 @@ export class UC01AccountingAdapter {
 
   /** Persists task checkpoint with step progress and budget state. */
   async saveCheckpoint(taskId: string, stepName: 'intake' | 'clarify' | 'assess' | 'recommend', stepData?: unknown): Promise<void> {
+    return this.mutate(taskId, () => this.saveCheckpointLocked(taskId, stepName, stepData));
+  }
+
+  private async saveCheckpointLocked(taskId: string, stepName: 'intake' | 'clarify' | 'assess' | 'recommend', stepData?: unknown): Promise<void> {
     if (!this.durableStore) return;
 
     await this.restore(taskId);

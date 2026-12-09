@@ -33,14 +33,14 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       btn: "Preview Query"
     },
     review: {
-      title: "Review Code & Pull Requests",
-      sub: "Reviews your git diff or pasted patch against repository standards and saves a checkpoint.",
-      placeholder: "Optional review focus/criteria, or paste a unified diff (diff --git ... / --- a/...)",
-      btn: "Review Changes"
+      title: "Review a Verified Repair",
+      sub: "Reviews run after verification in the repair workflow. This workspace can inspect saved reviews; direct review is unavailable.",
+      placeholder: "Start a repair workflow to request an admitted review.",
+      btn: "Check Review Availability"
     },
     recovery: {
-      title: "Saved Sessions & Recovery",
-      sub: "Inspect saved checkpoints and restore previous review results without re-running the model.",
+      title: "Local Tasks & Saved Reviews",
+      sub: "Inspect this workspace's local tasks and saved review observations. These controls do not pause or resume console experiments.",
       placeholder: "",
       btn: "Refresh"
     }

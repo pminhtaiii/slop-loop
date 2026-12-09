@@ -58,6 +58,6 @@ export async function tryHandleWorkspaceUc04TaskApi(req: IncomingMessage, res: S
     return true;
   }
 
-  sendJson(res, 200, { ok: true, result: { taskId, action, output: cliRes.output } });
+  sendJson(res, 200, { ok: true, result: { taskId, action, output: cliRes.output, controlScope: 'workspace-local' } });
   return true;
 }

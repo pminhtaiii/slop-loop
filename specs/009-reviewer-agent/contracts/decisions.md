@@ -95,3 +95,13 @@ UC-05's 2026-11-12 audit finds service/store receipt and initial repository/work
 ## Local-only handoff
 
 Managed session: `.agent-work/2026-11-12/uc06-reviewer-planning/`. Retain planning evidence and active coordinator entry; no published contributor completion claim under no-push scope. Preserve other sessions/worktrees.
+
+## 2026-12-09 correction release and acceptance reassessment
+
+The user authorized repairs to UC-06 Phases 4–7, UC-04 and UI with tests, ledger/context refresh and paired draft publication, no merge. The 2026-11-26 Phase 6 release remains valid; its recorded completion claims below are historical and are superseded for acceptance by this reassessment.
+
+T011 uses controlled owner/admission fixtures even with a live transport; it is optional smoke evidence only and must require COMPLETED delivery. Full actual-owner/profile/route/security acceptance remains unchecked. T013 has genuine SIGKILL and fresh-process evidence-store recovery but no joined durable owner reservation/dispatch/settlement and cumulative holds; it remains unchecked. Observation provenance is controlled, and disk discovery must succeed before idempotent re-persist.
+
+The user explicitly confirmed on 2026-12-09 that no independent Q01–Q12 label/rubric approval or pinned/approved profile is available. **T012 is controlled grader calibration only, real quality not-run. G-QUALITY remains open and T012 unchecked.** Preserve frozen labels/oracles; a credential, scripted perfect score or catalog-length assertion supplies no independent quality evidence.
+
+UI security repairs are authorized at its existing HTTP seams. Standalone UI cannot synthesize UC-06 owner authority/reservations or bypass the admitted reviewer/graph; absent a compatible admitted route it must refuse before provider dispatch. Local/proxy API calls require trusted loopback Host/port and operator token; any supplied Origin must exactly match the UI origin. Authenticated CLI clients may omit Origin. Default local UI task storage is not synchronized console control; do not present local pause as console approval control. This correction adds no competing ledger/reviewer or automatic cross-owner state merge.

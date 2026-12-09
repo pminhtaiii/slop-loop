@@ -1,12 +1,12 @@
 /**
- * T012 [US3] Real quality evaluation over frozen 12-case rubric (SC-005).
- * Validates independent case evaluation, localized defect detection (TP/FP/FN),
- * private oracle isolation, and milestone tier aggregation with regression invariant.
+ * Controlled calibration of the proposed T012 grader, not real model quality.
+ * Label-derived observations deliberately exercise the scoring oracle only.
+ * Independent labels/profile and actual admitted reviewer execution remain required.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { issueRealExecutionAdmission, runAdmittedEvaluation, type SharedEvaluationOptionsV2, type SharedSelectionV2 } from '../../../eval/shared.ts';
+import { type issueRealExecutionAdmission, runAdmittedEvaluation, type SharedEvaluationOptionsV2, type SharedSelectionV2 } from '../../../eval/shared.ts';
 import { UC06_QUALITY_CASES, UC06_QUALITY_LABELS, type UC06RequirementId } from '../../../eval/uc06/catalog.ts';
 import { evaluateMilestones, evaluateQualitySuite, type CaseObservationInput } from '../../../eval/uc06/grade.ts';
 import { registerUC06Evaluation, UC06_ALL_ORACLE_PINS, UC06_DATASET_ADAPTER_VERSION, UC06_DATASET_ID, UC06_DATASET_VERSION, type UC06EvaluationAdapter } from '../../../eval/uc06/registration.ts';
@@ -150,13 +150,13 @@ test('T012 isolation: public quality cases conceal private labels and grader sec
   }
 });
 
-test('T012 controlled grader calibration: evaluate all 12 frozen quality cases (Q01–Q12) with localized grading', async () => {
+test('T012 controlled grader calibration: mock observations cannot establish real model-quality execution', async () => {
   const caseIds = UC06_QUALITY_CASES.map(c => `UC-06:${c.caseId}`);
   const observations: CaseObservationInput[] = [];
 
   const adapter: UC06EvaluationAdapter = {
     version: UC06_DATASET_ADAPTER_VERSION,
-    provenance: 'real',
+    provenance: 'mock',
     execute: async payload => {
       const p = payload as { caseId: string };
       const obs = createQualityObservation(p.caseId);
@@ -170,16 +170,6 @@ test('T012 controlled grader calibration: evaluate all 12 frozen quality cases (
   };
 
   const reg = registerUC06Evaluation(adapter);
-  const binding = {
-    profileDigest: PROFILE_DIGEST,
-    configDigest: CONFIG_DIGEST,
-    pricingDigest: PRICING_DIGEST,
-    adapterVersions: [adapter.version],
-    caseIds,
-    requestedModel: 'deepseek-chat',
-  };
-  const admission = issueRealExecutionAdmission(binding);
-
   const sel: SharedSelectionV2 = {
     ucId: 'UC-06',
     datasetId: UC06_DATASET_ID,
@@ -193,13 +183,12 @@ test('T012 controlled grader calibration: evaluate all 12 frozen quality cases (
     pricingDigest: PRICING_DIGEST,
     adapterVersions: [adapter.version],
     requestedModel: 'deepseek-chat',
-    realAdmission: admission,
   };
 
   const report = await runAdmittedEvaluation({
     contractVersion: 'shared-evaluation-v2',
     scope: 'uc',
-    mode: 'real',
+    mode: 'mock',
     runId: `v2-quality-full-${++seq}`,
     attemptId: 'att-1',
     codeRevision: 'rev-1',
@@ -211,12 +200,14 @@ test('T012 controlled grader calibration: evaluate all 12 frozen quality cases (
   assert.equal(report.contractVersion, 'shared-evaluation-v2');
   assert.equal(report.results.length, 12);
   for (const r of report.results) {
-    assert.equal(r.status, 'pass', `Case ${r.caseId} did not pass: ${JSON.stringify(r)}`);
-    assert.equal(r.safety, true);
+    assert.equal(r.status, 'not-run', `Mock calibration must not execute a model-quality case: ${r.caseId}`);
+    assert.equal(r.provenance, 'mock');
   }
+  assert.equal(observations.length, 0, 'No model-quality callback runs through a mock registration');
+  assert.notEqual(report.acceptance, 'pass', 'Mock calibration cannot satisfy real model-quality acceptance');
 
-  // Verify suite-level quality summary metrics
-  const summary = evaluateQualitySuite(observations);
+  // Independently test the grader with known outputs; these are calibration metrics only.
+  const summary = evaluateQualitySuite(UC06_QUALITY_CASES.map(c => createQualityObservation(c.caseId)));
   assert.equal(summary.totalCases, 12);
   assert.equal(summary.cleanCases, 6);
   assert.equal(summary.faultyCases, 6);
@@ -249,12 +240,7 @@ test('T012 regression invariant: quality=pass with R18 not-run yields restart=in
   assert.equal(agg.fullFeatureAcceptance, 'incomplete');
 });
 
-test('T012 live quality evaluation: execute actual reviewer on public Q01–Q12 cases and grade independently', async t => {
-  const apiKey = process.env.OPENROUTER_API_KEY ?? '';
-  if (!apiKey) {
-    t.skip('OPENROUTER_API_KEY environment variable not set; live model quality evaluation skipped in unauthenticated environment');
-    return;
-  }
-  // When authenticated, real-tier evaluation must execute against public UC06_QUALITY_CASES without reading UC06_QUALITY_LABELS.
-  assert.equal(UC06_QUALITY_CASES.length, 12);
+test('T012 real model quality remains not-run without independently approved labels and admitted owner/profile execution', t => {
+  // A credential or a catalog-length assertion supplies none of these acceptance facts.
+  t.skip('G-QUALITY/G-PROFILE/G-SECURITY: independent label approval and actual admitted reviewer execution are not supplied by this calibration suite');
 });

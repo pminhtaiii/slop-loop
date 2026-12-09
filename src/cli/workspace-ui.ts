@@ -4,7 +4,6 @@
  * to an existing console-server (`--target`) or an embedded one (`--host`).
  */
 
-import { randomBytes } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { resolve } from 'node:path';
@@ -12,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
-import { questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
+import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
+import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
 
 export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
@@ -106,8 +106,10 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
   if (headers['origin'] !== undefined) {
     headers['origin'] = target.origin;
   }
-  if (proxyToken && !headers['x-operator-token']) {
+  if (proxyToken) {
     headers['x-operator-token'] = proxyToken;
+  } else {
+    delete headers['x-operator-token'];
   }
 
   const upstream = requester(
@@ -127,9 +129,10 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
     },
   );
 
-  upstream.on('error', err => {
+  upstream.setTimeout(30_000, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
+  upstream.on('error', () => {
     if (uc02Errors) sendUc02Error(res, 502, 'UPSTREAM_UNREACHABLE');
-    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', err.message);
+    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', 'The configured console could not complete the request.');
   });
 
   req.pipe(upstream);
@@ -154,13 +157,13 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   let targetUrl = options.targetUrl;
   let closeEmbedded: (() => Promise<void>) | undefined;
-  let proxyToken = options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN'];
+  const proxyToken = requireWorkspaceOperatorToken(options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN']);
 
   if (options.hostPath !== undefined) {
-    if (!proxyToken) {
-      proxyToken = randomBytes(24).toString('hex');
-      process.env['UC03_CONSOLE_OPERATOR_TOKEN'] = proxyToken;
-    } else if (!process.env['UC03_CONSOLE_OPERATOR_TOKEN']) {
+    if (process.env['UC03_CONSOLE_OPERATOR_TOKEN'] && process.env['UC03_CONSOLE_OPERATOR_TOKEN'] !== proxyToken) {
+      throw new Error('EMBEDDED_OPERATOR_TOKEN_MISMATCH');
+    }
+    if (!process.env['UC03_CONSOLE_OPERATOR_TOKEN']) {
       process.env['UC03_CONSOLE_OPERATOR_TOKEN'] = proxyToken;
     }
     const cliResult = await runEvaluateCli(['serve', '--host', options.hostPath]);
@@ -189,6 +192,30 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
+    const address = server.address();
+    const port = address && typeof address === 'object' ? address.port : 0;
+    const isUc02 = urlPath === '/api/uc02' || urlPath.startsWith('/api/uc02/');
+    const headerRefusal = questionHeaderRefusal(req, port);
+    if (headerRefusal) {
+      if (isUc02) sendUc02Error(res, headerRefusal.status, headerRefusal.code);
+      else sendJsonError(res, headerRefusal.status, headerRefusal.code, 'Request headers do not match the bound workspace server.');
+      return;
+    }
+    if (isUc02) {
+      const refusal = questionProxyRefusal(req, port);
+      if (refusal) {
+        sendUc02Error(res, refusal.status, refusal.code);
+        return;
+      }
+    }
+    if (urlPath.startsWith('/api/') || urlPath === '/classic') {
+      const refusal = urlPath === '/classic' ? workspaceOriginRefusal(req) : workspaceApiRefusal(req, proxyToken);
+      if (refusal) {
+        if (isUc02) sendUc02Error(res, refusal.status, refusal.code);
+        else sendJsonError(res, refusal.status, refusal.code, 'Workspace request admission refused.');
+        return;
+      }
+    }
 
     if ((method === 'GET' || method === 'HEAD') && (urlPath === '/' || urlPath === '/index.html')) {
       sendWorkspacePage(req, res);
@@ -196,52 +223,32 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
 
     if (urlPath.startsWith('/api/uc06/') || urlPath.startsWith('/api/uc04/')) {
-      const hostHeader = req.headers.host ?? '';
-      const originHeader = req.headers.origin;
-      if (originHeader !== undefined && originHeader !== `http://${hostHeader}`) {
-        sendJsonError(res, 403, 'FORBIDDEN_ORIGIN', 'Cross-origin requests are not permitted.');
-        return;
-      }
-      if (method === 'POST') {
-        const ctype = (req.headers['content-type'] ?? '').toLowerCase();
-        if (!ctype.startsWith('application/json')) {
-          sendJsonError(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.');
-          return;
-        }
-      }
       void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
         .then(handled => {
           if (!handled) {
             sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
           }
         })
-        .catch(err => {
-          const msg = err instanceof Error ? err.message : String(err);
-          sendJsonError(res, 500, 'INTERNAL_ERROR', msg);
+        .catch(() => {
+          sendJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
         });
       return;
     }
 
     if (urlPath === '/classic') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Classic document navigation accepts GET or HEAD.');
+        return;
+      }
       if (resolvedTarget === 'standalone') {
         sendJsonError(res, 404, 'CLASSIC_UNAVAILABLE', 'Classic console requires --target or --host.');
         return;
       }
-      proxyRequest(resolvedTarget, req, res, '/', proxyToken);
+      proxyRequest(resolvedTarget, req, res, '/');
       return;
     }
 
     if (urlPath.startsWith('/api/')) {
-      const normalizedPath = URL.parse(urlPath, 'http://127.0.0.1')?.pathname;
-      const isUc02 = normalizedPath === '/api/uc02' || Boolean(normalizedPath?.startsWith('/api/uc02/'));
-      if (isUc02) {
-        const address = server.address();
-        const refusal = questionProxyRefusal(req, address && typeof address === 'object' ? address.port : 0);
-        if (refusal) {
-          sendUc02Error(res, refusal.status, refusal.code);
-          return;
-        }
-      }
       if (resolvedTarget === 'standalone') {
         if (isUc02) sendUc02Error(res, 503, 'UPSTREAM_UNCONFIGURED');
         else sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');

@@ -10,6 +10,45 @@ import { UC01AccountingAdapter } from '../../../src/persistence/adapters/uc01-ad
 import { captureWorkspaceBaseline, reconcileAndResume } from '../../../src/persistence/recovery.ts';
 import type { BudgetLedger } from '../../../src/persistence/contracts.ts';
 
+test('UC01 adapters refresh shared reservations before later reserve and settlement', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc01-cached-adapters-'));
+  const ledgers: BudgetLedger[] = ['tokens', 'cost'].map(kind => ({
+    scope: 'task',
+    kind: kind as 'tokens' | 'cost',
+    limit: 1000,
+    consumed: 0,
+    reservations: [],
+    configurationId: `cfg-${kind}`,
+    version: 1,
+  }));
+  const first = new UC01AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  const second = new UC01AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  const context = (requestId: string) => ({ taskId: 'task-shared', runId: 'run-1', requestId, accountingRef: 'acct-shared' });
+  const ceiling = (totalTokens: number) => ({ inputTokens: totalTokens, outputTokens: 0, totalTokens, costUnits: 1, pricingId: 'price-1' });
+  try {
+    assert.equal((await first.reserve(context('req-a'), ceiling(100))).ok, true);
+    assert.equal((await second.reserve(context('req-b'), ceiling(200))).ok, true);
+    assert.equal((await first.reserve(context('req-c'), ceiling(300))).ok, true);
+    const reserved = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.deepEqual(
+      reserved?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId),
+      ['req-a', 'req-b', 'req-c'],
+    );
+    await second.settle(context('req-a'), 'req-a', { inputTokens: 80, outputTokens: 0, totalTokens: 80, costUnits: 1, state: 'settled', reservationRef: 'req-a' });
+    await first.settle(context('req-b'), 'req-b', { inputTokens: 150, outputTokens: 0, totalTokens: 150, costUnits: 1, state: 'settled', reservationRef: 'req-b' });
+    const settled = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.equal(settled?.ledgers.find(l => l.kind === 'tokens')?.consumed, 230);
+    assert.deepEqual(
+      settled?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId),
+      ['req-c'],
+    );
+    assert.equal((await second.reserve(context('req-denied'), ceiling(500))).ok, false);
+    assert.deepEqual(await new DurableStore(root).loadBudgetJournal('task-shared'), settled);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('UC-04 / UC-01: Accounting & Recovery Adapter', async t => {
   const stores: DurableStore[] = [];
   const repos: string[] = [];

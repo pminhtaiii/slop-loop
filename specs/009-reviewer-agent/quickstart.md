@@ -1,10 +1,10 @@
-# Quickstart: UC-06 Planning and Future Verification
+# Quickstart: UC-06 Verification
 
-Current state: documentation only. Commands below distinguish current planning checks from future implementation tests. Missing future files are not behavioral RED. Do not run provider/container/real-quality/restart commands until their exact task/tier is released.
+Current state: T001–T010 retain controlled acceptance. Phase 6 T011–T013 was released on 2026-11-26, but its full acceptance is reopened by the [2026-12-09 reassessment](contracts/decisions.md#2026-12-09-correction-release-and-acceptance-reassessment). The user confirms no independently approved Q01–Q12 labels/rubric or approved pinned profile: T012 is controlled grader calibration only, real quality not-run; G-QUALITY stays open.
 
 ## Current planning checks
 
-T002 follow-up: pure types/validators now exist in src/contracts/review.ts and src/uc06/validation.ts. Source and freshly emitted uc06-review tests pass 8/8 each; reviewer regressions pass 25/25 with typecheck/build/scoped lint/format. Independent merger/reviews stopped at usage limits, so T002 remains unchecked. See [current evidence](checklists/t002-verification.md). The original planning observations below remain historical; no future graph/safety/grade suite is claimed implemented by T002.
+Historical T002 follow-up (superseded by the current accepted T002 ledger evidence): pure types/validators now exist in src/contracts/review.ts and src/uc06/validation.ts. Source and freshly emitted uc06-review tests pass 8/8 each; reviewer regressions pass 25/25 with typecheck/build/scoped lint/format. Independent merger/reviews stopped at usage limits, so T002 remains unchecked. See [current evidence](checklists/t002-verification.md). The original planning observations below remain historical; no future graph/safety/grade suite is claimed implemented by T002.
 
 From C:/SE373:
 
@@ -15,7 +15,7 @@ node scripts/ci/check-context.mjs
 git diff --check
 ```
 
-Expected validation clean; status still says awaiting-independent-reviews/readyForImplementation:false because helper certifies only automated checks. Both actual reviewer lanes and file snapshot are separately retained in checklists/planning-validation.md. Authorization remains planning-only even with a planning-quality pass.
+Expected validation clean; status still says awaiting-independent-reviews/readyForImplementation:false because helper certifies only automated checks. Both actual reviewer lanes and file snapshot are separately retained in checklists/planning-validation.md. Automated planning quality alone supplies no authorization; current releases are recorded in decisions.md.
 
 Baseline inspection already ran source reviewer/accounting/path regressions: 25 passed/0 failed/exit 0, controlled doubles only. It does not verify UC-06, real model quality, integrated target execution or restart.
 
@@ -37,7 +37,7 @@ Also run matching emitted counterparts of those four predecessor suites and affe
 
 Expected journeys: current clean response accepted with exact evidence; faulty response produces located supported findings; missing verification/stale context forbids dispatch; post-dispatch drift keeps charges but withholds acceptance; malformed/forbidden output invalidates whole result; hostile input has no tool capability; findings lead through repair/new verification/new review, or stop incomplete with no remaining authority. Examine owner state/journals as well as returned outcomes.
 
-## Real milestones: not runnable under current authorization
+## Real milestones: released, acceptance prerequisites still required
 
 Before T011 require G-DELIVERY/G-ROUTE/G-PROFILE/G-SECURITY and explicit release; record exact owner/public APIs, candidate/profile/image/model/prompt/pricing and current approval authority. A source adapter or “real” label alone is insufficient. Target repository checks remain under original containment/approval proofs.
 
@@ -51,7 +51,7 @@ Future test entry points are tests/runtime/integration/uc06-review-real.test.ts,
 
 ## Handoff
 
-Phase 1–6 (T001–T013) are implemented and merged on `development` (`6b1bbf09` / PR #274 for UC-04 `DurableReviewEvidenceStore`; `5d652b83` / PR #273 for UC-06 Phase 6).
+Historical implementation landed through `6b1bbf09` / PR #274 and `5d652b83` / PR #273. These commits do not establish full T011–T013 acceptance. Controlled grader calibration and evidence-store subprocess recovery are narrower than actual-owner/model-quality/journal acceptance; tasks.md retains the reopened criteria.
 
 Run UC-04 and UC-06 Phase 6 acceptance tests:
 
@@ -60,4 +60,4 @@ node --test tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/integ
 node scripts/ci/check-context.mjs
 ```
 
-Set `OPENROUTER_API_KEY` before running to exercise live OpenRouter dispatch in `uc06-review-real.test.ts` and `uc06-review-quality.test.ts`; when unset, live-network tests skip cleanly. Phase 7 (`T014`) completes the context refresh through `node scripts/agents/update-context.mjs --apply`.
+The ordinary suites perform no provider call from a credential alone. Optional live-transport smoke additionally requires explicit `UC06_RUN_CONTROLLED_LIVE_SMOKE=1`; it still uses controlled owners and requires COMPLETED delivery, so it cannot close actual-owner T011 gates. T012 has no approved real-quality execution and is explicitly not-run. Its mock registration cannot execute model-quality cases; label-derived scoring calibrates only the grader. The restart suite labels observations controlled and requires disk discovery before idempotent re-persist; joined durable accounting/holds remain unverified. Phase 7 T014 records scoped context refresh without closing these gates.

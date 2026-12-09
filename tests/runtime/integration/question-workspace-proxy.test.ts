@@ -23,6 +23,7 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
       [{ Origin: 'https://untrusted.invalid', 'Content-Type': 'application/json' }, 403, 'FORBIDDEN_ORIGIN'],
       [{ Origin: proxy.url, 'Content-Type': 'text/plain' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
       [{ Origin: proxy.url, 'Content-Type': 'application/json-invalid' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+      [{ Origin: proxy.url, 'Content-Type': 'application/json' }, 401, 'OPERATOR_TOKEN_REQUIRED'],
     ];
     for (const [headers, expectedStatus, expectedCode] of cases) {
       const response = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers, body: '{}' });
@@ -57,7 +58,11 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
     assert.equal(hostProbe.body.ok, false);
     assert.equal(hostProbe.body.error, 'FORBIDDEN_HOST');
     assert.equal(effects, 0);
-    const allowed = await fetch(proxy.url + '/api/uc02/sessions', { method: 'POST', headers: { Origin: proxy.url, 'Content-Type': 'application/json' }, body: '{}' });
+    const allowed = await fetch(proxy.url + '/api/uc02/sessions', {
+      method: 'POST',
+      headers: { Origin: proxy.url, 'Content-Type': 'application/json', 'x-operator-token': 'controlled-proxy-token' },
+      body: '{}',
+    });
     assert.equal(allowed.status, 202);
     assert.deepEqual(await allowed.json(), { origin: target });
     assert.equal(effects, 1);
