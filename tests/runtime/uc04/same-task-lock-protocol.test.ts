@@ -207,6 +207,7 @@ if (childMode) {
         else assert.deepEqual(reply.result, { outcome: 'denied', reason: 'transaction-unavailable' });
         assert.deepEqual(readFileSync(lockPath), liveBytes, 'contender cannot unlink or replace the live owner');
         assert.deepEqual(durableBytes(root), before, 'blocked public calls add no durable effects');
+        assert.ok(release);
         release();
         await held;
         await stop(child);
