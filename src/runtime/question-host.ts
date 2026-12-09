@@ -26,6 +26,7 @@ import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../questions/embeddin
 import type { QuestionSessionRunRequest } from '../questions/session-types.ts';
 import type { QuestionInvestigationRun } from '../questions/graph-types.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
+import { assertValidQuestionHostProvider } from './question-host-provider.ts';
 
 export interface QuestionHostOptions {
   readonly sourceRegistry: QuestionSourceRegistry;
@@ -60,29 +61,12 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     !Array.isArray(options.targetRoots) ||
     !options.targetRoots.length ||
     options.targetRoots.some(path => !isAbsolute(path)) ||
-    !provider ||
-    typeof provider.counter?.countRequest !== 'function' ||
-    typeof provider.transport?.send !== 'function' ||
-    provider.transport.enforcesOutputTokenCap !== true ||
-    provider.transport.kind !== options.tier ||
-    (options.tier === 'host' && provider.counter.kind === 'controlled') ||
     (options.onCleanupFailure !== undefined && typeof options.onCleanupFailure !== 'function')
   )
     throw new TypeError('QUESTION_HOST_CONFIG_INVALID');
   const refreshProfile = refresh.value;
-  const pricingCheck = createQuestionBudgetLedger(refreshProfile, { pricing: provider.pricing });
-  const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(value);
+  assertValidQuestionHostProvider(provider, options.tier, refreshProfile);
   const artifactId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}$/u.test(value);
-  if (
-    !pricingCheck.ok ||
-    !id(provider.providerId) ||
-    !id(provider.modelId) ||
-    !['controlled', 'host'].includes(provider.transport.kind) ||
-    !['controlled', 'exact-provider', 'certified-upper-bound'].includes(provider.counter.kind) ||
-    (provider.counter.kind !== 'controlled' && (provider.counter.providerId !== provider.providerId || provider.counter.modelId !== provider.modelId)) ||
-    (provider.counter.kind === 'certified-upper-bound' && !id(provider.counter.certificationId))
-  )
-    throw new TypeError('QUESTION_HOST_PROVIDER_INVALID');
   const tier = options.tier;
   const indexRoot = await realpath(options.indexRoot),
     targetRoots = await Promise.all(options.targetRoots.map(path => realpath(path)));
@@ -172,7 +156,13 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       modelId: model.modelId,
       providerConfigDigest: provider.configurationDigest,
       pricing,
-      counter: { kind: provider.counter.kind, providerId: provider.counter.providerId ?? null, modelId: provider.counter.modelId ?? null, certificationId: provider.counter.certificationId ?? null },
+      counter: {
+        kind: provider.counter.kind,
+        providerId: provider.counter.providerId ?? null,
+        modelId: provider.counter.modelId ?? null,
+        certificationId: provider.counter.certificationId ?? null,
+        hasExactCounter: typeof provider.counter.countRequestExact === 'function',
+      },
       embedding: admittedEmbedding.profile,
       reranker: admittedReranker.profile,
       passageFormat: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,

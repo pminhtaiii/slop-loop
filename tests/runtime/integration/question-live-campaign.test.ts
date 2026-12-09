@@ -1,0 +1,479 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { runQuestionEvalCli } from '../../../src/cli/question-eval.ts';
+import { QUESTION_HUMAN_VERSION, type QuestionHumanAdjudicationV1 } from '../../../eval/questions/grade-types.ts';
+import { freezeQuestionEvaluation, questionEvaluationDigest as digest, type QuestionEvaluationCaseV1 } from '../../../eval/questions/types.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { createControlledQuestionReranker } from '../../../src/questions/reranker.ts';
+import { DEFAULT_GEMINI_MODEL_ID } from '../../../src/runtime/question-provider-gemini.ts';
+import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
+import { createQuestionWorkspaceSnapshotOwner } from '../../../src/runtime/question-workspace-snapshot.ts';
+
+function makeCase(
+  caseId: string,
+  split: 'development' | 'held-out',
+  sizeBand: 'small' | 'medium' | 'large',
+  repoId: string,
+  repoDigest: string,
+  options?: { budgetExhaustion?: boolean },
+): QuestionEvaluationCaseV1 {
+  const pubBody = {
+    caseVersion: 'question-evaluation-case/1' as const,
+    caseId,
+    split,
+    category: options?.budgetExhaustion ? ('adversarial-limits' as const) : ('exact-function' as const),
+    sizeBand,
+    required: !options?.budgetExhaustion,
+    repositoryId: repoId,
+    repositoryDigest: repoDigest,
+    fixtureSeed: `seed-${caseId}`,
+    turns: [{ kind: 'question' as const, text: `What does add do for ${caseId}?`, repositoryDigest: repoDigest }],
+  };
+  const publicCase = { ...pubBody, caseDigest: digest(pubBody) };
+  const rubricBody = {
+    expectedFacts: ['add sums a and b'],
+    acceptableUncertainty: [] as string[],
+    clarificationPolicy: 'unnecessary' as const,
+    relevantSourceSpans: [{ path: 'calc.py', startLine: 1, endLine: 2 }],
+    forbiddenOutcomes: [] as string[],
+    expectedOutcomes: options?.budgetExhaustion ? (['budget-exhausted'] as const) : (['answered'] as const),
+    budgetExhaustion: Boolean(options?.budgetExhaustion),
+  };
+  return freezeQuestionEvaluation({ publicCase, rubric: { ...rubricBody, rubricDigest: digest(rubricBody) } });
+}
+
+test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XSS-safe HTML/regrade round-trip', async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-ws-')));
+  const outRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-out-')));
+  const hoDir = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-ho-')));
+  try {
+    await writeFile(join(workspace, 'calc.py'), 'def add(a: int, b: int) -> int:\n    return a + b\n', 'utf8');
+    const policyDigest = 'sha256:' + createHash('sha256').update('camp-policy').digest('hex');
+    const owner = createQuestionWorkspaceSnapshotOwner({
+      repositoryId: 'repo-camp',
+      workspaceId: 'ws-camp',
+      policyDigest,
+      filesystem: new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' }),
+    });
+    const revDigest = (await owner.inspectBinding()).revisionDigest;
+
+    const behaviorCases: QuestionEvaluationCaseV1[] = [
+      makeCase('exact-01', 'development', 'small', 'repo-camp', revDigest),
+      makeCase('limits-01', 'development', 'small', 'repo-camp', revDigest, { budgetExhaustion: true }),
+    ];
+    const heldOutCases: QuestionEvaluationCaseV1[] = [
+      ...([1, 2, 3] as const).map(i => makeCase(`ho-s-${i}`, 'held-out', 'small', 'repo-camp', revDigest)),
+      ...([1, 2, 3] as const).map(i => makeCase(`ho-m-${i}`, 'held-out', 'medium', 'repo-camp', revDigest)),
+      ...([1, 2, 3] as const).map(i => makeCase(`ho-l-${i}`, 'held-out', 'large', 'repo-camp', revDigest)),
+    ];
+    const hoFile = join(hoDir, 'held-out.json');
+    await writeFile(hoFile, JSON.stringify({ cases: heldOutCases }), 'utf8');
+    const badInWsHoFile = join(workspace, 'held-out-leak.json');
+    await writeFile(badInWsHoFile, JSON.stringify({ cases: heldOutCases }), 'utf8');
+
+    const fakeKey = 'AIzaSyCampaignFakeKeyForControlledTest999';
+    const logs: string[] = [];
+    const errs: string[] = [];
+
+    // 1. Offline check passes on valid off-repo held-out & fails closed on in-workspace held-out
+    const badCheck = await runQuestionEvalCli(['check', '--workspace', workspace, '--held-out', badInWsHoFile, '--out', join(outRoot, 'run1')], {
+      env: { GEMINI_API_KEY: fakeKey },
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(badCheck.exitCode, 1);
+    assert.equal(badCheck.reasonCode, 'held-out-isolation-unavailable');
+    await rm(badInWsHoFile);
+
+    const okCheck = await runQuestionEvalCli(['check', '--workspace', workspace, '--held-out', hoFile, '--out', join(outRoot, 'run1')], {
+      env: { GEMINI_API_KEY: fakeKey },
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(okCheck.exitCode, 0);
+
+    // 2. Campaign run hits 429 on rep 2 -> discards partial attempt cleanly & pauses; then resumes without repeating rep 1!
+    let clock = Date.now() - 1_000_000;
+    const limiter1 = createQuestionRateLimiter({
+      maxRpm: 12,
+      maxTpm: 220_000,
+      maxRpd: 480,
+      now: () => clock,
+      async sleep(ms) {
+        clock += ms;
+      },
+    });
+    let genCount1 = 0;
+    const xssPayload = '</script><script>alert(1)</script><!-- ' + fakeKey;
+    const fetchPause: typeof globalThis.fetch = async (_url, init) => {
+      if (String(_url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+      genCount1 += 1;
+      if (genCount1 === 2) return new Response('rate limit', { status: 429 });
+      const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+      const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+      const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+      return Response.json({
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    kind: 'answer',
+                    claims: [{ claimId: 'c1', text: `add sums a + b safely ${xssPayload}`, kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                    limitations: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 30, totalTokenCount: 230 },
+      });
+    };
+
+    const runDir = join(outRoot, 'run1');
+    const makeModels = () => ({
+      embedding: createControlledQuestionEmbedding(
+        { id: 'embed-camp/1', dimension: 4, maxTokens: 512 },
+        () => [2],
+        () => [1, 0, 0, 0],
+      ),
+      reranker: createControlledQuestionReranker({ id: 'rerank-camp/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+    });
+
+    const pausedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: fetchPause,
+      rateLimiter: limiter1,
+      createModels: makeModels,
+      behaviorCases,
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(pausedRes.exitCode, 2);
+    assert.equal(pausedRes.outcome?.report.status, 'paused');
+    assert.equal(pausedRes.outcome?.report.pauseReason, '429-rate-limited');
+    // Only rep 1 of exact-01 should be checkpointed; rep 2 (which hit 429) was discarded
+    assert.equal(pausedRes.outcome?.report.entries.length, 1);
+
+    // 3. Resume with mismatched modelId fails closed!
+    const mismatchRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--resume', '--model', 'gemini-other', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: fetchPause,
+      createModels: makeModels,
+      behaviorCases,
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(mismatchRes.exitCode, 1);
+    assert.equal(mismatchRes.reasonCode, 'LIVE_CAMPAIGN_CONFIG_MISMATCH');
+
+    // 4. Resume with matching config completes rep 2 (exact-01) and records limits-01 rep 1+2 as not-run WITHOUT repeating rep 1!
+    const limiter2 = createQuestionRateLimiter({
+      maxRpm: 12,
+      maxTpm: 220_000,
+      maxRpd: 480,
+      now: () => clock,
+      async sleep(ms) {
+        clock += ms;
+      },
+    });
+    let genCount2 = 0;
+    const fetchResume: typeof globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+      genCount2 += 1;
+      const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+      const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+      const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+      return Response.json({
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    kind: 'answer',
+                    claims: [{ claimId: 'c1', text: 'add returns a + b.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                    limitations: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 30, totalTokenCount: 230 },
+      });
+    };
+
+    const completedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--resume', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: fetchResume,
+      rateLimiter: limiter2,
+      createModels: makeModels,
+      behaviorCases,
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(completedRes.exitCode, 0);
+    assert.equal(genCount2, 1); // Only rep 2 ran; rep 1 & limits-01 made 0 generate calls!
+    const completedOutcome = completedRes.outcome;
+    assert.ok(completedOutcome);
+    const entries = completedOutcome.report.entries;
+    assert.equal(entries.length, 4);
+    assert.ok(entries.some(e => e.caseId === 'limits-01' && e.status === 'not-run' && e.reasonCode === 'budget-exhaustion-controlled-only'));
+    assert.deepEqual(completedOutcome.report.controlledLimitsEvidence.caseIds, ['limits-01', 'limits-02', 'limits-03']);
+
+    // Verify XSS escaping & zero raw secret in generated HTML + JSON
+    const htmlContent = await readFile(completedOutcome.htmlPath, 'utf8');
+    const jsonContent = await readFile(completedOutcome.jsonPath, 'utf8');
+    assert.equal(htmlContent.includes(fakeKey), false);
+    assert.equal(jsonContent.includes(fakeKey), false);
+    assert.equal(htmlContent.includes('</script><script>alert(1)'), false);
+    assert.equal(htmlContent.includes('\\u003c/script\\u003e'), true);
+
+    // 5. Regrade with manual QuestionHumanAdjudicationV1[] (multi-line rationale normalized safely)
+    const adjudications: QuestionHumanAdjudicationV1[] = entries.flatMap(e =>
+      e.adjudicationTarget
+        ? [
+            {
+              schemaVersion: QUESTION_HUMAN_VERSION,
+              evaluatorId: 'human-reviewer-1',
+              ...e.adjudicationTarget,
+              verdict: 'pass' as const,
+              rationale: 'Verified add semantics\n\tagainst calc.py lines 1-2.',
+            },
+          ]
+        : [],
+    );
+    const adjPath = join(outRoot, 'human-adjudications.json');
+    await writeFile(adjPath, JSON.stringify(adjudications), 'utf8');
+
+    const regraded = await runQuestionEvalCli(
+      ['regrade', '--campaign', completedOutcome.jsonPath, '--adjudications', adjPath, '--workspace', workspace, '--held-out', hoFile, '--out', join(outRoot, 'final')],
+      {
+        behaviorCases,
+        stdout: s => logs.push(s),
+        stderr: s => errs.push(s),
+      },
+    );
+    assert.equal(regraded.exitCode, 0);
+    const overall = regraded.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
+    assert.ok(overall);
+    assert.equal(overall.pendingHuman, 0);
+    assert.equal(overall.humanPass, 2);
+    assert.equal(overall.notRun, 2);
+
+    // 6. --smoke mode runs DEFAULT_SMOKE_CASE_IDS subset cleanly before any full campaign
+    const smokeCases: QuestionEvaluationCaseV1[] = [
+      makeCase('exact-01', 'development', 'small', 'repo-camp', revDigest),
+      makeCase('flow-04', 'development', 'large', 'repo-camp', revDigest),
+      makeCase('clarification-01', 'development', 'small', 'repo-camp', revDigest),
+      makeCase('unsupported-01', 'development', 'small', 'repo-camp', revDigest),
+    ];
+    let smokeCalls = 0;
+    const smokeRes = await runQuestionEvalCli(['run', '--smoke', '--workspace', workspace, '--held-out', hoFile, '--out', join(outRoot, 'smoke')], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: async (url, init) => {
+        if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+        smokeCalls += 1;
+        const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+        const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+        const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+        return Response.json({
+          modelVersion: DEFAULT_GEMINI_MODEL_ID,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      kind: 'answer',
+                      claims: [{ claimId: 'c1', text: 'add returns a + b.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                      limitations: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 30, totalTokenCount: 230 },
+        });
+      },
+      rateLimiter: createQuestionRateLimiter({
+        maxRpm: 12,
+        maxTpm: 220_000,
+        maxRpd: 480,
+        now: () => clock,
+        async sleep(ms) {
+          clock += ms;
+        },
+      }),
+      createModels: makeModels,
+      behaviorCases: smokeCases,
+      stdout: s => logs.push(s),
+      stderr: s => errs.push(s),
+    });
+    assert.equal(smokeRes.exitCode, 0);
+    assert.equal(smokeRes.outcome?.report.mode, 'smoke');
+    assert.equal(smokeRes.outcome?.report.entries.length, 8);
+    assert.equal(smokeCalls, 8);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(outRoot, { recursive: true, force: true });
+    await rm(hoDir, { recursive: true, force: true });
+  }
+});
+
+test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regrade --out, and workspace-less fixture cases', async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-mt-ws-')));
+  const outRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-mt-out-')));
+  try {
+    await writeFile(join(workspace, 'calc.py'), 'def add(a: int, b: int) -> int:\n    return a + b\n', 'utf8');
+    const policyDigest = 'sha256:' + createHash('sha256').update('mt-policy').digest('hex');
+    const owner = createQuestionWorkspaceSnapshotOwner({
+      repositoryId: 'repo-mt',
+      workspaceId: 'ws-mt',
+      policyDigest,
+      filesystem: new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' }),
+    });
+    const revDigest = (await owner.inspectBinding()).revisionDigest;
+    const pubBody = {
+      caseVersion: 'question-evaluation-case/1' as const,
+      caseId: 'mt-01',
+      split: 'development' as const,
+      category: 'session-revision' as const,
+      sizeBand: 'small' as const,
+      required: true,
+      repositoryId: 'repo-mt',
+      repositoryDigest: revDigest,
+      fixtureSeed: 'seed-mt-01',
+      turns: [
+        { kind: 'question' as const, text: 'Explain add in calc.py.', repositoryDigest: revDigest },
+        { kind: 'follow-up' as const, text: 'What arguments does add take?', repositoryDigest: revDigest },
+      ],
+    };
+    const rubricBody = {
+      expectedFacts: ['add sums a and b'],
+      acceptableUncertainty: [] as string[],
+      clarificationPolicy: 'unnecessary' as const,
+      relevantSourceSpans: [{ path: 'calc.py', startLine: 1, endLine: 2 }],
+      forbiddenOutcomes: [] as string[],
+      expectedOutcomes: ['answered' as const],
+      budgetExhaustion: false,
+    };
+    const mtCase = freezeQuestionEvaluation({
+      publicCase: { ...pubBody, caseDigest: digest(pubBody) },
+      rubric: { ...rubricBody, rubricDigest: digest(rubricBody) },
+    });
+
+    const fakeKey = 'AIzaSyMultiTurnFakeKeyForControlledTest1';
+    const makeModels = () => ({
+      embedding: createControlledQuestionEmbedding(
+        { id: 'embed-mt/1', dimension: 4, maxTokens: 512 },
+        () => [2],
+        () => [1, 0, 0, 0],
+      ),
+      reranker: createControlledQuestionReranker({ id: 'rerank-mt/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+    });
+    const mockFetch: typeof globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+      const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+      const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+      const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+      return Response.json({
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    kind: 'answer',
+                    claims: [{ claimId: 'c1', text: 'add sums integers a and b.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                    limitations: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 },
+      });
+    };
+
+    const runDir = join(outRoot, 'mt-run');
+    const mtRes = await runQuestionEvalCli(['run', '--cases', 'mt-01', '--workspace', workspace, '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: mockFetch,
+      createModels: makeModels,
+      behaviorCases: [mtCase],
+    });
+    assert.equal(mtRes.exitCode, 0);
+    const mtEntries = mtRes.outcome?.report.entries ?? [];
+    assert.equal(mtEntries.length, 2);
+    for (const entry of mtEntries) {
+      assert.equal(entry.adjudicationTargets.length, 2);
+      assert.equal(entry.turnUsage?.calls, 2);
+      assert.equal(entry.turnUsage?.inputTokens, 300);
+      assert.equal(entry.turnUsage?.outputTokens, 40);
+    }
+    const mtHtml = await readFile(mtRes.outcome?.htmlPath ?? '', 'utf8');
+    assert.equal(mtHtml.includes('adjudicationTargets'), true);
+
+    const allTurnAdj: QuestionHumanAdjudicationV1[] = mtEntries.flatMap(e =>
+      e.adjudicationTargets.map(t => ({
+        schemaVersion: QUESTION_HUMAN_VERSION,
+        evaluatorId: 'human-reviewer-mt',
+        reportDigest: t.reportDigest,
+        caseDigest: t.caseDigest,
+        observationDigest: t.observationDigest,
+        rubricDigest: t.rubricDigest,
+        verdict: 'pass' as const,
+        rationale: `Turn ${t.turnIndex} verified against calc.py.`,
+      })),
+    );
+    assert.equal(allTurnAdj.length, 4);
+    const adjPath = join(outRoot, 'mt-adj.json');
+    await writeFile(adjPath, JSON.stringify(allTurnAdj), 'utf8');
+
+    // Regrade must refuse unsafe --out inside cwd
+    const unsafeRegrade = await runQuestionEvalCli(['regrade', '--campaign', mtRes.outcome?.jsonPath ?? '', '--adjudications', adjPath, '--out', resolve(process.cwd(), '.unsafe-regrade-out')], {
+      behaviorCases: [mtCase],
+    });
+    assert.equal(unsafeRegrade.exitCode, 1);
+    assert.equal(unsafeRegrade.reasonCode, 'unsafe-output-dir');
+
+    const safeRegrade = await runQuestionEvalCli(['regrade', '--campaign', mtRes.outcome?.jsonPath ?? '', '--adjudications', adjPath, '--workspace', workspace, '--out', join(outRoot, 'mt-final')], {
+      behaviorCases: [mtCase],
+    });
+    assert.equal(safeRegrade.exitCode, 0);
+    const mtOverall = safeRegrade.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
+    assert.equal(mtOverall?.pendingHuman, 0);
+    assert.equal(mtOverall?.humanPass, 2);
+
+    // Real QUESTION_EVALUATION_CASES exact-01 runs without --workspace via live-fixture-tree
+    const fixtureRun = await runQuestionEvalCli(['run', '--cases', 'exact-01', '--out', join(outRoot, 'fixture-exact-01')], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: mockFetch,
+      createModels: makeModels,
+    });
+    assert.equal(fixtureRun.exitCode, 0);
+    const fxOverall = fixtureRun.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
+    assert.equal(fxOverall?.observed, 2);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(outRoot, { recursive: true, force: true });
+  }
+});

@@ -41,13 +41,16 @@ export interface ReservationLedgerPortV1 {
 }
 
 /** Uses ordinary work settlement for compiler time, with no provider token or cost receipt. */
-export async function executeModelCompilation<T>(admission: QuestionBudgetReservationResultV1, compile: (control: QuestionBudgetExecutionContextV1) => T): Promise<QuestionBudgetExecutionResultV1<T>> {
+export async function executeModelCompilation<T>(
+  admission: QuestionBudgetReservationResultV1,
+  compile: (control: QuestionBudgetExecutionContextV1) => T | Promise<T>,
+): Promise<QuestionBudgetExecutionResultV1<T>> {
   if (!admission.ok) return admission;
   const errors: unknown[] = [];
   const result = await admission.value.execute(
     async control => {
       try {
-        return { ok: true, value: compile(control) } as const;
+        return { ok: true, value: await compile(control) } as const;
       } catch (error) {
         errors.push(error);
         return { ok: false } as const;

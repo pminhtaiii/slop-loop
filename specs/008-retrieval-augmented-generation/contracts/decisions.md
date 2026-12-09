@@ -1,5 +1,9 @@
 # Scope and authorization decisions
 
+### 2026-12-09 — G-IMPLEMENT release for T036–T040 and commit/push authorization
+
+Authority: explicit user approval of `G-PLAN`, `T036`–`T041`, and instruction on 2026-12-09 (Asia/Saigon) to implement `T036`–`T040` in full with independent verification, project workflow checks, and commit/push on `feat/rag-live-quality-acceptance`, while keeping `T041`, real Gemini API calls, PR publication, and merge gated pending user review.
+
 ## 2026-12-09 — G-LIVE and G-QUALITY planning release (Q1–Q14)
 
 Authority: user approval of the Q1–Q14 design, `T036`–`T041` roadmap, and branch `feat/rag-live-quality-acceptance` created from `development` (`6e092a602528f68660202e19b50bff3f1024e09b`). Preserves all historical decisions, locked Mục 5 retrieval defaults (`multilingual-e5-small`, `P1`, `linear 75:25`, `jina-reranker-v2-base-multilingual` `topN=15`, `P3`), `QUESTION_FIXTURE_PROFILES`, 36 behavior cases/rubrics, the Anthropic adapter, and prior empirical records. Zero new npm dependencies.

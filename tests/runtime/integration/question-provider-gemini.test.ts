@@ -1,0 +1,383 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { test } from 'node:test';
+import { createGuardedReadCapability } from '../../../src/foundation/guarded-read-capability.ts';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
+import { QUESTION_DEFAULT_PROFILE_ID, selectQuestionProductProfile } from '../../../src/questions/config.ts';
+import { createControlledQuestionEmbedding } from '../../../src/questions/embedding.ts';
+import { createQuestionModelPort } from '../../../src/questions/model.ts';
+import { createControlledQuestionReranker } from '../../../src/questions/reranker.ts';
+import { createQuestionHost } from '../../../src/runtime/question-host.ts';
+import { createQuestionSourceRegistry } from '../../../src/runtime/question-source.ts';
+import { createQuestionWorkspaceSnapshotOwner } from '../../../src/runtime/question-workspace-snapshot.ts';
+import { buildGeminiWireRequest, createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID, FREE_TIER_ZERO_COST_PRICING, GEMINI_PROVIDER_ID } from '../../../src/runtime/question-provider-gemini.ts';
+import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
+
+const DIGEST = 'sha256:' + createHash('sha256').update('gemini-test').digest('hex');
+const identity = {
+  sessionId: 's1',
+  taskId: 't1',
+  runId: 'r1',
+  questionId: 'q1',
+  binding: { repositoryId: 'repo', workspaceId: 'ws', revisionDigest: DIGEST, policyDigest: DIGEST },
+  configDigest: DIGEST,
+};
+const selected = selectQuestionProductProfile(QUESTION_DEFAULT_PROFILE_ID);
+assert.ok(selected.ok);
+const largeProfile = selected.value.profile;
+
+test('Gemini provider enforces 1x :countTokens inside ledger, zero transport retries, thoughtsTokenCount, and pacing outside maxElapsedMsTask', async () => {
+  const urls: string[] = [];
+  const headersSeen: Record<string, string>[] = [];
+  let clock = Date.now();
+  const limiter = createQuestionRateLimiter({
+    maxRpm: 1,
+    maxTpm: 220_000,
+    maxRpd: 480,
+    now: () => clock,
+    async sleep(ms) {
+      clock += ms;
+    },
+  });
+
+  // Prime 1 call on limiter so the next call incurs a 60s pacing wait outside budget.elapsedMs
+  await limiter.acquireGenerate(100, new AbortController().signal, clock + 200_000);
+
+  const decision = { kind: 'clarify', question: 'Which module?', explanation: 'Two modules match.', unresolvedReferents: ['module'] };
+  const created = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    fetch: async (url, init) => {
+      urls.push(String(url));
+      headersSeen.push((init?.headers as Record<string, string>) ?? {});
+      if (String(url).endsWith(':countTokens')) {
+        const parsed = JSON.parse(String(init?.body)) as { generateContentRequest: { model: string; generationConfig: { temperature: number } } };
+        assert.equal(parsed.generateContentRequest.model, `models/${DEFAULT_GEMINI_MODEL_ID}`);
+        assert.equal(parsed.generateContentRequest.generationConfig.temperature, 0);
+        return Response.json({ totalTokens: 420 });
+      }
+      return Response.json({
+        modelVersion: `${DEFAULT_GEMINI_MODEL_ID}-001`,
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(decision) }] } }],
+        usageMetadata: { promptTokenCount: 420, candidatesTokenCount: 30, thoughtsTokenCount: 15, totalTokenCount: 465 },
+      });
+    },
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.deepEqual(created.value.pricing, FREE_TIER_ZERO_COST_PRICING);
+
+  const ledger = createQuestionBudgetLedger(largeProfile, { pricing: created.value.pricing, now: () => 100 });
+  assert.ok(ledger.ok);
+  const modelPort = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: ledger.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: created.value.counter,
+    transport: created.value.transport,
+  });
+  assert.ok(modelPort.ok);
+
+  const outcome = await modelPort.value.decide({ question: 'How does retry work?' }, new AbortController().signal, clock + 200_000);
+  assert.equal(outcome.status, 'ok');
+  if (outcome.status !== 'ok') return;
+  assert.deepEqual(outcome.decision, decision);
+  assert.deepEqual(outcome.usage, { status: 'complete', inputTokens: 420, outputTokens: 45 });
+  assert.ok((outcome.rateLimitWaitMs ?? 0) >= 60_000);
+  // Pacing wait did NOT consume task elapsedMs (ledger clock stayed at 100ms)
+  assert.equal(ledger.value.snapshot().consumed.elapsedMs, 0);
+  assert.equal(ledger.value.snapshot().consumed.billableTokens, 465);
+  assert.equal(urls.length, 2);
+  assert.ok(urls[0]?.endsWith(`/${DEFAULT_GEMINI_MODEL_ID}:countTokens`));
+  assert.ok(urls[1]?.endsWith(`/${DEFAULT_GEMINI_MODEL_ID}:generateContent`));
+  assert.equal(headersSeen[0]?.['x-goog-api-key'], 'AIzaSyFakeKeyForControlledTest12345');
+  assert.equal(headersSeen[1]?.['x-goog-api-key'], 'AIzaSyFakeKeyForControlledTest12345');
+});
+
+test('Gemini provider fails closed on :countTokens over-cap (0 generateContent calls), 429 (0 retries), and mismatched totalTokenCount', async () => {
+  const calls: string[] = [];
+  const limiter = createQuestionRateLimiter();
+  const overCap = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    fetch: async url => {
+      calls.push(String(url));
+      return Response.json({ totalTokens: largeProfile.runtime.maxInputTokensPerCall + 1 });
+    },
+  });
+  assert.ok(overCap.ok);
+  const l1 = createQuestionBudgetLedger(largeProfile, { pricing: overCap.value.pricing });
+  assert.ok(l1.ok);
+  const m1 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l1.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: overCap.value.counter,
+    transport: overCap.value.transport,
+  });
+  assert.ok(m1.ok);
+  const res1 = await m1.value.decide({ question: 'Explain flow' }, new AbortController().signal);
+  assert.equal(res1.status, 'stopped');
+  if (res1.status === 'stopped') assert.equal(res1.reasonCode, 'context-limit');
+  assert.equal(calls.length, 1);
+
+  // HTTP 429 on :generateContent -> 0 automatic retries + rate-limiter paused
+  const genCalls: string[] = [];
+  const p429 = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    fetch: async url => {
+      genCalls.push(String(url));
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+      return new Response('rate limited', { status: 429 });
+    },
+  });
+  assert.ok(p429.ok);
+  const l2 = createQuestionBudgetLedger(largeProfile, { pricing: p429.value.pricing });
+  assert.ok(l2.ok);
+  const m2 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l2.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: p429.value.counter,
+    transport: p429.value.transport,
+  });
+  assert.ok(m2.ok);
+  const res2 = await m2.value.decide({ question: 'Explain flow' }, new AbortController().signal);
+  assert.equal(res2.status, 'stopped');
+  if (res2.status === 'stopped') assert.equal(res2.reasonCode, 'accounting-unknown');
+  assert.equal(genCalls.length, 2);
+  assert.equal(limiter.snapshot().lastPauseReason, '429-rate-limited');
+
+  // Verify buildGeminiWireRequest enforces modelId match
+  assert.throws(() =>
+    buildGeminiWireRequest(JSON.stringify({ schemaVersion: 'repository-question/1', providerId: GEMINI_PROVIDER_ID, modelId: 'other', maxOutputTokens: 10 }), DEFAULT_GEMINI_MODEL_ID),
+  );
+});
+
+test('createQuestionHost forwards Gemini exactCounter, rateLimiter, and multi-call turnUsage through QuestionInvestigationRun', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'slop-gemini-host-')));
+  const indexRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-gemini-idx-')));
+  try {
+    await writeFile(join(root, 'calc.py'), 'def add(a: int, b: int) -> int:\n    return a + b\n', 'utf8');
+    const fsPort = new WorkspaceFilesystemPort({ root, provenance: 'real' });
+    const policyDigest = 'sha256:' + createHash('sha256').update('policy').digest('hex');
+    const owner = createQuestionWorkspaceSnapshotOwner({ repositoryId: 'repo-gem', workspaceId: 'ws-gem', policyDigest, filesystem: fsPort });
+    const binding = await owner.inspectBinding();
+    const registry = createQuestionSourceRegistry({
+      repositories: [
+        {
+          repositoryId: 'repo-gem',
+          binding,
+          workspaceRoot: root,
+          filesystem: fsPort,
+          bindingPort: owner.bindingPort,
+          snapshotPort: owner.snapshotPort,
+          guardFor: id =>
+            createGuardedReadCapability({
+              capabilityId: 'guard',
+              taskId: id.taskId,
+              workspaceId: binding.workspaceId,
+              repositoryId: binding.repositoryId,
+              expectedRevisionDigest: binding.revisionDigest,
+              policyDigest: binding.policyDigest,
+              provenance: 'real',
+              bounds: { maxPathLength: 1024, maxQueryLength: 256 },
+              owner: {
+                observeReadControl: () => ({ ...binding, taskId: id.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: true }),
+                fenceReadControl: obs => ({ ...obs, receiptId: `fence-${id.runId}` }),
+              },
+            }),
+        },
+      ],
+    });
+    let clock = Date.now();
+    const limiter = createQuestionRateLimiter({
+      maxRpm: 1,
+      maxTpm: 220_000,
+      maxRpd: 480,
+      now: () => clock,
+      async sleep(ms) {
+        clock += ms;
+      },
+    });
+    let callNum = 0;
+    const created = createGeminiQuestionProvider({
+      mode: 'controlled',
+      apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+      maxResponseBytes: 65_536,
+      rateLimiter: limiter,
+      fetch: async (url, init) => {
+        if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: callNum === 0 ? 300 : 350 });
+        callNum += 1;
+        const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+        const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+        if (callNum === 1) {
+          return Response.json({
+            modelVersion: DEFAULT_GEMINI_MODEL_ID,
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ kind: 'read', path: 'calc.py', startLine: 1, endLine: 2 }) }] } }],
+            usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 20, totalTokenCount: 320 },
+          });
+        }
+        const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+        return Response.json({
+          modelVersion: DEFAULT_GEMINI_MODEL_ID,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      kind: 'answer',
+                      claims: [{ claimId: 'c1', text: 'add returns a + b.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                      limitations: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 350, candidatesTokenCount: 40, totalTokenCount: 390 },
+        });
+      },
+    });
+    assert.ok(created.ok);
+    const embedding = createControlledQuestionEmbedding(
+      { id: 'embed/1', dimension: 4, maxTokens: 512 },
+      () => [2],
+      () => [1, 0, 0, 0],
+    );
+    const reranker = createControlledQuestionReranker({ id: 'rerank/1', maxTokens: 512 }, (_q, docs) => docs.map((_, i) => 1 - i * 0.01));
+    const host = await createQuestionHost({
+      sourceRegistry: registry,
+      repositoryIds: ['repo-gem'],
+      indexRoot,
+      targetRoots: [root],
+      refreshProfile: largeProfile,
+      provider: created.value,
+      tier: 'controlled',
+      embedding,
+      reranker,
+    });
+    try {
+      const configDigest = host.configurationDigest(largeProfile);
+      const ledger = createQuestionBudgetLedger(largeProfile, { pricing: host.pricing });
+      assert.ok(ledger.ok);
+      const runResult = await host.run(
+        {
+          identity: { sessionId: 's1', taskId: 't1', runId: 'r1', questionId: 'q1', binding, configDigest },
+          profile: largeProfile,
+          budget: ledger.value,
+          question: 'What does add do?',
+          context: { taskId: 't1', binding, intent: 'What does add do?', constraints: [], pendingClarification: null, conversation: [] },
+          sourceReferences: [],
+        },
+        { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 200_000 },
+      );
+      assert.equal(runResult.result.kind, 'answered', JSON.stringify(runResult.result));
+      assert.deepEqual(runResult.turnUsage, { status: 'complete', calls: 2, inputTokens: 650, outputTokens: 60 });
+      assert.ok((runResult.rateLimitWaitMs ?? 0) >= 60_000);
+    } finally {
+      await host.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(indexRoot, { recursive: true, force: true });
+  }
+});
+
+test('createQuestionHost fails closed at tier: host if google-ai-studio provider omits countRequestExact', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'slop-gemini-neg-')));
+  const indexRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-gemini-neg-idx-')));
+  try {
+    await writeFile(join(root, 'calc.py'), 'def add(a: int, b: int) -> int:\n    return a + b\n', 'utf8');
+    const fsPort = new WorkspaceFilesystemPort({ root, provenance: 'real' });
+    const policyDigest = 'sha256:' + createHash('sha256').update('policy').digest('hex');
+    const owner = createQuestionWorkspaceSnapshotOwner({ repositoryId: 'repo-neg', workspaceId: 'ws-neg', policyDigest, filesystem: fsPort });
+    const binding = await owner.inspectBinding();
+    const registry = createQuestionSourceRegistry({
+      repositories: [
+        {
+          repositoryId: 'repo-neg',
+          binding,
+          workspaceRoot: root,
+          filesystem: fsPort,
+          bindingPort: owner.bindingPort,
+          snapshotPort: owner.snapshotPort,
+          guardFor: id =>
+            createGuardedReadCapability({
+              capabilityId: 'guard',
+              taskId: id.taskId,
+              workspaceId: binding.workspaceId,
+              repositoryId: binding.repositoryId,
+              expectedRevisionDigest: binding.revisionDigest,
+              policyDigest: binding.policyDigest,
+              provenance: 'real',
+              bounds: { maxPathLength: 1024, maxQueryLength: 256 },
+              owner: {
+                observeReadControl: () => ({ ...binding, taskId: id.taskId, controlVersion: 1, mode: 'runnable' as const, holdRef: null, fencingGeneration: 1, readAllowed: true }),
+                fenceReadControl: obs => ({ ...obs, receiptId: `fence-${id.runId}` }),
+              },
+            }),
+        },
+      ],
+    });
+    const hostProvider = createGeminiQuestionProvider({
+      mode: 'host',
+      apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+      maxResponseBytes: 65_536,
+      fetch: async () => Response.json({ totalTokens: 10 }),
+    });
+    assert.ok(hostProvider.ok);
+    const badCounterProvider = {
+      ...hostProvider.value,
+      counter: {
+        kind: 'exact-provider' as const,
+        providerId: GEMINI_PROVIDER_ID,
+        modelId: DEFAULT_GEMINI_MODEL_ID,
+        countRequest: hostProvider.value.counter.countRequest,
+      },
+    };
+    const embedding = createControlledQuestionEmbedding(
+      { id: 'embed/1', dimension: 4, maxTokens: 512 },
+      () => [2],
+      () => [1, 0, 0, 0],
+    );
+    const reranker = createControlledQuestionReranker({ id: 'rerank/1', maxTokens: 512 }, (_q, docs) => docs.map((_, i) => 1 - i * 0.01));
+    await assert.rejects(
+      createQuestionHost({
+        sourceRegistry: registry,
+        repositoryIds: ['repo-neg'],
+        indexRoot,
+        targetRoots: [root],
+        refreshProfile: largeProfile,
+        provider: badCounterProvider,
+        tier: 'host',
+        embedding,
+        reranker,
+      }),
+      /QUESTION_HOST_PROVIDER_INVALID/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(indexRoot, { recursive: true, force: true });
+  }
+});

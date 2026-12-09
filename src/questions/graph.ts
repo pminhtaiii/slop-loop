@@ -30,6 +30,7 @@ import {
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
 import { composeQuestionModelText, prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
+import { createQuestionRunTelemetry } from './graph-telemetry.ts';
 import { hasQuestionControlCharacters } from './question-text.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 
@@ -135,6 +136,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
     const close = (outcome: QuestionClosedOutcomeV1, state: State) => ({ result: closedResult(outcome, state.usage) });
     const conversation = createQuestionConversationNodes(config, evidenceRegistry, source, control, stop);
     const navigation = createQuestionNavigation(config);
+    const telemetry = createQuestionRunTelemetry();
     const app = new StateGraph(InvestigationState)
       .addNode('Admit', async (state: State) => {
         const before = stop();
@@ -215,6 +217,8 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
             usage: { status: 'unknown', reasonCode: failure.reasonCode === 'deadline' ? 'timeout' : 'cancelled' },
           }),
         );
+        if (response.status === 'ok' || response.usage.status !== 'missing') telemetry.record(response);
+        else telemetry.recordIncomplete(response.rateLimitWaitMs);
         const after = stop(response.status === 'stopped' ? questionStop(response.reasonCode) : undefined);
         if (response.status !== 'ok' && !control.signal.aborted && Date.now() < control.deadlineEpochMs)
           return { result: closedResult(questionStop(response.reasonCode), response.usage), usage: response.usage };
@@ -302,9 +306,15 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       );
       const result = final.result ?? closedResult(questionStop('invalid-decision'), final.usage);
       const reusable = result.kind === 'answered' || result.kind === 'awaiting-clarification' || result.kind === 'insufficient-evidence';
-      return Object.freeze({ result, retrieval: final.retrieval, sourceReferences: reusable ? retainQuestionSourceReferences(final.evidence, config.profile) : [] });
+      return Object.freeze({
+        result,
+        retrieval: final.retrieval,
+        sourceReferences: reusable ? retainQuestionSourceReferences(final.evidence, config.profile) : [],
+        ...telemetry.project(),
+      });
     } catch {
-      return failed(stop() ?? questionStop('unavailable'));
+      telemetry.recordIncomplete();
+      return Object.freeze({ ...failed(stop() ?? questionStop('unavailable')), ...telemetry.project() });
     } finally {
       navigation.close();
       source.close();

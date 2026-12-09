@@ -1,7 +1,7 @@
 /** Grade evidence is portable bound metadata, not proof of observation or evaluator authenticity. */
 import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
 import type { QuestionRepositoryOperationControl } from '../../src/foundation/repository-types.ts';
-import type { QuestionEvaluationArtifactV1, QuestionEvaluationDisposition, QuestionEvaluationRubricV1, QuestionEvaluationTier, QuestionEvaluationTurnV1 } from './types.ts';
+import type { QuestionEvaluationArtifactV1, QuestionEvaluationDisposition, QuestionEvaluationRubricV1, QuestionEvaluationTier, QuestionEvaluationTurnV1, QuestionHeldOutBindingV1 } from './types.ts';
 
 export const QUESTION_GRADE_VERSION = 'question-evaluation-grade/1';
 export const QUESTION_SEMANTIC_VERSION = 'question-semantic-judgment/1';
@@ -142,6 +142,7 @@ export interface QuestionEvaluationGradeV1 {
   readonly profileDigest: string;
   readonly tier: QuestionEvaluationTier;
   readonly required: boolean;
+  readonly heldOutBinding?: QuestionHeldOutBindingV1;
   readonly disposition: QuestionEvaluationDisposition;
   readonly dimensions: QuestionGradeDimensions;
   /** Diagnostic measurement only; no retrieval score or unapproved discovery threshold. */

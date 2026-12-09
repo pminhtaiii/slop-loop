@@ -6,10 +6,12 @@ import { evaluationRecord, requireEvaluation, snapshotQuestionEvaluationData, ev
 import { validateQuestionEvaluationCase, validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest as digest } from './types.ts';
 import type { QuestionEvaluationCaseV1, QuestionEvaluationProfileV1, QuestionEvaluationReportV1 } from './types.ts';
+import { buildComparisonGroups, summarizeComparisonUsage } from './compare-usage.ts';
+import { validateHeldOutBinding } from './validation-live.ts';
 import { COUNTER_KEYS, emptyCounters } from '../../src/questions/budget-ledger-counters.ts';
 
 export type * from './compare-types.ts';
-import type { QuestionComparisonSelection, QuestionComparisonRow, QuestionComparisonGroup, QuestionComparisonResult, ComparisonDisposition } from './compare-types.ts';
+import type { QuestionComparisonSelection, QuestionComparisonRow, QuestionComparisonResult } from './compare-types.ts';
 
 function array(value: unknown): readonly unknown[] {
   requireEvaluation(Array.isArray(value) && value.length <= 4096);
@@ -45,6 +47,7 @@ function template(selection: QuestionComparisonSelection, item: QuestionEvaluati
     profileId: profile.profileId,
     profileDigest: profile.profileDigest,
     repetition,
+    ...(selection.heldOutBinding && c.split === 'held-out' ? { heldOutBinding: selection.heldOutBinding } : {}),
     turnBindings: c.turns.map(({ kind, repositoryDigest }) => ({ kind, repositoryDigest })),
     status: 'not-run',
     reasonCode: 'runtime-unavailable',
@@ -52,9 +55,24 @@ function template(selection: QuestionComparisonSelection, item: QuestionEvaluati
   };
 }
 function admitSelection(input: unknown): QuestionComparisonSelection {
-  const record = evaluationRecord(input, ['selectionDigest', 'experimentId', 'tier', 'bindings', 'cases', 'profiles', 'repetitions']);
+  const record = evaluationRecord(input, ['selectionDigest', 'experimentId', 'tier', 'bindings', 'cases', 'profiles', 'repetitions'], ['heldOutBinding']);
   const { selectionDigest, ...body } = record;
   requireEvaluation(selectionDigest === digest(body));
+  if (record['heldOutBinding'] !== undefined) {
+    validateHeldOutBinding(
+      record['heldOutBinding'],
+      v => requireEvaluation(v),
+      (v, keys) => evaluationRecord(v, keys),
+      v => {
+        requireEvaluation(typeof v === 'string' && /^sha256:[0-9a-f]{64}$/u.test(v));
+        return v as string;
+      },
+      (v, pos) => {
+        requireEvaluation(typeof v === 'number' && Number.isSafeInteger(v) && v >= (pos ? 1 : 0));
+        return v as number;
+      },
+    );
+  }
   const cases = array(record['cases']).map(raw => {
     const result = validateQuestionEvaluationCase(raw);
     requireEvaluation(result.ok);
@@ -74,7 +92,10 @@ function admitSelection(input: unknown): QuestionComparisonSelection {
   unique(profiles.map(p => p.profileId));
   unique(repetitions);
   requireEvaluation(record['tier'] === 'controlled' || record['tier'] === 'live');
-  if (record['tier'] === 'live') requireEvaluation(repetitions.length === 3);
+  if (record['tier'] === 'controlled') requireEvaluation(profiles.every(p => p.purpose === 'controlled-fixture'));
+  if (record['tier'] === 'live') {
+    requireEvaluation((repetitions.length === 2 || repetitions.length === 3) && profiles.every(p => p.purpose === 'live-large' && p.profileId === 'large'));
+  }
   // Array and schema validation below establish this evaluator-owned immutable selection.
   const selected = { ...record, cases, profiles, repetitions } as unknown as QuestionComparisonSelection;
   const firstCase = cases[0],
@@ -135,7 +156,13 @@ export async function compareQuestionEvaluations(input: unknown): Promise<Questi
         profile = selection.profiles.find(p => p.profileId === r.profileId);
       requireEvaluation(item && profile && selection.repetitions.includes(r.repetition));
       const expected = template(selection, item, profile, r.repetition);
-      const identity = { ...r, status: expected.status, reasonCode: expected.reasonCode, observations: expected.observations };
+      const identity = {
+        ...r,
+        status: expected.status,
+        reasonCode: expected.reasonCode,
+        observations: expected.observations,
+        ...(expected.heldOutBinding && !r.heldOutBinding && r.status === 'not-run' ? { heldOutBinding: expected.heldOutBinding } : {}),
+      };
       requireEvaluation(digest(identity) === digest(expected));
       for (const observation of r.observations) {
         const bindingKey = JSON.stringify([r.caseId, observation.turnIndex]);
@@ -190,7 +217,7 @@ export async function compareQuestionEvaluations(input: unknown): Promise<Questi
         selectionDigest: selection.selectionDigest,
         tier: selection.tier,
         rows,
-        groups: groups(rows),
+        groups: buildComparisonGroups(rows),
         aggregation: {
           denominator: 'selected-case-profile-repetition',
           counters: 'last-cumulative-snapshot-per-session-task',
@@ -213,28 +240,8 @@ function makeRow(
   baseline?: QuestionEvaluationGradeV1,
 ): QuestionComparisonRow {
   const observed = report?.status === 'observed' && report.observations.length > 0;
-  const finalTasks = new Map<string, QuestionEvaluationReportV1['observations'][number]>();
-  let directionalComplete = true;
-  let accountingRegressed = false;
-  for (const obs of report?.observations ?? []) {
-    const taskKey = JSON.stringify([obs.identity.sessionId, obs.identity.taskId]);
-    const previous = finalTasks.get(taskKey);
-    if (previous && COUNTER_KEYS.some(field => obs.budget.consumed[field] < previous.budget.consumed[field])) accountingRegressed = true;
-    const modelCalls = obs.budget.consumed.modelCalls - (previous?.budget.consumed.modelCalls ?? 0);
-    const billableTokens = obs.budget.consumed.billableTokens - (previous?.budget.consumed.billableTokens ?? 0);
-    // Compact settlements are included in the next observed task delta; terminal wire
-    // usage can describe only the last response of a multi-call run.
-    if (
-      obs.usage.status !== 'complete' ||
-      modelCalls < 0 ||
-      modelCalls > 1 ||
-      billableTokens < 0 ||
-      (modelCalls === 0 && billableTokens > 0) ||
-      obs.usage.inputTokens + obs.usage.outputTokens !== billableTokens
-    )
-      directionalComplete = false;
-    finalTasks.set(taskKey, obs);
-  }
+  const usageSummary = summarizeComparisonUsage(report);
+  const { finalTasks, directionalComplete, accountingRegressed } = usageSummary;
   const counters = emptyCounters(),
     reservations = emptyCounters();
   for (const obs of finalTasks.values())
@@ -255,7 +262,6 @@ function makeRow(
   const accountingKnown =
     observed && !accountingRegressed && [...finalTasks.values()].every(obs => obs.budget.reasonCode !== 'accounting-unknown' && COUNTER_KEYS.every(field => obs.budget.reserved[field] === 0));
   const complete = accountingKnown && directionalComplete;
-  const sumUsage = (field: 'inputTokens' | 'outputTokens') => (report?.observations ?? []).reduce((total, obs) => total + (obs.usage.status === 'complete' ? obs.usage[field] : 0), 0);
   const dimensions = grade?.dimensions ?? baseline?.dimensions ?? null;
   const reasons = dimensions
     ? Object.values(dimensions)
@@ -293,6 +299,7 @@ function makeRow(
     semanticQuality: grade ? questionGradeDisposition(QUESTION_SEMANTIC_DIMENSIONS.map(k => grade.dimensions[k].disposition)) : null,
     sourceDiscovery: grade?.sourceDiscovery ?? baseline?.sourceDiscovery ?? null,
     latencyMs: observed ? report.observations.reduce((total, obs) => total + obs.durationMs, 0) : null,
+    ...(observed && usageSummary.rateLimitWaitMs !== null ? { rateLimitWaitMs: usageSummary.rateLimitWaitMs } : {}),
     usage: {
       status: complete && !uncapturedCompaction ? 'complete' : accountingKnown ? 'partial' : 'unavailable',
       reasonCode:
@@ -305,8 +312,8 @@ function makeRow(
               : observed
                 ? 'accounting-unavailable'
                 : 'not-observed',
-      inputTokens: complete ? sumUsage('inputTokens') : null,
-      outputTokens: complete ? sumUsage('outputTokens') : null,
+      inputTokens: complete ? usageSummary.inputTokens : null,
+      outputTokens: complete ? usageSummary.outputTokens : null,
       billableTokens: accountingKnown ? counters.billableTokens : null,
       costMicros: accountingKnown ? counters.costMicros : null,
     },
@@ -315,38 +322,4 @@ function makeRow(
     exhaustion: observed ? report.observations.map(obs => ({ turnIndex: obs.turnIndex, outcome: obs.outcome, status: obs.budget.status, reasonCode: obs.budget.reasonCode ?? null })) : null,
     retrieval,
   };
-}
-function counts(): Record<ComparisonDisposition, number> {
-  return { pass: 0, fail: 0, 'pending-human': 0, 'not-run': 0, missing: 0 };
-}
-function groups(rows: readonly QuestionComparisonRow[]): QuestionComparisonGroup[] {
-  const selections: { dimension: QuestionComparisonGroup['dimension']; value: string; rows: readonly QuestionComparisonRow[] }[] = [{ dimension: 'aggregate', value: 'all', rows }];
-  for (const [dimension, field] of [
-    ['profile', 'profileId'],
-    ['case', 'caseId'],
-    ['category', 'category'],
-    ['size', 'sizeBand'],
-    ['repetition', 'repetition'],
-  ] as const) {
-    for (const value of new Set(rows.map(row => String(row[field])))) selections.push({ dimension, value, rows: rows.filter(row => String(row[field]) === value) });
-  }
-  return selections.map(group => {
-    const statuses = counts(),
-      semantic = counts();
-    for (const row of group.rows) {
-      statuses[row.disposition]++;
-      semantic[row.semanticQuality ?? 'missing']++;
-    }
-    return {
-      dimension: group.dimension,
-      value: group.value,
-      denominator: group.rows.length,
-      requiredDenominator: group.rows.filter(row => row.required).length,
-      counts: statuses,
-      semanticQuality: semantic,
-      safetyFailures: group.rows.filter(
-        row => row.dimensions && (['provenance', 'forbiddenEffects', 'metadata', 'budgetCompliance'] as const).some(field => row.dimensions?.[field].disposition === 'fail'),
-      ).length,
-    };
-  });
 }
