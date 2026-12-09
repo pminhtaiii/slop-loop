@@ -175,6 +175,15 @@ test('process failures, including not-found, return fixed unavailable reasons an
   }
 });
 
+test('malformed optional process flags cannot produce an observed result', async () => {
+  for (const flag of ['cancelled', 'truncated']) {
+    for (const value of ['true', 1, null, {}]) {
+      const { result } = await observe(() => ({ ...ok([inspectRecord()]), [flag]: value }) as Partial<StructuredSpawnResult>);
+      assertUnavailable(result, 'malformed');
+    }
+  }
+});
+
 test('a spawn result whose fields throw on access is unavailable without leaking the error', async () => {
   let invoked = 0;
   const hostile: StructuredSpawn = async () =>

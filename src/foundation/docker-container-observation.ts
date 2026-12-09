@@ -148,6 +148,7 @@ export async function observeContainer(id: string, spawn: StructuredSpawn, optio
     return unavailable('spawn-failed');
   }
   if (timedOut !== false) return unavailable(timedOut === true ? 'timeout' : 'malformed');
+  if ((cancelled !== undefined && typeof cancelled !== 'boolean') || (truncated !== undefined && typeof truncated !== 'boolean')) return unavailable('malformed');
   if (cancelled === true) return unavailable('cancelled');
   if (truncated === true) return unavailable('output-too-large');
   if (exitCode !== 0) return unavailable('inspect-failed');
