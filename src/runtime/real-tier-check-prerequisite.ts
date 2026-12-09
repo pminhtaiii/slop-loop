@@ -66,10 +66,53 @@ const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/u;
 const GATED_NODES: ReadonlySet<string> = new Set(['Investigate', 'Verify', 'Repair']);
 const CONSTRAINED_NODES: ReadonlySet<string> = new Set(['Verify', 'Patch', 'Repair']);
 
-/** The narrow requirement: the command launches pytest, directly or as `python -m pytest`. */
+/** CPython short options without a value, and those that print and exit without running anything. */
+const PYTHON_FLAGS: ReadonlySet<string> = new Set([...'bBdEiIOPqRsSuvx']);
+const PYTHON_EXITING: ReadonlySet<string> = new Set([...'hV?']);
+const PYTHON_EXITING_LONG: ReadonlySet<string> = new Set(['--help', '--help-env', '--help-xoptions', '--help-all', '--version']);
+const PYTEST_MODULES: ReadonlySet<string> = new Set(['pytest', 'pytest.__main__']);
+
+/**
+ * Follows CPython's option parsing up to the module, script or command. Options may be combined
+ * (`-IBm pytest`) and value options take the rest of their cluster or the next argument (`-Werror`,
+ * `-W error`). A script path, `-` or `--` runs a file, never pytest by module; `-c` code is gated when it
+ * names pytest. Syntax this parser does not recognise fails closed and still requires the observation.
+ */
+function pythonLaunchesPytest(argv: readonly string[]): boolean {
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] ?? '';
+    if (arg === '--' || arg === '-' || !arg.startsWith('-')) return false;
+    if (arg.startsWith('--')) {
+      if (PYTHON_EXITING_LONG.has(arg)) return false;
+      if (arg !== '--check-hash-based-pycs') return true;
+      index++;
+      continue;
+    }
+    for (let at = 1; at < arg.length; at++) {
+      const option = arg.charAt(at);
+      if (PYTHON_FLAGS.has(option)) continue;
+      if (PYTHON_EXITING.has(option)) return false;
+      const rest = arg.slice(at + 1);
+      if (option === 'W' || option === 'X') {
+        if (rest === '') index++;
+        break;
+      }
+      if (option === 'm' || option === 'c') {
+        const value = rest === '' ? argv[index + 1] : rest;
+        if (value === undefined) return true;
+        return option === 'm' ? PYTEST_MODULES.has(value) : /\bpytest\b/u.test(value);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The narrow requirement: the command launches pytest, directly or through a Python interpreter's `-m pytest`. */
 export function requiresPytest(command: Readonly<{ executable: string; argv: readonly string[] }>): boolean {
-  if (command.executable === 'pytest' || command.executable === 'py.test') return true;
-  return PYTHON_EXECUTABLE.test(command.executable) && command.argv[0] === '-m' && command.argv[1] === 'pytest';
+  const executable = (command.executable.split(/[\\/]/u).pop() ?? '').toLowerCase().replace(/\.exe$/u, '');
+  if (executable === 'pytest' || executable === 'py.test') return true;
+  return PYTHON_EXECUTABLE.test(executable) && pythonLaunchesPytest(command.argv);
 }
 
 /**
@@ -94,6 +137,7 @@ export function classifyPythonObservation(observation: unknown, expected: Python
       'observation-truncated',
       'observation-malformed',
       'observation-inconsistent',
+      'observation-cleanup-unconfirmed',
     ];
     return { outcome: 'unavailable', reasonCode: reasons.includes(record.reasonCode) ? (record.reasonCode as PythonReadinessUnavailableReason) : 'observation-malformed' };
   }

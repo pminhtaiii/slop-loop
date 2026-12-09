@@ -35,6 +35,8 @@ let f: ScanFixture;
 let catalog: string;
 let docker: ReturnType<typeof createVolumeSpawn>;
 let launches = 0;
+/** Nonces actually read from mounted fixtures, so privacy can be checked against the runner's fresh value. */
+const mountedNonces = new Set<string>();
 
 /** The controlled transport: answers the observation per image and the admitted C11 probe from its volumes. */
 const spawn: StructuredSpawn = async (command, args, options) => {
@@ -45,11 +47,18 @@ const spawn: StructuredSpawn = async (command, args, options) => {
   if (args[0] === 'run' && args.includes('pytest')) {
     launches++;
     const source = (target: string) => args.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
+    const repo = docker.volumes.get(source('/workspace/repo') ?? '');
     const scratch = docker.volumes.get(source('/workspace/scratch') ?? '');
-    assert.ok(scratch);
-    if (args.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(NONCE));
+    assert.ok(repo && scratch);
+    // The runner writes a fresh nonce into the prepared fixture; answer with the one actually mounted.
+    const text = repo.get('tests/test_c11.py');
+    assert.ok(text);
+    const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
+    assert.ok(nonce);
+    mountedNonces.add(nonce);
+    if (args.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
     const marker = scratch.get('t031-c11-marker');
-    return ok(`T031_C11 ${JSON.stringify({ nonce: NONCE, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
+    return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
   }
   return docker.spawn(command, args, options);
 };
@@ -155,6 +164,19 @@ test('the runner adds package facts additively and keeps the historical unproved
   });
   const facts = witness.pythonPackage;
   assert.ok(facts);
+  // The runner bound a fresh nonce, not the catalog constant, and none of it reaches the separation facts.
+  const fresh = [...mountedNonces].filter(value => value !== NONCE);
+  assert.equal(fresh.length, 1);
+  assert.equal(JSON.stringify(witness.separation).includes(fresh[0] ?? ''), false);
+  assert.deepEqual(witness.separation.gaps, []);
+  // Distinct control identities prepared before binding; the check, campaign and revision stay matched.
+  const [presentControl, absentControl] = facts.controls;
+  assert.ok(presentControl && absentControl);
+  for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.notEqual(presentControl[key], absentControl[key], key);
+  assert.deepEqual(
+    [presentControl.checkId, presentControl.campaignId, presentControl.revision, presentControl.operations.setup, presentControl.observationCleanup],
+    [absentControl.checkId, absentControl.campaignId, absentControl.revision, absentControl.operations.setup, absentControl.observationCleanup],
+  );
   assert.equal(facts.schema, 'uc03-c11-python-package/1');
   assert.deepEqual(facts.gaps, []);
   assert.deepEqual(

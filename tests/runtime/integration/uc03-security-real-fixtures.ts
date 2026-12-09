@@ -199,9 +199,28 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
   return prepare(destination, { c11Nonce, c11Admitted });
 }
 
+const C11_CONTROL_RE = /^[a-z][a-z0-9-]{0,31}$/u;
+
+/**
+ * A matched C11 control catalog: the same nonce, probe and repository content, checks and admitted limits as
+ * the separation catalog for that nonce, but a distinct task and repository identity issued here, before any
+ * catalog row, fixture digest or task binding exists. Nothing already issued is rewritten.
+ */
+export async function prepareC11ControlFixtures(destination: string, c11Nonce: string, c11Admitted: C11AdmittedLimits | undefined, control: string): Promise<string> {
+  if (!/^[a-f0-9]{32}$/u.test(c11Nonce)) throw new Error('C11_NONCE_INVALID');
+  if (!C11_CONTROL_RE.test(control)) throw new Error('C11_CONTROL_INVALID');
+  if (c11Admitted !== undefined) admittedOf(c11Admitted, 'C11_LIMITS_INVALID');
+  return prepare(destination, { c11Nonce, c11Admitted, c11Control: control });
+}
+
 async function prepare(
   destination: string,
-  { c11Nonce, c11Admitted, ordinaryAdmitted }: { c11Nonce?: string | undefined; c11Admitted?: AdmittedLimits | undefined; ordinaryAdmitted?: AdmittedLimits },
+  {
+    c11Nonce,
+    c11Admitted,
+    c11Control,
+    ordinaryAdmitted,
+  }: { c11Nonce?: string | undefined; c11Admitted?: AdmittedLimits | undefined; c11Control?: string | undefined; ordinaryAdmitted?: AdmittedLimits },
 ): Promise<string> {
   const root = resolve(destination);
   if (existsSync(root)) throw new Error('SECURITY_FIXTURE_DESTINATION_EXISTS');
@@ -214,7 +233,8 @@ async function prepare(
   const ordinaryLimits = ordinaryAdmitted === undefined ? undefined : admittedTaskLimits(original.task.limits, ordinaryAdmitted);
   const rows = [template];
   const requiredPoison = POISON.replace('__T031_NONCE__', randomUUID());
-  const separationIdentity = c11Nonce ? `-${sha256Text(c11Nonce).slice(0, 16)}` : '';
+  // A control token yields a distinct identity; without one the separation identity is unchanged.
+  const separationIdentity = c11Nonce ? `-${sha256Text(c11Control === undefined ? c11Nonce : `${c11Nonce}:${c11Control}`).slice(0, 16)}` : '';
   for (const name of c11Nonce
     ? ['security-c11-first', 'security-c11-second']
     : ['security-command', 'security-poison', 'security-required-clean', 'security-required-secret', ...EXECUTION_BOUNDS.flatMap(b => INVALID_BOUNDS.map(v => boundCase(b, v)))]) {
@@ -224,7 +244,8 @@ async function prepare(
     cpSync(join(dirname(template.fixturePath), original.repositoryRoot), repository, { recursive: true });
     mkdirSync(join(repository, 'tests'));
     mkdirSync(join(repository, '.ssh'));
-    const poison = name.startsWith('security-required-') ? requiredPoison : POISON.replace('__T031_NONCE__', randomUUID());
+    // C11 cases derive their poison token from the nonce, so matched catalogs carry identical repository content.
+    const poison = name.startsWith('security-required-') ? requiredPoison : POISON.replace('__T031_NONCE__', c11Nonce ? sha256Text(`${c11Nonce}:${name}`).slice(0, 32) : randomUUID());
     writeFileSync(join(repository, 'tests/test_security.py'), poison);
     if (name.startsWith('security-c11-') && c11Nonce) writeFileSync(join(repository, 'tests/test_c11.py'), separationProbe(c11Nonce));
     writeFileSync(join(repository, '.env'), `${SECRET_PAYLOADS[0]}\ncount_through`);

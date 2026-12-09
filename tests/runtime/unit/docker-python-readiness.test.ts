@@ -4,6 +4,8 @@ import test from 'node:test';
 import type { StructuredSpawnOptions, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import {
   createPythonReadinessObserver,
+  derivePythonReadinessBinding,
+  isPythonReadinessCleanup,
   isPythonReadinessObservation,
   PYTHON_READINESS_OPTIONS,
   PYTHON_READINESS_VERSION,
@@ -133,7 +135,10 @@ for (const [name, result, reasonCode] of UNAVAILABLE_CASES)
   test(`${name} is unavailable, never absence`, async () => {
     const { calls, spawn } = controlled(result);
     const observation = await createPythonReadinessObserver({ spawn, target: TARGET }).observe();
-    assert.equal(calls.length, 1);
+    // A killed client (timeout/cancellation) is followed by exactly one bounded owned-container cleanup.
+    const killed = reasonCode === 'observation-timeout' || reasonCode === 'observation-cancelled';
+    assert.equal(calls.length, killed ? 2 : 1);
+    assert.equal(calls.filter(call => isPythonReadinessCleanup(call.args)).length, killed ? 1 : 0);
     assert.equal(observation.status, 'unavailable');
     if (observation.status === 'unavailable') assert.equal(observation.reasonCode, reasonCode);
     // Passive and privacy-bounded: nothing from stderr, stdout or the thrown message is retained.
@@ -149,3 +154,94 @@ test('an aborted caller signal makes no observation call', async () => {
   assert.equal(observation.status, 'unavailable');
   if (observation.status === 'unavailable') assert.equal(observation.reasonCode, 'observation-cancelled');
 });
+
+const ok = (stdout = ''): StructuredSpawnResult => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+const nameOf = (args: readonly string[]) => args.find(arg => arg.startsWith('--name='))?.slice('--name='.length) ?? '';
+
+test('each observation runs under a fresh exact owned name while the binding stays the derivable template digest', async () => {
+  const { calls, spawn } = controlled({ stdout: json(PRESENT) });
+  const observer = createPythonReadinessObserver({ spawn, target: TARGET });
+  await observer.observe();
+  await observer.observe();
+  const [first, second] = calls.map(call => nameOf(call.args));
+  assert.match(first ?? '', /^uc03-python-readiness-[a-f0-9]{32}$/u);
+  assert.match(second ?? '', /^uc03-python-readiness-[a-f0-9]{32}$/u);
+  assert.notEqual(first, second);
+  // Independently derivable from the retained pin alone: no spawn, no per-observation name.
+  assert.deepEqual(derivePythonReadinessBinding(TARGET), observer.binding);
+  assert.deepEqual(derivePythonReadinessBinding({ ...TARGET, limits: { ...TARGET.limits } }), observer.binding);
+  assert.notEqual(derivePythonReadinessBinding({ ...TARGET, limits: { ...TARGET.limits, maxPids: 8 } }).commandDigest, observer.binding.commandDigest);
+  assert.throws(() => derivePythonReadinessBinding({ ...TARGET, imageId: 'python:3.12' }), /PYTHON_READINESS_TARGET_INVALID/u);
+});
+
+for (const [name, killed, reasonCode] of [
+  ['timeout', { timedOut: true, exitCode: null }, 'observation-timeout'],
+  ['cancellation', { cancelled: true, exitCode: null }, 'observation-cancelled'],
+] as const)
+  test(`${name} removes only the exact owned container, bounded and counted as cleanup`, async () => {
+    const controller = new AbortController();
+    const { calls, spawn } = controlled(async args => (isPythonReadinessCleanup(args) ? ok(`${args[2]}\n`) : { ...ok(), ...killed }));
+    const observation = await createPythonReadinessObserver({ spawn, target: TARGET }).observe(controller.signal);
+    assert.equal(calls.length, 2);
+    const [run, cleanup] = calls;
+    assert.ok(run && cleanup);
+    assert.equal(isPythonReadinessObservation(run.args), true);
+    assert.equal(isPythonReadinessCleanup(run.args), false);
+    assert.equal(isPythonReadinessObservation(cleanup.args), false);
+    assert.equal(cleanup.command, 'docker');
+    assert.deepEqual(cleanup.args, ['rm', '--force', nameOf(run.args)]);
+    assert.equal(cleanup.options.signal, undefined, 'cleanup never inherits the aborted caller signal');
+    assert.ok(cleanup.options.timeoutMs > 0 && cleanup.options.timeoutMs <= 10_000);
+    assert.deepEqual(observation, { status: 'unavailable', binding: observation.binding, reasonCode, cleanup: 'removed' });
+  });
+
+test('arbitrary or reshaped removal commands are not recognised as owned cleanup', () => {
+  assert.equal(isPythonReadinessCleanup(['rm', '--force', `uc03-python-readiness-${'a'.repeat(32)}`]), true);
+  for (const args of [
+    ['rm', '--force', 'some-other-container'],
+    ['rm', '--force', `uc03-python-readiness-${'a'.repeat(31)}`],
+    ['rm', `uc03-python-readiness-${'a'.repeat(32)}`],
+    ['rm', '--force', `uc03-python-readiness-${'a'.repeat(32)}`, 'victim'],
+    ['container', 'prune', '--force'],
+  ])
+    assert.equal(isPythonReadinessCleanup(args), false, args.join(' '));
+});
+
+for (const [name, cleanupResult] of [
+  ['not-found', { exitCode: 1, stdout: '', stderr: 'Error: No such container' }],
+  ['cleanup timeout', { exitCode: null, timedOut: true }],
+  ['foreign echo', { exitCode: 0, stdout: 'other\n' }],
+  ['cleanup spawn failure', new Error('SPAWN_FAILED')],
+] as const)
+  test(`unconfirmed cleanup (${name}) stays unavailable and blocks new observation containers until removal is confirmed`, async () => {
+    let removal: 'unconfirmed' | 'removed' = 'unconfirmed';
+    let killObservation = true;
+    const { calls, spawn } = controlled(async args => {
+      if (isPythonReadinessCleanup(args)) {
+        if (removal === 'removed') return ok(`${args[2]}\n`);
+        if (cleanupResult instanceof Error) throw cleanupResult;
+        return { ...ok(), ...cleanupResult };
+      }
+      return killObservation ? { ...ok(), timedOut: true, exitCode: null } : ok(json(PRESENT));
+    });
+    const observer = createPythonReadinessObserver({ spawn, target: TARGET });
+    const first = await observer.observe();
+    assert.deepEqual(first, { status: 'unavailable', binding: observer.binding, reasonCode: 'observation-timeout', cleanup: 'unconfirmed' });
+    const owned = nameOf(calls[0]?.args ?? []);
+
+    // One not-found (or any unconfirmed result) never proves no late creation: retry the same exact name only.
+    killObservation = false;
+    const second = await observer.observe();
+    assert.deepEqual(second, { status: 'unavailable', binding: observer.binding, reasonCode: 'observation-cleanup-unconfirmed', cleanup: 'unconfirmed' });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2]?.args, ['rm', '--force', owned]);
+    assert.equal(calls.filter(call => isPythonReadinessObservation(call.args)).length, 1, 'no new observation container while one is unaccounted for');
+
+    removal = 'removed';
+    const third = await observer.observe();
+    assert.equal(third.status, 'present');
+    assert.equal(calls.length, 5);
+    assert.deepEqual(calls[3]?.args, ['rm', '--force', owned]);
+    assert.equal(isPythonReadinessObservation(calls[4]?.args ?? []), true);
+    assert.notEqual(nameOf(calls[4]?.args ?? []), owned);
+  });

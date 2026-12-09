@@ -8,7 +8,14 @@
  * It returns detached `present`, `absent` or `unavailable` facts bound to the exact observation command.
  * Absence needs a complete well-formed absent record from a zero exit; a spawn failure, non-zero exit,
  * timeout, cancellation, truncation, malformed, foreign or inconsistent record is only `unavailable`.
+ *
+ * Each observation container carries a fresh exact owned name. Killing the client on timeout or
+ * cancellation does not stop the container, so the observer then removes that exact name only, bounded and
+ * counted separately. Removal is confirmed only when Docker reports that exact container removed; anything
+ * else (including one "no such container", which cannot rule out late creation) stays pending, and while a
+ * name is pending no new observation container starts.
  */
+import { randomBytes } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
 import { DEFAULT_CONTAINER_ENV, SHA256_HEX_REGEX } from './docker-workspace-policy.ts';
@@ -23,6 +30,14 @@ const FIXED_LIMITS = Object.freeze({ maxMemoryBytes: 268_435_456, maxCpuCores: 1
 
 /** The label lets a host (or a controlled test substrate) recognise the observation without parsing its script. */
 export const PYTHON_READINESS_LABEL = 'uc03.observation=python-readiness-1';
+
+/** Exact owned container names; the binding digests the fixed template slot, never a per-observation name. */
+const NAME_PREFIX = 'uc03-python-readiness-';
+const NAME_RE = /^uc03-python-readiness-[a-f0-9]{32}$/u;
+const NAME_TEMPLATE = `${NAME_PREFIX}{observation}`;
+
+/** Bounded removal of one exact owned container after the client was killed; never the caller's signal. */
+export const PYTHON_READINESS_CLEANUP_OPTIONS = Object.freeze({ timeoutMs: 10_000, maxOutputBytes: 1024 });
 
 /**
  * Isolated interpreter (`-I`: no PYTHON* variables, user site or current directory) with only the fixed
@@ -76,16 +91,29 @@ export interface PythonReadinessBinding {
 }
 
 export type PythonReadinessUnavailableReason =
-  'observation-spawn-failed' | 'observation-exit' | 'observation-timeout' | 'observation-cancelled' | 'observation-truncated' | 'observation-malformed' | 'observation-inconsistent';
+  | 'observation-spawn-failed'
+  | 'observation-exit'
+  | 'observation-timeout'
+  | 'observation-cancelled'
+  | 'observation-truncated'
+  | 'observation-malformed'
+  | 'observation-inconsistent'
+  | 'observation-cleanup-unconfirmed';
+
+/** Outcome of removing a killed observation's owned container; only `removed` is a confirmation. */
+export type PythonReadinessCleanup = 'removed' | 'unconfirmed';
 
 export type PythonReadinessObservation =
   | Readonly<{ status: 'present'; binding: PythonReadinessBinding; interpreterVersion: string; packageVersion: string }>
   | Readonly<{ status: 'absent'; binding: PythonReadinessBinding; interpreterVersion: string }>
-  | Readonly<{ status: 'unavailable'; binding: PythonReadinessBinding; reasonCode: PythonReadinessUnavailableReason }>;
+  | Readonly<{ status: 'unavailable'; binding: PythonReadinessBinding; reasonCode: PythonReadinessUnavailableReason; cleanup?: PythonReadinessCleanup }>;
 
 export interface PythonReadinessObserver {
   readonly binding: PythonReadinessBinding;
-  /** One counted Docker/Python operation per call; the caller decides whether to reuse a `present` result. */
+  /**
+   * At most one counted observation per call; the caller decides whether to reuse a `present` result.
+   * Bounded owned-container removals (`isPythonReadinessCleanup`) are separate operations.
+   */
   observe(signal?: AbortSignal): Promise<PythonReadinessObservation>;
 }
 
@@ -101,13 +129,14 @@ const invalid = (): never => {
 
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
-function argvOf(target: PythonReadinessTarget): readonly string[] {
+function argvOf(target: PythonReadinessTarget, name: string): readonly string[] {
   const memory = Math.min(FIXED_LIMITS.maxMemoryBytes, Math.floor(target.limits.maxMemoryBytes));
   const cpus = Math.min(FIXED_LIMITS.maxCpuCores, target.limits.maxCpuCores);
   const pids = Math.min(FIXED_LIMITS.maxPids, Math.floor(target.limits.maxPids));
   return Object.freeze([
     'run',
     '--rm',
+    `--name=${name}`,
     '--network=none',
     '--read-only',
     `--user=${target.user}`,
@@ -134,6 +163,40 @@ function argvOf(target: PythonReadinessTarget): readonly string[] {
 /** True only for this module's fixed observation argv shape. */
 export function isPythonReadinessObservation(args: readonly string[]): boolean {
   return args[0] === 'run' && args.includes(`--label=${PYTHON_READINESS_LABEL}`) && args.at(-1) === OBSERVATION_SCRIPT;
+}
+
+/** True only for the bounded removal of one exact owned observation container. */
+export function isPythonReadinessCleanup(args: readonly string[]): boolean {
+  return args.length === 3 && args[0] === 'rm' && args[1] === '--force' && NAME_RE.test(args[2] ?? '');
+}
+
+function pinTarget(target: PythonReadinessTarget): PythonReadinessTarget {
+  if (typeof target !== 'object' || target === null) return invalid();
+  if (typeof target.imageId !== 'string' || !SHA256_HEX_REGEX.test(target.imageId)) return invalid();
+  if (typeof target.platform !== 'string' || !PLATFORM_RE.test(target.platform)) return invalid();
+  if (typeof target.user !== 'string' || !USER_RE.test(target.user)) return invalid();
+  if (!positive(target.limits?.maxMemoryBytes) || !positive(target.limits.maxCpuCores) || !positive(target.limits.maxPids) || target.limits.maxPids < 1) return invalid();
+  return Object.freeze({ ...target, limits: Object.freeze({ ...target.limits }) });
+}
+
+function bindingOf(pinned: PythonReadinessTarget): PythonReadinessBinding {
+  return Object.freeze({
+    observationVersion: PYTHON_READINESS_VERSION,
+    imageId: pinned.imageId,
+    platform: pinned.platform,
+    user: pinned.user,
+    interpreter: 'python3',
+    package: 'pytest',
+    commandDigest: computeCanonicalSha256(argvOf(pinned, NAME_TEMPLATE)),
+  });
+}
+
+/**
+ * The exact binding an observer for this pin reports, derived without spawning: the digest covers the
+ * fixed command with effective bounds (fixed bounds lowered to the admitted ceilings) and the owned-name slot.
+ */
+export function derivePythonReadinessBinding(target: PythonReadinessTarget): PythonReadinessBinding {
+  return bindingOf(pinTarget(target));
 }
 
 type ParsedRecord = Readonly<{ python: string; module: boolean; version: string | null; script: boolean; scriptInterpreter: boolean }>;
@@ -166,36 +229,48 @@ function parseRecord(stdout: string): ParsedRecord | undefined {
  */
 export function createPythonReadinessObserver(options: { readonly spawn: StructuredSpawn; readonly target: PythonReadinessTarget }): PythonReadinessObserver {
   const spawn = options?.spawn;
-  const target = options?.target;
-  if (typeof spawn !== 'function' || typeof target !== 'object' || target === null) return invalid();
-  if (typeof target.imageId !== 'string' || !SHA256_HEX_REGEX.test(target.imageId)) return invalid();
-  if (typeof target.platform !== 'string' || !PLATFORM_RE.test(target.platform)) return invalid();
-  if (typeof target.user !== 'string' || !USER_RE.test(target.user)) return invalid();
-  if (!positive(target.limits?.maxMemoryBytes) || !positive(target.limits.maxCpuCores) || !positive(target.limits.maxPids) || target.limits.maxPids < 1) return invalid();
-  const pinned: PythonReadinessTarget = Object.freeze({ ...target, limits: Object.freeze({ ...target.limits }) });
-  const argv = argvOf(pinned);
-  const binding: PythonReadinessBinding = Object.freeze({
-    observationVersion: PYTHON_READINESS_VERSION,
-    imageId: pinned.imageId,
-    platform: pinned.platform,
-    user: pinned.user,
-    interpreter: 'python3',
-    package: 'pytest',
-    commandDigest: computeCanonicalSha256(argv),
-  });
-  const unavailable = (reasonCode: PythonReadinessUnavailableReason): PythonReadinessObservation => Object.freeze({ status: 'unavailable', binding, reasonCode });
+  if (typeof spawn !== 'function') return invalid();
+  const pinned = pinTarget(options.target);
+  const binding = bindingOf(pinned);
+  /** Owned names whose removal is not confirmed; while any remains, no new observation container starts. */
+  const pending = new Set<string>();
+  const unavailable = (reasonCode: PythonReadinessUnavailableReason, cleanup?: PythonReadinessCleanup): PythonReadinessObservation =>
+    Object.freeze(cleanup === undefined ? { status: 'unavailable', binding, reasonCode } : { status: 'unavailable', binding, reasonCode, cleanup });
+  const remove = async (name: string): Promise<PythonReadinessCleanup> => {
+    let result: StructuredSpawnResult;
+    try {
+      result = await spawn('docker', ['rm', '--force', name], { ...PYTHON_READINESS_CLEANUP_OPTIONS });
+    } catch {
+      // Recover: a client that could not run says nothing about the container, so it stays pending.
+      return 'unconfirmed';
+    }
+    const confirmed = result.exitCode === 0 && !result.timedOut && result.cancelled !== true && result.truncated !== true && (result.stdout ?? '').trim() === name;
+    if (!confirmed) return 'unconfirmed';
+    pending.delete(name);
+    return 'removed';
+  };
+  const settlePending = async (): Promise<boolean> => {
+    for (const name of [...pending]) await remove(name);
+    return pending.size === 0;
+  };
   const observe = async (signal?: AbortSignal): Promise<PythonReadinessObservation> => {
     if (signal?.aborted) return unavailable('observation-cancelled');
+    if (!(await settlePending())) return unavailable('observation-cleanup-unconfirmed', 'unconfirmed');
+    if (signal?.aborted) return unavailable('observation-cancelled');
+    const name = `${NAME_PREFIX}${randomBytes(16).toString('hex')}`;
     const spawnOptions: StructuredSpawnOptions = signal === undefined ? { ...PYTHON_READINESS_OPTIONS } : { ...PYTHON_READINESS_OPTIONS, signal };
     let result: StructuredSpawnResult;
     try {
-      result = await spawn('docker', argv, spawnOptions);
+      result = await spawn('docker', argvOf(pinned, name), spawnOptions);
     } catch {
       // Recover: a client that could not start says nothing about the package; its message is not retained.
       return unavailable('observation-spawn-failed');
     }
-    if (result.timedOut) return unavailable('observation-timeout');
-    if (result.cancelled === true) return unavailable('observation-cancelled');
+    if (result.timedOut || result.cancelled === true) {
+      // The killed client leaves the container running; remove the exact owned name before reporting.
+      pending.add(name);
+      return unavailable(result.timedOut ? 'observation-timeout' : 'observation-cancelled', await remove(name));
+    }
     if (result.truncated === true) return unavailable('observation-truncated');
     if (result.exitCode !== 0) return unavailable('observation-exit');
     const record = parseRecord(typeof result.stdout === 'string' ? result.stdout : '');

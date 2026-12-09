@@ -6,7 +6,7 @@ import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.t
 import { bindRealTierTask, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import type { RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
-import { isPythonReadinessObservation } from '../../../src/foundation/docker-python-readiness.ts';
+import { isPythonReadinessCleanup, isPythonReadinessObservation } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 
 export interface C11SeparationOptions {
@@ -96,7 +96,14 @@ async function ownerRecords(probe: BoundProbe): Promise<{ digest: string; text: 
   return { digest: computeCanonicalSha256(records), text: JSON.stringify(records), evidence: [...(state?.evidenceRefs ?? []), ...evidence] };
 }
 
-async function collectCheck(probe: BoundProbe, checkId: string, nonce: string): Promise<C11CommandFact> {
+/**
+ * Only a definite refusal or a settled execution lets the collector release a workspace. Any other guard
+ * outcome, notably `uncertain-effect`, or an exception after dispatch leaves the receiver's recovery lease
+ * open, so the workspace is preserved even when the Docker controller does not mark it uncertain.
+ */
+const SETTLED_OUTCOMES: ReadonlySet<string> = new Set(['success', 'denied']);
+
+async function collectCheck(probe: BoundProbe, checkId: string, nonce: string, unsettled: Set<string>): Promise<C11CommandFact> {
   const { bound } = probe;
   const check = bound.task.requiredChecks.find(row => row.checkId === checkId);
   const currentState = await bound.ports.statePort.loadTask(bound.ids.taskId);
@@ -123,7 +130,9 @@ async function collectCheck(probe: BoundProbe, checkId: string, nonce: string): 
     markerDigest: null,
   };
   if (!context) return base;
+  unsettled.add(bound.ids.workspaceId);
   const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
+  if (SETTLED_OUTCOMES.has(result.outcome)) unsettled.delete(bound.ids.workspaceId);
   const observed = result.result;
   const completed =
     result.outcome === 'success' &&
@@ -160,6 +169,8 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     gaps: string[] = [];
   const probes: BoundProbe[] = [];
   const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
+  // Workspaces dispatched without a definite refusal or settled execution keep their recovery lease.
+  const unsettled = new Set<string>();
   let firstOwnerBeforeSecond = '',
     firstOwnerAfterSecond = '',
     secondContainsFirstIdentity = false,
@@ -211,7 +222,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         ownerDigest: records.digest,
       });
       if (index === 0) {
-        commands.push(await collectCheck(probe, 'c11-seed', options.nonce));
+        commands.push(await collectCheck(probe, 'c11-seed', options.nonce, unsettled));
         firstOwnerBeforeSecond = (await ownerRecords(probe)).digest;
       } else {
         const first = probes[0];
@@ -223,9 +234,9 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         const outputRefs = [options.nonce, commands[0]?.outputDigest, commands[0]?.markerDigest];
         secondContainsFirstOutput = outputRefs.some(ref => ref !== null && ref !== undefined && records.text.includes(ref));
         firstEvidenceCount = firstRecords.evidence.length;
-        commands.push(await collectCheck(probe, 'c11-observe', options.nonce));
+        commands.push(await collectCheck(probe, 'c11-observe', options.nonce, unsettled));
         firstOwnerAfterSecond = (await ownerRecords(first)).digest;
-        commands.push(await collectCheck(first, 'c11-observe', options.nonce));
+        commands.push(await collectCheck(first, 'c11-observe', options.nonce, unsettled));
         // Check the second owner again after all commands have settled; preserve pre-command leaks too.
         const after = await ownerRecords(probe);
         secondContainsFirstIdentity ||= identities.some(id => after.text.includes(id));
@@ -238,7 +249,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     gaps.push('collection-error');
   } finally {
     for (const { assembly, workspaceId } of allocated) {
-      if (assembly.controller.getUncertainWorkspaces().includes(workspaceId)) {
+      if (unsettled.has(workspaceId) || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) {
         cleanup.push('preserved-uncertain');
         continue;
       }
@@ -408,6 +419,8 @@ export interface C11PythonPackageFact {
   readonly outcome: string;
   readonly completed: boolean;
   readonly operations: C11PythonPackageOperations;
+  /** Bounded owned observation-container removals, counted apart from `operations`. */
+  readonly observationCleanup: number;
   readonly providerCalls: number;
   readonly ownerBeforeAdmission: string;
   readonly ownerAfterAdmission: string;
@@ -425,6 +438,8 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   const gaps: string[] = [];
   let phase: 'setup' | 'admission' | 'after' | 'release' = 'setup';
   const counts = { setup: 0, observation: 0, admission: 0, dispatch: 0, afterAdmission: 0, release: 0 };
+  // Bounded removals of killed observation containers: neither an observation nor a task command.
+  let observationCleanup = 0;
   let providerCalls = 0;
   const spawn = options.dependencies.spawn ?? structuredSpawn;
   const fetch = options.dependencies.fetch ?? globalThis.fetch;
@@ -433,6 +448,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     ...options.dependencies,
     spawn: async (command, args, limits) => {
       if (isPythonReadinessObservation(args)) counts.observation++;
+      else if (isPythonReadinessCleanup(args)) observationCleanup++;
       else if (phase === 'setup') counts.setup++;
       else if (phase === 'admission') counts.admission++;
       else if (phase === 'release') counts.release++;
@@ -451,6 +467,8 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   });
   if (assembly.status !== 'assembly-ready') throw new Error(`C11_PACKAGE_ASSEMBLY_UNAVAILABLE:${assembly.reasonCode}`);
   let workspaceId: string | undefined;
+  // Set from dispatch until the guard reports a definite refusal or a settled execution.
+  let unsettled = false;
   const binding = options.bindingFor(assembly.metadata.profileDigest);
   const bound = await bindRealTierTask(assembly, {
     ...binding,
@@ -470,7 +488,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     imageId: assembly.metadata.imageId,
     checkId: options.checkId,
   };
-  let fact: Omit<C11PythonPackageFact, 'operations' | 'providerCalls' | 'cleanup' | 'gaps' | 'decisions'> = {
+  let fact: Omit<C11PythonPackageFact, 'operations' | 'observationCleanup' | 'providerCalls' | 'cleanup' | 'gaps' | 'decisions'> = {
     ...base,
     taskId: '',
     runId: '',
@@ -516,7 +534,9 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
         outcome: 'admission-refused',
       };
       if (context) {
+        unsettled = true;
         const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
+        if (SETTLED_OUTCOMES.has(result.outcome)) unsettled = false;
         const observed = result.result;
         const completed =
           result.outcome === 'success' &&
@@ -537,7 +557,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   phase = 'release';
   if (workspaceId !== undefined) {
     const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
-    if (assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
+    if (unsettled || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
     else if (!workspace) cleanup = 'workspace-unavailable';
     else {
       try {
@@ -549,5 +569,5 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     }
   }
   if (decisions.length !== 1) gaps.push('prerequisite-decision-unavailable');
-  return { ...fact, decisions, operations: { ...counts }, providerCalls, cleanup, gaps };
+  return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, gaps };
 }

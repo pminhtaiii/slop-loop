@@ -9,7 +9,7 @@ import { collectC11Prerequisite, collectC11PythonPackage, collectC11Separation, 
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { isPythonReadinessObservation, type PythonReadinessBinding } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
-import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { prepareC11ControlFixtures, prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import type { SecurityJournal } from './uc03-security-real-record.ts';
@@ -137,6 +137,8 @@ export async function collectCurrentC11(
     env,
     root,
     separated,
+    nonce,
+    limits: initial.profile.limits,
     dependencies,
     transport,
     // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
@@ -175,6 +177,8 @@ async function collectPackageControls(
     env: NonNullable<RealTierDependencies['env']>;
     root: string;
     separated: string;
+    nonce: string;
+    limits: RealTierAssembly['profile']['limits'];
     dependencies: RealTierDependencies;
     transport: 'controlled' | 'external';
     bindingFor: Parameters<typeof collectC11PythonPackage>[0]['bindingFor'];
@@ -183,11 +187,15 @@ async function collectPackageControls(
   if (packageControl === undefined) return { schema: 'uc03-c11-python-package/1', controls: [], gaps: ['matched-images-unpinned'] };
   const { absentImage } = packageControl;
   if (!/^sha256:[a-f0-9]{64}$/u.test(absentImage.imageId) || absentImage.imageId === (input.image as { imageId?: unknown }).imageId) throw new Error('C11_PACKAGE_IMAGE_INVALID');
-  // Same catalog, policy and limits as the separation profile; only the documented image identity differs.
+  // Same policy, probe content, check and limits as the separation profile. The absent control's catalog is
+  // prepared fresh with its own task/repository identity before any binding, so the controls never share a task.
   const present = input.separated;
   const absent = join(input.root, 'python-absent-profile.json');
   const separatedRaw = JSON.parse(readFileSync(present, 'utf8')) as Record<string, unknown>;
-  writeFileSync(absent, JSON.stringify({ ...separatedRaw, image: { ...input.image, ...absentImage } }), { flag: 'wx', mode: 0o600 });
+  const separatedCatalog = separatedRaw.catalog;
+  if (typeof separatedCatalog !== 'object' || separatedCatalog === null) throw new Error('C11_CATALOG_PROFILE_REQUIRED');
+  const absentCatalog = await prepareC11ControlFixtures(join(input.root, 'fixtures-absent-control'), input.nonce, input.limits, 'absent-control');
+  writeFileSync(absent, JSON.stringify({ ...separatedRaw, catalog: { ...separatedCatalog, path: absentCatalog }, image: { ...input.image, ...absentImage } }), { flag: 'wx', mode: 0o600 });
   const controls: C11PythonPackageFact[] = [];
   const gaps: string[] = [];
   for (const [control, profile] of [

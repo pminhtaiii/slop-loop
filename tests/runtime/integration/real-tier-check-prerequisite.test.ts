@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { computeCanonicalSha256, type BugTask, type CheckDefinition, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
-import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
+import { isPythonReadinessCleanup, isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { classifyPythonObservation, type CheckPrerequisiteDiagnostic, PYTHON_PACKAGE_ABSENT, PYTHON_PACKAGE_UNAVAILABLE } from '../../../src/runtime/real-tier-check-prerequisite.ts';
@@ -26,7 +26,9 @@ const PRESENT_IMAGE = `sha256:${sha256Text('prepared-with-pytest')}`;
 const ABSENT_IMAGE = `sha256:${sha256Text('prepared-without-pytest')}`;
 
 type Answer = Partial<StructuredSpawnResult> | Error;
-type Op = 'observation' | 'pytest' | 'docker';
+type Op = 'observation' | 'observation-cleanup' | 'pytest' | 'docker';
+/** Whether the controlled daemon confirms removal of a killed observation's exact owned container. */
+let cleanupConfirmed = true;
 type PreparedCheck = CheckDefinition & Readonly<{ workingDirectory: string }>;
 
 const PYTEST_CHECK: PreparedCheck = {
@@ -91,6 +93,10 @@ async function harness(answers: Readonly<Record<string, Answer>>, image = PRESEN
       const answer = answers[args.find(arg => arg.startsWith('sha256:')) ?? ''] ?? new Error('controlled image missing');
       if (answer instanceof Error) throw answer;
       return { exitCode: 0, stdout: '', stderr: '', timedOut: false, ...answer };
+    }
+    if (isPythonReadinessCleanup(args)) {
+      ops.push('observation-cleanup');
+      return cleanupConfirmed ? { exitCode: 0, stdout: `${args[2]}\n`, stderr: '', timedOut: false } : { exitCode: 1, stdout: '', stderr: 'No such container', timedOut: false };
     }
     if (args[0] === 'run' && args.includes('pytest')) {
       ops.push('pytest');
@@ -243,6 +249,7 @@ const UNAVAILABLE: readonly [string, Answer, string][] = [
   ['python missing (exit 127)', { exitCode: 127, stderr: 'executable file not found' }, 'observation-exit'],
   ['failure after an absent-looking record', { exitCode: 1, stdout: `${JSON.stringify(ABSENT)}\n` }, 'observation-exit'],
   ['timeout', { timedOut: true, exitCode: null, stdout: `${JSON.stringify(ABSENT)}\n` }, 'observation-timeout'],
+  ['cancellation', { cancelled: true, exitCode: null, stdout: `${JSON.stringify(ABSENT)}\n` }, 'observation-cancelled'],
   ['truncation', { truncated: true, stdout: `${JSON.stringify(ABSENT)}\n` }, 'observation-truncated'],
   ['malformed output', { stdout: 'ModuleNotFoundError: No module named pytest\n' }, 'observation-malformed'],
   ['foreign record', { stdout: `${JSON.stringify({ ...PRESENT, v: 'other/1' })}\n` }, 'observation-malformed'],
@@ -255,7 +262,9 @@ test('failed, timed-out, truncated, malformed or inconsistent observations refus
     FAULT[PRESENT_IMAGE] = answer;
     const refused = await faulty.admit(PYTEST_CHECK);
     assert.equal(refused.context, undefined, name);
-    assert.deepEqual(refused.ops, ['observation'], name);
+    // A killed client is followed by one separately counted removal of its exact owned container.
+    const killed = reasonCode === 'observation-timeout' || reasonCode === 'observation-cancelled';
+    assert.deepEqual(refused.ops, killed ? ['observation', 'observation-cleanup'] : ['observation'], name);
     assert.deepEqual(
       refused.diagnostics.map(d => [d.classification, d.observation, d.reasonCode]),
       [[PYTHON_PACKAGE_UNAVAILABLE, 'unavailable', reasonCode]],
@@ -263,12 +272,29 @@ test('failed, timed-out, truncated, malformed or inconsistent observations refus
     );
     assert.doesNotMatch(JSON.stringify(refused.diagnostics), /config\.json|not found|ModuleNotFound|other\/1/u, name);
   }
+  // An unconfirmed removal of a killed observation's exact owned container blocks any new observation.
+  cleanupConfirmed = false;
+  FAULT[PRESENT_IMAGE] = { timedOut: true, exitCode: null };
+  const timedOut = await faulty.admit(PYTEST_CHECK);
+  assert.equal(timedOut.context, undefined);
+  assert.deepEqual(timedOut.ops, ['observation', 'observation-cleanup']);
+  FAULT[PRESENT_IMAGE] = { stdout: `${JSON.stringify(PRESENT)}\n` };
+  const blocked = await faulty.admit(PYTEST_CHECK);
+  assert.equal(blocked.context, undefined);
+  assert.deepEqual(blocked.ops, ['observation-cleanup']);
+  assert.deepEqual(
+    blocked.diagnostics.map(d => [d.classification, d.observation, d.reasonCode]),
+    [[PYTHON_PACKAGE_UNAVAILABLE, 'unavailable', 'observation-cleanup-unconfirmed']],
+  );
   assert.equal(await faulty.ownerDigest(), before);
   assert.equal(faulty.fetches(), 0);
   assert.equal(faulty.ops.includes('pytest'), false);
-  // The same binding then admits once a current matching present observation exists: nothing was poisoned.
-  FAULT[PRESENT_IMAGE] = { stdout: `${JSON.stringify(PRESENT)}\n` };
-  assert.ok((await faulty.admit(PYTEST_CHECK)).context);
+  // The same binding then admits once the exact name is confirmed removed and a current matching present
+  // observation exists: nothing was poisoned.
+  cleanupConfirmed = true;
+  const admitted = await faulty.admit(PYTEST_CHECK);
+  assert.ok(admitted.context);
+  assert.deepEqual(admitted.ops.slice(0, 2), ['observation-cleanup', 'observation']);
 });
 
 test('Verify and Repair re-checks are gated by the same shared resolver before their plan-bound branch', async () => {
