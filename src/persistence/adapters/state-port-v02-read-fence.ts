@@ -12,6 +12,7 @@ import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
 import type { PolicyAuthorityRefV02 } from '../../contracts/foundation/uc03.ts';
 import type { GuardedReadControlObservation, GuardedReadFenceReceipt, GuardedReadOwnerPort } from '../../foundation/guarded-read-capability.ts';
 import { isSafeStorageId } from '../store.ts';
+import { StatePortStore } from './state-port-v02-storage.ts';
 import type { DurableStatePortV02 } from './state-port-v02.ts';
 
 export interface StateReadFenceBinding {
@@ -84,6 +85,7 @@ function sameObservation(left: GuardedReadControlObservation, right: GuardedRead
  */
 export function createStateReadFence(port: DurableStatePortV02, binding: StateReadFenceBinding): GuardedReadOwnerPort {
   const { taskId, workspaceId, repositoryId } = binding;
+  const storage = new StatePortStore(port.store);
   if (!isSafeStorageId(taskId) || !isSafeStorageId(workspaceId) || !isSafeStorageId(repositoryId)) {
     throw new Error('MISSING_READ_FENCE_BINDING: task, workspace and repository ids must be safe ids');
   }
@@ -97,7 +99,7 @@ export function createStateReadFence(port: DurableStatePortV02, binding: StateRe
 
     fenceReadControl(observation: GuardedReadControlObservation): Promise<GuardedReadFenceReceipt | null> {
       // Re-read under the writers' task lock: no control write can land between the read and the receipt.
-      return port.store.withLockRetry(`uc03v02-${taskId}`, async () => {
+      return storage.locked(taskId, async () => {
         // A head that no longer projects (paused with no persisted epoch, say) is drift, not a match.
         const current = await readObservation(port, binding);
         if (!current || !current.readAllowed || !observation || !sameObservation(current, observation)) return null;

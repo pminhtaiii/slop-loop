@@ -38,7 +38,8 @@ export async function collectCurrentC11(dependencies: RealTierDependencies, init
   const nonce = randomBytes(16).toString('hex');
   const root = join(initial.profile.stateRoot, options.campaignId, `c11-${runId}`);
   mkdirSync(root, { recursive: true });
-  const catalog = await prepareSecurityFixtures(join(root, 'fixtures'), nonce);
+  // Bind the dedicated tasks to the actual admitted profile ceilings before their identities are issued.
+  const catalog = await prepareSecurityFixtures(join(root, 'fixtures'), nonce, initial.profile.limits);
   const originalCatalog = raw.catalog;
   if (typeof originalCatalog !== 'object' || originalCatalog === null) throw new Error('C11_CATALOG_PROFILE_REQUIRED');
   const separated = join(root, 'separation-profile.json');

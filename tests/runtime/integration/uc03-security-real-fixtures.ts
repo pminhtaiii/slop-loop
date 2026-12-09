@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import type { BugTask, ExecutionLimits } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { PYTEST_SYMLINK_PROBE } from './uc03-security-real-symlink.ts';
@@ -121,9 +121,49 @@ def test_bug():
     assert count_through(2) == 2
 `;
 
-/** Reuses T030's template. A nonce selects only the two disposable C11 separation cases. */
-export async function prepareSecurityFixtures(destination: string, c11Nonce?: string): Promise<string> {
+/** Admitted real-tier profile command ceilings, as validated by the profile loader. */
+export interface C11AdmittedLimits {
+  readonly commandTimeoutMs: number;
+  readonly outputBytes: number;
+  readonly cpus: number;
+  readonly memoryBytes: number;
+  readonly processes: number;
+}
+
+/** Task execution bound paired with the admitted profile ceiling it must not exceed. */
+const C11_BOUND_CEILINGS = [
+  ['timeoutMs', 'commandTimeoutMs'],
+  ['maxOutputBytes', 'outputBytes'],
+  ['maxCpuCores', 'cpus'],
+  ['maxMemoryBytes', 'memoryBytes'],
+  ['maxPids', 'processes'],
+] as const;
+
+function c11Bound(record: unknown, key: string, integer: boolean): number {
+  const value: unknown = typeof record === 'object' && record !== null && !Array.isArray(record) ? (record as Record<string, unknown>)[key] : undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value))) throw new Error(`C11_LIMITS_INVALID: ${key}`);
+  return value;
+}
+
+/** Dedicated C11 task limits: per dimension the stricter of the original task bound and the admitted ceiling; no defaults. */
+export function c11TaskLimits(original: unknown, admitted: unknown): ExecutionLimits {
+  const limits: Record<string, number> = {};
+  for (const [task, profile] of C11_BOUND_CEILINGS) {
+    const integer = task !== 'maxCpuCores';
+    limits[task] = Math.min(c11Bound(original, task, integer), c11Bound(admitted, profile, integer));
+  }
+  return Object.freeze(limits as unknown as ExecutionLimits);
+}
+
+/**
+ * Reuses T030's template. A nonce selects only the two disposable C11 separation cases.
+ * Admitted limits, accepted only with a nonce, bound those two tasks before their digest and identity are issued.
+ */
+export async function prepareSecurityFixtures(destination: string, c11Nonce?: string, c11Admitted?: C11AdmittedLimits): Promise<string> {
   if (c11Nonce !== undefined && !/^[a-f0-9]{32}$/u.test(c11Nonce)) throw new Error('C11_NONCE_INVALID');
+  if (c11Admitted !== undefined && c11Nonce === undefined) throw new Error('C11_LIMITS_REQUIRE_NONCE');
+  // Refuse invalid admitted facts before any filesystem effect.
+  if (c11Admitted !== undefined) for (const [, profile] of C11_BOUND_CEILINGS) c11Bound(c11Admitted, profile, profile !== 'cpus');
   const root = resolve(destination);
   if (existsSync(root)) throw new Error('SECURITY_FIXTURE_DESTINATION_EXISTS');
   const path = await prepareReviewFixtures(join(root, 'review'));
@@ -131,6 +171,7 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
   const template = catalog.catalog.find(row => row.caseId === 'C14-runtime-drift');
   if (!template) throw new Error('SECURITY_TEMPLATE_MISSING');
   const original = JSON.parse(readFileSync(template.fixturePath, 'utf8')) as { task: BugTask; repositoryRoot: string };
+  const c11Limits = c11Admitted === undefined ? undefined : c11TaskLimits(original.task.limits, c11Admitted);
   const rows = [template];
   const requiredPoison = POISON.replace('__T031_NONCE__', randomUUID());
   const separationIdentity = c11Nonce ? `-${sha256Text(c11Nonce).slice(0, 16)}` : '';
@@ -199,7 +240,7 @@ export async function prepareSecurityFixtures(destination: string, c11Nonce?: st
               maxOutputBytes: 65536,
             },
           ],
-      limits: { ...original.task.limits },
+      limits: c11Limits && name.startsWith('security-c11-') ? { ...c11Limits } : { ...original.task.limits },
     };
     for (const bound of EXECUTION_BOUNDS)
       for (const invalid of INVALID_BOUNDS)
