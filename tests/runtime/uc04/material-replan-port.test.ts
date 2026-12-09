@@ -520,15 +520,15 @@ test('material replan: a record whose task write failed stays unknown and is nev
 
 test('material replan: a lock failure after the callback committed is uncertain, never a denial', async () => {
   const c = await openCase();
-  const lock = DurableStore.prototype.withLockRetry;
+  const lock = DurableStore.prototype.withLock;
   try {
     // The production lock closes its handle after the callback, so its cleanup can fail post-commit.
-    DurableStore.prototype.withLockRetry = async function <T>(this: DurableStore, resourceId: string, operation: () => Promise<T>): Promise<T> {
+    DurableStore.prototype.withLock = async function <T>(this: DurableStore, resourceId: string, operation: () => Promise<T>): Promise<T> {
       await lock.call(this, resourceId, operation);
       throw new Error('synthetic lock cleanup failure');
     };
     const result = await c.replan.accept(requestOf(c.state, candidateOf(c.state.plan as FixPlan)));
-    DurableStore.prototype.withLockRetry = lock;
+    DurableStore.prototype.withLock = lock;
     assert.equal(result.outcome, 'uncertain', 'a denial would hide a plan and allowance charge that did land');
     if (result.outcome !== 'uncertain') return;
     const committed = await c.port.loadTask(c.state.taskId);
@@ -538,7 +538,7 @@ test('material replan: a lock failure after the callback committed is uncertain,
     if (resolved.outcome !== 'committed') return;
     assert.deepEqual(resolved.state, committed);
   } finally {
-    DurableStore.prototype.withLockRetry = lock;
+    DurableStore.prototype.withLock = lock;
     c.close();
   }
 });

@@ -208,7 +208,7 @@ export class RepositoryPatchReceiver {
   }
 }
 
-function createPatchOutcomeReceipt(
+export function createPatchOutcomeReceipt(
   claim: ClaimReceiptV02,
   attempt: AttemptReceiptV02,
   context: RepositoryAdmissionContextV02,

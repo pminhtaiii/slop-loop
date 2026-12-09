@@ -169,7 +169,7 @@ export function runArguments(spec: RunArgumentSpec, platform: string, _image: st
   for (const [key, value] of Object.entries(spec.env ?? {})) args.push('-e', `${key}=${value}`);
   if (spec.stdin === true) args.push('-i');
   for (const mount of spec.mounts) {
-    args.push(`--mount=type=volume,source=${mount.source},target=${mount.target}${mount.readOnly ? ',readonly' : ''}`);
+    args.push(`--mount=type=volume,source=${mount.source},target=${mount.target}${mount.readOnly ? ',readonly' : ''}${mount.noCopy === true ? ',volume-nocopy' : ''}`);
   }
   args.push(imageDigest, ...spec.tail);
   return args;

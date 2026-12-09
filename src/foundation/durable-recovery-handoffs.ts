@@ -247,3 +247,6 @@ export function createRefusingPatchRecoveryHandoff(): PatchRecoveryHandoffV02 {
     },
   };
 }
+
+export { recoverDurableInterruptedPatchAttempt } from './durable-interrupted-attempt-recovery.ts';
+export { recoverDurableInterruptedProviderAttempt } from './durable-interrupted-provider-recovery.ts';

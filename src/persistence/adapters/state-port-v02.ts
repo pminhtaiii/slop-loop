@@ -108,6 +108,10 @@ export class DurableStatePortV02 implements StatePortV02 {
   private readonly evidenceStores: EvidenceRevisionStoresV02 | undefined;
   private readonly verificationAuthority: DurableVerificationAuthority;
 
+  get taskId(): string | undefined {
+    return this.boundTaskId;
+  }
+
   constructor(options: DurableStatePortV02Options) {
     this.provenance = options.provenance ?? 'real';
     if (this.provenance !== 'real' && this.provenance !== 'mock') throw new Error('Invalid state port provenance');
