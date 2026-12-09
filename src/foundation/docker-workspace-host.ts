@@ -76,8 +76,8 @@ function validTls(endpoint: string, tls: unknown): WorkspaceLifecycleTls | null 
 
 function validProvisioning(value: unknown): WorkspaceProvisioning | null | undefined {
   if (value === undefined) return undefined;
-  const ok = isRecord(value) && Object.keys(value).length === 2 && typeof value['endpoint'] === 'string' && LOCAL_ENDPOINT.test(value['endpoint']);
-  return ok && typeof value['containerId'] === 'string' && FULL_ID.test(value['containerId']) ? Object.freeze({ endpoint: value['endpoint'], containerId: value['containerId'] }) : null;
+  if (!isRecord(value) || Object.keys(value).length !== 2 || typeof value['endpoint'] !== 'string' || !LOCAL_ENDPOINT.test(value['endpoint'])) return null;
+  return typeof value['containerId'] === 'string' && FULL_ID.test(value['containerId']) ? Object.freeze({ endpoint: value['endpoint'], containerId: value['containerId'] }) : null;
 }
 
 /** Exact shape of the pinned host section; it grants nothing. */

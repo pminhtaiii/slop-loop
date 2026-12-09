@@ -179,7 +179,7 @@ export class DockerOwnedLifecycle {
     const ended = evidence && (await endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest: evidence }));
     if (!ended || ended.status === 'refused' || ended.status === 'uncertain') {
       this.#held = evidence ? 'end-not-recorded' : 'unresolved-effects';
-      throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending', failed ? { cause: result.error } : undefined);
+      throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending', 'error' in result ? { cause: result.error } : undefined);
     }
     if ('error' in result) throw result.error;
     return result.value;
