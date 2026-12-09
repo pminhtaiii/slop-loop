@@ -528,9 +528,10 @@ ingressTest('G3 live observation lends metadata synchronously without another A 
     const calls = w.docker.calls.length;
     await w.manager.observeApprovalActivity(BOUND.workspaceId, facts => {
       assert.ok(facts?.reader);
-      assert.ok(liveScope);
-      assert.throws(() => w.controller.assertScope(BOUND.workspaceId, { ...liveScope }), /WORKSPACE_AUTHORITY_REQUIRED/u);
-      assert.throws(() => w.controller.assertScope('foreign', liveScope), /FOREIGN_WORKSPACE_OPERATION/u);
+      const currentScope = liveScope;
+      assert.ok(currentScope);
+      assert.throws(() => w.controller.assertScope(BOUND.workspaceId, { ...currentScope }), /WORKSPACE_AUTHORITY_REQUIRED/u);
+      assert.throws(() => w.controller.assertScope('foreign', currentScope), /FOREIGN_WORKSPACE_OPERATION/u);
       assert.equal(facts.workspace.taskId, BOUND.taskId);
       assert.throws(() => w.manager.getWorkspace(BOUND.workspaceId), /WORKSPACE_AUTHORITY_REQUIRED/u);
       assert.throws(() => w.manager.setCanonicalRevision(BOUND.workspaceId, REVISION), /WORKSPACE_AUTHORITY_REQUIRED/u);

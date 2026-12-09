@@ -309,7 +309,7 @@ export function issueEligibleWorkspaceSuccessor(reader: WorkspaceRecoveryReader,
   return recoveryStep(reader, facts =>
     bindingStep<Exclude<WorkspaceSuccessorResult, Failure>>(facts.store, facts.binding, async (ctx, head, issuedFacts) => {
       if (ctx.tail.kind !== 'none') refuse('tail-unresolved');
-      const eligibility = await readLockedRecoveryEligibility(facts);
+      const eligibility = (await readLockedRecoveryEligibility(facts)) ?? refuse('ineligible');
       if (eligibility !== pinned.expectedEligibilityDigest) refuse('ineligible');
       const evidence = computeCanonicalSha256(pinned);
       if (ctx.transition?.content.from.generation === pinned.expectedGeneration && ctx.transition.content.evidenceDigest === evidence) return { status: REPLAYED, view: viewOf(ctx) };
