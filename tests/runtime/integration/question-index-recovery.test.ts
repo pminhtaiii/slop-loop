@@ -225,6 +225,31 @@ test('refresh keeps its predecessor captured before asynchronous authority appro
   }
 });
 
+test('refresh distinguishes a refused authority scan from a stale binding after the last allowed scan', async () => {
+  const directory = await fixture();
+  for (const refused of [true, false]) {
+    const index = createQuestionIndex(
+      configuration(directory, {
+        async authorize(_snapshot, bounded) {
+          if (!bounded.work) return true;
+          const remaining = bounded.work.remaining('scannedFiles');
+          bounded.work.charge({ scannedFiles: remaining + (refused ? 1 : 0) });
+          return false;
+        },
+      }),
+    );
+    try {
+      assert.deepEqual(
+        await index.synchronize({ ...source({}), expectedGenerationId: null }, control()),
+        refused ? { status: 'exhausted', reasonCode: 'scan-limit' } : { status: 'stale', reasonCode: 'binding-mismatch' },
+      );
+    } finally {
+      await index.close();
+    }
+  }
+  await rm(directory, { recursive: true, force: true });
+});
+
 test('unchanged source with transient unavailable coverage is retried', async () => {
   const directory = await fixture();
   const index = createQuestionIndex(configuration(directory));
@@ -240,7 +265,7 @@ test('unchanged source with transient unavailable coverage is retried', async ()
     if (first.status !== 'ok') return;
     assert.equal(first.generation.coverage, 'partial');
     unavailable = false;
-    const retry = await index.synchronize({ ...initial, expectedGenerationId: first.generation.generationId }, control());
+    const retry = await index.synchronize({ ...initial, readmitCurrent: true, expectedGenerationId: first.generation.generationId }, control());
     assert.equal(retry.status, 'ok');
     if (retry.status !== 'ok') return;
     assert.equal(retry.generation.coverage, 'complete');
@@ -593,7 +618,7 @@ test('replay refuses a replacement head with the same operation identity', async
 
 test('replay does not require a second source scan reservation', async () => {
   const directory = await fixture();
-  const ledger = budget(limits, 100_000);
+  const ledger = budget(limits, 20_000);
   const index = createQuestionIndex(configuration(directory, { budget: ledger }));
   const request = { ...source({ 'a.py': 'def first():\n    pass' }), expectedGenerationId: null, operationId: 'without-rescan' };
   try {
@@ -716,4 +741,27 @@ test('missing or mismatched passageFormatVersion fails index admission and force
     await index.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('replay-only index batch reserves remaining checkBytes when file allowance is zero and scanned bytes remain', async () => {
+  const ledger = budget({ ...limits, maxFiles: 1, maxChunks: 20 }, 1000);
+  const first = ledger.reserveIndexBatch(
+    { batchSize: 4, cacheBytes: 4096, chunks: 2, diskBytes: 100, files: 1, scannedBytes: 200, scannedFiles: 1, vectorDimensions: 2, workerMemoryBytes: 16384 },
+    true,
+  );
+  assert.ok(first.ok);
+  await first.value.execute(
+    async () => undefined,
+    () => ({ kind: 'work', work: { indexedFiles: 1, indexedChunks: 2, indexDiskBytes: 100, scannedFiles: 1, scannedBytes: 200 } }),
+  );
+  // With indexedFiles=1/maxFiles=1 (availFiles=0 => replayOnly) and scannedBytes=800 remaining, checkFiles/checkBytes must still be reserved (>0).
+  const replay = ledger.reserveIndexBatch(
+    { batchSize: 4, cacheBytes: 4096, chunks: 0, diskBytes: 100, files: 1, scannedBytes: 800, scannedFiles: 1, vectorDimensions: 2, workerMemoryBytes: 16384 },
+    true,
+  );
+  assert.ok(replay.ok);
+  assert.equal(replay.value.maximumWork.indexedFiles, 0);
+  assert.equal(replay.value.maximumWork.scannedFiles, 2);
+  assert.equal(replay.value.maximumWork.scannedBytes, 800);
+  replay.value.releaseBeforeDispatch();
 });

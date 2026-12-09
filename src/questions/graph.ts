@@ -29,7 +29,7 @@ import {
 } from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
-import { prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
+import { composeQuestionModelText, prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
 import { hasQuestionControlCharacters } from './question-text.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 
@@ -113,13 +113,13 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       !Number.isFinite(control.deadlineEpochMs) ||
       typeof question !== 'string' ||
       !question.trim() ||
-      Buffer.byteLength(question) > config.profile.repository.maxQueryBytes ||
+      Buffer.byteLength(question) > QUESTION_MODEL_QUESTION_MAX_BYTES ||
       !question.isWellFormed() ||
       hasQuestionControlCharacters(question)
     )
       return failed(questionStop('invalid-decision'));
     if (containsProtectedContent(question)) return failed(questionStop('protected-content'));
-    const modelQuestion = continuation.context ? 'Original task goal:\n' + continuation.context.intent + '\nCurrent user turn:\n' + question : question;
+    const modelQuestion = composeQuestionModelText(question, continuation.context);
     const stop = (preferred?: QuestionClosedOutcomeV1): QuestionClosedOutcomeV1 | undefined => {
       if (control.signal.aborted) config.budget.cancel();
       if (Date.now() >= control.deadlineEpochMs) return questionStop('deadline');
@@ -146,6 +146,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         const observation = await source.rank(
           { schemaVersion: 'question-retrieval/1', identity: config.identity, generationId: config.generationId, queryText: question, limits: config.profile.retrieval },
           control,
+          'bounded-prefix',
         );
         const after = stop(observation.status !== 'complete' && observation.status !== 'empty' ? repositoryStop(observation) : undefined);
         if (after) return { ...close(after, state), retrieval: observation };

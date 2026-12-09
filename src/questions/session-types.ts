@@ -3,6 +3,7 @@ import type { QuestionBudgetProfileV1, QuestionIdentityV1, QuestionResultV1, Rep
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionBudgetLedger, QuestionBudgetLedgerSnapshotV1 } from './budget.ts';
 import type { QuestionInvestigationRun, QuestionSourceReference } from './graph-types.ts';
+import type { QuestionSessionDurability } from './session-recovery.ts';
 
 export interface QuestionSessionProjection {
   readonly taskId: string;
@@ -29,6 +30,8 @@ export interface OpenQuestionSessionOptions {
   /** Optional host expiry in epoch milliseconds. Nothing is restored from conversation text. */
   readonly expiresAtEpochMs?: number;
   readonly now?: () => number;
+  /** Trusted persistence owner only; ordinary public snapshots cannot restore a session. */
+  readonly durability?: QuestionSessionDurability;
 }
 
 export type QuestionSessionRefusal =

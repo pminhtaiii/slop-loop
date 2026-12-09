@@ -385,6 +385,8 @@ test('retrieval generation and indexed-file metadata validate their binding and 
 
 test('retrieval request validates identity and finite resource limits before querying', () => {
   const validRequest = validateQuestionRetrievalRequest(retrievalRequest);
+  const maxQuestionRequest = validateQuestionRetrievalRequest({ ...retrievalRequest, queryText: 'q'.repeat(65_536) });
+  const oversizedQuestionRequest = validateQuestionRetrievalRequest({ ...retrievalRequest, queryText: 'q'.repeat(65_537) });
   const invalidRequest = validateQuestionRetrievalRequest({
     ...retrievalRequest,
     generationId: '',
@@ -392,6 +394,8 @@ test('retrieval request validates identity and finite resource limits before que
   });
 
   assert.equal(validRequest.ok, true);
+  assert.equal(maxQuestionRequest.ok, true);
+  assert.equal(oversizedQuestionRequest.ok, false);
   assert.equal(invalidRequest.ok, false);
   if (!validRequest.ok) return;
   assert.notEqual(validRequest.value.identity, identity);

@@ -1,5 +1,7 @@
 # Persistent hybrid retrieval — question-retrieval/1
 
+The 2026-12-06 [runtime amendment](runtime-integration.md) integrates this unchanged retrieval contract into a product host and replaces the original memory-only question-session restriction with [UC-04 durable sessions](durable-sessions.md). Mục 5 ranking/models/artifacts/parameters, fixture profiles and benchmark judging remain locked. Persistent session state and this derived retrieval cache have separate authority and accounting.
+
 ## Admission and chunking
 
 Only the host may admit an immutable repository snapshot and begin index work. Compare canonical paths and original byte digests under the current repository/workspace, policy and configuration. Apply the existing read guard and protected-content filter before parsing or embedding. Exclude unsafe paths, binary or rejected content and record safe coverage reason codes. Vectors and manifests remain host-only and subject to the same repository access policy. No source bodies in the index or general logs.

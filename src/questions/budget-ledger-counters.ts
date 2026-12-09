@@ -410,12 +410,20 @@ export function planIndexBatch(profile: QuestionBudgetProfileV1, input: unknown,
   )
     return denied('scan-limit');
   const counters = emptyCounters();
-  const replayOnly = availableForReplayFallback && (bounds.scannedBytes > availableForReplayFallback.scannedBytes || bounds.scannedFiles > availableForReplayFallback.scannedFiles);
-  counters['indexedFiles'] = replayOnly ? 0 : bounds.files;
-  counters['indexedChunks'] = replayOnly ? 0 : bounds.chunks;
+  const availFiles = availableForReplayFallback ? Math.min(bounds.files, availableForReplayFallback.indexedFiles, availableForReplayFallback.scannedFiles) : bounds.files;
+  const availScanFiles = availableForReplayFallback ? Math.min(bounds.scannedFiles, availFiles) : bounds.scannedFiles;
+  const availScanBytes = availableForReplayFallback ? Math.min(bounds.scannedBytes, availableForReplayFallback.scannedBytes) : bounds.scannedBytes;
+  const availChunks = availableForReplayFallback ? Math.min(bounds.chunks, availableForReplayFallback.indexedChunks) : bounds.chunks;
+  const replayOnly = !!availableForReplayFallback && (availFiles === 0 || availScanFiles === 0 || availScanBytes === 0);
+  const baseFiles = replayOnly ? 0 : availScanFiles;
+  const baseBytes = replayOnly ? 0 : availScanBytes;
+  counters['indexedFiles'] = replayOnly ? 0 : availFiles;
+  counters['indexedChunks'] = replayOnly ? 0 : availChunks;
   counters['indexDiskBytes'] = bounds.diskBytes;
-  counters['scannedFiles'] = replayOnly ? 0 : bounds.scannedFiles;
-  counters['scannedBytes'] = replayOnly ? 0 : bounds.scannedBytes;
+  const checkFiles = availableForReplayFallback ? Math.min(2, availableForReplayFallback.scannedFiles - baseFiles) : 0;
+  const checkBytes = availableForReplayFallback ? Math.min(2 * 4096, availableForReplayFallback.scannedBytes - baseBytes) : 0;
+  counters['scannedFiles'] = baseFiles + checkFiles;
+  counters['scannedBytes'] = baseBytes + checkBytes;
   return plan(
     'retrieval-index',
     counters,

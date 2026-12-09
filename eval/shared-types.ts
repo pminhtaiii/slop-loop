@@ -22,7 +22,16 @@ export type RegisteredEvaluation = Readonly<{
   provenance: 'mock' | 'real';
   cases: readonly SharedCase[];
 }>;
-export type SharedExecutionContext = Readonly<{ runId: string; attemptId: string; ucId: string; caseId: string; level: ExecutionLevel; provenance: 'mock'; isolationKey: string }>;
+export type SharedExecutionContext = Readonly<{
+  runId: string;
+  attemptId: string;
+  ucId: string;
+  caseId: string;
+  level: ExecutionLevel;
+  provenance: 'mock';
+  isolationKey: string;
+  signal?: AbortSignal | undefined;
+}>;
 export type SharedGrade = Readonly<{
   status: 'pass' | 'fail';
   classification: 'correct' | 'incorrect' | 'not-observed' | 'not-applicable';
@@ -123,6 +132,7 @@ export type SharedExecutionContextV2 = Readonly<{
   level: ExecutionLevel;
   provenance: 'mock' | 'real';
   isolationKey: string;
+  signal?: AbortSignal | undefined;
   admission?: RealExecutionAdmission | undefined;
 }>;
 

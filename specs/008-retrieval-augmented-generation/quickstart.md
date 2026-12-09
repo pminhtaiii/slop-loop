@@ -1,5 +1,19 @@
 # Validation guide
 
+## 2026-12-06 runtime integration validation
+
+This amendment replaces the original future-only guide status below for T027–T035/T017/T018; commands/scenarios are acceptance targets until their candidate-bound evidence is recorded in `checklists/implementation-evidence.md`. User approval releases controlled source work, not live calls or commit/publication. [Runtime](contracts/runtime-integration.md), [durability](contracts/durable-sessions.md), [HTTP](contracts/http-api.md) and [shared eval](contracts/shared-evaluation.md) define the seams.
+
+The 2026-12-07 user authorization additionally permits scoped commit and push after verification/review. PR creation, protected-branch merge and live calls remain separately gated. The branch incorporated development `00b65447` without overlapping the UC-02 changes; its Workspace UI proxy is covered by the UC-02 Origin/JSON ingress regression.
+
+1. Admit a registered immutable Python source, versioned product large config, explicit controlled provider/counter/pricing and finite storage/index quotas. Missing source stability or trusted counting fails before dispatch. Keep locked local embedding/reranker and fixture profiles unchanged.
+2. Ask a cited question through the composed host, clarify then follow up on the same task, compact and explicitly rebind after drift. Check exact task/run/turn identity, cumulative consumed/reserved accounting, current-run source re-admission and no execution/mutation.
+3. Terminate a child runtime at each write/dispatch/settlement/result boundary, restore in a different PID and inspect before explicit continuation. Check no automatic provider replay, budget replenishment, stale citation authority, double charge or lost pending clarification. Uncertain dispatch/active time remains held.
+4. Start the controlled loopback HTTP host at `/api/uc02`. Execute P1 Ask/poll, P2 compact/close/cancel then all P3 list/view/rebind/switch routes with auth; repeat identical keys before/after restart. Verify original durable 202 receipts, polling with zero retrieval/LLM redispatch, 409 conflicts, 413 body cap, and POST rejection for missing/disallowed Origin or non-JSON Content-Type including `text/plain` before owner effects. Use `docs/api/uc02.md` examples after T033 delivers them.
+5. Run default shared controlled behavior (all original 36 cases) plus separate integration inventory, inspect per-case grades, denominators, accounting and controlled versus live/quality acceptance. Explicitly invoke retrieval/comparison adapter fixtures; do not relabel historical measurements or rerun all five datasets without changed retrieval behavior. Live/held-out remains not-run.
+6. Run source and fresh emitted question suites, existing foundation/provider/persistence/shared regressions, applicable full runtime/contributor suites, typecheck/lint/format/context checks and planning validation. Canonicalize Windows TEMP paths for SQLite fixtures without relaxing index containment. Record real command outcomes, setup failures, skips and candidate hashes.
+7. Independent merger and two-axis final review verify the frozen uncommitted candidate. T018 applies evidence-based context updates with `node scripts/agents/update-context.mjs --updates <edits.json> --apply`. No commit/push/PR/merge until explicit user approval; local source acceptance is separate from contributor publication completion.
+
 ## Planning checks (available now)
 
 From repository root:
@@ -10,7 +24,7 @@ node scripts/agents/planning-workflow.mjs status --dir specs/008-retrieval-augme
 git diff --check
 ```
 
-`status` only reports automated validation and always leaves independent reviews separate. Review evidence is in `checklists/rag-alignment-validation.md` with pinned snapshot references. No runtime implementation exists from this plan.
+`status` only reports automated validation and always leaves independent reviews separate. Historical planning review evidence is in `checklists/rag-alignment-validation.md` with pinned snapshot references; current source/controlled runtime evidence belongs to `checklists/implementation-evidence.md`.
 
 ## Implementation prerequisites
 
