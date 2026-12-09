@@ -1,3 +1,4 @@
+import { declareControlledWorkspaceSpawn } from '../../../src/foundation/docker-workspace-host.ts';
 /** Real owner-process death and durable succession; Docker execution is a controlled substrate. */
 import assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -10,7 +11,7 @@ import test from 'node:test';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { prepareRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { prepareRealTierTask, bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
 import { bindRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
@@ -100,7 +101,7 @@ async function setup() {
       rmSync(path, { recursive: true, force: true });
     }
   };
-  return { root, env, assembly, docker, start, cleanup };
+  return { root, env, assembly, docker, start, cleanup, options };
 }
 async function kill(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -131,7 +132,148 @@ function idsOf(value: Record<string, unknown>): SeededTaskIds {
 }
 
 if (!process.argv.includes('--recovery-child')) {
-  test('explicit dead-process recovery preserves initial ownership and task state, and is idempotent', async () => {
+  test('C02 an unverified initial fill stays held and a second bind cannot skip or repeat it', async () => {
+    const h = await setup();
+    try {
+      const spawn = declareControlledWorkspaceSpawn(
+        async (command, args, options) => {
+          const result = await h.docker.spawn(command, args, options);
+          return options.stdin === undefined ? result : { ...result, stdout: '{}' };
+        },
+        { endpoint: 'unix:///run/uc03-controlled-runtime.sock', daemonIdentity: 'controlled-runtime-daemon-01', namespace: 'uc03runtime' },
+      );
+      const assembly = resolveRealTierAssembly({
+        env: h.env,
+        stateRoot: join(h.root, 'state'),
+        revision: 'a'.repeat(40),
+        spawn,
+        fetch: async () => {
+          throw new Error('provider forbidden');
+        },
+      });
+      assert.equal(assembly.status, 'assembly-ready');
+      if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
+      const result = await bindRealTierTask(assembly, h.options);
+      assert.equal(result.status, 'unavailable');
+      const before = stateBytes(h.root);
+      const pendingPath = Object.keys(before).find(path => path.endsWith('/workspace-authority.json'));
+      assert.ok(pendingPath);
+      const authority = JSON.parse(readFileSync(join(h.root, 'state', pendingPath.slice(1)), 'utf8')) as { content: { pending: unknown } };
+      assert.ok(authority.content.pending);
+      const calls = h.docker.calls.length;
+      assert.equal((await bindRealTierTask(assembly, h.options)).status, 'unavailable');
+      assert.equal(h.docker.calls.length, calls);
+      assert.deepEqual(stateBytes(h.root), before);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  for (const cut of ['settled', 'pending'] as const) {
+    test(`C04 ${cut} public facts survive kill/join and fresh binding stays held without replay`, async () => {
+      const h = await setup();
+      const children: ChildProcess[] = [];
+      const launch = (mode: string) => {
+        const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+        const child = fork(fileURLToPath(new URL('../support/uc03/workspace-recovery-child' + extension, import.meta.url)), [mode, h.root, JSON.stringify(h.env), JSON.stringify(h.options)], {
+          stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+          windowsHide: true,
+        });
+        children.push(child);
+        const observation = new Promise<Record<string, unknown>>((resolve, reject) => {
+          let stderr = '';
+          child.stderr?.on('data', chunk => {
+            stderr += String(chunk);
+          });
+          const timer = setTimeout(() => {
+            reject(new Error('controlled workspace barrier deadline'));
+          }, 15000);
+          child.once('error', error => {
+            clearTimeout(timer);
+            reject(error);
+          });
+          child.once('exit', () => {
+            clearTimeout(timer);
+            reject(new Error('controlled workspace child exited: ' + stderr));
+          });
+          child.once('message', message => {
+            clearTimeout(timer);
+            assert.ok(message && typeof message === 'object');
+            resolve(message as Record<string, unknown>);
+          });
+        });
+        return { child, observation };
+      };
+      try {
+        const first = launch(cut === 'settled' ? 'initial' : 'pending');
+        const ready = await first.observation;
+        assert.equal(ready['status'], 'barrier');
+        assert.equal(ready['pid'], first.child.pid);
+        assert.ok(first.child.pid);
+        process.kill(first.child.pid, 0);
+        const ids = idsOf(ready);
+        const before = stateBytes(h.root);
+        const substratePath = join(h.root, 'controlled-substrate.json');
+        const substrate = readFileSync(substratePath, 'utf8');
+        const initial = JSON.parse(substrate) as { volumes: unknown[]; containers: [string, { started: boolean }][] };
+        assert.equal(initial.volumes.length, 2);
+        assert.equal(initial.containers.length, 1);
+        assert.equal(initial.containers[0]?.[1].started, false);
+        const root = ready['repositoryRoot'];
+        assert.equal(typeof root, 'string');
+        if (typeof root !== 'string') throw new Error('missing copy');
+        const copy = readFileSync(join(root, 'calc.py'), 'utf8');
+        const baselinePath = join(h.options.retainedRoot as string, 'repository', ids.taskId, 'calc.py');
+        const baseline = readFileSync(baselinePath, 'utf8');
+        assert.equal(copy, 'value = 1\n');
+        assert.equal(baseline, copy);
+        await kill(first.child);
+        const second = launch('restore');
+        const restored = await second.observation;
+        assert.equal(restored['status'], 'held');
+        assert.equal(restored['pid'], second.child.pid);
+        assert.notEqual(second.child.pid, first.child.pid);
+        assert.deepEqual(restored['ids'], ids);
+        assert.equal(restored['repositoryRoot'], root);
+        assert.deepEqual(stateBytes(h.root), before);
+        assert.equal(readFileSync(substratePath, 'utf8'), substrate);
+        assert.equal(readFileSync(join(root, 'calc.py'), 'utf8'), copy);
+        assert.equal(readFileSync(baselinePath, 'utf8'), baseline);
+      } finally {
+        for (const child of children) await kill(child);
+        await h.cleanup();
+      }
+    });
+  }
+
+  test('C02 public initial binding installs authentic selected-store authority before allocating and reading', async () => {
+    const h = await setup();
+    try {
+      const bound = await bindRealTierTask(h.assembly, h.options);
+      assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+      if (bound.status !== 'task-bound') throw new Error('binding unavailable');
+      const files = stateBytes(h.root);
+      assert.ok(Object.keys(files).some(path => path.endsWith('/workspace-authority.json')));
+      assert.ok(Object.keys(files).some(path => path.endsWith('/docker-lifecycle.json')));
+      assert.equal(h.docker.volumes.size, 2);
+      assert.ok(h.docker.calls.some(call => call.args.includes('--label=uc03.role=anchor')));
+      assert.ok(!h.docker.calls.some(call => call.args.includes('run')));
+      const before = stateBytes(h.root);
+      const evidence = await bound.ports.repositoryPort.readFile('calc.py');
+      assert.equal(evidence.boundedExcerpt, 'value = 1\n');
+      const after = stateBytes(h.root);
+      for (const [path, bytes] of Object.entries(before)) {
+        if (!path.endsWith('/workspace-authority.json') && !path.endsWith('/docker-lifecycle.json')) assert.equal(after[path], bytes, path);
+      }
+      const authorityPath = Object.keys(after).find(path => path.endsWith('/workspace-authority.json'));
+      assert.ok(authorityPath);
+      assert.notEqual(after[authorityPath], before[authorityPath]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test('dead-process evidence alone cannot grant fresh workspace authority or publish a successor', async () => {
     const h = await setup();
     try {
       const first = h.start('initial');
@@ -139,55 +281,35 @@ if (!process.argv.includes('--recovery-child')) {
       const ids = idsOf(ready);
       const before = stateBytes(h.root);
       await assert.rejects(recoverRealTierWorkspaceOwner(h.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
-      assert.deepEqual(stateBytes(h.root), before, 'live predecessor grants no ownership');
+      assert.deepEqual(stateBytes(h.root), before);
       await kill(first.child);
-      await assert.rejects(requireRealTierWorkspaceOwner(h.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
-      const generation = await recoverRealTierWorkspaceOwner(h.assembly, ids);
-      assert.equal(generation, 2);
-      await requireRealTierWorkspaceOwner(h.assembly, ids);
-      const after = stateBytes(h.root);
-      for (const [path, bytes] of Object.entries(before)) assert.equal(after[path], bytes, `preserve ${path}`);
-      assert.equal(h.docker.calls.length, 0, 'ownership recovery does not allocate, execute or mirror');
-      assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
-      assert.deepEqual(stateBytes(h.root), after);
-      const contender = open(h.root, h.env);
-      await assert.rejects(recoverRealTierWorkspaceOwner(contender.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
-      await assert.rejects(requireRealTierWorkspaceOwner(contender.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
-      assert.deepEqual(stateBytes(h.root), after);
-    } finally {
-      await h.cleanup();
-    }
-  });
-  test('concurrent fresh processes elect one successor and a later killed successor advances the fence again', async () => {
-    const h = await setup();
-    try {
-      const first = h.start('initial-paused');
-      const ready = await first.observation;
-      const ids = idsOf(ready);
-      const before = stateBytes(h.root);
-      await kill(first.child);
-      const contenders = [h.start('recover', ids), h.start('recover', ids)];
-      const observations = await Promise.all(contenders.map(contender => contender.observation));
-      assert.equal(observations.filter(observation => observation['status'] === 'recovered').length, 1);
-      assert.equal(observations.filter(observation => observation['status'] === 'refused').length, 1);
-      const winner = observations.findIndex(observation => observation['status'] === 'recovered');
-      assert.equal(observations[winner]?.['generation'], 2);
-      const second = contenders[winner];
-      assert.ok(second);
       await assert.rejects(recoverRealTierWorkspaceOwner(h.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
-      await kill(second.child);
-      assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 3);
-      await requireRealTierWorkspaceOwner(h.assembly, ids);
-      assert.equal(h.assembly.executor.getFencingGeneration(), 3);
-      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 3);
-      const after = stateBytes(h.root);
-      for (const [path, bytes] of Object.entries(before)) assert.equal(after[path], bytes, `preserve paused owner state ${path}`);
+      await assert.rejects(requireRealTierWorkspaceOwner(h.assembly, ids), /WORKSPACE_OWNER_REQUIRED/u);
+      assert.deepEqual(stateBytes(h.root), before);
       assert.equal(h.docker.calls.length, 0);
     } finally {
       await h.cleanup();
     }
   });
-  for (const corruption of ['foreign-run', 'foreign-workspace', 'initial-checksum', 'initial-null-content', 'legacy-pid', 'copy-root', 'successor-chain'] as const) {
+  test('concurrent fresh processes without A recipients both remain held and write no successor', async () => {
+    const h = await setup();
+    try {
+      const first = h.start('initial-paused');
+      const ids = idsOf(await first.observation);
+      const before = stateBytes(h.root);
+      await kill(first.child);
+      const contenders = [h.start('recover', ids), h.start('recover', ids)];
+      const observations = await Promise.all(contenders.map(contender => contender.observation));
+      assert.ok(observations.every(observation => observation['status'] === 'refused'));
+      assert.deepEqual(stateBytes(h.root), before);
+      assert.equal(h.assembly.executor.getFencingGeneration(), 1);
+      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 1);
+      assert.equal(h.docker.calls.length, 0);
+    } finally {
+      await h.cleanup();
+    }
+  });
+  for (const corruption of ['foreign-run', 'foreign-workspace', 'initial-checksum', 'initial-null-content', 'legacy-pid', 'copy-root'] as const) {
     test(`recovery refuses ${corruption} without changing owner/task bytes or substrate effects`, async () => {
       const h = await setup();
       try {
@@ -214,15 +336,6 @@ if (!process.argv.includes('--recovery-child')) {
           if (typeof copy !== 'string') throw new Error('missing copy');
           renameSync(copy, copy + '-old');
           mkdirSync(copy);
-        }
-        if (corruption === 'successor-chain') {
-          assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
-          const path = join(h.assembly.owners.store.baseDir, 'workspace-recoveries', hash + '.json');
-          const record = JSON.parse(readFileSync(path, 'utf8')) as { content: { chain: { predecessorDigest: string }[] }; digest: string };
-          assert.ok(record.content.chain[0]);
-          record.content.chain[0].predecessorDigest = 'sha256:' + '0'.repeat(64);
-          record.digest = computeCanonicalSha256(record.content);
-          writeFileSync(path, JSON.stringify(record));
         }
         const before = stateBytes(h.root);
         await assert.rejects(recoverRealTierWorkspaceOwner(h.assembly, submitted), /WORKSPACE_OWNER_REQUIRED/u);

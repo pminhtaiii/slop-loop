@@ -1,9 +1,5 @@
-/**
- * Real-tier assembly (contract §(a), §(i); host contract §1 first stage; T050 + T061 + Feature 007 T011).
- *
- * `createHostAssembly()` is synchronous and effect-free: it loads the profile, pins the endpoint
- * and model, builds real adapters, and returns `{ host, metadata, preflight, production, assembly }`.
- */
+import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
+/** Effect-free real-tier construction; binding lazily installs workspace authority. */
 import { randomUUID } from 'node:crypto';
 import type { HostProduction } from '../cli/evaluate-host.ts';
 import { DEEPSEEK_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
@@ -107,6 +103,7 @@ export interface RealTierAssembly {
   readonly owners: RealTierOwners;
   readonly components: RealTierComponents;
   readonly controller: DockerLifecycleController;
+  readonly workspaceHost: WorkspaceHostProvider;
   readonly workspaceManager: DockerWorkspaceManager;
   readonly executor: StructuredCommandExecutor;
   /** Host-built prepared-pytest prerequisite the shared check resolver requires; effect-free until used. */
@@ -172,9 +169,7 @@ export function dockerProfileOf(profile: RealTierProfile): DockerProfile | RealT
       maxPids: profile.limits.processes,
       maxOutputBytes: profile.limits.outputBytes,
     },
-    // shortcut: the trusted profile carries no mounts, because volume ids are per (task, workspace)
-    // and only T061 knows them. The plan's own two mounts are still validated per execution; add the
-    // bound mounts here if a caller ever passes `profile` into the executor.
+    // Per-task mounts are supplied and validated by the command plan.
     mounts: [],
   };
   const validated = validateDockerProfile(candidate);
@@ -192,11 +187,7 @@ function metadataOf(profile: RealTierProfile): RealTierMetadata {
   });
 }
 
-/**
- * The assembly itself. A `catch` here is deliberate: a transport, limiter or Docker profile that
- * refuses construction (invalid run limits, an invalid pinned image) is exactly the `unavailable`
- * outcome the contract asks for, and its message is translated to a bounded code, never echoed.
- */
+/** Builds task-independent adapters; invalid profiles return bounded unavailability. */
 function build(profile: RealTierProfile, dependencies: RealTierDependencies, stateRoot: string): RealTierResolution {
   const dockerProfile = dockerProfileOf(profile);
   if ('status' in dockerProfile) return dockerProfile;
@@ -297,6 +288,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
 
   return Object.freeze({
     status: 'assembly-ready',
+    workspaceHost: workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle),
     runUsageCountersFor: runLimiter.countersFor,
     providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
     profile,

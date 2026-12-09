@@ -2,7 +2,7 @@
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { BugTask } from '../contracts/foundation/uc03.ts';
 import { posix } from 'node:path';
-import { requireRealTierWorkspaceOwner } from './real-tier-workspace-owner.ts';
+import { requireRealTierWorkspaceOwner, installRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
 import { extractCheckTestSelectors } from '../uc03/selectors.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
@@ -85,19 +85,21 @@ export async function mirrorRealTierWorkspace(
   maxFileBytes: number,
   requiredChecks: BugTask['requiredChecks'] = [],
 ): Promise<void> {
-  await requireRealTierWorkspaceOwner(assembly, ids);
-  const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
-  if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
-  const control = controlOf(assembly);
-  const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
-  const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
-  if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
-  assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
+  return assembly.workspaceManager.within(ids.workspaceId, 'workspace-mirror', undefined, async () => {
+    await requireRealTierWorkspaceOwner(assembly, ids);
+    const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
+    if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
+    const control = controlOf(assembly);
+    const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
+    const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
+    if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+    assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
+  });
 }
 
 const initializing = new WeakMap<RealTierAssembly['workspaceManager'], Map<string, Promise<void>>>();
 
-/** Rebinds resume without filling twice; failed initial fills release their entire allocation. Returns true only when this call initialized the workspace. */
+/** Initial fill and metadata share one operation; failed fills remain held instead of being refilled. */
 export async function bindRealTierWorkspace(
   assembly: RealTierAssembly,
   ids: SeededTaskIds,
@@ -109,33 +111,38 @@ export async function bindRealTierWorkspace(
   const profile = dockerProfileOf(assembly.profile);
   if ('status' in profile) throw new Error('MIRROR_PROFILE_INVALID');
   await requireRealTierWorkspaceOwner(assembly, ids, true);
+  const lifecycle = await installRealTierWorkspaceAuthority(assembly, ids);
   const manager = assembly.workspaceManager;
   const fills = initializing.get(manager) ?? new Map<string, Promise<void>>();
   initializing.set(manager, fills);
   const pending = fills.get(ids.workspaceId);
   if (pending) await pending;
-  const existing = assembly.workspaceManager.getWorkspace(ids.workspaceId);
-  if (existing) {
-    if (existing.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISMATCH');
-    await assembly.workspaceManager.resumeWorkspace({ workspace: existing, profile, expectedRevisionDigest: revision });
-    if ((await hostRevision(filesystem, controlOf(assembly))) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
-    return false;
-  }
-  const initialize = async (): Promise<void> => {
-    try {
-      await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
-      await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
-    } catch (error) {
-      await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
-      throw error;
+  return manager.within(ids.workspaceId, 'workspace-bind', undefined, async () => {
+    const existing = assembly.workspaceManager.getWorkspace(ids.workspaceId);
+    if (existing) {
+      if (existing.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISMATCH');
+      await assembly.workspaceManager.resumeWorkspace({ workspace: existing, profile, expectedRevisionDigest: revision });
+      const measured = await assembly.controller.measureRepositoryVolume(existing.repoVolumeId);
+      if (measured.canonicalRevisionDigest !== revision || (await hostRevision(filesystem, controlOf(assembly))) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+      return false;
     }
-  };
-  const fill = initialize();
-  fills.set(ids.workspaceId, fill);
-  try {
-    await fill;
-  } finally {
-    fills.delete(ids.workspaceId);
-  }
-  return true;
+    const initialize = async (): Promise<void> => {
+      try {
+        await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
+        await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
+      } catch (error) {
+        lifecycle.hold('initial-fill-unverified');
+        await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
+        throw error;
+      }
+    };
+    const fill = initialize();
+    fills.set(ids.workspaceId, fill);
+    try {
+      await fill;
+    } finally {
+      fills.delete(ids.workspaceId);
+    }
+    return true;
+  });
 }

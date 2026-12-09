@@ -1,7 +1,11 @@
+import { initializeWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
+import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
+import { dockerProfileOf } from './real-tier-assembly.ts';
 /** Immutable initial workspace owner and explicitly fenced succession after confirmed process death. */
 import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, computeCheckSetDigest } from '../contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy.ts';
 import { atomicWrite, isSafeStorageId } from '../persistence/store.ts';
 import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
@@ -124,15 +128,18 @@ function confirmedDead(pid: number): boolean {
   }
 }
 
-/** Explicitly transfers only workspace ownership after confirmed death. Keeps initial owner bytes,
- * task/control/claim/accounting records and uncertain effects unchanged. A same-actor retry reuses
- * its committed generation; live, foreign, legacy or malformed ownership refuses before effects.
+/** Owner updates require the authentic installed operation before any succession write.
+ * A fresh process without a recipient remains held, even after confirmed predecessor death.
  */
 export async function recoverRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<number> {
-  const generation = await accessOwner(assembly, ids, 'recover');
-  assembly.executor.setFencingGeneration(generation);
-  assembly.workspaceManager.setFencingGeneration(ids.workspaceId, generation);
-  return generation;
+  return assembly.workspaceManager
+    .within(ids.workspaceId, 'workspace-owner-recovery', undefined, async () => {
+      const generation = await accessOwner(assembly, ids, 'recover');
+      assembly.executor.setFencingGeneration(generation);
+      assembly.workspaceManager.setFencingGeneration(ids.workspaceId, generation);
+      return generation;
+    })
+    .catch(() => refuse());
 }
 
 /** Reserve before allocation, or assert the existing exact issuing executor before mirror effects.
@@ -234,4 +241,53 @@ async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode:
     // No cleanup: even a failed write may already have committed the immutable recipient.
     refuse();
   }
+}
+
+const authorities = new WeakMap<RealTierAssembly, Map<string, { ids: string; lifecycle: Promise<DockerOwnedLifecycle> }>>();
+
+/** Initial allocation only. Existing authority without its genuine local recipient remains held for recovery. */
+export function installRealTierWorkspaceAuthority(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<DockerOwnedLifecycle> {
+  const tasks = authorities.get(assembly) ?? new Map<string, { ids: string; lifecycle: Promise<DockerOwnedLifecycle> }>();
+  authorities.set(assembly, tasks);
+  const existing = tasks.get(ids.taskId);
+  if (existing) return existing.ids === computeCanonicalSha256(ids) ? existing.lifecycle : Promise.reject(new Error('WORKSPACE_IDENTITY_MISMATCH'));
+  const install = async (): Promise<DockerOwnedLifecycle> => {
+    await requireRealTierWorkspaceOwner(assembly, ids);
+    const store = assembly.owners.store;
+    const host = await assembly.workspaceHost(store);
+    if ('status' in host) throw new Error('WORKSPACE_HOST_UNAVAILABLE');
+    const pinned = pinnedHostOf(host);
+    if (!pinned) throw new Error('WORKSPACE_HOST_UNAVAILABLE');
+    const profile = dockerProfileOf(assembly.profile);
+    if ('status' in profile) throw new Error('WORKSPACE_PROFILE_UNAVAILABLE');
+    const binding = await withWorkingCopyRecord(store, ids.taskId, async record => {
+      if (!record || computeCanonicalSha256(record.ids) !== computeCanonicalSha256(ids)) return refuse();
+      const task = record.task;
+      const bound: WorkspaceAuthorityBinding = {
+        ...ids,
+        repositoryId: task.repositoryId,
+        w1: computeCanonicalSha256(record),
+        criteria: computeCanonicalSha256(task.acceptanceCriteria),
+        check: computeCheckSetDigest(task.requiredChecks),
+        config: computeCanonicalSha256({ configId: task.configId, configVersion: task.configVersion }),
+        limits: computeCanonicalSha256({ execution: task.limits, budget: task.budgetLimits }),
+        profile: computeCanonicalSha256(assembly.profile),
+        workingRoot: record.copy.path,
+        image: computeCanonicalSha256(assembly.profile.image),
+        platform: assembly.profile.image.platform,
+        daemon: { endpoint: pinned.endpoint, identity: pinned.daemonIdentity },
+        resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+      };
+      return bound;
+    });
+    const initialized = await initializeWorkspaceAuthority(store, binding);
+    if (initialized.status !== 'committed') throw new Error('WORKSPACE_AUTHORITY_ATTACHMENT_REQUIRED');
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile });
+    if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('WORKSPACE_LIFECYCLE_UNAVAILABLE');
+    assembly.controller.installWorkspaceLifecycle(lifecycle);
+    return lifecycle;
+  };
+  const pending = install();
+  tasks.set(ids.taskId, { ids: computeCanonicalSha256(ids), lifecycle: pending });
+  return pending;
 }

@@ -1,3 +1,4 @@
+import { withinRepositoryWorkspace } from './repository-read.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, isApprovedPlanPatchV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
@@ -57,6 +58,10 @@ export class RepositoryPatchReceiver {
 
   async applyPatch(patch: ApplyPatchAction, context?: RepositoryAdmissionContextV02): Promise<RepositoryPatchResultV02> {
     if (!context) throw new Error('NOT_IMPLEMENTED: applyPatch without v0.2 context is not implemented in v0.1 compatibility slice');
+    return withinRepositoryWorkspace(this.options, context.workspaceId, 'repository-patch', () => this.applyWithin(patch, context));
+  }
+
+  private async applyWithin(patch: ApplyPatchAction, context: RepositoryAdmissionContextV02): Promise<RepositoryPatchResultV02> {
     const admitted = bindPatchToAdmission(patch, snapshotRepositoryAdmission(context, 'apply_patch'));
     const admittedContext = admitted.context;
     const admittedPatch = admitted.patch;
@@ -193,11 +198,11 @@ export class RepositoryPatchReceiver {
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {
-    return this.claimLifecycle.recoverUnattemptedClaim(claimId);
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'claim-recovery', () => this.claimLifecycle.recoverUnattemptedClaim(claimId));
   }
 
   recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    return this.outcomeRecovery.recover(attemptId, 'apply-patch');
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'patch-recovery', () => this.outcomeRecovery.recover(attemptId, 'apply-patch'));
   }
 
   hasPendingAttemptStart(recoveryId: string): boolean {
@@ -205,7 +210,7 @@ export class RepositoryPatchReceiver {
   }
 
   recoverAttemptStart(recoveryId: string): Promise<RepositoryAttemptStartRecoveryResultV02> {
-    return this.attemptStartRecovery.recover(recoveryId);
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'attempt-recovery', () => this.attemptStartRecovery.recover(recoveryId));
   }
 
   private async recordOutcome(
