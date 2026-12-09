@@ -5,10 +5,12 @@
  */
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { DurableStore } from '../persistence/store.ts';
-import type { StructuredSpawn, StructuredSpawnOptions } from './docker-controller.ts';
+import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
 import { pinnedDockerSpawn, spawnSucceeded, structuredSpawn } from './docker-spawn.ts';
+import { invokeWorkspaceProvisioning, pinnedCallAllowed, pinnedCallCurrent, workspaceProvisioningHost, type WorkspaceProvisioningCapability } from './docker-workspace-provisioning.ts';
+import { provisioningReferenceOf } from './docker-workspace-provisioning-records.ts';
+export { provisioningReferenceOf } from './docker-workspace-provisioning-records.ts';
 
 const ENDPOINT = /^(?:unix:\/\/\/[A-Za-z0-9._/-]{1,512}|npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9._-]{1,128}|tcp:\/\/[A-Za-z0-9.-]{1,253}:[0-9]{1,5})$/u;
 const LOCAL_ENDPOINT = /^(?:unix:\/\/\/[A-Za-z0-9._/-]{1,512}|npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9._-]{1,128})$/u;
@@ -18,7 +20,6 @@ const NAMESPACE = /^[a-z][a-z0-9-]{2,31}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const FULL_ID = /^[a-f0-9]{64}$/u;
 const OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
-const PROVISIONING_PROTOCOL = 'uc03-isolated-provisioning/1';
 
 /** Client TLS material for a `tcp://` endpoint: absolute paths passed as explicit CLI arguments, never via environment. */
 export type WorkspaceLifecycleTls = Readonly<{ caCert: string; clientCert: string; clientKey: string }>;
@@ -42,7 +43,6 @@ export type PinnedDockerHost = Readonly<{
   daemonIdentity: string;
   namespace: string;
   tier: DockerHostTier;
-  spawn: StructuredSpawn;
   prefix: readonly string[];
   /** Digest of the exact daemon lifetime the host was issued for; bound into every lifecycle journal. */
   lifetime: string;
@@ -61,6 +61,7 @@ export type WorkspaceHostProvider = (store: DurableStore) => Promise<TrustedDock
 type ControlledHostOptions = Readonly<{ endpoint: string; daemonIdentity: string; namespace: string; spawn: StructuredSpawn; tls?: WorkspaceLifecycleTls }>;
 
 const hosts = new WeakMap<object, PinnedDockerHost>();
+const transports = new WeakMap<object, StructuredSpawn | WorkspaceProvisioningCapability>();
 const controlledSpawns = new WeakMap<StructuredSpawn, Omit<ControlledHostOptions, 'spawn'>>();
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const safePath = (v: unknown): v is string => typeof v === 'string' && isAbsolute(v) && v.length <= 1024 && !/[\p{Cc},=]/u.test(v);
@@ -92,21 +93,26 @@ export function validateWorkspaceLifecycleHostConfig(value: unknown): WorkspaceL
   return ok && safePath(v.selectedStore) ? Object.freeze({ ...v, ...(tls ? { tls } : {}), ...(provisioning ? { provisioning } : {}) }) : null;
 }
 
-/** The provisioning reference an operator pins: outer endpoint, exact container and its exact start (lifetime). */
-export function provisioningReferenceOf(facts: Readonly<{ endpoint: string; containerId: string; startedAt: string }>): string {
-  return computeCanonicalSha256({ protocol: PROVISIONING_PROTOCOL, endpoint: facts.endpoint, containerId: facts.containerId, startedAt: facts.startedAt });
-}
-
 function prefixOf(endpoint: string, tls: WorkspaceLifecycleTls | undefined): readonly string[] {
   // Every call's leading arguments: the pinned endpoint and, for TLS, verified client material.
   const tlsArgs = tls ? ['--tlsverify', `--tlscacert=${tls.caCert}`, `--tlscert=${tls.clientCert}`, `--tlskey=${tls.clientKey}`] : [];
   return Object.freeze([`--host=${endpoint}`, ...tlsArgs]);
 }
 
-function register(facts: PinnedDockerHost): TrustedDockerHost {
+function register(facts: PinnedDockerHost, transport: StructuredSpawn | WorkspaceProvisioningCapability): TrustedDockerHost {
   const host = Object.freeze({ tier: facts.tier });
-  hosts.set(host, Object.freeze(facts));
+  const pinned = Object.freeze(facts);
+  hosts.set(host, pinned);
+  transports.set(pinned, transport);
   return host;
+}
+
+/** Internal transport boundary: facts are authenticated by identity; effects also require B's genuine open scope. */
+export async function invokePinnedHost(host: PinnedDockerHost, args: readonly string[], options: StructuredSpawnOptions, scope?: unknown): Promise<StructuredSpawnResult | null> {
+  args = Object.freeze([...args]);
+  const transport = isRecord(host) ? transports.get(host) : undefined;
+  if (!transport || !(await pinnedCallAllowed(host, args, scope)) || !pinnedCallCurrent(host, args, scope)) return null;
+  return typeof transport === 'function' ? transport('docker', [...host.prefix, ...args], options) : invokeWorkspaceProvisioning(transport, host, args, options, scope);
 }
 
 async function call(spawn: StructuredSpawn, args: readonly string[]): Promise<string | null> {
@@ -131,7 +137,7 @@ export function createControlledDockerHost(options: ControlledHostOptions): Trus
   if (realSpawn(hostSpawn)) throw new Error('CONTROLLED_HOST_REQUIRES_CONTROLLED_SPAWN');
   const prefix = prefixOf(endpoint, tls);
   const verify = () => daemonIs(hostSpawn, prefix, daemonIdentity);
-  return register({ endpoint, daemonIdentity, namespace, tier: 'controlled', spawn: hostSpawn, prefix, lifetime: `controlled:${daemonIdentity}`, store: null, verify });
+  return register({ endpoint, daemonIdentity, namespace, tier: 'controlled', prefix, lifetime: `controlled:${daemonIdentity}`, store: null, verify }, hostSpawn);
 }
 
 /** Declares a controlled substrate spawn for runtime composition; an undeclared injected spawn never receives a host. */
@@ -207,15 +213,28 @@ async function issue(configValue: unknown, store: DurableStore, spawn: Structure
   const failed = await verify();
   if (failed) return refusal('unavailable', failed);
   if (!(await foreignFree(spawn, prefix, namespace))) return refusal('unavailable', 'foreign-resources');
-  return register({ endpoint, daemonIdentity, namespace, tier, spawn, prefix, lifetime: config.provisioningReference, store: selected, verify });
+  return register({ endpoint, daemonIdentity, namespace, tier, prefix, lifetime: config.provisioningReference, store: selected, verify }, spawn);
 }
 
 /** Production issuance stays closed until an authorized provisioning issuer enforces namespace exclusion. Configuration and observational checks alone cannot grant this capability. */
-export function issueIsolatedDockerHost(config: unknown, store: DurableStore): Promise<TrustedDockerHost | WorkspaceLifecycleRefusal> {
-  if (!validateWorkspaceLifecycleHostConfig(config)?.provisioning) return Promise.resolve(refusal('refused', 'isolated-config-invalid'));
-  // Neither a copied provisioning reference nor an empty inventory proves exclusive control.
-  void store;
-  return Promise.resolve(refusal('unavailable', 'trusted-provisioning-required'));
+export async function issueIsolatedDockerHost(config: unknown, store: DurableStore, authority?: WorkspaceProvisioningCapability): Promise<TrustedDockerHost | WorkspaceLifecycleRefusal> {
+  const selected = config === undefined ? undefined : validateWorkspaceLifecycleHostConfig(config);
+  if (selected === null || (selected && !selected.provisioning)) return refusal('refused', 'isolated-config-invalid');
+  if (!authority) return refusal('unavailable', 'trusted-provisioning-required');
+  const facts = await workspaceProvisioningHost(authority, store.baseDir);
+  if (!facts) return refusal('unavailable', 'trusted-provisioning-required');
+  if (
+    selected &&
+    (selected.endpoint !== facts.endpoint ||
+      selected.daemonIdentity !== facts.daemonIdentity ||
+      selected.namespace !== facts.namespace ||
+      selected.provisioningReference !== facts.lifetime ||
+      (await realpath(selected.selectedStore).catch(() => null)) !== facts.store ||
+      !selected.tls ||
+      !prefixOf(selected.endpoint, selected.tls).every((arg, index) => arg === facts.prefix[index]))
+  )
+    return refusal('refused', 'provisioning-config-mismatch');
+  return register(facts, authority);
 }
 
 /** The same verification over a controlled substrate; the host stays `controlled` and grants no production trust. */
@@ -228,9 +247,9 @@ export function issueControlledIsolatedHost(config: unknown, store: DurableStore
  * Runtime host selection: a declared controlled spawn yields its controlled host; the default spawn uses the
  * production issuer for the pinned config (refusing when none is pinned); any other injected spawn refuses.
  */
-export function workspaceHostProvider(spawn: StructuredSpawn | undefined, config: WorkspaceLifecycleHostConfig | undefined): WorkspaceHostProvider {
+export function workspaceHostProvider(spawn: StructuredSpawn | undefined, config: WorkspaceLifecycleHostConfig | undefined, authority?: WorkspaceProvisioningCapability): WorkspaceHostProvider {
   const controlled = spawn === undefined ? undefined : controlledSpawns.get(spawn);
   if (controlled && spawn) return async () => createControlledDockerHost({ ...controlled, spawn });
   if (spawn !== undefined && !realSpawn(spawn)) return async () => refusal('refused', 'undeclared-controlled-spawn');
-  return async store => (config ? issueIsolatedDockerHost(config, store) : refusal('unavailable', 'host-unconfigured'));
+  return async store => (config || authority ? issueIsolatedDockerHost(config, store, authority) : refusal('unavailable', 'host-unconfigured'));
 }

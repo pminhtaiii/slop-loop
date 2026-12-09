@@ -125,9 +125,10 @@ export const spawnSettled = (r: StructuredSpawnResult | null): r is StructuredSp
 export const spawnSucceeded = (r: StructuredSpawnResult | null): r is StructuredSpawnResult & { exitCode: 0 } => spawnSettled(r) && r.exitCode === 0;
 
 /** One pinned-host Docker call; a thrown client is an unknown outcome, represented as null. */
-export async function callPinnedHost(host: PinnedDockerHost, args: readonly string[], options: StructuredSpawnOptions): Promise<StructuredSpawnResult | null> {
+export async function callPinnedHost(host: PinnedDockerHost, args: readonly string[], options: StructuredSpawnOptions, scope?: unknown): Promise<StructuredSpawnResult | null> {
   try {
-    return await host.spawn('docker', [...host.prefix, ...args], options);
+    const { invokePinnedHost } = await import('./docker-workspace-host.ts');
+    return await invokePinnedHost(host, args, options, scope);
   } catch {
     // Recover: the caller treats null as an unresolved outcome, never as absence.
     return null;
@@ -140,9 +141,9 @@ const PINNED_OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, max
  * Exact-ID `start --attach` then `wait`: the result carries start's output and wait's exit code. A start without a
  * settled reply (lost, thrown, timed out or cancelled) is never awaited and reports a null exit code.
  */
-export async function startAndWaitPinned(host: PinnedDockerHost, id: string, stdin: boolean, options: StructuredSpawnOptions): Promise<StructuredSpawnResult> {
-  const start = await callPinnedHost(host, ['container', 'start', '--attach', ...(stdin ? ['--interactive'] : []), id], options);
-  const waited = spawnSettled(start) ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP) : null;
+export async function startAndWaitPinned(host: PinnedDockerHost, id: string, stdin: boolean, options: StructuredSpawnOptions, scope?: unknown): Promise<StructuredSpawnResult> {
+  const start = await callPinnedHost(host, ['container', 'start', '--attach', ...(stdin ? ['--interactive'] : []), id], options, scope);
+  const waited = spawnSettled(start) ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP, scope) : null;
   const code = spawnSucceeded(waited) ? waited.stdout.trim() : '';
   const exitCode = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
   const cancelled = start?.cancelled === true ? { cancelled: true } : {};
@@ -150,8 +151,8 @@ export async function startAndWaitPinned(host: PinnedDockerHost, id: string, std
 }
 
 /** Exact-ID force removal (never `-v`), true only when a same-endpoint inspect then reports that exact ID not found. */
-export async function removeAndConfirmPinned(host: PinnedDockerHost, id: string): Promise<boolean> {
-  const removed = await callPinnedHost(host, ['container', 'rm', '--force', id], PINNED_OP);
+export async function removeAndConfirmPinned(host: PinnedDockerHost, id: string, scope?: unknown): Promise<boolean> {
+  const removed = await callPinnedHost(host, ['container', 'rm', '--force', id], PINNED_OP, scope);
   const absent = spawnSucceeded(removed) && removed.stdout.trim() === id ? await callPinnedHost(host, ['container', 'inspect', id], PINNED_OP) : null;
   return spawnSettled(absent) && absent.exitCode !== 0 && new RegExp(`^Error(?: response from daemon)?: No such (?:object|container): ${id}$`, 'u').test(absent.stderr.trim());
 }
