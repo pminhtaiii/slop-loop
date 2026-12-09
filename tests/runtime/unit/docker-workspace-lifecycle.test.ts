@@ -1,3 +1,6 @@
+import { RepositoryPatchReceiver } from '../../../src/foundation/repository-outcome.ts';
+import { RepositoryCommandReceiver } from '../../../src/foundation/repository-receiver.ts';
+import { ControlledRepositoryReader } from '../../../src/foundation/repository-read.ts';
 /**
  * T032B manager/executor ingress over the actual selected store and public A supplement, with a controlled
  * structured Docker substrate. Proves routing and refusal only; no real daemon or continuity claim.
@@ -5,16 +8,21 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
+import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
 import { DockerLifecycleController, type StructuredSpawn, type StructuredSpawnOptions, type StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { SNAPSHOT_SCRIPT, WRITE_SCRIPT } from '../../../src/foundation/docker-controller-argv.ts';
 import { StructuredCommandExecutor } from '../../../src/foundation/docker-command-executor.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
-import { createControlledDockerHost } from '../../../src/foundation/docker-spawn.ts';
+import { createControlledDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import type { DockerLifecycleController as LifecyclePort, DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
 import {
   initializeWorkspaceAuthority,
+  freezeWorkspaceAuthority,
   readWorkspaceAuthority,
   type WorkspaceAuthorityBinding,
   type WorkspaceRecipientHandle,
@@ -234,6 +242,68 @@ const operationsOf = (w: World, from: number) =>
       .map(a => a.find(arg => arg.startsWith('--label=uc03.operation='))),
   );
 
+ingressTest('C02 public repository read keeps one actual-store operation through returned evidence and freeze', async w => {
+  await create(w);
+  const root = join(w.root, 'source');
+  mkdirSync(root);
+  writeFileSync(join(root, 'app.py'), 'print(1)\n');
+  const filesystem = new WorkspaceFilesystemPort({ root });
+  const revisionDigest = await filesystem.getCurrentRevisionDigest();
+  let release: (() => void) | undefined;
+  let reached: (() => void) | undefined;
+  const barrier = new Promise<void>(resolve => {
+    reached = resolve;
+  });
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let reads = 0;
+  let firstPending: unknown;
+  const read = filesystem.readTextFile.bind(filesystem);
+  filesystem.readTextFile = async (...args) => {
+    reads++;
+    const state = await revision(w);
+    firstPending = state.pending;
+    reached?.();
+    await gate;
+    return read(...args);
+  };
+  const repository = new ControlledRepositoryTools({
+    fsPort: filesystem,
+    guardCapability: { provenance: 'mock', capabilityId: 'controlled-read', workspaceId: BOUND.workspaceId, taskId: BOUND.taskId, mediateRead: async operation => operation.execute() },
+    limits: { maxExcerptBytes: 1024, maxResultCount: 10 },
+    expectedRevisionDigest: revisionDigest,
+    workspaceRoot: root,
+    workspaceManager: w.manager,
+  });
+  // The receiver binds its workspace through the manager's selected operation, not a task-supplied handle.
+  const before = (await revision(w)).revision;
+  const pending = repository.readFile('app.py');
+  const observed = pending.then(
+    value => ({ value }),
+    error => ({ error }),
+  );
+  try {
+    await barrier;
+    assert.ok(firstPending, 'first source byte read must already have durable A exclusion');
+    assert.equal((await revision(w)).revision, before + 1);
+    const frozen = await freezeWorkspaceAuthority(w.store, BOUND);
+    assert.ok(frozen.status === 'committed');
+    const snapshot = durableHashes(w.root);
+    const count = reads;
+    await assert.rejects(repository.readFile('app.py'), /frozen|pending/iu);
+    assert.equal(reads, count);
+    assert.deepEqual(durableHashes(w.root), snapshot);
+  } finally {
+    release?.();
+    await observed;
+  }
+  const result = await observed;
+  if ('error' in result) throw result.error;
+  assert.equal(result.value.boundedExcerpt, 'print(1)\n');
+  assert.equal((await revision(w)).pending, null);
+});
+
 ingressTest('T032B ingress: allocation, view admission and command execution are each one selected-store operation', async w => {
   const r0 = (await revision(w)).revision;
   await create(w);
@@ -280,17 +350,8 @@ ingressTest('T032B ingress: metadata setters, leases and invalidation require th
   assert.equal(w.manager.getFencingGeneration(BOUND.workspaceId), 2);
 });
 
-ingressTest('T032B ingress: a waiting lease whose operation ended cannot take the lease, and an old release never clears a successor', async w => {
+ingressTest('T032B ingress: an already released lease cannot clear a successor in the same operation', async w => {
   await create(w);
-  let waiting: Promise<unknown> | undefined;
-  let first: { release(): Promise<void> | void } | undefined;
-  await w.lifecycle.withOperation('patch', async op => {
-    first = await w.manager.acquireWriteLease(BOUND.workspaceId, undefined, op);
-    waiting = w.manager.acquireReadLease(BOUND.workspaceId, undefined, op);
-    waiting.catch(() => undefined);
-  });
-  await first?.release();
-  await assert.rejects(waiting as Promise<unknown>, /STALE_WORKSPACE_OPERATION/u);
   await w.lifecycle.withOperation('patch', async op => {
     const a = await w.manager.acquireWriteLease(BOUND.workspaceId, undefined, op);
     a.release();
@@ -324,20 +385,20 @@ ingressTest('T032B ingress: mirror and measurement run through the lifecycle wit
   });
 });
 
-ingressTest('T032B ingress: execution timeout removes the exact container and marks the workspace uncertain; cancellation is reported', async w => {
-  await create(w);
-  await w.manager.admitCommandView({ workspaceId: BOUND.workspaceId });
-  const executor = w.manager.createCommandExecutor(PROFILE);
-  w.docker.setOverride(args => (args[1] === 'start' && args.length === 4 ? null : undefined));
-  const timed = await executor.execute({ workspaceId: BOUND.workspaceId, executable: 'pytest', argv: ['-q'], limits: LIMITS });
-  assert.equal(timed.timedOut, true);
-  assert.deepEqual(w.controller.getUncertainWorkspaces(), [BOUND.workspaceId]);
-  assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'execution').length, 0);
-  assert.equal((await revision(w)).pending, null);
-  w.docker.setOverride(args => (args[1] === 'start' && args.length === 4 ? { exitCode: null, cancelled: true } : undefined));
-  await assert.rejects(executor.execute({ workspaceId: BOUND.workspaceId, executable: 'pytest', argv: ['-q'], limits: LIMITS }), /COMMAND_CANCELLED/u);
-  assert.equal((await revision(w)).pending, null);
-});
+for (const [label, reply] of [
+  ['timeout', null],
+  ['cancellation', { exitCode: null, cancelled: true }],
+] as const) {
+  ingressTest(`T032B ingress: ${label} removes the exact container but keeps unknown effects pending`, async w => {
+    await create(w);
+    await w.manager.admitCommandView({ workspaceId: BOUND.workspaceId });
+    const executor = w.manager.createCommandExecutor(PROFILE);
+    w.docker.setOverride(args => (args[1] === 'start' && args.length === 4 ? reply : undefined));
+    await assert.rejects(executor.execute({ workspaceId: BOUND.workspaceId, executable: 'pytest', argv: ['-q'], limits: LIMITS }), /WORKSPACE_EFFECT_UNRESOLVED/u);
+    assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'execution').length, 0);
+    assert.notEqual((await revision(w)).pending, null);
+  });
+}
 
 ingressTest('T032B ingress: anchored release refuses before any effect or map change', async w => {
   await create(w);
@@ -394,4 +455,50 @@ test('T032B compatibility: controlled mock managers keep their existing allocati
   lease.release();
   await manager.releaseWorkspace('task-mock', 'ws-mock');
   assert.ok(calls.includes(`rm:${ws.repoVolumeId}`));
+});
+
+ingressTest('C02 an abandoned lease keeps its actual-store operation pending and a stale release cannot mutate it', async w => {
+  await create(w);
+  let lease: Awaited<ReturnType<DockerWorkspaceManager['acquireWriteLease']>> | undefined;
+  await assert.rejects(
+    w.lifecycle.withOperation('repository-patch', async scope => {
+      lease = await w.manager.acquireWriteLease(BOUND.workspaceId, undefined, scope);
+    }),
+    /WORKSPACE_EFFECT_UNRESOLVED/u,
+  );
+  assert.ok((await revision(w)).pending);
+  const before = durableHashes(w.root);
+  assert.ok(lease);
+  const retained = lease;
+  assert.throws(() => retained.release(), /STALE_WORKSPACE_OPERATION/u);
+  assert.equal(w.manager.hasActiveWriterLease(BOUND.workspaceId), true);
+  assert.deepEqual(durableHashes(w.root), before);
+});
+
+ingressTest('C02 fresh real repository facades and direct readers without selected authority read nothing', async w => {
+  const root = join(w.root, 'unarmed-source');
+  mkdirSync(root);
+  writeFileSync(join(root, 'app.py'), 'print(1)\n');
+  const fsPort = new WorkspaceFilesystemPort({ root });
+  let reads = 0;
+  fsPort.readTextFile = async () => {
+    reads++;
+    throw new Error('unarmed read');
+  };
+  const guardCapability = {
+    provenance: 'mock' as const,
+    capabilityId: 'controlled-read',
+    workspaceId: BOUND.workspaceId,
+    taskId: BOUND.taskId,
+    mediateRead: async <T>(operation: { execute(): Promise<T> }) => operation.execute(),
+  };
+  const options = { fsPort, guardCapability, limits: { maxExcerptBytes: 1024, maxResultCount: 10 } };
+  const before = durableHashes(w.root);
+  await assert.rejects(new ControlledRepositoryTools(options).readFile('app.py'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  await assert.rejects(new ControlledRepositoryReader(options).readFile('app.py'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  await assert.rejects(new ControlledRepositoryTools({ ...options, provenance: 'mock' }).readFile('app.py'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  await assert.rejects(new RepositoryPatchReceiver(options).recoverPatchOutcome('missing-attempt'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  await assert.rejects(new RepositoryCommandReceiver(options).recoverCommandOutcome('missing-attempt'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  assert.equal(reads, 0);
+  assert.deepEqual(durableHashes(w.root), before);
 });

@@ -1,74 +1,8 @@
 import { spawn } from 'node:child_process';
-import { isAbsolute } from 'node:path';
 import type { Readable } from 'node:stream';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
+import type { PinnedDockerHost } from './docker-workspace-host.ts';
 import { truncateUtf8 } from './docker-workspace-policy.ts';
-
-const ENDPOINT = /^(?:unix:\/\/\/[A-Za-z0-9._/-]{1,512}|npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9._-]{1,128}|tcp:\/\/[A-Za-z0-9.-]{1,253}:[0-9]{1,5})$/u;
-const DAEMON_ID = /^[A-Za-z0-9:-]{8,128}$/u;
-const NAMESPACE = /^[a-z][a-z0-9-]{2,31}$/u;
-const DIGEST = /^sha256:[a-f0-9]{64}$/u;
-
-/** Client TLS material for a `tcp://` endpoint: absolute paths passed as explicit CLI arguments, never via environment. */
-export type WorkspaceLifecycleTls = Readonly<{ caCert: string; clientCert: string; clientKey: string }>;
-/** Pinned host inputs. Validation proves shape only: none of these facts grants namespace or daemon trust. */
-export type WorkspaceLifecycleHostConfig = Readonly<{ endpoint: string; daemonIdentity: string; namespace: string; selectedStore: string; provisioningReference: string; tls?: WorkspaceLifecycleTls }>;
-export type WorkspaceLifecycleRefusal = Readonly<{ status: 'refused' | 'unavailable'; reason: string }>;
-/** The pinned call surface of an authentic host: every lifecycle call is prefixed with {@link PinnedDockerHost.prefix}. */
-export type PinnedDockerHost = Readonly<{ endpoint: string; daemonIdentity: string; namespace: string; tier: 'controlled'; spawn: StructuredSpawn; prefix: readonly string[] }>;
-
-/** A Docker host whose namespace/daemon trust was established; only the controlled substrate exists today. */
-export interface TrustedDockerHost {
-  readonly tier: 'controlled';
-}
-
-const hosts = new WeakMap<object, PinnedDockerHost>();
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const safePath = (v: unknown): v is string => typeof v === 'string' && isAbsolute(v) && v.length <= 1024 && !/[\p{Cc},=]/u.test(v);
-
-function validTls(endpoint: string, tls: unknown): WorkspaceLifecycleTls | null | undefined {
-  if (tls === undefined) return undefined;
-  const keys = ['caCert', 'clientCert', 'clientKey'];
-  const ok = isRecord(tls) && endpoint.startsWith('tcp://') && Object.keys(tls).length === 3 && keys.every(key => safePath(tls[key]));
-  return ok ? Object.freeze({ caCert: String(tls['caCert']), clientCert: String(tls['clientCert']), clientKey: String(tls['clientKey']) }) : null;
-}
-
-export function validateWorkspaceLifecycleHostConfig(value: unknown): WorkspaceLifecycleHostConfig | null {
-  if (!isRecord(value)) return null;
-  const keys = ['endpoint', 'daemonIdentity', 'namespace', 'selectedStore', 'provisioningReference'];
-  const extra = Object.keys(value).filter(key => !keys.includes(key));
-  if ((extra.length > 0 && (extra.length > 1 || extra[0] !== 'tls')) || !keys.every(key => typeof value[key] === 'string')) return null;
-  const v = value as WorkspaceLifecycleHostConfig;
-  const tls = validTls(v.endpoint, value['tls']);
-  const ok = ENDPOINT.test(v.endpoint) && DAEMON_ID.test(v.daemonIdentity) && NAMESPACE.test(v.namespace) && DIGEST.test(v.provisioningReference) && tls !== null;
-  return ok && safePath(v.selectedStore) ? Object.freeze({ ...v, ...(tls ? { tls } : {}) }) : null;
-}
-
-/**
- * Production host route. The repository has no verifier for host-enforced exclusive namespace control or
- * retained daemon lifetime, and pinned inputs or booleans cannot establish them, so this never resolves.
- */
-export function resolvePinnedDockerHost(config: unknown): WorkspaceLifecycleRefusal {
-  return validateWorkspaceLifecycleHostConfig(config) ? { status: 'unavailable', reason: 'host-enforcement-unverified' } : { status: 'refused', reason: 'invalid-config' };
-}
-
-/** Explicitly controlled substrate for source/controlled tests; it supports no real-tier claim. */
-export function createControlledDockerHost(options: Readonly<{ endpoint: string; daemonIdentity: string; namespace: string; spawn: StructuredSpawn; tls?: WorkspaceLifecycleTls }>): TrustedDockerHost {
-  const { endpoint, daemonIdentity, namespace, spawn: hostSpawn } = options;
-  const tls = validTls(endpoint, options.tls);
-  if (!ENDPOINT.test(endpoint) || !DAEMON_ID.test(daemonIdentity) || !NAMESPACE.test(namespace) || typeof hostSpawn !== 'function' || tls === null) throw new Error('INVALID_HOST_CONFIG');
-  if (hostSpawn === structuredSpawn) throw new Error('CONTROLLED_HOST_REQUIRES_CONTROLLED_SPAWN');
-  // Every call's leading arguments: the pinned endpoint and, for TLS, verified client material.
-  const tlsArgs = tls ? ['--tlsverify', `--tlscacert=${tls.caCert}`, `--tlscert=${tls.clientCert}`, `--tlskey=${tls.clientKey}`] : [];
-  const host = Object.freeze({ tier: 'controlled' as const });
-  hosts.set(host, Object.freeze({ endpoint, daemonIdentity, namespace, tier: 'controlled', spawn: hostSpawn, prefix: Object.freeze([`--host=${endpoint}`, ...tlsArgs]) }));
-  return host;
-}
-
-/** The pinned surface of a host minted here; anything else, including copies, is undefined. */
-export function pinnedHostOf(value: unknown): PinnedDockerHost | undefined {
-  return isRecord(value) ? hosts.get(value) : undefined;
-}
 
 // Longest UTF-8 character is 4 bytes, so 3 spare bytes keep a character split by the cap decodable for truncateUtf8.
 const CAPTURE_SLACK_BYTES = 3;

@@ -154,18 +154,20 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
   let bound: BoundCapabilities;
   try {
     createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes, task.requiredChecks);
-    bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
-      authorityRef,
-      currentRevision: seeded.repositoryRevisionDigest,
-      repositoryRoot,
-      policyDigest,
-      maxReadPathLength,
-      maxQueryLength,
-      maxFileBytes,
-      retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
-    });
+    bound = await assembly.workspaceManager.within(ids.workspaceId, 'repository-bind', undefined, () =>
+      buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
+        authorityRef,
+        currentRevision: seeded.repositoryRevisionDigest,
+        repositoryRoot,
+        policyDigest,
+        maxReadPathLength,
+        maxQueryLength,
+        maxFileBytes,
+        retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
+      }),
+    );
     // Recheck the immutable pre-seed baseline without recapturing patched bytes.
-    await bound.diff.prepare();
+    await assembly.workspaceManager.within(ids.workspaceId, 'repository-baseline', undefined, () => bound.diff.prepare());
   } catch (error) {
     if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
     if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);

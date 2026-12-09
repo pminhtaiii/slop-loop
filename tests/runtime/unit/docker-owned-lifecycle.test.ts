@@ -10,7 +10,8 @@ import test from 'node:test';
 import { DockerLifecycleController, type StructuredSpawn, type StructuredSpawnOptions, type StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
-import { createControlledDockerHost, resolvePinnedDockerHost, structuredSpawn, type TrustedDockerHost } from '../../../src/foundation/docker-spawn.ts';
+import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { createControlledDockerHost, issueIsolatedDockerHost, validateWorkspaceLifecycleHostConfig, type TrustedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import {
@@ -480,12 +481,14 @@ for (const [label, reply] of [
   ['a thrown client', 'throw'],
   ['a cancellation', { exitCode: null, cancelled: true }],
 ] as const) {
-  lifecycleTest(`T032B unknown: ${label} is resolved only by confirmed exact-ID removal`, async w => {
+  lifecycleTest(`T032B unknown: ${label} stays pending after exact-ID removal because its effects remain unknown`, async w => {
     await allocate(w);
     w.docker.setOverride(args => (args[1] === 'start' ? reply : undefined));
-    const result = await w.lifecycle.withOperation('command', op => w.lifecycle.run(op, 'helper', helper(), OPTS));
-    assert.equal(result.exitCode, null);
-    assert.equal((await authority(w)).pending, null);
+    await assert.rejects(
+      w.lifecycle.withOperation('command', op => w.lifecycle.run(op, 'helper', helper(), OPTS)),
+      /WORKSPACE_EFFECT_UNRESOLVED/u,
+    );
+    assert.notEqual((await authority(w)).pending, null);
     w.docker.setOverride(undefined);
     assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'helper').length, 0);
     assert.equal(w.docker.calls.filter(a => a[1] === 'wait').length, 0);
@@ -582,11 +585,14 @@ lifecycleTest('T032B anchor: an unexplained pre-existing original volume refuses
 
 // ---------------------------------------------------------------- B06 host-config
 
-test('T032B host-config: pinned inputs never resolve a production host, and invalid inputs refuse', () => {
+test('T032B host-config: pinned inputs without isolated provisioning never issue a production host, and invalid inputs refuse', async () => {
   const config = { endpoint: ENDPOINT, daemonIdentity: DAEMON, namespace: 'uc03t', selectedStore: '/srv/uc03/state/store', provisioningReference: `sha256:${'a'.repeat(64)}` };
-  assert.deepEqual(resolvePinnedDockerHost(config), { status: 'unavailable', reason: 'host-enforcement-unverified' });
+  assert.ok(validateWorkspaceLifecycleHostConfig(config));
+  const store = { baseDir: '/srv/uc03/state/store' } as DurableStore;
+  assert.deepEqual(await issueIsolatedDockerHost(config, store), { status: 'refused', reason: 'isolated-config-invalid' });
   for (const bad of [{ ...config, exclusive: true }, { ...config, endpoint: 'tcp://docker' }, { ...config, provisioningReference: 'trusted' }, { ...config, selectedStore: 'relative/store' }, null]) {
-    assert.deepEqual(resolvePinnedDockerHost(bad), { status: 'refused', reason: 'invalid-config' });
+    assert.equal(validateWorkspaceLifecycleHostConfig(bad), null);
+    assert.deepEqual(await issueIsolatedDockerHost(bad, store), { status: 'refused', reason: 'isolated-config-invalid' });
   }
 });
 
@@ -600,14 +606,14 @@ lifecycleTest('T032B host-config: every lifecycle call carries the pinned endpoi
 test('T032B host-config: loopback TLS endpoints pass verified client material as explicit arguments only', async () => {
   const tls = { caCert: '/srv/uc03-daemon/ca.pem', clientCert: '/srv/uc03-daemon/cert.pem', clientKey: '/srv/uc03-daemon/key.pem' };
   const config = { endpoint: 'tcp://127.0.0.1:2376', daemonIdentity: DAEMON, namespace: 'uc03t', selectedStore: '/srv/uc03/state/store', provisioningReference: `sha256:${'b'.repeat(64)}`, tls };
-  assert.deepEqual(resolvePinnedDockerHost(config), { status: 'unavailable', reason: 'host-enforcement-unverified' });
+  assert.ok(validateWorkspaceLifecycleHostConfig(config));
   for (const bad of [
     { ...config, endpoint: ENDPOINT },
     { ...config, tls: { ...tls, clientKey: 'key.pem' } },
     { ...config, tls: { ...tls, verify: false } },
     { ...config, tls: { ...tls, caCert: '/srv/a,b.pem' } },
   ]) {
-    assert.deepEqual(resolvePinnedDockerHost(bad), { status: 'refused', reason: 'invalid-config' });
+    assert.equal(validateWorkspaceLifecycleHostConfig(bad), null);
   }
   const seen: string[][] = [];
   const spawn: StructuredSpawn = async (_command, args) => (

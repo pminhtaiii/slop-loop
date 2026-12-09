@@ -16,27 +16,10 @@ import type {
   MaterializeViewParams,
   WorkspaceEffectScope,
 } from './docker-workspace-types.ts';
+import { ambientWorkspaceOperation, withWorkspaceOperation } from './docker-workspace-types.ts';
 
-/** Structured process spawn: argv array plus options, never a shell string. */
-export interface StructuredSpawnOptions {
-  readonly timeoutMs: number;
-  readonly maxOutputBytes: number;
-  readonly stdin?: string | undefined;
-  readonly signal?: AbortSignal | undefined;
-}
-
-export interface StructuredSpawnResult {
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly timedOut: boolean;
-  /** True when stopped by an explicit caller AbortSignal. */
-  readonly cancelled?: boolean | undefined;
-  /** True when the captured output hit maxOutputBytes. */
-  readonly truncated?: boolean | undefined;
-}
-
-export type StructuredSpawn = (command: string, args: readonly string[], options: StructuredSpawnOptions) => Promise<StructuredSpawnResult>;
+import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
+export type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
 
 export interface DockerControllerOptions {
   readonly profile: DockerProfile;
@@ -58,11 +41,7 @@ function failureDetail(stderr: string): string {
   return truncateUtf8(stderr, 2048).text;
 }
 
-/**
- * Real Docker lifecycle port. Every workspace effect requires an open {@link WorkspaceEffectScope} of a
- * lifecycle installed here; without one it refuses before any spawn. Only `observeContainer` remains a
- * detached observation through the constructor spawn.
- */
+/** Every effect requires an installed lifecycle and open scope; observeContainer grants no authority. */
 export class DockerLifecycleController implements DockerLifecycleControllerPort {
   readonly provenance = 'real' as const;
   readonly #brand = true;
@@ -110,20 +89,21 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     this.#lifecycles.set(lifecycle.workspaceId, lifecycle);
   }
 
-  /** Runs `fn` inside `outer` when it is an open scope for this workspace, else inside one new installed-lifecycle operation. */
+  /** Runs `fn` in `outer` or the ambient operation (which must govern this workspace), else in one new ambient operation. */
   async operate<T>(workspaceId: string, kind: string, outer: WorkspaceEffectScope | undefined, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
-    if (outer !== undefined) {
-      this.assertScope(workspaceId, outer);
-      return fn(outer);
+    const scope = outer ?? ambientWorkspaceOperation();
+    if (scope !== undefined) {
+      this.assertScope(workspaceId, scope);
+      return fn(scope);
     }
     const lifecycle = this.#lifecycles.get(workspaceId);
     if (!lifecycle) throw new Error(`WORKSPACE_AUTHORITY_REQUIRED: no selected workspace authority is installed for '${workspaceId}'`);
-    return lifecycle.withOperation(kind, fn);
+    return lifecycle.withOperation(kind, opened => withWorkspaceOperation(opened, () => fn(opened)));
   }
 
-  /** Synchronous exact-scope check for metadata mutations; it never reads or awaits durable state. */
+  /** Checks the installed open scope before metadata mutation. */
   assertScope(workspaceId: string, operation: WorkspaceEffectScope | undefined): void {
-    const lifecycle = openScopeLifecycle(operation);
+    const lifecycle = openScopeLifecycle(operation ?? ambientWorkspaceOperation());
     if (this.#lifecycles.get(workspaceId) !== lifecycle) throw new Error(`FOREIGN_WORKSPACE_OPERATION: the operation does not govern '${workspaceId}'`);
   }
 
@@ -139,6 +119,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** Observes bytes only; durable exclusion/incarnation proof is still required before restart admission. */
   async measureRepositoryVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot> {
+    operation ??= ambientWorkspaceOperation();
     assertVolumeName(volumeId);
     const lifecycle = this.#lifecycle(operation);
     return measureRepositoryVolume(volumeId, this.trustedProfile, lifecycle.inspectOnlySpawn(operation as WorkspaceEffectScope), (spec, options) => this.#run(operation, 'helper', spec, options));
@@ -152,6 +133,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     this.#mirrors.add(volumeId);
     try {
       return await mirrorRepositoryVolume(volumeId, files, this.trustedProfile, (spec, options) => this.#run(operation, 'helper', spec, options));
+    } catch (error) {
+      this.#lifecycle(operation).hold('mirror-unverified');
+      throw error;
     } finally {
       this.#mirrors.delete(volumeId);
     }
@@ -168,10 +152,12 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** Idempotent for journalled volumes; an unexplained pre-existing volume refuses. */
   async createVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void> {
+    operation ??= ambientWorkspaceOperation();
     return this.#lifecycle(operation).createVolume(operation as WorkspaceEffectScope, volumeId);
   }
 
   async hasVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean> {
+    operation ??= ambientWorkspaceOperation();
     return (await this.#lifecycle(operation).inspectVolume(operation as WorkspaceEffectScope, volumeId)) === 'present';
   }
 
@@ -191,6 +177,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   }
 
   async removeVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void> {
+    operation ??= ambientWorkspaceOperation();
     await this.#lifecycle(operation).removeVolume(operation as WorkspaceEffectScope, volumeId);
     const owner = this.volumeOwners.get(volumeId);
     if (owner !== undefined && this.currentViewVolume.get(owner) === volumeId) this.currentViewVolume.delete(owner);
@@ -199,7 +186,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   }
 
   async getCanonicalSnapshot(workspaceId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot> {
-    this.#lifecycle(operation);
+    this.assertScope(workspaceId, operation);
     const binding = this.resolveWorkspaceBinding(workspaceId);
     if (!binding) throw new Error(`WORKSPACE_NOT_FOUND: no canonical repository volume is bound to workspace '${workspaceId}'`);
     assertVolumeName(binding.repoVolumeId);
@@ -222,7 +209,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   }
 
   async materializeView(params: MaterializeViewParams): Promise<void> {
-    const operation = params?.operation;
+    const operation = params?.operation ?? ambientWorkspaceOperation();
     this.#lifecycle(operation);
     const view = params?.view;
     if (!view || typeof view !== 'object') throw new Error('INVALID_MATERIALIZE_PARAMS: view is required');
@@ -279,7 +266,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   async executeContainer(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput> {
     const limits = this.assertPlan(plan);
-    const operation = options?.operation;
+    const operation = options?.operation ?? ambientWorkspaceOperation();
     const lifecycle = this.#lifecycle(operation);
     const repoMount = plan.mounts[0];
     const scratchMount = plan.mounts[1];
@@ -328,12 +315,13 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** The installed lifecycle governing an open scope; refuses before any spawn otherwise. */
   #lifecycle(operation: WorkspaceEffectScope | undefined): DockerOwnedLifecycle {
-    const lifecycle = openScopeLifecycle(operation);
+    const lifecycle = openScopeLifecycle(operation ?? ambientWorkspaceOperation());
     if (this.#lifecycles.get(lifecycle.workspaceId) !== lifecycle) throw new Error('FOREIGN_WORKSPACE_OPERATION: the operation is not installed on this controller');
     return lifecycle;
   }
 
   #run(operation: WorkspaceEffectScope | undefined, kind: 'helper', spec: LifecycleRunSpec, options: StructuredSpawnOptions): Promise<StructuredSpawnResult> {
+    operation ??= ambientWorkspaceOperation();
     return this.#lifecycle(operation).run(operation as WorkspaceEffectScope, kind, spec, options);
   }
 
