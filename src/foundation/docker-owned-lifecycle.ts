@@ -1,32 +1,40 @@
-import { assertWorkspaceActivity, finishWorkspaceActivity, liveActivityScope, WorkspaceActivityCustody } from './docker-workspace-activity.ts';
+import { createOwnedLifecycleContainer, mutateLifecycleJournal, applyLifecycleVolumeEffect } from './docker-lifecycle-records.ts';
+import { prepareDockerLifecycle, verifyDockerLifecycleAnchor } from './docker-workspace-recovery.ts';
+import {
+  assertWorkspaceActivity,
+  finishAdmittedWorkspaceActivity,
+  closeWorkspaceActivity,
+  liveActivityScope,
+  WorkspaceActivityCustody,
+  WorkspaceEffectAdmission,
+  retainOriginalActivityLease,
+} from './docker-workspace-activity.ts';
 /**
  * Journalled retained-volume effects and leases; unknown work keeps the selected-store A operation pending.
  */
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
 import {
   beginWorkspaceOperation,
   endWorkspaceOperation,
   readWorkspaceAuthority,
+  withWorkspaceOperationObservation,
   type WorkspaceAuthorityBinding,
   type WorkspaceRecipientHandle,
 } from '../persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../persistence/store.ts';
-import { anchorRunSpec, assertVolumeName, createArguments, inspectMatchesIntent, type RunArgumentSpec } from './docker-controller-argv.ts';
+import { anchorRunSpec, snapshotDockerProfile, assertVolumeName, inspectMatchesIntent, type RunArgumentSpec } from './docker-controller-argv.ts';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
-import { callPinnedHost, inspectPinnedVolume, removeAndConfirmPinned, spawnSucceeded as ok, spawnSettled, startAndWaitPinned } from './docker-spawn.ts';
-import { pinnedHostOf, type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
+import { callPinnedHost, inspectPinnedVolume, removeAndConfirmPinned, spawnSucceeded as ok, startAndWaitPinned } from './docker-spawn.ts';
+import { type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
 import {
   type CreateLifecycleOptions,
   type LifecycleScopeState,
   closeLifecycleOperation,
   inspectOnlyVolume,
-  LIFECYCLE_PROTOCOL,
   lifecycleSettled,
   openLifecycleJournal,
-  sealLifecycleJournal,
   type DockerProfile,
   type LifecycleContainerEntry,
   type LifecycleContainerKind,
@@ -37,7 +45,6 @@ import {
 
 const JOURNAL = 'docker-lifecycle.json';
 const OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
-const FULL_ID = /^[a-f0-9]{64}$/u;
 export type LifecycleRunSpec = Omit<RunArgumentSpec, 'name'>;
 
 const lifecycles = new WeakSet<object>();
@@ -52,22 +59,10 @@ export type { CreateLifecycleOptions } from './docker-workspace-types.ts';
 
 /** Binds an authentic lifecycle to the selected store, recipient and trusted host. */
 export async function createDockerOwnedLifecycle(options: CreateLifecycleOptions): Promise<DockerOwnedLifecycle | WorkspaceLifecycleRefusal> {
-  const host = pinnedHostOf(options?.host);
-  if (!host) return { status: 'refused', reason: 'unauthentic-host' };
-  const { store, binding, recipient, profile } = options;
-  if (!isRecord(binding) || !isRecord(binding.daemon) || binding.daemon.endpoint !== host.endpoint || binding.daemon.identity !== host.daemonIdentity)
-    return { status: 'refused', reason: 'daemon-binding-mismatch' };
-  if (!isRecord(recipient) || recipient.taskId !== binding.taskId) return { status: 'refused', reason: 'foreign-recipient' };
-  const view = await readWorkspaceAuthority(store, binding);
-  if (view.status !== 'observed') return { status: 'refused', reason: `authority-${view.reason}` };
-  if (view.view.generation !== recipient.generation) return { status: 'refused', reason: 'stale-recipient' };
-  const { repoVolumeId: repo, scratchVolumeId: scratch, ...rest } = binding.resources as Readonly<Record<string, string>>;
-  if (!repo || !scratch || Object.keys(rest).length) return { status: 'refused', reason: 'resources-unsupported' };
-  const selected = await realpath(store.baseDir);
-  if (host.store !== null && host.store !== selected) return { status: 'refused', reason: 'foreign-store' };
-  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
-  const bound = computeCanonicalSha256({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
-  const lifecycle = new DockerOwnedLifecycle(host, store, structuredClone(binding), recipient, bound, profile);
+  const prepared = await prepareDockerLifecycle(options);
+  if ('status' in prepared) return prepared;
+  const { host, store, binding, recipient, bound, profile } = prepared;
+  const lifecycle = new DockerOwnedLifecycle(host, store, structuredClone(binding), recipient, bound, profile, prepared.origin === 'initial');
   const unverified = await lifecycle.verifyDaemon();
   if (unverified) return { status: 'refused', reason: unverified };
   lifecycles.add(lifecycle);
@@ -85,7 +80,7 @@ export function openScopeLifecycle(scope: unknown): DockerOwnedLifecycle {
   return state.open ? state.lifecycle : fail('STALE_WORKSPACE_OPERATION: the workspace operation has ended');
 }
 
-/** Only the authentic open scope grants transport effects. */
+/** Only authentic open scopes grant transport effects. */
 export function scopeOwnsPinnedHost(scope: unknown, host: PinnedDockerHost): boolean {
   const state = isRecord(scope) ? scopes.get(scope) : undefined;
   return state !== undefined && state.open && state.host === host && isDockerOwnedLifecycle(state.lifecycle) && state.lifecycle.transportScopeOpen(scope);
@@ -101,25 +96,34 @@ export class DockerOwnedLifecycle {
   readonly #binding: WorkspaceAuthorityBinding;
   readonly #recipient: WorkspaceRecipientHandle;
   readonly #bound: string;
+  readonly #initial: boolean;
   readonly #profile: DockerProfile;
   #active: WorkspaceEffectScope | null = null;
+  #anchorCreating = false;
+  readonly #leaseClosures = new WeakMap<object, () => Promise<void>>();
   #held: string | null = null;
   readonly #activity = new WorkspaceActivityCustody(() =>
     liveActivityScope(lifecycles.has(this), this.#held, this.#active, this.#active ? scopes.get(this.#active) : undefined, this, this.#recipient.generation),
   );
 
-  constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, bound: string, profile: DockerProfile) {
+  constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, bound: string, profile: DockerProfile, initial: boolean) {
     this.#host = host;
     this.#store = store;
-    this.#binding = binding;
+    this.#binding = structuredClone(binding);
     this.#recipient = recipient;
     this.#bound = bound;
-    this.#profile = profile;
+    this.#initial = initial;
+    this.#profile = snapshotDockerProfile(profile) ?? fail('INVALID_LAUNCH_PROFILE');
     this.#storage = new StatePortStore(store, binding.taskId);
     this.workspaceId = binding.workspaceId;
     this.taskId = binding.taskId;
     const { repoVolumeId: repo, scratchVolumeId: scratch } = binding.resources as Readonly<Record<string, string>>;
     this.volumes = Object.freeze({ repo: String(repo), scratch: String(scratch) });
+  }
+
+  matchesProfile(profile: DockerProfile): boolean {
+    const captured = snapshotDockerProfile(profile);
+    return captured !== null && computeCanonicalSha256(captured) === computeCanonicalSha256(this.#profile);
   }
 
   get platform(): string {
@@ -150,13 +154,18 @@ export class DockerOwnedLifecycle {
 
   /** Metadata grants no scope. */
   observeActivity<T>(read: () => T): Promise<T | null> {
-    return this.#activity.observe(read, use => this.withOperation('approval-activity', async () => use()));
+    const observe = (): T => {
+      const operation = this.#active ? scopes.get(this.#active)?.operation : undefined;
+      const result = operation ? withWorkspaceOperationObservation(operation, read) : null;
+      return result?.status === 'observed' ? result.value : fail('WORKSPACE_ACTIVITY_UNAVAILABLE');
+    };
+    return this.#activity.observe(observe, use => this.withOperation('approval-activity', async () => use()));
   }
 
   async #operate<T>(kind: string, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     const daemon = await this.verifyDaemon();
     if (daemon) fail(`WORKSPACE_DAEMON_REFUSED: ${daemon}`);
-    await this.#verifyAnchor();
+    await this.#verifyAnchor(kind);
     const begun = await beginWorkspaceOperation(this.#recipient, {
       kind,
       payloadDigest: computeCanonicalSha256({ kind, workspaceId: this.workspaceId, nonce: randomUUID() }),
@@ -173,76 +182,118 @@ export class DockerOwnedLifecycle {
       return fail('WORKSPACE_AUTHORITY_REFUSED: operation is not pending in the selected store');
     }
     const scope: WorkspaceEffectScope = Object.freeze({ kind: 'workspace-effect-scope', operationId: operation.operationId });
-    const state: LifecycleScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0 };
+    const state: LifecycleScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0, admission: new WorkspaceEffectAdmission() };
     scopes.set(scope, state);
     this.#active = scope;
-    return finishWorkspaceActivity(
+    return finishAdmittedWorkspaceActivity(
+      state.admission,
       () => fn(scope),
-      async failed => {
-        state.open = false;
-        this.#active = null;
-        const evidence = this.#held || state.retained > 0 ? null : await this.#close(operation.operationId).catch(() => null);
-        const ended = evidence && (await endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest: evidence }));
-        if (!ended || ended.status === 'refused' || ended.status === 'uncertain') {
-          this.#held = evidence ? 'end-not-recorded' : 'unresolved-effects';
-          return false;
-        }
-        return true;
-      },
+      failed =>
+        closeWorkspaceActivity(state, {
+          deactivate: () => {
+            this.#active = null;
+          },
+          held: () => this.#held !== null,
+          hold: reason => {
+            this.#held = reason;
+          },
+          close: () => this.#close(operation.operationId),
+          end: evidenceDigest => endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest }),
+          retain: close => {
+            this.#leaseClosures.set(scope, close);
+          },
+          release: () => {
+            this.#leaseClosures.delete(scope);
+          },
+        }),
     );
   }
 
   /** Retains A through lease release. */
-  retain(scope: WorkspaceEffectScope): () => void {
+  assertLeaseRelease(scope: WorkspaceEffectScope): void {
+    const state = scopes.get(scope);
+    if (!state || state.lifecycle !== this || (state.open ? state.retained <= 0 || this.#active !== scope : !this.#leaseClosures.has(scope))) fail('STALE_WORKSPACE_LEASE');
+  }
+
+  retain(scope: WorkspaceEffectScope): () => Promise<void> {
     this.#own(scope);
     const state = scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE');
-    state.retained++;
-    let released = false;
-    return () => {
-      if (released) return;
-      this.#own(scope);
-      released = true;
-      state.retained--;
-    };
+    return retainOriginalActivityLease(
+      state,
+      () => this.assertLeaseRelease(scope),
+      () => readWorkspaceAuthority(this.#store, this.#binding),
+      () => this.#leaseClosures.get(scope)?.(),
+    );
   }
 
   /** Journalled create → inspect → persist ID → start/wait → exact-ID removal. */
-  async run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
+  run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
+    return this.#admit(scope, () => this.#run(scope, kind, spec, options, onName));
+  }
+
+  async #run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
     const operationId = this.#own(scope);
     const journal = await this.#read();
     for (const mount of spec.mounts) if (journal.volumes[mount.source]?.state !== 'created') fail(`UNOWNED_VOLUME: '${mount.source}' is not a journalled workspace volume`);
     const { name, id } = await this.#create(operationId, kind, spec);
-    onName?.(name);
+    try {
+      onName?.(name);
+    } catch (error) {
+      try {
+        await this.#remove(name, id);
+      } catch {
+        this.hold('diagnostic-cleanup-unknown');
+      }
+      throw error;
+    }
     await this.#mutate(j => this.#set(j, name, { state: 'start-intent' }));
     const result = await startAndWaitPinned(this.#host, id, spec.stdin === true, options, scope);
     await this.#remove(name, id, result.exitCode);
-    if (!spawnSettled(result)) this.hold('launch-outcome-unknown');
+    if (result.exitCode === null || result.timedOut || result.cancelled === true) this.hold('launch-outcome-unknown');
     return result;
   }
 
   /** Retains original volumes read-only/no-copy in a never-started anchor. */
-  async createAnchor(scope: WorkspaceEffectScope): Promise<void> {
-    const operationId = this.#own(scope);
-    const journal = await this.#read();
-    if (journal.anchor !== null) fail('ANCHOR_EXISTS');
-    const { repo, scratch } = this.volumes;
-    if (journal.volumes[repo]?.state !== 'created' || journal.volumes[scratch]?.state !== 'created') fail('ANCHOR_VOLUMES_UNALLOCATED');
-    await this.#create(operationId, 'anchor', this.#anchorSpec());
+  createAnchor(scope: WorkspaceEffectScope): Promise<void> {
+    return this.#admit(scope, () => this.#createAnchor(scope));
+  }
+
+  async #createAnchor(scope: WorkspaceEffectScope): Promise<void> {
+    if (this.#anchorCreating) fail('ANCHOR_EXISTS');
+    this.#anchorCreating = true;
+    try {
+      const operationId = this.#own(scope);
+      const journal = await this.#read();
+      if (journal.anchor !== null) fail('ANCHOR_EXISTS');
+      const { repo, scratch } = this.volumes;
+      if (journal.volumes[repo]?.state !== 'created' || journal.volumes[scratch]?.state !== 'created') fail('ANCHOR_VOLUMES_UNALLOCATED');
+      await this.#create(operationId, 'anchor', anchorRunSpec(this.#profile, this.volumes.repo, this.volumes.scratch));
+    } finally {
+      this.#anchorCreating = false;
+    }
   }
 
   /** Refuses unexplained existing volumes. */
-  async createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
+  createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
+    return this.#admit(scope, () => this.#createVolume(scope, volumeId));
+  }
+
+  async #createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
     const operationId = this.#own(scope);
     const role = this.#role(volumeId);
     const entry = (await this.#read()).volumes[volumeId];
     if (entry?.state === 'created') return;
     if (entry && entry.state !== 'removed') this.#hold(`volume '${volumeId}' is ${entry.state}`);
-    if ((await this.inspectVolume(scope, volumeId)) !== 'absent') fail(`UNEXPLAINED_EXISTING_VOLUME: '${volumeId}'`);
+    if ((await this.#inspectVolume(scope, volumeId)) !== 'absent') fail(`UNEXPLAINED_EXISTING_VOLUME: '${volumeId}'`);
     await this.#volumeEffect(operationId, volumeId, role, ['create', `--label=uc03.lifecycle=${this.#bound.slice(7, 39)}`], 'create');
   }
 
   /** Removes a journalled view volume; anchored original volumes are never ordinarily removed. */
-  async removeVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
+  removeVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
+    return this.#admit(scope, () => this.#removeVolume(scope, volumeId));
+  }
+
+  async #removeVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
     const operationId = this.#own(scope);
     if (this.#role(volumeId) !== 'view') fail(`ORIGINAL_VOLUME_ANCHORED: '${volumeId}' cannot be removed by ordinary cleanup`);
     if ((await this.#read()).volumes[volumeId]?.state !== 'created') fail(`UNOWNED_VOLUME: '${volumeId}' is not a journalled view volume`);
@@ -251,31 +302,38 @@ export class DockerOwnedLifecycle {
 
   /** Intent → exact-name volume effect → resolution; an unconfirmed reply holds the intent. */
   async #volumeEffect(operationId: string, volumeId: string, role: LifecycleVolumeRole, verb: readonly string[], effect: 'create' | 'remove'): Promise<void> {
-    await this.#mutate(j => {
-      j.volumes[volumeId] = { role, state: `${effect}-intent`, operationId };
-    });
-    const result = await this.#docker(['volume', ...verb, volumeId], OP);
-    if (!ok(result) || result.stdout.trim() !== volumeId) this.#hold(`volume '${volumeId}' ${effect} outcome unknown`);
-    await this.#mutate(j => {
-      j.volumes[volumeId] = { role, state: effect === 'create' ? 'created' : 'removed', operationId };
-    });
+    return applyLifecycleVolumeEffect(
+      operationId,
+      volumeId,
+      role,
+      verb,
+      effect,
+      change => this.#mutate(change),
+      args => this.#docker(args, OP),
+      reason => this.#hold(reason),
+    );
   }
 
-  /** Exact owned-volume inspection; failures never mean absence. */
-  async inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
+  /** Owned-volume inspection; failures never mean absence. */
+  inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
+    return this.#admit(scope, () => this.#inspectVolume(scope, volumeId));
+  }
+
+  async #inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
     this.#own(scope);
     this.#role(volumeId);
     return (await inspectPinnedVolume(this.#host, volumeId)) ?? fail(`VOLUME_INSPECT_FAILED: '${volumeId}'`);
   }
 
   inspectOnlySpawn(scope: WorkspaceEffectScope): StructuredSpawn {
-    return async (command, args, options) => {
-      this.#own(scope);
-      const volumeId = inspectOnlyVolume(command, args);
-      this.#role(volumeId);
-      const result = await this.#docker(['volume', 'inspect', volumeId], options);
-      return result ?? fail('VOLUME_INSPECT_FAILED');
-    };
+    return (command, args, options) =>
+      this.#admit(scope, async () => {
+        this.#own(scope);
+        const volumeId = inspectOnlyVolume(command, args);
+        this.#role(volumeId);
+        const result = await this.#docker(['volume', 'inspect', volumeId], options);
+        return result ?? fail('VOLUME_INSPECT_FAILED');
+      });
   }
 
   async viewVolumes(): Promise<readonly string[]> {
@@ -287,6 +345,11 @@ export class DockerOwnedLifecycle {
 
   async hasAnchor(): Promise<boolean> {
     return (await this.#read()).anchor !== null;
+  }
+
+  #admit<T>(scope: WorkspaceEffectScope, use: () => Promise<T>): Promise<T> {
+    this.#own(scope);
+    return (scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE')).admission.run(use);
   }
 
   #own(scope: WorkspaceEffectScope): string {
@@ -302,35 +365,25 @@ export class DockerOwnedLifecycle {
     return volumeId.startsWith(`view-${this.workspaceId}-`) ? 'view' : fail(`FOREIGN_VOLUME: '${volumeId}' is not owned by workspace '${this.workspaceId}'`);
   }
 
-  #labels(operationId: string, kind: LifecycleContainerKind): string[] {
-    return [`uc03.lifecycle=${this.#bound.slice(7, 39)}`, `uc03.operation=${operationId}`, `uc03.role=${kind}`];
-  }
-
-  #anchorSpec(): LifecycleRunSpec {
-    return anchorRunSpec(this.#profile, this.volumes.repo, this.volumes.scratch);
-  }
-
   async #create(operationId: string, kind: LifecycleContainerKind, spec: LifecycleRunSpec): Promise<{ name: string; id: string }> {
-    const name = `${this.#host.namespace}-${kind}-${randomUUID()}`;
-    const labels = this.#labels(operationId, kind);
-    const args = createArguments({ ...spec, name }, this.#binding.platform, this.#profile.imageDigest, labels);
-    await this.#mutate(j => {
-      j.containers[name] = { kind, operationId, intent: computeCanonicalSha256(args), id: null, state: 'create-intent', exitCode: null };
-    });
-    const created = await this.#docker(args, OP);
-    const id = ok(created) ? created.stdout.replace(/\n$/u, '') : '';
-    // A lost reply may create later; never retry its name.
-    if (!FULL_ID.test(id)) this.#hold(`create outcome unknown for '${name}'`);
-    if (!(await this.#inspectMatches(id, name, spec.mounts, labels, 'created'))) {
-      await this.#mutate(j => this.#set(j, name, { id, state: 'rejected' }));
-      await this.#remove(name, id);
-      fail('LAUNCH_INSPECT_REJECTED: created container does not match its journalled intent');
-    }
-    await this.#mutate(j => {
-      this.#set(j, name, { id, state: 'created' });
-      if (kind === 'anchor') j.anchor = name;
-    });
-    return { name, id };
+    return createOwnedLifecycleContainer(
+      {
+        namespace: this.#host.namespace,
+        operationId,
+        kind,
+        spec,
+        platform: this.#binding.platform,
+        imageDigest: this.#profile.imageDigest,
+        labels: [`uc03.lifecycle=${this.#bound.slice(7, 39)}`, `uc03.operation=${operationId}`, `uc03.role=${kind}`],
+      },
+      {
+        mutate: change => this.#mutate(change),
+        docker: args => this.#docker(args, OP),
+        inspect: (id, name, labels) => this.#inspectMatches(id, name, spec.mounts, labels, 'created'),
+        remove: (name, id) => this.#remove(name, id),
+        hold: reason => this.#hold(reason),
+      },
+    );
   }
 
   async #inspectMatches(id: string, name: string, mounts: LifecycleRunSpec['mounts'], labels: readonly string[], status: string, neverStarted = false): Promise<boolean> {
@@ -345,21 +398,13 @@ export class DockerOwnedLifecycle {
     await this.#mutate(j => this.#set(j, name, { state: 'removed' }));
   }
 
-  async #verifyAnchor(): Promise<void> {
-    const journal = await this.#read();
-    const { repo, scratch } = this.volumes;
-    const allocated = journal.volumes[repo]?.state === 'created' || journal.volumes[scratch]?.state === 'created';
-    if (journal.anchor === null) {
-      if (allocated) fail('ANCHOR_MISSING: allocated original volumes have no journalled anchor');
-      return;
-    }
-    const entry = journal.containers[journal.anchor];
-    const labels = this.#labels(entry?.operationId ?? '', 'anchor');
-    const valid = entry?.state === 'created' && entry.id !== null && (await this.#inspectMatches(entry.id, journal.anchor, this.#anchorSpec().mounts, labels, 'created', true));
-    if (!valid) fail('ANCHOR_INVALID: the original-volume anchor is missing, replaced or was started');
+  async #verifyAnchor(kind: string): Promise<void> {
+    return verifyDockerLifecycleAnchor(await this.#read(), this.#profile, this.volumes, this.#bound, kind === 'workspace-create' && this.#initial, id =>
+      this.#docker(['container', 'inspect', id], OP),
+    );
   }
 
-  /** Null while any effect remains unresolved. */
+  /** Unresolved effects yield null. */
   async #close(operationId: string): Promise<string | null> {
     let evidence: string | null = null;
     await this.#mutate(j => {
@@ -389,18 +434,14 @@ export class DockerOwnedLifecycle {
   }
 
   async #mutate(change: (journal: LifecycleJournal) => void): Promise<void> {
-    let writing = false;
-    try {
-      await this.#storage.locked(this.taskId, async () => {
-        const journal = await this.#read();
-        change(journal);
-        writing = true;
-        await this.#storage.writeJson(this.#storage.statePath(this.taskId, JOURNAL), sealLifecycleJournal(this.#bound, this.#host.tier, journal));
-      });
-    } catch (error) {
-      // Unknown writes hold; pre-write refusals propagate.
-      if (writing) this.#hold('lifecycle journal write outcome unknown');
-      throw error;
-    }
+    return mutateLifecycleJournal(
+      this.#storage,
+      this.taskId,
+      () => this.#read(),
+      change,
+      this.#bound,
+      this.#host.tier,
+      () => this.#hold('lifecycle journal write outcome unknown'),
+    );
   }
 }

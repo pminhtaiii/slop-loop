@@ -1,3 +1,4 @@
+import { originalVerificationsClosed } from './docker-lifecycle-records.ts';
 /** Private original-issuance journal, OS custody and sole TLS material. Never accepts runtime profile authority. */
 import { createHash, X509Certificate, createPrivateKey, createPublicKey } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -162,6 +163,7 @@ export async function append(root: string, index: number, issuer: string, data: 
 
 export async function journal(root: string): Promise<readonly PrivateJournalEntry[]> {
   if (existsSync(join(root, '06-held.json'))) throw new Error('original-lifetime-held');
+  if (existsSync(join(root, VERIFICATIONS)) && !originalVerificationsClosed((await privateBytes(root, VERIFICATIONS)).toString('utf8'))) throw new Error('original-verification-unresolved');
   const entries: PrivateJournalEntry[] = [];
   let previous: string | null = null;
   for (const name of JOURNAL) {
@@ -360,4 +362,26 @@ export function provisioningArguments(config: WorkspaceProvisionerConfig, issuer
 /** Exact outer container start reference; public facts alone still grant no issuance. */
 export function provisioningReferenceOf(facts: Readonly<{ endpoint: string; containerId: string; startedAt: string }>): string {
   return computeCanonicalSha256({ protocol: 'uc03-isolated-provisioning/1', endpoint: facts.endpoint, containerId: facts.containerId, startedAt: facts.startedAt });
+}
+
+const VERIFICATIONS = '07-verification.jsonl';
+export async function appendOriginalVerification(root: string, id: string, phase: 'intent' | 'verified'): Promise<void> {
+  const path = join(root, VERIFICATIONS);
+  const handle = await open(path, 'a', 0o600);
+  try {
+    // Finite private audit capacity; exhausting it requires explicit future operator reconciliation.
+    if ((await handle.stat()).size > MAX - 256) throw new Error('verification-capacity-exhausted');
+    await handle.writeFile(JSON.stringify({ id, phase }) + '\n');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  if (process.platform !== 'win32') {
+    const parent = await open(root, 'r');
+    try {
+      await parent.sync();
+    } finally {
+      await parent.close();
+    }
+  }
 }

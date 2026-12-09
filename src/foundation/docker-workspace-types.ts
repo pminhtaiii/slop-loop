@@ -1,9 +1,10 @@
+import type { WorkspaceEffectAdmission } from './docker-workspace-activity.ts';
 import type { DockerOwnedLifecycle } from './docker-owned-lifecycle.ts';
 import type { PinnedDockerHost, TrustedDockerHost } from './docker-workspace-host.ts';
 import type { DurableStore } from '../persistence/store.ts';
 import type { WorkspaceAuthorityBinding, WorkspaceOperationHandle, WorkspaceRecipientHandle } from '../persistence/adapters/workspace-operation-authority.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { computeCanonicalSha256, type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
+import { type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 
 /** Structured process spawn: argv array plus options, never a shell string. */
@@ -15,6 +16,8 @@ export interface StructuredSpawnOptions {
 }
 
 export interface StructuredSpawnResult {
+  /** Attached command duration only, when supplied by the lifecycle transport. */
+  readonly durationMs?: number;
   readonly exitCode: number | null;
   readonly stdout: string;
   readonly stderr: string;
@@ -104,43 +107,7 @@ export interface LifecycleJournal {
   anchor: string | null;
 }
 
-export const LIFECYCLE_PROTOCOL = 'docker-owned-lifecycle/1';
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-/** The stored envelope: content checksummed and bound to one store/binding/host digest and tier. */
-export function sealLifecycleJournal(bound: string, tier: string, content: LifecycleJournal): Record<string, unknown> {
-  return { protocol: LIFECYCLE_PROTOCOL, binding: bound, tier, content, checksum: computeCanonicalSha256({ binding: bound, content }) };
-}
-
-/** The journal content of a valid envelope for this binding and tier; null for torn, corrupt or foreign records. */
-export function openLifecycleJournal(raw: string, bound: string, tier: string): LifecycleJournal | null {
-  let stored: unknown;
-  try {
-    stored = JSON.parse(raw);
-  } catch {
-    // Recover: a torn journal is reported as invalid, and the caller holds the workspace.
-    return null;
-  }
-  if (!isObject(stored) || stored['protocol'] !== LIFECYCLE_PROTOCOL || stored['binding'] !== bound || stored['tier'] !== tier || !isObject(stored['content'])) return null;
-  if (stored['checksum'] !== computeCanonicalSha256({ binding: bound, content: stored['content'] })) return null;
-  const content = stored['content'] as unknown as LifecycleJournal;
-  const shaped = isObject(content.volumes) && isObject(content.containers) && (content.anchor === null || typeof content.anchor === 'string');
-  return shaped ? content : null;
-}
-
-/**
- * Closes one operation in `journal` when all of its effects are resolved and the anchor is intact: returns the
- * evidence digest binding the closed history and prunes it; otherwise returns null and changes nothing.
- */
-export function closeLifecycleOperation(journal: LifecycleJournal, bound: string, operationId: string): string | null {
-  const mine = Object.entries(journal.containers).filter(([, c]) => c.operationId === operationId && c.kind !== 'anchor');
-  const open = mine.some(([, c]) => c.state !== 'removed') || Object.values(journal.volumes).some(v => v.operationId === operationId && v.state.endsWith('intent'));
-  if (open || (journal.anchor !== null && journal.containers[journal.anchor]?.state !== 'created')) return null;
-  const evidence = computeCanonicalSha256({ bound, operationId, containers: Object.fromEntries(mine), volumes: journal.volumes, anchor: journal.anchor });
-  journal.containers = Object.fromEntries(Object.entries(journal.containers).filter(([, c]) => c.operationId !== operationId || c.kind === 'anchor'));
-  journal.volumes = Object.fromEntries(Object.entries(journal.volumes).filter(([, v]) => v.state !== 'removed'));
-  return evidence;
-}
+export { LIFECYCLE_PROTOCOL, sealLifecycleJournal, openLifecycleJournal, closeLifecycleOperation, lifecycleSettled } from './docker-lifecycle-records.ts';
 
 const ambient = new AsyncLocalStorage<WorkspaceEffectScope>();
 /** Runs `fn` with `scope` as the ambient workspace operation, so nested ingress reuses one A interval. */
@@ -150,13 +117,6 @@ export function withWorkspaceOperation<T>(scope: WorkspaceEffectScope, fn: () =>
 /** The current async context's operation; once it has ended every use still refuses as stale. */
 export function ambientWorkspaceOperation(): WorkspaceEffectScope | undefined {
   return ambient.getStore();
-}
-
-/** Attachable journal: only the created anchor remains, both original volumes exist and no effect is unresolved. */
-export function lifecycleSettled(journal: LifecycleJournal, volumes: Readonly<{ repo: string; scratch: string }>): boolean {
-  const [only, ...others] = Object.entries(journal.containers);
-  const anchored = journal.anchor !== null && !others.length && only?.[0] === journal.anchor && only[1].state === 'created' && only[1].id !== null;
-  return anchored && !!journal.volumes[volumes.repo] && !!journal.volumes[volumes.scratch] && Object.values(journal.volumes).every(v => v.state === 'created');
 }
 
 /** The volume of an exact `docker volume inspect <volume>` call; anything else throws before a spawn. */
@@ -315,6 +275,33 @@ export interface LifecycleScopeState {
   operation: WorkspaceOperationHandle;
   open: boolean;
   retained: number;
+  admission: WorkspaceEffectAdmission;
 }
 
 export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;
+
+/** Normalize the existing executor environment-policy input forms without changing their meaning. */
+export function resolveCommandEnvironmentPolicy(environmentPolicy: CommandExecutorEnvironmentPolicy | undefined): {
+  environmentPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  allowedEnvKeys: readonly string[] | ReadonlySet<string> | undefined;
+} {
+  let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
+
+  if (environmentPolicy !== undefined) {
+    if (
+      typeof environmentPolicy === 'object' &&
+      environmentPolicy !== null &&
+      !(environmentPolicy instanceof Set) &&
+      !Array.isArray(environmentPolicy) &&
+      ('environmentPolicy' in environmentPolicy || 'allowedEnvKeys' in environmentPolicy)
+    ) {
+      resolvedPolicy = environmentPolicy.environmentPolicy;
+      resolvedAllowedKeys = environmentPolicy.allowedEnvKeys;
+    } else {
+      resolvedPolicy = environmentPolicy as DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string>;
+    }
+  }
+
+  return { environmentPolicy: resolvedPolicy, allowedEnvKeys: resolvedAllowedKeys };
+}

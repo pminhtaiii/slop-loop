@@ -1,7 +1,7 @@
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
-import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8, validateDockerProfile } from './docker-workspace-policy.ts';
-import { assertPlan, assertVolumeName, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
+import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8 } from './docker-workspace-policy.ts';
+import { assertPlan, assertVolumeName, snapshotDockerProfile, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
 import { isDockerOwnedLifecycle, openScopeLifecycle, type DockerOwnedLifecycle, type LifecycleRunSpec } from './docker-owned-lifecycle.ts';
 import { mirrorRepositoryVolume } from './docker-repository-mirror.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
@@ -61,9 +61,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     if (typeof options.platform !== 'string' || !PLATFORM_RE.test(options.platform.trim())) {
       throw new Error(`INVALID_PLATFORM: '${String(options.platform)}' is not a pinned engine platform such as linux/amd64`);
     }
-    const profileRes = validateDockerProfile(options.profile);
-    if (!profileRes.ok) throw new Error(`INVALID_DOCKER_PROFILE: ${profileRes.errors.map(e => e.message).join('; ')}`);
-    this.trustedProfile = Object.freeze(profileRes.value);
+    const profile = snapshotDockerProfile(options.profile);
+    if (!profile) throw new Error('INVALID_DOCKER_PROFILE');
+    this.trustedProfile = profile;
     this.platform = options.platform.trim();
     this.spawnProcess = options.spawn;
     this.resolveWorkspaceBinding = options.resolveWorkspace;
@@ -76,6 +76,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   /** Installs one authentic lifecycle per workspace; nothing else grants this controller workspace effects. */
   installWorkspaceLifecycle(lifecycle: DockerOwnedLifecycle): void {
     if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('UNAUTHENTIC_LIFECYCLE: only a lifecycle minted from selected authority can be installed');
+    if (!lifecycle.matchesProfile(this.trustedProfile)) throw new Error('LIFECYCLE_PROFILE_MISMATCH');
     if (lifecycle.platform !== this.platform) throw new Error('LIFECYCLE_PLATFORM_MISMATCH');
     if (this.#lifecycles.has(lifecycle.workspaceId)) throw new Error(`LIFECYCLE_ALREADY_INSTALLED: '${lifecycle.workspaceId}'`);
     this.#lifecycles.set(lifecycle.workspaceId, lifecycle);
@@ -288,7 +289,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     const runOptions = { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, ...(options?.signal === undefined ? {} : { signal: options.signal }) };
     // The run removes the exact container before returning; unconfirmed removal holds the operation.
     const result = await lifecycle.run(operation as WorkspaceEffectScope, 'execution', spec, runOptions, options?.onStarted);
-    const durationMs = Math.round(performance.now() - started);
+    const durationMs = result.durationMs ?? Math.round(performance.now() - started);
 
     const cancelled = result.cancelled === true || options?.signal?.aborted === true;
     if (cancelled && !result.timedOut && repoMount.readOnly) throw new Error('COMMAND_CANCELLED: execution container removed on cancellation');

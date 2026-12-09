@@ -9,6 +9,7 @@ import { declareControlledWorkspaceSpawn } from '../../../src/foundation/docker-
 export function createVolumeSpawn(stateFile?: string): {
   readonly spawn: StructuredSpawn;
   readonly volumes: Map<string, Map<string, Buffer>>;
+  readonly containers: Map<string, { args: readonly string[]; started: boolean; exit: number }>;
   readonly calls: { readonly args: readonly string[]; readonly options: StructuredSpawnOptions }[];
 } {
   const volumes = new Map<string, Map<string, Buffer>>();
@@ -126,5 +127,5 @@ export function createVolumeSpawn(stateFile?: string): {
     return ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, content: content.toString('base64') })) }));
   };
   declareControlledWorkspaceSpawn(spawn, { endpoint: 'unix:///run/uc03-controlled-runtime.sock', daemonIdentity: 'controlled-runtime-daemon-01', namespace: 'uc03runtime' });
-  return { spawn, volumes, calls };
+  return { spawn, volumes, calls, containers };
 }

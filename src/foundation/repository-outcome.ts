@@ -198,10 +198,12 @@ export class RepositoryPatchReceiver {
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {
+    if (this.claimLifecycle.hasPending(claimId)) return this.claimLifecycle.recoverUnattemptedClaim(claimId); // Original private pending entry owns reconciliation and lease release only.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'claim-recovery', () => this.claimLifecycle.recoverUnattemptedClaim(claimId));
   }
 
   recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
+    if (this.outcomeRecovery.hasPending(attemptId)) return this.outcomeRecovery.recover(attemptId, 'apply-patch'); // Original private pending entry owns reconciliation and lease release only.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'patch-recovery', () => this.outcomeRecovery.recover(attemptId, 'apply-patch'));
   }
 
@@ -210,6 +212,7 @@ export class RepositoryPatchReceiver {
   }
 
   recoverAttemptStart(recoveryId: string): Promise<RepositoryAttemptStartRecoveryResultV02> {
+    if (this.attemptStartRecovery.hasPending(recoveryId)) return this.attemptStartRecovery.recover(recoveryId); // Original private pending entry owns reconciliation and lease release only.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'attempt-recovery', () => this.attemptStartRecovery.recover(recoveryId));
   }
 

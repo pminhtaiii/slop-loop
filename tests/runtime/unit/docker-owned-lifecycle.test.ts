@@ -22,17 +22,17 @@ import {
   type WorkspaceRecipientHandle,
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
-import { BINDING, durableHashes, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { FIXTURE_IMAGE, BINDING, durableHashes, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 
 const ENDPOINT = 'unix:///run/uc03-controlled/docker.sock';
 const DAEMON = 'controlled-daemon-0001';
-const IMAGE_DIGEST = `sha256:${'0123456789abcdef'.repeat(4)}`;
+const IMAGE_DIGEST = FIXTURE_IMAGE.imageId;
 const BOUND: WorkspaceAuthorityBinding = { ...BINDING, daemon: { endpoint: ENDPOINT, identity: DAEMON } };
 const REPO = BINDING.resources['repoVolumeId'] as string;
 const SCRATCH = BINDING.resources['scratchVolumeId'] as string;
 const PROFILE: DockerProfile = {
-  profileId: 'profile-t032b',
-  image: 'fixture/runtime',
+  profileId: FIXTURE_IMAGE.label,
+  image: FIXTURE_IMAGE.base,
   imageDigest: IMAGE_DIGEST,
   user: '1000:1000',
   readOnlyRootFilesystem: true,
@@ -66,7 +66,7 @@ function fakeDocker() {
   const hosts: string[] = [];
   type Program = (container: Container, stdin: string | undefined) => Partial<StructuredSpawnResult> & { exit?: number };
   const state: { daemon: string; program: Program } = { daemon: DAEMON, program: () => ({ stdout: 'ran\n', exit: 0 }) };
-  let override: ((args: readonly string[], options: StructuredSpawnOptions) => Reply | undefined) | undefined;
+  let override: ((args: readonly string[], options: StructuredSpawnOptions) => Reply | undefined | Promise<Reply | undefined>) | undefined;
   const done = (r: Partial<StructuredSpawnResult>): StructuredSpawnResult => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false, ...r });
   const spawn: StructuredSpawn = async (command, all, options) => {
     assert.equal(command, 'docker');
@@ -74,7 +74,7 @@ function fakeDocker() {
     const args = all.slice(split);
     hosts.push(all.slice(0, split).join(' '));
     calls.push(args);
-    const forced = override?.(args, options);
+    const forced = await override?.(args, options);
     if (forced === 'throw') throw new Error('client lost');
     if (forced !== undefined) return forced === null ? done({ exitCode: null, timedOut: true }) : done(forced);
     const [a, b, c] = args;
@@ -648,3 +648,100 @@ test('T032B compatibility: the controller stays below 20,000 LF bytes and the le
   const args = runArguments({ user: 'u', memoryBytes: 1, cpus: 1, pids: 1, name: 'n', mounts: [], tail: ['true'] }, 'linux/amd64', '', IMAGE_DIGEST);
   assert.deepEqual(args.slice(0, 2), ['run', '--rm']);
 });
+
+lifecycleTest('immutable owner image binding refuses alternate cached images and detaches launch facts before construction awaits', async w => {
+  const before = w.docker.effects();
+  const alternate = { ...PROFILE, imageDigest: `sha256:${'f'.repeat(64)}` };
+  const denied = await createDockerOwnedLifecycle({ store: w.store, binding: BOUND, recipient: w.recipient, host: w.host, profile: alternate });
+  assert.equal(isDockerOwnedLifecycle(denied), false);
+  assert.equal(w.docker.effects(), before);
+  const caller = structuredClone(PROFILE);
+  const pending = createDockerOwnedLifecycle({ store: w.store, binding: BOUND, recipient: w.recipient, host: w.host, profile: caller });
+  Object.assign(caller, { image: 'alternate/base', imageDigest: alternate.imageDigest });
+  Object.assign(caller.limits, { maxMemoryBytes: 999999999 });
+  const captured = await pending;
+  assert.ok(isDockerOwnedLifecycle(captured));
+  assert.ok(captured.matchesProfile(PROFILE));
+  assert.equal(captured.matchesProfile(caller), false);
+  const foreign = new DockerLifecycleController({ profile: alternate, platform: 'linux/amd64', spawn: w.docker.spawn, resolveWorkspace: () => undefined });
+  assert.throws(() => foreign.installWorkspaceLifecycle(captured), /PROFILE_MISMATCH/u);
+  assert.equal(w.docker.effects(), before);
+});
+
+lifecycleTest('PR437 detached concurrent volume inspection drains before terminal and late calls refuse', async w => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let inspected!: () => void;
+  const ready = new Promise<void>(resolve => {
+    inspected = resolve;
+  });
+  w.docker.setOverride(async args => {
+    if (args[0] === 'volume' && args[1] === 'inspect') {
+      inspected();
+      await gate;
+    }
+    return undefined;
+  });
+  let scope: WorkspaceEffectScope | undefined;
+  let ended = false;
+  const operation = w.lifecycle
+    .withOperation('workspace-create', async op => {
+      scope = op;
+      void w.lifecycle.createVolume(op, REPO);
+      void w.lifecycle.createVolume(op, SCRATCH);
+    })
+    .then(() => {
+      ended = true;
+    });
+  await ready;
+  assert.equal(ended, false);
+  assert.notEqual((await authority(w)).pending, null);
+  assert.ok(scope);
+  const before = w.docker.effects();
+  await assert.rejects(() => w.lifecycle.createVolume(scope as WorkspaceEffectScope, `view-${BOUND.workspaceId}-late`), /STALE_WORKSPACE_OPERATION/u);
+  assert.equal(w.docker.effects(), before);
+  release();
+  await operation;
+  assert.equal((await authority(w)).pending, null);
+  assert.ok(w.docker.volumes.has(REPO) && w.docker.volumes.has(SCRATCH));
+});
+
+lifecycleTest('PR437 concurrent anchors retain one and genuine initial partial allocation resumes only for bootstrap', async w => {
+  await w.lifecycle.withOperation('workspace-create', op => w.lifecycle.createVolume(op, REPO));
+  const before = w.docker.effects();
+  await assert.rejects(
+    w.lifecycle.withOperation('command', async () => undefined),
+    /ANCHOR_MISSING/u,
+  );
+  assert.equal(w.docker.effects(), before);
+  await assert.rejects(
+    w.lifecycle.withOperation('workspace-create', async op => {
+      await w.lifecycle.createVolume(op, SCRATCH);
+      await Promise.all([w.lifecycle.createAnchor(op), w.lifecycle.createAnchor(op)]);
+    }),
+    /ANCHOR_EXISTS/u,
+  );
+  assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'anchor').length, 1);
+  assert.equal((await authority(w)).pending, null);
+});
+
+for (const unknown of [false, true]) {
+  lifecycleTest(`PR437 diagnostic callback exact cleanup preserves original error; unknown=${unknown}`, async w => {
+    await allocate(w);
+    const original = new Error('diagnostic');
+    if (unknown) w.docker.setOverride(args => (args[1] === 'rm' ? { exitCode: 1 } : undefined));
+    await assert.rejects(
+      w.lifecycle.withOperation('command', op =>
+        w.lifecycle.run(op, 'helper', helper(), OPTS, () => {
+          throw original;
+        }),
+      ),
+      error => error === original,
+    );
+    assert.equal(w.docker.calls.filter(a => a[1] === 'start').length, 0);
+    assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'helper').length, unknown ? 1 : 0);
+    assert.equal((await authority(w)).pending === null, !unknown);
+  });
+}

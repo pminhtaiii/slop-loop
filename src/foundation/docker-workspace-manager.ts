@@ -1,5 +1,5 @@
 import { createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
-import { ambientWorkspaceOperation } from './docker-workspace-types.ts';
+import { ambientWorkspaceOperation, resolveCommandEnvironmentPolicy } from './docker-workspace-types.ts';
 import { openScopeLifecycle } from './docker-owned-lifecycle.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import { validateTaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -12,7 +12,6 @@ import type {
   CommandExecutorEnvironmentPolicy,
   AdmitCommandViewParams,
   CreateWorkspaceParams,
-  DockerEnvironmentPolicy,
   DockerLifecycleController,
   DockerProfile,
   ResumeWorkspaceParams,
@@ -135,39 +134,21 @@ export class DockerWorkspaceManager {
   }
 
   #lease(workspaceId: string, kind: 'read' | 'write', canonicalRevision: string, operation: WorkspaceEffectScope | undefined, onRelease: (lease: WorkspaceLease) => void): WorkspaceLease {
+    const lifecycle = this.#real ? openScopeLifecycle(operation) : null;
     return createActivityLease(
       { workspaceId, kind, fencingGeneration: this.fencingGenerations.get(workspaceId) ?? 1, canonicalRevision },
-      () => this.#requireScope(workspaceId, operation),
-      () => (this.#real ? openScopeLifecycle(operation).retain(operation as WorkspaceEffectScope) : undefined),
+      () => (lifecycle ? lifecycle.assertLeaseRelease(operation as WorkspaceEffectScope) : this.#requireScope(workspaceId, operation)),
+      () => lifecycle?.retain(operation as WorkspaceEffectScope),
       onRelease,
     );
   }
 
   createCommandExecutor(profile?: DockerProfile, environmentPolicy?: CommandExecutorEnvironmentPolicy): StructuredCommandExecutor {
-    let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
-    let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
-
-    if (environmentPolicy !== undefined) {
-      if (
-        typeof environmentPolicy === 'object' &&
-        environmentPolicy !== null &&
-        !(environmentPolicy instanceof Set) &&
-        !Array.isArray(environmentPolicy) &&
-        ('environmentPolicy' in environmentPolicy || 'allowedEnvKeys' in environmentPolicy)
-      ) {
-        resolvedPolicy = environmentPolicy.environmentPolicy;
-        resolvedAllowedKeys = environmentPolicy.allowedEnvKeys;
-      } else {
-        resolvedPolicy = environmentPolicy as DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string>;
-      }
-    }
-
     return new StructuredCommandExecutor({
       manager: this,
       controller: this.controller,
       profile,
-      environmentPolicy: resolvedPolicy,
-      allowedEnvKeys: resolvedAllowedKeys,
+      ...resolveCommandEnvironmentPolicy(environmentPolicy),
     });
   }
 

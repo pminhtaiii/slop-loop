@@ -15,7 +15,7 @@ import type { ControlledRepositoryToolsOptions, RepositoryAttemptStartRecoveryRe
 import type { ExecutionLimits, RunCommandAction } from '../contracts/foundation/uc03/v01/types.ts';
 import { dockerCommandView } from './repository-admission.ts';
 import { assertCurrentCommandFenceV02, matchesRepositoryAttemptV02, matchesRepositoryIdentityV02, validateRepositoryClaimV02 } from './repository-claim-lifecycle.ts';
-import type { DockerWorkspaceManager, StructuredCommandExecutor, StructuredExecutionResult, WorkspaceLease } from './docker-workspace.ts';
+import type { DockerWorkspaceManager, StructuredCommandExecutor, StructuredExecutionResult } from './docker-workspace.ts';
 import { bindCheckToAdmission, bindCommandToAdmission, commandExecutionLimits, snapshotRepositoryAdmission } from './repository-admission.ts';
 import { ClaimClosurePendingError, RepositoryAttemptStartPendingError, RepositoryClaimLifecycleV02 } from './repository-claim-lifecycle.ts';
 import { createCommandOutcomeReceipt, normalizeCommandResult, RepositoryOutcomeRecoveryV02 } from './repository-command-outcome.ts';
@@ -43,7 +43,7 @@ export async function beginRepositoryAttempt(
   return (await beginRepositoryAttemptWithClaim(statePort, context, executorIdentity, _isRepairPatch, beforeBeginAttempt)).attempt;
 }
 
-/** Retain the legacy flag for existing callers; the admission defines progression. */
+/** The admission defines progression; retain the legacy flag. */
 export async function beginRepositoryAttemptWithClaim(
   statePort: StatePortV02,
   context: RepositoryAdmissionContextV02,
@@ -72,18 +72,7 @@ export async function beginRepositoryAttemptWithClaim(
   return { claim, attempt: attemptInput as AttemptReceiptV02 };
 }
 
-export function assertCurrentPatchFence(lease: WorkspaceLease, workspaceId: string, currentGeneration: number, receiverGeneration: number): void {
-  if (
-    lease.kind !== 'write' ||
-    lease.workspaceId !== workspaceId ||
-    !Number.isSafeInteger(currentGeneration) ||
-    currentGeneration <= 0 ||
-    lease.fencingGeneration !== currentGeneration ||
-    receiverGeneration !== currentGeneration
-  ) {
-    throw new Error('FENCED_EXECUTOR: Patch receiver is stale at the invocation boundary');
-  }
-}
+export { assertCurrentPatchFence } from './docker-workspace-activity.ts';
 
 export interface PatchReceiverResult {
   readonly applied: boolean;
@@ -206,7 +195,7 @@ async function executeWithin(options: AdmittedCommandOptions): Promise<Structure
         const uncertain = createCommandOutcomeReceipt(current.claim, current.attempt, context, 'uncertain');
         await options.outcomeRecovery.record(lease, context, current.claim, current.attempt, uncertain);
       } catch {
-        // Keep the lease when execution or outcome recording may have committed without a trusted settlement.
+        // Uncertain execution or outcome settlement retains the lease.
       }
       keepLease = true;
       throw new CommandOutcomePendingError(current.attempt.attemptId);
@@ -358,10 +347,12 @@ export class RepositoryCommandReceiver {
   }
 
   recoverCommandOutcome(attemptId: string): Promise<ReconciliationResultV02> {
+    if (this.outcomeRecovery.hasPending(attemptId)) return this.outcomeRecovery.recover(attemptId, 'run-command'); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'command-recovery', () => this.outcomeRecovery.recover(attemptId, 'run-command'));
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {
+    if (this.claimLifecycle.hasPending(claimId)) return this.claimLifecycle.recoverUnattemptedClaim(claimId); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'claim-recovery', () => this.claimLifecycle.recoverUnattemptedClaim(claimId));
   }
 
@@ -370,6 +361,7 @@ export class RepositoryCommandReceiver {
   }
 
   recoverAttemptStart(recoveryId: string): Promise<RepositoryAttemptStartRecoveryResultV02> {
+    if (this.attemptStartRecovery.hasPending(recoveryId)) return this.attemptStartRecovery.recover(recoveryId); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'attempt-recovery', () => this.attemptStartRecovery.recover(recoveryId));
   }
 }

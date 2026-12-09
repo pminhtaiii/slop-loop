@@ -1,4 +1,4 @@
-import { initializeWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
+import { initializeWorkspaceAuthority, type WorkspaceRecipientHandle, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
 import { initialOwner, successor, type WorkspaceOwner } from '../persistence/adapters/workspace-authority-records.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
@@ -176,6 +176,11 @@ async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode:
   }
 }
 
+interface InitialInstallation {
+  binding: WorkspaceAuthorityBinding;
+  recipient: WorkspaceRecipientHandle;
+}
+const initialInstallations = new WeakMap<RealTierAssembly, Map<string, InitialInstallation>>();
 const authorities = new WeakMap<RealTierAssembly, Map<string, { ids: string; lifecycle: Promise<DockerOwnedLifecycle> }>>();
 
 /** Initial allocation only. Existing authority without its genuine local recipient remains held for recovery. */
@@ -213,14 +218,26 @@ export function installRealTierWorkspaceAuthority(assembly: RealTierAssembly, id
       };
       return bound;
     });
-    const initialized = await initializeWorkspaceAuthority(store, binding);
-    if (initialized.status !== 'committed') throw new Error('WORKSPACE_AUTHORITY_ATTACHMENT_REQUIRED');
-    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile });
+    const phases = initialInstallations.get(assembly) ?? new Map<string, InitialInstallation>();
+    initialInstallations.set(assembly, phases);
+    let initial = phases.get(ids.taskId);
+    if (initial && computeCanonicalSha256(initial.binding) !== computeCanonicalSha256(binding)) throw new Error('WORKSPACE_IDENTITY_MISMATCH');
+    if (!initial) {
+      const initialized = await initializeWorkspaceAuthority(store, binding);
+      if (initialized.status !== 'committed') throw new Error('WORKSPACE_AUTHORITY_ATTACHMENT_REQUIRED');
+      initial = { binding: structuredClone(binding), recipient: initialized.handle };
+      phases.set(ids.taskId, initial);
+    }
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding: initial.binding, recipient: initial.recipient, host, profile });
     if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('WORKSPACE_LIFECYCLE_UNAVAILABLE');
     assembly.controller.installWorkspaceLifecycle(lifecycle);
     return lifecycle;
   };
   const pending = install();
   tasks.set(ids.taskId, { ids: computeCanonicalSha256(ids), lifecycle: pending });
+  void pending.catch(() => {
+    // Retry only the same genuine initial recipient; durable/unknown issuance still refuses on re-entry.
+    if (tasks.get(ids.taskId)?.lifecycle === pending) tasks.delete(ids.taskId);
+  });
   return pending;
 }

@@ -111,20 +111,28 @@ export async function observeManagerActivity<T>(
 export function createActivityLease(
   metadata: Omit<WorkspaceLease, 'leaseId' | 'release'>,
   validate: () => void,
-  retain: () => (() => void) | undefined,
+  retain: () => (() => Promise<void> | void) | undefined,
   onRelease: (lease: WorkspaceLease) => void,
 ): WorkspaceLease {
   const releaseOperation = retain();
   let released = false;
+  let releasing: Promise<void> | undefined;
   const lease: WorkspaceLease = {
     ...metadata,
     leaseId: `lease-${metadata.kind[0]}-${metadata.workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     release: () => {
       if (released) return;
+      if (releasing) return releasing;
       validate();
-      releaseOperation?.();
-      released = true;
-      onRelease(lease);
+      releasing = Promise.resolve(releaseOperation?.())
+        .then(() => {
+          released = true;
+          onRelease(lease);
+        })
+        .finally(() => {
+          releasing = undefined;
+        });
+      return releasing;
     },
   };
   return lease;
@@ -138,7 +146,15 @@ export async function finishWorkspaceActivity<T>(use: () => Promise<T>, close: (
   } catch (error) {
     result = { error };
   }
-  if (!(await close('error' in result))) throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending', 'error' in result ? { cause: result.error } : undefined);
+  let closed: boolean;
+  try {
+    closed = await close('error' in result);
+  } catch (error) {
+    if ('error' in result) throw result.error;
+    throw error;
+  }
+  if ('error' in result) throw result.error;
+  if (!closed) throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending');
   if ('error' in result) throw result.error;
   return result.value;
 }
@@ -170,4 +186,136 @@ export function assertWorkspaceActivity(authentic: boolean, held: string | null,
   if (!authentic) throw new Error('UNAUTHENTIC_LIFECYCLE');
   if (held) throw new Error(`WORKSPACE_LIFECYCLE_HELD: ${held}`);
   if (active) throw new Error('WORKSPACE_OPERATION_PENDING: one workspace operation at a time');
+}
+
+/** Original retention only: no ordinary scope is reopened during outcome reconciliation. */
+export function retainOriginalActivityLease(
+  state: LifecycleScopeState,
+  validate: () => void,
+  read: () => Promise<{ status: string; view?: { generation: number; pending: { operationId: string } | null } }>,
+  close: () => Promise<void> | undefined,
+): () => Promise<void> {
+  state.retained++;
+  let counted = true;
+  let released = false;
+  let releasing: Promise<void> | undefined;
+  return () => {
+    if (released) return Promise.resolve();
+    if (releasing) return releasing;
+    releasing = (async () => {
+      validate();
+      if (counted) {
+        const observed = await read();
+        if (observed.status !== 'observed' || observed.view?.pending?.operationId !== state.operation.operationId || observed.view.generation !== state.operation.generation)
+          throw new Error('STALE_WORKSPACE_LEASE');
+        counted = false;
+        state.retained--;
+      }
+      if (!state.open && state.retained === 0) await close();
+      released = true;
+    })().finally(() => {
+      releasing = undefined;
+    });
+    return releasing;
+  };
+}
+
+/** Tracks admitted work until callback completion closes admission. */
+export class WorkspaceEffectAdmission {
+  #open = true;
+  readonly #effects: Promise<void>[] = [];
+  #failure: { error: unknown } | undefined;
+  run<T>(use: () => Promise<T>): Promise<T> {
+    if (!this.#open) return Promise.reject(new Error('STALE_WORKSPACE_OPERATION'));
+    const effect = Promise.resolve().then(use);
+    this.#effects.push(
+      effect.then(
+        () => undefined,
+        error => {
+          this.#failure ??= { error };
+        },
+      ),
+    );
+    return effect;
+  }
+  async close(): Promise<void> {
+    this.#open = false;
+    await Promise.all(this.#effects);
+    if (this.#failure) throw this.#failure.error;
+  }
+}
+
+/** Close admission before awaiting detached effects, preserving the callback's original failure. */
+export async function finishAdmittedWorkspaceActivity<T>(admission: WorkspaceEffectAdmission, use: () => Promise<T>, close: (failed: boolean) => Promise<boolean>): Promise<T> {
+  let effectFailed = false;
+  return finishWorkspaceActivity(
+    async () => {
+      let outcome: { value: T } | { error: unknown };
+      try {
+        outcome = { value: await use() };
+      } catch (error) {
+        outcome = { error };
+      }
+      try {
+        await admission.close();
+      } catch {
+        effectFailed = true; /* The caller owns its effect result; A still records failure. */
+      }
+      if ('error' in outcome) throw outcome.error;
+      return outcome.value;
+    },
+    failed => close(failed || effectFailed),
+  );
+}
+
+/** Terminal A settlement and exact original lease retries share the same closure. */
+export async function closeWorkspaceActivity(
+  state: LifecycleScopeState,
+  control: {
+    deactivate(): void;
+    held(): boolean;
+    hold(reason: string | null): void;
+    close(): Promise<string | null>;
+    end(evidence: string): Promise<{ status: string }>;
+    retain(close: () => Promise<void>): void;
+    release(): void;
+  },
+): Promise<boolean> {
+  state.open = false;
+  control.deactivate();
+  if (!control.held() && state.retained > 0) {
+    control.hold('retained-lease');
+    control.retain(async () => {
+      const evidence = await control.close();
+      const ended = evidence && (await control.end(evidence).catch(() => ({ status: 'uncertain' })));
+      if (!ended || !['committed', 'replayed'].includes(ended.status)) {
+        control.hold('original-operation-closure-unknown');
+        throw new Error('WORKSPACE_EFFECT_UNRESOLVED: original-operation-closure-unknown');
+      }
+      control.hold(null);
+      control.release();
+    });
+    return false;
+  }
+  const evidence = control.held() ? null : await control.close().catch(() => null);
+  const ended = evidence && (await control.end(evidence).catch(() => ({ status: 'uncertain' })));
+  if (!ended || !['committed', 'replayed'].includes(ended.status)) {
+    control.hold(evidence ? 'end-not-recorded' : 'unresolved-effects');
+    return false;
+  }
+  return true;
+}
+
+/** Reject a stale writer lease at the patch invocation boundary. */
+export function assertCurrentPatchFence(lease: WorkspaceLease, workspaceId: string, currentGeneration: number, receiverGeneration: number): void {
+  if (
+    lease.kind !== 'write' ||
+    lease.workspaceId !== workspaceId ||
+    !Number.isSafeInteger(currentGeneration) ||
+    currentGeneration <= 0 ||
+    lease.fencingGeneration !== currentGeneration ||
+    receiverGeneration !== currentGeneration
+  ) {
+    throw new Error('FENCED_EXECUTOR: Patch receiver is stale at the invocation boundary');
+  }
 }

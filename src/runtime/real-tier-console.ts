@@ -2,7 +2,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { originalWorkspaceProvisioningStore } from '../foundation/docker-workspace-provisioning.ts';
 
 import { validateBugTask, type BugTask } from '../contracts/foundation/uc03.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
@@ -137,6 +138,7 @@ export function createRealTierConsoleFactory(
     const pendingCustomTasks = new Map<string, PendingCustomTask>();
     const runNonce = randomUUID().slice(0, 12);
     let caseSeq = 0;
+    let originalCaseClaimed = false;
     let printedToken = false;
 
     const control = createRealConsoleControl(sessions, allowRevise);
@@ -176,7 +178,15 @@ export function createRealTierConsoleFactory(
       if (!docker.ok) return { ok: false, reasonCode: docker.reasonCode };
 
       const tag = customTask ? `custom-${entry.caseId}` : entry.caseId;
-      const fresh = resolveAssembly({ ...dependencies, stateRoot: join(baseStateRoot, `console-${runNonce}-${++caseSeq}-${tag}`) });
+      let stateRoot = join(baseStateRoot, `console-${runNonce}-${++caseSeq}-${tag}`);
+      if (dependencies.workspaceProvisioning !== undefined) {
+        if (originalCaseClaimed) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_CASE_HELD' };
+        const original = await originalWorkspaceProvisioningStore(dependencies.workspaceProvisioning);
+        if (original === null || resolve(initialAssembly.owners.store.baseDir) !== resolve(original)) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_STORE_REQUIRED' };
+        originalCaseClaimed = true;
+        stateRoot = dirname(original);
+      }
+      const fresh = resolveAssembly({ ...dependencies, stateRoot });
       if (fresh.status !== 'assembly-ready') return { ok: false, reasonCode: fresh.reasonCode };
       if (!freshMatchesInitial(fresh, initialAssembly, expected, pins)) return { ok: false, reasonCode: 'HOST_BINDING_DRIFT' };
       const freshAdmitted = admitRealTierConsole({ profile: fresh.profile, configuration });
