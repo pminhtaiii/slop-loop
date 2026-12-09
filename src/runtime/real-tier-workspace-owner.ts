@@ -1,4 +1,5 @@
 import { initializeWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
+import { initialOwner, successor, type WorkspaceOwner } from '../persistence/adapters/workspace-authority-records.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
 import { dockerProfileOf } from './real-tier-assembly.ts';
@@ -10,7 +11,7 @@ import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy
 import { atomicWrite, isSafeStorageId } from '../persistence/store.ts';
 import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
 import { DEFAULT_CONTROL } from '../persistence/adapters/state-port-v02-types.ts';
-import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot, type WorkingCopyRoot } from './real-tier-working-copy.ts';
+import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 
@@ -25,45 +26,6 @@ function regular(path: string): boolean {
   return true;
 }
 
-interface ExecutorOwner {
-  readonly adapter: string;
-  readonly incarnation: string;
-  readonly generation: number;
-  readonly pid: number;
-}
-interface WorkspaceOwner {
-  readonly schemaVersion: number;
-  readonly store: WorkingCopyRoot;
-  readonly ids: SeededTaskIds;
-  readonly repositoryId: string;
-  readonly preparation: string;
-  readonly profile: string;
-  readonly hostRevision: string;
-  readonly image: RealTierAssembly['profile']['image'];
-  readonly volumes: ReturnType<typeof computeWorkspaceVolumeIds>;
-  readonly executor: ExecutorOwner;
-}
-interface Succession {
-  readonly predecessorDigest: string;
-  readonly executor: ExecutorOwner;
-}
-function executorOwner(value: unknown): value is ExecutorOwner {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return (
-    Object.keys(record).length === 4 &&
-    typeof record['adapter'] === 'string' &&
-    !!record['adapter'] &&
-    typeof record['incarnation'] === 'string' &&
-    !!record['incarnation'] &&
-    typeof record['generation'] === 'number' &&
-    Number.isSafeInteger(record['generation']) &&
-    record['generation'] > 0 &&
-    typeof record['pid'] === 'number' &&
-    Number.isSafeInteger(record['pid']) &&
-    record['pid'] > 0
-  );
-}
 function readContent(path: string): unknown {
   if (!lstatSync(dirname(path), { throwIfNoEntry: false }) || !regular(path)) return null;
   if (lstatSync(path).size > 65536) return refuse();
@@ -88,35 +50,6 @@ async function publishContent(path: string, content: unknown): Promise<void> {
   createWorkingCopyRoot(dirname(path));
   await atomicWrite(path, serialized);
   if (computeCanonicalSha256(readContent(path)) !== computeCanonicalSha256(content)) refuse();
-}
-function initialOwner(content: unknown, expected: WorkspaceOwner): WorkspaceOwner {
-  if (!content || typeof content !== 'object' || !('executor' in content) || !executorOwner(content.executor)) return refuse();
-  if (computeCanonicalSha256(content) !== computeCanonicalSha256({ ...expected, executor: content.executor })) return refuse();
-  // The remaining shape is exactly the trusted binding above; only the validated actor differs.
-  return content as WorkspaceOwner;
-}
-function successor(content: unknown, initial: WorkspaceOwner): { readonly current: ExecutorOwner; readonly chain: readonly Succession[] } {
-  if (content === null) return { current: initial.executor, chain: [] };
-  if (!content || typeof content !== 'object' || Array.isArray(content) || !('initialDigest' in content) || !('chain' in content)) return refuse();
-  const initialDigest = computeCanonicalSha256(initial);
-  if (Object.keys(content).length !== 2 || content.initialDigest !== initialDigest || !Array.isArray(content.chain) || content.chain.length === 0) return refuse();
-  let current = initial.executor;
-  let predecessorDigest = initialDigest;
-  for (const entry of content.chain as unknown[]) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).length !== 2 || !('predecessorDigest' in entry) || !('executor' in entry)) return refuse();
-    if (
-      !executorOwner(entry.executor) ||
-      entry.predecessorDigest !== predecessorDigest ||
-      entry.executor.adapter !== current.adapter ||
-      entry.executor.incarnation === current.incarnation ||
-      entry.executor.generation !== current.generation + 1
-    )
-      return refuse();
-    current = entry.executor;
-    predecessorDigest = computeCanonicalSha256({ initialDigest, ...entry });
-  }
-  // Every link's predecessor and actor were checked against the immutable initial owner.
-  return { current, chain: content.chain as Succession[] };
 }
 function confirmedDead(pid: number): boolean {
   try {
@@ -213,8 +146,8 @@ async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode:
           await publishContent(path, expected);
           return generation;
         }
-        const initial = initialOwner(content, expected);
-        const { current, chain } = successor(readContent(recoveryPath), initial);
+        const initial = initialOwner(content, expected) ?? refuse();
+        const { current, chain } = successor(readContent(recoveryPath), initial) ?? refuse();
         if (mode !== 'recover') {
           if (computeCanonicalSha256(current) !== computeCanonicalSha256(expected.executor)) refuse();
           return current.generation;
