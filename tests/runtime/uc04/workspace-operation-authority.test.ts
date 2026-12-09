@@ -108,6 +108,21 @@ fixtureTest('workspace-exact-operation: one exact operation per current handle; 
   ]);
 });
 
+fixtureTest('workspace-exact-operation: sparse resource arrays refuse without durable writes', async root => {
+  const { store, handle } = await initialized(root);
+  await refusesUnchanged(root, [[() => beginWorkspaceOperation(handle, { ...REQUEST, resources: new Array<string>(1) }), 'invalid-input']]);
+  assert.equal((await view(store)).pending, null);
+});
+
+fixtureTest('workspace-exact-operation: begin snapshots validated resources before waiting for its task lock', async root => {
+  const { store, handle } = await initialized(root);
+  const request = { ...REQUEST, resources: [...REQUEST.resources] };
+  const begun = beginWorkspaceOperation(handle, request);
+  request.resources[0] = 'vol-foreign';
+  expectStatus(await begun, 'committed');
+  assert.deepEqual((await view(store)).pending?.resources, REQUEST.resources);
+});
+
 fixtureTest('workspace-exact-operation: copied, reconstructed, foreign and invalid inputs refuse without writes or invented authority', async root => {
   const { store, handle } = await initialized(root);
   const begun = expectStatus(await beginWorkspaceOperation(handle, REQUEST), 'committed').operation;

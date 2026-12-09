@@ -78,7 +78,7 @@ const among =
 const resources =
   (allowed: readonly string[] | null): Check =>
   v =>
-    Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && v.every(id => isSafeStorageId(id) && (!allowed || allowed.includes(id)));
+    Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && Array.from(v).every(id => isSafeStorageId(id) && (!allowed || allowed.includes(id)));
 const text: Check = v => typeof v === 'string' && /^[^\p{Cc}]{1,1024}$/u.test(v);
 const digest: Check = v => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/u.test(v);
 const kind: Check = v => typeof v === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(v);
@@ -241,11 +241,12 @@ export function readWorkspaceAuthority(store: DurableStore, binding: Binding): V
 export function beginWorkspaceOperation(handle: WorkspaceRecipientHandle, request: WorkspaceOperationRequest): Committed<{ operation: WorkspaceOperationHandle }> {
   const allowed = issued.get(handle)?.binding.resources;
   if (allowed && !shape({ kind, payloadDigest: digest, resources: resources(Object.values(allowed)) })(request)) return Promise.resolve(refused('invalid-input'));
+  const pinned = structuredClone(request);
   return handleStep(handle, false, async (ctx, head, facts) => {
     const { generation, binding } = facts;
     if (head.pending) refuse('pending');
     if (head.mode !== 'active') refuse(head.mode === 'freezing' ? 'frozen' : 'not-active');
-    const pending = { ...structuredClone(request), operationId: `op-${randomUUID()}`, generation };
+    const pending = { ...pinned, operationId: `op-${randomUUID()}`, generation };
     await ctx.put(HEAD, nextHead(head, { pending }));
     const operation = issue<WorkspaceOperationHandle>({ kind: 'workspace-operation', taskId: binding.taskId, operationId: pending.operationId, generation }, { ...facts, operation: pending });
     return { status: COMMITTED, operation };
