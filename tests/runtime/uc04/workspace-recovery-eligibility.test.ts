@@ -24,6 +24,7 @@ import {
   endWorkspaceRecoveryObservation,
   readWorkspaceRecoveryObservation,
   activateWorkspaceRecipient,
+  inspectWorkspaceEffectRecipient,
   endWorkspaceOperation,
   type WorkspaceAuthorityBinding,
   type WorkspaceOperationHandle,
@@ -153,6 +154,9 @@ check('pre-plan actual owner and full ledgers issue once, remain held through ob
   const next = await issueEligibleWorkspaceSuccessor(f.reader, request);
   assert.equal(next.status, 'committed');
   if (next.status !== 'committed') throw new Error('successor refused');
+  const attestation = await inspectWorkspaceEffectRecipient(next.handle, f.store, f.binding);
+  assert.equal(attestation.status, 'observed');
+  if (attestation.status === 'observed') assert.deepEqual(attestation.identity, { image: FIXTURE_IMAGE, profileDigest: f.binding.profile, origin: 'eligible-successor', mode: 'attached-held' });
   const operation = { kind: 'run-command', payloadDigest: hash('command'), resources: Object.values(f.binding.resources) };
   assert.equal((await beginWorkspaceOperation(next.handle, operation)).status, 'refused');
   const measured = await beginWorkspaceRecoveryObservation(next.handle);
@@ -547,4 +551,45 @@ check('settled approved patch uses historical decision context while Verify stil
   assert.equal(retained?.budgetLedgers?.find(row => row.kind === 'repair')?.consumed, 1);
   assert.equal(readFileSync(f.ownerPath).length > 0, true);
   assert.ok(Object.keys(bytes).length > 0);
+});
+
+check('round2 settled B journal is retained byte-for-byte; corrupt, unresolved and unknown records refuse', async f => {
+  const { sealLifecycleJournal } = await import('../../../src/foundation/docker-workspace-types.ts');
+  const { readSettledLifecycleRecord } = await import('../../../src/persistence/adapters/workspace-recovery-ledgers.ts');
+  const storage = new StatePortStore(f.store, f.ids.taskId);
+  const path = storage.statePath(f.ids.taskId, 'docker-lifecycle.json');
+  const { repoVolumeId: repo, scratchVolumeId: scratch } = computeWorkspaceVolumeIds(f.ids.taskId, f.ids.workspaceId);
+  const operationId = 'op-11111111-1111-4111-8111-111111111111';
+  const anchor = 'round2-anchor-11111111-1111-4111-8111-111111111111';
+  const content = {
+    volumes: { [repo]: { role: 'repo' as const, state: 'created' as const, operationId }, [scratch]: { role: 'scratch' as const, state: 'created' as const, operationId } },
+    containers: { [anchor]: { kind: 'anchor' as const, operationId, intent: hash('anchor-intent'), id: 'a'.repeat(64), state: 'created' as const, exitCode: null } },
+    anchor,
+  };
+  const envelope = sealLifecycleJournal(hash('controlled-B-binding'), 'controlled', content);
+  const raw = JSON.stringify(envelope, null, 2) + '\n';
+  const absent = await eligible(f);
+  writeFileSync(path, raw);
+  assert.deepEqual(await readSettledLifecycleRecord(raw, f.ids.taskId, f.ids.workspaceId), { raw, digest: hash(raw) });
+  const settled = await eligible(f);
+  assert.notEqual(settled.expectedEligibilityDigest, absent.expectedEligibilityDigest);
+  writeFileSync(path, JSON.stringify(envelope));
+  assert.notEqual((await eligible(f)).expectedEligibilityDigest, settled.expectedEligibilityDigest, 'complete bytes, including formatting, bind activation');
+  for (const bad of [
+    '{',
+    JSON.stringify({ ...envelope, checksum: hash('wrong') }),
+    JSON.stringify(sealLifecycleJournal(hash('controlled-B-binding'), 'controlled', { ...content, containers: { [anchor]: { ...content.containers[anchor], state: 'start-intent' } } })),
+    JSON.stringify(sealLifecycleJournal(hash('controlled-B-binding'), 'controlled', { ...content, volumes: { [repo]: content.volumes[repo] } })),
+    JSON.stringify(sealLifecycleJournal(hash('controlled-B-binding'), 'controlled', { ...content, containers: { [anchor]: { ...content.containers[anchor], id: 'short-id' } } })),
+  ]) {
+    writeFileSync(path, bad);
+    const before = durableHashes(f.root);
+    assert.equal((await readWorkspaceRecoveryEligibility(f.reader)).status, 'refused');
+    assert.deepEqual(durableHashes(f.root), before);
+  }
+  writeFileSync(path, raw);
+  writeFileSync(storage.statePath(f.ids.taskId, 'unknown-lifecycle.json'), '{}');
+  const unknown = durableHashes(f.root);
+  assert.equal((await readWorkspaceRecoveryEligibility(f.reader)).status, 'refused');
+  assert.deepEqual(durableHashes(f.root), unknown);
 });

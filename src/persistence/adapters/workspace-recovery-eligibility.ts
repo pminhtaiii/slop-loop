@@ -1,5 +1,5 @@
 ﻿/** Fixed selected-store eligibility. No writes, initialization, policy callbacks or effect ports. */
-import { lstatSync, readdirSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   computeCanonicalSha256,
@@ -14,14 +14,13 @@ import {
   type TaskState,
   type ProviderUsage,
 } from '../../contracts/foundation/uc03.ts';
-import { validatePublicationV02 } from '../../approvals/control-v02.ts';
 import { withWorkingCopyRecord, workingCopyRoot, type WorkingCopyRecord } from '../../runtime/real-tier-working-copy.ts';
 import { computeWorkspaceVolumeIds } from '../../foundation/docker-workspace-policy.ts';
 import { isSafeStorageId, type DurableStore } from '../store.ts';
 import { StatePortStore, validateControlRecord, isConfirmedDispatch } from './state-port-v02-storage.ts';
-import { initialOwner, successor, readOwnerContent, same, isObject, type WorkspaceOwner } from './workspace-authority-records.ts';
-import { recoveryApproval, type RecoveryApprovalInput } from './workspace-recovery-approval.ts';
-import { recoveryLedgers } from './workspace-recovery-ledgers.ts';
+import { initialOwner, successor, readOwnerContent, same, type WorkspaceOwner } from './workspace-authority-records.ts';
+import { recoveryApproval, recoveryPublications, type RecoveryApprovalInput } from './workspace-recovery-approval.ts';
+import { recoveryLedgers, readSettledLifecycleRecord, committedRecoveryOperations } from './workspace-recovery-ledgers.ts';
 import { readMatchingSettlementInvalidation, readMatchingInvalidationIntent, storedInvalidationSetsMatch } from './state-port-v02-evidence-revisions.ts';
 import { inspectAttemptOutcomeFiles } from './state-port-v02-outcome-links.ts';
 import { authorityFor, contextMatchesTask } from './state-port-v02-admission.ts';
@@ -109,14 +108,19 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
     if (name.startsWith('.') || !name.endsWith('.json')) return null;
     if (name.startsWith('workspace-')) continue;
     if (
-      !['task.json', 'checkpoint.json', 'control.json', 'authority-publications.json', 'verification-decisions.json'].includes(name) &&
-      !/^(attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-)/u.test(name)
+      !['docker-lifecycle.json', 'task.json', 'checkpoint.json', 'control.json', 'authority-publications.json', 'verification-decisions.json'].includes(name) &&
+      !/^(operation-|attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-)/u.test(name)
     )
       return null;
     const path = store.statePath(taskId, name);
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) return null;
-    files[name] = await store.readJson<unknown>(path);
+    if (name === 'docker-lifecycle.json') {
+      const raw = readFileSync(path, 'utf8');
+      const lifecycle = await readSettledLifecycleRecord(raw, task.taskId, task.workspaceId);
+      if (!lifecycle) return null;
+      files[name] = lifecycle;
+    } else files[name] = await store.readJson<unknown>(path);
   }
   const checkpoint = validateTaskState(files['checkpoint.json']);
   if (
@@ -275,37 +279,6 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
   return { claims, outcomes, files, settlements };
 }
 
-function publications(files: Record<string, unknown>, control: ControlRecordV02, seed: WorkspaceRecoveryInput['seedAuthority']): boolean {
-  const raw = files['authority-publications.json'];
-  if (raw === undefined) return !!seed && same(seed, control.activeAuthorityRef);
-  if (!isObject(raw) || raw['schemaVersion'] !== 1 || !Array.isArray(raw['publications']) || !raw['publications'].length) return false;
-  let generation = 0;
-  let last: unknown = null;
-  for (const row of raw['publications']) {
-    if (!isObject(row)) return false;
-    const ref = row['authorityRef'];
-    if (!isObject(ref) || typeof row['generation'] !== 'number' || row['generation'] <= generation) return false;
-    if (
-      !validatePublicationV02(
-        {
-          schemaVersion: 'uc05-approval/0.2-draft',
-          publicationId: row['publicationId'],
-          publicationDigest: row['publicationDigest'],
-          authorityRef: ref,
-          generation: row['generation'],
-          status: 'published',
-        },
-        ref as unknown as NonNullable<ControlRecordV02['activeAuthorityRef']>,
-        row['effectiveAt'] as string | undefined,
-      )
-    )
-      return false;
-    generation = row['generation'];
-    last = ref;
-  }
-  return same(last, control.activeAuthorityRef);
-}
-
 /** Caller holds A's task lock; absence/corruption is a read-only refusal. */
 export async function readLockedRecoveryEligibility(facts: RecoveryReaderFacts): Promise<string | null> {
   try {
@@ -336,8 +309,10 @@ export async function readLockedRecoveryEligibility(facts: RecoveryReaderFacts):
     const authority = authorityOf(control);
     if (!authority) return null;
     const records = await journal(storage, task, control);
-    if (!records || !publications(records.files, control, input.seedAuthority) || !recoveryLedgers(task, records.claims, records.outcomes, records.settlements)) return null;
-    const approval = await recoveryApproval(storage, task, authority, input);
+    const operations = records && committedRecoveryOperations(records.files, task);
+    if (!records || !operations || !recoveryPublications(records.files, control, input.seedAuthority) || !recoveryLedgers(task, records.claims, records.outcomes, records.settlements, operations))
+      return null;
+    const approval = await recoveryApproval(storage, task, authority, input, operations);
     if (!approval) return null;
     return computeCanonicalSha256({ owner, chain, mapping, task, control, claims: records.claims, files: records.files, approval });
   } catch {

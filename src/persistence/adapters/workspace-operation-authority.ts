@@ -1,12 +1,40 @@
 /** `selected-workspace-recovery/1` slice A under the strict task lock. Only process-local handles carry authority; checksums detect drift. */
+export type {
+  WorkspaceModeV1,
+  WorkspaceAuthorityBinding,
+  WorkspaceOperationRequest,
+  WorkspaceTerminalFacts,
+  WorkspacePendingOperation,
+  WorkspaceAuthorityView,
+  WorkspaceRecipientHandle,
+  WorkspaceOperationHandle,
+  WorkspaceRefusalReason,
+  WorkspaceAuthorityFailure,
+  WorkspaceAuthorityResult,
+  WorkspaceSuccessorResult,
+  WorkspaceEffectRecipientIdentity,
+} from './workspace-authority-records.ts';
+import type {
+  WorkspaceAuthorityBinding,
+  WorkspaceOperationRequest,
+  WorkspaceTerminalFacts,
+  WorkspaceRecipientHandle,
+  WorkspaceOperationHandle,
+  WorkspaceAuthorityResult,
+  WorkspaceSuccessorResult,
+  WorkspaceEffectRecipientIdentity,
+} from './workspace-authority-records.ts';
+import type { Viewed, WithHandle, Committed, Handle, Binding, View, Failure, Result, Reason, Pending, Issued, Step, Out } from './workspace-authority-records.ts';
+import { observeWorkspaceOperation } from './approval-journal-control.ts';
 import { randomUUID } from 'node:crypto';
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
-import type { DurableStore } from '../store.ts';
+import { isSafeStorageId, type DurableStore } from '../store.ts';
 import { withRecoveryBinding, readLockedRecoveryEligibility, type WorkspaceRecoveryReader, type RecoveryReaderFacts } from './workspace-recovery-eligibility.ts';
 export { createWorkspaceRecoveryReader, type WorkspaceRecoveryReader, type WorkspaceRecoveryInput } from './workspace-recovery-eligibility.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
 import {
   load,
+  replayCommittedTerminal,
   refuse,
   Refusal,
   shape,
@@ -32,47 +60,6 @@ import {
 
 const PROTOCOL = 'selected-workspace-recovery/1';
 const HEAD = 'workspace-authority.json';
-type BindingKey = 'taskId' | 'runId' | 'workspaceId' | 'repositoryId' | 'workingRoot' | 'image' | 'platform' | 'w1' | 'criteria' | 'check' | 'config' | 'limits' | 'profile';
-
-/** Workspace (not UC-05) modes; begin needs `active`. */
-export type WorkspaceModeV1 = 'active' | 'freezing' | 'attached-held';
-export type WorkspaceAuthorityBinding = Readonly<Record<BindingKey, string> & { daemon: Readonly<{ endpoint: string; identity: string }>; resources: Readonly<Record<string, string>> }>;
-export type WorkspaceOperationRequest = Readonly<{ kind: string; payloadDigest: string; resources: readonly string[] }>;
-export type WorkspaceTerminalFacts = Readonly<{ status: 'succeeded' | 'failed' | 'aborted'; evidenceDigest: string }>;
-export type WorkspacePendingOperation = WorkspaceOperationRequest & Readonly<{ operationId: string; generation: number }>;
-/** Authority-free copy; `tail` names a committed record whose head update is due. */
-export type WorkspaceAuthorityView = Head & Readonly<{ tail: 'none' | 'operation-terminal' | 'transition' }>;
-type Handle<K, X = unknown> = Readonly<{ kind: K; taskId: string; generation: number } & X>;
-export type WorkspaceRecipientHandle = Handle<'workspace-recipient'>;
-export type WorkspaceOperationHandle = Handle<'workspace-operation', { operationId: string }>;
-type StateRefusal = 'frozen' | 'not-active' | 'not-frozen' | 'not-held' | 'pending' | 'tail-unresolved' | 'exists' | 'absent';
-export type WorkspaceRefusalReason = StateRefusal | 'invalid-input' | 'unauthentic-handle' | 'foreign' | 'corrupt' | 'stale' | 'conflict' | 'exhausted' | 'ineligible';
-/** `refused` wrote nothing; `uncertain`: re-read. */
-export type WorkspaceAuthorityFailure = Readonly<{ status: 'refused'; reason: Reason } | { status: 'uncertain'; reason: 'write-outcome-unknown' }>;
-export type WorkspaceAuthorityResult<T, S extends string = 'committed' | 'replayed'> = (Readonly<{ status: S }> & T) | Failure;
-type Viewed<S extends string = 'committed' | 'replayed'> = Promise<Result<Readonly<{ view: View }>, S>>;
-type WithHandle = Readonly<{ view: View; handle: WorkspaceRecipientHandle }>;
-type Committed<T> = Promise<Result<Readonly<T>, 'committed'>>;
-export type WorkspaceSuccessorResult = Result<WithHandle, 'committed'> | Readonly<{ status: 'replayed'; view: View }>;
-
-type Binding = WorkspaceAuthorityBinding;
-type View = WorkspaceAuthorityView;
-type Failure = WorkspaceAuthorityFailure;
-type Result<T, S extends string> = WorkspaceAuthorityResult<T, S>;
-type Reason = WorkspaceRefusalReason;
-type Pending = WorkspacePendingOperation;
-type Issued = Readonly<{
-  store: DurableStore;
-  binding: Binding;
-  recipient: string;
-  generation: number;
-  recovery?: Readonly<{ reader: WorkspaceRecoveryReader; digest: string }>;
-  observation?: boolean;
-  operation?: Pending;
-}>;
-type Step<R> = (ctx: Context, head: Head, facts: Issued) => Promise<R>;
-type Out<R> = Promise<R | Failure>;
-
 const COMMITTED = 'committed' as const;
 const REPLAYED = 'replayed' as const;
 const refused = (reason: Reason): Failure => ({ status: 'refused', reason });
@@ -108,7 +95,10 @@ async function locked<R>(store: DurableStore, binding: Binding, step: (ctx: Cont
 function bindingStep<R>(store: DurableStore, binding: Binding, step: Step<R>, absent?: (ctx: Context, pinned: Issued) => Promise<R>): Out<R> {
   if (!validBinding(binding)) return Promise.resolve(refused('invalid-input'));
   const facts: Issued = { store, binding: structuredClone(binding), recipient: '', generation: 0 };
-  return locked(store, facts.binding, ctx => (ctx.head ? step(ctx, ctx.head.content, facts) : absent ? absent(ctx, facts) : refuse('absent')));
+  return locked(store, facts.binding, ctx => {
+    const pinned = { ...facts, bound: ctx.bound, image: ctx.image };
+    return ctx.head ? step(ctx, ctx.head.content, pinned) : absent ? absent(ctx, pinned) : refuse('absent');
+  });
 }
 
 function handleStep<R>(handle: unknown, operation: boolean, step: Step<R>): Out<R> {
@@ -129,9 +119,16 @@ const writeHead = async (ctx: Context, head: Head) => viewOf(ctx, (await ctx.put
 
 const issue = <T extends object>(handle: T, facts: Issued): T => (issued.set(Object.freeze(handle), facts), handle);
 
-function newRecipient({ store, binding }: Issued, generation: number) {
+function newRecipient(facts: Issued, generation: number) {
+  const { binding } = facts;
   const recipient = `recipient-${randomUUID()}`;
-  return { recipient, handle: issue<WorkspaceRecipientHandle>({ kind: 'workspace-recipient', taskId: binding.taskId, generation }, { store, binding, recipient, generation }) };
+  return {
+    recipient,
+    handle: issue<WorkspaceRecipientHandle>(
+      { kind: 'workspace-recipient', taskId: binding.taskId, generation },
+      { ...facts, recipient, generation, origin: generation === 1 ? 'initial' : 'state-only-successor' },
+    ),
+  };
 }
 
 /** Generation 1 for a validated origin with no records. */
@@ -183,6 +180,18 @@ function finishWorkspaceOperation(handle: WorkspaceOperationHandle | WorkspaceRe
     if (!same(head.pending, operation) || (torn && !same(torn.content.terminal, outcome))) refuse(torn ? 'conflict' : 'corrupt');
     if (!torn) await ctx.put<Operation>(opFile(operation.operationId), { operation, terminal: outcome });
     return { status: torn ? REPLAYED : COMMITTED, view: await writeHead(ctx, nextHead(head, { pending: null })) };
+  });
+}
+
+/** Acknowledges only the fixed, already committed A terminal; never issues a handle or invents an outcome. */
+export function replayWorkspaceOperationTerminal(
+  store: DurableStore,
+  binding: WorkspaceAuthorityBinding,
+  operationId: string,
+): Promise<WorkspaceAuthorityResult<Readonly<{ view: View; operation: Pending; terminal: WorkspaceTerminalFacts }>, 'replayed'>> {
+  if (!isSafeStorageId(operationId)) return Promise.resolve(refused('invalid-input'));
+  return bindingStep(store, binding, async (ctx, head) => {
+    return replayCommittedTerminal(ctx, head, binding, operationId);
   });
 }
 
@@ -315,7 +324,7 @@ export function issueEligibleWorkspaceSuccessor(reader: WorkspaceRecoveryReader,
       if (ctx.transition?.content.from.generation === pinned.expectedGeneration && ctx.transition.content.evidenceDigest === evidence) return { status: REPLAYED, view: viewOf(ctx) };
       if (ctx.head?.checksum !== pinned.expectedHeadChecksum) refuse('stale');
       const result = await successorStep(ctx, head, issuedFacts, pinned.expectedGeneration, evidence);
-      if (result.status === 'committed') issued.set(result.handle, { ...(issued.get(result.handle) ?? refuse('corrupt')), recovery: { reader, digest: eligibility } });
+      if (result.status === 'committed') issued.set(result.handle, { ...(issued.get(result.handle) ?? refuse('corrupt')), origin: 'eligible-successor', recovery: { reader, digest: eligibility } });
       return result;
     }),
   );
@@ -334,4 +343,24 @@ export function activateEligibleWorkspaceRecipient(handle: WorkspaceRecipientHan
       return { status: COMMITTED, view: await writeHead(ctx, nextHead(head, { mode: 'active' })) };
     }),
   );
+}
+
+/** Authenticates the exact issued recipient and returns detached facts only. */
+export function inspectWorkspaceEffectRecipient(
+  handle: WorkspaceRecipientHandle,
+  store: DurableStore,
+  binding: WorkspaceAuthorityBinding,
+): Promise<WorkspaceAuthorityResult<{ identity: WorkspaceEffectRecipientIdentity }, 'observed'>> {
+  const facts = issued.get(handle);
+  if (!facts || facts.operation) return Promise.resolve(refused('unauthentic-handle'));
+  if (facts.store !== store || !validBinding(binding) || !same(facts.binding, binding)) return Promise.resolve(refused('foreign'));
+  return handleStep(handle, false, async (ctx, head) => {
+    if (ctx.bound !== facts.bound || !facts.image || !facts.origin) refuse('foreign');
+    return { status: 'observed' as const, identity: structuredClone({ image: facts.image, profileDigest: facts.binding.profile, origin: facts.origin, mode: head.mode }) };
+  });
+}
+
+/** Metadata/cancellation only: one fresh synchronous task-lock observation, never an effect scope. */
+export function withWorkspaceOperationObservation<T>(handle: WorkspaceOperationHandle, use: () => T): Readonly<{ status: 'observed'; value: T } | { status: 'unavailable' }> {
+  return observeWorkspaceOperation(issued.get(handle), use);
 }
