@@ -196,6 +196,16 @@ export function anchorMounts(repo: string, scratch: string): DockerMountConfig[]
   ];
 }
 
+/** The never-started anchor: both original volumes read-only and no-copy, within the profile's limits. */
+export function anchorRunSpec(
+  profile: Readonly<{ user: string; limits: Readonly<{ maxMemoryBytes: number; maxCpuCores: number; maxPids: number }> }>,
+  repo: string,
+  scratch: string,
+): Omit<RunArgumentSpec, 'name'> {
+  const { user, limits } = profile;
+  return { user, memoryBytes: limits.maxMemoryBytes, cpus: limits.maxCpuCores, pids: limits.maxPids, mounts: anchorMounts(repo, scratch), tail: ['true'] };
+}
+
 const NEVER_STARTED = '0001-01-01T00:00:00Z';
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 

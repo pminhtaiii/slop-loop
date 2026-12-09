@@ -1,6 +1,5 @@
 /**
- * Slice B journalled Docker lifecycle: every retained-volume effect runs inside one committed A operation and is
- * journalled before it happens; anything indeterminate stays unresolved and the A operation pending.
+ * Journalled retained-volume effects and leases; unknown work keeps the selected-store A operation pending.
  */
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -15,22 +14,15 @@ import {
   type WorkspaceRecipientHandle,
 } from '../persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../persistence/store.ts';
-import { anchorMounts, assertVolumeName, createArguments, inspectMatchesIntent, type RunArgumentSpec } from './docker-controller-argv.ts';
+import { anchorRunSpec, assertVolumeName, createArguments, inspectMatchesIntent, type RunArgumentSpec } from './docker-controller-argv.ts';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
-import {
-  callPinnedHost,
-  inspectPinnedVolume,
-  pinnedHostOf,
-  removeAndConfirmPinned,
-  spawnSucceeded as ok,
-  startAndWaitPinned,
-  type PinnedDockerHost,
-  type TrustedDockerHost,
-  type WorkspaceLifecycleRefusal,
-} from './docker-spawn.ts';
+import { callPinnedHost, inspectPinnedVolume, removeAndConfirmPinned, spawnSucceeded as ok, spawnSettled, startAndWaitPinned } from './docker-spawn.ts';
+import { pinnedHostOf, type PinnedDockerHost, type TrustedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
 import {
   closeLifecycleOperation,
+  inspectOnlyVolume,
   LIFECYCLE_PROTOCOL,
+  lifecycleSettled,
   openLifecycleJournal,
   sealLifecycleJournal,
   type DockerProfile,
@@ -48,6 +40,7 @@ interface ScopeState {
   lifecycle: DockerOwnedLifecycle;
   operation: WorkspaceOperationHandle;
   open: boolean;
+  retained: number;
 }
 export type LifecycleRunSpec = Omit<RunArgumentSpec, 'name'>;
 
@@ -61,7 +54,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;
 
-/** Mints the authentic lifecycle for one selected store/binding/recipient, or refuses without any effect. */
+/** Binds an authentic lifecycle to the selected store, recipient and trusted host. */
 export async function createDockerOwnedLifecycle(options: CreateLifecycleOptions): Promise<DockerOwnedLifecycle | WorkspaceLifecycleRefusal> {
   const host = pinnedHostOf(options?.host);
   if (!host) return { status: 'refused', reason: 'unauthentic-host' };
@@ -72,18 +65,16 @@ export async function createDockerOwnedLifecycle(options: CreateLifecycleOptions
   const view = await readWorkspaceAuthority(store, binding);
   if (view.status !== 'observed') return { status: 'refused', reason: `authority-${view.reason}` };
   if (view.view.generation !== recipient.generation) return { status: 'refused', reason: 'stale-recipient' };
-  const resources = Object.values(binding.resources);
-  const { repoVolumeId: repo, scratchVolumeId: scratch } = binding.resources as Readonly<Record<string, string>>;
-  if (!repo || !scratch || resources.length !== 2) return { status: 'refused', reason: 'resources-unsupported' };
-  const bound = computeCanonicalSha256({
-    protocol: LIFECYCLE_PROTOCOL,
-    store: await realpath(store.baseDir),
-    binding,
-    host: { endpoint: host.endpoint, daemon: host.daemonIdentity, namespace: host.namespace, tier: host.tier },
-  });
+  const { repoVolumeId: repo, scratchVolumeId: scratch, ...rest } = binding.resources as Readonly<Record<string, string>>;
+  if (!repo || !scratch || Object.keys(rest).length) return { status: 'refused', reason: 'resources-unsupported' };
+  const selected = await realpath(store.baseDir);
+  if (host.store !== null && host.store !== selected) return { status: 'refused', reason: 'foreign-store' };
+  // Lifetime-bound: a re-provisioned daemon finds every predecessor journal foreign.
+  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
+  const bound = computeCanonicalSha256({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
   const lifecycle = new DockerOwnedLifecycle(host, store, structuredClone(binding), recipient, bound, profile);
-  const daemon = await lifecycle.verifyDaemon();
-  if (daemon) return { status: 'refused', reason: daemon };
+  const unverified = await lifecycle.verifyDaemon();
+  if (unverified) return { status: 'refused', reason: unverified };
   lifecycles.add(lifecycle);
   return lifecycle;
 }
@@ -92,7 +83,7 @@ export function isDockerOwnedLifecycle(value: unknown): value is DockerOwnedLife
   return isRecord(value) && lifecycles.has(value);
 }
 
-/** The open scope's lifecycle; copies, closed or foreign scopes throw before any effect. */
+/** Copies and closed scopes refuse. */
 export function openScopeLifecycle(scope: unknown): DockerOwnedLifecycle {
   const state = isRecord(scope) ? scopes.get(scope) : undefined;
   if (!state) return fail('WORKSPACE_AUTHORITY_REQUIRED: an authentic workspace operation is required');
@@ -113,7 +104,7 @@ export class DockerOwnedLifecycle {
   #active: WorkspaceEffectScope | null = null;
   #held: string | null = null;
 
-  /** Use {@link createDockerOwnedLifecycle}: only instances it registers are authentic. */
+  /** Factory registration authenticates instances. */
   constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, bound: string, profile: DockerProfile) {
     this.#host = host;
     this.#store = store;
@@ -132,13 +123,22 @@ export class DockerOwnedLifecycle {
     return this.#binding.platform;
   }
 
-  /** Null when the pinned endpoint reports the bound daemon identity; otherwise the refusal reason. */
-  async verifyDaemon(): Promise<string | null> {
-    const info = await this.#docker(['info', '--format', '{{.ID}}'], OP);
-    return ok(info) && info.stdout.trim() === this.#host.daemonIdentity ? null : 'daemon-identity-unverified';
+  /** Current host lifetime check. */
+  verifyDaemon(): Promise<string | null> {
+    return this.#host.verify();
   }
 
-  /** One serialized A operation around `fn`; it ends only when every journalled effect is resolved. */
+  /** True only for closed effects and retained original resources. */
+  async settled(): Promise<boolean> {
+    return !this.#held && lifecycleSettled(await this.#read(), this.volumes);
+  }
+
+  /** First hold wins. */
+  hold(reason: string): void {
+    this.#held ??= reason;
+  }
+
+  /** Ends A only after every effect and lease closes. */
   async withOperation<T>(kind: string, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     if (!lifecycles.has(this)) fail('UNAUTHENTIC_LIFECYCLE');
     if (this.#held) fail(`WORKSPACE_LIFECYCLE_HELD: ${this.#held}`);
@@ -162,19 +162,19 @@ export class DockerOwnedLifecycle {
       return fail('WORKSPACE_AUTHORITY_REFUSED: operation is not pending in the selected store');
     }
     const scope: WorkspaceEffectScope = Object.freeze({ kind: 'workspace-effect-scope', operationId: operation.operationId });
-    const state: ScopeState = { lifecycle: this, operation, open: true };
+    const state: ScopeState = { lifecycle: this, operation, open: true, retained: 0 };
     scopes.set(scope, state);
     this.#active = scope;
     let result: { value: T } | { error: unknown };
     try {
       result = { value: await fn(scope) };
     } catch (error) {
-      // Recover: the terminal record must still be reconciled before the failure surfaces.
+      // Reconcile before surfacing the failure.
       result = { error };
     }
     state.open = false;
     this.#active = null;
-    const evidence = await this.#close(operation.operationId).catch(() => null);
+    const evidence = this.#held || state.retained > 0 ? null : await this.#close(operation.operationId).catch(() => null);
     const failed = 'error' in result;
     const ended = evidence && (await endWorkspaceOperation(operation, { status: failed ? 'failed' : 'succeeded', evidenceDigest: evidence }));
     if (!ended || ended.status === 'refused' || ended.status === 'uncertain') {
@@ -183,6 +183,20 @@ export class DockerOwnedLifecycle {
     }
     if ('error' in result) throw result.error;
     return result.value;
+  }
+
+  /** Keeps A pending until the lease is released inside this exact open scope. */
+  retain(scope: WorkspaceEffectScope): () => void {
+    this.#own(scope);
+    const state = scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE');
+    state.retained++;
+    let released = false;
+    return () => {
+      if (released) return;
+      this.#own(scope);
+      released = true;
+      state.retained--;
+    };
   }
 
   /** Journalled create → inspect → persist ID → start/wait → exact-ID removal. */
@@ -195,10 +209,11 @@ export class DockerOwnedLifecycle {
     await this.#mutate(j => this.#set(j, name, { state: 'start-intent' }));
     const result = await startAndWaitPinned(this.#host, id, spec.stdin === true, options);
     await this.#remove(name, id, result.exitCode);
+    if (!spawnSettled(result)) this.hold('launch-outcome-unknown');
     return result;
   }
 
-  /** The never-started original-volume anchor: read-only, no-copy, retained for the workspace lifetime. */
+  /** Retains original volumes read-only/no-copy in a never-started anchor. */
   async createAnchor(scope: WorkspaceEffectScope): Promise<void> {
     const operationId = this.#own(scope);
     const journal = await this.#read();
@@ -208,7 +223,7 @@ export class DockerOwnedLifecycle {
     await this.#create(operationId, 'anchor', this.#anchorSpec());
   }
 
-  /** Creates an absent owned volume; an unexplained existing volume refuses. */
+  /** Refuses unexplained existing volumes. */
   async createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
     const operationId = this.#own(scope);
     const role = this.#role(volumeId);
@@ -219,7 +234,7 @@ export class DockerOwnedLifecycle {
     await this.#volumeEffect(operationId, volumeId, role, ['create', `--label=uc03.lifecycle=${this.#bound.slice(7, 39)}`], 'create');
   }
 
-  /** Removes a journalled view volume; original volumes are anchored and never ordinarily removed. */
+  /** Removes a journalled view volume; anchored original volumes are never ordinarily removed. */
   async removeVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
     const operationId = this.#own(scope);
     if (this.#role(volumeId) !== 'view') fail(`ORIGINAL_VOLUME_ANCHORED: '${volumeId}' cannot be removed by ordinary cleanup`);
@@ -239,21 +254,20 @@ export class DockerOwnedLifecycle {
     });
   }
 
-  /** Exact inspect of an owned volume through the pinned endpoint; failures throw, never mean absence. */
+  /** Exact owned-volume inspection; failures never mean absence. */
   async inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
     this.#own(scope);
     this.#role(volumeId);
     return (await inspectPinnedVolume(this.#host, volumeId)) ?? fail(`VOLUME_INSPECT_FAILED: '${volumeId}'`);
   }
 
-  /** Endpoint-pinned spawn restricted to `volume inspect` of an owned volume, for the strict measurement parser. */
+  /** Measurement may inspect only owned volumes. */
   inspectOnlySpawn(scope: WorkspaceEffectScope): StructuredSpawn {
     return async (command, args, options) => {
       this.#own(scope);
-      const [verb, action, volumeId, ...rest] = args;
-      if (command !== 'docker' || verb !== 'volume' || action !== 'inspect' || volumeId === undefined || rest.length) fail('LIFECYCLE_INSPECT_ONLY');
-      this.#role(volumeId as string);
-      const result = await this.#docker(['volume', 'inspect', volumeId as string], options);
+      const volumeId = inspectOnlyVolume(command, args);
+      this.#role(volumeId);
+      const result = await this.#docker(['volume', 'inspect', volumeId], options);
       return result ?? fail('VOLUME_INSPECT_FAILED');
     };
   }
@@ -288,8 +302,7 @@ export class DockerOwnedLifecycle {
   }
 
   #anchorSpec(): LifecycleRunSpec {
-    const { user, limits } = this.#profile;
-    return { user, memoryBytes: limits.maxMemoryBytes, cpus: limits.maxCpuCores, pids: limits.maxPids, mounts: anchorMounts(this.volumes.repo, this.volumes.scratch), tail: ['true'] };
+    return anchorRunSpec(this.#profile, this.volumes.repo, this.volumes.scratch);
   }
 
   async #create(operationId: string, kind: LifecycleContainerKind, spec: LifecycleRunSpec): Promise<{ name: string; id: string }> {
@@ -301,14 +314,14 @@ export class DockerOwnedLifecycle {
     });
     const created = await this.#docker(args, OP);
     const id = ok(created) ? created.stdout.replace(/\n$/u, '') : '';
-    // A lost or malformed reply may still create later: the intent stays unresolved and nothing is retried.
+    // A lost reply may create later; never retry its name.
     if (!FULL_ID.test(id)) this.#hold(`create outcome unknown for '${name}'`);
     if (!(await this.#inspectMatches(id, name, spec.mounts, labels, 'created'))) {
       await this.#mutate(j => this.#set(j, name, { id, state: 'rejected' }));
       await this.#remove(name, id);
       fail('LAUNCH_INSPECT_REJECTED: created container does not match its journalled intent');
     }
-    // The anchor pointer commits with its validated ID, before anything relies on it.
+    // Commit the validated anchor ID before use.
     await this.#mutate(j => {
       this.#set(j, name, { id, state: 'created' });
       if (kind === 'anchor') j.anchor = name;
@@ -342,7 +355,7 @@ export class DockerOwnedLifecycle {
     if (!valid) fail('ANCHOR_INVALID: the original-volume anchor is missing, replaced or was started');
   }
 
-  /** Records the operation's resolution; null (held) while any of its effects is unresolved. */
+  /** Null while any effect remains unresolved. */
   async #close(operationId: string): Promise<string | null> {
     let evidence: string | null = null;
     await this.#mutate(j => {
@@ -381,7 +394,7 @@ export class DockerOwnedLifecycle {
         await this.#storage.writeJson(this.#storage.statePath(this.taskId, JOURNAL), sealLifecycleJournal(this.#bound, this.#host.tier, journal));
       });
     } catch (error) {
-      // Translate: an unknown write outcome holds the operation; a refusal before writing surfaces unchanged.
+      // Unknown writes hold; pre-write refusals propagate.
       if (writing) this.#hold('lifecycle journal write outcome unknown');
       throw error;
     }

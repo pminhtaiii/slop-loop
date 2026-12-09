@@ -1,5 +1,27 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { computeCanonicalSha256, type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
+
+/** Structured process spawn: argv array plus options, never a shell string. */
+export interface StructuredSpawnOptions {
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+  readonly stdin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface StructuredSpawnResult {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  /** True when stopped by an explicit caller AbortSignal. */
+  readonly cancelled?: boolean | undefined;
+  /** True when the captured output hit maxOutputBytes. */
+  readonly truncated?: boolean | undefined;
+}
+
+export type StructuredSpawn = (command: string, args: readonly string[], options: StructuredSpawnOptions) => Promise<StructuredSpawnResult>;
 
 export interface DockerResourceLimits {
   readonly maxMemoryBytes: number;
@@ -114,6 +136,30 @@ export function closeLifecycleOperation(journal: LifecycleJournal, bound: string
   journal.containers = Object.fromEntries(Object.entries(journal.containers).filter(([, c]) => c.operationId !== operationId || c.kind === 'anchor'));
   journal.volumes = Object.fromEntries(Object.entries(journal.volumes).filter(([, v]) => v.state !== 'removed'));
   return evidence;
+}
+
+const ambient = new AsyncLocalStorage<WorkspaceEffectScope>();
+/** Runs `fn` with `scope` as the ambient workspace operation, so nested ingress reuses one A interval. */
+export function withWorkspaceOperation<T>(scope: WorkspaceEffectScope, fn: () => Promise<T>): Promise<T> {
+  return ambient.run(scope, fn);
+}
+/** The current async context's operation; once it has ended every use still refuses as stale. */
+export function ambientWorkspaceOperation(): WorkspaceEffectScope | undefined {
+  return ambient.getStore();
+}
+
+/** Attachable journal: only the created anchor remains, both original volumes exist and no effect is unresolved. */
+export function lifecycleSettled(journal: LifecycleJournal, volumes: Readonly<{ repo: string; scratch: string }>): boolean {
+  const [only, ...others] = Object.entries(journal.containers);
+  const anchored = journal.anchor !== null && !others.length && only?.[0] === journal.anchor && only[1].state === 'created' && only[1].id !== null;
+  return anchored && !!journal.volumes[volumes.repo] && !!journal.volumes[volumes.scratch] && Object.values(journal.volumes).every(v => v.state === 'created');
+}
+
+/** The volume of an exact `docker volume inspect <volume>` call; anything else throws before a spawn. */
+export function inspectOnlyVolume(command: string, args: readonly string[]): string {
+  const [verb, action, volumeId, ...rest] = args;
+  if (command !== 'docker' || verb !== 'volume' || action !== 'inspect' || volumeId === undefined || rest.length) throw new Error('LIFECYCLE_INSPECT_ONLY');
+  return volumeId;
 }
 
 export interface MaterializeViewParams {
