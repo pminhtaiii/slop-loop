@@ -1,5 +1,6 @@
 import { computeActionDigest } from '../contracts/foundation/uc03.ts';
 import { createDockerCommandPlan } from './docker-command-plan.ts';
+import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
 import { FORBIDDEN_ENV_KEYS, isImmutableEnvKey, isLoaderHook, isValidFencingGeneration, normalizeDockerExecutionOutput, validateDockerProfile } from './docker-workspace-policy.ts';
 import type { DockerWorkspaceManager } from './docker-workspace-manager.ts';
 import type {
@@ -10,6 +11,7 @@ import type {
   DockerResourceLimits,
   ExecuteCommandParams,
   StructuredExecutionResult,
+  WorkspaceEffectScope,
   WorkspaceLease,
 } from './docker-workspace-types.ts';
 export interface StructuredCommandExecutorOptions {
@@ -26,6 +28,7 @@ export interface StructuredCommandExecutorOptions {
 export class StructuredCommandExecutor {
   private readonly manager: DockerWorkspaceManager;
   private readonly controller: DockerLifecycleController;
+  readonly #real: RealDockerLifecycleController | null;
   private readonly trustedProfile?: DockerProfile | undefined;
   private readonly allowedEnvKeys: ReadonlySet<string>;
   private readonly adapterIdentity: string;
@@ -43,6 +46,15 @@ export class StructuredCommandExecutor {
     if (!this.controller) {
       throw new Error('CONTROLLER_REQUIRED: Injected DockerLifecycleController is required');
     }
+    // A manager over the enforcing controller admits no alternate port, and no structural real port is accepted.
+    const managed = options.manager.getController();
+    if (
+      (this.controller.provenance === 'real' && !RealDockerLifecycleController.isAuthentic(this.controller)) ||
+      ((RealDockerLifecycleController.isAuthentic(managed) || RealDockerLifecycleController.isAuthentic(this.controller)) && this.controller !== managed)
+    ) {
+      throw new Error('ALTERNATE_REAL_PORT_REFUSED: real execution must use the manager-owned enforcing controller');
+    }
+    this.#real = RealDockerLifecycleController.isAuthentic(this.controller) ? this.controller : null;
     this.adapterIdentity = options.adapterIdentity ?? 'structured-command-executor';
     this.processIncarnation = options.processIncarnation ?? `cmd-inc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.fencingGeneration = options.fencingGeneration ?? 1;
@@ -162,7 +174,11 @@ export class StructuredCommandExecutor {
     if (!params.workspaceId || typeof params.workspaceId !== 'string') {
       throw new Error('INVALID_WORKSPACE_ID: workspaceId must be a non-empty string');
     }
+    // One workspace operation spans lease, barrier, launch, cleanup and the post-run freshness check.
+    return this.#real ? this.#real.operate(params.workspaceId, 'command', params.operation, operation => this.#execute(params, operation)) : this.#execute(params, undefined);
+  }
 
+  async #execute(params: ExecuteCommandParams, operation: WorkspaceEffectScope | undefined): Promise<StructuredExecutionResult> {
     // Check command view freshness BEFORE dispatch
     const activeView = this.manager.getActiveCommandView(params.workspaceId);
     if (!activeView) {
@@ -229,7 +245,8 @@ export class StructuredCommandExecutor {
 
     const { action, limits, plan } = createDockerCommandPlan(params, trustedProfile, activeView, this.allowedEnvKeys);
 
-    const execFn = this.controller.executeContainer ?? this.controller.executePlan;
+    // The injected `executePlan` fallback is for controlled mocks only.
+    const execFn = this.#real ? this.controller.executeContainer : (this.controller.executeContainer ?? this.controller.executePlan);
     if (typeof execFn !== 'function') {
       throw new Error('CONTROLLER_EXECUTE_METHOD_REQUIRED: Injected controller missing executeContainer method');
     }
@@ -303,7 +320,7 @@ export class StructuredCommandExecutor {
     let executionLease: WorkspaceLease | undefined;
     try {
       if (attemptId !== undefined && assertAttemptIdentity !== undefined) {
-        executionLease = await this.manager.acquireReadLease(params.workspaceId, activeView.canonicalRevisionDigest);
+        executionLease = await this.manager.acquireReadLease(params.workspaceId, activeView.canonicalRevisionDigest, operation);
         assertAttemptIdentity(executionLease);
         if (params.preInvokeBarrier) {
           await params.preInvokeBarrier();
@@ -311,7 +328,8 @@ export class StructuredCommandExecutor {
         assertAttemptIdentity(executionLease);
         this.consumedAttempts.add(attemptId);
       }
-      const execOpts = params.signal !== undefined || params.onExecutionStarted !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted } : undefined;
+      const execOpts =
+        params.signal !== undefined || params.onExecutionStarted !== undefined || operation !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted, operation } : undefined;
       rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
     } finally {
       if (attemptId !== undefined) {
@@ -319,7 +337,7 @@ export class StructuredCommandExecutor {
       }
       try {
         if (typeof this.controller.cleanup === 'function') {
-          await this.controller.cleanup();
+          await (operation === undefined ? this.controller.cleanup() : this.controller.cleanup(operation));
         }
       } finally {
         if (executionLease !== undefined) {
@@ -339,7 +357,7 @@ export class StructuredCommandExecutor {
       !wsAfter ||
       wsAfter.containerImageDigest !== workspace.containerImageDigest
     ) {
-      this.manager.invalidateViews(params.workspaceId);
+      this.manager.invalidateViews(params.workspaceId, operation);
       throw new Error(`CANONICAL_REVISION_CHANGED: Canonical repository or workspace changed during command execution from '${activeView.canonicalRevisionDigest}' to '${revAfter}'`);
     }
 
