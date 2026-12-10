@@ -118,6 +118,7 @@ function hostImageUser(): string {
 }
 
 interface HarnessState {
+  readonly host: ReturnType<typeof controlledDockerHost>;
   readonly env: Record<string, string | undefined>;
   readonly fetch: typeof globalThis.fetch;
   readonly spawn: StructuredSpawn;

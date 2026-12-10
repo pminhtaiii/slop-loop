@@ -161,10 +161,11 @@ export class RepositoryOutcomeRecoveryV02 {
   ): Promise<ReconciliationResultV02> {
     if (this.recoveringIds.has(attemptId)) throw new Error('REPOSITORY_OUTCOME_RECOVERY_IN_PROGRESS: Recovery is already running');
     if (!statePort?.readOpenOutcome) throw notFoundRecoveryError(operation);
+    const readOpenOutcome = statePort.readOpenOutcome.bind(statePort);
     this.recoveringIds.add(attemptId);
     try {
       const manager = this.options.workspaceManager;
-      const raw = await statePort.readOpenOutcome(attemptId);
+      const raw = await readOpenOutcome(attemptId);
       const maybeIntent = (!raw || raw.status === 'uncertain') && (operation === undefined || operation === 'apply-patch') && handoff?.readIntent ? await handoff.readIntent(attemptId) : null;
       const initialValidated = raw
         ? validateOpenOutcomeLookupV02(raw, {
@@ -201,7 +202,7 @@ export class RepositoryOutcomeRecoveryV02 {
             }
           }
           // Re-read and verify current open outcome under the held lease before preparation/reconciliation/mirror.
-          const currentRaw = await statePort.readOpenOutcome(attemptId);
+          const currentRaw = await readOpenOutcome(attemptId);
           const currentValidated = currentRaw
             ? validateOpenOutcomeLookupV02(currentRaw, {
                 expectedAttemptId: attemptId,

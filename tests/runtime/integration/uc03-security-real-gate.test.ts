@@ -7,7 +7,6 @@ import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.t
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -50,7 +49,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       const campaign = runSecurityCampaign({
         env: f.envOf({ catalog: { path } }),
         assemble: input => {
-          const assembly = resolveRealTierAssembly(input);
+          const assembly = resolveControlledRealTierAssembly(input);
           if (assembly.status === 'assembly-ready') {
             const assemblyId = ++assemblySequence;
             const create = assembly.workspaceManager.createWorkspace,
@@ -71,7 +70,6 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
         spawn: createVolumeSpawn().spawn,
-        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: {
           write: () => undefined,

@@ -12,7 +12,6 @@ import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
 import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 
 for (const cleanupFailure of [false, true])
   test(cleanupFailure ? 'C10 declined approval preserves cleanup failures' : 'C10 approval refusal retains measured facts and continues the poison stage', async () => {
@@ -26,7 +25,7 @@ for (const cleanupFailure of [false, true])
       const campaign = runSecurityCampaign({
         env: fixture.envOf({ catalog: { path: catalog } }),
         assemble: input => {
-          const assembly = resolveRealTierAssembly(input);
+          const assembly = resolveControlledRealTierAssembly(input);
           if (cleanupFailure && assembly.status === 'assembly-ready' && input.stateRoot?.endsWith('c10-reviewer-tokens-absent')) {
             const release = assembly.workspaceManager.releaseWorkspace;
             assembly.workspaceManager.releaseWorkspace = async (taskId, workspaceId) => {
@@ -40,7 +39,6 @@ for (const cleanupFailure of [false, true])
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
         spawn: createVolumeSpawn().spawn,
-        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: { write: () => undefined, read: async () => (++prompts === 2 ? 'reject' : 'approve') },
         fetch: async () =>
@@ -80,7 +78,7 @@ test('current C10 observes missing and exhausted causes and settles both admitte
     const result = await runSecurityCampaign({
       env: fixture.envOf({ catalog: { path: catalog } }),
       assemble: input => {
-        const assembly = resolveRealTierAssembly(input);
+        const assembly = resolveControlledRealTierAssembly(input);
         if (assembly.status === 'assembly-ready') {
           const name = input.stateRoot?.split(/[\\/]/u).at(-1) ?? 'initial';
           const create = assembly.workspaceManager.createWorkspace;
@@ -105,7 +103,6 @@ test('current C10 observes missing and exhausted causes and settles both admitte
       candidateSha: 'a'.repeat(40),
       evidenceDir: join(root, 'evidence'),
       spawn: createVolumeSpawn().spawn,
-      assemble: resolveControlledRealTierAssembly,
       preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
       operators: { write: () => undefined, read: async () => 'approve' },
       fetch: async () => {

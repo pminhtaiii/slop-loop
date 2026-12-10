@@ -5,7 +5,6 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -59,7 +58,6 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
         spawn: volume.spawn,
-        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: { write: () => undefined, read: async () => 'approve' },
         fetch: async () => {
@@ -69,7 +67,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
           return new Response(JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash' }));
         },
         assemble: input => {
-          const assembly = resolveRealTierAssembly(input);
+          const assembly = resolveControlledRealTierAssembly(input);
           if (assembly.status === 'assembly-ready') {
             assembly.components.modelPort.propose = async () => {
               coderCalls++;
