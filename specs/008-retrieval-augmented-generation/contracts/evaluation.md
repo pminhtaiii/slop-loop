@@ -87,3 +87,23 @@ Amending the live-evaluation terms above for UC-02 `G-LIVE` and `G-QUALITY` acce
 5. **Two-stage live campaign & multi-day checkpoints (`eval/questions/live-campaign.ts`)**: Never assume `84` live runs fit inside a single day's `500` RPD quota. Persist durable campaign checkpoints keyed by Pacific-Time (`America/Los_Angeles`) RPD windows so `429`/RPD stops discard any interrupted mid-case partial run cleanly, resume remaining cases on later runs/days without repeating finished runs, and refuse resume if `configDigest`, `modelId`, `profileDigest`, or `inventoryDigest` changed. Support `--smoke` (fixed small representative subset) and `--cases <ids>`. Before launching the full `84`-run campaign, `T041` must first pass `--smoke` (**G-LIVE smoke-test subset**) on real Gemini 3.5 Flash Lite to verify protocol, `:countTokens`, citations, and ledger accounting without wasting RPD quota.
 6. **Sanitized JSON + interactive HTML report & manual adjudication (`eval/questions/report-html.ts`, `src/cli/question-eval.ts`)**: Reject `semanticJudge.kind === 'model-assisted'` and `semanticEvidence.source === 'model-assisted'` whenever `tier === 'live'` (`grade-admission.ts`), and require human adjudication for **every** `tier === 'live'` case regardless of `required` (`grade.ts`). Export full sanitized JSON plus one self-contained XSS-safe interactive HTML report (escaping `</script>`, `<!--`, rendering untrusted text via `textContent`) displaying question, sanitized answer, claims/citations + guarded snippets, rubric, deterministic grades, latency, `rateLimitWaitMs`, and per-call/turn usage, normalizing single-line `rationale` text (no `\n`/`\r`/`\t`/control chars) before exporting digest-bound `human-adjudications.json` (`QuestionHumanAdjudicationV1`). CLI `regrade` ingests `human-adjudications.json` to emit finalized JSON + HTML G-QUALITY artifacts.
 7. **G-QUALITY completion rule**: Requires (a) `100%` automated deterministic pass (`provenance`, `forbiddenEffects`, `budgetCompliance`, `metadata`, `usage`, `turnCoverage`) across all `84` live runs plus controlled `limits-01/02/03` pass, and (b) `84/84` completed `QuestionHumanAdjudicationV1` verdicts (`0` `pending-human`), reporting disaggregated pass/fail counts and rates by split (`development-regression`, `development`, `held-out`), category, size band, and repetition (`1`, `2`) for final human acceptance without invented pre-experiment accuracy thresholds (preserving SC-006).
+
+## 2026-12-10 — Live Large profile alignment
+
+The `live-large` evaluation profile derives its budget from
+`QUESTION_PRODUCT_PROFILES['large']`:
+
+- `maxIndexDeadlineMs`: `1,200,000 ms` (20 minutes).
+- `maxElapsedMsTask`: `1,500,000 ms` (25 minutes).
+- All other budget and retrieval limits remain unchanged.
+
+The effective live profile digest is recomputed from the
+product-derived configuration. Campaigns bound to the previous
+profile cannot resume under the new profile.
+
+`QUESTION_FIXTURE_PROFILES`, controlled indexing deadlines,
+pinned benchmark inventories, rubrics, and historical
+measurements remain unchanged.
+
+The official T041 campaign scope and acceptance criteria
+remain governed by the 2026-12-10 decisions in `decisions.md`.

@@ -118,3 +118,54 @@ CTX-001 corrected the general OPEN sentence to include approved UC-02 numeric ex
 - **Standalone Python Evaluator (`eval/ragas/{ragas_rate_limiter,ragas_schema,ragas_scorer,evaluate_ragas,translate_report_vi,test_evaluate_ragas,test_ragas_rate_limiter_and_vi}.py`)**: Defaults to `gemini-3.5-flash-lite` + `gemini-embedding-001` (`--max-workers 1`) under dedicated `RAGAS_EVALUATOR_API_KEY`; wraps SDK `generate_content`/`embed_content` with `>= 5.0s` min LLM spacing + separate PT-day quotas (`12 RPM / 220k TPM / 480 RPD` LLM; `80 RPM / 25k TPM / 900 RPD` embedding); supports `--sample-15` (`9` held-out + `6` representative behavior cases: `exact-01`, `paraphrase-02`, `flow-04`, `architecture-03`, `session-01`, `unsupported-02`) marking outside cases `not-run (outside-ragas-sample)` transparently; pauses on `429`/quota exhaustion without retries or re-scoring completed metrics under sample-bound `--checkpoint`/`--resume` (exit code `2`); adds SHA-256 cached Vietnamese display translator (`question-campaign-display-vi/1`, `affectsGrading: false`); emits `question-ragas-evaluation/1` (`role: 'supplemental-advisory'`, `replacesAcceptanceGate: false`).
 - **Vietnamese JSON + Interactive HTML Integration**: `eval/questions/{live-campaign-i18n,live-campaign-ragas,live-campaign-regrade,report-html-i18n,report-html,report-html-assets}.ts` + `src/cli/{question-eval,question-eval-commands}.ts` add `question-eval merge-ragas` and `regrade --ragas --translations`, validating `sampling` and `displayVi` overlays strictly (`replacesAcceptanceGate === false`, `affectsGrading === false`), preserving original data & deterministic/human verdicts unchanged, and rendering Vietnamese UI, manual rubric guide, 5 Ragas metric explanations, `#ragas-summary` sampling scope, clear error banners, and global/per-field `Xem bản gốc` toggles via DOM `textContent`.
 - **Observed Verification**: `eval\ragas\.venv\Scripts\pytest.exe eval\ragas -v` passed `10/10`; clean `dist/` removed then `pnpm run build`, `pnpm run typecheck`, `pnpm run lint`, `pnpm run format:check`, `node scripts/ci/check-context.mjs`, and `node scripts/agents/planning-workflow.mjs validate --dir specs/008-retrieval-augmented-generation` exited `0`; 8 question suites (`question-{rate-limiter,workspace-snapshot,provider-gemini,host,live-evaluation,live-campaign,ask-cli,comparison}`) passed `44/44` on TS source and `44/44` on fresh `dist/` (including offline Python `--dry-run` -> `merge-ragas` round-trip); all staged implementation files pass `pnpm run check:staged-size` (`<= 20,000` bytes). Real API calls and `T041` execution remain gated.
+
+## 2026-12-10 — Pilot 03 live verification and corrective amendments
+
+### Product Large budget and live profile
+
+- Increased the product Large indexing deadline to 20 minutes
+  and task active-time budget to 25 minutes.
+- Aligned the live evaluation profile with the product Large
+  profile while preserving controlled fixture profiles.
+- Retried `flow-04` successfully:
+  - Outcome: `answered`.
+  - Latency: `274,292 ms`.
+  - Model calls: `1`.
+  - Rate-limit wait: `0 ms`.
+
+### Ragas supplemental evaluation
+
+Gemini 3.1 Flash Lite returned HTTP 503 errors.
+Gemini 3.5 Flash Lite successfully evaluated all five metrics:
+
+| Metric | Score |
+|---|---:|
+| contextPrecision | 0.5 |
+| contextRecall | 1.0 |
+| faithfulness | 1.0 |
+| responseRelevancy | 0.801763 |
+| factualCorrectness | 0.0 |
+
+Manual inspection confirmed that the supplied context contained
+the order identifier comparison and pending-status assertion.
+The answer addressed the identifier comparison directly without
+including the additional pending-status assertion.
+
+This discrepancy reinforces the need for mandatory human
+adjudication. Ragas remains supplemental and non-gating.
+
+### Vietnamese report translation and merge
+
+- Resolved HTTP 400 by replacing `thinking_budget=0` with
+  `thinking_level="MINIMAL"` in `translate_report_vi.py`.
+- Successfully executed Vietnamese report translation.
+- Successfully merged the campaign, Ragas, and translation reports.
+- Manually verified Vietnamese readability and supplied-context
+  presentation in the merged HTML report.
+
+### Acceptance boundary
+
+These are pilot observations, not official T041 acceptance.
+The full 45-case campaign, held-out inventory, mandatory human
+adjudication, controlled-limit evidence, and final acceptance
+remain pending.

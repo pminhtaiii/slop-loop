@@ -1,5 +1,14 @@
 # Scope and authorization decisions
 
+### 2026-12-10 — Post-pilot-03 product budget and Gemini translation amendment
+
+Authority: user-approved adjustments following live pilot execution before official `T041` acceptance.
+
+- **Product Large budget**: Increase `maxIndexDeadlineMs` from `120,000 ms` to `1,200,000 ms` (20 minutes) and `maxElapsedMsTask` from `300,000 ms` to `1,500,000 ms` (25 minutes). Preserve all other product limits, Small/Medium profiles, locked Mục 5 retrieval defaults, and `QUESTION_FIXTURE_PROFILES`.
+- **Live evaluation profile alignment**: Derive `live-large` from `QUESTION_PRODUCT_PROFILES['large']` instead of copying controlled fixture limits. Recompute the profile digest and preserve existing campaign binding and resume validation.
+- **Gemini Vietnamese translation compatibility**: Use `thinking_level="MINIMAL"` instead of `thinking_budget=0` in `eval/ragas/translate_report_vi.py` for the default `gemini-3.5-flash-lite` translator. Preserve display-only semantics, original grading data, translation caching, and rate limits.
+- **Pilot observations**: The retried `flow-04` completed with all five Ragas metrics evaluated. Vietnamese translation and merged HTML presentation were successfully verified. Ragas remains supplemental and does not replace mandatory human adjudication. These observations do not constitute official `T041` acceptance.
+
 ### 2026-12-10 — Post-`ragas-pilot-02` T041–T042 scope, sampling, and spacing amendment
 
 Authority: approved post-`ragas-pilot-02` design adjustments on 2026-12-10 prior to executing `T041`, preserving locked Mục 5 retrieval defaults, `QUESTION_FIXTURE_PROFILES`, 36 behavior cases/rubrics, safety/validity criteria, `503`/missing-result transparency, and the non-gating supplemental role of Ragas (`replacesAcceptanceGate: false`).
