@@ -1,3 +1,5 @@
+import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
+import { ambientWorkspaceOperation } from './docker-workspace-activity.ts';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8, validateDockerProfile } from './docker-workspace-policy.ts';
@@ -17,27 +19,7 @@ import type {
   WorkspaceEffectScope,
 } from './docker-workspace-types.ts';
 
-/** Structured process spawn: argv array plus options, never a shell string. */
-export interface StructuredSpawnOptions {
-  readonly timeoutMs: number;
-  readonly maxOutputBytes: number;
-  readonly stdin?: string | undefined;
-  readonly signal?: AbortSignal | undefined;
-}
-
-export interface StructuredSpawnResult {
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly timedOut: boolean;
-  /** True when stopped by an explicit caller AbortSignal. */
-  readonly cancelled?: boolean | undefined;
-  /** True when the captured output hit maxOutputBytes. */
-  readonly truncated?: boolean | undefined;
-}
-
-export type StructuredSpawn = (command: string, args: readonly string[], options: StructuredSpawnOptions) => Promise<StructuredSpawnResult>;
-
+export type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
 export interface DockerControllerOptions {
   readonly profile: DockerProfile;
   readonly platform: string;
@@ -106,12 +88,14 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   installWorkspaceLifecycle(lifecycle: DockerOwnedLifecycle): void {
     if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('UNAUTHENTIC_LIFECYCLE: only a lifecycle minted from selected authority can be installed');
     if (lifecycle.platform !== this.platform) throw new Error('LIFECYCLE_PLATFORM_MISMATCH');
+    if (lifecycle.imageDigest !== this.trustedProfile.imageDigest) throw new Error('LIFECYCLE_IMAGE_MISMATCH');
     if (this.#lifecycles.has(lifecycle.workspaceId)) throw new Error(`LIFECYCLE_ALREADY_INSTALLED: '${lifecycle.workspaceId}'`);
     this.#lifecycles.set(lifecycle.workspaceId, lifecycle);
   }
 
   /** Runs `fn` inside `outer` when it is an open scope for this workspace, else inside one new installed-lifecycle operation. */
   async operate<T>(workspaceId: string, kind: string, outer: WorkspaceEffectScope | undefined, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
+    outer ??= ambientWorkspaceOperation();
     if (outer !== undefined) {
       this.assertScope(workspaceId, outer);
       return fn(outer);
@@ -141,7 +125,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   async measureRepositoryVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot> {
     assertVolumeName(volumeId);
     const lifecycle = this.#lifecycle(operation);
-    return measureRepositoryVolume(volumeId, this.trustedProfile, lifecycle.inspectOnlySpawn(operation as WorkspaceEffectScope), (spec, options) => this.#run(operation, 'helper', spec, options));
+    return measureRepositoryVolume(volumeId, this.trustedProfile, lifecycle.inspectOnlySpawn((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope), (spec, options) =>
+      this.#run(operation, 'helper', spec, options),
+    );
   }
 
   /** Mirrors trusted host files into a canonical volume and returns its measured tree revision. */
@@ -168,11 +154,11 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** Idempotent for journalled volumes; an unexplained pre-existing volume refuses. */
   async createVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void> {
-    return this.#lifecycle(operation).createVolume(operation as WorkspaceEffectScope, volumeId);
+    return this.#lifecycle(operation).createVolume((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, volumeId);
   }
 
   async hasVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean> {
-    return (await this.#lifecycle(operation).inspectVolume(operation as WorkspaceEffectScope, volumeId)) === 'present';
+    return (await this.#lifecycle(operation).inspectVolume((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, volumeId)) === 'present';
   }
 
   async hasVolumeStrict(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean> {
@@ -191,7 +177,7 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   }
 
   async removeVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void> {
-    await this.#lifecycle(operation).removeVolume(operation as WorkspaceEffectScope, volumeId);
+    await this.#lifecycle(operation).removeVolume((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, volumeId);
     const owner = this.volumeOwners.get(volumeId);
     if (owner !== undefined && this.currentViewVolume.get(owner) === volumeId) this.currentViewVolume.delete(owner);
     this.supersededVolumes.delete(volumeId);
@@ -286,7 +272,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     if (!repoMount || !scratchMount) throw new Error('INVALID_MOUNTS: a container plan requires both workspace mounts');
     const workspaceId = lifecycle.workspaceId;
 
-    const started = performance.now();
     const spec: LifecycleRunSpec = {
       user: plan.user,
       memoryBytes: limits.maxMemoryBytes,
@@ -299,8 +284,8 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     };
     const runOptions = { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, ...(options?.signal === undefined ? {} : { signal: options.signal }) };
     // The run removes the exact container before returning; unconfirmed removal holds the operation.
-    const result = await lifecycle.run(operation as WorkspaceEffectScope, 'execution', spec, runOptions, options?.onStarted);
-    const durationMs = Math.round(performance.now() - started);
+    const result = await lifecycle.run((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, 'execution', spec, runOptions, options?.onStarted);
+    const durationMs = result.durationMs ?? 0;
 
     const cancelled = result.cancelled === true || options?.signal?.aborted === true;
     if (cancelled && !result.timedOut && repoMount.readOnly) throw new Error('COMMAND_CANCELLED: execution container removed on cancellation');
@@ -328,13 +313,14 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** The installed lifecycle governing an open scope; refuses before any spawn otherwise. */
   #lifecycle(operation: WorkspaceEffectScope | undefined): DockerOwnedLifecycle {
+    operation ??= ambientWorkspaceOperation();
     const lifecycle = openScopeLifecycle(operation);
     if (this.#lifecycles.get(lifecycle.workspaceId) !== lifecycle) throw new Error('FOREIGN_WORKSPACE_OPERATION: the operation is not installed on this controller');
     return lifecycle;
   }
 
   #run(operation: WorkspaceEffectScope | undefined, kind: 'helper', spec: LifecycleRunSpec, options: StructuredSpawnOptions): Promise<StructuredSpawnResult> {
-    return this.#lifecycle(operation).run(operation as WorkspaceEffectScope, kind, spec, options);
+    return this.#lifecycle(operation).run((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, kind, spec, options);
   }
 
   #helperSpec(mounts: LifecycleRunSpec['mounts'], tail: readonly string[]): LifecycleRunSpec {

@@ -4480,3 +4480,68 @@ test('DockerWorkspaceManager & StructuredCommandExecutor: preserves byte-identic
     assert.equal(plan.env['HOME'], '/workspace/scratch');
   }
 });
+
+test('PR438 focused: concurrent writers and readers register atomically', { timeout: 5000 }, async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const revision = 'sha256:' + 'a'.repeat(64);
+  await manager.createWorkspace({ taskId: 'task-lease-atomic', workspaceId: 'ws-lease-atomic', initialRevisionDigest: revision, profile: TEST_DOCKER_PROFILE });
+  const firstPending = manager.acquireWriteLease('ws-lease-atomic', revision);
+  let secondGranted = false;
+  const second = manager.acquireWriteLease('ws-lease-atomic', revision).then(lease => {
+    secondGranted = true;
+    return lease;
+  });
+  const reader = manager.acquireReadLease('ws-lease-atomic', revision);
+  const first = await firstPending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(secondGranted, false);
+  await first.release();
+  const next = await second;
+  assert.equal(manager.hasActiveReaderLease('ws-lease-atomic'), false);
+  await next.release();
+  await (await reader).release();
+});
+test('PR438 focused: a granted lease pins the revision at registration', { timeout: 5000 }, async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const revision = 'sha256:' + 'a'.repeat(64),
+    changed = 'sha256:' + 'b'.repeat(64);
+  await manager.createWorkspace({ taskId: 'task-lease-revision', workspaceId: 'ws-lease-revision', initialRevisionDigest: revision, profile: TEST_DOCKER_PROFILE });
+  const pending = manager.acquireReadLease('ws-lease-revision', revision);
+  assert.equal(manager.hasActiveReaderLease('ws-lease-revision'), true);
+  manager.setCanonicalRevision('ws-lease-revision', changed);
+  const lease = await pending;
+  assert.equal(lease.canonicalRevision, revision);
+  await lease.release();
+  const blocker = await manager.acquireWriteLease('ws-lease-revision', changed);
+  const stale = manager.acquireReadLease('ws-lease-revision', changed);
+  const rejected = assert.rejects(stale, /STALE_REVISION_DRIFT/);
+  manager.setCanonicalRevision('ws-lease-revision', revision);
+  await blocker.release();
+  await rejected;
+});
+
+test('PR438 focused: cleanup failure retains the command cancellation in its error chain', { timeout: 5000 }, async () => {
+  const commandError = new Error('COMMAND_CANCELLED: confirmed cancellation');
+  const cleanupError = new Error('superseded view cleanup failed');
+  class FailingController extends FakeDockerLifecycleController {
+    async executeContainer(): Promise<ContainerExecutionOutput> {
+      throw commandError;
+    }
+    async cleanup(): Promise<void> {
+      throw cleanupError;
+    }
+  }
+  const controller = new FailingController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const { profile, view } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const executor = manager.createCommandExecutor(profile);
+  await assert.rejects(executor.execute({ workspaceId: view.workspaceId, executable: 'pytest', argv: ['-q'], limits: createValidLimits(), view }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.message.startsWith('COMMAND_CLEANUP_UNRESOLVED:'), true);
+    assert.equal(error.cause, commandError);
+    assert.deepEqual(error.errors, [commandError, cleanupError]);
+    return true;
+  });
+});

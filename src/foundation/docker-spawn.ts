@@ -207,12 +207,15 @@ const PINNED_OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, max
  * settled reply (lost, thrown, timed out or cancelled) is never awaited and reports a null exit code.
  */
 export async function startAndWaitPinned(host: PinnedDockerHost, id: string, stdin: boolean, options: StructuredSpawnOptions): Promise<StructuredSpawnResult> {
+  const started = performance.now();
   const start = await callPinnedHost(host, ['container', 'start', '--attach', ...(stdin ? ['--interactive'] : []), id], options);
+  const durationMs = Math.max(0, Math.round(performance.now() - started));
   const waited = spawnSettled(start) ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP) : null;
   const code = spawnSucceeded(waited) ? waited.stdout.trim() : '';
-  const exitCode = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
+  const parsed = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
+  const exitCode = spawnSettled(start) && parsed !== null && parsed <= 255 && start.exitCode === parsed ? parsed : null;
   const cancelled = start?.cancelled === true ? { cancelled: true } : {};
-  return { exitCode, stdout: start?.stdout ?? '', stderr: start?.stderr ?? '', timedOut: start?.timedOut === true, ...cancelled, truncated: start?.truncated === true };
+  return { durationMs, exitCode, stdout: start?.stdout ?? '', stderr: start?.stderr ?? '', timedOut: start?.timedOut === true, ...cancelled, truncated: start?.truncated === true };
 }
 
 /** Exact-ID force removal (never `-v`), true only when a same-endpoint inspect then reports that exact ID not found. */

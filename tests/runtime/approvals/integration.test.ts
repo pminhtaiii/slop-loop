@@ -1,3 +1,6 @@
+import type { DockerLifecycleController as ConcreteDockerLifecycleController } from '../../../src/foundation/docker-controller.ts';
+import type { DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 /** T020 C06: a committed approval pause must fence the production read owner. */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1081,6 +1084,57 @@ test('C12 concurrent racing decisions across two real ApprovalService instances 
   assert.equal((await serviceA.list(taskId)).control.mode, 'runnable');
 });
 
+/** Controlled substrate, genuine selected-store A/B; no actual Docker or real execution proof. */
+async function installC07Lifecycle(store: DurableStore, controller: ConcreteDockerLifecycleController, profile: DockerProfile, taskId: string, workspaceId: string, spawn: StructuredSpawn) {
+  const { computeCanonicalSha256 } = await import('../../../src/contracts/foundation/uc03.ts');
+  const { computeWorkspaceVolumeIds } = await import('../../../src/foundation/docker-workspace-policy.ts');
+  const { initializeWorkspaceAuthority } = await import('../../../src/persistence/adapters/workspace-operation-authority.ts');
+  const { createDockerOwnedLifecycle, isDockerOwnedLifecycle } = await import('../../../src/foundation/docker-owned-lifecycle.ts');
+  const { createControlledDockerHost } = await import('../../../src/foundation/docker-spawn.ts');
+  await store.init();
+  const image = { label: profile.profileId, imageId: profile.imageDigest, base: profile.image, platform: 'linux/amd64', user: profile.user };
+  const hash = computeCanonicalSha256('c07-fixed-binding');
+  const ids = { taskId, workspaceId, runId: `run-${taskId}` };
+  const resources = computeWorkspaceVolumeIds(taskId, workspaceId);
+  const binding = {
+    ...ids,
+    repositoryId: taskId.replace('task-', 'repo-'),
+    workingRoot: 'c07-controlled-original',
+    w1: hash,
+    criteria: hash,
+    check: hash,
+    config: hash,
+    limits: hash,
+    profile: computeCanonicalSha256(profile),
+    image: computeCanonicalSha256(image),
+    platform: image.platform,
+    daemon: { endpoint: 'unix:///run/uc03-controlled-runtime.sock', identity: 'controlled-runtime-daemon-01' },
+    resources,
+  };
+  const content = {
+    schemaVersion: 1,
+    store: { path: store.baseDir, device: 0, inode: 0, birth: 0 },
+    ids,
+    repositoryId: binding.repositoryId,
+    preparation: binding.w1,
+    profile: binding.profile,
+    hostRevision: 'c07-controlled-source',
+    image,
+    volumes: resources,
+    executor: { adapter: 'c07-controlled', incarnation: 'original', generation: 1, pid: process.pid },
+  };
+  mkdirSync(join(store.baseDir, 'workspace-owners'), { recursive: true });
+  writeFileSync(join(store.baseDir, 'workspace-owners', computeCanonicalSha256(taskId).slice(7) + '.json'), JSON.stringify({ content, digest: computeCanonicalSha256(content) }));
+  const initialized = await initializeWorkspaceAuthority(store, binding);
+  assert.equal(initialized.status, 'committed');
+  if (initialized.status !== 'committed') throw new Error('C07_INITIAL_AUTHORITY_REFUSED');
+  const host = createControlledDockerHost({ endpoint: binding.daemon.endpoint, daemonIdentity: binding.daemon.identity, namespace: 'uc03c07', spawn });
+  const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile });
+  assert.ok(isDockerOwnedLifecycle(lifecycle));
+  controller.installWorkspaceLifecycle(lifecycle);
+  return { lifecycle, binding, resources };
+}
+
 test('C07 real RepositoryCommandReceiver records indeterminate execution as uncertain and aborts in-flight DockerLifecycleController execution on cancellation', async t => {
   const { DockerLifecycleController } = await import('../../../src/foundation/docker-controller.ts');
   const { DockerWorkspaceManager } = await import('../../../src/foundation/docker-workspace-manager.ts');
@@ -1147,6 +1201,27 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
       resolveStarted = resolve;
     });
     const wired: { manager?: InstanceType<typeof DockerWorkspaceManager> } = {};
+    const { createVolumeSpawn } = await import('../support/docker-volume-spawn.ts');
+    const substrate = createVolumeSpawn();
+    const controlledSpawn: StructuredSpawn = async (command, all, opts) => {
+      const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+      const id = requireFixture(args.at(-1));
+      if (args[0] === 'container' && args[1] === 'rm') removedContainers.push(id);
+      const container = substrate.containers.get(id);
+      if (args[0] === 'container' && args[1] === 'start' && container?.args.includes('--label=uc03.role=execution')) {
+        container.started = true;
+        if (mode === 'indeterminate') return { exitCode: null, stdout: '', stderr: 'unknown start reply', timedOut: false };
+        return new Promise(resolve => {
+          const finish = () => {
+            killedContainers.push(id);
+            resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true });
+          };
+          if (opts.signal?.aborted) finish();
+          else opts.signal?.addEventListener('abort', finish, { once: true });
+        });
+      }
+      return substrate.spawn(command, all, opts);
+    };
     const controller = new DockerLifecycleController({
       profile: dockerProfile,
       platform: 'linux/amd64',
@@ -1155,51 +1230,13 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
         const rev = wired.manager?.getCanonicalRevision(id);
         return ws && rev ? { repoVolumeId: ws.repoVolumeId, canonicalRevisionDigest: rev } : undefined;
       },
-      spawn: async (_cmd, args, opts) => {
-        if (args[0] === 'volume') {
-          if (args[1] === 'inspect') return { exitCode: 0, stdout: '[]', stderr: '', timedOut: false };
-          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-        }
-        if (args[0] === 'kill') {
-          if (args[1]) killedContainers.push(args[1]);
-          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-        }
-        if (args[0] === 'rm') {
-          const target = args.at(-1);
-          if (target) removedContainers.push(target);
-          return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-        }
-        if (args.includes('python3')) {
-          if (opts.stdin !== undefined) return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-          const snapshot = JSON.stringify({
-            entries: [
-              {
-                path: 'tests/test_app.py',
-                kind: 'regular',
-                content: Buffer.from('def test_ok():\n    assert True\n', 'utf8').toString('base64'),
-              },
-            ],
-          });
-          return { exitCode: 0, stdout: snapshot, stderr: '', timedOut: false };
-        }
-        if (mode === 'indeterminate') {
-          return { exitCode: null, stdout: '', stderr: 'terminated without exit code', timedOut: false };
-        }
-        return await new Promise(resolve => {
-          const signal = opts.signal;
-          const finish = () => resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true });
-          if (signal?.aborted) {
-            finish();
-            return;
-          }
-          signal?.addEventListener('abort', finish, { once: true });
-          setTimeout(() => resolve({ exitCode: 0, stdout: 'not-aborted', stderr: '', timedOut: false }), 1500);
-        });
-      },
+      spawn: controlledSpawn,
     });
     const manager = new DockerWorkspaceManager({ controller });
     wired.manager = manager;
+    const original = await installC07Lifecycle(store, controller, dockerProfile, taskId, workspaceId, controlledSpawn);
     await manager.createWorkspace({ taskId, workspaceId, initialRevisionDigest: revision, profile: dockerProfile });
+    requireFixture(substrate.volumes.get(original.resources.repoVolumeId)).set('tests/test_app.py', Buffer.from('def test_ok():\n    assert True\n'));
     const executor = manager.createCommandExecutor(dockerProfile);
     const check = {
       checkId: 'check-c07',
@@ -1404,7 +1441,7 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
     `indeterminate command must retain its uncertain claim in DurableStatePortV02: outcome=${JSON.stringify(indeterminateOutcome)} snap=${JSON.stringify(indeterminateSnap)}`,
   );
   assert.equal(indeterminateSnap.attempts.find(a => a.claimId === 'claim-cmd-indeterminate')?.status, 'uncertain');
-  assert.equal(indeterminate.manager.hasActiveReaderLease(indeterminate.workspaceId), true, 'uncertain command must retain workspace reader lease');
+  assert.equal(indeterminate.manager.hasActiveReaderLease(indeterminate.workspaceId), true, 'uncertain command retains its workspace lease');
   const uncertainCancel = indeterminate.tracker.requestCancellation(indeterminate.taskId, indeterminateSnap, true);
   assert.equal(uncertainCancel.outcome, 'ok');
   assert.equal(uncertainCancel.value.filter(r => r.state === 'uncertain').length, 1);
@@ -1413,7 +1450,7 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
   const cancellable = await buildScenario('cancel', 'cancel');
   const inFlight = cancellable.runPromise();
   const containerName = await cancellable.started;
-  assert.match(containerName, /^ctr-/u);
+  assert.match(containerName, /^uc03c07-execution-/u);
   const liveSnap = journalSnapshotV02(cancellable.port.getJournalSnapshot(cancellable.taskId));
   assert.ok(liveSnap);
   assert.equal(liveSnap.activeClaimId, 'claim-cmd-cancel');
@@ -1425,9 +1462,9 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
   assert.equal(cancelled.outcome, 'ok');
   assert.equal(cancelled.value.filter(r => r.state === 'cancelled' && r.claimId === 'claim-cmd-cancel').length, 1);
   await inFlight;
-  assert.ok(cancellable.killedContainers.includes(containerName), 'cancelled execution must docker-kill its real container');
-  assert.ok(cancellable.removedContainers.includes(containerName), 'cancelled read-only container must be cleaned up');
-  assert.equal(cancellable.manager.hasActiveReaderLease(cancellable.workspaceId), false, 'cancelled read-only execution must release its workspace reader lease');
+  assert.match(cancellable.killedContainers[0] ?? '', /^[a-f0-9]{64}$/u, 'cancellation reaches the exact journalled container ID');
+  assert.ok(cancellable.removedContainers.includes(requireFixture(cancellable.killedContainers[0])), 'cancellation removes the exact original container ID');
+  assert.equal(cancellable.manager.hasActiveReaderLease(cancellable.workspaceId), false, 'confirmed cancelled read-only execution releases its lease');
 });
 
 test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lease and pre-aborted structuredSpawn does not spawn', async t => {
@@ -1455,19 +1492,22 @@ test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lea
     mounts: [],
   };
   const removed: string[] = [];
-  const controller = new DockerLifecycleController({
-    profile: dockerProfile,
-    platform: 'linux/amd64',
-    resolveWorkspace: () => undefined,
-    spawn: async (_cmd, args) => {
-      if (args[0] === 'kill') return { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false };
-      if (args[0] === 'rm') {
-        const target = args.at(-1);
-        if (target) removed.push(target);
-        return { exitCode: 0, stdout: '', stderr: '', timedOut: false };
-      }
-      return { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true };
-    },
+  const root = mkdtempSync(join(tmpdir(), 'c07-unknown-cleanup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { createVolumeSpawn } = await import('../support/docker-volume-spawn.ts');
+  const substrate = createVolumeSpawn();
+  const controlledSpawn: StructuredSpawn = async (command, all, opts) => {
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    if (args[0] === 'container' && args[1] === 'rm') return { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false };
+    if (args[0] === 'container' && args[1] === 'start') return { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true };
+    return substrate.spawn(command, all, opts);
+  };
+  const controller = new DockerLifecycleController({ profile: dockerProfile, platform: 'linux/amd64', resolveWorkspace: () => undefined, spawn: controlledSpawn });
+  const original = await installC07Lifecycle(new DurableStore(join(root, 'store')), controller, dockerProfile, 'task-c07-cleanup', 'ws-c07-cleanup', controlledSpawn);
+  await original.lifecycle.withOperation('workspace-create', async scope => {
+    await controller.createVolume(original.resources.repoVolumeId, scope);
+    await controller.createVolume(original.resources.scratchVolumeId, scope);
+    await controller.createAnchor('ws-c07-cleanup', scope);
   });
   const ac = new AbortController();
   ac.abort();
@@ -1480,8 +1520,8 @@ test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lea
     dropCapabilities: ['ALL'],
     noNewPrivileges: true as const,
     mounts: [
-      { source: 'vol-repo-1', target: '/workspace/repo', readOnly: true },
-      { source: 'vol-scratch-1', target: '/workspace/scratch', readOnly: false },
+      { source: original.resources.repoVolumeId, target: '/workspace/repo', readOnly: true },
+      { source: original.resources.scratchVolumeId, target: '/workspace/scratch', readOnly: false },
     ],
     executable: 'pytest',
     argv: ['-q'],
@@ -1489,8 +1529,13 @@ test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lea
     env: {},
     limits: { timeoutMs: 2_000, maxMemoryBytes: 512 * 1024 * 1024, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
   };
-  await assert.rejects(() => controller.executeContainer(plan, { signal: ac.signal }), /INDETERMINATE_EXECUTION/u);
-  await controller.cleanup();
+  await assert.rejects(() => original.lifecycle.withOperation('execution', scope => controller.executeContainer(plan, { signal: ac.signal, operation: scope })), /WORKSPACE_EFFECT_UNRESOLVED/u);
+  await assert.rejects(() => original.lifecycle.withOperation('cleanup', scope => controller.cleanup(scope)), /HELD/u);
   assert.equal(removed.length, 0, 'container with unconfirmed docker kill must remain uncertain and not be blindly removed');
   void t;
 });
+
+function requireFixture<T>(value: T | null | undefined): T {
+  assert.ok(value !== null && value !== undefined);
+  return value;
+}

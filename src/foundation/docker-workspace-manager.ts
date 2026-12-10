@@ -1,3 +1,5 @@
+import { resolveCommandEnvironmentPolicy } from './docker-workspace-types.ts';
+import { ambientWorkspaceOperation, withinWorkspaceOperation } from './docker-workspace-activity.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import { validateTaskWorkspace } from '../contracts/foundation/uc03.ts';
 import { buildDockerCommandView } from './docker-view-builder.ts';
@@ -8,7 +10,7 @@ import { computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, 
 import type {
   AdmitCommandViewParams,
   CreateWorkspaceParams,
-  DockerEnvironmentPolicy,
+  CommandExecutorEnvironmentPolicy,
   DockerLifecycleController,
   DockerProfile,
   ResumeWorkspaceParams,
@@ -54,11 +56,16 @@ export class DockerWorkspaceManager {
 
   /** Runs `fn` inside the supplied or a new workspace operation on real controllers; mocks run it directly. */
   #within<T>(workspaceId: string, kind: string, operation: WorkspaceEffectScope | undefined, fn: (operation?: WorkspaceEffectScope) => Promise<T>): Promise<T> {
-    return this.#real ? this.#real.operate(workspaceId, kind, operation, fn) : fn(operation);
+    return this.#real ? this.#real.operate(workspaceId, kind, operation, scope => withinWorkspaceOperation(scope, () => fn(scope))) : fn(operation);
+  }
+
+  /** Open the selected operation before callers acquire leases or publish metadata. */
+  within<T>(workspaceId: string, kind: string, operation: WorkspaceEffectScope | undefined, use: (scope?: WorkspaceEffectScope) => Promise<T>): Promise<T> {
+    return this.#within(workspaceId, kind, operation, use);
   }
 
   #requireScope(workspaceId: string, operation: WorkspaceEffectScope | undefined): void {
-    this.#real?.assertScope(workspaceId, operation);
+    this.#real?.assertScope(workspaceId, operation ?? ambientWorkspaceOperation());
   }
 
   getCanonicalRevision(workspaceId: string): string | undefined {
@@ -97,26 +104,29 @@ export class DockerWorkspaceManager {
     return readers !== undefined && readers.size > 0;
   }
 
-  async acquireWriteLease(workspaceId: string, expectedRevision?: string, operation?: WorkspaceEffectScope): Promise<WorkspaceLease> {
-    const lease = this.#lease(workspaceId, 'write', await this.#awaitLease(workspaceId, expectedRevision, operation, 'write'), self => {
-      // Exact entry only: an old release can never clear or wake past a successor's writer.
-      if (this.activeWriterLeases.get(workspaceId) !== self) return;
-      this.activeWriterLeases.delete(workspaceId);
-      this.wakeNextLeaseWaiter(workspaceId);
+  acquireWriteLease(workspaceId: string, expectedRevision?: string, operation?: WorkspaceEffectScope): Promise<WorkspaceLease> {
+    return this.#awaitLease(workspaceId, expectedRevision, operation, 'write', revision => {
+      const lease = this.#lease(workspaceId, 'write', revision, self => {
+        if (this.activeWriterLeases.get(workspaceId) !== self) return;
+        this.activeWriterLeases.delete(workspaceId);
+        this.wakeNextLeaseWaiter(workspaceId);
+      });
+      this.activeWriterLeases.set(workspaceId, lease);
+      return lease;
     });
-    this.activeWriterLeases.set(workspaceId, lease);
-    return lease;
   }
 
-  async acquireReadLease(workspaceId: string, expectedRevision?: string, operation?: WorkspaceEffectScope): Promise<WorkspaceLease> {
-    const lease = this.#lease(workspaceId, 'read', await this.#awaitLease(workspaceId, expectedRevision, operation, 'read'), self => {
-      const readers = this.activeReaderLeases.get(workspaceId);
-      if (readers?.delete(self) && readers.size === 0) this.wakeNextLeaseWaiter(workspaceId);
+  acquireReadLease(workspaceId: string, expectedRevision?: string, operation?: WorkspaceEffectScope): Promise<WorkspaceLease> {
+    return this.#awaitLease(workspaceId, expectedRevision, operation, 'read', revision => {
+      const lease = this.#lease(workspaceId, 'read', revision, self => {
+        const readers = this.activeReaderLeases.get(workspaceId);
+        if (readers?.delete(self) && readers.size === 0) this.wakeNextLeaseWaiter(workspaceId);
+      });
+      const readers = this.activeReaderLeases.get(workspaceId) ?? new Set<WorkspaceLease>();
+      this.activeReaderLeases.set(workspaceId, readers);
+      readers.add(lease);
+      return lease;
     });
-    const readers = this.activeReaderLeases.get(workspaceId) ?? new Set<WorkspaceLease>();
-    this.activeReaderLeases.set(workspaceId, readers);
-    readers.add(lease);
-    return lease;
   }
 
   /** A lease at the current fencing generation whose release runs `onRelease` at most once. */
@@ -138,42 +148,8 @@ export class DockerWorkspaceManager {
     return lease;
   }
 
-  createCommandExecutor(
-    profile?: DockerProfile,
-    environmentPolicy?:
-      | DockerEnvironmentPolicy
-      | readonly string[]
-      | ReadonlySet<string>
-      | {
-          readonly environmentPolicy?: DockerEnvironmentPolicy | undefined;
-          readonly allowedEnvKeys?: readonly string[] | ReadonlySet<string> | undefined;
-        },
-  ): StructuredCommandExecutor {
-    let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
-    let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
-
-    if (environmentPolicy !== undefined) {
-      if (
-        typeof environmentPolicy === 'object' &&
-        environmentPolicy !== null &&
-        !(environmentPolicy instanceof Set) &&
-        !Array.isArray(environmentPolicy) &&
-        ('environmentPolicy' in environmentPolicy || 'allowedEnvKeys' in environmentPolicy)
-      ) {
-        resolvedPolicy = environmentPolicy.environmentPolicy;
-        resolvedAllowedKeys = environmentPolicy.allowedEnvKeys;
-      } else {
-        resolvedPolicy = environmentPolicy as DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string>;
-      }
-    }
-
-    return new StructuredCommandExecutor({
-      manager: this,
-      controller: this.controller,
-      profile,
-      environmentPolicy: resolvedPolicy,
-      allowedEnvKeys: resolvedAllowedKeys,
-    });
+  createCommandExecutor(profile?: DockerProfile, environmentPolicy?: CommandExecutorEnvironmentPolicy): StructuredCommandExecutor {
+    return new StructuredCommandExecutor({ manager: this, controller: this.controller, profile, ...resolveCommandEnvironmentPolicy(environmentPolicy) });
   }
 
   async createWorkspace(params: CreateWorkspaceParams): Promise<TaskWorkspace> {
@@ -248,16 +224,13 @@ export class DockerWorkspaceManager {
       throw new Error('VOLUME_IDENTITY_MISMATCH: Resumed workspace volume identities do not match canonical recorded volumes');
     }
     // Real resumption requires the journalled anchor, which every operation begin revalidates.
-    const present = await this.#within(params.workspace.workspaceId, 'workspace-resume', params.operation, async operation => {
+    await this.#within(params.workspace.workspaceId, 'workspace-resume', params.operation, async operation => {
       if (this.#real && !(await this.#real.hasJournalledAnchor(params.workspace.workspaceId))) throw new Error('LEGACY_UNJOURNALLED_WORKSPACE: no journalled original-volume anchor');
-      return (await this.controller.hasVolume(params.workspace.repoVolumeId, operation)) && (await this.controller.hasVolume(params.workspace.scratchVolumeId, operation));
+      if (!(await this.controller.hasVolume(params.workspace.repoVolumeId, operation)) || !(await this.controller.hasVolume(params.workspace.scratchVolumeId, operation)))
+        throw new Error('VOLUME_NOT_FOUND: Workspace volumes missing in lifecycle controller');
+      if (params.expectedRevisionDigest !== undefined && params.workspace.expectedRepoState !== params.expectedRevisionDigest)
+        throw new Error('REVISION_MISMATCH: Workspace repo state does not match expected revision');
     });
-    if (!present) {
-      throw new Error('VOLUME_NOT_FOUND: Workspace volumes missing in lifecycle controller');
-    }
-    if (params.expectedRevisionDigest !== undefined && params.workspace.expectedRepoState !== params.expectedRevisionDigest) {
-      throw new Error('REVISION_MISMATCH: Workspace repo state does not match expected revision');
-    }
 
     const currentRev = this.canonicalRevisions.get(params.workspace.workspaceId);
     if (currentRev && currentRev !== params.workspace.expectedRepoState) this.#invalidate(params.workspace.workspaceId);
@@ -314,7 +287,13 @@ export class DockerWorkspaceManager {
    * Scope and revision checks, then waits until the lease kind is free. A woken real waiter must still hold its
    * open operation, and revision drift while waiting refuses; either refusal passes the wake-up on.
    */
-  async #awaitLease(workspaceId: string, expectedRevision: string | undefined, operation: WorkspaceEffectScope | undefined, kind: 'read' | 'write'): Promise<string> {
+  async #awaitLease(
+    workspaceId: string,
+    expectedRevision: string | undefined,
+    operation: WorkspaceEffectScope | undefined,
+    kind: 'read' | 'write',
+    grant: (revision: string) => WorkspaceLease,
+  ): Promise<WorkspaceLease> {
     this.#requireScope(workspaceId, operation);
     const currentRev = this.getCanonicalRevision(workspaceId);
     if (!currentRev) throw new Error(`WORKSPACE_NOT_FOUND: Workspace '${workspaceId}' not found`);
@@ -339,7 +318,11 @@ export class DockerWorkspaceManager {
         throw error;
       }
     }
-    return currentRev;
+    const revision = this.getCanonicalRevision(workspaceId);
+    this.#requireScope(workspaceId, operation);
+    drift(revision, 'when granting');
+    if (!revision) throw new Error('WORKSPACE_NOT_FOUND');
+    return grant(revision);
   }
 
   getActiveCommandView(workspaceId: string): CommandView | null {

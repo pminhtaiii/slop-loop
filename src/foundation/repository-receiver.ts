@@ -1,3 +1,4 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import type { CheckDefinition, CheckResult } from '../contracts/foundation/uc03.ts';
 import { isApprovedPlanPatchV02, validateAttemptReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type {
@@ -94,7 +95,7 @@ export function isPatchReceiverResult(input: unknown): input is PatchReceiverRes
   return typeof input['applied'] === 'boolean' && typeof input['newRevisionDigest'] === 'string' && /^sha256:[a-f0-9]{64}$/u.test(input['newRevisionDigest']);
 }
 
-export async function executeAdmittedCommand(options: {
+interface AdmittedCommandOptions {
   readonly manager: DockerWorkspaceManager;
   readonly commandExecutor: StructuredCommandExecutor;
   readonly statePort: StatePortV02;
@@ -109,9 +110,13 @@ export async function executeAdmittedCommand(options: {
   readonly attemptStartRecovery: RepositoryAttemptStartRecoveryV02;
   readonly onCommandInFlight?: ControlledRepositoryToolsOptions['onCommandInFlight'];
   readonly onExecutionStarted?: ControlledRepositoryToolsOptions['onExecutionStarted'];
-}): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
+}
+export function executeAdmittedCommand(options: AdmittedCommandOptions): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
+  return options.manager.within(options.context.workspaceId, 'repository-command', undefined, operation => executeWithin(options, operation));
+}
+async function executeWithin(options: AdmittedCommandOptions, operation?: WorkspaceEffectScope): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
   const { manager, commandExecutor, statePort, context, action } = options;
-  const lease = await manager.acquireReadLease(context.workspaceId, context.canonicalRevision);
+  const lease = await manager.acquireReadLease(context.workspaceId, context.canonicalRevision, operation);
   let current: { readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 } | undefined;
   let claimed: ClaimReceiptV02 | undefined;
   let executorIdentity: ExecutorIdentityV02 | undefined;
@@ -172,6 +177,7 @@ export async function executeAdmittedCommand(options: {
       assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration);
       const result = await commandExecutor.execute({
         workspaceId: context.workspaceId,
+        operation,
         action,
         limits: options.limits,
         view: dockerCommandView(context),

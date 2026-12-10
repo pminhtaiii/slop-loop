@@ -87,7 +87,7 @@ export function sealLifecycleJournal(bound: string, tier: string, content: Lifec
 }
 
 /** The journal content of a valid envelope for this binding and tier; null for torn, corrupt or foreign records. */
-export function openLifecycleJournal(raw: string, bound: string, tier: string): LifecycleJournal | null {
+export function openLifecycleJournal(raw: string, bound: string, tier: string, resources?: Readonly<{ repo: string; scratch: string; workspaceId: string }>): LifecycleJournal | null {
   let stored: unknown;
   try {
     stored = JSON.parse(raw);
@@ -97,9 +97,68 @@ export function openLifecycleJournal(raw: string, bound: string, tier: string): 
   }
   if (!isObject(stored) || stored['protocol'] !== LIFECYCLE_PROTOCOL || stored['binding'] !== bound || stored['tier'] !== tier || !isObject(stored['content'])) return null;
   if (stored['checksum'] !== computeCanonicalSha256({ binding: bound, content: stored['content'] })) return null;
-  const content = stored['content'] as unknown as LifecycleJournal;
-  const shaped = isObject(content.volumes) && isObject(content.containers) && (content.anchor === null || typeof content.anchor === 'string');
-  return shaped ? content : null;
+  const content = stored['content'];
+  if (!validLifecycleContent(content)) return null;
+  if (
+    resources &&
+    Object.entries(content.volumes).some(([name, entry]) =>
+      entry.role === 'repo' ? name !== resources.repo : entry.role === 'scratch' ? name !== resources.scratch : !name.startsWith(`view-${resources.workspaceId}-`),
+    )
+  )
+    return null;
+  return content;
+}
+
+const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const safeName = (value: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/u.test(value);
+const operation = (value: unknown): value is string => typeof value === 'string' && /^op-[a-f0-9-]{36}$/u.test(value);
+/** Checks nested entries before any access or effect; checksums alone confer no schema validity. */
+function validLifecycleContent(value: unknown): value is LifecycleJournal {
+  if (!isObject(value) || !exactKeys(value, ['volumes', 'containers', 'anchor']) || !isObject(value.volumes) || !isObject(value.containers)) return false;
+  const volumes = value.volumes;
+  if (Object.keys(value.volumes).length > 100000 || Object.keys(value.containers).length > 100000) return false;
+  for (const [name, entry] of Object.entries(value.volumes)) {
+    if (!safeName(name) || !isObject(entry) || !exactKeys(entry, ['role', 'state', 'operationId']) || !operation(entry.operationId)) return false;
+    if (
+      typeof entry.role !== 'string' ||
+      !['repo', 'scratch', 'view'].includes(entry.role) ||
+      typeof entry.state !== 'string' ||
+      !['create-intent', 'created', 'remove-intent', 'removed'].includes(entry.state)
+    )
+      return false;
+  }
+  const ids = new Set<string>();
+  for (const [name, entry] of Object.entries(value.containers)) {
+    if (!safeName(name) || !isObject(entry) || !exactKeys(entry, ['kind', 'operationId', 'intent', 'id', 'state', 'exitCode']) || !operation(entry.operationId)) return false;
+    if (
+      typeof entry.kind !== 'string' ||
+      !['helper', 'execution', 'anchor'].includes(entry.kind) ||
+      typeof entry.state !== 'string' ||
+      !['create-intent', 'rejected', 'created', 'start-intent', 'remove-intent', 'removed'].includes(entry.state)
+    )
+      return false;
+    if (typeof entry.intent !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(entry.intent)) return false;
+    if (entry.id !== null && (typeof entry.id !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.id) || ids.has(entry.id))) return false;
+    if (typeof entry.id === 'string') ids.add(entry.id);
+    if (entry.exitCode !== null && (typeof entry.exitCode !== 'number' || !Number.isSafeInteger(entry.exitCode) || entry.exitCode < 0 || entry.exitCode > 255)) return false;
+    if ((entry.state === 'create-intent') !== (entry.id === null) || (['create-intent', 'created', 'start-intent', 'rejected'].includes(entry.state) && entry.exitCode !== null)) return false;
+  }
+  if (value.anchor === null)
+    return (
+      Object.values(value.containers).filter(entry => isObject(entry) && entry.kind === 'anchor' && entry.state !== 'removed').length <= 1 &&
+      !Object.values(value.containers).some(entry => isObject(entry) && entry.kind === 'anchor' && !['create-intent', 'rejected', 'remove-intent', 'removed'].includes(String(entry.state)))
+    );
+  if (typeof value.anchor !== 'string' || !safeName(value.anchor)) return false;
+  const anchor = value.containers[value.anchor];
+  return (
+    isObject(anchor) &&
+    anchor.kind === 'anchor' &&
+    anchor.state === 'created' &&
+    anchor.id !== null &&
+    anchor.exitCode === null &&
+    Object.values(value.containers).filter(entry => isObject(entry) && entry.kind === 'anchor' && entry.state !== 'removed').length === 1 &&
+    ['repo', 'scratch'].every(role => Object.values(volumes).filter(entry => isObject(entry) && entry.role === role && entry.state === 'created').length === 1)
+  );
 }
 
 /**
@@ -237,4 +296,61 @@ export interface AdmitCommandViewParams {
 
 export interface DockerEnvironmentPolicy {
   readonly allowedKeys?: readonly string[] | ReadonlySet<string> | undefined;
+}
+
+/** Structured process spawn: argv array plus options, never a shell string. */
+export interface StructuredSpawnOptions {
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+  readonly stdin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface StructuredSpawnResult {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  /** Attached command time only, excluding create/inspect/wait/removal. */
+  readonly durationMs?: number | undefined;
+  /** True when stopped by an explicit caller AbortSignal. */
+  readonly cancelled?: boolean | undefined;
+  /** True when the captured output hit maxOutputBytes. */
+  readonly truncated?: boolean | undefined;
+}
+
+export type StructuredSpawn = (command: string, args: readonly string[], options: StructuredSpawnOptions) => Promise<StructuredSpawnResult>;
+
+export type CommandExecutorEnvironmentPolicy =
+  | DockerEnvironmentPolicy
+  | readonly string[]
+  | ReadonlySet<string>
+  | {
+      readonly environmentPolicy?: DockerEnvironmentPolicy | undefined;
+      readonly allowedEnvKeys?: readonly string[] | ReadonlySet<string> | undefined;
+    };
+
+export function resolveCommandEnvironmentPolicy(environmentPolicy: CommandExecutorEnvironmentPolicy | undefined): {
+  environmentPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  allowedEnvKeys: readonly string[] | ReadonlySet<string> | undefined;
+} {
+  let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
+
+  if (environmentPolicy !== undefined) {
+    if (
+      typeof environmentPolicy === 'object' &&
+      environmentPolicy !== null &&
+      !(environmentPolicy instanceof Set) &&
+      !Array.isArray(environmentPolicy) &&
+      ('environmentPolicy' in environmentPolicy || 'allowedEnvKeys' in environmentPolicy)
+    ) {
+      resolvedPolicy = environmentPolicy.environmentPolicy;
+      resolvedAllowedKeys = environmentPolicy.allowedEnvKeys;
+    } else {
+      resolvedPolicy = environmentPolicy as DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string>;
+    }
+  }
+
+  return { environmentPolicy: resolvedPolicy, allowedEnvKeys: resolvedAllowedKeys };
 }

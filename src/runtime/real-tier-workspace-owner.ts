@@ -129,10 +129,12 @@ function confirmedDead(pid: number): boolean {
  * its committed generation; live, foreign, legacy or malformed ownership refuses before effects.
  */
 export async function recoverRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<number> {
-  const generation = await accessOwner(assembly, ids, 'recover');
-  assembly.executor.setFencingGeneration(generation);
-  assembly.workspaceManager.setFencingGeneration(ids.workspaceId, generation);
-  return generation;
+  return assembly.workspaceManager.within(ids.workspaceId, 'workspace-owner-recovery', undefined, async operation => {
+    const generation = await accessOwner(assembly, ids, 'recover');
+    assembly.workspaceManager.setFencingGeneration(ids.workspaceId, generation, operation);
+    assembly.executor.setFencingGeneration(generation);
+    return generation;
+  });
 }
 
 /** Reserve before allocation, or assert the existing exact issuing executor before mirror effects.

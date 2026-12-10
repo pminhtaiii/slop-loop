@@ -1,3 +1,4 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, isApprovedPlanPatchV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
@@ -57,6 +58,12 @@ export class RepositoryPatchReceiver {
 
   async applyPatch(patch: ApplyPatchAction, context?: RepositoryAdmissionContextV02): Promise<RepositoryPatchResultV02> {
     if (!context) throw new Error('NOT_IMPLEMENTED: applyPatch without v0.2 context is not implemented in v0.1 compatibility slice');
+    const manager = this.options.workspaceManager;
+    if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for patch execution');
+    return manager.within(context.workspaceId, 'repository-patch', undefined, operation => this.applyWithin(patch, context, operation));
+  }
+
+  private async applyWithin(patch: ApplyPatchAction, context: RepositoryAdmissionContextV02, operation?: WorkspaceEffectScope): Promise<RepositoryPatchResultV02> {
     const admitted = bindPatchToAdmission(patch, snapshotRepositoryAdmission(context, 'apply_patch'));
     const admittedContext = admitted.context;
     const admittedPatch = admitted.patch;
@@ -77,7 +84,7 @@ export class RepositoryPatchReceiver {
       throw new Error('EXECUTOR_IDENTITY_REQUIRED: Patch execution requires a configured adapter incarnation and fencing generation');
     }
 
-    const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision);
+    const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision, operation);
     let current: { readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 } | undefined;
     let claimed: ClaimReceiptV02 | undefined;
     let executorIdentity: ExecutorIdentityV02 | undefined;
