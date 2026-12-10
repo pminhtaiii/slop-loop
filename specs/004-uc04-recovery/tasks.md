@@ -156,3 +156,5 @@ After T001, only T002/T003 carry `[P]`, with disjoint pre-agreed schemas/scenari
 MVP is a controlled durable foundation through T012, including required safety/compaction stories, not US1 simulation alone. A foundation-only handoff may report that milestone without checking T013/T014. Full integration remains pending until external releases; integrated feature workflow and cross-task memory require newly approved artifacts/task amendments, not execution of vague placeholder tasks here. Remaining full acceptance work is T012, then the gated T013/T014 integration handoff, plus T018. The 2026-12-10 UI-local status/recovery/task-control maintenance changes none of these unchecked gates; its focused evidence is recorded under UC-06 T014.
 
 The AntiFix nonblocking record-inspection follow-up is controlled UI maintenance; see UC06 T014 for188/2 local source/emitted evidence and the separately required Linux FIFO witness. No reopened UC04 task closes.
+
+Controlled-clock projection compatibility and the progress-command record are corrected under UC06 T014; no UC04 full task is closed.
