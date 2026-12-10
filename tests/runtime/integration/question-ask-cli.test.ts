@@ -78,6 +78,7 @@ test('question-ask CLI supports single-turn cited Q&A on uncommitted files witho
     assert.equal(joined.includes('rateLimitWaitMs=60001'), true, joined);
     assert.equal(joined.includes('calls=1 inputTokens=210 outputTokens=25'), true, joined);
     assert.equal(joined.includes('Remaining Budget: modelCalls='), true, joined);
+    assert.equal(/elapsedMs=\d+/u.test(joined), true, joined);
     assert.equal(joined.includes(fakeKey), false);
   } finally {
     await rm(ws, { recursive: true, force: true });
@@ -186,6 +187,43 @@ test('question-ask REPL handles clarification continuation and /rebind after unc
     assert.equal(joined.includes('Rebound workspace snapshot:'), true, joined);
     assert.equal(joined.includes('compute returns x * 10.'), true, joined);
     assert.equal(joined.includes(fakeKey), false);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('question-ask surfaces redacted Gemini HTTP error diagnostics instead of silent owner-unavailable', async () => {
+  const ws = await realpath(await mkdtemp(join(tmpdir(), 'slop-ask-diag-ws-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'slop-ask-diag-state-')));
+  try {
+    await writeFile(join(ws, 'app.py'), 'def ping() -> str:\n    return "pong"\n', 'utf8');
+    const fakeKey = 'AIzaSyAskDiagSecretKeyForRedaction99';
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const res = await runQuestionAskCli(['--workspace', ws, '--state-dir', stateDir, '--question', 'What does ping return?'], {
+      env: { GEMINI_API_KEY: fakeKey },
+      rateLimiter: createQuestionRateLimiter(),
+      createModels: () => ({
+        embedding: createControlledQuestionEmbedding(
+          { id: 'embed-diag/1', dimension: 4, maxTokens: 512 },
+          () => [2],
+          () => [1, 0, 0, 0],
+        ),
+        reranker: createControlledQuestionReranker({ id: 'rerank-diag/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+      }),
+      fetch: async () => new Response(JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: `Unsupported field near ${fakeKey}` } }), { status: 400 }),
+      stdout: l => stdout.push(l),
+      stderr: l => stderr.push(l),
+    });
+    assert.equal(res.exitCode, 0);
+    const joined = stdout.join('\n');
+    assert.equal(joined.includes('Outcome: blocked'), true, joined);
+    assert.equal(joined.includes('Reason Code: owner-unavailable'), true, joined);
+    assert.equal(joined.includes('Provider Diagnostic: stage=countTokens model=gemini-3.5-flash-lite http=400 apiStatus=INVALID_ARGUMENT'), true, joined);
+    assert.equal(/elapsedMs=\d+/u.test(joined), true, joined);
+    assert.equal(joined.includes(fakeKey), false);
+    assert.equal(stderr.join('\n').includes(fakeKey), false);
   } finally {
     await rm(ws, { recursive: true, force: true });
     await rm(stateDir, { recursive: true, force: true });

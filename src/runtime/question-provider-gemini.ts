@@ -1,11 +1,24 @@
-/** Additive Google AI Studio Native REST provider with 1x :countTokens and rate-pacer integration. */
+/** Additive Google AI Studio Native REST provider with 1x :countTokens and rate pacing. */
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { QuestionUsageV1 } from '../contracts/questions/contracts.ts';
-import { validateQuestionDecision, validateQuestionIdentity } from '../contracts/questions/validation.ts';
+import { validateQuestionIdentity } from '../contracts/questions/validation.ts';
 import type { QuestionBudgetExecutionContextV1, QuestionBudgetPricingV1 } from '../questions/budget.ts';
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
+import {
+  emitGeminiDiagnostic,
+  extractGeminiError,
+  formatGeminiDiagnosticLine,
+  parseGeminiResponse,
+  runGeminiBoundedFetch,
+  sanitizeGeminiMessage,
+  thinkingConfigForGeminiModel,
+  unknownGeminiResponse,
+  type GeminiProviderDiagnosticV1,
+  type GeminiThinkingConfig,
+} from './question-provider-gemini-diag.ts';
 import { createQuestionRateLimiter, type QuestionRateLimiter } from './question-rate-limiter.ts';
+
+export { formatGeminiDiagnosticLine, thinkingConfigForGeminiModel, type GeminiProviderDiagnosticV1, type GeminiThinkingConfig };
 
 export const DEFAULT_GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const DEFAULT_GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
@@ -18,8 +31,6 @@ const SYSTEM =
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const integer = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const unknownResponse = (reasonCode: 'provider-error' | 'timeout' | 'cancelled' | 'invalid-metadata' = 'invalid-metadata') =>
-  Object.freeze({ decision: null, usage: Object.freeze({ status: 'unknown', reasonCode }) });
 
 export interface GeminiQuestionProviderOptions {
   readonly mode: 'controlled' | 'host';
@@ -33,6 +44,7 @@ export interface GeminiQuestionProviderOptions {
   readonly maxResponseBytes: number;
   readonly fetch: typeof globalThis.fetch;
   readonly rateLimiter?: QuestionRateLimiter;
+  readonly onDiagnostic?: (diagnostic: GeminiProviderDiagnosticV1) => void;
 }
 
 export interface GeminiWireRequest {
@@ -42,7 +54,7 @@ export interface GeminiWireRequest {
     temperature: 0;
     maxOutputTokens: number;
     responseMimeType: 'application/json';
-    thinkingConfig: Readonly<{ thinkingBudget: 0 }>;
+    thinkingConfig: GeminiThinkingConfig;
   }>;
 }
 
@@ -82,75 +94,9 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
       temperature: 0 as const,
       maxOutputTokens: parsed['maxOutputTokens'],
       responseMimeType: 'application/json' as const,
-      thinkingConfig: Object.freeze({ thinkingBudget: 0 as const }),
+      thinkingConfig: thinkingConfigForGeminiModel(modelId),
     }),
   });
-}
-
-async function boundedBody(response: Response, maxBytes: number, isClosed: () => boolean, abort: AbortController, interrupted: Promise<never>): Promise<string> {
-  if (!response.body) throw new Error('GEMINI_RESPONSE_BODY_INVALID');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let bytes = 0;
-  let text = '';
-  const readAll = (async (): Promise<string> => {
-    while (true) {
-      if (isClosed()) {
-        abort.abort();
-        throw new Error('GEMINI_REQUEST_INTERRUPTED');
-      }
-      const chunk = await reader.read();
-      if (isClosed()) {
-        abort.abort();
-        throw new Error('GEMINI_REQUEST_INTERRUPTED');
-      }
-      if (chunk.done) return text + decoder.decode();
-      bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) throw new Error('GEMINI_RESPONSE_BODY_INVALID');
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-  })();
-  void readAll.catch(() => undefined);
-  try {
-    return await Promise.race([readAll, interrupted]);
-  } finally {
-    void reader.cancel().catch(() => undefined);
-  }
-}
-
-function modelMatches(returned: unknown, modelId: string, explicitReturned?: string): boolean {
-  if (typeof returned !== 'string' || !returned.trim()) return false;
-  if (explicitReturned !== undefined) return returned === explicitReturned;
-  return returned === modelId || returned.startsWith(`${modelId}-`);
-}
-
-function parseGeminiResponse(raw: unknown, modelId: string, returnedModelId?: string): Readonly<{ decision: unknown; usage: QuestionUsageV1 }> {
-  if (!record(raw) || !modelMatches(raw['modelVersion'], modelId, returnedModelId) || !record(raw['usageMetadata'])) return unknownResponse();
-  const meta = raw['usageMetadata'];
-  const prompt = meta['promptTokenCount'];
-  const candidatesTokens = meta['candidatesTokenCount'];
-  const thoughtsTokens = meta['thoughtsTokenCount'] === undefined ? 0 : meta['thoughtsTokenCount'];
-  if (!integer(prompt) || !integer(candidatesTokens) || !integer(thoughtsTokens)) return unknownResponse();
-  const outputTokens = candidatesTokens + thoughtsTokens;
-  if (!Number.isSafeInteger(outputTokens) || !Number.isSafeInteger(prompt + outputTokens)) return unknownResponse();
-  if (meta['totalTokenCount'] !== undefined && meta['totalTokenCount'] !== prompt + outputTokens) return unknownResponse();
-  const complete: QuestionUsageV1 = Object.freeze({ status: 'complete', inputTokens: prompt, outputTokens });
-  const candidates = raw['candidates'];
-  if (!Array.isArray(candidates) || candidates.length === 0 || !record(candidates[0])) return { decision: null, usage: complete };
-  const first = candidates[0];
-  if (first['finishReason'] !== 'STOP' || !record(first['content']) || !Array.isArray(first['content']['parts']) || first['content']['parts'].length !== 1) {
-    return { decision: null, usage: complete };
-  }
-  const part = first['content']['parts'][0];
-  if (!record(part) || typeof part['text'] !== 'string') return { decision: null, usage: complete };
-  let proposed: unknown;
-  try {
-    proposed = JSON.parse(part['text']);
-  } catch {
-    return { decision: null, usage: complete };
-  }
-  const checked = validateQuestionDecision(proposed);
-  return Object.freeze({ decision: checked.ok ? checked.value : null, usage: complete });
 }
 
 /** Creates an additive Google AI Studio Gemini provider with 1x :countTokens and rate pacing. */
@@ -197,66 +143,6 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
     outputMicrosPerMillionTokens: pricing.outputMicrosPerMillionTokens,
   });
 
-  async function runBoundedFetch(
-    url: string,
-    bodyText: string,
-    signal: AbortSignal,
-    hasTime: () => boolean,
-    remainingMs: number,
-    deadlineEpochMs?: number,
-  ): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string } | { readonly aborted: 'cancelled' | 'timeout' | 'error' }> {
-    const now = Date.now();
-    const deadline = Math.min(deadlineEpochMs ?? Infinity, now + Math.min(remainingMs, 2_147_483_647));
-    const timeoutMs = deadline - now;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { aborted: 'timeout' };
-    const abort = new AbortController();
-    const forwardAbort = () => abort.abort();
-    signal.addEventListener('abort', forwardAbort, { once: true });
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
-    let rejectInterrupted: (() => void) | undefined;
-    const interrupted = new Promise<never>((_resolve, reject) => {
-      rejectInterrupted = () => reject(new Error('GEMINI_REQUEST_INTERRUPTED'));
-    });
-    void interrupted.catch(() => undefined);
-    const onAbort = () => rejectInterrupted?.();
-    abort.signal.addEventListener('abort', onAbort, { once: true });
-    const closed = () => abort.signal.aborted || signal.aborted || !hasTime() || Date.now() >= deadline;
-    try {
-      if (closed()) return { aborted: signal.aborted ? 'cancelled' : 'timeout' };
-      const pending = fetchFn(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-        body: bodyText,
-        redirect: 'manual',
-        signal: abort.signal,
-      });
-      void pending.then(
-        res => {
-          if (abort.signal.aborted) void res.body?.cancel().catch(() => undefined);
-        },
-        () => undefined,
-      );
-      const response = await Promise.race([pending, interrupted]);
-      if (closed()) {
-        void response.body?.cancel().catch(() => undefined);
-        return { aborted: signal.aborted ? 'cancelled' : 'timeout' };
-      }
-      if (!response.ok || response.status >= 300) {
-        void response.body?.cancel().catch(() => undefined);
-        return { status: response.status, ok: false, text: '' };
-      }
-      const text = await boundedBody(response, maxResponseBytes, closed, abort, interrupted);
-      if (closed()) return { aborted: signal.aborted ? 'cancelled' : 'timeout' };
-      return { status: response.status, ok: true, text };
-    } catch {
-      return { aborted: signal.aborted ? 'cancelled' : abort.signal.aborted || !hasTime() || Date.now() >= deadline ? 'timeout' : 'error' };
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', forwardAbort);
-      abort.signal.removeEventListener('abort', onAbort);
-    }
-  }
-
   const counter: QuestionRequestTokenCounterV1 = Object.freeze({
     kind: 'exact-provider',
     providerId: GEMINI_PROVIDER_ID,
@@ -271,16 +157,60 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       const pacingDeadline = limiterNow + Math.min(control.remainingMs, 2_147_483_647);
       const fetchDeadline = Date.now() + Math.min(control.remainingMs, 2_147_483_647);
       const paced = await rateLimiter.acquireCountTokens(control.signal, pacingDeadline);
-      if (!paced.ok) throw new Error(`GEMINI_COUNT_TOKENS_${paced.reasonCode.toUpperCase()}`);
-      const payload = JSON.stringify({ generateContentRequest: { model: `models/${modelId}`, ...wire } });
-      const fetched = await runBoundedFetch(countTokensEndpoint, payload, control.signal, control.hasTime, control.remainingMs, fetchDeadline);
-      if ('aborted' in fetched) throw new Error(`GEMINI_COUNT_TOKENS_${fetched.aborted.toUpperCase()}`);
+      if (!paced.ok) {
+        emitGeminiDiagnostic(options.onDiagnostic, { stage: 'pacing', modelId, code: paced.reasonCode, message: `Rate limiter stopped before :countTokens (${paced.reasonCode})` });
+        throw new Error(`GEMINI_COUNT_TOKENS_${paced.reasonCode.toUpperCase()}`);
+      }
+      const payload = JSON.stringify({
+        generateContentRequest: {
+          model: `models/${modelId}`,
+          systemInstruction: wire.systemInstruction,
+          contents: wire.contents,
+        },
+      });
+      const fetched = await runGeminiBoundedFetch({
+        fetchFn,
+        url: countTokensEndpoint,
+        apiKey,
+        bodyText: payload,
+        maxResponseBytes,
+        signal: control.signal,
+        hasTime: control.hasTime,
+        remainingMs: control.remainingMs,
+        deadlineEpochMs: fetchDeadline,
+      });
+      if ('aborted' in fetched) {
+        emitGeminiDiagnostic(options.onDiagnostic, { stage: 'countTokens', modelId, code: fetched.aborted, message: `Request aborted (${fetched.aborted}) calling :countTokens` });
+        throw new Error(`GEMINI_COUNT_TOKENS_${fetched.aborted.toUpperCase()}`);
+      }
       if (!fetched.ok) {
         if (fetched.status === 429) rateLimiter.recordRateLimitResponse();
+        const extracted = extractGeminiError(fetched.text, apiKey);
+        emitGeminiDiagnostic(options.onDiagnostic, {
+          stage: 'countTokens',
+          modelId,
+          httpStatus: fetched.status,
+          ...(extracted.apiStatus ? { apiStatus: extracted.apiStatus } : {}),
+          code: extracted.code,
+          message: extracted.message,
+        });
         throw new Error(`GEMINI_COUNT_TOKENS_HTTP_${fetched.status}`);
       }
-      const parsed: unknown = JSON.parse(fetched.text);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(fetched.text);
+      } catch {
+        emitGeminiDiagnostic(options.onDiagnostic, { stage: 'countTokens', modelId, httpStatus: fetched.status, code: 'invalid-json', message: 'Invalid JSON returned by :countTokens' });
+        throw new Error('GEMINI_COUNT_TOKENS_INVALID');
+      }
       if (!record(parsed) || !integer(parsed['totalTokens']) || parsed['totalTokens'] <= 0) {
+        emitGeminiDiagnostic(options.onDiagnostic, {
+          stage: 'countTokens',
+          modelId,
+          httpStatus: fetched.status,
+          code: 'invalid-total-tokens',
+          message: sanitizeGeminiMessage(fetched.text, apiKey) || 'Missing positive totalTokens',
+        });
         throw new Error('GEMINI_COUNT_TOKENS_INVALID');
       }
       return parsed['totalTokens'];
@@ -292,7 +222,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
     enforcesOutputTokenCap: true,
     paceBeforeDispatch: (estimatedTokens: number, signal: AbortSignal, deadlineEpochMs?: number) => rateLimiter.acquireGenerate(estimatedTokens, signal, deadlineEpochMs),
     async send(request: QuestionCompiledRequestV1, control: QuestionModelTransportControlV1): Promise<unknown> {
-      const beforeFetch = (reason: 'cancelled' | 'timeout' | 'invalid-metadata' = 'invalid-metadata') => (control.notDispatched ? control.notDispatched(reason) : unknownResponse(reason));
+      const beforeFetch = (reason: 'cancelled' | 'timeout' | 'invalid-metadata' = 'invalid-metadata') => (control.notDispatched ? control.notDispatched(reason) : unknownGeminiResponse(reason));
       let wireText: string;
       try {
         const wire = buildGeminiWireRequest(request.serialized, modelId);
@@ -325,21 +255,46 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       }
       if (control.signal.aborted) return beforeFetch('cancelled');
       if (!control.hasTime() || !Number.isFinite(control.remainingMs) || control.remainingMs <= 0) return beforeFetch('timeout');
-      const fetched = await runBoundedFetch(generateEndpoint, wireText, control.signal, control.hasTime, control.remainingMs, control.deadlineEpochMs);
-      if ('aborted' in fetched) return unknownResponse(fetched.aborted === 'error' ? 'provider-error' : fetched.aborted);
+      const fetched = await runGeminiBoundedFetch({
+        fetchFn,
+        url: generateEndpoint,
+        apiKey,
+        bodyText: wireText,
+        maxResponseBytes,
+        signal: control.signal,
+        hasTime: control.hasTime,
+        remainingMs: control.remainingMs,
+        ...(control.deadlineEpochMs !== undefined ? { deadlineEpochMs: control.deadlineEpochMs } : {}),
+      });
+      if ('aborted' in fetched) {
+        emitGeminiDiagnostic(options.onDiagnostic, { stage: 'generateContent', modelId, code: fetched.aborted, message: `Request aborted (${fetched.aborted}) calling :generateContent` });
+        return unknownGeminiResponse(fetched.aborted === 'error' ? 'provider-error' : fetched.aborted);
+      }
       if (!fetched.ok) {
         if (fetched.status === 429) rateLimiter.recordRateLimitResponse();
-        return unknownResponse('provider-error');
+        const extracted = extractGeminiError(fetched.text, apiKey);
+        emitGeminiDiagnostic(options.onDiagnostic, {
+          stage: 'generateContent',
+          modelId,
+          httpStatus: fetched.status,
+          ...(extracted.apiStatus ? { apiStatus: extracted.apiStatus } : {}),
+          code: extracted.code,
+          message: extracted.message,
+        });
+        return unknownGeminiResponse('provider-error');
       }
       try {
         const raw: unknown = JSON.parse(fetched.text);
-        const parsed = parseGeminiResponse(raw, modelId, options.returnedModelId);
+        const parsed = parseGeminiResponse(raw, modelId, options.returnedModelId, (code, message) => {
+          emitGeminiDiagnostic(options.onDiagnostic, { stage: 'response-parse', modelId, httpStatus: fetched.status, code, message: sanitizeGeminiMessage(message, apiKey) });
+        });
         if (parsed.usage.status === 'complete') {
           rateLimiter.recordActualTokens(request.inputTokens + request.maxOutputTokens, parsed.usage.inputTokens + parsed.usage.outputTokens);
         }
         return parsed;
       } catch {
-        return unknownResponse('invalid-metadata');
+        emitGeminiDiagnostic(options.onDiagnostic, { stage: 'response-parse', modelId, httpStatus: fetched.status, code: 'invalid-json', message: 'Invalid JSON returned by :generateContent' });
+        return unknownGeminiResponse('invalid-metadata');
       }
     },
   });

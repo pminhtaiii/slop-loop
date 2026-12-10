@@ -15,7 +15,14 @@ import { createControlledQuestionReranker } from '../../../src/questions/reranke
 import { createQuestionHost } from '../../../src/runtime/question-host.ts';
 import { createQuestionSourceRegistry } from '../../../src/runtime/question-source.ts';
 import { createQuestionWorkspaceSnapshotOwner } from '../../../src/runtime/question-workspace-snapshot.ts';
-import { buildGeminiWireRequest, createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID, FREE_TIER_ZERO_COST_PRICING, GEMINI_PROVIDER_ID } from '../../../src/runtime/question-provider-gemini.ts';
+import {
+  buildGeminiWireRequest,
+  createGeminiQuestionProvider,
+  DEFAULT_GEMINI_MODEL_ID,
+  FREE_TIER_ZERO_COST_PRICING,
+  GEMINI_PROVIDER_ID,
+  type GeminiProviderDiagnosticV1,
+} from '../../../src/runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
 
 const DIGEST = 'sha256:' + createHash('sha256').update('gemini-test').digest('hex');
@@ -58,11 +65,16 @@ test('Gemini provider enforces 1x :countTokens inside ledger, zero transport ret
       urls.push(String(url));
       headersSeen.push((init?.headers as Record<string, string>) ?? {});
       if (String(url).endsWith(':countTokens')) {
-        const parsed = JSON.parse(String(init?.body)) as { generateContentRequest: { model: string; generationConfig: { temperature: number } } };
-        assert.equal(parsed.generateContentRequest.model, `models/${DEFAULT_GEMINI_MODEL_ID}`);
-        assert.equal(parsed.generateContentRequest.generationConfig.temperature, 0);
+        const parsed = JSON.parse(String(init?.body)) as { generateContentRequest: Record<string, unknown> };
+        assert.equal(parsed.generateContentRequest['model'], `models/${DEFAULT_GEMINI_MODEL_ID}`);
+        assert.equal('generationConfig' in parsed.generateContentRequest, false);
+        assert.equal('systemInstruction' in parsed.generateContentRequest, true);
+        assert.equal('contents' in parsed.generateContentRequest, true);
         return Response.json({ totalTokens: 420 });
       }
+      const genBody = JSON.parse(String(init?.body)) as { generationConfig: { temperature: number; thinkingConfig: unknown } };
+      assert.equal(genBody.generationConfig.temperature, 0);
+      assert.deepEqual(genBody.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
       return Response.json({
         modelVersion: `${DEFAULT_GEMINI_MODEL_ID}-001`,
         candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(decision) }] } }],
@@ -380,4 +392,153 @@ test('createQuestionHost fails closed at tier: host if google-ai-studio provider
     await rm(root, { recursive: true, force: true });
     await rm(indexRoot, { recursive: true, force: true });
   }
+});
+
+test('Gemini provider adapts thinkingConfig by model generation, ignores thought parts, and emits redacted diagnostics', async () => {
+  const wire35 = buildGeminiWireRequest(
+    JSON.stringify({ schemaVersion: 'repository-question/1', providerId: GEMINI_PROVIDER_ID, modelId: 'gemini-3.5-flash-lite', maxOutputTokens: 256 }),
+    'gemini-3.5-flash-lite',
+  );
+  assert.deepEqual(wire35.generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+
+  const wire25 = buildGeminiWireRequest(
+    JSON.stringify({ schemaVersion: 'repository-question/1', providerId: GEMINI_PROVIDER_ID, modelId: 'gemini-2.5-flash-lite', maxOutputTokens: 256 }),
+    'gemini-2.5-flash-lite',
+  );
+  assert.deepEqual(wire25.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+
+  const secretKey = 'AIzaSyDiagnosticSecretKey99999999';
+  const diagnostics: GeminiProviderDiagnosticV1[] = [];
+  const limiter = createQuestionRateLimiter();
+
+  // 1. :countTokens HTTP 400 INVALID_ARGUMENT
+  const p400 = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: secretKey,
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    onDiagnostic: d => diagnostics.push(d),
+    fetch: async () => new Response(JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: `Invalid field near ${secretKey}` } }), { status: 400 }),
+  });
+  assert.ok(p400.ok);
+  const l1 = createQuestionBudgetLedger(largeProfile, { pricing: p400.value.pricing });
+  assert.ok(l1.ok);
+  const m1 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l1.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: p400.value.counter,
+    transport: p400.value.transport,
+  });
+  assert.ok(m1.ok);
+  const r1 = await m1.value.decide({ question: 'Explain add' }, new AbortController().signal);
+  assert.equal(r1.status, 'stopped');
+  if (r1.status === 'stopped') assert.equal(r1.reasonCode, 'owner-unavailable');
+  assert.equal(diagnostics.at(-1)?.stage, 'countTokens');
+  assert.equal(diagnostics.at(-1)?.httpStatus, 400);
+  assert.equal(diagnostics.at(-1)?.apiStatus, 'INVALID_ARGUMENT');
+  assert.equal(diagnostics.at(-1)?.message.includes(secretKey), false);
+
+  // 2. :generateContent HTTP 404 NOT_FOUND
+  const p404 = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: secretKey,
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    onDiagnostic: d => diagnostics.push(d),
+    fetch: async url => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+      return new Response(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: `Model missing for ${secretKey}` } }), { status: 404 });
+    },
+  });
+  assert.ok(p404.ok);
+  const l2 = createQuestionBudgetLedger(largeProfile, { pricing: p404.value.pricing });
+  assert.ok(l2.ok);
+  const m2 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l2.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: p404.value.counter,
+    transport: p404.value.transport,
+  });
+  assert.ok(m2.ok);
+  await m2.value.decide({ question: 'Explain add' }, new AbortController().signal);
+  assert.equal(diagnostics.at(-1)?.stage, 'generateContent');
+  assert.equal(diagnostics.at(-1)?.httpStatus, 404);
+  assert.equal(diagnostics.at(-1)?.apiStatus, 'NOT_FOUND');
+  assert.equal(diagnostics.at(-1)?.message.includes(secretKey), false);
+
+  // 3. response-parse modelVersion mismatch
+  const pParse = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: secretKey,
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    onDiagnostic: d => diagnostics.push(d),
+    fetch: async url => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+      return Response.json({ modelVersion: 'other-model-9', usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 10 }, candidates: [] });
+    },
+  });
+  assert.ok(pParse.ok);
+  const l3 = createQuestionBudgetLedger(largeProfile, { pricing: pParse.value.pricing });
+  assert.ok(l3.ok);
+  const m3 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l3.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: pParse.value.counter,
+    transport: pParse.value.transport,
+  });
+  assert.ok(m3.ok);
+  await m3.value.decide({ question: 'Explain add' }, new AbortController().signal);
+  assert.equal(diagnostics.at(-1)?.stage, 'response-parse');
+  assert.equal(diagnostics.at(-1)?.code, 'modelVersion-mismatch');
+
+  // 4. thought=true part is skipped cleanly when one JSON text part follows
+  const pThought = createGeminiQuestionProvider({
+    mode: 'host',
+    apiKey: secretKey,
+    maxResponseBytes: 65_536,
+    rateLimiter: limiter,
+    fetch: async url => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+      return Response.json({
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                { thought: true, text: 'internal reasoning' },
+                { text: JSON.stringify({ kind: 'clarify', question: 'Which module?', explanation: 'Need module.', unresolvedReferents: ['module'] }) },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 20, thoughtsTokenCount: 5, totalTokenCount: 145 },
+      });
+    },
+  });
+  assert.ok(pThought.ok);
+  const l4 = createQuestionBudgetLedger(largeProfile, { pricing: pThought.value.pricing });
+  assert.ok(l4.ok);
+  const m4 = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: l4.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: pThought.value.counter,
+    transport: pThought.value.transport,
+  });
+  assert.ok(m4.ok);
+  const r4 = await m4.value.decide({ question: 'Explain add' }, new AbortController().signal);
+  assert.equal(r4.status, 'ok');
 });

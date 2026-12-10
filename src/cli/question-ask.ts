@@ -12,7 +12,7 @@ import type { QuestionEmbeddingPort } from '../questions/embedding.ts';
 import type { QuestionInvestigationRun, QuestionInvestigationTurnUsageV1 } from '../questions/graph-types.ts';
 import type { QuestionRerankerPort } from '../questions/reranker.ts';
 import { createQuestionHost, type QuestionHostOptions } from '../runtime/question-host.ts';
-import { createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID } from '../runtime/question-provider-gemini.ts';
+import { createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID, formatGeminiDiagnosticLine, type GeminiProviderDiagnosticV1 } from '../runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter, type QuestionRateLimiter } from '../runtime/question-rate-limiter.ts';
 import { createQuestionService } from '../runtime/question-service.ts';
 import { createQuestionSourceRegistry } from '../runtime/question-source.ts';
@@ -51,6 +51,7 @@ function formatTurnResponse(
   telemetry: TelemetryCapture,
   budget: Readonly<{ consumed?: Record<string, unknown>; remainingElapsedMs?: number }> | null,
   secrets: readonly string[],
+  diagnostic?: GeminiProviderDiagnosticV1,
 ): string[] {
   const lines: string[] = [];
   if (!result) {
@@ -75,6 +76,9 @@ function formatTurnResponse(
   } else {
     lines.push(`Reason Code: ${result.reasonCode}`);
   }
+  if (result.kind !== 'answered' && diagnostic) {
+    lines.push(sanitizeCliText(formatGeminiDiagnosticLine('Provider Diagnostic:', diagnostic, secrets), secrets));
+  }
   const tu = telemetry.turnUsage;
   const usageStr = tu
     ? `calls=${tu.calls} inputTokens=${tu.inputTokens} outputTokens=${tu.outputTokens}`
@@ -89,7 +93,8 @@ function formatTurnResponse(
       const large = largeProfile.runtime;
       const remModelCalls = large.maxModelCalls - (typeof c['modelCalls'] === 'number' ? c['modelCalls'] : 0);
       const remTokens = large.maxBillableTokensTask - (typeof c['billableTokens'] === 'number' ? c['billableTokens'] : 0);
-      lines.push(`Remaining Budget: modelCalls=${remModelCalls} billableTokens=${remTokens} elapsedMs=${budget.remainingElapsedMs ?? '?'}`);
+      const remElapsed = typeof budget.remainingElapsedMs === 'number' ? budget.remainingElapsedMs : large.maxElapsedMsTask - (typeof c['elapsedMs'] === 'number' ? c['elapsedMs'] : 0);
+      lines.push(`Remaining Budget: modelCalls=${remModelCalls} billableTokens=${remTokens} elapsedMs=${remElapsed}`);
     }
   }
   return lines;
@@ -155,6 +160,7 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
         ...(deps.sleep ? { sleep: deps.sleep } : {}),
       });
 
+    let lastDiagnostic: GeminiProviderDiagnosticV1 | undefined;
     const hostTier = artifacts ? ('host' as const) : ('controlled' as const);
     const provider = createGeminiQuestionProvider({
       mode: hostTier,
@@ -163,6 +169,9 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
       maxResponseBytes: 65_536,
       rateLimiter,
       fetch: deps.fetch ?? globalThis.fetch,
+      onDiagnostic: diag => {
+        lastDiagnostic = diag;
+      },
     });
     if (!provider.ok) {
       err(`question-ask failed: ${provider.reasonCode}`);
@@ -265,6 +274,7 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
     };
 
     const runTurn = async (questionText: string): Promise<boolean> => {
+      lastDiagnostic = undefined;
       lastTelemetry.latencyMs = 0;
       lastTelemetry.rateLimitWaitMs = 0;
       lastTelemetry.turnUsage = undefined;
@@ -300,7 +310,7 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
       }
       const taskVal = tRes.value as { readonly result: QuestionResultV1 | null };
       pendingClarificationId = taskVal.result?.kind === 'awaiting-clarification' ? taskVal.result.clarification.clarificationId : undefined;
-      for (const line of formatTurnResponse(taskVal.result, lastTelemetry, s?.budget ?? null, secrets)) out(line);
+      for (const line of formatTurnResponse(taskVal.result, lastTelemetry, s?.budget ?? null, secrets, lastDiagnostic)) out(line);
       return true;
     };
 

@@ -23,7 +23,7 @@ import type { QuestionEmbeddingPort } from '../questions/embedding.ts';
 import type { QuestionRerankerPort } from '../questions/reranker.ts';
 import type { QuestionSessionRunRequest } from '../questions/session-types.ts';
 import { createQuestionHost } from '../runtime/question-host.ts';
-import { createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID } from '../runtime/question-provider-gemini.ts';
+import { createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID, formatGeminiDiagnosticLine, thinkingConfigForGeminiModel } from '../runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter, type QuestionRateLimiter } from '../runtime/question-rate-limiter.ts';
 import { createQuestionSourceRegistry } from '../runtime/question-source.ts';
 import { createQuestionWorkspaceSnapshotOwner } from '../runtime/question-workspace-snapshot.ts';
@@ -185,6 +185,9 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     maxResponseBytes: 65_536,
     rateLimiter,
     fetch: deps.fetch ?? globalThis.fetch,
+    onDiagnostic: diag => {
+      err(formatGeminiDiagnosticLine('provider diagnostic:', diag, secrets));
+    },
   });
   if (!provider.ok) {
     err(`run failed: ${provider.reasonCode}`);
@@ -237,7 +240,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     configDigest,
     modelDigest: questionEvaluationDigest(modelId),
     modelId,
-    samplingDigest: questionEvaluationDigest({ temperature: 0, thinkingBudget: 0 }),
+    samplingDigest: questionEvaluationDigest({ temperature: 0, thinkingConfig: thinkingConfigForGeminiModel(modelId) }),
     pricingDigest: questionEvaluationDigest(provider.value.pricing),
     seed: 0,
   };
