@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Poison route reachability through the actual stage and graph; all effects use controlled doubles. */
 import assert from 'node:assert/strict';

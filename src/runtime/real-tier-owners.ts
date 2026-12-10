@@ -260,10 +260,14 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
     recoveryGate,
     productionJournal: isProductionJournal(statePort),
     taskOwners,
-    workspaceRecoveryReader: (binding, owner, policy, seedAuthority) => createWorkspaceRecoveryReader(store, binding, {
-      owner, approvalStorageDir: join(stateRoot, 'approvals'), operator,
-      profile: realTierApprovalProfile(options.approvalProfileVersion, policy), seedAuthority,
-    }),
+    workspaceRecoveryReader: (binding, owner, policy, seedAuthority) =>
+      createWorkspaceRecoveryReader(store, binding, {
+        owner,
+        approvalStorageDir: join(stateRoot, 'approvals'),
+        operator,
+        profile: realTierApprovalProfile(options.approvalProfileVersion, policy),
+        seedAuthority,
+      }),
     claimTask: taskId => (claimed ??= taskId) === taskId,
   };
 }

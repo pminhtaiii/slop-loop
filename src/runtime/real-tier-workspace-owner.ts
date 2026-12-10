@@ -195,16 +195,34 @@ interface InitialInstallation {
 const restoredOwners = new WeakMap<RealTierAssembly, Map<string, InitialInstallation & { executor: WorkspaceOwner['executor'] }>>();
 
 /** Installs only an active genuine eligible successor; immutable origin and legacy chains remain untouched. */
-export async function installRestoredRealTierWorkspaceAuthority(assembly: RealTierAssembly, ids: SeededTaskIds, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, lifecycle: DockerOwnedLifecycle): Promise<void> {
+export async function installRestoredRealTierWorkspaceAuthority(
+  assembly: RealTierAssembly,
+  ids: SeededTaskIds,
+  binding: WorkspaceAuthorityBinding,
+  recipient: WorkspaceRecipientHandle,
+  lifecycle: DockerOwnedLifecycle,
+): Promise<void> {
   const identity = await inspectWorkspaceEffectRecipient(recipient, assembly.owners.store, binding);
-  if (identity.status !== 'observed' || identity.identity.origin !== 'eligible-successor' || identity.identity.mode !== 'active' || !isDockerOwnedLifecycle(lifecycle) || lifecycle.taskId !== ids.taskId || lifecycle.workspaceId !== ids.workspaceId) return refuse();
+  if (
+    identity.status !== 'observed' ||
+    identity.identity.origin !== 'eligible-successor' ||
+    identity.identity.mode !== 'active' ||
+    !isDockerOwnedLifecycle(lifecycle) ||
+    lifecycle.taskId !== ids.taskId ||
+    lifecycle.workspaceId !== ids.workspaceId
+  )
+    return refuse();
   assembly.controller.installWorkspaceLifecycle(lifecycle);
   await assembly.workspaceManager.within(ids.workspaceId, 'workspace-attach-owner', undefined, async operation => {
     assembly.executor.setFencingGeneration(recipient.generation);
     assembly.workspaceManager.setFencingGeneration(ids.workspaceId, recipient.generation, operation);
   });
   const tasks = restoredOwners.get(assembly) ?? new Map();
-  tasks.set(ids.taskId, { binding: structuredClone(binding), recipient, executor: { adapter: assembly.executor.getAdapterIdentity(), incarnation: assembly.executor.getProcessIncarnation(), generation: recipient.generation, pid: process.pid } });
+  tasks.set(ids.taskId, {
+    binding: structuredClone(binding),
+    recipient,
+    executor: { adapter: assembly.executor.getAdapterIdentity(), incarnation: assembly.executor.getProcessIncarnation(), generation: recipient.generation, pid: process.pid },
+  });
   restoredOwners.set(assembly, tasks);
 }
 
@@ -215,37 +233,47 @@ const authorities = new WeakMap<RealTierAssembly, Map<string, { ids: string; lif
 export async function realTierWorkspaceBinding(assembly: RealTierAssembly, ids: SeededTaskIds, pinned: NonNullable<ReturnType<typeof pinnedHostOf>>): Promise<WorkspaceAuthorityBinding> {
   const store = assembly.owners.store;
   return withWorkingCopyRecord(store, ids.taskId, async record => {
-      if (!record || computeCanonicalSha256(record.ids) !== computeCanonicalSha256(ids)) return refuse();
-      const task = record.task;
-      const bound: WorkspaceAuthorityBinding = {
-        ...ids,
-        repositoryId: task.repositoryId,
-        w1: computeCanonicalSha256(record),
-        criteria: computeCanonicalSha256(task.acceptanceCriteria),
-        check: computeCheckSetDigest(task.requiredChecks),
-        config: computeCanonicalSha256({ configId: task.configId, configVersion: task.configVersion }),
-        limits: computeCanonicalSha256({ execution: task.limits, budget: task.budgetLimits }),
-        profile: computeCanonicalSha256(assembly.profile),
-        workingRoot: record.copy.path,
-        image: computeCanonicalSha256(assembly.profile.image),
-        platform: assembly.profile.image.platform,
-        daemon: { endpoint: pinned.endpoint, identity: pinned.daemonIdentity },
-        resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
-      };
-      return bound;
-    });
-
+    if (!record || computeCanonicalSha256(record.ids) !== computeCanonicalSha256(ids)) return refuse();
+    const task = record.task;
+    const bound: WorkspaceAuthorityBinding = {
+      ...ids,
+      repositoryId: task.repositoryId,
+      w1: computeCanonicalSha256(record),
+      criteria: computeCanonicalSha256(task.acceptanceCriteria),
+      check: computeCheckSetDigest(task.requiredChecks),
+      config: computeCanonicalSha256({ configId: task.configId, configVersion: task.configVersion }),
+      limits: computeCanonicalSha256({ execution: task.limits, budget: task.budgetLimits }),
+      profile: computeCanonicalSha256(assembly.profile),
+      workingRoot: record.copy.path,
+      image: computeCanonicalSha256(assembly.profile.image),
+      platform: assembly.profile.image.platform,
+      daemon: { endpoint: pinned.endpoint, identity: pinned.daemonIdentity },
+      resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+    };
+    return bound;
+  });
 }
 
 /** Read the original actor only after independently checking every immutable runtime expectation. */
 export async function originalRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<WorkspaceOwner> {
   return withWorkingCopyRecord(assembly.owners.store, ids.taskId, async record => {
-    if (!record || computeCanonicalSha256(record.ids) !== computeCanonicalSha256(ids) || record.binding['revision'] !== assembly.revision || computeCanonicalSha256(record.binding['profile']) !== computeCanonicalSha256(assembly.metadata)) return refuse();
+    if (
+      !record ||
+      computeCanonicalSha256(record.ids) !== computeCanonicalSha256(ids) ||
+      record.binding['revision'] !== assembly.revision ||
+      computeCanonicalSha256(record.binding['profile']) !== computeCanonicalSha256(assembly.metadata)
+    )
+      return refuse();
     const expected: WorkspaceOwner = {
-      schemaVersion: 1, store: workingCopyRoot(assembly.owners.store.baseDir), ids,
-      repositoryId: record.task.repositoryId, preparation: computeCanonicalSha256(record),
-      profile: computeCanonicalSha256(assembly.profile), hostRevision: assembly.revision,
-      image: assembly.profile.image, volumes: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+      schemaVersion: 1,
+      store: workingCopyRoot(assembly.owners.store.baseDir),
+      ids,
+      repositoryId: record.task.repositoryId,
+      preparation: computeCanonicalSha256(record),
+      profile: computeCanonicalSha256(assembly.profile),
+      hostRevision: assembly.revision,
+      image: assembly.profile.image,
+      volumes: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
       executor: { adapter: assembly.executor.getAdapterIdentity(), incarnation: assembly.executor.getProcessIncarnation(), generation: 1, pid: process.pid },
     };
     const owner = initialOwner(readOwnerContent(join(assembly.owners.store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json')), expected) ?? refuse();

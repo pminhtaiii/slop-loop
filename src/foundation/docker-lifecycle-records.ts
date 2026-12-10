@@ -36,7 +36,10 @@ export function validLifecycleJournal(v: unknown): v is LifecycleJournal {
   if (!object(v) || !keys(v, ['volumes', 'containers', 'anchor']) || !object(v['volumes']) || !object(v['containers'])) return false;
   if (!Object.entries(v['volumes']).every(([n, e]) => name(n) && volume(e)) || !Object.entries(v['containers']).every(([n, e]) => name(n) && container(e))) return false;
   const entries = Object.values(v['containers']);
-  const ids = entries.filter(container).map(c => c.id).filter(id => id !== null);
+  const ids = entries
+    .filter(container)
+    .map(c => c.id)
+    .filter(id => id !== null);
   if (new Set(ids).size !== ids.length || Object.keys(v['volumes']).length > 100000 || entries.length > 100000) return false;
   const anchor = v['anchor'];
   if (anchor === null) return !Object.values(v['containers']).some(c => object(c) && c['kind'] === 'anchor' && c['state'] === 'created');
@@ -70,7 +73,13 @@ export function openLifecycleJournal(raw: string, bound: string, tier: string, r
   )
     return null;
   const content = stored['content'];
-  if (resources && Object.entries(content.volumes).some(([name, entry]) => entry.role === 'repo' ? name !== resources.repo : entry.role === 'scratch' ? name !== resources.scratch : !name.startsWith(`view-${resources.workspaceId}-`))) return null;
+  if (
+    resources &&
+    Object.entries(content.volumes).some(([name, entry]) =>
+      entry.role === 'repo' ? name !== resources.repo : entry.role === 'scratch' ? name !== resources.scratch : !name.startsWith(`view-${resources.workspaceId}-`),
+    )
+  )
+    return null;
   return stored['checksum'] === computeCanonicalSha256({ binding: bound, content }) ? content : null;
 }
 export function lifecycleSettled(journal: LifecycleJournal, volumes: Readonly<{ repo: string; scratch: string }>): boolean {

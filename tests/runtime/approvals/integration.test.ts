@@ -83,7 +83,7 @@ async function domain() {
       actionDigest: digest,
       presentationDigest: digest,
       createdAt: '2026-12-01T00:00:00.000Z',
-      submissionKey: 'submission-uc05-gate',
+      submissionKey: 'gate',
       binding: {
         decisionId: 'decision-uc05-gate',
         actionKind: 'action',
@@ -320,7 +320,7 @@ test('an identical durable resolution retry preserves a later task-wide pending 
   const response = resolution(d);
   assert.equal(d.approvals.resolvePending(response).safe.outcome, 'ok');
   const nextId = 'decision-uc05-later';
-  const request = { ...d.request, decisionId: nextId, submissionKey: 'submission-uc05-later', binding: { ...d.request.binding, decisionId: nextId } };
+  const request = { ...d.request, decisionId: nextId, submissionKey: 'later', binding: { ...d.request.binding, decisionId: nextId } };
   const event = { ...d.event, eventId: 'event-uc05-later', decisionId: nextId };
   assert.equal(d.approvals.createPendingAndPause({ request, event }).safe.outcome, 'pending');
   const head = snapshot(d.port, d.task.taskId);
@@ -508,7 +508,7 @@ test('stale pending replacement keeps one continuous owned pause and refuses the
   t.after(() => rmSync(d.root, { recursive: true, force: true }));
   assert.equal(d.approvals.createPendingAndPause({ request: d.request, event: d.event }).safe.outcome, 'pending');
   const oldHead = snapshot(d.port, d.task.taskId);
-  const replacement = { ...d.request, decisionId: 'decision-replaced-uc05-gate', submissionKey: 'replacement-uc05-gate', binding: { ...d.request.binding, decisionId: 'decision-replaced-uc05-gate' } };
+  const replacement = { ...d.request, decisionId: 'decision-replaced-uc05-gate', submissionKey: 'replacement', binding: { ...d.request.binding, decisionId: 'decision-replaced-uc05-gate' } };
   const event = { ...d.event, eventId: 'replacement-event-uc05-gate', decisionId: replacement.decisionId };
   assert.equal(d.approvals.replaceStalePending({ expectedControlVersion: 2, replacement, events: [event] }).safe.outcome, 'pending');
   const replacedHead = snapshot(d.port, d.task.taskId);

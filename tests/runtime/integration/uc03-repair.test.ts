@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled T029 gate: no network, real Docker, credentials or real campaign. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';

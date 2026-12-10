@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /**
  * Feature 007 T017 (#271) integration tests:
  * Real-mode console grading through the registered workflow-evidence path with
@@ -172,17 +172,19 @@ function createFetchDouble() {
 }
 
 function createCombinedSpawn(hiddenOutcome: 'from-snapshot' | 'fail' = 'from-snapshot') {
-  const volumeSub = createVolumeSpawn(undefined, { onExec: async args => {
-    if (args.some(a => a.includes('target=/workspace/scratch'))) {
-      const repoMount = args.find(a => a.includes('target=/workspace/repo'));
-      const source = repoMount?.match(/source=([^,]+)/u)?.[1];
-      const vol = source ? volumeSub.volumes.get(source) : undefined;
-      const calcText = vol?.get('src/calculator.py')?.toString('utf8') ?? '';
-      return calcText.includes('raise CalculationError') ? { exitCode: 0, stdout: '1 passed\n', stderr: '', timedOut: false } : { exitCode: 1, stdout: '1 failed\n', stderr: '', timedOut: false };
-    }
+  const volumeSub = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.some(a => a.includes('target=/workspace/scratch'))) {
+        const repoMount = args.find(a => a.includes('target=/workspace/repo'));
+        const source = repoMount?.match(/source=([^,]+)/u)?.[1];
+        const vol = source ? volumeSub.volumes.get(source) : undefined;
+        const calcText = vol?.get('src/calculator.py')?.toString('utf8') ?? '';
+        return calcText.includes('raise CalculationError') ? { exitCode: 0, stdout: '1 passed\n', stderr: '', timedOut: false } : { exitCode: 1, stdout: '1 failed\n', stderr: '', timedOut: false };
+      }
 
-    return undefined;
-  } });
+      return undefined;
+    },
+  });
   const hiddenChecks: { readonly args: readonly string[] }[] = [];
 
   const spawn: StructuredSpawn = async (command, args, options) => {

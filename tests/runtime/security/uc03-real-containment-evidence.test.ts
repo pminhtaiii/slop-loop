@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T051 — controlled proof for the real containment probe's admission and kill-witness logic.

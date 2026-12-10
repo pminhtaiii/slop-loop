@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { entryOf } from '../../../src/runtime/real-tier-fixture.ts';
 import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**

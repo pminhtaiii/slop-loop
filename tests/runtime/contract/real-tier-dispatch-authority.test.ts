@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /** Bound production coder/reviewer dispatch: current control permits one fetch; a late pause permits none. Controlled ports only. */
 import assert from 'node:assert/strict';

@@ -303,4 +303,3 @@ export interface LifecycleScopeState {
 }
 
 export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;
-

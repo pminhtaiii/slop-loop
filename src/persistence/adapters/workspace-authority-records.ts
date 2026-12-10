@@ -305,4 +305,3 @@ export async function load(store: DurableStore, binding: Binding, storage: State
   const tail: Tail = terminal ? { kind: 'operation-terminal', record: terminal } : next ? { kind: 'transition', record: next } : none;
   return { bound, image: origin.image, head, read, put, transition, tail };
 }
-

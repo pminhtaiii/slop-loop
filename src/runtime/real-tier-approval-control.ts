@@ -112,7 +112,10 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
         activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
         (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId));
 
-      const byAttempt = new Map<string, InFlightCancellationRecord>();
+      // A later coverage check cannot erase an already confirmed local cancellation.
+      const byAttempt = new Map<string, InFlightCancellationRecord>(
+        (recordsByTask.get(taskId) ?? []).filter(record => record.state === 'cancelled').map(record => [record.attemptId ?? record.operationId ?? record.claimId, record]),
+      );
       const pushRecord = (record: InFlightCancellationRecord): boolean => {
         const operationId = record.attemptId ?? record.operationId;
         if (!operationId || !ACTIVITY_ID_RE.test(operationId) || !ACTIVITY_ID_RE.test(record.claimId)) return false;

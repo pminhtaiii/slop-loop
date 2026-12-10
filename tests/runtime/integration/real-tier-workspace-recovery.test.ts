@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { declareControlledWorkspaceSpawn } from '../../../src/foundation/docker-workspace-host.ts';
 /** Real owner-process death and durable succession; Docker execution is a controlled substrate. */
 import assert from 'node:assert/strict';
@@ -465,18 +465,32 @@ if (!process.argv.includes('--recovery-child'))
   });
 
 function launchRuntimeChild(h: Awaited<ReturnType<typeof setup>>, children: ChildProcess[], mode: string) {
-      const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
-      const child = fork(fileURLToPath(new URL('../support/uc03/workspace-recovery-child' + extension, import.meta.url)), [mode, h.root, JSON.stringify(h.env), JSON.stringify(h.options)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
-      children.push(child);
-      const observation = new Promise<Record<string, unknown>>((resolve, reject) => {
-        let stderr = '';
-        child.stderr?.on('data', chunk => { stderr += String(chunk); });
-        const timer = setTimeout(() => reject(new Error('attachment IPC deadline: ' + stderr)), 12000);
-        child.once('exit', () => { clearTimeout(timer); reject(new Error('attachment child exited: ' + stderr)); });
-        child.once('message', message => { clearTimeout(timer); resolve(message as Record<string, unknown>); });
-        child.once('error', error => { clearTimeout(timer); reject(error); });
-      });
-      return { child, observation };
+  const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+  const child = fork(fileURLToPath(new URL('../support/uc03/workspace-recovery-child' + extension, import.meta.url)), [mode, h.root, JSON.stringify(h.env), JSON.stringify(h.options)], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    windowsHide: true,
+  });
+  children.push(child);
+  const observation = new Promise<Record<string, unknown>>((resolve, reject) => {
+    let stderr = '';
+    child.stderr?.on('data', chunk => {
+      stderr += String(chunk);
+    });
+    const timer = setTimeout(() => reject(new Error('attachment IPC deadline: ' + stderr)), 12000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      reject(new Error('attachment child exited: ' + stderr));
+    });
+    child.once('message', message => {
+      clearTimeout(timer);
+      resolve(message as Record<string, unknown>);
+    });
+    child.once('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+  return { child, observation };
 }
 
 if (!process.argv.includes('--recovery-child')) {
@@ -529,7 +543,16 @@ if (!process.argv.includes('--recovery-child')) {
       const h = await setup();
       const children: ChildProcess[] = [];
       try {
-        const initialMode = challenge === 'pending-operation' ? 'pending' : challenge === 'provider-pending' ? 'initial-provider-pending' : challenge === 'approval-pending' ? 'initial-approval-pending' : challenge.startsWith('terminal-') ? 'initial-terminal' : 'initial-attach';
+        const initialMode =
+          challenge === 'pending-operation'
+            ? 'pending'
+            : challenge === 'provider-pending'
+              ? 'initial-provider-pending'
+              : challenge === 'approval-pending'
+                ? 'initial-approval-pending'
+                : challenge.startsWith('terminal-')
+                  ? 'initial-terminal'
+                  : 'initial-attach';
         const first = launchRuntimeChild(h, children, initialMode);
         const ready = await first.observation;
         const ids = idsOf(ready);
@@ -582,5 +605,4 @@ if (!process.argv.includes('--recovery-child')) {
       }
     });
   }
-
 }

@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 /** The real campaign composition with transport/Docker doubles; no provider or network is used. */
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /**
  * Regression tests for real-tier campaign durable case state isolation (Feature 007 T054, #246).
  *

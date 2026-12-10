@@ -14,16 +14,28 @@ import { pinnedHostOf, declareControlledWorkspaceSpawn } from '../../../../src/f
 import { freezeWorkspaceAuthority, issueWorkspaceSuccessor } from '../../../../src/persistence/adapters/workspace-operation-authority.ts';
 import { computeCanonicalSha256, validateAdmissionV02 } from '../../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02 } from '../../../../src/persistence/adapters/state-port-v02.ts';
-import { createTestProviderRequest, createTestProviderAdmissionContextV02, createTestProviderAdmissionTrustedContextV02, createTestProviderOutcomeReceiptV02, createTestExecutorIdentityV02 } from './state-fixtures.ts';
+import {
+  createTestProviderRequest,
+  createTestProviderAdmissionContextV02,
+  createTestProviderAdmissionTrustedContextV02,
+  createTestProviderOutcomeReceiptV02,
+  createTestExecutorIdentityV02,
+} from './state-fixtures.ts';
 import { realTierApprovalProfile } from '../../../../src/runtime/real-tier-owners.ts';
 
 const [mode, root, envText, optionsText] = process.argv.slice(2);
 assert.ok(root && envText && optionsText);
 const docker = createVolumeSpawn(join(root, 'controlled-substrate.json'));
-const spawn = mode === 'attach-host-drift' ? declareControlledWorkspaceSpawn(async (command, args, limits) => {
-  const result = await docker.spawn(command, args, limits);
-  return args.includes('info') ? { ...result, stdout: 'changed-daemon-identity\n' } : result;
-}, { endpoint: 'unix:///run/uc03-controlled-runtime.sock', daemonIdentity: 'controlled-runtime-daemon-01', namespace: 'uc03runtime' }) : docker.spawn;
+const spawn =
+  mode === 'attach-host-drift'
+    ? declareControlledWorkspaceSpawn(
+        async (command, args, limits) => {
+          const result = await docker.spawn(command, args, limits);
+          return args.includes('info') ? { ...result, stdout: 'changed-daemon-identity\n' } : result;
+        },
+        { endpoint: 'unix:///run/uc03-controlled-runtime.sock', daemonIdentity: 'controlled-runtime-daemon-01', namespace: 'uc03runtime' },
+      )
+    : docker.spawn;
 const assembly = resolveRealTierAssembly({
   env: JSON.parse(envText) as RealTierEnvironment,
   stateRoot: join(root, 'state'),
@@ -42,7 +54,17 @@ if (mode === 'initial' || mode === 'pending' || mode === 'initial-attach' || mod
   assert.equal(bound.status, 'task-bound');
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
   if (mode?.startsWith('initial-')) {
-    const approvals = new DurableApprovalStore({ storageDir: join(root, 'state', 'approvals'), durableStore: assembly.owners.store, provenance: 'real', profile: realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, { policyId: bound.task.configId, policyVersion: bound.task.configVersion, configId: bound.task.configId, configVersion: bound.task.configVersion }) });
+    const approvals = new DurableApprovalStore({
+      storageDir: join(root, 'state', 'approvals'),
+      durableStore: assembly.owners.store,
+      provenance: 'real',
+      profile: realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, {
+        policyId: bound.task.configId,
+        policyVersion: bound.task.configVersion,
+        configId: bound.task.configId,
+        configVersion: bound.task.configVersion,
+      }),
+    });
     assert.equal(approvals.loadTaskControl(bound.ids.taskId).safe.outcome, 'ok');
     const port = new DurableStatePortV02({ store: assembly.owners.store, taskId: bound.ids.taskId });
     const seed = await port.loadTask(bound.ids.taskId);
@@ -52,13 +74,26 @@ if (mode === 'initial' || mode === 'pending' || mode === 'initial-attach' || mod
     assert.ok(control?.activeAuthorityRef);
     const authority = control.activeAuthorityRef;
     const context = createTestProviderAdmissionContextV02({
-      taskId: bound.ids.taskId, runId: bound.ids.runId, runnableNode: 'Investigate',
-      planApplicability: 'pre-plan-diagnostic', planBindingDigest: undefined, planDecisionRef: undefined,
-      diagnosticPurpose: 'bug-investigation', taskCriteriaDigest: computeCanonicalSha256(current.acceptanceCriteria),
-      expectedTaskStateVersion: current.stateVersion, expectedControlVersion: control.controlVersion, expectedEpoch: control.epoch,
+      taskId: bound.ids.taskId,
+      runId: bound.ids.runId,
+      runnableNode: 'Investigate',
+      planApplicability: 'pre-plan-diagnostic',
+      planBindingDigest: undefined,
+      planDecisionRef: undefined,
+      diagnosticPurpose: 'bug-investigation',
+      taskCriteriaDigest: computeCanonicalSha256(current.acceptanceCriteria),
+      expectedTaskStateVersion: current.stateVersion,
+      expectedControlVersion: control.controlVersion,
+      expectedEpoch: control.epoch,
       providerRequest: createTestProviderRequest({ taskId: bound.ids.taskId, runId: bound.ids.runId, configId: authority.configId, pricingPolicyId: authority.policyId }),
     });
-    const identity = { ...context.providerIdentity, configVersion: authority.configVersion, pricingPolicyVersion: authority.policyVersion, issuerKeyRef: authority.issuerKeyRef, decisionAuthorityGeneration: authority.decisionAuthorityGeneration };
+    const identity = {
+      ...context.providerIdentity,
+      configVersion: authority.configVersion,
+      pricingPolicyVersion: authority.policyVersion,
+      issuerKeyRef: authority.issuerKeyRef,
+      decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
+    };
     const receipt = { ...context.providerAdmissionReceipt, configVersion: identity.configVersion, decisionAuthorityGeneration: identity.decisionAuthorityGeneration };
     const admitted = { ...context, providerIdentity: identity, providerAdmissionReceipt: { ...receipt, receiptDigest: computeCanonicalSha256({ ...receipt, receiptDigest: undefined }) } };
     const valid = validateAdmissionV02(admitted, createTestProviderAdmissionTrustedContextV02(admitted));
@@ -75,12 +110,23 @@ if (mode === 'initial' || mode === 'pending' || mode === 'initial-attach' || mod
     if (mode === 'initial-approval-pending') assert.equal(await port.setTaskControl(bound.ids.taskId, 'paused', 'pending-approval-control'), true);
     if (mode === 'initial-terminal') {
       const write = StatePortStore.prototype.writeJson;
-      StatePortStore.prototype.writeJson = async function(path, value) {
-        if (basename(path) === 'workspace-authority.json' && value && typeof value === 'object' && 'content' in value && value.content && typeof value.content === 'object' && 'pending' in value.content && value.content.pending === null) {
+      StatePortStore.prototype.writeJson = async function (path, value) {
+        if (
+          basename(path) === 'workspace-authority.json' &&
+          value &&
+          typeof value === 'object' &&
+          'content' in value &&
+          value.content &&
+          typeof value.content === 'object' &&
+          'pending' in value.content &&
+          value.content.pending === null
+        ) {
           process.channel?.ref();
           setInterval(() => undefined, 1000);
           process.send?.({ status: 'barrier', pid: process.pid, ids: bound.ids, repositoryRoot: bound.repositoryRoot });
-          await new Promise(() => { /* Deliberate killed-process barrier; no terminal acknowledgement. */ });
+          await new Promise(() => {
+            /* Deliberate killed-process barrier; no terminal acknowledgement. */
+          });
         }
         return write.call(this, path, value);
       };
@@ -137,14 +183,14 @@ if (mode === 'initial' || mode === 'pending' || mode === 'initial-attach' || mod
     assert.ok(!docker.calls.some(call => call.options.stdin !== undefined));
     process.send?.({ status: 'held', pid: process.pid, ids: restoredIds, calls });
   } else {
-  assert.equal(binding.status, 'task-bound', binding.status === 'unavailable' ? binding.reasonCode : binding.status);
-  if (binding.status !== 'task-bound') throw new Error('attachment unavailable');
-  const read = await binding.ports.repositoryPort.readFile('calc.py');
-  assert.equal(read.boundedExcerpt, 'value = 1\n');
-  assert.ok(!docker.calls.some(call => call.args[0] === 'volume' && call.args[1] === 'create'));
-  assert.ok(!docker.calls.some(call => call.options.stdin !== undefined));
-  assert.equal((await bindRealTierTask(assembly, options)).status, 'task-bound');
-  process.send?.({ status: 'attached', pid: process.pid, ids: binding.ids, repositoryRoot: binding.repositoryRoot, generation: assembly.executor.getFencingGeneration() });
+    assert.equal(binding.status, 'task-bound', binding.status === 'unavailable' ? binding.reasonCode : binding.status);
+    if (binding.status !== 'task-bound') throw new Error('attachment unavailable');
+    const read = await binding.ports.repositoryPort.readFile('calc.py');
+    assert.equal(read.boundedExcerpt, 'value = 1\n');
+    assert.ok(!docker.calls.some(call => call.args[0] === 'volume' && call.args[1] === 'create'));
+    assert.ok(!docker.calls.some(call => call.options.stdin !== undefined));
+    assert.equal((await bindRealTierTask(assembly, options)).status, 'task-bound');
+    process.send?.({ status: 'attached', pid: process.pid, ids: binding.ids, repositoryRoot: binding.repositoryRoot, generation: assembly.executor.getFencingGeneration() });
   }
 } else {
   const restored = await restoreRealTierTask(assembly, options);

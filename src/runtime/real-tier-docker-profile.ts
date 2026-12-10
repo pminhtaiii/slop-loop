@@ -25,4 +25,3 @@ export function dockerProfileOf(profile: RealTierProfile): DockerProfile | RealT
   const validated = validateDockerProfile(candidate);
   return validated.ok ? validated.value : Object.freeze({ status: 'unavailable', reasonCode: 'profile-image-invalid', path: '$.image' });
 }
-

@@ -1,4 +1,4 @@
-import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T059 campaign gate: the T028 runner, its conformance receipt, the evidence checker and the three

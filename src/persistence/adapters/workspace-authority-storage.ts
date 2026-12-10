@@ -26,4 +26,3 @@ export async function locked<R>(store: DurableStore, binding: Binding, step: (ct
     throw error;
   }
 }
-
