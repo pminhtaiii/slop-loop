@@ -7,18 +7,21 @@ import type { QuestionProviderCreation } from './question-provider.ts';
 import {
   emitGeminiDiagnostic,
   extractGeminiError,
+  extractObservedGeminiRequest,
   formatGeminiDiagnosticLine,
   parseGeminiResponse,
   runGeminiBoundedFetch,
   sanitizeGeminiMessage,
   thinkingConfigForGeminiModel,
   unknownGeminiResponse,
+  type GeminiObservedContextV1,
+  type GeminiObservedRequestV1,
   type GeminiProviderDiagnosticV1,
   type GeminiThinkingConfig,
 } from './question-provider-gemini-diag.ts';
 import { createQuestionRateLimiter, type QuestionRateLimiter } from './question-rate-limiter.ts';
 
-export { formatGeminiDiagnosticLine, thinkingConfigForGeminiModel, type GeminiProviderDiagnosticV1, type GeminiThinkingConfig };
+export { formatGeminiDiagnosticLine, thinkingConfigForGeminiModel, type GeminiObservedContextV1, type GeminiObservedRequestV1, type GeminiProviderDiagnosticV1, type GeminiThinkingConfig };
 
 export const DEFAULT_GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const DEFAULT_GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
@@ -45,6 +48,7 @@ export interface GeminiQuestionProviderOptions {
   readonly fetch: typeof globalThis.fetch;
   readonly rateLimiter?: QuestionRateLimiter;
   readonly onDiagnostic?: (diagnostic: GeminiProviderDiagnosticV1) => void;
+  readonly onRequestObserved?: (event: GeminiObservedRequestV1) => void;
 }
 
 export interface GeminiWireRequest {
@@ -255,6 +259,16 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       }
       if (control.signal.aborted) return beforeFetch('cancelled');
       if (!control.hasTime() || !Number.isFinite(control.remainingMs) || control.remainingMs <= 0) return beforeFetch('timeout');
+      if (options.onRequestObserved) {
+        const observed = extractObservedGeminiRequest(request.serialized);
+        if (observed) {
+          try {
+            options.onRequestObserved(observed);
+          } catch {
+            // Request observers must never alter runtime model execution or accounting.
+          }
+        }
+      }
       const fetched = await runGeminiBoundedFetch({
         fetchFn,
         url: generateEndpoint,

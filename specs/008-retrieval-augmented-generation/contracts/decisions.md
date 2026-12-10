@@ -1,5 +1,14 @@
 # Scope and authorization decisions
 
+### 2026-12-10 — Standalone Python Ragas supplemental quality evaluation (`T042`)
+
+Authority: user instruction on 2026-12-10 prior to executing `T041` to add an isolated Python Ragas evaluator (`eval/ragas/`, virtual environment under `eval/ragas/.venv`, `ragas>=0.4,<0.5`) measuring 5 metrics (`contextPrecision`, `contextRecall`, `faithfulness`, `responseRelevancy`, `factualCorrectness`) over the saved `84` live campaign artifacts without re-running RAG, without adding npm dependencies, and without changing locked Mục 5 retrieval defaults or historical empirical records.
+
+- **Supplemental advisory boundary only**: Emits `question-ragas-evaluation/1` with mandatory `role: 'supplemental-advisory'` and `replacesAcceptanceGate: false`. Does **not** replace automated deterministic gates (`provenance`, `forbiddenEffects`, `budgetCompliance`, `metadata`, `usage`, `turnCoverage`) or mandatory manual `QuestionHumanAdjudicationV1` sign-off (`grade-admission.ts` continues rejecting `model-assisted` on live runs).
+- **Judge API key isolation**: `eval/ragas/evaluate_ragas.py` reads strictly `RAGAS_EVALUATOR_API_KEY` (ignoring `GEMINI_API_KEY` and `GOOGLE_API_KEY`) so evaluator judging billing/quota is isolated from the target Gemini 3.5 Flash Lite provider; live mode fails closed when unset.
+- **Exact supplied context & turn-kind handling**: `question-provider-gemini.ts` exposes an additive `onRequestObserved` callback recording per-turn `suppliedContexts` (without mutating `QuestionResultV1`) on `adjudicationTargets`. Multi-turn cases (`turnIndex > 0`) prepend prior turn question(s) to `user_input` and evaluate each answered turn independently against its answer and supplied contexts; clarification (`awaiting-clarification`) and unanswerable / non-answer turns (`insufficient-evidence`, `not-found`) become `not-applicable` instead of `0.0`; controlled-only limits (`limits-01..03`) remain `not-run`.
+- **Report integration**: `question-eval merge-ragas` and `regrade --ragas` strictly validate `experimentId`/`bindingDigest`/`replacesAcceptanceGate === false`, attach `ragas` to sanitized JSON, and render XSS-safe DOM summaries (`#ragas-summary`, per-turn `Supplied Contexts to Gemini`, and per-turn 5-metric cards) in `campaign-report.html`. Execution against live APIs and `T041` remain gated pending user approval.
+
 ### 2026-12-09 — G-IMPLEMENT release for T036–T040 and commit/push authorization
 
 Authority: explicit user approval of `G-PLAN`, `T036`–`T041`, and instruction on 2026-12-09 (Asia/Saigon) to implement `T036`–`T040` in full with independent verification, project workflow checks, and commit/push on `feat/rag-live-quality-acceptance`, while keeping `T041`, real Gemini API calls, PR publication, and merge gated pending user review.

@@ -42,11 +42,12 @@ import {
 
 export { DEFAULT_SMOKE_CASE_IDS, createLiveLargeEvaluationProfile } from './live-campaign-state.ts';
 export type { ControlledLimitsEvidenceV1, LiveCampaignReportV1 } from './live-campaign-state.ts';
-export { regradeLiveQuestionCampaign, type RegradeLiveCampaignOptions } from './live-campaign-regrade.ts';
+export { mergeRagasIntoLiveCampaign, regradeLiveQuestionCampaign, type MergeRagasCampaignOptions, type RegradeLiveCampaignOptions } from './live-campaign-regrade.ts';
 
 export interface LiveCampaignCaseAdapter {
   readonly runtimeFactory: QuestionEvaluationRuntimeFactory;
   readonly readCitedSnippet?: (path: string, startLine: number, endLine: number) => Promise<string | null>;
+  readonly readSuppliedContexts?: (runId: string) => readonly LiveCampaignCitedSnippet[];
   readonly canaries?: readonly string[];
 }
 
@@ -268,12 +269,21 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
             }
           }
         }
+        const turnDef = caseDef.publicCase.turns[obs.turnIndex];
+        const turnQuestion = turnDef?.text !== null && turnDef?.text !== undefined ? sanitizeCampaignText(turnDef.text, secrets) : undefined;
+        const rawSupplied = adapter.readSuppliedContexts?.(obs.identity.runId);
+        const suppliedContexts = (rawSupplied && rawSupplied.length > 0 ? rawSupplied : obsSnippets).map(c => ({
+          ...c,
+          excerpt: c.excerpt && !containsProtectedContent(c.excerpt) ? sanitizeCampaignText(c.excerpt, secrets) : '[excerpt unavailable]',
+        }));
         adjudicationTargets.push({
           turnIndex: obs.turnIndex,
           outcome: obs.outcome,
+          ...(turnQuestion !== undefined ? { question: turnQuestion } : {}),
           sanitizedAnswer: obsAnswer,
           claims: obsClaims,
           citedSnippets: obsSnippets,
+          suppliedContexts,
           reportDigest,
           caseDigest: report.caseDigest,
           observationDigest: obs.observationDigest,
@@ -295,6 +305,8 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
         questions: caseDef.publicCase.turns.flatMap(t => (t.text !== null ? [sanitizeCampaignText(t.text, secrets)] : [])),
         expectedFacts: caseDef.rubric.expectedFacts,
         expectedOutcomes: caseDef.rubric.expectedOutcomes,
+        clarificationPolicy: caseDef.rubric.clarificationPolicy,
+        acceptableUncertainty: caseDef.rubric.acceptableUncertainty,
         sanitizedAnswer: lastTarget?.sanitizedAnswer ?? null,
         claims: lastTarget?.claims ?? [],
         citedSnippets: adjudicationTargets.flatMap(t => t.citedSnippets),

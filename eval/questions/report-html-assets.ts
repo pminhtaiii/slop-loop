@@ -93,6 +93,59 @@ export const REPORT_HTML_SCRIPT = `
     }
   }
 
+  const ragasSection = document.getElementById('ragas-summary');
+  const ragasMetrics = [
+    ['contextPrecision', 'Context Precision'],
+    ['contextRecall', 'Context Recall'],
+    ['faithfulness', 'Faithfulness'],
+    ['responseRelevancy', 'Response Relevancy'],
+    ['factualCorrectness', 'Factual Correctness'],
+  ];
+  const ragasByTurn = new Map();
+  if (campaign.ragas) {
+    for (const rt of campaign.ragas.turns || []) {
+      ragasByTurn.set(rt.caseId + '#' + rt.repetition + '#' + rt.turnIndex, rt);
+    }
+    if (ragasSection) {
+      ragasSection.hidden = false;
+      ragasSection.appendChild(el('h2', '', 'Ragas Supplemental Evaluation (Advisory Only — Does Not Replace Deterministic / Human Gates)'));
+      const ev = campaign.ragas.evaluator || {};
+      ragasSection.appendChild(el('p', '', 'Evaluator: ' + (ev.provider || '-') + ' / ' + (ev.model || '-') + ' | Embedding: ' + (ev.embeddingModel || '-') + ' | Ragas: ' + (ev.ragasVersion || '-') + ' | Schema: ' + (campaign.ragas.schemaVersion || '')));
+      const fmtSum = (s) => !s ? '-' : (s.mean !== null ? s.mean.toFixed(3) + ' (n=' + s.evaluatedCount + ', min=' + s.min.toFixed(3) + ', max=' + s.max.toFixed(3) + ')' : 'n/a (na=' + s.notApplicableCount + ', nr=' + s.notRunCount + ', err=' + s.errorCount + ')');
+      const rGrid = el('div', 'meta-grid');
+      for (const [mk, label] of ragasMetrics) {
+        const card = el('div', 'card');
+        card.appendChild(el('strong', '', label + ': '));
+        card.appendChild(el('span', '', fmtSum(campaign.ragas.overall?.[mk])));
+        rGrid.appendChild(card);
+      }
+      ragasSection.appendChild(rGrid);
+      const buckets = campaign.ragas.byDimension || [];
+      if (buckets.length > 0) {
+        const tbl = el('table');
+        const thead = el('thead');
+        const htr = el('tr');
+        for (const h of ['Dimension', 'Key', 'Turns (Ev/NA/NR/Err)', 'Ctx Prec', 'Ctx Rec', 'Faith', 'Resp Rel', 'Fact Corr']) htr.appendChild(el('th', '', h));
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tb = el('tbody');
+        for (const b of buckets) {
+          const btr = el('tr');
+          btr.appendChild(el('td', '', b.dimension));
+          btr.appendChild(el('td', '', b.key));
+          btr.appendChild(el('td', '', b.totalTurns + ' (' + b.evaluatedTurns + '/' + b.notApplicableTurns + '/' + b.notRunTurns + '/' + b.errorTurns + ')'));
+          for (const [mk] of ragasMetrics) {
+            const ms = b.metrics?.[mk];
+            btr.appendChild(el('td', '', ms && ms.mean !== null ? ms.mean.toFixed(3) : '-'));
+          }
+          tb.appendChild(btr);
+        }
+        tbl.appendChild(tb);
+        ragasSection.appendChild(tbl);
+      }
+    }
+  }
+
   const fSplit = document.getElementById('f-split');
   const fCat = document.getElementById('f-cat');
   const fBand = document.getElementById('f-band');
@@ -136,9 +189,25 @@ export const REPORT_HTML_SCRIPT = `
       const turnBox = el('div', 'card');
       turnBox.appendChild(el('strong', '', 'Turn ' + t.turnIndex + ' (' + (t.outcome || e.reasonCode) + ')'));
       turnBox.appendChild(el('pre', '', t.sanitizedAnswer || '[No answer / not-run]'));
+      const supText = (t.suppliedContexts || []).map((s) => s.path + ':' + s.startLine + '-' + s.endLine + ' [' + s.evidenceId + ']\\n' + s.excerpt).join('\\n\\n');
+      if (supText) {
+        turnBox.appendChild(el('strong', '', 'Supplied Contexts to Gemini (' + t.suppliedContexts.length + '):'));
+        turnBox.appendChild(el('pre', '', supText));
+      }
       const snipText = (t.citedSnippets || []).map((s) => s.path + ':' + s.startLine + '-' + s.endLine + ' [' + s.evidenceId + ']\\n' + s.excerpt).join('\\n\\n');
       turnBox.appendChild(el('strong', '', 'Cited Evidence Snippets:'));
       turnBox.appendChild(el('pre', '', snipText || '(none)'));
+      const rt = ragasByTurn.get(targetKey(e, t));
+      if (rt) {
+        turnBox.appendChild(el('strong', '', 'Ragas Supplemental Metrics (' + rt.status + (rt.reason ? ': ' + rt.reason : '') + '):'));
+        const rLines = ragasMetrics.map(([mk, label]) => {
+          const cell = rt.metrics?.[mk];
+          if (!cell) return label + ': -';
+          const scoreStr = cell.score !== null && cell.score !== undefined ? cell.score.toFixed(4) : cell.status;
+          return label + ': ' + scoreStr + (cell.reason ? ' (' + cell.reason + ')' : '');
+        }).join('\\n');
+        turnBox.appendChild(el('pre', '', rLines));
+      }
       const adj = adjudications.get(targetKey(e, t));
       if (adj) {
         turnBox.appendChild(el('strong', '', 'Manual Human Adjudication (Turn ' + t.turnIndex + '):'));
@@ -198,6 +267,14 @@ export const REPORT_HTML_SCRIPT = `
       tr.appendChild(el('td', '', (e.latencyMs ?? '-') + ' ms'));
       tr.appendChild(el('td', '', (e.rateLimitWaitMs ?? 0) + ' ms'));
       tr.appendChild(el('td', '', e.turnUsage ? e.turnUsage.calls + ' (' + (e.turnUsage.inputTokens + e.turnUsage.outputTokens) + 't)' : '-'));
+      const entryRagas = targetsOf(e).map((t) => ragasByTurn.get(targetKey(e, t))).filter(Boolean);
+      const ragasLabel = entryRagas.length === 0 ? '-' : entryRagas.map((rt) => {
+        if (rt.status !== 'evaluated') return 'T' + rt.turnIndex + ':' + rt.status;
+        const vals = ragasMetrics.map(([mk]) => rt.metrics?.[mk]?.score).filter((v) => typeof v === 'number');
+        const avg = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : '-';
+        return 'T' + rt.turnIndex + ':' + avg;
+      }).join(', ');
+      tr.appendChild(el('td', '', ragasLabel));
       tr.addEventListener('click', () => { activeKey = keyOf(e); renderDetail(e); });
       tbody.appendChild(tr);
       if (activeKey === null) { activeKey = keyOf(e); renderDetail(e); }

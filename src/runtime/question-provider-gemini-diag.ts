@@ -4,6 +4,20 @@ import { validateQuestionDecision } from '../contracts/questions/validation.ts';
 
 export type GeminiThinkingConfig = Readonly<{ thinkingLevel: 'MINIMAL' }> | Readonly<{ thinkingBudget: 0 }>;
 
+export interface GeminiObservedContextV1 {
+  readonly evidenceId: string;
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly excerpt: string;
+}
+
+export interface GeminiObservedRequestV1 {
+  readonly runId: string;
+  readonly question: string;
+  readonly contexts: readonly GeminiObservedContextV1[];
+}
+
 export interface GeminiProviderDiagnosticV1 {
   readonly stage: 'countTokens' | 'generateContent' | 'pacing' | 'response-parse';
   readonly modelId: string;
@@ -71,6 +85,31 @@ export function emitGeminiDiagnostic(callback: ((diagnostic: GeminiProviderDiagn
     callback(Object.freeze(diagnostic));
   } catch {
     // Diagnostic observers must never disrupt runtime accounting or refusal outcomes.
+  }
+}
+
+export function extractObservedGeminiRequest(serialized: string): GeminiObservedRequestV1 | null {
+  try {
+    const parsed: unknown = JSON.parse(serialized);
+    if (!isRecord(parsed) || !isRecord(parsed['identity']) || typeof parsed['identity']['runId'] !== 'string' || typeof parsed['question'] !== 'string') {
+      return null;
+    }
+    const rawEvidence = isRecord(parsed['evidence']) && Array.isArray(parsed['evidence']['spans']) ? parsed['evidence']['spans'] : [];
+    const contexts: GeminiObservedContextV1[] = [];
+    for (const item of rawEvidence) {
+      if (!isRecord(item) || typeof item['evidenceId'] !== 'string' || typeof item['path'] !== 'string' || !isRecord(item['range']) || typeof item['excerpt'] !== 'string') continue;
+      const startLine = item['range']['startLine'];
+      const endLine = item['range']['endLine'];
+      if (!integer(startLine) || !integer(endLine)) continue;
+      contexts.push(Object.freeze({ evidenceId: item['evidenceId'], path: item['path'], startLine, endLine, excerpt: item['excerpt'] }));
+    }
+    return Object.freeze({
+      runId: parsed['identity']['runId'],
+      question: parsed['question'],
+      contexts: Object.freeze(contexts),
+    });
+  } catch {
+    return null;
   }
 }
 

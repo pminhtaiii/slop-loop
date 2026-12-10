@@ -1,21 +1,16 @@
 /** Operator CLI (`check`, `run`, `regrade`) for G-LIVE and G-QUALITY evaluation campaigns. */
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { QUESTION_EVALUATION_CASES } from '../../eval/questions/cases.ts';
-import { createFileHeldOutInputPort } from '../../eval/questions/held-out-loader.ts';
 import { createLiveFixtureCache } from '../../eval/questions/live-fixture-tree.ts';
-import {
-  createLiveLargeEvaluationProfile,
-  regradeLiveQuestionCampaign,
-  runLiveQuestionCampaign,
-  type ControlledLimitsEvidenceV1,
-  type LiveCampaignOutcome,
-} from '../../eval/questions/live-campaign.ts';
+import { createLiveLargeEvaluationProfile, runLiveQuestionCampaign, type ControlledLimitsEvidenceV1, type LiveCampaignOutcome } from '../../eval/questions/live-campaign.ts';
+import type { LiveCampaignCitedSnippet } from '../../eval/questions/live-campaign-state.ts';
 import type { QuestionEvaluationAuditRequest, QuestionEvaluationRuntime } from '../../eval/questions/runner-types.ts';
 import { questionEvaluationDigest, type QuestionEvaluationCaseV1 } from '../../eval/questions/types.ts';
+import { createFileHeldOutInputPort } from '../../eval/questions/held-out-loader.ts';
 import type { RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import type { QuestionRepositoryBindingPort, QuestionRepositoryOperationControl, TrustedQuestionRepositorySnapshotPort } from '../foundation/repository-types.ts';
@@ -28,6 +23,10 @@ import { createQuestionRateLimiter, type QuestionRateLimiter } from '../runtime/
 import { createQuestionSourceRegistry } from '../runtime/question-source.ts';
 import { createQuestionWorkspaceSnapshotOwner } from '../runtime/question-workspace-snapshot.ts';
 import { assertSafeOutDir, createWorkspaceRegistration, formatSafeError, parseCliFlags, safeRealpath, stringFlag, withinPath } from './question-cli-shared.ts';
+import { runCheckSubcommand, runMergeRagasSubcommand, runRegradeSubcommand, type QuestionEvalCommandResult } from './question-eval-commands.ts';
+
+export type { LiveCampaignOutcome };
+export type QuestionEvalCliResult = QuestionEvalCommandResult;
 
 export interface QuestionEvalCliDeps {
   readonly cwd?: string;
@@ -44,14 +43,6 @@ export interface QuestionEvalCliDeps {
   readonly stderr?: (line: string) => void;
 }
 
-export interface QuestionEvalCliResult {
-  readonly exitCode: number;
-  readonly command: 'check' | 'run' | 'regrade' | 'help';
-  readonly ok: boolean;
-  readonly reasonCode?: string;
-  readonly outcome?: LiveCampaignOutcome;
-}
-
 export async function runQuestionEvalCli(argv: readonly string[], deps: QuestionEvalCliDeps = {}): Promise<QuestionEvalCliResult> {
   const out = deps.stdout ?? (line => process.stdout.write(line + '\n'));
   const err = deps.stderr ?? (line => process.stderr.write(line + '\n'));
@@ -61,7 +52,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
   const subcommand = positionals[0];
 
   if (!subcommand || subcommand === 'help' || flags['help'] === true) {
-    out('Usage: question-eval <check|run|regrade> [--smoke|--cases ids|--full] [--resume] [--workspace dir] [--held-out file] [--out dir]');
+    out('Usage: question-eval <check|run|regrade|merge-ragas> [--smoke|--cases ids|--full] [--resume] [--workspace dir] [--held-out file] [--ragas file] [--out dir]');
     return { exitCode: 0, command: 'help', ok: true };
   }
 
@@ -75,62 +66,13 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
   const secrets = apiKey ? [apiKey] : [];
 
   if (subcommand === 'check') {
-    const repoRoot = await safeRealpath(cwd);
-    const targetRoots = targetWorkspace ? [await safeRealpath(targetWorkspace)] : [];
-    if (!/^[\x21-\x7e]{8,512}$/u.test(apiKey)) {
-      err('check failed: missing or invalid GEMINI_API_KEY / GOOGLE_API_KEY');
-      return { exitCode: 1, command: 'check', ok: false, reasonCode: 'missing-api-key' };
-    }
-    if (!assertSafeOutDir(outDir, repoRoot, targetRoots)) {
-      err('check failed: --out directory must be outside repository and target workspace roots');
-      return { exitCode: 1, command: 'check', ok: false, reasonCode: 'unsafe-output-dir' };
-    }
-    if (heldOutArg) {
-      const heldPort = createFileHeldOutInputPort({ path: resolve(cwd, heldOutArg), repoRoot, targetRoots });
-      const loaded = await heldPort.load();
-      if (loaded.status !== 'available') {
-        err(`check failed: held-out loader returned ${loaded.reasonCode}`);
-        return { exitCode: 1, command: 'check', ok: false, reasonCode: loaded.reasonCode };
-      }
-    }
-    const embedDir = stringFlag(flags, 'embed-dir');
-    const rerankDir = stringFlag(flags, 'rerank-dir');
-    if (embedDir && !statSync(resolve(cwd, embedDir), { throwIfNoEntry: false })?.isDirectory()) {
-      err('check failed: --embed-dir missing');
-      return { exitCode: 1, command: 'check', ok: false, reasonCode: 'missing-embed-dir' };
-    }
-    if (rerankDir && !statSync(resolve(cwd, rerankDir), { throwIfNoEntry: false })?.isDirectory()) {
-      err('check failed: --rerank-dir missing');
-      return { exitCode: 1, command: 'check', ok: false, reasonCode: 'missing-rerank-dir' };
-    }
-    out(`check ok: model=${modelId} out=${outDir}${heldOutArg ? ' held-out=valid' : ''}`);
-    return { exitCode: 0, command: 'check', ok: true };
+    return runCheckSubcommand({ cwd, flags, outDir, targetWorkspace, heldOutArg, modelId, apiKey, out, err });
   }
-
   if (subcommand === 'regrade') {
-    const campaignJsonPath = stringFlag(flags, 'campaign');
-    const adjudicationsPath = stringFlag(flags, 'adjudications');
-    if (!campaignJsonPath || !adjudicationsPath) {
-      err('regrade requires --campaign <json> and --adjudications <json>');
-      return { exitCode: 1, command: 'regrade', ok: false, reasonCode: 'invalid-args' };
-    }
-    const repoRoot = await safeRealpath(cwd);
-    const targetRoots = targetWorkspace ? [await safeRealpath(targetWorkspace)] : [];
-    if (!assertSafeOutDir(outDir, repoRoot, targetRoots)) {
-      err('regrade failed: --out directory must be outside repository and target workspace roots');
-      return { exitCode: 1, command: 'regrade', ok: false, reasonCode: 'unsafe-output-dir' };
-    }
-    const heldOutPort = heldOutArg ? createFileHeldOutInputPort({ path: resolve(cwd, heldOutArg), repoRoot, targetRoots }) : undefined;
-    const outcome = await regradeLiveQuestionCampaign({
-      campaignJsonPath: resolve(cwd, campaignJsonPath),
-      adjudicationsPath: resolve(cwd, adjudicationsPath),
-      outDir,
-      ...(deps.behaviorCases ? { behaviorCases: deps.behaviorCases } : {}),
-      ...(heldOutPort ? { heldOutInputPort: heldOutPort } : {}),
-      secrets,
-    });
-    out(`regrade ok: json=${outcome.jsonPath} html=${outcome.htmlPath}`);
-    return { exitCode: 0, command: 'regrade', ok: true, outcome };
+    return runRegradeSubcommand({ cwd, flags, outDir, targetWorkspace, heldOutArg, secrets, ...(deps.behaviorCases ? { behaviorCases: deps.behaviorCases } : {}), out, err });
+  }
+  if (subcommand === 'merge-ragas') {
+    return runMergeRagasSubcommand({ cwd, flags, outDir, targetWorkspace, secrets, out, err });
   }
 
   if (subcommand !== 'run') {
@@ -178,6 +120,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
     });
 
+  const suppliedContextsByRun = new Map<string, Map<string, LiveCampaignCitedSnippet>>();
   const provider = createGeminiQuestionProvider({
     mode: hostTier,
     apiKey,
@@ -185,6 +128,15 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     maxResponseBytes: 65_536,
     rateLimiter,
     fetch: deps.fetch ?? globalThis.fetch,
+    onRequestObserved: evt => {
+      const existing = suppliedContextsByRun.get(evt.runId) ?? new Map<string, LiveCampaignCitedSnippet>();
+      for (const ctx of evt.contexts) {
+        if (!existing.has(ctx.evidenceId)) {
+          existing.set(ctx.evidenceId, ctx);
+        }
+      }
+      suppliedContextsByRun.set(evt.runId, existing);
+    },
     onDiagnostic: diag => {
       err(formatGeminiDiagnosticLine('provider diagnostic:', diag, secrets));
     },
@@ -324,6 +276,10 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
         await mkdir(caseIdxRoot, { recursive: true });
         return {
           canaries,
+          readSuppliedContexts: runId => {
+            const found = suppliedContextsByRun.get(runId);
+            return found ? Array.from(found.values()) : [];
+          },
           runtimeFactory: async (): Promise<QuestionEvaluationRuntime> => {
             const models = deps.createModels?.();
             const host = await createQuestionHost({

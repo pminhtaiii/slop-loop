@@ -7,6 +7,7 @@ import { compareQuestionEvaluations } from './compare.ts';
 import { gradeQuestionEvaluation } from './grade.ts';
 import { QUESTION_HUMAN_VERSION, type QuestionGradeArtifactRequest, type QuestionHumanAdjudicationV1 } from './grade-types.ts';
 import { createHeldOutBinding } from './held-out-loader.ts';
+import { parseRagasReportInput } from './live-campaign-ragas.ts';
 import {
   createLiveLargeEvaluationProfile,
   isPlainRecord,
@@ -71,13 +72,16 @@ function parseCampaignInput(raw: unknown): Omit<LiveCampaignReportV1, 'entries'>
   const heldOutBinding = (isPlainRecord(raw['heldOutBinding']) ? raw['heldOutBinding'] : null) as QuestionHeldOutBindingV1 | null;
   const controlledLimits = raw['controlledLimitsEvidence'];
   if (!isPlainRecord(controlledLimits)) throw new Error('LIVE_CAMPAIGN_REGRADE_INPUT_INVALID');
+  const experimentId = parseString(raw, 'experimentId');
+  const bindingDigest = parseString(raw, 'bindingDigest');
+  const ragas = raw['ragas'] !== undefined ? parseRagasReportInput(raw['ragas'], { experimentId, bindingDigest }) : undefined;
   return {
     schemaVersion: LIVE_CAMPAIGN_VERSION,
-    experimentId: parseString(raw, 'experimentId'),
+    experimentId,
     mode,
     status,
     pauseReason: typeof raw['pauseReason'] === 'string' ? raw['pauseReason'] : null,
-    bindingDigest: parseString(raw, 'bindingDigest'),
+    bindingDigest,
     modelId: parseString(raw, 'modelId'),
     profileId: parseString(raw, 'profileId'),
     profileDigest: parseString(raw, 'profileDigest'),
@@ -88,6 +92,7 @@ function parseCampaignInput(raw: unknown): Omit<LiveCampaignReportV1, 'entries'>
     entries,
     disaggregated: [],
     comparisonDigest: typeof raw['comparisonDigest'] === 'string' ? raw['comparisonDigest'] : null,
+    ...(ragas ? { ragas } : {}),
   };
 }
 
@@ -95,10 +100,36 @@ export interface RegradeLiveCampaignOptions {
   readonly campaignJsonPath: string;
   readonly adjudicationsPath: string;
   readonly outDir: string;
+  readonly ragasPath?: string;
   readonly artifactRoot?: string;
   readonly behaviorCases?: readonly QuestionEvaluationCaseV1[];
   readonly heldOutInputPort?: QuestionHeldOutInputPortV1;
   readonly secrets?: readonly string[];
+}
+
+export interface MergeRagasCampaignOptions {
+  readonly campaignJsonPath: string;
+  readonly ragasPath: string;
+  readonly outDir: string;
+  readonly secrets?: readonly string[];
+}
+
+export async function mergeRagasIntoLiveCampaign(options: MergeRagasCampaignOptions): Promise<LiveCampaignOutcome> {
+  const rawCampaign: unknown = JSON.parse(await readFile(options.campaignJsonPath, 'utf8'));
+  const campaignRaw = parseCampaignInput(rawCampaign);
+  const ragasRaw: unknown = JSON.parse(await readFile(options.ragasPath, 'utf8'));
+  const ragas = parseRagasReportInput(ragasRaw, { experimentId: campaignRaw.experimentId, bindingDigest: campaignRaw.bindingDigest });
+  const mergedReport: LiveCampaignReportV1 = {
+    ...campaignRaw,
+    disaggregated: summarizeCampaignMetrics(campaignRaw.entries),
+    ragas,
+  };
+  await mkdir(options.outDir, { recursive: true });
+  const jsonPath = join(options.outDir, 'campaign-report-ragas.json');
+  const htmlPath = join(options.outDir, 'campaign-report-ragas.html');
+  await saveJsonAtomic(jsonPath, mergedReport);
+  await writeFile(htmlPath, renderLiveCampaignHtml(mergedReport, options.secrets ?? []), 'utf8');
+  return { report: mergedReport, jsonPath, htmlPath, checkpointPath: join(options.outDir, 'checkpoint.json') };
 }
 
 export async function regradeLiveQuestionCampaign(options: RegradeLiveCampaignOptions): Promise<LiveCampaignOutcome> {
@@ -168,11 +199,19 @@ export async function regradeLiveQuestionCampaign(options: RegradeLiveCampaignOp
     comparisonDigest = questionEvaluationDigest(cmp.comparison);
   }
 
+  const ragas = options.ragasPath
+    ? parseRagasReportInput(JSON.parse(await readFile(options.ragasPath, 'utf8')), {
+        experimentId: campaignRaw.experimentId,
+        bindingDigest: campaignRaw.bindingDigest,
+      })
+    : campaignRaw.ragas;
+
   const finalReport: LiveCampaignReportV1 = {
     ...campaignRaw,
     entries: regradedEntries,
     disaggregated: summarizeCampaignMetrics(regradedEntries),
     comparisonDigest,
+    ...(ragas ? { ragas } : {}),
   };
   await mkdir(options.outDir, { recursive: true });
   const jsonPath = join(options.outDir, 'campaign-report-final.json');

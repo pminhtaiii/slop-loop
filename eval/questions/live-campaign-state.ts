@@ -6,6 +6,7 @@ import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.t
 import { QUESTION_FIXTURE_PROFILES } from './cases.ts';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from './grade.ts';
 import type { QuestionEvaluationGradeV1 } from './grade-types.ts';
+import type { LiveCampaignRagasReportV1 } from './live-campaign-ragas.ts';
 import { validateQuestionEvaluationReport } from './validation.ts';
 import {
   freezeQuestionEvaluation,
@@ -42,9 +43,11 @@ export interface LiveCampaignCitedSnippet {
 export interface LiveCampaignAdjudicationTarget {
   readonly turnIndex: number;
   readonly outcome: string;
+  readonly question?: string;
   readonly sanitizedAnswer: string | null;
   readonly claims: readonly { readonly claimId: string; readonly kind: string; readonly text: string }[];
   readonly citedSnippets: readonly LiveCampaignCitedSnippet[];
+  readonly suppliedContexts?: readonly LiveCampaignCitedSnippet[];
   readonly reportDigest: string;
   readonly caseDigest: string;
   readonly observationDigest: string;
@@ -63,6 +66,8 @@ export interface LiveCampaignEntrySnapshot {
   readonly questions: readonly string[];
   readonly expectedFacts: readonly string[];
   readonly expectedOutcomes: readonly string[];
+  readonly clarificationPolicy?: 'required' | 'unnecessary' | 'allowed';
+  readonly acceptableUncertainty?: readonly string[];
   readonly sanitizedAnswer: string | null;
   readonly claims: readonly { readonly claimId: string; readonly kind: string; readonly text: string }[];
   readonly citedSnippets: readonly LiveCampaignCitedSnippet[];
@@ -131,6 +136,7 @@ export interface LiveCampaignReportV1 {
   readonly entries: readonly LiveCampaignEntrySnapshot[];
   readonly disaggregated: readonly DisaggregatedBucket[];
   readonly comparisonDigest: string | null;
+  readonly ragas?: LiveCampaignRagasReportV1;
 }
 
 export function createLiveLargeEvaluationProfile(): QuestionEvaluationProfileV1 {
@@ -329,6 +335,8 @@ export async function buildNotRunLimitsEntry(input: {
     questions: c.turns.flatMap(t => (t.text !== null ? [t.text] : [])),
     expectedFacts: input.caseDef.rubric.expectedFacts,
     expectedOutcomes: input.caseDef.rubric.expectedOutcomes,
+    clarificationPolicy: input.caseDef.rubric.clarificationPolicy,
+    acceptableUncertainty: input.caseDef.rubric.acceptableUncertainty,
     sanitizedAnswer: null,
     claims: [],
     citedSnippets: [],

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -564,6 +565,216 @@ test('question-eval subprocess exits cleanly on check and mock campaign run', as
     assert.equal(runExit.code, 0, runExit.stderr);
     assert.equal(runExit.signal, null);
     assert.equal(runExit.stdout.includes('run completed:'), true);
+  } finally {
+    await rm(outRoot, { recursive: true, force: true });
+  }
+});
+
+test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML safely, and rejects tampered Ragas inputs', async () => {
+  const outRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-ragas-')));
+  try {
+    const fakeKey = 'AIzaSyFakeKeyForRagasMergeTest12345';
+    const runDir = join(outRoot, 'run');
+    const makeModels = () => ({
+      embedding: createControlledQuestionEmbedding(
+        { id: 'embed-ragas/1', dimension: 4, maxTokens: 512 },
+        () => [2],
+        () => [1, 0, 0, 0],
+      ),
+      reranker: createControlledQuestionReranker({ id: 'rerank-ragas/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+    });
+    const mockFetch: typeof fetch = async (url, init) => {
+      if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+      const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
+      const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
+      const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+      return Response.json({
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    kind: 'answer',
+                    claims: [{ claimId: 'c1', text: 'submit_order calls normalize_order.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 4 } }] }],
+                    limitations: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 },
+      });
+    };
+
+    const runRes = await runQuestionEvalCli(['run', '--cases', 'exact-01', '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: mockFetch,
+      createModels: makeModels,
+    });
+    assert.equal(runRes.exitCode, 0);
+    const report = runRes.outcome?.report;
+    assert.ok(report);
+    const firstObserved = report.entries.find(e => e.caseId === 'exact-01' && e.status === 'observed');
+    assert.ok(firstObserved);
+    const t0 = firstObserved.adjudicationTargets[0];
+    assert.ok(t0);
+    assert.equal(typeof t0.question, 'string');
+    assert.equal((t0.question ?? '').length > 0, true);
+    assert.equal((t0.suppliedContexts?.length ?? 0) > 0, true);
+    assert.equal(firstObserved.clarificationPolicy, 'unnecessary');
+
+    // Reject tampered Ragas JSON (replacesAcceptanceGate !== false and mismatched bindingDigest)
+    const zeroMetric = { evaluatedCount: 0, notApplicableCount: 0, notRunCount: 0, errorCount: 0, mean: null, min: null, max: null };
+    const zeroSummary = {
+      contextPrecision: zeroMetric,
+      contextRecall: zeroMetric,
+      faithfulness: zeroMetric,
+      responseRelevancy: zeroMetric,
+      factualCorrectness: zeroMetric,
+    };
+    const tamperedGatePath = join(outRoot, 'tampered-gate.json');
+    await writeFile(
+      tamperedGatePath,
+      JSON.stringify({
+        schemaVersion: 'question-ragas-evaluation/1',
+        role: 'supplemental-advisory',
+        replacesAcceptanceGate: true,
+        experimentId: report.experimentId,
+        bindingDigest: report.bindingDigest,
+        evaluator: { provider: 'google', model: 'gemini-2.5-flash', embeddingModel: 'gemini-embedding-001', ragasVersion: '0.4.4' },
+        generatedAt: '2026-12-10T00:00:00Z',
+        overall: zeroSummary,
+        byDimension: [],
+        turns: [],
+      }),
+      'utf8',
+    );
+    const tamperedRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', tamperedGatePath, '--out', join(outRoot, 'bad-out-1')]);
+    assert.equal(tamperedRes.exitCode, 1);
+
+    const wrongDigestPath = join(outRoot, 'wrong-digest.json');
+    await writeFile(
+      wrongDigestPath,
+      JSON.stringify({
+        schemaVersion: 'question-ragas-evaluation/1',
+        role: 'supplemental-advisory',
+        replacesAcceptanceGate: false,
+        experimentId: report.experimentId,
+        bindingDigest: 'wrong-digest',
+        evaluator: { provider: 'google', model: 'gemini-2.5-flash', embeddingModel: 'gemini-embedding-001', ragasVersion: '0.4.4' },
+        generatedAt: '2026-12-10T00:00:00Z',
+        overall: zeroSummary,
+        byDimension: [],
+        turns: [],
+      }),
+      'utf8',
+    );
+    const wrongDigestRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', wrongDigestPath, '--out', join(outRoot, 'bad-out-2')]);
+    assert.equal(wrongDigestRes.exitCode, 1);
+
+    // Valid merge preserves deterministic/pendingHuman gates and safely escapes script injection
+    const validRagasPath = join(outRoot, 'valid-ragas.json');
+    const scoreCell = (score: number) => ({ status: 'evaluated', score, reason: 'ok </script><img src=x>' });
+    const evalSummary = { evaluatedCount: 1, notApplicableCount: 0, notRunCount: 0, errorCount: 0, mean: 0.9, min: 0.9, max: 0.9 };
+    const overallEval = {
+      contextPrecision: evalSummary,
+      contextRecall: evalSummary,
+      faithfulness: evalSummary,
+      responseRelevancy: evalSummary,
+      factualCorrectness: evalSummary,
+    };
+    await writeFile(
+      validRagasPath,
+      JSON.stringify({
+        schemaVersion: 'question-ragas-evaluation/1',
+        role: 'supplemental-advisory',
+        replacesAcceptanceGate: false,
+        experimentId: report.experimentId,
+        bindingDigest: report.bindingDigest,
+        evaluator: { provider: 'google', model: 'gemini-2.5-flash', embeddingModel: 'gemini-embedding-001', ragasVersion: '0.4.4' },
+        generatedAt: '2026-12-10T00:00:00Z',
+        overall: overallEval,
+        byDimension: [
+          {
+            dimension: 'overall',
+            key: 'all',
+            totalTurns: 1,
+            evaluatedTurns: 1,
+            notApplicableTurns: 0,
+            notRunTurns: 0,
+            errorTurns: 0,
+            metrics: overallEval,
+          },
+        ],
+        turns: [
+          {
+            caseId: 'exact-01',
+            repetition: 1,
+            turnIndex: 0,
+            split: 'development',
+            category: 'exact-function',
+            sizeBand: 'small',
+            status: 'evaluated',
+            reason: 'xss </script><script>alert(1)</script>',
+            question: 'What does submit_order do? </script>',
+            contextCount: t0.suppliedContexts?.length ?? 0,
+            metrics: {
+              contextPrecision: scoreCell(0.9),
+              contextRecall: scoreCell(0.9),
+              faithfulness: scoreCell(0.9),
+              responseRelevancy: scoreCell(0.9),
+              factualCorrectness: scoreCell(0.9),
+            },
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const mergedDir = join(outRoot, 'merged');
+    const mergedRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', validRagasPath, '--out', mergedDir]);
+    assert.equal(mergedRes.exitCode, 0);
+    assert.equal(mergedRes.outcome?.report.ragas?.replacesAcceptanceGate, false);
+    assert.equal(mergedRes.outcome?.report.ragas?.overall.faithfulness.mean, 0.9);
+    const beforeOverall = report.disaggregated.find(b => b.dimension === 'overall');
+    const afterOverall = mergedRes.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
+    assert.deepEqual(afterOverall, beforeOverall);
+
+    const mergedHtml = await readFile(mergedRes.outcome?.htmlPath ?? '', 'utf8');
+    assert.equal(mergedHtml.includes('id="ragas-summary"'), true);
+    assert.equal(mergedHtml.includes('Supplied Contexts to Gemini'), true);
+    assert.equal(mergedHtml.includes('Ragas Supplemental Evaluation'), true);
+    assert.equal(mergedHtml.includes('</script><img'), false);
+    assert.equal(mergedHtml.includes('</script><script>'), false);
+
+    // Offline Python --dry-run -> merge-ragas round-trip when local venv exists
+    const venvPyWin = join(process.cwd(), 'eval', 'ragas', '.venv', 'Scripts', 'python.exe');
+    const venvPyPosix = join(process.cwd(), 'eval', 'ragas', '.venv', 'bin', 'python');
+    const pyBin = existsSync(venvPyWin) ? venvPyWin : existsSync(venvPyPosix) ? venvPyPosix : null;
+    if (pyBin) {
+      const dryRagasPath = join(outRoot, 'ragas-dry-run.json');
+      const pyExit = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(pyBin, [join(process.cwd(), 'eval', 'ragas', 'evaluate_ragas.py'), '--campaign', runRes.outcome?.jsonPath ?? '', '--out', dryRagasPath, '--dry-run'], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', d => {
+          stderr += String(d);
+        });
+        child.on('error', reject);
+        child.on('exit', code => resolve({ code, stderr }));
+      });
+      assert.equal(pyExit.code, 0, pyExit.stderr);
+
+      const roundTripDir = join(outRoot, 'merged-dry-run');
+      const roundTripRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', dryRagasPath, '--out', roundTripDir]);
+      assert.equal(roundTripRes.exitCode, 0);
+      assert.equal(roundTripRes.outcome?.report.ragas?.schemaVersion, 'question-ragas-evaluation/1');
+      assert.equal((roundTripRes.outcome?.report.ragas?.turns.length ?? 0) > 0, true);
+    }
   } finally {
     await rm(outRoot, { recursive: true, force: true });
   }
