@@ -95,6 +95,8 @@ function sendUc02Error(res: ServerResponse, status: number, code: string): void 
   res.end(body);
 }
 
+const PROXY_UPSTREAM_TIMEOUT_MS = 960_000;
+
 export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string, proxyToken?: string, uc02Errors = false): void {
   const target = new URL(targetOrigin);
   const incomingPath = overridePath ?? req.url ?? '/';
@@ -144,7 +146,7 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
     },
   );
 
-  upstream.setTimeout(30_000, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
+  upstream.setTimeout(PROXY_UPSTREAM_TIMEOUT_MS, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
   upstream.on('error', fail);
   req.on('aborted', () => upstream.destroy());
   res.on('close', () => {
@@ -176,6 +178,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const proxyToken = requireWorkspaceOperatorToken(options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN']);
 
   if (options.hostPath !== undefined) {
+    if (proxyToken.length < 16) {
+      throw new Error('EMBEDDED_OPERATOR_TOKEN_TOO_SHORT: --host requires an operator token of at least 16 characters.');
+    }
     if (process.env['UC03_CONSOLE_OPERATOR_TOKEN'] && process.env['UC03_CONSOLE_OPERATOR_TOKEN'] !== proxyToken) {
       throw new Error('EMBEDDED_OPERATOR_TOKEN_MISMATCH');
     }

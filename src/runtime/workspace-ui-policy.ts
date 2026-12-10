@@ -11,8 +11,8 @@ export interface WorkspaceRequestRefusal {
 
 /** Resolve explicit operator configuration. The public page never contains or issues the capability. */
 export function requireWorkspaceOperatorToken(token: unknown): string {
-  if (typeof token !== 'string' || token.length === 0 || token.length > 256 || !/^[\u0021-\u007e]+$/u.test(token)) {
-    throw new Error('WORKSPACE_OPERATOR_TOKEN_REQUIRED: set --token or UC03_CONSOLE_OPERATOR_TOKEN to 1–256 printable ASCII characters without spaces.');
+  if (typeof token !== 'string' || token.length === 0 || token.length > 512 || !/^[\u0021-\u007e]+$/u.test(token)) {
+    throw new Error('WORKSPACE_OPERATOR_TOKEN_REQUIRED: set --token or UC03_CONSOLE_OPERATOR_TOKEN to 1–512 printable ASCII characters without spaces.');
   }
   return token;
 }

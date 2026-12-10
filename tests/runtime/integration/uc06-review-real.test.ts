@@ -14,7 +14,7 @@ import { createDeepSeekTransport } from '../../../src/foundation/deepseek-transp
 import { DEEPSEEK_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-profile.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
-import { controlledReviewFixture, REVIEW_PROFILE } from '../support/uc06/review-evidence.ts';
+import { controlledReviewCompletion, controlledReviewFixture, REVIEW_PROFILE } from '../support/uc06/review-evidence.ts';
 import { createProductionRoute } from '../../../src/uc03/graph-v02.ts';
 import { currentPlanBindingDigest } from '../../../src/uc03/graph-patch-ancestry.ts';
 import { createFixtureExecutorIdentityV02, createFixtureProviderAdmissionReceiptV02 } from '../support/uc03/port-fixtures.ts';
@@ -69,7 +69,8 @@ test('UC06 optional live transport with controlled owners requires completed del
     const durableStore = createDurableReviewEvidenceStore(dir);
     assert.equal(durableStore.provenance, 'real');
 
-    const fixture = await controlledReviewFixture();
+    const probe = await controlledReviewFixture();
+    const fixture = await controlledReviewFixture(controlledReviewCompletion(probe));
 
     const liveTransport = createDeepSeekTransport({
       apiKey: API_KEY,

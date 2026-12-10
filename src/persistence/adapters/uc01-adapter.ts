@@ -79,6 +79,10 @@ export function computeStepDigest(stepData: unknown): string {
 }
 
 /** Accounting and recovery adapter connecting UC-01 triage with UC-04 persistence. */
+function isDeadlineExceeded(deadlineEpochMs: number | undefined): boolean {
+  return deadlineEpochMs !== undefined && (!Number.isFinite(deadlineEpochMs) || Date.now() >= deadlineEpochMs);
+}
+
 export class UC01AccountingAdapter {
   private readonly budgetTracker: BudgetTracker;
   private readonly durableStore?: DurableStore | undefined;
@@ -147,7 +151,21 @@ export class UC01AccountingAdapter {
   }
 
   private async reserveLocked(context: UC01OperationContext, ceiling: UC01Ceiling): Promise<UC01ReserveResult> {
+    if (isDeadlineExceeded(context.deadlineEpochMs)) {
+      return {
+        ok: false,
+        accountingRef: context.accountingRef,
+        reasonCode: 'deadline-exceeded',
+      };
+    }
     await this.restore(context.taskId);
+    if (isDeadlineExceeded(context.deadlineEpochMs)) {
+      return {
+        ok: false,
+        accountingRef: context.accountingRef,
+        reasonCode: 'deadline-exceeded',
+      };
+    }
     const availableTokens = this.budgetTracker.getAvailable('task', 'tokens');
     if (availableTokens < ceiling.totalTokens) {
       return {

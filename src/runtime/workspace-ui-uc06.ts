@@ -17,6 +17,7 @@ import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
+const MAX_REVIEW_RECORD_BYTES = 256 * 1024;
 
 export interface WorkspaceUc06Context {
   readonly repoRoot: string;
@@ -118,7 +119,7 @@ function handleUc06Review(res: ServerResponse): void {
 async function readStoredReview(filePath: string): Promise<InspectedReviewRecord | null> {
   try {
     const metadata = await stat(filePath);
-    if (!metadata.isFile()) return null;
+    if (!metadata.isFile() || metadata.size > MAX_REVIEW_RECORD_BYTES) return null;
     const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;

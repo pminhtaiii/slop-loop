@@ -402,4 +402,32 @@ test('UC-04 / UC-01: Accounting & Recovery Adapter', async t => {
     assert.equal(resumed.taskId, taskId);
     assert.ok(resumed.stateVersion > state.stateVersion);
   });
+
+  await t.test('reserve refuses without persisting when deadline expires while waiting for the journal lock', async () => {
+    const budgetTracker = new BudgetTracker(initialLedgers);
+    const store = newStore();
+    const adapter = new UC01AccountingAdapter(budgetTracker, store);
+    const ceiling = { inputTokens: 300, outputTokens: 200, totalTokens: 500, costUnits: 1, pricingId: 'pricing-1' };
+    const deadlineEpochMs = Date.now() + 40;
+
+    let releaseLock!: () => void;
+    const lockReady = new Promise<void>(resolveReady => {
+      void store.withLockRetry(`journal-${taskId}`, async () => {
+        resolveReady();
+        await new Promise<void>(resolveHold => {
+          releaseLock = resolveHold;
+        });
+      });
+    });
+
+    await lockReady;
+    const pendingReserve = adapter.reserve({ taskId, runId, requestId: 'req-expired', accountingRef: 'account-expired', deadlineEpochMs }, ceiling);
+    await new Promise(resolve => setTimeout(resolve, 70));
+    releaseLock();
+
+    const result = await pendingReserve;
+    assert.equal(result.ok, false);
+    assert.equal(result.reasonCode, 'deadline-exceeded');
+    assert.equal(await store.loadBudgetJournal(taskId), null);
+  });
 });

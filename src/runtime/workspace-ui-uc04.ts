@@ -51,7 +51,8 @@ export async function tryHandleWorkspaceUc04TaskApi(req: IncomingMessage, res: S
   const action = match[2] as 'pause' | 'resume' | 'compact';
   const store = new DurableStore(ctx.storeRoot);
   const task = await store.loadTaskState(taskId);
-  if (!task) {
+  const hasCheckpointOnly = !task && action === 'resume' && (await store.loadLatestCheckpoint(taskId)) !== null;
+  if (!task && !hasCheckpointOnly) {
     sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: 'Task not found in local storage.' } });
     return true;
   }
