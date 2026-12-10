@@ -5,6 +5,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import type { open as openFile } from 'node:fs/promises';
 import test from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { computeCanonicalSha256 as hash } from '../../../src/contracts/foundation/uc03.ts';
@@ -57,8 +59,18 @@ function observation(taskId: string): ReviewObservationV1 {
   };
 }
 
-async function persistReview(storeRoot: string, taskId: string) {
-  const value = observation(taskId);
+async function persistReview(storeRoot: string, taskId: string, large = false) {
+  let value = observation(taskId);
+  if (large) {
+    assert.ok(value.result);
+    value = {
+      ...value,
+      result: {
+        ...value.result,
+        findings: Array.from({ length: 5 }, () => ({ file: 'src/example.ts', line: 1, side: 'new' as const, severity: 'info' as const, message: 'a'.repeat(60000), evidenceRef: 'evidence-1' })),
+      },
+    };
+  }
   const digest = hash(value);
   const persisted = await createDurableReviewEvidenceStore(storeRoot).persistObservation({
     observation: value,
@@ -94,6 +106,62 @@ test('status counts valid review records while skipping corrupt JSON and invalid
     );
     assert.equal(text.includes(marker), false);
   } finally {
+    await ui.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('status accepts owner records beyond256KiB and skips oversized/growing records with a bounded read', async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'workspace-record-limit-'));
+  const storeRoot = join(directory, 'store');
+  await persistReview(storeRoot, 'large-owner-record', true);
+  const ordinary = await persistReview(storeRoot, 'ordinary-owner-record');
+  const cap = 64 * 1024 * 1024;
+  const growing = join(storeRoot, 'review-evidence', 'records', 'growing.json');
+  await writeFile(growing, '{}');
+  const fsPromises = createRequire(import.meta.url)('node:fs/promises') as { open: typeof openFile };
+  const originalOpen = fsPromises.open;
+  let injected = false;
+  let totalRead = 0;
+  const opened = context.mock.method(fsPromises, 'open', async (...args: Parameters<typeof openFile>) => {
+    const handle = await originalOpen(...args);
+    if (args[0] === growing) {
+      const originalStat = handle.stat.bind(handle);
+      context.mock.method(handle, 'stat', async () => {
+        const metadata = await originalStat();
+        const writer = await originalOpen(growing, 'r+');
+        try {
+          await writer.truncate(cap + 1024);
+        } finally {
+          await writer.close();
+        }
+        injected = true;
+        return metadata;
+      });
+      const originalRead = handle.read.bind(handle);
+      context.mock.method(handle, 'read', async (...readArgs: Parameters<typeof handle.read>) => {
+        const result = await originalRead(...readArgs);
+        totalRead += result.bytesRead;
+        return result;
+      });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const ui = await startWorkspaceUiServer({ standalone: true, token: TOKEN, port: 0, repoRoot: directory, storeRoot });
+  try {
+    const response = await fetch(`${ui.url}/api/uc04/status`, { headers: HEADERS });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { result: { reviewEvidenceCount: number; reviewEvidenceSkippedCount: number; recentReviews: { observationDigest: string; findingsCount: number }[] } };
+    assert.equal(body.result.reviewEvidenceCount, 2, 'owner-accepted records beyond256KiB must still be inspectable');
+    assert.equal(body.result.reviewEvidenceSkippedCount, 1);
+    assert.ok(body.result.recentReviews.some(record => record.observationDigest === ordinary.ack.observationDigest));
+    assert.ok(body.result.recentReviews.some(record => record.findingsCount === 5));
+    assert.equal(injected, true, 'growth after opened-handle stat must be exercised');
+    assert.equal(totalRead, cap + 1, 'inspection reads only the byte cap plus one overflow sentinel');
+  } finally {
+    opened.mock.restore();
+    syncBuiltinESMExports();
     await ui.close();
     await rm(directory, { recursive: true, force: true });
   }

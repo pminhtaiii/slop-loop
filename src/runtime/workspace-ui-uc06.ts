@@ -5,7 +5,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { opendir, readFile, stat } from 'node:fs/promises';
+import { opendir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ReviewObservationV1 } from '../contracts/review.ts';
@@ -17,7 +17,9 @@ import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
-const MAX_REVIEW_RECORD_BYTES = 256 * 1024;
+// Covers128 findings with65536-byte messages even at worst-case JSON escaping,
+// plus owner binding/ACK/accounting refs. This is an inspection IO cap, not a new owner schema.
+const MAX_REVIEW_RECORD_BYTES = 64 * 1024 * 1024;
 
 export interface WorkspaceUc06Context {
   readonly repoRoot: string;
@@ -116,11 +118,32 @@ function handleUc06Review(res: ServerResponse): void {
   sendError(res, 503, 'REVIEW_ROUTE_UNCONFIGURED', 'Run review through an admitted UC-03 workflow. This workspace has no bound reviewer authority, accounting or verification context.');
 }
 
+async function readReviewBytes(filePath: string): Promise<{ readonly text: string; readonly mtimeMs: number } | null> {
+  const handle = await open(filePath, 'r');
+  try {
+    const metadata = await handle.stat();
+    if (!metadata.isFile() || metadata.size > MAX_REVIEW_RECORD_BYTES) return null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= MAX_REVIEW_RECORD_BYTES) {
+      const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_REVIEW_RECORD_BYTES + 1 - total));
+      const { bytesRead } = await handle.read({ buffer, offset: 0, length: buffer.length, position: null });
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_REVIEW_RECORD_BYTES) return null;
+      chunks.push(buffer.subarray(0, bytesRead));
+    }
+    return { text: Buffer.concat(chunks, total).toString('utf8'), mtimeMs: metadata.mtimeMs };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readStoredReview(filePath: string): Promise<InspectedReviewRecord | null> {
   try {
-    const metadata = await stat(filePath);
-    if (!metadata.isFile() || metadata.size > MAX_REVIEW_RECORD_BYTES) return null;
-    const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
+    const recordBytes = await readReviewBytes(filePath);
+    if (!recordBytes) return null;
+    const parsed: unknown = JSON.parse(recordBytes.text);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
     if (Object.keys(record).length !== 3 || !Number.isSafeInteger(record['recordVersion']) || Number(record['recordVersion']) < 1) return null;
@@ -130,7 +153,7 @@ async function readStoredReview(filePath: string): Promise<InspectedReviewRecord
     if (!ack.ok || record['recordVersion'] !== ack.value.storeRecordVersion) return null;
     return {
       filePath,
-      mtimeMs: metadata.mtimeMs,
+      mtimeMs: recordBytes.mtimeMs,
       summary: {
         receiptId: ack.value.receiptId,
         observationDigest: ack.value.observationDigest,

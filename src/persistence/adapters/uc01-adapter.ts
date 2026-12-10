@@ -79,24 +79,26 @@ export function computeStepDigest(stepData: unknown): string {
 }
 
 /** Accounting and recovery adapter connecting UC-01 triage with UC-04 persistence. */
-function isDeadlineExceeded(deadlineEpochMs: number | undefined): boolean {
-  return deadlineEpochMs !== undefined && (!Number.isFinite(deadlineEpochMs) || Date.now() >= deadlineEpochMs);
+function isDeadlineExceeded(deadlineEpochMs: number | undefined, now: () => number): boolean {
+  return deadlineEpochMs !== undefined && (!Number.isFinite(deadlineEpochMs) || now() >= deadlineEpochMs);
 }
 
 export class UC01AccountingAdapter {
   private readonly budgetTracker: BudgetTracker;
   private readonly durableStore?: DurableStore | undefined;
   private readonly repoRoot: string;
+  private readonly now: () => number;
   private readonly persistedTasks = new Set<string>();
   private readonly runIdsByTask = new Map<string, string>();
   private readonly replansByTask = new Map<string, number>();
   private readonly ownersById = new Map<string, string>();
 
   /** Initializes UC01AccountingAdapter with BudgetTracker and optional DurableStore. */
-  constructor(budgetTracker: BudgetTracker, durableStore?: DurableStore, repoRoot?: string) {
+  constructor(budgetTracker: BudgetTracker, durableStore?: DurableStore, repoRoot?: string, now: () => number = Date.now) {
     this.budgetTracker = budgetTracker;
     this.durableStore = durableStore;
     this.repoRoot = repoRoot ?? process.cwd();
+    this.now = now;
   }
 
   private async restore(taskId: string): Promise<void> {
@@ -151,7 +153,7 @@ export class UC01AccountingAdapter {
   }
 
   private async reserveLocked(context: UC01OperationContext, ceiling: UC01Ceiling): Promise<UC01ReserveResult> {
-    if (isDeadlineExceeded(context.deadlineEpochMs)) {
+    if (isDeadlineExceeded(context.deadlineEpochMs, this.now)) {
       return {
         ok: false,
         accountingRef: context.accountingRef,
@@ -159,7 +161,7 @@ export class UC01AccountingAdapter {
       };
     }
     await this.restore(context.taskId);
-    if (isDeadlineExceeded(context.deadlineEpochMs)) {
+    if (isDeadlineExceeded(context.deadlineEpochMs, this.now)) {
       return {
         ok: false,
         accountingRef: context.accountingRef,

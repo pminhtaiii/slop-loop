@@ -9,6 +9,7 @@ import { DurableStore } from '../../../src/persistence/store.ts';
 import { UC01AccountingAdapter } from '../../../src/persistence/adapters/uc01-adapter.ts';
 import { captureWorkspaceBaseline, reconcileAndResume } from '../../../src/persistence/recovery.ts';
 import type { BudgetLedger } from '../../../src/persistence/contracts.ts';
+import { getJournalLockId } from '../../../src/persistence/lock.ts';
 
 test('UC01 adapters refresh shared reservations before later reserve and settlement', async () => {
   const root = mkdtempSync(join(tmpdir(), 'uc01-cached-adapters-'));
@@ -408,22 +409,31 @@ test('UC-04 / UC-01: Accounting & Recovery Adapter', async t => {
     const store = newStore();
     const adapter = new UC01AccountingAdapter(budgetTracker, store);
     const ceiling = { inputTokens: 300, outputTokens: 200, totalTokens: 500, costUnits: 1, pricingId: 'pricing-1' };
-    const deadlineEpochMs = Date.now() + 40;
-
     let releaseLock!: () => void;
+    let acquired!: () => void;
     const lockReady = new Promise<void>(resolveReady => {
-      void store.withLockRetry(`journal-${taskId}`, async () => {
-        resolveReady();
-        await new Promise<void>(resolveHold => {
-          releaseLock = resolveHold;
-        });
+      acquired = resolveReady;
+    });
+    const holder = store.withLockRetry(getJournalLockId(taskId), async () => {
+      acquired();
+      await new Promise<void>(resolveHold => {
+        releaseLock = resolveHold;
       });
     });
-
     await lockReady;
+    const deadlineEpochMs = Date.now() + 40;
+    let finished = false;
     const pendingReserve = adapter.reserve({ taskId, runId, requestId: 'req-expired', accountingRef: 'account-expired', deadlineEpochMs }, ceiling);
-    await new Promise(resolve => setTimeout(resolve, 70));
-    releaseLock();
+    void pendingReserve.then(() => {
+      finished = true;
+    });
+    try {
+      while (Date.now() <= deadlineEpochMs) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(finished, false, 'the actual journal lock must still block reservation');
+    } finally {
+      releaseLock();
+      await holder;
+    }
 
     const result = await pendingReserve;
     assert.equal(result.ok, false);

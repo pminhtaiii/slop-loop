@@ -15,7 +15,7 @@ import { DEEPSEEK_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
 import { controlledReviewCompletion, controlledReviewFixture, REVIEW_PROFILE } from '../support/uc06/review-evidence.ts';
-import { createProductionRoute } from '../../../src/uc03/graph-v02.ts';
+import { createProductionRoute, runControlledUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { currentPlanBindingDigest } from '../../../src/uc03/graph-patch-ancestry.ts';
 import { createFixtureExecutorIdentityV02, createFixtureProviderAdmissionReceiptV02 } from '../support/uc03/port-fixtures.ts';
 import { createTestProviderAdmissionTrustedContextV02 } from '../support/uc03/state-fixtures.ts';
@@ -70,6 +70,8 @@ test('UC06 optional live transport with controlled owners requires completed del
     assert.equal(durableStore.provenance, 'real');
 
     const probe = await controlledReviewFixture();
+    await approveVerification(probe);
+    await runControlledUC03GraphV02(probe.task, probe.ports, probe.config);
     const fixture = await controlledReviewFixture(controlledReviewCompletion(probe));
 
     const liveTransport = createDeepSeekTransport({
@@ -167,7 +169,8 @@ test('UC06 optional live transport with controlled owners requires completed del
       headRevisionDigest: taskState.repositoryRevisionDigest,
       diffDigest: diffInfo.diffDigest,
       expectedAuthority: {
-        taskStateVersion: taskState.stateVersion,
+        // Completion already validated this exact Review→Deliver predecessor.
+        taskStateVersion: taskState.stateVersion - 1,
         controlVersion: snapshot.controlVersion,
         epoch: snapshot.epoch,
         decisionAuthorityGeneration: snapshot.decisionAuthorityGeneration,

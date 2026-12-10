@@ -19,6 +19,8 @@ export interface WorkspaceUiCliArgs {
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
   readonly token?: string | undefined;
+  /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
+  readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
@@ -40,6 +42,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let hostPath: string | undefined;
   let standalone = false;
   let token: string | undefined;
+  let proxyTimeoutMs: number | undefined;
   let port = DEFAULT_PORT;
 
   for (let i = 0; i < args.length; i++) {
@@ -52,6 +55,9 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       standalone = true;
     } else if (arg === '--token' && i + 1 < args.length) {
       token = args[++i];
+    } else if (arg === '--proxy-timeout-ms' && i + 1 < args.length) {
+      const value = args[++i];
+      proxyTimeoutMs = requireProxyTimeout(value === '' ? NaN : Number(value));
     } else if (arg === '--port' && i + 1 < args.length) {
       const parsed = Number(args[++i]);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
@@ -69,7 +75,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   if (targetUrl && hostPath) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
-  return { targetUrl, hostPath, standalone, token, port };
+  return { targetUrl, hostPath, standalone, token, port, ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }) };
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
@@ -96,8 +102,21 @@ function sendUc02Error(res: ServerResponse, status: number, code: string): void 
 }
 
 const PROXY_UPSTREAM_TIMEOUT_MS = 960_000;
+function requireProxyTimeout(value: number = PROXY_UPSTREAM_TIMEOUT_MS): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) throw new Error('INVALID_PROXY_TIMEOUT');
+  return value;
+}
 
-export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: ServerResponse, overridePath?: string, proxyToken?: string, uc02Errors = false): void {
+export function proxyRequest(
+  targetOrigin: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  overridePath?: string,
+  proxyToken?: string,
+  uc02Errors = false,
+  timeoutMs = PROXY_UPSTREAM_TIMEOUT_MS,
+): void {
+  const configuredTimeout = requireProxyTimeout(timeoutMs);
   const target = new URL(targetOrigin);
   const incomingPath = overridePath ?? req.url ?? '/';
   const requester = target.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -146,7 +165,7 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
     },
   );
 
-  upstream.setTimeout(PROXY_UPSTREAM_TIMEOUT_MS, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
+  upstream.setTimeout(configuredTimeout, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
   upstream.on('error', fail);
   req.on('aborted', () => upstream.destroy());
   res.on('close', () => {
@@ -173,6 +192,7 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 }
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
+  const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
   let targetUrl = options.targetUrl;
   let closeEmbedded: (() => Promise<void>) | undefined;
   const proxyToken = requireWorkspaceOperatorToken(options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN']);
@@ -262,7 +282,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendJsonError(res, 404, 'CLASSIC_UNAVAILABLE', 'Classic console requires --target or --host.');
         return;
       }
-      proxyRequest(resolvedTarget, req, res, '/');
+      proxyRequest(resolvedTarget, req, res, '/', undefined, false, proxyTimeoutMs);
       return;
     }
 
@@ -272,7 +292,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         else sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
         return;
       }
-      proxyRequest(resolvedTarget, req, res, undefined, proxyToken, isUc02);
+      proxyRequest(resolvedTarget, req, res, undefined, proxyToken, isUc02, proxyTimeoutMs);
       return;
     }
 

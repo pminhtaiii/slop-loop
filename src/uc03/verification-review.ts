@@ -1,14 +1,8 @@
 /** Bound review preparation/persist/discovery through injected owner ports, plus pure completion review checks. */
-import {
-  validateReviewAdmission,
-  validateReviewResult,
-  validateVerificationResult,
-  computeCanonicalSha256 as hash,
-  computeCheckSetDigest,
-  isVerificationAuthoritySnapshotV02,
-} from '../contracts/foundation/uc03.ts';
-import type { ReviewResult, TaskState, BugTask, StatePortV02, ProviderAdmissionContextV02, VerificationResult } from '../contracts/foundation/uc03.ts';
-import type { ReviewAuthorityV1, ReviewObservationV1 } from '../contracts/review.ts';
+import { boundReviewPortReady, currentReviewAuthority } from './verification-review-authority.ts';
+import { validateReviewAdmission, validateReviewResult, validateVerificationResult, computeCanonicalSha256 as hash, computeCheckSetDigest } from '../contracts/foundation/uc03.ts';
+import type { ReviewResult, TaskState, BugTask, ProviderAdmissionContextV02, VerificationResult } from '../contracts/foundation/uc03.ts';
+import type { ReviewObservationV1 } from '../contracts/review.ts';
 import type { PreparedReviewContext } from '../uc06/context.ts';
 import { deepFreeze } from '../contracts/foundation/uc03/v02/admission/snapshot.ts';
 import {
@@ -20,7 +14,7 @@ import {
   validateReviewObservation,
 } from '../uc06/validation.ts';
 import { usesReviewContextResolver } from '../foundation/reviewer.ts';
-import { currentPlanBindingDigest, restoreVerificationEvidence } from './graph-patch-ancestry.ts';
+import { restoreVerificationEvidence } from './graph-patch-ancestry.ts';
 import { validDiffInfo, requiredChecksPassed } from './graph-validation.ts';
 import type { UC03GraphState } from './graph-state.ts';
 import type { UC03GraphConfig, UC03GraphPorts, UC03ReviewerAdmissionRequest } from './graph-types.ts';
@@ -31,41 +25,7 @@ export function boundReviewEnabled(config: UC03GraphConfig | undefined): boolean
   return !!config && (config.reviewContext !== undefined || config.reviewEvidence !== undefined || config.reviewPrompt !== undefined);
 }
 
-/** Port shape and declared tier are prerequisites, never proof of an owner delivery. */
-export function boundReviewPortReady(config: UC03GraphConfig): boolean {
-  const port = config.reviewEvidence;
-  return (
-    !!port &&
-    port.reviewEvidenceApiVersion === 'uc06-review-evidence/1' &&
-    port.provenance === (config.mode === 'production' ? 'real' : 'mock') &&
-    ['persistObservation', 'loadObservation', 'recoverObservation'].every(key => typeof port[key as keyof typeof port] === 'function')
-  );
-}
-
-async function currentReviewAuthority(owner: StatePortV02 | undefined, task: BugTask, state: TaskState): Promise<ReviewAuthorityV1 | undefined> {
-  const snapshot = await owner?.readVerificationAuthoritySnapshot?.(task.taskId);
-  if (
-    !snapshot ||
-    !isVerificationAuthoritySnapshotV02(snapshot) ||
-    snapshot.taskId !== task.taskId ||
-    snapshot.runId !== state.runId ||
-    snapshot.stateVersion !== state.stateVersion ||
-    snapshot.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
-    snapshot.controlMode !== 'runnable' ||
-    snapshot.holdRef !== null ||
-    snapshot.activeClaimId !== null ||
-    !state.plan?.decisionRef
-  )
-    return undefined;
-  return {
-    taskStateVersion: state.stateVersion,
-    controlVersion: snapshot.controlVersion,
-    epoch: snapshot.epoch,
-    decisionAuthorityGeneration: snapshot.decisionAuthorityGeneration,
-    planDecisionRef: state.plan.decisionRef,
-    planBindingDigest: currentPlanBindingDigest(task, state),
-  };
-}
+export { boundReviewPortReady } from './verification-review-authority.ts';
 
 /** Resolve once before minting; the request-local reviewer resolver must be the same factory closure. */
 export async function prepareBoundReview(config: UC03GraphConfig, reviewer: UC03GraphPorts['reviewerPort'], input: UC03ReviewerAdmissionRequest): Promise<PreparedReviewContext | undefined> {
@@ -155,16 +115,35 @@ export async function loadBoundReview(
   if (!current || current.runId !== state.runId || current.repositoryRevisionDigest !== state.repositoryRevisionDigest || current.workspaceId !== state.workspaceId) return undefined;
   const authority = await currentReviewAuthority(owner, task, current);
   if (!authority) return undefined;
+  let evidenceAuthority = authority;
   const request = {
     taskId: task.taskId,
     repositoryId: task.repositoryId,
     workspaceId: state.workspaceId,
     headRevisionDigest: state.repositoryRevisionDigest,
     diffDigest,
-    expectedAuthority: authority,
+    expectedAuthority: evidenceAuthority,
   };
   if (!validateRecoverReviewObservationRequest(request).ok) return undefined;
-  const recovered = validateRecoverReviewObservationResult(await config.reviewEvidence?.recoverObservation(request), request);
+  let recovered = validateRecoverReviewObservationResult(await config.reviewEvidence?.recoverObservation(request), request);
+  // An exact-version store retains the Review version when its acknowledged
+  // owner transition advances to Deliver. Retry this read only for that one
+  // transition, preserving every other fence and rechecking the live owner below.
+  if (
+    recovered.ok &&
+    recovered.value.outcome === 'denied' &&
+    recovered.value.reasonCode === 'BINDING_STALE' &&
+    current.node === 'Deliver' &&
+    state.node === 'Deliver' &&
+    current.stateVersion === state.stateVersion &&
+    current.stateVersion > 1 &&
+    current.latestReviewRef &&
+    current.latestReviewRef === state.latestReviewRef
+  ) {
+    evidenceAuthority = { ...authority, taskStateVersion: current.stateVersion - 1 };
+    request.expectedAuthority = evidenceAuthority;
+    recovered = validateRecoverReviewObservationResult(await config.reviewEvidence?.recoverObservation(request), request);
+  }
   if (!recovered.ok) return undefined;
   if (recovered.value.outcome === 'missing' && classifyFirst && isUnspentFirstReview(current)) {
     const after = await owner?.loadTask(task.taskId),
@@ -179,7 +158,7 @@ export async function loadBoundReview(
       providerRequestId: found.ack.providerRequestId,
       contextDigest: found.ack.contextDigest,
       observationDigest: found.ack.observationDigest,
-      expectedAuthority: authority,
+      expectedAuthority: evidenceAuthority,
     };
   const loaded = validateLoadReviewObservationResult(await config.reviewEvidence?.loadObservation(exact), exact);
   if (!loaded.ok || loaded.value.outcome !== 'found' || hash(loaded.value) !== hash(found)) return undefined;
