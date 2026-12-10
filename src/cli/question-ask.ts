@@ -151,6 +151,8 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
 
   let baseHostClose: (() => Promise<unknown>) | undefined;
   let serviceClose: (() => Promise<unknown>) | undefined;
+  let ownerRevoke: (() => void) | undefined;
+  let rl: ReturnType<typeof createInterface> | undefined;
   try {
     const rateLimiter =
       deps.rateLimiter ??
@@ -187,6 +189,7 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
     const policyDigest = 'sha256:' + createHash('sha256').update('question-ask-cli-policy').digest('hex');
     const fsPort = new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' });
     const owner = createQuestionWorkspaceSnapshotOwner({ repositoryId, workspaceId: 'cli-workspace', policyDigest, filesystem: fsPort });
+    ownerRevoke = () => owner.revoke();
     let currentBinding: RepositoryBindingV1 = await owner.inspectBinding();
 
     const makeRegistration = () =>
@@ -320,7 +323,16 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
       return { exitCode: ok ? 0 : 1, ok, sessionId };
     }
 
-    const linesToRead: Iterable<string> | AsyncIterable<string> = deps.stdinLines ?? createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let linesToRead: Iterable<string> | AsyncIterable<string>;
+    if (deps.stdinLines) {
+      linesToRead = deps.stdinLines;
+    } else {
+      rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on('SIGINT', () => {
+        rl?.close();
+      });
+      linesToRead = rl;
+    }
 
     for await (const rawLine of linesToRead) {
       const line = rawLine.trim();
@@ -356,6 +368,12 @@ export async function runQuestionAskCli(argv: readonly string[], deps: QuestionA
 
     return { exitCode: 0, ok: true, sessionId };
   } finally {
+    if (rl) {
+      rl.close();
+      process.stdin.pause();
+      process.stdin.unref();
+    }
+    ownerRevoke?.();
     await serviceClose?.().catch(() => undefined);
     await baseHostClose?.().catch(() => undefined);
     if (ownedTempState) await rm(stateDir, { recursive: true, force: true }).catch(() => undefined);

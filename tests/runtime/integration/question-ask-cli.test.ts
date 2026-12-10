@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -224,6 +225,68 @@ test('question-ask surfaces redacted Gemini HTTP error diagnostics instead of si
     assert.equal(/elapsedMs=\d+/u.test(joined), true, joined);
     assert.equal(joined.includes(fakeKey), false);
     assert.equal(stderr.join('\n').includes(fakeKey), false);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('question-ask REPL /quit exits child process cleanly even while stdin pipe stays open', async () => {
+  const ws = await realpath(await mkdtemp(join(tmpdir(), 'slop-ask-quit-ws-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'slop-ask-quit-state-')));
+  try {
+    await writeFile(join(ws, 'app.py'), 'def ok() -> int:\n    return 1\n', 'utf8');
+    const isTs = import.meta.url.endsWith('.ts');
+    const ext = isTs ? 'ts' : 'js';
+    const cliHref = new URL(`../../../src/cli/question-ask.${ext}`, import.meta.url).href;
+    const embedHref = new URL(`../../../src/questions/embedding.${ext}`, import.meta.url).href;
+    const rerankHref = new URL(`../../../src/questions/reranker.${ext}`, import.meta.url).href;
+    const script = `
+      import { runQuestionAskCli } from ${JSON.stringify(cliHref)};
+      import { createControlledQuestionEmbedding } from ${JSON.stringify(embedHref)};
+      import { createControlledQuestionReranker } from ${JSON.stringify(rerankHref)};
+      const res = await runQuestionAskCli(['--workspace', ${JSON.stringify(ws)}, '--state-dir', ${JSON.stringify(stateDir)}], {
+        env: { GEMINI_API_KEY: 'AIzaSyFakeKeyForChildExitTest12345' },
+        createModels: () => ({
+          embedding: createControlledQuestionEmbedding({ id: 'embed-quit/1', dimension: 4, maxTokens: 512 }, () => [2], () => [1, 0, 0, 0]),
+          reranker: createControlledQuestionReranker({ id: 'rerank-quit/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+        }),
+      });
+      process.exitCode = res.exitCode;
+    `;
+    const nodeArgs = [...(isTs ? ['--experimental-strip-types'] : []), '--input-type=module', '-e', script];
+    const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, nodeArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      let sentQuit = false;
+      child.stdout.on('data', d => {
+        out += String(d);
+        if (!sentQuit && out.includes('Session=')) {
+          sentQuit = true;
+          // Intentionally keep child.stdin open after /quit to prove process does not hang waiting for EOF
+          child.stdin.write('/quit\n');
+        }
+      });
+      child.stderr.on('data', d => {
+        err += String(d);
+      });
+      // Send /status once REPL starts reading so we know readline is active before /quit
+      const starter = setTimeout(() => child.stdin.write('/status\n'), 150);
+      const timer = setTimeout(() => {
+        clearTimeout(starter);
+        child.kill('SIGKILL');
+        reject(new Error(`question-ask did not exit after /quit; stdout=${out}; stderr=${err}`));
+      }, 10_000);
+      child.on('exit', (code, signal) => {
+        clearTimeout(starter);
+        clearTimeout(timer);
+        resolve({ code, signal, stdout: out, stderr: err });
+      });
+    });
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    assert.equal(outcome.signal, null);
+    assert.equal(outcome.stdout.includes('Session='), true, outcome.stdout);
   } finally {
     await rm(ws, { recursive: true, force: true });
     await rm(stateDir, { recursive: true, force: true });

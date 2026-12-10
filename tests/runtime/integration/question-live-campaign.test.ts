@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -474,6 +475,96 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     assert.equal(fxOverall?.observed, 2);
   } finally {
     await rm(workspace, { recursive: true, force: true });
+    await rm(outRoot, { recursive: true, force: true });
+  }
+});
+
+test('question-eval subprocess exits cleanly on check and mock campaign run', async () => {
+  const outRoot = await realpath(await mkdtemp(join(tmpdir(), 'slop-camp-exit-out-')));
+  try {
+    const isTs = import.meta.url.endsWith('.ts');
+    const ext = isTs ? 'ts' : 'js';
+    const evalPath = new URL(`../../../src/cli/question-eval.${ext}`, import.meta.url);
+    const evalHref = evalPath.href;
+    const embedHref = new URL(`../../../src/questions/embedding.${ext}`, import.meta.url).href;
+    const rerankHref = new URL(`../../../src/questions/reranker.${ext}`, import.meta.url).href;
+    const geminiHref = new URL(`../../../src/runtime/question-provider-gemini.${ext}`, import.meta.url).href;
+    const fakeKey = 'AIzaSyFakeKeyForEvalExitTest12345';
+
+    // 1. Direct CLI binary check subcommand exits 0 on open stdin pipe
+    const checkExit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const args = [...(isTs ? ['--experimental-strip-types'] : []), new URL(evalHref).pathname.replace(/^\/([A-Za-z]:)/u, '$1'), 'check', '--out', join(outRoot, 'chk')];
+      const child = spawn(process.execPath, args, { env: { ...process.env, GEMINI_API_KEY: fakeKey }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', d => {
+        out += String(d);
+      });
+      child.stderr.on('data', d => {
+        err += String(d);
+      });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`question-eval check hung; stdout=${out}; stderr=${err}`));
+      }, 10_000);
+      child.on('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stdout: out, stderr: err });
+      });
+    });
+    assert.equal(checkExit.code, 0, checkExit.stderr);
+    assert.equal(checkExit.signal, null);
+    assert.equal(checkExit.stdout.includes('check ok:'), true);
+
+    // 2. Programmatic campaign run exits cleanly without hanging handles
+    const runScript = `
+      import { runQuestionEvalCli } from ${JSON.stringify(evalHref)};
+      import { createControlledQuestionEmbedding } from ${JSON.stringify(embedHref)};
+      import { createControlledQuestionReranker } from ${JSON.stringify(rerankHref)};
+      import { DEFAULT_GEMINI_MODEL_ID } from ${JSON.stringify(geminiHref)};
+      const res = await runQuestionEvalCli(['run', '--cases', 'exact-01', '--out', ${JSON.stringify(join(outRoot, 'run'))}], {
+        env: { GEMINI_API_KEY: ${JSON.stringify(fakeKey)} },
+        createModels: () => ({
+          embedding: createControlledQuestionEmbedding({ id: 'embed-exit/1', dimension: 4, maxTokens: 512 }, () => [2], () => [1, 0, 0, 0]),
+          reranker: createControlledQuestionReranker({ id: 'rerank-exit/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
+        }),
+        fetch: async (url, init) => {
+          if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+          const body = JSON.parse(String(init?.body));
+          const envelope = JSON.parse(body.contents[0].parts[0].text);
+          const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
+          return Response.json({
+            modelVersion: DEFAULT_GEMINI_MODEL_ID,
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ kind: 'answer', claims: [{ claimId: 'c1', text: 'submit_order calls normalize_order.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 4 } }] }], limitations: [] }) }] } }],
+            usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 },
+          });
+        },
+      });
+      process.exitCode = res.exitCode;
+    `;
+    const runExit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [...(isTs ? ['--experimental-strip-types'] : []), '--input-type=module', '-e', runScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', d => {
+        out += String(d);
+      });
+      child.stderr.on('data', d => {
+        err += String(d);
+      });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`question-eval run hung; stdout=${out}; stderr=${err}`));
+      }, 15_000);
+      child.on('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stdout: out, stderr: err });
+      });
+    });
+    assert.equal(runExit.code, 0, runExit.stderr);
+    assert.equal(runExit.signal, null);
+    assert.equal(runExit.stdout.includes('run completed:'), true);
+  } finally {
     await rm(outRoot, { recursive: true, force: true });
   }
 });

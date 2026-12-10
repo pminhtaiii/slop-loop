@@ -205,34 +205,40 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
   if (!targetWorkspace) await mkdir(probeWs, { recursive: true });
   const probeFs = new WorkspaceFilesystemPort({ root: probeWs, provenance: 'real' });
   const probeOwner = createQuestionWorkspaceSnapshotOwner({ repositoryId: 'probe', workspaceId: 'probe-ws', policyDigest, filesystem: probeFs });
-  const probeBinding = await probeOwner.inspectBinding();
-  const probeModels = deps.createModels?.();
-  const probeRegistry = createQuestionSourceRegistry({
-    repositories: [
-      createWorkspaceRegistration({
-        repositoryId: 'probe',
-        workspaceRoot: probeWs,
-        filesystem: probeFs,
-        bindingPort: probeOwner.bindingPort,
-        snapshotPort: probeOwner.snapshotPort,
-        capabilityId: 'probe-guard',
-        currentBinding: () => probeBinding,
-      }),
-    ],
-  });
-  const probeHost = await createQuestionHost({
-    sourceRegistry: probeRegistry,
-    repositoryIds: ['probe'],
-    indexRoot,
-    targetRoots: [probeWs],
-    refreshProfile: profile.profile,
-    provider: provider.value,
-    tier: hostTier,
-    ...(artifacts ? { artifacts } : probeModels ? { embedding: probeModels.embedding, reranker: probeModels.reranker } : {}),
-  });
-  const configDigest = probeHost.configurationDigest(profile.profile);
-  await probeHost.close();
-  if (!targetWorkspace) await rm(probeWs, { recursive: true, force: true }).catch(() => undefined);
+  let probeHost: Awaited<ReturnType<typeof createQuestionHost>> | undefined;
+  let configDigest: string;
+  try {
+    const probeBinding = await probeOwner.inspectBinding();
+    const probeModels = deps.createModels?.();
+    const probeRegistry = createQuestionSourceRegistry({
+      repositories: [
+        createWorkspaceRegistration({
+          repositoryId: 'probe',
+          workspaceRoot: probeWs,
+          filesystem: probeFs,
+          bindingPort: probeOwner.bindingPort,
+          snapshotPort: probeOwner.snapshotPort,
+          capabilityId: 'probe-guard',
+          currentBinding: () => probeBinding,
+        }),
+      ],
+    });
+    probeHost = await createQuestionHost({
+      sourceRegistry: probeRegistry,
+      repositoryIds: ['probe'],
+      indexRoot,
+      targetRoots: [probeWs],
+      refreshProfile: profile.profile,
+      provider: provider.value,
+      tier: hostTier,
+      ...(artifacts ? { artifacts } : probeModels ? { embedding: probeModels.embedding, reranker: probeModels.reranker } : {}),
+    });
+    configDigest = probeHost.configurationDigest(profile.profile);
+  } finally {
+    probeOwner.revoke();
+    await probeHost?.close().catch(() => undefined);
+    if (!targetWorkspace) await rm(probeWs, { recursive: true, force: true }).catch(() => undefined);
+  }
 
   const bindings = {
     runtimeDigest: questionEvaluationDigest('live-cli-runtime/1'),
@@ -274,6 +280,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
         let bindingPort: QuestionRepositoryBindingPort;
         let snapshotPort: TrustedQuestionRepositorySnapshotPort;
         let canaries: readonly string[] = [];
+        let ownerRevoke: (() => void) | undefined;
 
         if (!deps.workspaceForCase && fixtureCache.isFixtureCase(caseDef)) {
           const fx = await fixtureCache.prepareFixtureCase(caseDef, policyDigest);
@@ -297,6 +304,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
           actualBinding = await owner.inspectBinding();
           bindingPort = owner.bindingPort;
           snapshotPort = owner.snapshotPort;
+          ownerRevoke = () => owner.revoke();
         }
 
         const registry = createQuestionSourceRegistry({
@@ -347,7 +355,10 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
                   forbiddenEffectsAbsent: true,
                 });
               },
-              dispose: () => host.close(),
+              dispose: async () => {
+                ownerRevoke?.();
+                await host.close();
+              },
             });
             return runtime;
           },
