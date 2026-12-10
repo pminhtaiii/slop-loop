@@ -32,8 +32,13 @@ def _text_digest(text: str) -> str:
 
 def collect_translatable_strings(campaign: dict[str, Any]) -> list[str]:
     """Collect deduplicated non-empty display strings without touching grading data."""
-    if not isinstance(campaign, dict) or campaign.get("schemaVersion") != "question-live-campaign/1":
-        raise ValueError(f"Unsupported campaign schemaVersion: {campaign.get('schemaVersion')!r}")
+    if (
+        not isinstance(campaign, dict)
+        or campaign.get("schemaVersion") != "question-live-campaign/1"
+    ):
+        raise ValueError(
+            f"Unsupported campaign schemaVersion: {campaign.get('schemaVersion')!r}"
+        )
     seen: set[str] = set()
     ordered: list[str] = []
 
@@ -79,14 +84,20 @@ def load_translation_cache(cache_path: Path | None) -> dict[str, str]:
         return {}
     items = raw.get("items")
     if isinstance(items, dict):
-        return {str(k): str(v) for k, v in items.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
+        return {
+            str(k): str(v)
+            for k, v in items.items()
+            if isinstance(k, str) and isinstance(v, str) and v.strip()
+        }
     return {}
 
 
 def save_translation_cache(cache_path: Path | None, cache: dict[str, str]) -> None:
     if cache_path is None:
         return
-    write_json_atomic(cache_path, {"schemaVersion": TRANSLATION_CACHE_VERSION, "items": cache})
+    write_json_atomic(
+        cache_path, {"schemaVersion": TRANSLATION_CACHE_VERSION, "items": cache}
+    )
 
 
 def resolve_translator_api_key(environ: dict[str, str] | None = None) -> str:
@@ -121,10 +132,12 @@ def create_gemini_batch_translator(
         cfg = types.GenerateContentConfig(
             temperature=0.0,
             response_mime_type="application/json",
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
         )
         try:
-            resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+            resp = client.models.generate_content(
+                model=model, contents=prompt, config=cfg
+            )
         except BaseException as exc:
             pause = extract_rate_limit_pause(exc) or limiter.last_pause_error
             if pause is not None:
@@ -134,8 +147,12 @@ def create_gemini_batch_translator(
         parsed = json.loads(raw_text)
         items = parsed.get("translations") if isinstance(parsed, dict) else None
         if not isinstance(items, list) or len(items) != len(batch):
-            raise ValueError(f"Translator returned invalid batch length: expected {len(batch)}")
-        return [redact_text(str(item), api_key) or orig for orig, item in zip(batch, items)]
+            raise ValueError(
+                f"Translator returned invalid batch length: expected {len(batch)}"
+            )
+        return [
+            redact_text(str(item), api_key) or orig for orig, item in zip(batch, items)
+        ]
 
     return translate_batch
 
@@ -187,12 +204,16 @@ def translate_campaign_strings(
                     translations[orig] = cleaned
                 save_translation_cache(cache_path, cache)
                 if progress_cb:
-                    progress_cb(f"[translate-vi] Batch {idx + 1}/{total_batches}: +{len(chunk)} chuoi")
+                    progress_cb(
+                        f"[translate-vi] Batch {idx + 1}/{total_batches}: +{len(chunk)} chuoi"
+                    )
             except RagasRateLimitPauseError as pause_exc:
                 pause_reason = pause_exc.reason
                 save_translation_cache(cache_path, cache)
                 if progress_cb:
-                    progress_cb(f"[translate-vi] TAM DUNG ({pause_reason}): {pause_exc.detail}")
+                    progress_cb(
+                        f"[translate-vi] TAM DUNG ({pause_reason}): {pause_exc.detail}"
+                    )
                 break
 
     return {
@@ -203,30 +224,58 @@ def translate_campaign_strings(
         "pauseReason": pause_reason,
         "experimentId": str(campaign["experimentId"]),
         "bindingDigest": str(campaign["bindingDigest"]),
-        "translator": {"provider": "google", "model": model if not dry_run else "dry-run"},
+        "translator": {
+            "provider": "google",
+            "model": model if not dry_run else "dry-run",
+        },
         "stats": {
             "uniqueStrings": len(unique_texts),
             "translatedCount": len(translations),
             "cachedHits": len(unique_texts) - len(pending),
-            "remainingCount": max(0, len(unique_texts) - len(translations)) if not dry_run else len(pending),
+            "remainingCount": (
+                max(0, len(unique_texts) - len(translations))
+                if not dry_run
+                else len(pending)
+            ),
         },
         "translations": translations,
     }
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Translate UC-02 campaign display texts to Vietnamese cleanly.")
-    parser.add_argument("--campaign", required=True, help="Path to campaign-report.json")
-    parser.add_argument("--out", required=True, help="Output path for campaign-display-vi.json")
-    parser.add_argument("--cache", default=None, help="Persistent SHA-256 translation cache path")
-    parser.add_argument("--rate-limit-state", default=None, help="Persistent PT-day RPD state path")
-    parser.add_argument("--model", default=DEFAULT_TRANSLATE_MODEL, help="Gemini translation model")
-    parser.add_argument("--batch-size", type=int, default=20, help="Unique strings per API call (default: 20)")
+    parser = argparse.ArgumentParser(
+        description="Translate UC-02 campaign display texts to Vietnamese cleanly."
+    )
+    parser.add_argument(
+        "--campaign", required=True, help="Path to campaign-report.json"
+    )
+    parser.add_argument(
+        "--out", required=True, help="Output path for campaign-display-vi.json"
+    )
+    parser.add_argument(
+        "--cache", default=None, help="Persistent SHA-256 translation cache path"
+    )
+    parser.add_argument(
+        "--rate-limit-state", default=None, help="Persistent PT-day RPD state path"
+    )
+    parser.add_argument(
+        "--model", default=DEFAULT_TRANSLATE_MODEL, help="Gemini translation model"
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=20,
+        help="Unique strings per API call (default: 20)",
+    )
     parser.add_argument("--llm-max-rpm", type=int, default=12)
     parser.add_argument("--llm-max-tpm", type=int, default=220_000)
     parser.add_argument("--llm-max-rpd", type=int, default=480)
     parser.add_argument("--llm-min-interval", type=float, default=5.0)
-    parser.add_argument("--dry-run", action="store_true", help="Count unique/cached strings without API calls")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Count unique/cached strings without API calls",
+    )
     return parser.parse_args(argv)
 
 
@@ -250,9 +299,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     api_key = resolve_translator_api_key()
-    rate_state_path = Path(args.rate_limit_state) if args.rate_limit_state else out_path.with_suffix(".rate-limit.json")
+    rate_state_path = (
+        Path(args.rate_limit_state)
+        if args.rate_limit_state
+        else out_path.with_suffix(".rate-limit.json")
+    )
     limiter = RagasRateLimiter(
-        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd, min_interval_seconds=args.llm_min_interval),
+        llm_limits=BucketLimits(
+            args.llm_max_rpm,
+            args.llm_max_tpm,
+            args.llm_max_rpd,
+            min_interval_seconds=args.llm_min_interval,
+        ),
         state_path=rate_state_path,
         on_wait=lambda b, w: print(f"[rate-limiter] {b}: cho {w:.1f}s...", flush=True),
     )
