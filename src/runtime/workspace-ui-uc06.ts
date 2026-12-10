@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { opendir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -119,7 +119,9 @@ function handleUc06Review(res: ServerResponse): void {
 }
 
 async function readReviewBytes(filePath: string): Promise<{ readonly text: string; readonly mtimeMs: number } | null> {
-  const handle = await open(filePath, 'r');
+  // POSIX FIFO opens must not wait for a writer before the handle type check.
+  // Windows does not expose O_NONBLOCK and uses the ordinary read-only flag.
+  const handle = await open(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const metadata = await handle.stat();
     if (!metadata.isFile() || metadata.size > MAX_REVIEW_RECORD_BYTES) return null;
