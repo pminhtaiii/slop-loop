@@ -120,7 +120,7 @@ function resolveOrThrow(env: RealTierEnvironment, overrides: Partial<RealTierDep
     env,
     revision: REV,
     stateRoot,
-    spawn: createVolumeSpawn().spawn,
+    ...createVolumeSpawn(),
     fetch: async () => {
       throw new Error('this stage must never fetch');
     },

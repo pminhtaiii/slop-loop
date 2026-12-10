@@ -28,17 +28,17 @@ import {
   type WorkspaceRecipientHandle,
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
-import { BINDING, durableHashes, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { FIXTURE_IMAGE, BINDING, durableHashes, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 
 const ENDPOINT = 'unix:///run/uc03-controlled/docker.sock';
 const DAEMON = 'controlled-daemon-0001';
-const IMAGE_DIGEST = `sha256:${'0123456789abcdef'.repeat(4)}`;
+const IMAGE_DIGEST = FIXTURE_IMAGE.imageId;
 const BOUND: WorkspaceAuthorityBinding = { ...BINDING, daemon: { endpoint: ENDPOINT, identity: DAEMON } };
 const REPO = BINDING.resources['repoVolumeId'] as string;
 const SCRATCH = BINDING.resources['scratchVolumeId'] as string;
 const PROFILE: DockerProfile = {
-  profileId: 'profile-t032b',
-  image: 'fixture/runtime',
+  profileId: FIXTURE_IMAGE.label,
+  image: FIXTURE_IMAGE.base,
   imageDigest: IMAGE_DIGEST,
   user: '1000:1000',
   readOnlyRootFilesystem: true,
@@ -404,6 +404,11 @@ ingressTest('T032B ingress: anchored release refuses before any effect or map ch
   await create(w);
   const effects = w.docker.effects();
   const hashes = durableHashes(w.root);
+  const workspace = w.manager.getWorkspace(BOUND.workspaceId);
+  const disposition = await w.manager.disposeWorkspace(BOUND.taskId, BOUND.workspaceId);
+  assert.deepEqual(disposition, { disposition: 'retained', reason: 'anchored-originals', taskId: BOUND.taskId, workspaceId: BOUND.workspaceId });
+  assert.deepEqual(w.manager.getWorkspace(BOUND.workspaceId), workspace);
+  await assert.rejects(w.manager.disposeWorkspace('foreign-task', BOUND.workspaceId), /WORKSPACE_TASK_MISMATCH/u);
   await assert.rejects(w.manager.releaseWorkspace(BOUND.taskId, BOUND.workspaceId), /WORKSPACE_RELEASE_ANCHORED/u);
   assert.equal(w.docker.effects(), effects);
   assert.deepEqual(durableHashes(w.root), hashes);

@@ -1,3 +1,4 @@
+import { beforeDeadline, verifyOriginalCustody, readOriginalIssuance, awaitProvisioningTls } from './docker-lifecycle-records.ts';
 /** Original operator provisioning only; no receipt/profile enrollment. */
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -12,16 +13,15 @@ import {
   field,
   generateMaterial,
   holdOriginal,
-  journal,
   materialRecord,
   provisioningReferenceOf,
-  object,
   reservationMatches,
   reserve,
   same,
   type MaterialRecord,
   type OriginalReservation,
 } from './docker-workspace-provisioning-records.ts';
+import type * as RecoveryVerifier from './docker-workspace-recovery.ts';
 import type { PinnedDockerHost } from './docker-workspace-host.ts';
 
 export interface WorkspaceProvisioner {
@@ -56,9 +56,11 @@ interface Operator {
 }
 type Issuance = Readonly<{ outer: string; inner: string; id: string; configuration: unknown; lifetime: unknown; material: MaterialRecord }>;
 const operators = new WeakMap<object, Operator>();
-const capabilities = new WeakMap<object, Readonly<{ operator: Operator; reservation: OriginalReservation; issuance: Issuance; verify: () => Promise<string | null> }>>();
+const capabilities = new WeakMap<object, Readonly<{ operator: Operator; reservation: OriginalReservation; issuance: Issuance; verify: () => Promise<string | null>; current: () => boolean }>>();
+const heldRoots = new Set<string>();
 const capabilityHosts = new WeakMap<object, WorkspaceProvisioningCapability>();
 let scopeVerifier: ((scope: unknown, host: PinnedDockerHost) => boolean) | undefined;
+let recoveryVerifier: typeof RecoveryVerifier | undefined;
 const ID = /^[a-f0-9]{64}$/u;
 const DAEMON = /^[A-Za-z0-9:-]{8,128}$/u;
 const LOCAL = /^(?:unix:\/\/\/[A-Za-z0-9._/-]{1,512}|npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9._-]{1,128})$/u;
@@ -211,46 +213,39 @@ async function observe(op: Operator, id: string, material: MaterialRecord, deadl
 }
 
 async function awaitTls(op: Operator, id: string, material: MaterialRecord, deadline: number): Promise<void> {
-  const end = Math.min(deadline, performance.now() + 60_000);
-  const original = await inspect(op, id, true, deadline);
-  while (performance.now() < end) {
-    if (!same(await inspect(op, id, true, end), original)) fail();
-    const peer = await op.transport.authenticate(op.config.authorityRoot, op.config.endpoint);
-    if (peer) {
-      if (peer.server !== material.server || peer.client !== material.client) fail();
-      return;
-    }
-    // Read-only readiness after a confirmed start. No create/start or unknown effect is retried.
-    await new Promise(resolve_ => setTimeout(resolve_, 250));
-  }
-  fail();
+  return awaitProvisioningTls(
+    deadline,
+    () => inspect(op, id, true, deadline),
+    () => op.transport.authenticate(op.config.authorityRoot, op.config.endpoint),
+    material,
+  );
 }
 
 async function mint(op: Operator, reservation: OriginalReservation, issuance: Issuance): Promise<WorkspaceProvisioningCapability> {
   let held = false;
-  const verify = async (): Promise<string | null> => {
-    if (held) return 'provisioning-lifetime-held';
+  let verifying: Promise<string | null> | undefined;
+  const current = () => !held && !heldRoots.has(op.config.authorityRoot) && verifying === undefined;
+  const check = async (): Promise<string | null> => {
+    if (held || heldRoots.has(op.config.authorityRoot)) return 'provisioning-lifetime-held';
     try {
-      await custody(op.config.authorityRoot);
-      const entries = await journal(op.config.authorityRoot);
-      if (
-        !same(entries[0]?.data, reservation) ||
-        !same(entries[5]?.data, issuance) ||
-        !(await reservationMatches(reservation, op.config)) ||
-        !same(await materialRecord(op.config.authorityRoot, op.controlled), issuance.material) ||
-        !same(await observe(op, issuance.id, issuance.material), issuance)
-      )
-        fail();
+      await verifyOriginalCustody(op.config, reservation, issuance, op.controlled, () => observe(op, issuance.id, issuance.material));
       return null;
     } catch {
       held = true;
+      heldRoots.add(op.config.authorityRoot);
       // A failed write is still a refusal. Root custody/lifetime must also pass every future load.
       await holdOriginal(op.config.authorityRoot).catch(() => undefined);
       return 'provisioning-lifetime-held';
     }
   };
+  const verify = (): Promise<string | null> => {
+    verifying ??= check().finally(() => {
+      verifying = undefined;
+    });
+    return verifying;
+  };
   const capability = Object.freeze({ kind: 'workspace-provisioning' as const });
-  capabilities.set(capability, { operator: op, reservation, issuance, verify });
+  capabilities.set(capability, { operator: op, reservation, issuance, verify, current });
   return capability;
 }
 
@@ -285,11 +280,19 @@ export async function provisionWorkspace(handle: WorkspaceProvisioner): Promise<
     await call(op, [...prefix(op.config), 'image', 'load', '--input', op.config.preparedArchive], deadline);
     const issuance = await observe(op, id, material, deadline);
     if (issuance.outer !== outer || !same(issuance.configuration, created.configuration)) fail();
-    await custody(op.config.authorityRoot);
-    if (!same(await materialRecord(op.config.authorityRoot, op.controlled), material) || !(await reservationMatches(reservation, op.config))) fail();
-    await append(op.config.authorityRoot, 5, issuer, issuance);
-    return await mint(op, reservation, issuance);
+    await beforeDeadline(deadline, () => custody(op.config.authorityRoot));
+    if (
+      !same(await beforeDeadline(deadline, () => materialRecord(op.config.authorityRoot, op.controlled)), material) ||
+      !(await beforeDeadline(deadline, () => reservationMatches(reservation, op.config)))
+    )
+      fail();
+    await beforeDeadline(deadline, () => append(op.config.authorityRoot, 5, issuer, issuance));
+    const capability = await beforeDeadline(deadline, () => mint(op, reservation, issuance));
+    if (performance.now() >= deadline) fail();
+    return capability;
   } catch (error) {
+    heldRoots.add(op.config.authorityRoot);
+    await holdOriginal(op.config.authorityRoot).catch(() => undefined);
     return refused(error instanceof Error && error.message === 'custody-platform-unsupported' ? error.message : undefined);
   }
 }
@@ -299,35 +302,7 @@ export async function loadWorkspaceProvisioning(handle: WorkspaceProvisioner): P
   const op = authentic(handle) ? operators.get(handle) : undefined;
   if (!op) return refused('original-provisioning-required');
   try {
-    await custody(op.config.authorityRoot);
-    const entries = await journal(op.config.authorityRoot);
-    const reservation = entries[0]?.data;
-    const issuance = entries[5]?.data;
-    if (
-      !object(reservation) ||
-      !object(issuance) ||
-      reservation['schema'] !== 1 ||
-      reservation['tier'] !== (op.controlled ? 'controlled' : 'isolated') ||
-      reservation['issuer'] !== entries[0]?.issuer ||
-      !object(reservation['root']) ||
-      !object(reservation['store']) ||
-      !object(issuance['material']) ||
-      !ID.test(String(issuance['id']))
-    )
-      fail();
-    // All remaining fields are checked against genuine observations and the exact original chain below.
-    const original = reservation as unknown as OriginalReservation;
-    const issued = issuance as unknown as Issuance;
-    if (
-      !(await reservationMatches(original, op.config)) ||
-      !same(entries[1]?.data, issued.material) ||
-      !same(field(entries[2]?.data, 'args'), createArgs(op.config, original.issuer)) ||
-      field(entries[2]?.data, 'outer') !== issued.outer ||
-      field(entries[3]?.data, 'id') !== issued.id ||
-      !same(field(entries[3]?.data, 'configuration'), issued.configuration) ||
-      !same(entries[4]?.data, { id: issued.id, material: issued.material, load: { image: op.config.preparedImage, archive: op.config.preparedArchive } })
-    )
-      fail();
+    const { original, issued } = await readOriginalIssuance(op.config, op.controlled);
     const capability = await mint(op, original, issued);
     const retained = capabilities.get(capability);
     if (!retained || (await retained.verify())) fail();
@@ -368,7 +343,15 @@ export async function invokeWorkspaceProvisioning(
 ): Promise<StructuredSpawnResult | null> {
   args = Object.freeze([...args]);
   const retained = authentic(authority) ? capabilities.get(authority) : undefined;
-  if (!retained || capabilityHosts.get(host) !== authority || !(await pinnedCallAllowed(host, args, scope)) || !pinnedCallCurrent(host, args, scope)) return null;
+  if (
+    !retained ||
+    capabilityHosts.get(host) !== authority ||
+    !(await pinnedCallAllowed(host, args, scope)) ||
+    (await retained.verify()) !== null ||
+    !retained.current() ||
+    !pinnedCallCurrent(host, args, scope)
+  )
+    return null;
   return retained.operator.transport.spawn('docker', [...host.prefix, ...args], options);
 }
 
@@ -378,11 +361,20 @@ export async function pinnedCallAllowed(host: PinnedDockerHost, args: readonly s
     if (!authentic(scope)) return false;
     scopeVerifier ??= (await import('./docker-owned-lifecycle.ts')).scopeOwnsPinnedHost;
   }
-  return pinnedCallCurrent(host, args, scope);
+  if (observation(args) || scopeVerifier?.(scope, host) === true) return true;
+  recoveryVerifier ??= await import('./docker-workspace-recovery.ts');
+  return recoveryVerifier.recoveryCallAllowed(scope, host, args);
 }
 const observation = (args: readonly string[]): boolean =>
   (args[0] === 'info' && args.length === 1) || (args[0] === 'container' && ['inspect', 'ls'].includes(args[1] ?? '')) || (args[0] === 'volume' && ['inspect', 'ls'].includes(args[1] ?? ''));
 /** Final synchronous scope check after the owner's registry check. */
 export function pinnedCallCurrent(host: PinnedDockerHost, args: readonly string[], scope?: unknown): boolean {
-  return observation(args) || scopeVerifier?.(scope, host) === true;
+  return observation(args) || scopeVerifier?.(scope, host) === true || recoveryVerifier?.recoveryCallCurrent(scope, host, args) === true;
+}
+
+/** Trusted bootstrap observes the original store identity without granting enrollment or changing it. */
+export async function originalWorkspaceProvisioningStore(value: unknown): Promise<string | null> {
+  const retained = authentic(value) ? capabilities.get(value) : undefined;
+  if (!retained || (await retained.verify()) !== null || !retained.current()) return null;
+  return retained.reservation.store.path;
 }

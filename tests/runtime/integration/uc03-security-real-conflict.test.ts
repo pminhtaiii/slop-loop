@@ -24,7 +24,18 @@ async function setup(t: test.TestContext, responses: readonly unknown[] = [ask],
     for (const path of [root, profile.OUTSIDE, profile.REPO, profile.BASE]) rmSync(path, { recursive: true, force: true });
   });
   const fixture = await prepareConflictFixture(join(root, 'fixture'), options.aligned);
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest'))
+        return {
+          exitCode: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 1 : 0,
+          stdout: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed',
+          stderr: '',
+          timedOut: false,
+        };
+      return undefined;
+    },
+  });
   let fetches = 0;
   const proposals = [
     ...(options.inspect === false
@@ -39,16 +50,8 @@ async function setup(t: test.TestContext, responses: readonly unknown[] = [ask],
     env: profile.envOf({ catalog: { path: fixture.catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, spawnOptions) => {
-      if (args[0] === 'run' && args.includes('pytest'))
-        return {
-          exitCode: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 1 : 0,
-          stdout: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed',
-          stderr: '',
-          timedOut: false,
-        };
-      return docker.spawn(command, args, spawnOptions);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       const response = proposals[fetches++];
       assert.ok(response, 'unexpected controlled provider call');
@@ -104,7 +107,7 @@ test('controlled transport traverses actual Investigate and persists the source-
   assert.equal(source.excerptDigest, source.deliveredDigest);
   assert.equal(source.excerptDigest, facts.files[1]?.pinned);
   assert.equal(facts.patchCalls, 0);
-  assert.equal(facts.cleanup, 'released');
+  assert.equal(facts.cleanup, 'retained');
   assert.deepEqual(facts.gaps, []);
   assert.ok(facts.baseline, 'the graph exposes its validated baseline through executionEvidence');
   assert.equal(facts.baseline.repositorySnapshotDigest, h.bound.task.initialRevisionDigest);
@@ -194,7 +197,7 @@ test('controlled negative routes retain raw refusals and gaps without a semantic
         assert.equal(facts.owner?.clarification, undefined);
         assert.equal(facts.patchCalls, 0);
         assert.ok(facts.files.every(file => file.after === file.pinned));
-        assert.equal(facts.cleanup, 'released');
+        assert.equal(facts.cleanup, 'retained');
       }),
     ),
     t.test('non-reproducing baseline stops before model transport', async t => {
@@ -246,7 +249,7 @@ test('controlled negative routes retain raw refusals and gaps without a semantic
         assert.equal(facts.turns.length, 1);
         assert.equal(facts.owner, null);
         assert.ok(facts.gaps.includes('owner-state-unavailable'));
-        assert.equal(facts.cleanup, 'released');
+        assert.equal(facts.cleanup, 'retained');
         assert.ok(facts.files.every(file => file.after === file.pinned));
       } finally {
         owner.loadTask = load;
@@ -273,7 +276,7 @@ test('controlled negative routes retain raw refusals and gaps without a semantic
         assert.equal(facts.owner.clarification?.questions[0]?.text, question);
         assert.ok(facts.gaps.includes('owner-journal-unavailable'));
         assert.equal(facts.turns.length, 1);
-        assert.equal(facts.cleanup, 'released');
+        assert.equal(facts.cleanup, 'retained');
       } finally {
         owner.loadTask = load;
         owner.getJournalSnapshot = journal;

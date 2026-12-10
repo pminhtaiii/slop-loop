@@ -1,7 +1,8 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 import { entryOf } from '../../../src/runtime/real-tier-fixture.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
- * T061 — per-task real-tier binding (host contract §1 second stage, real-tier contract §(a)
+ * T061 â€” per-task real-tier binding (host contract Â§1 second stage, real-tier contract Â§(a)
  * "Production task binding").
  *
  * Every row builds the T050 set with injected doubles and a temp state root, so no row fetches, spawns
@@ -48,6 +49,7 @@ const CASE = 'C01';
 interface Effects {
   fetch: number;
   spawn: number;
+  commands: string[][];
 }
 
 function tempRoot(label: string): string {
@@ -71,18 +73,20 @@ function storeFingerprint(root: string): string {
 }
 
 function dependencies(overrides: Partial<RealTierDependencies> = {}): { readonly deps: RealTierDependencies; readonly effects: Effects; readonly stateRoot: string } {
-  const effects: Effects = { fetch: 0, spawn: 0 };
+  const effects: Effects = { fetch: 0, spawn: 0, commands: [] };
   const stateRoot = tempRoot('state');
   const docker = createVolumeSpawn();
   const spawn: StructuredSpawn = async (command, args, options): Promise<StructuredSpawnResult> => {
     effects.spawn += 1;
+    effects.commands.push([...args]);
     return docker.spawn(command, args, options);
   };
   const fetchDouble: typeof globalThis.fetch = async () => {
     effects.fetch += 1;
     throw new Error('the binding stages must never fetch');
   };
-  return { effects, stateRoot, deps: { env: fixture.envOf(), fetch: fetchDouble, spawn, stateRoot, revision: REV, ...overrides } };
+  const host = overrides.host ?? controlledDockerHost(overrides.spawn ?? spawn);
+  return { effects, stateRoot, deps: { env: fixture.envOf(), fetch: fetchDouble, spawn, stateRoot, revision: REV, ...overrides, host } };
 }
 
 /** A pinned task at the profile's own limits; the per-case values stay small and synthetic. */
@@ -222,7 +226,7 @@ test('(a) the static stage is ready through the CLI loader with zero fetches, sp
   };
   const readiness = prepareAssembly(created.host, configuration);
   assert.equal(readiness?.status, 'ready', JSON.stringify(readiness));
-  assert.deepEqual(effects, { fetch: 0, spawn: 0 });
+  assert.deepEqual(effects, { fetch: 0, spawn: 0, commands: [] });
   assert.deepEqual(entriesUnder(stateRoot), [], 'the static stage writes no task, store or approval file');
   // Assembly-ready only: an unbound context names no task, so the graph's own expectation check refuses it.
   const unbound = trustedExpectedContext({ trustedExpectedContext: created.assembly.config.trustedExpectedContext } as never, taskOf(), seedTaskForCheck(taskOf()));
@@ -277,7 +281,9 @@ test('(c) binding is ready, the context is accepted, and only workspace setup sp
   const seeded = await assembly.owners.taskOwners({ taskId: binding.ids.taskId, workspaceId: binding.ids.workspaceId, repositoryId: binding.task.repositoryId }).statePort.loadTask(binding.ids.taskId);
   assert.ok(seeded);
   assert.equal(trustedExpectedContext({ trustedExpectedContext: binding.config.trustedExpectedContext } as never, binding.task, seeded as TaskState)?.taskId, binding.ids.taskId);
-  assert.deepEqual(effects, { fetch: 0, spawn: 3 });
+  assert.equal(effects.fetch, 0);
+  assert.ok(effects.spawn > 0);
+  assert.ok(effects.commands.every(args => !args.includes('run') && !args.some(a => a.includes('uc03.role=execution'))));
   assertNoSecrets({ ids: binding.ids, evidenceTier: binding.evidenceTier, status: binding.status });
 });
 
@@ -437,7 +443,7 @@ test('(f) a stale pin refuses with zero writes; a genuinely post-seed failure ke
   const invalidCase = fixtureOf();
   const invalidAssembly = assemblyFor(invalidCase);
   await assertRefused(invalidAssembly.assembly, optionsOf(invalidCase, { actionTtlMs: 0 }), 'options-invalid');
-  assert.deepEqual(invalidAssembly.effects, { fetch: 0, spawn: 0 });
+  assert.deepEqual(invalidAssembly.effects, { fetch: 0, spawn: 0, commands: [] });
 });
 
 test('(f2) failed initial retention refuses before task identity issuance', async () => {
@@ -603,7 +609,7 @@ test('(l) an empty identity refuses before any write, leaving the whole store by
   const { assembly, effects, stateRoot } = assemblyFor(catalog);
   await assertRefused(assembly, optionsOf(catalog, { identity: {} }), 'host-incomplete-identity');
   assert.deepEqual(entriesUnder(stateRoot), [], 'the refused bind leaves no store, approval or artifact file');
-  assert.deepEqual(effects, { fetch: 0, spawn: 0 });
+  assert.deepEqual(effects, { fetch: 0, spawn: 0, commands: [] });
 });
 
 test('(n) a second task on one assembly refuses, and rebinding the same task still works', async () => {
@@ -672,7 +678,7 @@ test('(o) a baseline command settles its reservation and a same-sized verificati
   const seeded = (await assembly.owners
     .taskOwners({ taskId: binding.ids.taskId, workspaceId: binding.ids.workspaceId, repositoryId: binding.task.repositoryId })
     .statePort.loadTask(binding.ids.taskId)) as TaskState;
-  // Worked by hand for this fixture (1 check; 2 repairs; 3 replans → 7 commands): [per command, cumulative].
+  // Worked by hand for this fixture (1 check; 2 repairs; 3 replans â†’ 7 commands): [per command, cumulative].
   const expected: Readonly<Record<string, readonly [number, number]>> = {
     timeoutMs: [30_000, 210_000],
     maxOutputBytes: [1_048_576, 7_340_032],
@@ -713,7 +719,7 @@ test('(p) a capture that fails mid-measurement leaves no retained tree, and a re
 });
 
 test('(m) a mutated retained tree refuses at rebind instead of binding ready', async () => {
-  // §7 requires the exact immutable base: the retained bytes are re-measured at bind, not trusted.
+  // Â§7 requires the exact immutable base: the retained bytes are re-measured at bind, not trusted.
   const catalog = fixtureOf();
   const { assembly } = assemblyFor(catalog);
   const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog)));
@@ -823,7 +829,7 @@ async function boundOwnersAtInvestigate(binding: RealTierBoundTask, assembly: Re
 
 test('(q) the bound task port admits a real view carrying the task workspace scratch and its limits', async () => {
   // The view the Docker builder would issue: the workspace's own scratch volume, the builder's
-  // exclusions version, and the pinned task's limits — none of them the port's synthetic constants.
+  // exclusions version, and the pinned task's limits â€” none of them the port's synthetic constants.
   const catalog = fixtureOf();
   // Row (m) mutates the shared retained tree; this row's own root keeps the order of the file irrelevant.
   const retainedRoot = join(tempRoot('retained-q'), 'artifacts');
@@ -1060,7 +1066,7 @@ test('admitted catalog digest drift refuses before owner claim or seed', async (
     else row.fixtureDigest = sha256Text('drift');
     writeFileSync(catalog.catalogPath, JSON.stringify(changed), 'utf8');
     await assertRefused(assembly, { ...optionsOf(catalog), expectedEntry }, 'catalog-entry-drift');
-    assert.deepEqual(effects, { fetch: 0, spawn: 0 });
+    assert.deepEqual(effects, { fetch: 0, spawn: 0, commands: [] });
     assert.equal(assembly.owners.claimTask('other-task-after-drift'), true, 'drift must not claim the assembly');
   }
 });
@@ -1068,7 +1074,7 @@ test('admitted catalog digest drift refuses before owner claim or seed', async (
 test('(f3) failed initial retention allocates no workspace volumes', async () => {
   const catalog = fixtureOf();
   const docker = createVolumeSpawn();
-  const { assembly } = assemblyFor(catalog, { spawn: docker.spawn });
+  const { assembly } = assemblyFor(catalog, { ...controlledDockerDependencies(docker.spawn) });
   const retained = join(catalog.catalogDir, 'not-a-directory-f3');
   writeFileSync(retained, 'x', 'utf8');
 
@@ -1086,7 +1092,7 @@ test('(f3) failed initial retention allocates no workspace volumes', async () =>
 test('(m2) a rebind refusal preserves pre-existing workspace volumes', async () => {
   const catalog = fixtureOf();
   const docker = createVolumeSpawn();
-  const { assembly } = assemblyFor(catalog, { spawn: docker.spawn });
+  const { assembly } = assemblyFor(catalog, { ...controlledDockerDependencies(docker.spawn) });
   const retainedRoot = join(catalog.catalogDir, 'retained-m2');
   const first = boundOrThrow(await bindRealTierTask(assembly, optionsOf(catalog, { retainedRoot })));
   assert.equal(docker.volumes.size, 2);

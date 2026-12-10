@@ -1,3 +1,4 @@
+import type { WorkspaceDisposition } from '../../../src/foundation/docker-workspace-disposition.ts';
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,7 +27,7 @@ function removePreparedCopy(copy: { root: string; parent: string }): void {
   rmSync(copy.root, { recursive: true, force: true });
 }
 
-/** Harness owns copies until terminal workspace release; paused work keeps its issued mapping. */
+/** Harness keeps issued copies and mappings across terminal retention and paused work. */
 export async function prepareReviewTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<Awaited<ReturnType<typeof prepareRealTierTask>>> {
   const copies = preparedCopies.get(assembly) ?? new Map<string, { root: string; parent: string; caseId: string }>();
   const existing = [...copies.values()].find(copy => copy.caseId === options.caseId);
@@ -55,7 +56,8 @@ export async function prepareReviewInput(
   kind?: ReviewerBudgetFact['kind'],
   allowance?: ReviewerBudgetFact['allowance'],
 ): Promise<RuntimeReviewInput> {
-  const bindingOptions = { caseId: `C14-${name}`, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}` };
+  const identitySuffix = computeCanonicalSha256({ name, kind, allowance }).slice(7, 19);
+  const bindingOptions = { caseId: `C14-${name}`, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}-${identitySuffix}` };
   const prepared = await prepareReviewTask(assembly, bindingOptions);
   if (prepared.status !== 'task-prepared') throw new Error(`REVIEW_PREPARATION_${prepared.reasonCode}`);
   try {
@@ -293,18 +295,21 @@ export async function runReviewStage(assemble: (name: string) => RealTierAssembl
   }
 }
 
-/** Release every workspace; retain cleanup failures on the original error when one exists. */
+/** Observe each workspace disposition; retain failures on the original error when one exists. */
 export async function releaseReviewWorkspaces(
   inputs: readonly {
     readonly state: Pick<ReviewHarnessInput['state'], 'taskId' | 'workspaceId'>;
-    readonly assembly: { readonly workspaceManager: Pick<RealTierAssembly['workspaceManager'], 'releaseWorkspace'> };
+    readonly assembly: { readonly workspaceManager: Pick<RealTierAssembly['workspaceManager'], 'disposeWorkspace'> };
   }[],
   primary?: { readonly error: unknown },
-): Promise<void> {
+): Promise<WorkspaceDisposition[]> {
   const failures: unknown[] = [];
+  const dispositions = [];
   for (const input of inputs) {
     try {
-      await input.assembly.workspaceManager.releaseWorkspace(input.state.taskId, input.state.workspaceId);
+      const result = await input.assembly.workspaceManager.disposeWorkspace(input.state.taskId, input.state.workspaceId);
+      dispositions.push(result);
+      if (result.disposition === 'retained') continue;
     } catch (error) {
       failures.push(error);
       continue; // Failed or uncertain release retains the issued copy and its mapping for recovery.
@@ -320,11 +325,12 @@ export async function releaseReviewWorkspaces(
       }
     }
   }
-  if (failures.length === 0) return;
+  if (failures.length === 0) return dispositions;
   if (primary?.error instanceof Error)
     Object.defineProperty(primary.error, 'workspaceReleaseFailures', {
       value: [...((Object.getOwnPropertyDescriptor(primary.error, 'workspaceReleaseFailures')?.value as unknown[] | undefined) ?? []), ...failures],
       configurable: true,
     });
   else throw new AggregateError(failures, 'REVIEW_WORKSPACE_RELEASE_FAILED', primary ? { cause: primary.error } : undefined);
+  return dispositions;
 }

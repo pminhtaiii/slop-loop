@@ -29,7 +29,7 @@ import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
 import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
 const fixture = createScanFixture('patch-', 'patch-profile-fixture');
@@ -85,12 +85,22 @@ async function setup(overrides: SetupOverrides = {}) {
   writeFileSync(fixturePath, document);
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
-  const docker = createVolumeSpawn();
   let baselineCalls = 0;
   let verificationRuns = 0;
   const sourceAtStart = SOURCE;
   let workingRepositoryRoot = repositoryRoot;
   const patched = (): boolean => readFileSync(join(workingRepositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
+  const docker = createVolumeSpawn(undefined, {
+    onExec: args => {
+      if (!args.includes('pytest')) return undefined;
+      if (patched()) {
+        verificationRuns++;
+        return { exitCode: overrides.verificationFails ? 1 : 0, stdout: overrides.verificationFails ? '1 failed' : '1 passed', stderr: '', timedOut: false };
+      }
+      baselineCalls++;
+      return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
+    },
+  });
   let fetches = 0;
   // The patch proposal must name the approved plan; the plan's own decision ref is read after the pause.
   let approvedPlanRef = 'placeholder';
@@ -111,18 +121,8 @@ async function setup(overrides: SetupOverrides = {}) {
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        // Before the patch the reproduction fails; after it, the verification checks pass.
-        if (patched()) {
-          verificationRuns++;
-          return { exitCode: overrides.verificationFails ? 1 : 0, stdout: overrides.verificationFails ? '1 failed' : '1 passed', stderr: '', timedOut: false };
-        }
-        baselineCalls++;
-        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: controlledDockerHost(docker.spawn),
     fetch: async () => {
       const entry = responses[Math.min(fetches++, responses.length - 1)];
       const response = typeof entry === 'function' ? entry() : entry;

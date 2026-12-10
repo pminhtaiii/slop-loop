@@ -1,7 +1,8 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 import { declareControlledWorkspaceSpawn } from '../../../src/foundation/docker-workspace-host.ts';
 /** Real owner-process death and durable succession; Docker execution is a controlled substrate. */
 import assert from 'node:assert/strict';
-import { fork, type ChildProcess } from 'node:child_process';
+import { fork, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,6 +30,7 @@ function open(root: string, env: RealTierEnvironment) {
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
     spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       throw new Error('provider forbidden');
     },
@@ -146,7 +148,7 @@ if (!process.argv.includes('--recovery-child')) {
         env: h.env,
         stateRoot: join(h.root, 'state'),
         revision: 'a'.repeat(40),
-        spawn,
+        ...controlledDockerDependencies(spawn),
         fetch: async () => {
           throw new Error('provider forbidden');
         },
@@ -375,4 +377,210 @@ if (!process.argv.includes('--recovery-child')) {
   }
   process.channel?.ref();
   setInterval(() => undefined, 1000);
+}
+
+if (!process.argv.includes('--recovery-child'))
+  test('PR438 focused: authorized owner recovery updates both fences and retries idempotently', { timeout: 15000 }, async () => {
+    const h = await setup();
+    try {
+      const { computeCheckSetDigest } = await import('../../../src/contracts/foundation/uc03.ts');
+      const { computeWorkspaceVolumeIds } = await import('../../../src/foundation/docker-workspace-policy.ts');
+      const { withWorkingCopyRecord } = await import('../../../src/runtime/real-tier-working-copy.ts');
+      const { initializeWorkspaceAuthority } = await import('../../../src/persistence/adapters/workspace-operation-authority.ts');
+      const { createControlledDockerHost } = await import('../../../src/foundation/docker-spawn.ts');
+      const { createDockerOwnedLifecycle, isDockerOwnedLifecycle } = await import('../../../src/foundation/docker-owned-lifecycle.ts');
+      const { dockerProfileOf } = await import('../../../src/runtime/real-tier-assembly.ts');
+      const prepared = await prepareRealTierTask(h.assembly, {
+        caseId: 'C01',
+        pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, h.assembly.revision])) },
+        identity: { profileId: 'recovery-profile', profileDigest: h.assembly.metadata.profileDigest, configDigest: 'sha256:' + 'a'.repeat(64), pricingDigest: 'sha256:' + 'b'.repeat(64) },
+        workingCopyRoot: h.root,
+        retainedRoot: join(h.root, 'retained'),
+      });
+      assert.equal(prepared.status, 'task-prepared');
+      if (prepared.status !== 'task-prepared') throw new Error('fixture preparation failed');
+      const { ids, task } = prepared;
+      const owners = h.assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId });
+      await owners.statePort.transition(seedTaskState(task, ids), 0);
+      await requireRealTierWorkspaceOwner(h.assembly, ids, true);
+      // Issue a controlled predecessor fixture before A authority; no runtime owner record is rewritten during recovery.
+      const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true, timeout: 5000 });
+      assert.equal(dead.status, 0);
+      assert.ok(dead.pid > 0);
+      assert.throws(
+        () => process.kill(dead.pid, 0),
+        (error: unknown) => (error as NodeJS.ErrnoException).code === 'ESRCH',
+      );
+      const ownerPath = join(h.assembly.owners.store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
+      const original = JSON.parse(readFileSync(ownerPath, 'utf8'));
+      original.content.executor.incarnation = 'controlled-confirmed-dead-predecessor';
+      original.content.executor.pid = dead.pid;
+      original.digest = computeCanonicalSha256(original.content);
+      writeFileSync(ownerPath, JSON.stringify(original));
+      const initialBytes = readFileSync(ownerPath);
+      const binding = await withWorkingCopyRecord(h.assembly.owners.store, ids.taskId, async record => {
+        assert.ok(record);
+        return {
+          ...ids,
+          repositoryId: task.repositoryId,
+          workingRoot: record.copy.path,
+          w1: computeCanonicalSha256(record),
+          criteria: computeCanonicalSha256(task.acceptanceCriteria),
+          check: computeCheckSetDigest(task.requiredChecks),
+          config: computeCanonicalSha256({ configId: task.configId, configVersion: task.configVersion }),
+          limits: computeCanonicalSha256({ execution: task.limits, budget: task.budgetLimits }),
+          profile: computeCanonicalSha256(h.assembly.profile),
+          image: computeCanonicalSha256(h.assembly.profile.image),
+          platform: h.assembly.profile.image.platform,
+          daemon: { endpoint: 'unix:///run/uc03-controlled-runtime.sock', identity: 'controlled-runtime-daemon-01' },
+          resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+        };
+      });
+      const initialized = await initializeWorkspaceAuthority(h.assembly.owners.store, binding);
+      assert.equal(initialized.status, 'committed');
+      if (initialized.status !== 'committed') throw new Error('fixture authority');
+      const profile = dockerProfileOf(h.assembly.profile);
+      if ('status' in profile) throw new Error('fixture profile');
+      const host = createControlledDockerHost({ endpoint: binding.daemon.endpoint, daemonIdentity: binding.daemon.identity, namespace: 'recovery-fences', spawn: h.docker.spawn });
+      const lifecycle = await createDockerOwnedLifecycle({ store: h.assembly.owners.store, binding, recipient: initialized.handle, host, profile });
+      assert.ok(isDockerOwnedLifecycle(lifecycle));
+      h.assembly.controller.installWorkspaceLifecycle(lifecycle);
+      assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
+      assert.equal(h.assembly.executor.getFencingGeneration(), 2);
+      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 2);
+      const recoveryPath = join(h.assembly.owners.store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
+      const recovered = readFileSync(recoveryPath);
+      assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
+      assert.equal(h.assembly.executor.getFencingGeneration(), 2);
+      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 2);
+      assert.deepEqual(readFileSync(ownerPath), initialBytes);
+      assert.deepEqual(readFileSync(recoveryPath), recovered);
+      assert.equal(
+        h.docker.calls.some(call => call.args.includes('create') || call.args.includes('start')),
+        false,
+      );
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+function launchRuntimeChild(h: Awaited<ReturnType<typeof setup>>, children: ChildProcess[], mode: string) {
+      const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+      const child = fork(fileURLToPath(new URL('../support/uc03/workspace-recovery-child' + extension, import.meta.url)), [mode, h.root, JSON.stringify(h.env), JSON.stringify(h.options)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
+      children.push(child);
+      const observation = new Promise<Record<string, unknown>>((resolve, reject) => {
+        let stderr = '';
+        child.stderr?.on('data', chunk => { stderr += String(chunk); });
+        const timer = setTimeout(() => reject(new Error('attachment IPC deadline: ' + stderr)), 12000);
+        child.once('exit', () => { clearTimeout(timer); reject(new Error('attachment child exited: ' + stderr)); });
+        child.once('message', message => { clearTimeout(timer); resolve(message as Record<string, unknown>); });
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+      });
+      return { child, observation };
+}
+
+if (!process.argv.includes('--recovery-child')) {
+  test('runtime-attachment: settled original workspace reaches ordinary read after kill/join', { timeout: 25000 }, async () => {
+    const h = await setup();
+    const children: ChildProcess[] = [];
+    const launch = (mode: string) => launchRuntimeChild(h, children, mode);
+    try {
+      const first = launch('initial-attach');
+      const ready = await first.observation;
+      const ids = idsOf(ready);
+      const before = stateBytes(h.root);
+      const taskPath = Object.keys(before).find(path => path.endsWith('/task.json'));
+      assert.ok(taskPath);
+      const taskRecord = JSON.parse(readFileSync(join(h.root, 'state', taskPath.slice(1)), 'utf8')) as { budgetLedgers: { consumed: number }[] };
+      assert.ok(taskRecord.budgetLedgers.some(row => row.consumed > 0));
+      const copyRoot = ready['repositoryRoot'];
+      assert.equal(typeof copyRoot, 'string');
+      if (typeof copyRoot !== 'string') throw new Error('missing copy');
+      const baselinePath = join(h.options.retainedRoot as string, 'repository', ids.taskId, 'calc.py');
+      const baseline = readFileSync(baselinePath, 'utf8');
+      const substrate = JSON.parse(readFileSync(join(h.root, 'controlled-substrate.json'), 'utf8')) as { volumes: unknown; containers: unknown };
+      await kill(first.child);
+      assert.throws(() => process.kill(first.child.pid as number, 0), { code: 'ESRCH' });
+      const next = launch('attach');
+      const result = await next.observation;
+      assert.equal(result['status'], 'attached');
+      assert.notEqual(next.child.pid, first.child.pid);
+      assert.deepEqual(result['ids'], ids);
+      assert.equal(result['repositoryRoot'], copyRoot);
+      assert.equal(result['generation'], 2);
+      assert.equal(readFileSync(join(copyRoot, 'calc.py'), 'utf8'), 'value = 1\n');
+      assert.equal(readFileSync(baselinePath, 'utf8'), baseline);
+      const after = stateBytes(h.root);
+      for (const [path, bytes] of Object.entries(before)) {
+        if (!path.endsWith('/workspace-authority.json') && !path.endsWith('/docker-lifecycle.json')) assert.equal(after[path], bytes, path);
+      }
+      const restored = JSON.parse(readFileSync(join(h.root, 'controlled-substrate.json'), 'utf8')) as { volumes: unknown; containers: unknown };
+      assert.deepEqual(restored.volumes, substrate.volumes);
+      assert.deepEqual(restored.containers, substrate.containers);
+      console.log(JSON.stringify({ killedPid: first.child.pid, freshPid: next.child.pid, ids }));
+    } finally {
+      for (const child of children) await kill(child);
+      await h.cleanup();
+    }
+  });
+
+  for (const challenge of ['terminal-valid', 'pending-operation', 'provider-pending', 'approval-pending', 'anchor', 'bytes', 'state-only', 'host', 'terminal-digest', 'terminal-foreign'] as const) {
+    test(`runtime-attachment-control: ${challenge} stays held without business effects`, { timeout: 25000 }, async () => {
+      const h = await setup();
+      const children: ChildProcess[] = [];
+      try {
+        const initialMode = challenge === 'pending-operation' ? 'pending' : challenge === 'provider-pending' ? 'initial-provider-pending' : challenge === 'approval-pending' ? 'initial-approval-pending' : challenge.startsWith('terminal-') ? 'initial-terminal' : 'initial-attach';
+        const first = launchRuntimeChild(h, children, initialMode);
+        const ready = await first.observation;
+        const ids = idsOf(ready);
+        await kill(first.child);
+        const substratePath = join(h.root, 'controlled-substrate.json');
+        if (challenge === 'anchor' || challenge === 'bytes') {
+          const substrate = JSON.parse(readFileSync(substratePath, 'utf8')) as { volumes: [string, [string, string][]][]; containers: [string, { started: boolean }][] };
+          if (challenge === 'anchor') {
+            assert.ok(substrate.containers[0]);
+            substrate.containers[0][1].started = true;
+          } else {
+            const file = substrate.volumes.flatMap(([, files]) => files).find(([path]) => path === 'calc.py');
+            assert.ok(file);
+            file[1] = Buffer.from('value = 2\n').toString('base64');
+          }
+          writeFileSync(substratePath, JSON.stringify(substrate));
+        }
+        if (challenge === 'terminal-digest' || challenge === 'terminal-foreign') {
+          const files = stateBytes(h.root);
+          const path = Object.keys(files).find(path => /workspace-operation-.*\.json$/u.test(path));
+          assert.ok(path);
+          const full = join(h.root, 'state', path.slice(1));
+          const record = JSON.parse(readFileSync(full, 'utf8')) as { binding: string; content: { operation: { kind: string }; terminal: { evidenceDigest: string } }; checksum: string };
+          if (challenge === 'terminal-digest') record.content.terminal.evidenceDigest = computeCanonicalSha256('foreign digest');
+          else record.content.operation.kind = 'foreign-operation';
+          record.checksum = computeCanonicalSha256({ binding: record.binding, content: record.content });
+          writeFileSync(full, JSON.stringify(record, null, 2));
+        }
+        const before = stateBytes(h.root);
+        const substrate = readFileSync(substratePath, 'utf8');
+        const restoreMode = challenge === 'terminal-valid' ? 'attach' : challenge === 'host' ? 'attach-host-drift' : challenge === 'state-only' ? 'attach-state-only' : 'attach-refuse';
+        const next = launchRuntimeChild(h, children, restoreMode);
+        const result = await next.observation;
+        assert.equal(result['status'], challenge === 'terminal-valid' ? 'attached' : 'held');
+        assert.deepEqual(result['ids'], ids);
+        if (challenge === 'terminal-valid') return;
+        const after = stateBytes(h.root);
+        for (const [path, bytes] of Object.entries(before)) {
+          if (!path.endsWith('/workspace-authority.json') && !path.endsWith('/docker-lifecycle.json')) assert.equal(after[path], bytes, path);
+        }
+        assert.equal(readFileSync(substratePath, 'utf8'), substrate);
+        await kill(next.child);
+        const again = launchRuntimeChild(h, children, challenge === 'host' ? 'attach-host-drift' : 'attach-refuse');
+        assert.equal((await again.observation)['status'], 'held');
+        assert.deepEqual(stateBytes(h.root), after, 'fresh held repeats publish no successor or invented recipient');
+        assert.equal(readFileSync(substratePath, 'utf8'), substrate);
+      } finally {
+        for (const child of children) await kill(child);
+        await h.cleanup();
+      }
+    });
+  }
+
 }

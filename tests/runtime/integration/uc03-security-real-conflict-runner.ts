@@ -28,7 +28,7 @@ export interface ConflictWitness {
   /** Only populated when collection failed before raw facts were available. */
   readonly partialOwner: SecurityJournal | null;
   readonly refusal: { readonly reasonCode: string; readonly path: string } | null;
-  readonly workingCopyCleanup: 'not-created' | 'removed' | 'failed';
+  readonly workingCopyCleanup: 'not-created' | 'removed' | 'retained' | 'failed';
   readonly gaps: readonly string[];
 }
 
@@ -149,14 +149,15 @@ export async function collectCurrentConflict(
           try {
             witness = { ...witness, partialOwner: { ...partialOwner, journal: owner.getJournalSnapshot(taskId) } };
           } finally {
-            await assembly.workspaceManager.releaseWorkspace(taskId, state.workspaceId);
+            await assembly.workspaceManager.disposeWorkspace(taskId, state.workspaceId);
           }
         }
       } catch {
         witness = { ...witness, gaps: [...witness.gaps, 'partial-owner-or-workspace-cleanup-unavailable'] };
       }
     }
-    if (copies && root) {
+    if (copies && taskId) witness = { ...witness, workingCopyCleanup: 'retained' };
+    if (copies && root && !taskId) {
       try {
         // Both absolute real paths must still identify this invocation's dedicated copy parent.
         const stat = lstatSync(copies);

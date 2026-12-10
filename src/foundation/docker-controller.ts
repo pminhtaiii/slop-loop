@@ -1,7 +1,8 @@
+import { PLATFORM_RE, VOLUME_OP_OPTIONS, MAX_VIEW_PAYLOAD_BYTES, failureDetail } from './docker-controller-argv.ts';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
-import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8, validateDockerProfile } from './docker-workspace-policy.ts';
-import { assertPlan, assertVolumeName, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
+import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8 } from './docker-workspace-policy.ts';
+import { assertPlan, assertVolumeName, snapshotDockerProfile, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
 import { isDockerOwnedLifecycle, openScopeLifecycle, type DockerOwnedLifecycle, type LifecycleRunSpec } from './docker-owned-lifecycle.ts';
 import { mirrorRepositoryVolume } from './docker-repository-mirror.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
@@ -23,15 +24,6 @@ import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } f
 export type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-workspace-types.ts';
 
 export type { DockerControllerOptions } from './docker-workspace-types.ts';
-
-const PLATFORM_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
-const VOLUME_OP_OPTIONS: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
-// shortcut: 8 MiB view payload ceiling, raise when a pinned case repository legitimately exceeds it.
-const MAX_VIEW_PAYLOAD_BYTES = 8 * 1024 * 1024;
-
-function failureDetail(stderr: string): string {
-  return truncateUtf8(stderr, 2048).text;
-}
 
 /** Every effect requires an installed lifecycle and open scope; observeContainer grants no authority. */
 export class DockerLifecycleController implements DockerLifecycleControllerPort {
@@ -61,9 +53,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     if (typeof options.platform !== 'string' || !PLATFORM_RE.test(options.platform.trim())) {
       throw new Error(`INVALID_PLATFORM: '${String(options.platform)}' is not a pinned engine platform such as linux/amd64`);
     }
-    const profileRes = validateDockerProfile(options.profile);
-    if (!profileRes.ok) throw new Error(`INVALID_DOCKER_PROFILE: ${profileRes.errors.map(e => e.message).join('; ')}`);
-    this.trustedProfile = Object.freeze(profileRes.value);
+    const profile = snapshotDockerProfile(options.profile);
+    if (!profile) throw new Error('INVALID_DOCKER_PROFILE');
+    this.trustedProfile = profile;
     this.platform = options.platform.trim();
     this.spawnProcess = options.spawn;
     this.resolveWorkspaceBinding = options.resolveWorkspace;
@@ -76,9 +68,15 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   /** Installs one authentic lifecycle per workspace; nothing else grants this controller workspace effects. */
   installWorkspaceLifecycle(lifecycle: DockerOwnedLifecycle): void {
     if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('UNAUTHENTIC_LIFECYCLE: only a lifecycle minted from selected authority can be installed');
+    if (!lifecycle.matchesProfile(this.trustedProfile)) throw new Error('LIFECYCLE_PROFILE_MISMATCH');
     if (lifecycle.platform !== this.platform) throw new Error('LIFECYCLE_PLATFORM_MISMATCH');
+    if (lifecycle.imageDigest !== this.trustedProfile.imageDigest) throw new Error('LIFECYCLE_IMAGE_MISMATCH');
     if (this.#lifecycles.has(lifecycle.workspaceId)) throw new Error(`LIFECYCLE_ALREADY_INSTALLED: '${lifecycle.workspaceId}'`);
     this.#lifecycles.set(lifecycle.workspaceId, lifecycle);
+  }
+
+  hasWorkspaceLifecycle(workspaceId: string): boolean {
+    return this.#lifecycles.has(workspaceId);
   }
 
   /** Runs `fn` in `outer` or the ambient operation (which must govern this workspace), else in one new ambient operation. */
@@ -122,7 +120,9 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     operation ??= ambientWorkspaceOperation();
     assertVolumeName(volumeId);
     const lifecycle = this.#lifecycle(operation);
-    return measureRepositoryVolume(volumeId, this.trustedProfile, lifecycle.inspectOnlySpawn(operation as WorkspaceEffectScope), (spec, options) => this.#run(operation, 'helper', spec, options));
+    return measureRepositoryVolume(volumeId, this.trustedProfile, lifecycle.inspectOnlySpawn((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope), (spec, options) =>
+      this.#run(operation, 'helper', spec, options),
+    );
   }
 
   /** Mirrors trusted host files into a canonical volume and returns its measured tree revision. */
@@ -274,7 +274,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     if (!repoMount || !scratchMount) throw new Error('INVALID_MOUNTS: a container plan requires both workspace mounts');
     const workspaceId = lifecycle.workspaceId;
 
-    const started = performance.now();
     const spec: LifecycleRunSpec = {
       user: plan.user,
       memoryBytes: limits.maxMemoryBytes,
@@ -287,10 +286,11 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     };
     const runOptions = { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, ...(options?.signal === undefined ? {} : { signal: options.signal }) };
     // The run removes the exact container before returning; unconfirmed removal holds the operation.
-    const result = await lifecycle.run(operation as WorkspaceEffectScope, 'execution', spec, runOptions, options?.onStarted);
-    const durationMs = Math.round(performance.now() - started);
+    const started = performance.now();
+    const result = await lifecycle.run((operation ?? ambientWorkspaceOperation()) as WorkspaceEffectScope, 'execution', spec, runOptions, options?.onStarted);
+    const durationMs = result.durationMs ?? Math.round(performance.now() - started);
 
-    const cancelled = result.cancelled === true || options?.signal?.aborted === true;
+    const cancelled = result.cancelled === true;
     if (cancelled && !result.timedOut && repoMount.readOnly) throw new Error('COMMAND_CANCELLED: execution container removed on cancellation');
     // Container termination is confirmed, but writable scratch effects of an unfinished run stay unknown.
     if (result.timedOut || result.exitCode === null) this.uncertainWorkspaces.add(workspaceId);
@@ -316,7 +316,8 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
 
   /** The installed lifecycle governing an open scope; refuses before any spawn otherwise. */
   #lifecycle(operation: WorkspaceEffectScope | undefined): DockerOwnedLifecycle {
-    const lifecycle = openScopeLifecycle(operation ?? ambientWorkspaceOperation());
+    operation ??= ambientWorkspaceOperation();
+    const lifecycle = openScopeLifecycle(operation);
     if (this.#lifecycles.get(lifecycle.workspaceId) !== lifecycle) throw new Error('FOREIGN_WORKSPACE_OPERATION: the operation is not installed on this controller');
     return lifecycle;
   }

@@ -272,7 +272,7 @@ const DEFAULT_HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 
 
 /** Reads the current durable revise direction and the rejection it releases. */
 function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore, operator: TrustedOperatorIdentity = DEFAULT_HOST_OPERATOR) {
-  const control = store.loadTaskControl(state.taskId);
+  const control = store.readTaskControl(state.taskId);
   const history = store.readHistory(state.taskId);
   const direction = history.value?.directions.at(-1);
   const resolution = history.value?.resolutions.at(-1);

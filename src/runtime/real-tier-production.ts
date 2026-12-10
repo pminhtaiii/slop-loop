@@ -162,6 +162,7 @@ function buildObservation(
     usage: finalReport?.usage !== undefined ? 'observed' : finalState !== null ? 'uncertain' : 'unavailable',
     diagnostic: diagnostic === null ? null : safeLine(diagnostic, 512),
     artifacts: [
+      ...(execution.workspaceDisposition ? [`workspace-disposition:${execution.workspaceDisposition.disposition}`] : []),
       ...coreArtifacts(assembly, candidateSha, ownerRev, returnedModel ?? 'unknown'),
       safeLine(`evidence:diff=${evidence?.diffDigest || 'none'};report=${evidence?.reportDigest || 'none'}`, 256),
       safeLine(`evidence-cmd:${commandAdmission?.commandAdmissionRef ?? 'none'};view=${commandAdmission?.commandViewDigest ?? 'none'}`, 256),
@@ -192,7 +193,14 @@ export function createRealTierProductionRoute(
     const identity = ready.identity;
     const runNonce = randomUUID().slice(0, 12);
     let attemptSeq = 0;
-    const lifecycle = createRealTierCaseLifecycle<PausedCaseContext>(routeOptions?.removeCopy);
+    // The explicit remover is a controlled deletion-test seam; ordinary real runs preserve W1 evidence.
+    const retainedCopies = new Set<string>();
+    const lifecycle = createRealTierCaseLifecycle<PausedCaseContext>(
+      routeOptions?.removeCopy ??
+        (root => {
+          retainedCopies.add(root);
+        }),
+    );
 
     const driver: WorkflowDriver = {
       async executeCase(spec: EvaluationCaseSpec, caseContext: WorkflowCaseContext): Promise<WorkflowObservation> {

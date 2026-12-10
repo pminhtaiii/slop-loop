@@ -1,3 +1,4 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import { withinRepositoryWorkspace } from './repository-read.ts';
 import type { CheckDefinition, CheckResult } from '../contracts/foundation/uc03.ts';
 import { isApprovedPlanPatchV02, validateAttemptReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
@@ -15,7 +16,7 @@ import type { ControlledRepositoryToolsOptions, RepositoryAttemptStartRecoveryRe
 import type { ExecutionLimits, RunCommandAction } from '../contracts/foundation/uc03/v01/types.ts';
 import { dockerCommandView } from './repository-admission.ts';
 import { assertCurrentCommandFenceV02, matchesRepositoryAttemptV02, matchesRepositoryIdentityV02, validateRepositoryClaimV02 } from './repository-claim-lifecycle.ts';
-import type { DockerWorkspaceManager, StructuredCommandExecutor, StructuredExecutionResult, WorkspaceLease } from './docker-workspace.ts';
+import type { DockerWorkspaceManager, StructuredCommandExecutor, StructuredExecutionResult } from './docker-workspace.ts';
 import { bindCheckToAdmission, bindCommandToAdmission, commandExecutionLimits, snapshotRepositoryAdmission } from './repository-admission.ts';
 import { ClaimClosurePendingError, RepositoryAttemptStartPendingError, RepositoryClaimLifecycleV02 } from './repository-claim-lifecycle.ts';
 import { createCommandOutcomeReceipt, normalizeCommandResult, RepositoryOutcomeRecoveryV02 } from './repository-command-outcome.ts';
@@ -43,7 +44,7 @@ export async function beginRepositoryAttempt(
   return (await beginRepositoryAttemptWithClaim(statePort, context, executorIdentity, _isRepairPatch, beforeBeginAttempt)).attempt;
 }
 
-/** Retain the legacy flag for existing callers; the admission defines progression. */
+/** The admission defines progression; retain the legacy flag. */
 export async function beginRepositoryAttemptWithClaim(
   statePort: StatePortV02,
   context: RepositoryAdmissionContextV02,
@@ -72,29 +73,9 @@ export async function beginRepositoryAttemptWithClaim(
   return { claim, attempt: attemptInput as AttemptReceiptV02 };
 }
 
-export function assertCurrentPatchFence(lease: WorkspaceLease, workspaceId: string, currentGeneration: number, receiverGeneration: number): void {
-  if (
-    lease.kind !== 'write' ||
-    lease.workspaceId !== workspaceId ||
-    !Number.isSafeInteger(currentGeneration) ||
-    currentGeneration <= 0 ||
-    lease.fencingGeneration !== currentGeneration ||
-    receiverGeneration !== currentGeneration
-  ) {
-    throw new Error('FENCED_EXECUTOR: Patch receiver is stale at the invocation boundary');
-  }
-}
+export { assertCurrentPatchFence } from './docker-workspace-activity.ts';
 
-export interface PatchReceiverResult {
-  readonly applied: boolean;
-  readonly newRevisionDigest: string;
-}
-
-export function isPatchReceiverResult(input: unknown): input is PatchReceiverResult {
-  if (!isPlainRecord(input) || Object.keys(input).length !== 2 || !Object.hasOwn(input, 'applied') || !Object.hasOwn(input, 'newRevisionDigest')) return false;
-  return typeof input['applied'] === 'boolean' && typeof input['newRevisionDigest'] === 'string' && /^sha256:[a-f0-9]{64}$/u.test(input['newRevisionDigest']);
-}
-
+export { isPatchReceiverResult, type PatchReceiverResult } from './repository-patch-result.ts';
 interface AdmittedCommandOptions {
   readonly manager: DockerWorkspaceManager;
   readonly commandExecutor: StructuredCommandExecutor;
@@ -111,14 +92,12 @@ interface AdmittedCommandOptions {
   readonly onCommandInFlight?: ControlledRepositoryToolsOptions['onCommandInFlight'];
   readonly onExecutionStarted?: ControlledRepositoryToolsOptions['onExecutionStarted'];
 }
-
 export function executeAdmittedCommand(options: AdmittedCommandOptions): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
-  return options.manager.within(options.context.workspaceId, 'repository-command', undefined, () => executeWithin(options));
+  return options.manager.within(options.context.workspaceId, 'repository-command', undefined, operation => executeWithin(options, operation));
 }
-
-async function executeWithin(options: AdmittedCommandOptions): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
+async function executeWithin(options: AdmittedCommandOptions, operation?: WorkspaceEffectScope): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
   const { manager, commandExecutor, statePort, context, action } = options;
-  const lease = await manager.acquireReadLease(context.workspaceId, context.canonicalRevision);
+  const lease = await manager.acquireReadLease(context.workspaceId, context.canonicalRevision, operation);
   let current: { readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 } | undefined;
   let claimed: ClaimReceiptV02 | undefined;
   let executorIdentity: ExecutorIdentityV02 | undefined;
@@ -178,6 +157,7 @@ async function executeWithin(options: AdmittedCommandOptions): Promise<Structure
       assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration);
       const result = await commandExecutor.execute({
         workspaceId: context.workspaceId,
+        operation,
         action,
         limits: options.limits,
         view: dockerCommandView(context),
@@ -206,7 +186,7 @@ async function executeWithin(options: AdmittedCommandOptions): Promise<Structure
         const uncertain = createCommandOutcomeReceipt(current.claim, current.attempt, context, 'uncertain');
         await options.outcomeRecovery.record(lease, context, current.claim, current.attempt, uncertain);
       } catch {
-        // Keep the lease when execution or outcome recording may have committed without a trusted settlement.
+        // Uncertain execution or outcome settlement retains the lease.
       }
       keepLease = true;
       throw new CommandOutcomePendingError(current.attempt.attemptId);
@@ -358,10 +338,12 @@ export class RepositoryCommandReceiver {
   }
 
   recoverCommandOutcome(attemptId: string): Promise<ReconciliationResultV02> {
+    if (this.outcomeRecovery.hasPending(attemptId)) return this.outcomeRecovery.recover(attemptId, 'run-command'); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'command-recovery', () => this.outcomeRecovery.recover(attemptId, 'run-command'));
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {
+    if (this.claimLifecycle.hasPending(claimId)) return this.claimLifecycle.recoverUnattemptedClaim(claimId); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'claim-recovery', () => this.claimLifecycle.recoverUnattemptedClaim(claimId));
   }
 
@@ -370,12 +352,7 @@ export class RepositoryCommandReceiver {
   }
 
   recoverAttemptStart(recoveryId: string): Promise<RepositoryAttemptStartRecoveryResultV02> {
+    if (this.attemptStartRecovery.hasPending(recoveryId)) return this.attemptStartRecovery.recover(recoveryId); // Only the original pending entry may reconcile and release its lease.
     return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'attempt-recovery', () => this.attemptStartRecovery.recover(recoveryId));
   }
-}
-
-function isPlainRecord(input: unknown): input is Record<string, unknown> {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) return false;
-  const prototype = Object.getPrototypeOf(input);
-  return prototype === Object.prototype || prototype === null;
 }

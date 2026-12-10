@@ -237,7 +237,7 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             admissionRefusal,
             reviewerFailure,
           });
-          // Fixture identities may be reused only after their previous Docker volumes are released.
+          // Retained originals stay allocated; the next probe uses a distinct workspace identity.
           await releaseReviewWorkspaces(inputs.splice(0));
           // Identical IDs across isolated roots cannot be used as one security journal family.
           // The full per-probe journals live inside the witness, bound by the observation digest below.

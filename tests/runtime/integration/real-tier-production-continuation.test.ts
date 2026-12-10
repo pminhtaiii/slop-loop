@@ -163,7 +163,7 @@ test('same-driver continuation pauses after patch and resumes with identical ide
     assert.equal(recordsAfterDone[0]?.runDir, pausedRecord.runDir);
     assert.equal(recordsAfterDone[0]?.workspaceId, pausedRecord.workspaceId);
     assert.equal(recordsAfterDone[0]?.settledPatchClaims, 1);
-    assert.deepEqual(newCopyDirs(beforeNames), []);
+    assert.deepEqual(newCopyDirs(beforeNames), [pausedCopyRoot.split(/[\\/]/u).at(-1)]);
     assert.equal(pausedRepoRoot.startsWith(pausedCopyRoot), true);
 
     assert.equal(s.fetchSpy.requests.filter(r => r.purpose === 'propose-plan').length, 2);
@@ -172,8 +172,9 @@ test('same-driver continuation pauses after patch and resumes with identical ide
     assert.equal(workspaceVolumes(), 2);
     assert.equal(s.spawnSpy.hiddenChecks.length, 1);
 
-    assert.equal(existsSync(pausedCopyRoot), false);
-    assert.equal(prodCopyTempCount(), copyBefore);
+    assert.equal(existsSync(pausedCopyRoot), true, 'terminal W1 remains inspectable');
+    assert.ok(readdirSync(pausedRepoRoot).length > 0);
+    assert.equal(prodCopyTempCount(), copyBefore + 1);
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), false);
   } finally {
     cleanupNewCopies(beforeNames);
@@ -227,7 +228,7 @@ test('continuation refuses context, spec, profile, grader, and missing-copy drif
 
     rmSync(pausedCopyRoot, { recursive: true, force: true });
     assertBlockedNoEffects((await setup.driver.executeCase(setup.caseContext.spec, setup.caseContext)) as WorkflowObservation, 'missing-working-copy');
-    assert.equal(prodCopyTempCount(), copyBefore);
+    assert.equal(prodCopyTempCount(), copyBefore + 1);
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), false);
 
     // Explicit disposal releases a retained copy when caller abandons without resuming.
@@ -236,7 +237,7 @@ test('continuation refuses context, spec, profile, grader, and missing-copy drif
     assert.equal(paused2.workflowOutcome, 'waiting-approval');
     assert.equal(prodCopyTempCount(), copyBefore + 1);
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), true);
-    assert.equal(prodCopyTempCount(), copyBefore);
+    assert.equal(prodCopyTempCount(), copyBefore + 1);
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), false);
   } finally {
     cleanupNewCopies(beforeNames);
@@ -300,7 +301,7 @@ test('real tier yields exact exit 3 for unresolved waiting-approval while requir
       assert.equal(report.cases[0]?.workflowOutcome, 'waiting-approval', tag);
     } finally {
       cleanupNewCopies(beforeNames);
-      assert.equal(prodCopyTempCount(), copyBefore);
+      assert.equal(prodCopyTempCount(), copyBefore + 1);
       s.cleanup();
     }
   }

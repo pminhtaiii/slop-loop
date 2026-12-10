@@ -65,9 +65,9 @@ if (process.env['UC05_TEST_REAL'] === '1') {
     const root = createDomainRoot(host.assembly, 'uc05-restart-cleanup-');
     t.after(() => rmSync(root, { recursive: true, force: true }));
     await runPlanRestartPhase(root, 'commit');
-    const release = DockerWorkspaceManager.prototype.releaseWorkspace;
+    const release = DockerWorkspaceManager.prototype.disposeWorkspace;
     const failure = new Error('UC05_TEST_RELEASE_FAILURE');
-    t.mock.method(DockerWorkspaceManager.prototype, 'releaseWorkspace', async function (this: DockerWorkspaceManager, taskId: string, workspaceId: string) {
+    t.mock.method(DockerWorkspaceManager.prototype, 'disposeWorkspace', async function (this: DockerWorkspaceManager, taskId: string, workspaceId: string) {
       await release.call(this, taskId, workspaceId);
       throw failure;
     });

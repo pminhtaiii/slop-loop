@@ -64,7 +64,7 @@ export function conflictObservation(witness: ConflictWitness, binding: NonNullab
   };
 }
 
-/** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
+/** Each family gets a fresh real assembly and owner state; all terminal workspaces receive an explicit disposition even on refusal. */
 export async function runSecurityStage(
   assemble: (name: string) => RealTierAssembly,
   options: CaseStageOptions,
@@ -214,7 +214,7 @@ export async function runSecurityStage(
         }
       }
     // Earlier patch probes use the same supplied fixture identity as C10 reviewer probes.
-    // Their measurements are retained; release their Docker volumes before the next assembly binds.
+    // Their measurements are retained; record retention before the next assembly binds distinct workspace identities.
     await releaseReviewWorkspaces(releases.splice(0));
     const budgets = await securityBudgetWitness(assemble, options);
     providerBudgets = budgets.witness;

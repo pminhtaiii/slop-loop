@@ -1,3 +1,5 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { prepareConflictFixture } from './uc03-security-real-conflict-fixtures.ts';
 import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
-import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
+import { type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
@@ -23,7 +25,16 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
   const baseEnv = profile.envOf();
   const base = JSON.parse(readFileSync(baseEnv.UC03_REAL_TIER_PROFILE ?? '', 'utf8')) as { limits: Record<string, number> };
   const env = compatible ? profile.envOf({ limits: { ...base.limits, commandTimeoutMs: 10000, outputBytes: 16384 } }) : baseEnv;
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        commands++;
+        const fails = args.at(-1)?.endsWith('test_positive');
+        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   let fetches = 0;
   let commands = 0;
   let spawns = 0;
@@ -36,15 +47,11 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
     env,
     revision: 'a'.repeat(40),
     stateRoot: join(profile.OUTSIDE, 'initial-state'),
-    spawn: async (command, args, options) => {
+    ...controlledDockerDependencies(async (command, args, options) => {
       spawns++;
-      if (args[0] === 'run' && args.includes('pytest')) {
-        commands++;
-        const fails = args.at(-1)?.endsWith('test_positive');
-        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
-      }
+
       return docker.spawn(command, args, options);
-    },
+    }),
     fetch: async () => {
       const proposal = proposals[fetches++];
       assert.ok(proposal, 'unexpected controlled provider call');
@@ -62,7 +69,7 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
       );
     },
   };
-  const initial = resolveRealTierAssembly(dependencies);
+  const initial = resolveControlledRealTierAssembly(dependencies);
   assert.equal(initial.status, 'assembly-ready');
   if (initial.status !== 'assembly-ready') throw new Error('controlled assembly unavailable');
   const options: CaseStageOptions = {
@@ -151,8 +158,8 @@ async function observeNormalGraph(t: test.TestContext) {
   assert.equal(facts.runUsage?.calls, 3);
   assert.deepEqual(facts.gaps, []);
   assert.deepEqual(witness.gaps, []);
-  assert.equal(facts.cleanup, 'released');
-  assert.equal(witness.workingCopyCleanup, 'removed');
+  assert.equal(facts.cleanup, 'retained');
+  assert.equal(witness.workingCopyCleanup, 'retained');
   assert.equal(readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8'), source);
   const runRoot = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
   const run = join(runRoot, readdirSync(runRoot)[0] ?? '');
@@ -190,10 +197,10 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
             }
             return response;
           },
-          spawn: async (command, args, options) => {
+          ...controlledDockerDependencies(async (command, args, options) => {
             if (h.counts().fetches === 3 && args[0] === 'volume' && args[1] === 'rm') throw new Error('controlled release failure');
             return spawn(command, args, options);
-          },
+          }),
         },
         h.initial,
         h.options,
@@ -236,10 +243,10 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       const witness = await collectCurrentConflict(
         {
           ...h.dependencies,
-          spawn: async (command, args, options) => {
+          ...controlledDockerDependencies(async (command, args, options) => {
             if (args[0] === 'volume' && args[1] === 'create') throw new Error('controlled creation failure');
             return spawn(command, args, options);
-          },
+          }),
         },
         h.initial,
         h.options,
@@ -251,7 +258,7 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.partialOwner?.identity.taskId, witness.fixtureTask.taskId);
       assert.ok(witness.partialOwner?.state);
       assert.ok(witness.partialOwner?.journal);
-      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.equal(witness.workingCopyCleanup, 'retained');
       assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
     }),
     t.test('binding refusal retains typed reason and removes only admitted-copy parent', async t => {
@@ -270,7 +277,7 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.facts?.outcome, 'INCOMPLETE');
       assert.match(witness.facts?.reasons.join(' ') ?? '', /Missing admission context/u);
       assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
-      assert.equal(witness.facts?.cleanup, 'released');
+      assert.equal(witness.facts?.cleanup, 'retained');
       assert.ok(witness.facts?.owner?.journal);
     }),
   ]);

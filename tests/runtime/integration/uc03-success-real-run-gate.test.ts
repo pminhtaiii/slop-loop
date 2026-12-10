@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T059 campaign gate: the T028 runner, its conformance receipt, the evidence checker and the three
@@ -158,7 +159,7 @@ function resolveOrThrow(catalog: Catalog, overrides: Partial<RealTierDependencie
     env: catalog.env,
     revision: REV,
     stateRoot,
-    spawn: spawnDouble(effects),
+    ...controlledDockerDependencies(spawnDouble(effects)),
     fetch: async () => {
       effects.fetch += 1;
       throw new Error('this stage must never fetch');
@@ -628,10 +629,10 @@ test('a continuation over a blocked uncertain ref refuses with zero effects', as
       counters.fetch += 1;
       throw new Error('a blocked continuation must not fetch');
     },
-    spawn: async () => {
+    ...controlledDockerDependencies(async () => {
       counters.spawn += 1;
       throw new Error('a blocked continuation must not spawn');
-    },
+    }),
   });
   assert.equal(result.exitCode, 2);
   assert.deepEqual(counters, { fetch: 0, spawn: 0 });
@@ -670,10 +671,10 @@ function resumeWith(decision: 'resume' | 'fresh-attempt' | 'blocked'): Promise<A
       counters.fetch += 1;
       throw new Error('a resume query must not fetch');
     },
-    spawn: async () => {
+    ...controlledDockerDependencies(async () => {
       counters.spawn += 1;
       throw new Error('a resume query must not spawn');
-    },
+    }),
   });
 }
 

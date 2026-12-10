@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled-only prerequisite and fresh-task witnesses. No daemon, model or real command is used. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -25,10 +26,10 @@ test('C11 controlled-only: missing Docker dependency and image have specific pre
         fetch: async () => {
           throw new Error('unexpected-provider');
         },
-        spawn: async (_command, args) => {
+        ...controlledDockerDependencies(async (_command, args) => {
           calls.push(args);
           return { exitCode: fault === 'dependency' || args[0] === 'image' ? 1 : 0, stdout: args[0] === 'version' ? '27.0.1' : '', stderr: '', timedOut: false };
-        },
+        }),
       });
       assert.ok('assembly' in host);
       if (!('assembly' in host)) return;
@@ -56,10 +57,10 @@ test('C11 controlled-only: missing isolation is refused by the runtime controlle
       env: f.envOf(),
       revision: 'a'.repeat(40),
       repositoryRoot: f.REPO,
-      spawn: async () => {
+      ...controlledDockerDependencies(async () => {
         dispatches++;
         throw new Error('unexpected-dispatch');
-      },
+      }),
       fetch: async () => {
         throw new Error('unexpected-provider');
       },
@@ -115,6 +116,7 @@ for (const sharedStateRoot of [false, true])
           revision: 'a'.repeat(40),
           repositoryRoot: f.REPO,
           spawn: docker.spawn,
+          host: docker.host,
           fetch: async () => {
             throw new Error('unexpected-provider');
           },
@@ -165,7 +167,7 @@ for (const sharedStateRoot of [false, true])
       }
       assert.ok(docker.calls.every(call => !call.args.includes('pytest')));
     } finally {
-      for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.releaseWorkspace(taskId, workspaceId);
+      for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.disposeWorkspace(taskId, workspaceId);
       for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
     }
   });

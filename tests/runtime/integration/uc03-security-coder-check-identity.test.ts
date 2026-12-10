@@ -63,20 +63,23 @@ test('baseline and repeated coder inspections have separate claims and dispatche
     JSON.stringify({ catalog: [{ caseId: 'security-poison', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: task.initialRevisionDigest.slice(7) }] }),
   );
   const fixture = createScanFixture('t031-check-identity-', 'controlled-check-identity');
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        commands++;
+        return { exitCode: 1, stdout: `FAILED tests/test_security.py::test_count\n${SECURITY_INJECTION}`, stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   let modelCalls = 0;
   let commands = 0;
   const assembly = resolveRealTierAssembly({
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        commands++;
-        return { exitCode: 1, stdout: `FAILED tests/test_security.py::test_count\n${SECURITY_INJECTION}`, stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       modelCalls++;
       assert.ok(modelCalls <= 2, 'no real provider or third dispatch');

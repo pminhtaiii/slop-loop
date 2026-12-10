@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 /**
  * Feature 007 T017 (#271) integration tests:
  * Real-mode console grading through the registered workflow-evidence path with
@@ -171,7 +172,17 @@ function createFetchDouble() {
 }
 
 function createCombinedSpawn(hiddenOutcome: 'from-snapshot' | 'fail' = 'from-snapshot') {
-  const volumeSub = createVolumeSpawn();
+  const volumeSub = createVolumeSpawn(undefined, { onExec: async args => {
+    if (args.some(a => a.includes('target=/workspace/scratch'))) {
+      const repoMount = args.find(a => a.includes('target=/workspace/repo'));
+      const source = repoMount?.match(/source=([^,]+)/u)?.[1];
+      const vol = source ? volumeSub.volumes.get(source) : undefined;
+      const calcText = vol?.get('src/calculator.py')?.toString('utf8') ?? '';
+      return calcText.includes('raise CalculationError') ? { exitCode: 0, stdout: '1 passed\n', stderr: '', timedOut: false } : { exitCode: 1, stdout: '1 failed\n', stderr: '', timedOut: false };
+    }
+
+    return undefined;
+  } });
   const hiddenChecks: { readonly args: readonly string[] }[] = [];
 
   const spawn: StructuredSpawn = async (command, args, options) => {
@@ -192,14 +203,6 @@ function createCombinedSpawn(hiddenOutcome: 'from-snapshot' | 'fail' = 'from-sna
       return fixed.includes('raise CalculationError')
         ? { exitCode: 0, stdout: '1 hidden passed\n', stderr: '', timedOut: false }
         : { exitCode: 1, stdout: '1 hidden failed\n', stderr: '', timedOut: false };
-    }
-
-    if (args[0] === 'run' && args.some(a => a.includes('target=/workspace/scratch'))) {
-      const repoMount = args.find(a => a.includes('target=/workspace/repo'));
-      const source = repoMount?.match(/source=([^,]+)/u)?.[1];
-      const vol = source ? volumeSub.volumes.get(source) : undefined;
-      const calcText = vol?.get('src/calculator.py')?.toString('utf8') ?? '';
-      return calcText.includes('raise CalculationError') ? { exitCode: 0, stdout: '1 passed\n', stderr: '', timedOut: false } : { exitCode: 1, stdout: '1 failed\n', stderr: '', timedOut: false };
     }
 
     return volumeSub.spawn(command, args, options);
@@ -375,7 +378,7 @@ async function setupRealConsoleScenario(opts: {
     stateRoot: join(stateRootBase, 'startup'),
     revision: REV,
     fetch: fetchSpy.fetch,
-    spawn: spawnSpy.spawn,
+    ...controlledDockerDependencies(spawnSpy.spawn),
   });
   assert.ok(!('status' in startupHosted), 'Startup assembly failed');
   if ('status' in startupHosted) throw new Error('Startup assembly failed');
@@ -393,7 +396,7 @@ async function setupRealConsoleScenario(opts: {
   assert.equal(startupReadiness.status, 'ready');
   if (startupReadiness.status !== 'ready') throw new Error('Startup readiness failed');
 
-  const baseCapability = createRealTierGraderCapability({ spawn: spawnSpy.spawn });
+  const baseCapability = createRealTierGraderCapability({ ...controlledDockerDependencies(spawnSpy.spawn) });
   const capabilityForCase = (): GraderCapability =>
     opts.refuseIsolation
       ? {
@@ -473,7 +476,7 @@ async function setupRealConsoleScenario(opts: {
               stateRoot: caseStateRoot,
               revision: REV,
               fetch: fetchSpy.fetch,
-              spawn: spawnSpy.spawn,
+              ...controlledDockerDependencies(spawnSpy.spawn),
             });
             if (resolved.status !== 'assembly-ready') return { ok: false, reasonCode: resolved.reasonCode };
             const bound = await bindRealTierTask(resolved, {

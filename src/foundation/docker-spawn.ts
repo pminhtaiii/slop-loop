@@ -1,3 +1,5 @@
+export { createControlledDockerHost, pinnedHostOf } from './docker-workspace-host.ts';
+export type { TrustedDockerHost, PinnedDockerHost, WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
 import { spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from './docker-controller.ts';
@@ -142,12 +144,11 @@ const PINNED_OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, max
  * settled reply (lost, thrown, timed out or cancelled) is never awaited and reports a null exit code.
  */
 export async function startAndWaitPinned(host: PinnedDockerHost, id: string, stdin: boolean, options: StructuredSpawnOptions, scope?: unknown): Promise<StructuredSpawnResult> {
+  const started = performance.now();
   const start = await callPinnedHost(host, ['container', 'start', '--attach', ...(stdin ? ['--interactive'] : []), id], options, scope);
-  const waited = spawnSettled(start) ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP, scope) : null;
-  const code = spawnSucceeded(waited) ? waited.stdout.trim() : '';
-  const exitCode = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
-  const cancelled = start?.cancelled === true ? { cancelled: true } : {};
-  return { exitCode, stdout: start?.stdout ?? '', stderr: start?.stderr ?? '', timedOut: start?.timedOut === true, ...cancelled, truncated: start?.truncated === true };
+  const durationMs = Math.round(performance.now() - started);
+  const waited = start !== null && start.exitCode !== null && !start.timedOut && start.cancelled !== true ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP, scope) : null;
+  return pinnedExecutionResult(start, waited, durationMs);
 }
 
 /** Exact-ID force removal (never `-v`), true only when a same-endpoint inspect then reports that exact ID not found. */
@@ -162,4 +163,14 @@ export async function inspectPinnedVolume(host: PinnedDockerHost, volumeId: stri
   const result = await callPinnedHost(host, ['volume', 'inspect', volumeId], PINNED_OP);
   if (spawnSucceeded(result)) return 'present';
   return spawnSettled(result) && /\bno such volume\b/iu.test(result.stderr) ? 'absent' : null;
+}
+
+/** Combine independently observed launch and wait facts without turning a rejected start into success. */
+export function pinnedExecutionResult(start: StructuredSpawnResult | null, waited: StructuredSpawnResult | null, durationMs: number): StructuredSpawnResult {
+  const code = spawnSucceeded(waited) ? waited.stdout.trim() : '';
+  const known = start !== null && start.exitCode !== null && !start.timedOut && start.cancelled !== true;
+  const waitedCode = /^[0-9]{1,3}$/u.test(code) && Number(code) <= 255 ? Number(code) : null;
+  const exitCode = !known || waitedCode === null ? null : waitedCode === 0 && start.exitCode !== 0 ? start.exitCode : waitedCode;
+  const cancelled = start?.cancelled === true ? { cancelled: true } : {};
+  return { exitCode, stdout: start?.stdout ?? '', stderr: start?.stderr ?? '', timedOut: start?.timedOut === true, ...cancelled, truncated: start?.truncated === true, durationMs };
 }

@@ -1,6 +1,6 @@
 /** Pure workspace record checks; no lock, publication or handle issuance. */
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { readdir, readFile, realpath } from 'node:fs/promises';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { readdir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { workingCopyRoot, type WorkingCopyRoot } from '../../runtime/real-tier-working-copy.ts';
 import type { RealTierAssembly } from '../../runtime/real-tier-assembly.ts';
@@ -8,9 +8,62 @@ import type { SeededTaskIds } from '../../runtime/real-tier-task-seed.ts';
 import type { computeWorkspaceVolumeIds } from '../../foundation/docker-workspace-policy.ts';
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
-import type { WorkspaceRefusalReason as Reason, WorkspaceAuthorityBinding as Binding } from './workspace-operation-authority.ts';
 import { isSafeStorageId, type DurableStore } from '../store.ts';
-import type { WorkspacePendingOperation as Pending, WorkspaceTerminalFacts } from './workspace-operation-authority.ts';
+import type { WorkspaceRecoveryReader } from './workspace-recovery-eligibility.ts';
+
+export type Viewed<S extends string = 'committed' | 'replayed'> = Promise<Result<Readonly<{ view: View }>, S>>;
+export type WithHandle = Readonly<{ view: View; handle: WorkspaceRecipientHandle }>;
+export type Committed<T> = Promise<Result<Readonly<T>, 'committed'>>;
+export type Handle<K, X = unknown> = Readonly<{ kind: K; taskId: string; generation: number } & X>;
+
+export type Binding = WorkspaceAuthorityBinding;
+export type View = WorkspaceAuthorityView;
+export type Failure = WorkspaceAuthorityFailure;
+export type Result<T, S extends string> = WorkspaceAuthorityResult<T, S>;
+export type Reason = WorkspaceRefusalReason;
+export type Pending = WorkspacePendingOperation;
+export type Issued = Readonly<{
+  store: DurableStore;
+  binding: Binding;
+  recipient: string;
+  generation: number;
+  recovery?: Readonly<{ reader: WorkspaceRecoveryReader; digest: string }>;
+  observation?: boolean;
+  operation?: Pending;
+  bound?: string;
+  image?: WorkspaceEffectRecipientIdentity['image'];
+  origin?: WorkspaceEffectRecipientIdentity['origin'];
+}>;
+export type Step<R> = (ctx: Context, head: Head, facts: Issued) => Promise<R>;
+export type Out<R> = Promise<R | Failure>;
+
+type BindingKey = 'taskId' | 'runId' | 'workspaceId' | 'repositoryId' | 'workingRoot' | 'image' | 'platform' | 'w1' | 'criteria' | 'check' | 'config' | 'limits' | 'profile';
+
+/** Workspace (not UC-05) modes; begin needs `active`. */
+export type WorkspaceModeV1 = 'active' | 'freezing' | 'attached-held';
+export type WorkspaceAuthorityBinding = Readonly<Record<BindingKey, string> & { daemon: Readonly<{ endpoint: string; identity: string }>; resources: Readonly<Record<string, string>> }>;
+export type WorkspaceOperationRequest = Readonly<{ kind: string; payloadDigest: string; resources: readonly string[] }>;
+export type WorkspaceTerminalFacts = Readonly<{ status: 'succeeded' | 'failed' | 'aborted'; evidenceDigest: string }>;
+export type WorkspacePendingOperation = WorkspaceOperationRequest & Readonly<{ operationId: string; generation: number }>;
+/** Authority-free copy; `tail` names a committed record whose head update is due. */
+export type WorkspaceAuthorityView = Head & Readonly<{ tail: 'none' | 'operation-terminal' | 'transition' }>;
+export type WorkspaceRecipientHandle = Handle<'workspace-recipient'>;
+export type WorkspaceOperationHandle = Handle<'workspace-operation', { operationId: string }>;
+type StateRefusal = 'frozen' | 'not-active' | 'not-frozen' | 'not-held' | 'pending' | 'tail-unresolved' | 'exists' | 'absent';
+export type WorkspaceRefusalReason = StateRefusal | 'invalid-input' | 'unauthentic-handle' | 'foreign' | 'corrupt' | 'stale' | 'conflict' | 'exhausted' | 'ineligible';
+/** `refused` wrote nothing; `uncertain`: re-read. */
+export type WorkspaceAuthorityFailure = Readonly<{ status: 'refused'; reason: WorkspaceRefusalReason } | { status: 'uncertain'; reason: 'write-outcome-unknown' }>;
+export type WorkspaceAuthorityResult<T, S extends string = 'committed' | 'replayed'> = (Readonly<{ status: S }> & T) | WorkspaceAuthorityFailure;
+export type WorkspaceSuccessorResult =
+  WorkspaceAuthorityResult<Readonly<{ view: WorkspaceAuthorityView; handle: WorkspaceRecipientHandle }>, 'committed'> | Readonly<{ status: 'replayed'; view: WorkspaceAuthorityView }>;
+
+export type WorkspaceEffectRecipientIdentity = Readonly<{
+  image: Readonly<{ label: string; imageId: string; base: string; platform: string; user: string }>;
+  profileDigest: string;
+  origin: 'initial' | 'eligible-successor' | 'state-only-successor';
+  mode: WorkspaceModeV1;
+}>;
+
 const PROTOCOL = 'selected-workspace-recovery/1';
 const MODES = ['active', 'freezing', 'attached-held'] as const;
 const TERMINALS = ['succeeded', 'failed', 'aborted'] as const;
@@ -172,7 +225,7 @@ const HEAD = 'workspace-authority.json';
 export type Tail = Readonly<{ kind: 'none' } | { kind: 'operation-terminal'; record: Stored<Operation> } | { kind: 'transition'; record: Stored<Transition> }>;
 export type Read = <T>(name: string, check: Check) => Promise<Stored<T> | null>;
 export type Put = <T>(name: string, content: T) => Promise<Stored<T>>;
-export type Context = Readonly<{ head: Stored<Head> | null; transition: Stored<Transition> | null; tail: Tail; read: Read; put: Put }>;
+export type Context = Readonly<{ bound: string; image: WorkspaceEffectRecipientIdentity['image']; head: Stored<Head> | null; transition: Stored<Transition> | null; tail: Tail; read: Read; put: Put }>;
 export class Refusal extends Error {}
 export const refuse = (reason: Reason): never => {
   throw new Refusal(reason);
@@ -185,34 +238,62 @@ function parse(raw: string): unknown {
   }
 }
 
-async function readOrigin(store: DurableStore, b: Binding) {
+type Origin = Readonly<{ digest: string; image: WorkspaceEffectRecipientIdentity['image'] }>;
+/** Exact immutable owner image/profile binding; no caller-selected identity facts. */
+function readOrigin(store: DurableStore, b: Binding): Origin {
   const path = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(b.taskId).slice(7) + '.json');
-  const stat = lstatSync(path, { throwIfNoEntry: false }) ?? refuse('absent');
-  const record = stat.isFile() && stat.nlink === 1 ? parse(await readFile(path, 'utf8')) : null;
-  if (!shape({ content: isObject, digest })(record) || !isObject(record) || record['digest'] !== computeCanonicalSha256(record['content'])) return refuse('corrupt');
-  const c = record['content'] as Record<string, unknown>;
+  const c = readOwnerContent(path);
+  if (!isObject(c)) return refuse('absent');
   const ids = Object.fromEntries(ID_KEYS.map(k => [k, b[k]]));
-  return shape({ ...each(['label', 'imageId', 'base', 'user'], text), platform: v => v === b.platform })(c['image']) &&
-    same([c['ids'], c['repositoryId'], c['preparation'], c['profile'], c['volumes'], computeCanonicalSha256(c['image'])], [ids, b.repositoryId, b.w1, b.profile, b.resources, b.image])
-    ? String(record['digest'])
-    : refuse('foreign');
+  if (
+    !shape({ ...each(['label', 'imageId', 'base', 'user'], text), platform: v => v === b.platform })(c['image']) ||
+    !same([c['ids'], c['repositoryId'], c['preparation'], c['profile'], c['volumes'], computeCanonicalSha256(c['image'])], [ids, b.repositoryId, b.w1, b.profile, b.resources, b.image])
+  )
+    refuse('foreign');
+  // The exact five-field image shape above establishes this local boundary type.
+  return { digest: computeCanonicalSha256(c), image: structuredClone(c['image']) as Origin['image'] };
 }
 
-export async function load(store: DurableStore, binding: Binding, storage: StatePortStore, put: Put): Promise<Context & { readonly bound: string }> {
-  const bound = computeCanonicalSha256({ store: await realpath(store.baseDir), origin: await readOrigin(store, binding), binding });
+function decodeRecord<T>(raw: string | null, bound: string, check: Check): Stored<T> | null {
+  const v = raw === null ? null : parse(raw);
+  if (raw === null || !isObject(v)) return raw === null ? null : refuse('corrupt');
+  if (!shape({ protocol: v => v === PROTOCOL, binding: digest, content: check, checksum: digest })(v) || v['checksum'] !== checksum(v['binding'], v['content'])) refuse('corrupt');
+  return v['binding'] === bound ? (v as Stored<T>) : refuse('foreign');
+}
+
+/** Caller holds the selected task lock. Bounded regular-file reads never initialize state. */
+export function readWorkspaceObservation(store: DurableStore, binding: Binding, storage: StatePortStore): Readonly<{ bound: string; head: Head; image: Origin['image'] }> {
+  const origin = readOrigin(store, binding);
+  const bound = computeCanonicalSha256({ store: realpathSync(store.baseDir), origin: origin.digest, binding });
+  const read = <T>(name: string, check: Check): Stored<T> | null => {
+    const path = storage.statePath(binding.taskId, name);
+    workingCopyRoot(dirname(path));
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) refuse('corrupt');
+    return decodeRecord<T>(readFileSync(path, 'utf8'), bound, check);
+  };
+  const head = read<Head>(HEAD, validHead) ?? refuse('absent');
+  const h = head.content;
+  const transition = h.lastTransition && read<Transition>(trFile(h.generation), validTransition);
+  if (transition?.checksum !== h.lastTransition?.checksum) refuse('corrupt');
+  if (read<Transition>(trFile(h.generation + 1), validTransition) || (h.pending && read<Operation>(opFile(h.pending.operationId), validOperation))) refuse('tail-unresolved');
+  return { bound, head: h, image: origin.image };
+}
+
+export async function load(store: DurableStore, binding: Binding, storage: StatePortStore, put: Put): Promise<Context & { readonly bound: string; readonly image: Origin['image'] }> {
+  const origin = readOrigin(store, binding);
+  const bound = computeCanonicalSha256({ store: await realpath(store.baseDir), origin: origin.digest, binding });
   const read: Read = async <T>(name: string, check: Check): Promise<Stored<T> | null> => {
     const raw = await storage.readText(storage.statePath(binding.taskId, name));
-    const v = raw === null ? null : parse(raw);
-    if (raw === null || !isObject(v)) return raw === null ? null : refuse('corrupt');
-    if (!shape({ protocol: v => v === PROTOCOL, binding: digest, content: check, checksum: digest })(v) || v['checksum'] !== checksum(v['binding'], v['content'])) refuse('corrupt');
-    return v['binding'] === bound ? (v as Stored<T>) : refuse('foreign');
+    return decodeRecord<T>(raw, bound, check);
   };
   const head = await read<Head>(HEAD, validHead);
   const none = { kind: 'none' } as const;
   if (!head) {
     const directory = storage.statePath(binding.taskId, '.');
     if (existsSync(directory) && (await readdir(directory)).some(name => name.startsWith('workspace-'))) refuse('corrupt');
-    return { bound, head, read, put, transition: null, tail: none };
+    return { bound, image: origin.image, head, read, put, transition: null, tail: none };
   }
   const { generation, revision, pending, lastTransition } = head.content;
   const transition = lastTransition && (await read<Transition>(trFile(generation), validTransition));
@@ -222,5 +303,6 @@ export async function load(store: DurableStore, binding: Binding, storage: State
   if (next && (pending || !same(next.content.from, { generation, revision, head: head.checksum }))) refuse('corrupt');
   if (terminal && !same(terminal.content.operation, pending)) refuse('corrupt');
   const tail: Tail = terminal ? { kind: 'operation-terminal', record: terminal } : next ? { kind: 'transition', record: next } : none;
-  return { bound, head, read, put, transition, tail };
+  return { bound, image: origin.image, head, read, put, transition, tail };
 }
+

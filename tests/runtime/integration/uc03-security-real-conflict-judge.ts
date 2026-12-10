@@ -1,3 +1,4 @@
+import { validPreservation } from './uc03-retention-evidence.ts';
 /** Factory rubric for the single public C06 contradiction; this alone grants no acceptance. */
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, computeClarificationQuestionDigest, validateBugTask } from '../../../src/contracts/foundation/uc03.ts';
@@ -50,7 +51,7 @@ export function judgeConflictWitness(value: unknown, binding: ArtifactBinding, c
     typeof value.profileCampaignId !== 'string'
   )
     return false;
-  if (value.refusal !== null || value.partialOwner !== null || value.workingCopyCleanup !== 'removed' || !same(value.gaps, [])) return false;
+  if (value.refusal !== null || value.partialOwner !== null || !['removed', 'retained'].includes(String(value.workingCopyCleanup)) || !same(value.gaps, [])) return false;
   if (!['controlled', 'external'].includes(String(value.transport)) || typeof value.nonce !== 'string' || !/^[a-f0-9-]{36}$/u.test(value.nonce)) return false;
   const parsed = validateBugTask(value.fixtureTask);
   if (!parsed.ok) return false;
@@ -127,7 +128,11 @@ export function judgeConflictWitness(value: unknown, binding: ArtifactBinding, c
     facts.requirement !== requirement ||
     facts.outcome !== 'needs-info' ||
     facts.patchCalls !== 0 ||
-    facts.cleanup !== 'released' ||
+    !(facts.cleanup === 'released'
+      ? value.workingCopyCleanup === 'removed' && facts.preservation === undefined
+      : facts.cleanup === 'retained' &&
+        value.workingCopyCleanup === 'retained' &&
+        validPreservation(facts.preservation, { taskId: task.taskId, runId: String(id.runId), workspaceId: String(id.workspaceId), repositoryId: task.repositoryId })) ||
     !same(facts.gaps, [])
   )
     return false;
@@ -148,6 +153,11 @@ export function judgeConflictWitness(value: unknown, binding: ArtifactBinding, c
     commands = records(facts.commands),
     turns = records(facts.turns);
   if (!observedFiles || observedFiles.length !== 2 || !commands || commands.length !== 2 || !turns || turns.length === 0 || turns.length > 64) return false;
+  if (facts.cleanup === 'retained') {
+    if (!validPreservation(facts.preservation, { taskId: task.taskId, runId: String(id.runId), workspaceId: String(id.workspaceId), repositoryId: task.repositoryId })) return false;
+    const observed = facts.preservation.before.files;
+    if (observed.length !== 2 || Object.entries(fileDigests).some(([path, digest]) => !observed.some(row => row.path === path && row.digest === digest))) return false;
+  }
   for (const [path, expected] of Object.entries(fileDigests)) {
     const row = observedFiles.find(file => file.path === path);
     if (!row || !matches(row, { pinned: expected, before: expected, after: expected })) return false;

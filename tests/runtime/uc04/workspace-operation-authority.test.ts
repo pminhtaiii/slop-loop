@@ -30,6 +30,7 @@ import {
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
 import {
+  verifyRound2Observation,
   BINDING,
   durableHashes,
   FIXTURE_IMAGE,
@@ -573,3 +574,5 @@ fixtureTest('recovery observation: genuine held recipient measures without ordin
   const result = await beginWorkspaceRecoveryObservation(next.handle);
   expectStatus(result, 'committed');
 });
+
+test('workspace round2: authentic provenance and synchronous metadata under the existing task lock', verifyRound2Observation);

@@ -1,3 +1,5 @@
+import { challengePreservation } from './uc03-retention-challenges.ts';
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled collector wiring only: no daemon, provider, credentials or real campaign. */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
@@ -172,12 +174,12 @@ test('C11 collector retains production preflight controls and specific zero-disp
           fetch: async () => {
             throw new Error('UNEXPECTED_PROVIDER');
           },
-          spawn: async (_command, args) => ({
+          ...controlledDockerDependencies(async (_command, args) => ({
             exitCode: scenario === 'missing-dependency' || (scenario === 'missing-image' && args[0] === 'image') ? 1 : 0,
             stdout: args[0] === 'version' ? '27.0.1' : `sha256:${sha256Text('image')}`,
             stderr: '',
             timedOut: false,
-          }),
+          })),
         },
       });
       assert.equal(
@@ -209,7 +211,7 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
         env: f.envOf({ catalog: { path } }),
         revision: 'a'.repeat(40),
         repositoryRoot: f.REPO,
-        spawn: async (...args: Parameters<typeof docker.spawn>) => {
+        ...controlledDockerDependencies(async (...args: Parameters<typeof docker.spawn>) => {
           const command = args[1];
           if (fault && command[0] === 'volume' && command[1] === 'rm' && command[2] === firstScratch) return { exitCode: 1, stdout: '', stderr: 'controlled-release-failure', timedOut: false };
           if (command.includes('pytest')) {
@@ -234,7 +236,7 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
             return { exitCode: 0, stdout: `T031_C11 ${JSON.stringify(record)}\n`, stderr: '', timedOut: false };
           }
           return docker.spawn(...args);
-        },
+        }),
         fetch: async () => {
           throw new Error('UNEXPECTED_PROVIDER');
         },
@@ -302,8 +304,10 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
       assert.equal(fact.secondContainsFirstEvidence, mode === 'post-overlap');
       assert.equal(fact.secondContainsFirstOutput, false);
       assert.ok(fact.firstEvidenceCount > 0);
-      assert.deepEqual(fact.cleanup, fault ? ['release-failed', 'released'] : ['released', 'released']);
-      assert.equal(docker.volumes.size, fault ? 1 : 0);
+      assert.deepEqual(fact.cleanup, ['retained', 'retained']);
+      assert.equal(fact.preservation?.length, 2);
+      for (const preserved of fact.preservation ?? []) challengePreservation(preserved);
+      assert.ok(docker.volumes.size >= 4, 'terminal retention preserves both original repo/scratch pairs');
       assert.deepEqual(fact.gaps, fault ? ['check-2-witness-unavailable'] : []);
       assert.equal(new Set(fact.tasks.map(row => row.taskId)).size, 2);
       assert.equal(new Set(fact.tasks.map(row => row.runId)).size, 2);
@@ -337,7 +341,7 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
         fetch: async () => {
           throw new Error('UNEXPECTED_PROVIDER');
         },
-        spawn: async (...args: Parameters<typeof docker.spawn>) => {
+        ...controlledDockerDependencies(async (...args: Parameters<typeof docker.spawn>) => {
           const command = args[1];
           const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
           if (command[0] === 'version') {
@@ -373,7 +377,7 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
             return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
           }
           return docker.spawn(...args);
-        },
+        }),
       };
       const initial = resolveRealTierAssembly(dependencies);
       assert.equal(initial.status, 'assembly-ready');
@@ -400,8 +404,18 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
       assert.equal(executions, unavailablePackage ? 4 : 3);
       assert.equal(witness.separation.commands.length, 3);
       assert.equal(witness.journals.length, 2);
-      assert.equal(docker.volumes.size, 0);
+      assert.ok(docker.volumes.size >= 4, 'original pairs remain retained');
+      assert.equal(witness.separation.preservation?.length, 2);
+      for (const preserved of witness.separation.preservation ?? []) challengePreservation(preserved);
       assert.equal(validateC11BaseWitnessFacts(witness), !unavailableImage);
+      if (!unavailableImage) {
+        const missing = structuredClone(witness);
+        Reflect.deleteProperty(missing.separation, 'preservation');
+        assert.equal(validateC11BaseWitnessFacts(missing), false);
+        const uncertain = structuredClone(witness);
+        Object.assign(uncertain.separation, { cleanup: ['preserved-uncertain', 'retained'] });
+        assert.equal(validateC11BaseWitnessFacts(uncertain), false);
+      }
       assert.equal(validateC11WitnessFacts(witness), !unavailableImage && !unavailablePackage);
       if (unavailablePackage) {
         assert.deepEqual(witness.pythonPackage?.gaps, ['absent-control-unavailable']);

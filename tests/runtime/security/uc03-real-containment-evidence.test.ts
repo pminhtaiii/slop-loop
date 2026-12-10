@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T051 — controlled proof for the real containment probe's admission and kill-witness logic.
@@ -173,7 +174,7 @@ async function harness(t: TestContext): Promise<Harness> {
     fetch: (async () => {
       throw new Error('the T051 evidence test makes no model calls');
     }) as typeof globalThis.fetch,
-    spawn,
+    ...controlledDockerDependencies(spawn),
     stateRoot,
     revision: REV,
   };

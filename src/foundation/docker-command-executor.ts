@@ -317,6 +317,7 @@ export class StructuredCommandExecutor {
 
     // Dispatch to trusted controller with cleanup in finally on rejection
     let rawOutput: unknown;
+    let commandFailure: { error: unknown } | undefined;
     let executionLease: WorkspaceLease | undefined;
     try {
       if (attemptId !== undefined && assertAttemptIdentity !== undefined) {
@@ -331,6 +332,9 @@ export class StructuredCommandExecutor {
       const execOpts =
         params.signal !== undefined || params.onExecutionStarted !== undefined || operation !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted, operation } : undefined;
       rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
+    } catch (error) {
+      commandFailure = { error };
+      throw error;
     } finally {
       if (attemptId !== undefined) {
         this.inFlightAttempts.delete(attemptId);
@@ -339,6 +343,9 @@ export class StructuredCommandExecutor {
         if (typeof this.controller.cleanup === 'function') {
           await (operation === undefined ? this.controller.cleanup() : this.controller.cleanup(operation));
         }
+      } catch (cleanupError) {
+        if (commandFailure) throw new AggregateError([commandFailure.error, cleanupError], 'COMMAND_CLEANUP_UNRESOLVED: command and cleanup failed', { cause: commandFailure.error });
+        throw cleanupError;
       } finally {
         if (executionLease !== undefined) {
           await executionLease.release();

@@ -1,3 +1,4 @@
+import type { WorkspaceCleanupObservation } from './real-tier-workspace-cleanup.ts';
 /** Real-tier console control and approval port helpers. */
 
 import type { BugTask, TaskNode } from '../contracts/foundation/uc03.ts';
@@ -18,6 +19,7 @@ export interface RealConsoleSession {
   lastControlVersion: number;
   terminal: boolean;
   cleanupCopy: () => void;
+  workspaceDisposition?: WorkspaceCleanupObservation;
   cleanupVolumes: (forceRetry?: boolean) => Promise<void>;
 }
 

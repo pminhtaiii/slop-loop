@@ -263,7 +263,7 @@ test('failed original callback still closes its interval; unresolved closure ret
       },
       async () => false,
     ),
-    error => error instanceof Error && error.cause === original && error.message.startsWith('WORKSPACE_EFFECT_UNRESOLVED'),
+    error => error === original,
   );
 });
 

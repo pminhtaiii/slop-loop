@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from "../support/docker-volume-spawn.ts";
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /** Bound production coder/reviewer dispatch: current control permits one fetch; a late pause permits none. Controlled ports only. */
 import assert from 'node:assert/strict';
@@ -148,7 +149,7 @@ function resolveOrThrow(t: TestContext, catalog: Catalog, overrides: Partial<Rea
     env: catalog.env,
     revision: REV,
     stateRoot,
-    spawn: spawnDouble(effects),
+    ...controlledDockerDependencies(spawnDouble(effects)),
     fetch: async () => {
       effects.fetch += 1;
       throw new Error('this stage must never fetch');

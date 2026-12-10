@@ -1,5 +1,5 @@
 /** Runs T029 through the shared real composition. Observation wrappers forward every original effect. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TaskState } from '../../../src/contracts/foundation/uc03.ts';
@@ -289,7 +289,7 @@ export async function runRepairStage(assemble: (caseId: RepairCase) => ReturnTyp
         artifact,
       });
     } finally {
-      rmSync(workingCopyRoot, { recursive: true, force: true });
+      // The admitted W1 copy remains inspection/recovery evidence after terminal disposition.
     }
   }
   return outcomes;

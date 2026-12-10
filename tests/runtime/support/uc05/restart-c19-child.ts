@@ -191,6 +191,6 @@ if (phase === 'effect') {
   assert.deepEqual(await owners.statePort.loadTask(ids.taskId), afterTask);
   assert.ok(process.send);
   process.send({ phase, pid: process.pid, before, after, beforeTask, afterTask, result, refused });
-  await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+  await assembly.workspaceManager.disposeWorkspace(ids.taskId, ids.workspaceId);
   process.disconnect?.();
 }

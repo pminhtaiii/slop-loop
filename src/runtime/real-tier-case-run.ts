@@ -1,3 +1,4 @@
+import { observeWorkspaceCleanup, type WorkspaceCleanupObservation } from './real-tier-workspace-cleanup.ts';
 /**
  * The real-tier case execution core (real-tier contract §(f) T028; Feature 007 T011, ticket #255).
  *
@@ -8,7 +9,7 @@
  * identities out. No test doubles in src/.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -93,6 +94,7 @@ export interface RealTierCaseExecution {
   readonly caseId: string;
   readonly attempt: number;
   readonly status: 'task-bound' | 'binding-failed';
+  readonly workspaceDisposition?: WorkspaceCleanupObservation;
   readonly reasonCode?: string | undefined;
   readonly identity?: AttemptIdentity | undefined;
   readonly task?: BugTask | undefined;
@@ -172,13 +174,13 @@ export function accountingOf(assembly: RealTierAssembly, ids: Readonly<{ taskId:
   return Object.freeze({ claims, attempts, outcomes });
 }
 
-/** Releases a core-owned temporary working copy retained across a paused run. */
+/** Retires the core's paused pointer while preserving its issued copy and durable owner evidence. */
 export function abandonRealTierWorkingCopy(assembly: RealTierAssembly, caseId: string): boolean {
   const byCase = coreOwnedCopies.get(assembly);
   const retained = byCase?.get(caseId);
   if (retained === undefined) return false;
   byCase?.delete(caseId);
-  rmSync(retained, { recursive: true, force: true });
+  // The issued W1 mapping and files remain durable evidence; removing this pointer grants no resume.
   return true;
 }
 
@@ -212,11 +214,11 @@ export async function executeRealTierCase(options: ExecuteRealTierCaseOptions): 
     if (!callerOwned && execution.approvalRequired === true) {
       keepCoreCopy = true;
     }
-    return execution;
+    return execution.approvalRequired ? execution : { ...execution, workspaceDisposition: await observeWorkspaceCleanup(assembly.workspaceManager, binding.ids.taskId, binding.ids.workspaceId) };
   } finally {
     if (!callerOwned && !keepCoreCopy) {
       coreOwnedCopies.get(assembly)?.delete(caseId);
-      rmSync(workingCopyRoot, { recursive: true, force: true });
+      // Terminal and failed bindings retain their issued W1 files and immutable mapping.
     }
   }
 }

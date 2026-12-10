@@ -285,6 +285,6 @@ export async function runC09(root: string): Promise<{ readonly observations: rea
       ],
     };
   } finally {
-    await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }

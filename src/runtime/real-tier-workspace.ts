@@ -1,17 +1,119 @@
+import { replayDockerLifecycleTerminal } from '../foundation/docker-workspace-activity.ts';
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
-import type { BugTask } from '../contracts/foundation/uc03.ts';
+import type { BugTask, PolicyAuthorityRefV02 } from '../contracts/foundation/uc03.ts';
 import { posix } from 'node:path';
 import { requireRealTierWorkspaceOwner, installRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
 import { extractCheckTestSelectors } from '../uc03/selectors.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
-import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
+import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { dockerProfileOf, type RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
+import { realTierWorkspaceBinding, originalRealTierWorkspaceOwner, installRestoredRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
+import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
+import { observeHeldDockerWorkspace } from '../foundation/docker-workspace-recovery.ts';
+import {
+  readWorkspaceAuthority,
+  freezeWorkspaceAuthority,
+  readWorkspaceRecoveryEligibility,
+  issueEligibleWorkspaceSuccessor,
+  beginWorkspaceRecoveryObservation,
+  activateEligibleWorkspaceRecipient,
+} from '../persistence/adapters/workspace-operation-authority.ts';
 
 const MAX_ENTRIES = 100_000;
 const MAX_BYTES = 4 * 1024 * 1024;
+
+/** Fresh-process restoration only: no allocation, fill, mirror, seed or reconstructed recipient. */
+const attachments = new WeakMap<RealTierAssembly, Map<string, { ids: string; pending: Promise<void> }>>();
+export function attachRealTierWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, authority: PolicyAuthorityRefV02): Promise<void> {
+  const tasks = attachments.get(assembly) ?? new Map();
+  attachments.set(assembly, tasks);
+  const existing = tasks.get(ids.taskId);
+  if (existing) return existing.ids === computeCanonicalSha256(ids) ? existing.pending : Promise.reject(new Error('WORKSPACE_IDENTITY_MISMATCH'));
+  const pending = attachWorkspace(assembly, ids, authority);
+  tasks.set(ids.taskId, { ids: computeCanonicalSha256(ids), pending });
+  return pending;
+}
+
+async function attachWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, authority: PolicyAuthorityRefV02): Promise<void> {
+  const fail = (): never => {
+    throw new Error('WORKSPACE_ATTACHMENT_HELD');
+  };
+  const store = assembly.owners.store;
+  const host = await assembly.workspaceHost(store);
+  if ('status' in host) return fail();
+  const pinned = pinnedHostOf(host);
+  const profile = dockerProfileOf(assembly.profile);
+  if (!pinned || 'status' in profile || (await pinned.verify()) !== null) return fail();
+  const binding = await realTierWorkspaceBinding(assembly, ids, pinned);
+  const owner = await originalRealTierWorkspaceOwner(assembly, ids);
+  const state = await assembly.owners.components.statePort.loadTask(ids.taskId);
+  if (!state || state.runId !== ids.runId || state.workspaceId !== ids.workspaceId) return fail();
+  const filesystem = new WorkspaceFilesystemPort({ root: binding.workingRoot });
+  let current = await readWorkspaceAuthority(store, binding);
+  if (current.status !== 'observed') return fail();
+  if (current.view.mode === 'attached-held') return fail();
+  if (current.view.pending) {
+    if (current.view.tail !== 'operation-terminal') return fail();
+    const replay = await replayDockerLifecycleTerminal({ store, binding, host, operation: current.view.pending });
+    if (replay.status !== 'replayed') return fail();
+    current = await readWorkspaceAuthority(store, binding);
+    if (current.status !== 'observed' || current.view.pending) return fail();
+  }
+  const frozen = await freezeWorkspaceAuthority(store, binding);
+  if (frozen.status !== 'committed' && frozen.status !== 'replayed') return fail();
+  const policy = { policyId: authority.policyId, policyVersion: authority.policyVersion, configId: authority.configId, configVersion: authority.configVersion };
+  const reader = assembly.owners.workspaceRecoveryReader(binding, owner, policy, authority);
+  const eligible = await readWorkspaceRecoveryEligibility(reader);
+  if (eligible.status !== 'observed' || computeCanonicalSha256(await assembly.owners.components.statePort.loadTask(ids.taskId)) !== computeCanonicalSha256(state)) return fail();
+  const issued = await issueEligibleWorkspaceSuccessor(reader, {
+    expectedGeneration: eligible.generation,
+    expectedHeadChecksum: eligible.headChecksum,
+    expectedEligibilityDigest: eligible.eligibilityDigest,
+    evidenceDigest: computeCanonicalSha256({ binding, state }),
+  });
+  if (issued.status !== 'committed') return fail(); // A replay never returns a replacement handle.
+  const options = { store, binding, host, profile, recipient: issued.handle };
+  // Repeat complete measurement immediately before activation; A freezes ordinary writers throughout.
+  for (let pass = 0; pass < 2; pass++) {
+    const begun = await beginWorkspaceRecoveryObservation(issued.handle);
+    if (begun.status !== 'committed') return fail();
+    const observed = await observeHeldDockerWorkspace({ ...options, observation: begun.observation });
+    if (
+      observed.status !== 'observed' ||
+      observed.snapshot.canonicalRevisionDigest !== state.repositoryRevisionDigest ||
+      (await hostRevision(filesystem, controlOf(assembly))) !== state.repositoryRevisionDigest
+    )
+      return fail();
+  }
+  const lifecycle = await createDockerOwnedLifecycle(options);
+  if (!isDockerOwnedLifecycle(lifecycle) || (await pinned.verify()) !== null) return fail();
+  const activated = await activateEligibleWorkspaceRecipient(issued.handle, eligible.eligibilityDigest);
+  if (activated.status !== 'committed') return fail();
+  try {
+    await installRestoredRealTierWorkspaceAuthority(assembly, ids, binding, issued.handle, lifecycle);
+    await assembly.workspaceManager.resumeWorkspace({
+      workspace: {
+        taskId: ids.taskId,
+        workspaceId: ids.workspaceId,
+        containerImageDigest: profile.imageDigest,
+        ...binding.resources,
+        repoVolumeId: owner.volumes.repoVolumeId,
+        scratchVolumeId: owner.volumes.scratchVolumeId,
+        expectedRepoState: state.repositoryRevisionDigest,
+      },
+      profile,
+      expectedRevisionDigest: state.repositoryRevisionDigest,
+    });
+  } catch (error) {
+    lifecycle.hold('attachment-unverified');
+    await freezeWorkspaceAuthority(store, binding);
+    throw error;
+  }
+}
 
 /** Safe mirror refusal; carries the required path, never its protected bytes. */
 export class RequiredFileProtectedContentError extends Error {
@@ -85,6 +187,7 @@ export async function mirrorRealTierWorkspace(
   maxFileBytes: number,
   requiredChecks: BugTask['requiredChecks'] = [],
 ): Promise<void> {
+  await requireRealTierWorkspaceOwner(assembly, ids);
   return assembly.workspaceManager.within(ids.workspaceId, 'workspace-mirror', undefined, async () => {
     await requireRealTierWorkspaceOwner(assembly, ids);
     const workspace = assembly.workspaceManager.getWorkspace(ids.workspaceId);
@@ -132,7 +235,7 @@ export async function bindRealTierWorkspace(
         await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
       } catch (error) {
         lifecycle.hold('initial-fill-unverified');
-        await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
+        // Unverified fill remains held with its original volumes and evidence.
         throw error;
       }
     };

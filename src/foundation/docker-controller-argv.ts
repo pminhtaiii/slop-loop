@@ -1,6 +1,16 @@
+import type { StructuredSpawnOptions } from './docker-workspace-types.ts';
 import { isCanonicalRelativePath, validateExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
-import { ALLOWED_EXECUTABLES, computeFileDigest, containsProtectedContent, DEFAULT_MAX_OUTPUT_BYTES, FORBIDDEN_ENV_KEYS, SHELL_METACHARS_RE, truncateUtf8 } from './docker-workspace-policy.ts';
+import {
+  ALLOWED_EXECUTABLES,
+  computeFileDigest,
+  containsProtectedContent,
+  DEFAULT_MAX_OUTPUT_BYTES,
+  validateDockerProfile,
+  FORBIDDEN_ENV_KEYS,
+  SHELL_METACHARS_RE,
+  truncateUtf8,
+} from './docker-workspace-policy.ts';
 import type { CanonicalSnapshotEntry, DockerContainerPlan, DockerMountConfig, DockerProfile } from './docker-workspace-types.ts';
 
 export const SNAPSHOT_SCRIPT = [
@@ -255,3 +265,21 @@ export function inspectMatchesIntent(stdout: string, expected: CreatedContainerI
     (!expected.neverStarted || state['StartedAt'] === NEVER_STARTED)
   );
 }
+
+/** Detached validated launch facts captured synchronously before any lifecycle await. */
+export function snapshotDockerProfile(input: unknown): DockerProfile | null {
+  const result = validateDockerProfile(input);
+  if (!result.ok) return null;
+  const profile = result.value;
+  return Object.freeze({ ...profile, limits: Object.freeze(profile.limits), mounts: Object.freeze(profile.mounts.map(m => Object.freeze(m))) });
+}
+
+export const PLATFORM_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
+export const VOLUME_OP_OPTIONS: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
+// shortcut: 8 MiB view payload ceiling, raise when a pinned case repository legitimately exceeds it.
+export const MAX_VIEW_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+export function failureDetail(stderr: string): string {
+  return truncateUtf8(stderr, 2048).text;
+}
+

@@ -18,21 +18,24 @@ import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.t
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 
 type Options = Parameters<typeof prepareRealTierTask>[1];
 function open(root: string, env: RealTierEnvironment, mode = '') {
   const docker = createVolumeSpawn();
+  const spawn: typeof docker.spawn = async (command, all, options) => {
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    appendFileSync(join(root, `effects-${process.pid}.jsonl`), JSON.stringify({ args: args.slice(0, 2), fill: options.stdin !== undefined }) + '\n');
+    if (mode === 'before-create' && args[0] === 'volume' && args[1] === 'create') await barrier('before-create');
+    return docker.spawn(command, args, options);
+  };
   const assembly = resolveRealTierAssembly({
     env,
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      appendFileSync(join(root, `effects-${process.pid}.jsonl`), JSON.stringify({ args: args.slice(0, 2), fill: options.stdin !== undefined }) + '\n');
-      if (mode === 'before-create' && args[0] === 'volume' && args[1] === 'create') await barrier('before-create');
-      return docker.spawn(command, args, options);
-    },
+    spawn,
+    host: controlledDockerHost(spawn),
     fetch: async () => {
       throw new Error('provider forbidden');
     },

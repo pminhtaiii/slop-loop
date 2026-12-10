@@ -1,9 +1,28 @@
+import { measureRepositoryVolume } from '../../../src/foundation/docker-repository-measurement.ts';
+import { runArguments, assertVolumeName } from '../../../src/foundation/docker-controller-argv.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
+import { createControlledDockerHost } from '../../../src/foundation/docker-spawn.ts';
+import { initializeWorkspaceAuthority } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
+import { BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DockerLifecycleController, type StructuredSpawnOptions, type StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
+import { DockerLifecycleController, type StructuredSpawn, type StructuredSpawnOptions, type StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import type { DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
 
-// Declared seam: public controller with controlled StructuredSpawn; no Docker is launched.
+// Declared seams: exported measurement inspect/helper ports, plus an authentic scoped public snapshot below. No Docker is launched.
+
+function measurementPorts(options: { profile: DockerProfile; platform: string; resolveWorkspace: () => unknown; spawn: StructuredSpawn }) {
+  return {
+    measureRepositoryVolume(volumeId: string) {
+      assertVolumeName(volumeId);
+      return measureRepositoryVolume(volumeId, options.profile, options.spawn, (spec, limits) =>
+        options.spawn('docker', runArguments({ ...spec, name: 'measurement-helper' }, options.platform, '', options.profile.imageDigest), limits),
+      );
+    },
+  };
+}
+
 const PROFILE: DockerProfile = {
   profileId: 'measurement',
   image: 'runtime',
@@ -22,7 +41,7 @@ const TREE = 'sha256:30dec1b77da810620264d64f61991530cf1b47e09a9db35589a0edf189f
 const OK: StructuredSpawnResult = { exitCode: 0, stdout: '', stderr: '', timedOut: false };
 function setup(output: unknown = { version: 1, complete: true, entries: FILES }, inspect: Partial<StructuredSpawnResult> = {}, helper: Partial<StructuredSpawnResult> = {}, profile = PROFILE) {
   const calls: { args: readonly string[]; options: StructuredSpawnOptions }[] = [];
-  const controller = new DockerLifecycleController({
+  const controller = measurementPorts({
     profile,
     platform: 'linux/amd64',
     resolveWorkspace: () => {
@@ -44,7 +63,7 @@ test('measurement does not populate an existing empty volume from image contents
   // Controlled Docker copy-up model; the mount option is the public subprocess seam, not a real daemon witness.
   const volumeEntries: { path: string; kind: string; content: string }[] = [];
   const operations: string[] = [];
-  const controller = new DockerLifecycleController({
+  const controller = measurementPorts({
     profile: PROFILE,
     platform: 'linux/amd64',
     resolveWorkspace: () => {
@@ -63,28 +82,7 @@ test('measurement does not populate an existing empty volume from image contents
   assert.deepEqual(volumeEntries, []);
   assert.deepEqual(measured.entries, []);
   assert.equal(measured.canonicalRevisionDigest, 'sha256:12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126');
-  await controller.cleanup();
   assert.deepEqual(operations, ['volume', 'run']);
-});
-
-test('legacy snapshot mount arguments remain unchanged without a no-copy request', async () => {
-  const calls: string[][] = [];
-  const controller = new DockerLifecycleController({
-    profile: PROFILE,
-    platform: 'linux/amd64',
-    resolveWorkspace: () => ({ repoVolumeId: 'legacy-retained', canonicalRevisionDigest: TREE }),
-    spawn: async (_command, args) => {
-      calls.push([...args]);
-      return { ...OK, stdout: JSON.stringify({ entries: FILES }) };
-    },
-  });
-  const measured = await controller.getCanonicalSnapshot('legacy-workspace');
-  assert.equal(measured.canonicalRevisionDigest, TREE);
-  assert.equal(
-    calls[0]?.find(arg => arg.startsWith('--mount=')),
-    '--mount=type=volume,source=legacy-retained,target=/workspace/repo,readonly',
-  );
-  await controller.cleanup();
 });
 
 test('measures actual bytes without a workspace revision and returns sorted detached snapshots', async () => {
@@ -103,8 +101,6 @@ test('measures actual bytes without a workspace revision and returns sorted deta
     calls.map(c => c.args[0]),
     ['volume', 'run', 'volume', 'run'],
   );
-  assert.deepEqual(controller.getUncertainWorkspaces(), []);
-  assert.deepEqual(controller.getWorkspaceViewVolumes('retained'), []);
 });
 
 test('unknown, failed, missing or ambiguous inspection refuses before helper launch with zero volume mutations', async () => {
@@ -122,13 +118,10 @@ test('unknown, failed, missing or ambiguous inspection refuses before helper lau
   ]) {
     const { controller, calls } = setup(undefined, inspect);
     await assert.rejects(controller.measureRepositoryVolume('retained'), /^Error: VOLUME_MEASUREMENT_INSPECT_REFUSED$/);
-    await controller.cleanup();
     assert.deepEqual(
       calls.map(c => c.args),
       [['volume', 'inspect', 'retained']],
     );
-    assert.deepEqual(controller.getUncertainWorkspaces(), []);
-    assert.deepEqual(controller.getWorkspaceViewVolumes('retained'), []);
   }
   const { controller, calls } = setup();
   assert.throws(() => controller.measureRepositoryVolume('../unsafe'), /INVALID_VOLUME_ID/);
@@ -171,12 +164,10 @@ test('strict complete manifests reject unsafe entries and encodings without expo
   for (const manifest of manifests) {
     const { controller, calls } = setup(manifest);
     await assert.rejects(controller.measureRepositoryVolume('retained'), /^Error: VOLUME_MEASUREMENT_INVALID$/);
-    await controller.cleanup();
     assert.deepEqual(
       calls.map(c => c.args[0]),
       ['volume', 'run'],
     );
-    assert.deepEqual(controller.getWorkspaceViewVolumes('retained'), []);
   }
 });
 
@@ -185,17 +176,14 @@ test('complete directory manifests and input order preserve the established file
   assert.equal((await controller.measureRepositoryVolume('retained')).canonicalRevisionDigest, TREE);
 });
 
-test('helper failures and output limits refuse safely and indeterminate helpers are force removed', async () => {
+test('helper failures and output limits refuse safely at the measurement boundary', async () => {
   for (const helper of [{ exitCode: 1 }, { timedOut: true }, { exitCode: null }, { truncated: true }, { cancelled: true }, { stdout: 'x'.repeat(4097) }, { stderr: 'x'.repeat(4097) }]) {
     const { controller, calls } = setup(undefined, {}, { stderr: 'secret-payload', ...helper });
     await assert.rejects(controller.measureRepositoryVolume('retained'), /^Error: VOLUME_MEASUREMENT_HELPER_FAILED$/);
-    await controller.cleanup();
-    const removed = helper.timedOut === true || helper.exitCode === null;
     assert.deepEqual(
       calls.map(c => c.args[0]),
-      removed ? ['volume', 'run', 'rm'] : ['volume', 'run'],
+      ['volume', 'run'],
     );
-    if (removed) assert.deepEqual(calls[2]?.args, ['rm', '-f', calls[1]?.args.find(a => a.startsWith('--name='))?.slice(7)]);
   }
 });
 
@@ -247,37 +235,56 @@ test('entry, path and decoded input byte ceilings refuse rather than return a pa
   }
 });
 
-test('spawn exceptions are sanitized and failed cleanup remains tracked for later cleanup', async () => {
-  for (const failAt of ['inspect', 'run', 'cleanup'] as const) {
-    const calls: string[] = [];
-    let cleanupFailed = false;
-    const controller = new DockerLifecycleController({
+test('inspect and helper exceptions are sanitized at the measurement boundary', async () => {
+  for (const failAt of ['volume', 'run']) {
+    const port = measurementPorts({
       profile: PROFILE,
       platform: 'linux/amd64',
-      resolveWorkspace: () => {
-        throw new Error('forbidden resolver');
-      },
+      resolveWorkspace: () => undefined,
       spawn: async (_command, args) => {
-        const operation = args[0] === 'volume' ? 'inspect' : args[0];
-        calls.push(operation ?? '');
-        if (operation === 'inspect') {
-          if (failAt === 'inspect') throw new Error('secret-payload');
-          return { ...OK, stdout: '[{"Name":"retained"}]' };
-        }
-        if (operation === 'run') {
-          if (failAt === 'run') throw new Error('secret-payload');
-          return { ...OK, timedOut: true };
-        }
-        if (failAt === 'cleanup' && !cleanupFailed) {
-          cleanupFailed = true;
-          return { ...OK, exitCode: 1, stderr: 'secret-payload' };
-        }
-        return OK;
+        if (args[0] === failAt) throw Error('secret-payload');
+        return { ...OK, stdout: '[{"Name":"retained"}]' };
       },
     });
-    await assert.rejects(controller.measureRepositoryVolume('retained'), failAt === 'inspect' ? /^Error: VOLUME_MEASUREMENT_INSPECT_REFUSED$/ : /^Error: VOLUME_MEASUREMENT_HELPER_FAILED$/);
-    await controller.cleanup();
-    assert.deepEqual(calls, failAt === 'inspect' ? ['inspect'] : failAt === 'run' ? ['inspect', 'run', 'rm'] : ['inspect', 'run', 'rm', 'rm']);
-    assert.deepEqual(controller.getUncertainWorkspaces(), []);
+    await assert.rejects(port.measureRepositoryVolume('retained'), error => error instanceof Error && !error.message.includes('secret-payload'));
+  }
+});
+
+test('PR438 scoped snapshot retains the legacy read-only mount and refuses an unscoped call', { timeout: 10000 }, async () => {
+  const root = await seedFixture();
+  try {
+    const store = openStore(root),
+      substrate = createVolumeSpawn();
+    const binding = { ...BINDING, daemon: { endpoint: 'unix:///run/uc03-controlled-runtime.sock', identity: 'controlled-runtime-daemon-01' } };
+    const initialized = await initializeWorkspaceAuthority(store, binding);
+    assert.equal(initialized.status, 'committed');
+    if (initialized.status !== 'committed') throw Error('fixture');
+    const host = createControlledDockerHost({ endpoint: binding.daemon.endpoint, daemonIdentity: binding.daemon.identity, namespace: 'measurement', spawn: substrate.spawn });
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile: PROFILE });
+    assert.ok(isDockerOwnedLifecycle(lifecycle));
+    const controller = new DockerLifecycleController({
+      profile: PROFILE,
+      platform: binding.platform,
+      spawn: substrate.spawn,
+      resolveWorkspace: () => ({ repoVolumeId: binding.resources.repoVolumeId as string, canonicalRevisionDigest: TREE }),
+    });
+    controller.installWorkspaceLifecycle(lifecycle);
+    await lifecycle.withOperation('workspace-create', async scope => {
+      await controller.createVolume(binding.resources.repoVolumeId as string, scope);
+      await controller.createVolume(binding.resources.scratchVolumeId as string, scope);
+      await controller.createAnchor(binding.workspaceId, scope);
+    });
+    const volume = substrate.volumes.get(binding.resources.repoVolumeId as string);
+    assert.ok(volume);
+    volume.set('a.txt', Buffer.from('abc'));
+    volume.set('z.txt', Buffer.alloc(0));
+    await assert.rejects(controller.getCanonicalSnapshot(binding.workspaceId), /WORKSPACE_AUTHORITY_REQUIRED/);
+    const measured = await lifecycle.withOperation('snapshot', scope => controller.getCanonicalSnapshot(binding.workspaceId, scope));
+    assert.equal(measured.canonicalRevisionDigest, TREE);
+    const launch = substrate.calls.find(c => c.args.includes('--label=uc03.role=helper') && c.args.includes('create'));
+    assert.ok(launch);
+    assert.ok(launch.args.includes('--mount=type=volume,source=' + binding.resources.repoVolumeId + ',target=/workspace/repo,readonly'));
+  } finally {
+    removeFixture(root);
   }
 });

@@ -138,7 +138,9 @@ export function approvedPlanFacts(
 export async function admitCommandView(assembly: RealTierAssembly, state: TaskState, testPath: string): Promise<AdmittedCommandView | undefined> {
   const manager = assembly.workspaceManager;
   const executor = executorIdentityOf(assembly);
-  if (!executor.adapterIdentity || !executor.processIncarnation || executor.fencingGeneration !== manager.getFencingGeneration(state.workspaceId)) return undefined;
+  if (!executor.adapterIdentity || !executor.processIncarnation) return undefined;
+  const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
+  if (executor.fencingGeneration !== fencingGeneration) return undefined;
   const isolationProfileRef = assembly.profile.image.label;
   const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
   const issued = await manager.admitMeasuredCommandView({
