@@ -6,6 +6,7 @@ import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.t
 import { QUESTION_FIXTURE_PROFILES } from './cases.ts';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from './grade.ts';
 import type { QuestionEvaluationGradeV1 } from './grade-types.ts';
+import type { LiveCampaignDisplayViV1 } from './live-campaign-i18n.ts';
 import type { LiveCampaignRagasReportV1 } from './live-campaign-ragas.ts';
 import { validateQuestionEvaluationReport } from './validation.ts';
 import {
@@ -83,6 +84,7 @@ export interface LiveCampaignEntrySnapshot {
   readonly adjudicationTargets: readonly LiveCampaignAdjudicationTarget[];
   readonly report: QuestionEvaluationReportV1;
   readonly grade: QuestionEvaluationGradeV1;
+  readonly errorDetail?: string;
 }
 
 export interface DisaggregatedBucket {
@@ -125,6 +127,7 @@ export interface LiveCampaignReportV1 {
   readonly mode: 'smoke' | 'cases' | 'full';
   readonly status: 'completed' | 'paused';
   readonly pauseReason: string | null;
+  readonly pauseDetail?: string | null;
   readonly bindingDigest: string;
   readonly modelId: string;
   readonly profileId: string;
@@ -137,6 +140,7 @@ export interface LiveCampaignReportV1 {
   readonly disaggregated: readonly DisaggregatedBucket[];
   readonly comparisonDigest: string | null;
   readonly ragas?: LiveCampaignRagasReportV1;
+  readonly displayVi?: LiveCampaignDisplayViV1;
 }
 
 export function createLiveLargeEvaluationProfile(): QuestionEvaluationProfileV1 {

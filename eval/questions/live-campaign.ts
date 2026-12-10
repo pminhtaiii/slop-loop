@@ -48,6 +48,7 @@ export interface LiveCampaignCaseAdapter {
   readonly runtimeFactory: QuestionEvaluationRuntimeFactory;
   readonly readCitedSnippet?: (path: string, startLine: number, endLine: number) => Promise<string | null>;
   readonly readSuppliedContexts?: (runId: string) => readonly LiveCampaignCitedSnippet[];
+  readonly readLastDiagnostic?: () => string | null;
   readonly canaries?: readonly string[];
 }
 
@@ -68,6 +69,7 @@ export interface RunLiveCampaignOptions {
   readonly maxPacingWaitMs?: number;
   readonly secrets?: readonly string[];
   readonly signal?: AbortSignal;
+  readonly onProgress?: (line: string) => void;
   readonly prepareCase: (caseDef: QuestionEvaluationCaseV1) => Promise<LiveCampaignCaseAdapter>;
 }
 
@@ -158,14 +160,24 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
 
   const completedMap: Record<string, LiveCampaignEntrySnapshot> = { ...checkpoint.completed };
   let pauseReason: string | null = null;
+  let pauseDetail: string | null = null;
   const maxPacingWaitMs = options.maxPacingWaitMs ?? 600_000;
+  const totalRuns = selectedCases.length * repetitions.length;
+  let runIndex = 0;
 
   outer: for (const caseDef of selectedCases) {
     for (const repetition of repetitions) {
+      runIndex += 1;
       const k = entryKey(caseDef.publicCase.caseId, repetition);
-      if (completedMap[k]) continue;
+      const progressTag = `[${runIndex}/${totalRuns}] ${caseDef.publicCase.caseId}#${repetition}`;
+      if (completedMap[k]) {
+        options.onProgress?.(`${progressTag} -> bo qua (da co trong checkpoint)`);
+        continue;
+      }
       if (options.signal?.aborted) {
         pauseReason = 'cancelled';
+        pauseDetail = 'Nguoi dung huy hoac tin hieu abort.';
+        options.onProgress?.(`${progressTag} -> TAM DUNG (${pauseReason})`);
         break outer;
       }
       if (caseDef.rubric.budgetExhaustion) {
@@ -178,14 +190,18 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
         });
         checkpoint = { ...checkpoint, completed: completedMap, pauseReason: null };
         await saveJsonAtomic(checkpointPath, checkpoint);
+        options.onProgress?.(`${progressTag} -> not-run (budget-exhaustion-controlled-only)`);
         continue;
       }
       const prePause = options.rateLimiter.snapshot().lastPauseReason;
       if (prePause === '429-rate-limited' || prePause === 'rpd-exhausted') {
         pauseReason = prePause;
+        pauseDetail = `Rate limiter pre-check dung: ${prePause}`;
+        options.onProgress?.(`${progressTag} -> TAM DUNG (${pauseReason})`);
         break outer;
       }
 
+      options.onProgress?.(`${progressTag} -> dang chay...`);
       const adapter = await options.prepareCase(caseDef);
       const retainedArtifacts = new Map<string, { readonly reference: string; readonly policyDigest: string; readonly result: QuestionResultV1 }>();
       const policyBody = {
@@ -226,10 +242,16 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
       const limiterPause = options.rateLimiter.snapshot().lastPauseReason;
       if (limiterPause === '429-rate-limited' || limiterPause === 'rpd-exhausted' || options.signal?.aborted) {
         pauseReason = options.signal?.aborted ? 'cancelled' : limiterPause;
+        const rawDiag = adapter.readLastDiagnostic?.();
+        pauseDetail = rawDiag ? sanitizeCampaignText(rawDiag, secrets) : `Provider/limiter bao dung: ${pauseReason}`;
+        options.onProgress?.(`${progressTag} -> TAM DUNG (${pauseReason}): ${pauseDetail}`);
         break outer;
       }
       if (!evaluated.ok) {
         pauseReason = 'runtime-unavailable';
+        const rawDiag = adapter.readLastDiagnostic?.();
+        pauseDetail = rawDiag ? sanitizeCampaignText(rawDiag, secrets) : `Runtime failed: ${evaluated.reasonCode}`;
+        options.onProgress?.(`${progressTag} -> LOI HE THONG (${pauseReason}): ${pauseDetail}`);
         break outer;
       }
 
@@ -250,6 +272,7 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
 
       const reportDigest = questionEvaluationDigest(report);
       const adjudicationTargets: LiveCampaignAdjudicationTarget[] = [];
+      let obsResultDiag: string | null = null;
       for (const obs of report.observations) {
         let obsAnswer: string | null = null;
         let obsClaims: readonly { readonly claimId: string; readonly kind: string; readonly text: string }[] = [];
@@ -260,6 +283,11 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
             const textSummary = summarizeResultText(stored.result, secrets);
             obsAnswer = textSummary.answer;
             obsClaims = textSummary.claims;
+            if ('reasonCode' in stored.result && typeof stored.result.reasonCode === 'string') {
+              obsResultDiag = `${stored.result.kind}: ${stored.result.reasonCode}`;
+            } else if (stored.result.kind === 'insufficient-evidence') {
+              obsResultDiag = `insufficient-evidence: ${stored.result.explanation}`;
+            }
             if (stored.result.kind === 'answered' && adapter.readCitedSnippet) {
               for (const c of stored.result.citations) {
                 const raw = await adapter.readCitedSnippet(c.path, c.range.startLine, c.range.endLine);
@@ -293,6 +321,16 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
 
       const lastTarget = adjudicationTargets.at(-1);
       const firstTarget = adjudicationTargets[0];
+      const rawDiag = adapter.readLastDiagnostic?.();
+      const detFail = Object.entries(graded.grade.dimensions)
+        .filter(([, d]) => d.disposition === 'fail')
+        .map(([k, d]) => `${k}=${d.reasonCode}`)
+        .join(', ');
+      const detailParts = [rawDiag, obsResultDiag, detFail || null].filter((p): p is string => Boolean(p && p.trim()));
+      const errorDetail = detailParts.length > 0 ? sanitizeCampaignText(detailParts.join(' | '), secrets) : undefined;
+      const totalLat = report.status === 'observed' ? report.observations.reduce((s, o) => s + o.durationMs, 0) : null;
+      const totalWait = report.status === 'observed' ? report.observations.reduce((s, o) => s + (o.rateLimitWaitMs ?? 0), 0) : null;
+      const usage = sumTurnUsage(report.observations);
       completedMap[k] = {
         caseId: caseDef.publicCase.caseId,
         split: caseDef.publicCase.split,
@@ -310,9 +348,9 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
         sanitizedAnswer: lastTarget?.sanitizedAnswer ?? null,
         claims: lastTarget?.claims ?? [],
         citedSnippets: adjudicationTargets.flatMap(t => t.citedSnippets),
-        latencyMs: report.status === 'observed' ? report.observations.reduce((s, o) => s + o.durationMs, 0) : null,
-        rateLimitWaitMs: report.status === 'observed' ? report.observations.reduce((s, o) => s + (o.rateLimitWaitMs ?? 0), 0) : null,
-        turnUsage: sumTurnUsage(report.observations),
+        latencyMs: totalLat,
+        rateLimitWaitMs: totalWait,
+        turnUsage: usage,
         adjudicationTarget: firstTarget
           ? {
               reportDigest: firstTarget.reportDigest,
@@ -324,9 +362,13 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
         adjudicationTargets,
         report,
         grade: graded.grade,
+        ...(errorDetail ? { errorDetail } : {}),
       };
       checkpoint = { ...checkpoint, completed: completedMap, pauseReason: null };
       await saveJsonAtomic(checkpointPath, checkpoint);
+      options.onProgress?.(
+        `${progressTag} -> ${report.status} (${report.reasonCode}), latency=${totalLat ?? 0}ms, wait=${totalWait ?? 0}ms, calls=${usage?.calls ?? 0}${errorDetail ? ` [${errorDetail}]` : ''}`,
+      );
     }
   }
 
@@ -370,6 +412,7 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
     mode: options.mode,
     status: pauseReason === null ? 'completed' : 'paused',
     pauseReason,
+    ...(pauseDetail !== null ? { pauseDetail } : {}),
     bindingDigest,
     modelId: options.bindings.modelId,
     profileId: profile.profileId,

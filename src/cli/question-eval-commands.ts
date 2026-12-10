@@ -71,6 +71,7 @@ export async function runRegradeSubcommand(input: {
   const campaignJsonPath = stringFlag(input.flags, 'campaign');
   const adjudicationsPath = stringFlag(input.flags, 'adjudications');
   const ragasArg = stringFlag(input.flags, 'ragas');
+  const translationsArg = stringFlag(input.flags, 'translations');
   if (!campaignJsonPath || !adjudicationsPath) {
     input.err('regrade requires --campaign <json> and --adjudications <json>');
     return { exitCode: 1, command: 'regrade', ok: false, reasonCode: 'invalid-args' };
@@ -88,6 +89,7 @@ export async function runRegradeSubcommand(input: {
       adjudicationsPath: resolve(input.cwd, adjudicationsPath),
       outDir: input.outDir,
       ...(ragasArg ? { ragasPath: resolve(input.cwd, ragasArg) } : {}),
+      ...(translationsArg ? { translationsPath: resolve(input.cwd, translationsArg) } : {}),
       ...(input.behaviorCases ? { behaviorCases: input.behaviorCases } : {}),
       ...(heldOutPort ? { heldOutInputPort: heldOutPort } : {}),
       secrets: input.secrets,
@@ -112,8 +114,9 @@ export async function runMergeRagasSubcommand(input: {
 }): Promise<QuestionEvalCommandResult> {
   const campaignJsonPath = stringFlag(input.flags, 'campaign');
   const ragasPath = stringFlag(input.flags, 'ragas');
-  if (!campaignJsonPath || !ragasPath) {
-    input.err('merge-ragas requires --campaign <json> and --ragas <json>');
+  const translationsPath = stringFlag(input.flags, 'translations');
+  if (!campaignJsonPath || (!ragasPath && !translationsPath)) {
+    input.err('merge-ragas requires --campaign <json> and at least --ragas <json> or --translations <json>');
     return { exitCode: 1, command: 'merge-ragas', ok: false, reasonCode: 'invalid-args' };
   }
   const repoRoot = await safeRealpath(input.cwd);
@@ -125,7 +128,8 @@ export async function runMergeRagasSubcommand(input: {
   try {
     const outcome = await mergeRagasIntoLiveCampaign({
       campaignJsonPath: resolve(input.cwd, campaignJsonPath),
-      ragasPath: resolve(input.cwd, ragasPath),
+      ...(ragasPath ? { ragasPath: resolve(input.cwd, ragasPath) } : {}),
+      ...(translationsPath ? { translationsPath: resolve(input.cwd, translationsPath) } : {}),
       outDir: join(input.outDir),
       secrets: input.secrets,
     });

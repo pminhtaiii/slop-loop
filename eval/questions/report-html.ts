@@ -1,6 +1,7 @@
-/** XSS-safe self-contained interactive HTML report builder for G-LIVE and G-QUALITY review. */
+/** XSS-safe self-contained Vietnamese interactive HTML report builder for G-LIVE and G-QUALITY review. */
+import { REPORT_HTML_ASSETS_SCRIPT } from './report-html-assets.ts';
+import { REPORT_HTML_CSS, REPORT_HTML_GUIDES } from './report-html-i18n.ts';
 import { sanitizeCampaignText, type LiveCampaignReportV1 } from './live-campaign-state.ts';
-import { REPORT_HTML_CSS, REPORT_HTML_SCRIPT } from './report-html-assets.ts';
 
 /** Escapes characters that can terminate inline script tags or HTML comments when embedding JSON in HTML. */
 export function escapeInlineJsonForHtml(value: unknown, secrets: readonly string[] = []): string {
@@ -13,13 +14,13 @@ export function escapeInlineJsonForHtml(value: unknown, secrets: readonly string
     .replace(/\u2029/gu, '\\u2029');
 }
 
-/** Renders a self-contained zero-external-network HTML report for human semantic adjudication and export. */
+/** Renders a self-contained zero-external-network Vietnamese HTML report for human semantic adjudication and export. */
 export function renderLiveCampaignHtml(report: LiveCampaignReportV1, secrets: readonly string[] = []): string {
   const embeddedJson = escapeInlineJsonForHtml(report, secrets);
-  const title = sanitizeCampaignText(`UC-02 Live Evaluation Report — ${report.experimentId}`, secrets).replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
+  const title = sanitizeCampaignText(`Báo cáo đánh giá trực tiếp UC-02 — ${report.experimentId}`, secrets).replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
   return [
     '<!doctype html>',
-    '<html lang="en">',
+    '<html lang="vi">',
     '<head>',
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -29,25 +30,28 @@ export function renderLiveCampaignHtml(report: LiveCampaignReportV1, secrets: re
     '<body>',
     '<header>',
     `<h1>${title}</h1>`,
+    '<div id="pause-banner" class="err-box" hidden></div>',
     '<div id="summary-cards" class="meta-grid"></div>',
     '</header>',
+    REPORT_HTML_GUIDES.trim(),
     '<section id="ragas-summary" hidden></section>',
     '<section class="filters">',
-    '<label>Split<select id="f-split"><option value="">All</option></select></label>',
-    '<label>Category<select id="f-cat"><option value="">All</option></select></label>',
-    '<label>Band<select id="f-band"><option value="">All</option></select></label>',
-    '<label>Repetition<select id="f-rep"><option value="">All</option></select></label>',
-    '<label>Status<select id="f-status"><option value="">All</option><option value="pass">pass</option><option value="fail">fail</option><option value="pending-human">pending-human</option><option value="not-run">not-run</option></select></label>',
-    '<label>Search<input id="f-search" type="search" placeholder="caseId or question..."></label>',
-    '<label>Evaluator ID<input id="evaluator-id" type="text" value="human-reviewer-1"></label>',
-    '<button id="export-btn" type="button">Export human-adjudications.json</button>',
+    '<label>Tập dữ liệu (Split)<select id="f-split"><option value="">Tất cả</option></select></label>',
+    '<label>Nhóm câu hỏi<select id="f-cat"><option value="">Tất cả</option></select></label>',
+    '<label>Kích thước<select id="f-band"><option value="">Tất cả</option></select></label>',
+    '<label>Lần lặp<select id="f-rep"><option value="">Tất cả</option></select></label>',
+    '<label>Trạng thái<select id="f-status"><option value="">Tất cả</option><option value="pass">Đạt (pass)</option><option value="fail">Không đạt (fail)</option><option value="pending-human">Chờ chấm (pending-human)</option><option value="not-run">Chưa chạy (not-run)</option></select></label>',
+    '<label>Ngôn ngữ hiển thị<select id="f-lang"><option value="vi">Tiếng Việt (ưu tiên)</option><option value="orig">Nội dung gốc</option></select></label>',
+    '<label>Tìm kiếm<input id="f-search" type="search" placeholder="Mã case hoặc câu hỏi..."></label>',
+    '<label>Mã người chấm<input id="evaluator-id" type="text" value="human-reviewer-1"></label>',
+    '<button id="export-btn" type="button">Xuất human-adjudications.json</button>',
     '</section>',
     '<section class="split-pane">',
-    '<div><table><thead><tr><th>Case</th><th>Rep</th><th>Split</th><th>Category</th><th>Band</th><th>Disposition</th><th>Latency</th><th>Wait</th><th>Usage</th><th>Ragas</th></tr></thead><tbody id="entry-rows"></tbody></table></div>',
+    '<div><table><thead><tr><th>Mã Case</th><th>Lần</th><th>Tập</th><th>Nhóm</th><th>Cỡ</th><th>Kết quả</th><th>Độ trễ</th><th>Chờ quota</th><th>Token / Lượt</th><th>Ragas TB</th></tr></thead><tbody id="entry-rows"></tbody></table></div>',
     '<div id="detail-pane"></div>',
     '</section>',
     `<script id="campaign-data" type="application/json">${embeddedJson}</script>`,
-    `<script>${REPORT_HTML_SCRIPT}</script>`,
+    `<script>${REPORT_HTML_ASSETS_SCRIPT}</script>`,
     '</body>',
     '</html>\n',
   ].join('\n');

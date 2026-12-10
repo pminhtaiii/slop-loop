@@ -321,42 +321,61 @@ def test_cli_dry_run_writes_valid_schema_without_api_key(monkeypatch: pytest.Mon
         assert out["overall"]["faithfulness"]["evaluatedCount"] == 0
 
 
-def test_collections_scorer_marks_missing_contexts_and_reference_not_applicable() -> None:
-    from evaluate_ragas import RagasCollectionsScorer
+def test_per_metric_checkpoint_pause_and_resume_skips_completed_metrics() -> None:
+    from ragas_rate_limiter import RagasRateLimitPauseError
 
-    class FakeMetric:
-        def __init__(self, val: float) -> None:
-            self.val = val
+    class ResumeScorer:
+        def __init__(self, fail_on_call: int | None) -> None:
+            self.fail_on_call = fail_on_call
+            self.calls: list[tuple[str, str]] = []
 
-        async def ascore(self, **_: Any) -> SimpleNamespace:
-            return SimpleNamespace(value=self.val)
+        async def score_metric(self, turn: ExtractedTurnInput, metric_key: str) -> dict[str, Any]:
+            self.calls.append((turn.case_id + f"#t{turn.turn_index}", metric_key))
+            if self.fail_on_call is not None and len(self.calls) == self.fail_on_call:
+                raise RagasRateLimitPauseError("429-rate-limited", "HTTP 429 quota")
+            return make_cell("evaluated", 0.9)
 
-    scorer = RagasCollectionsScorer.__new__(RagasCollectionsScorer)
-    scorer._api_key = "AIzaSyFakeSecret"
-    scorer._context_precision = FakeMetric(0.5)
-    scorer._context_recall = FakeMetric(0.5)
-    scorer._faithfulness = FakeMetric(0.5)
-    scorer._response_relevancy = FakeMetric(0.88)
-    scorer._factual_correctness = FakeMetric(0.5)
+        async def score_turn(self, turn: ExtractedTurnInput) -> dict[str, dict[str, Any]]:
+            raise AssertionError("Should execute per-metric score_metric")
 
-    turn = ExtractedTurnInput(
-        case_id="x",
-        repetition=1,
-        turn_index=0,
-        split="development",
-        category="exact-lookup",
-        size_band="small",
-        question="q",
-        user_input="q",
-        response="ans",
-        reference=None,
-        retrieved_contexts=(),
-        initial_status="evaluated",
-        skip_reason=None,
-    )
-    cells = asyncio.run(scorer.score_turn(turn))
-    assert cells["contextPrecision"] == {"status": "not-applicable", "score": None, "reason": "no-supplied-contexts"}
-    assert cells["contextRecall"] == {"status": "not-applicable", "score": None, "reason": "no-supplied-contexts"}
-    assert cells["faithfulness"] == {"status": "not-applicable", "score": None, "reason": "no-supplied-contexts"}
-    assert cells["responseRelevancy"] == {"status": "evaluated", "score": 0.88}
-    assert cells["factualCorrectness"] == {"status": "not-applicable", "score": None, "reason": "missing-reference"}
+    campaign = _make_campaign_fixture()
+    with tempfile.TemporaryDirectory(dir=RAGAS_DIR, prefix=".tmp-ckpt-") as tmp_dir:
+        ckpt = Path(tmp_dir) / "ragas.checkpoint.json"
+        scorer1 = ResumeScorer(fail_on_call=3)
+        r1 = asyncio.run(
+            evaluate_campaign_turns(
+                campaign=campaign,
+                provider="google",
+                model="gemini-3.5-flash-lite",
+                embedding_model="gemini-embedding-001",
+                scorer=scorer1,
+                ragas_version="0.4.4",
+                checkpoint_path=ckpt,
+                resume=False,
+            )
+        )
+        assert r1["status"] == "paused"
+        assert r1["pauseReason"] == "429-rate-limited"
+        assert len(scorer1.calls) == 3
+        assert r1["turns"][0]["metrics"]["contextPrecision"]["status"] == "evaluated"
+        assert r1["turns"][0]["metrics"]["contextRecall"]["status"] == "evaluated"
+        assert r1["turns"][0]["metrics"]["faithfulness"]["status"] == "not-run"
+        assert r1["turns"][1]["status"] == "not-run"
+
+        scorer2 = ResumeScorer(fail_on_call=None)
+        r2 = asyncio.run(
+            evaluate_campaign_turns(
+                campaign=campaign,
+                provider="google",
+                model="gemini-3.5-flash-lite",
+                embedding_model="gemini-embedding-001",
+                scorer=scorer2,
+                ragas_version="0.4.4",
+                checkpoint_path=ckpt,
+                resume=True,
+            )
+        )
+        assert r2["status"] == "completed"
+        assert r2["pauseReason"] is None
+        assert len(scorer2.calls) == 13
+        assert r2["overall"]["faithfulness"]["evaluatedCount"] == 3

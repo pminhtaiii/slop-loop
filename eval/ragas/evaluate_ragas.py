@@ -1,4 +1,4 @@
-"""Standalone Ragas supplemental evaluator for UC-02 live campaign artifacts."""
+"""Standalone Ragas supplemental evaluator with per-request rate limiting & per-metric resume."""
 
 from __future__ import annotations
 
@@ -9,182 +9,60 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable
 
+from ragas_rate_limiter import (
+    BucketLimits,
+    RagasRateLimiter,
+    RagasRateLimitPauseError,
+    format_clear_error,
+)
 from ragas_schema import (
     METRIC_KEYS,
     ExtractedTurnInput,
     build_ragas_report,
-    clean_reason,
     empty_metrics_map,
     extract_campaign_turns,
+    init_or_load_checkpoint,
     make_cell,
+    metric_checkpoint_key,
     write_json_atomic,
 )
+from ragas_scorer import (
+    DEFAULT_MODELS,
+    MetricScorer,
+    RagasCollectionsScorer,
+    create_ragas_scorer,
+    resolve_evaluator_api_key,
+)
 
-DEFAULT_MODELS = {
-    "google": ("gemini-2.5-flash", "gemini-embedding-001"),
-    "openai": ("gpt-4o-mini", "text-embedding-3-small"),
-}
-
-
-class MetricScorer(Protocol):
-    """Protocol implemented by Ragas metric runners or test doubles."""
-
-    async def score_turn(self, turn: ExtractedTurnInput) -> dict[str, dict[str, Any]]: ...
-
-
-class RagasCollectionsScorer:
-    """Adapts ragas.metrics.collections to per-turn 5-metric async scoring."""
-
-    def __init__(
-        self,
-        llm: Any,
-        embeddings: Any,
-        api_key: str,
-    ) -> None:
-        from ragas.metrics.collections import (
-            AnswerRelevancy,
-            ContextPrecision,
-            ContextRecall,
-            FactualCorrectness,
-            Faithfulness,
-        )
-
-        self._api_key = api_key
-        self._context_precision = ContextPrecision(llm=llm)
-        self._context_recall = ContextRecall(llm=llm)
-        self._faithfulness = Faithfulness(llm=llm)
-        self._response_relevancy = AnswerRelevancy(llm=llm, embeddings=embeddings)
-        self._factual_correctness = FactualCorrectness(llm=llm)
-
-    async def _run_metric(self, coro: Any) -> dict[str, Any]:
-        try:
-            result = await coro
-            value = getattr(result, "value", result)
-            return make_cell("evaluated", float(value), extra_secrets=(self._api_key,))
-        except Exception as exc:  # noqa: BLE001 - isolate individual metric failures
-            msg = clean_reason(f"{type(exc).__name__}: {exc}", (self._api_key,)) or type(exc).__name__
-            return make_cell("error", None, msg, extra_secrets=(self._api_key,))
-
-    async def score_turn(self, turn: ExtractedTurnInput) -> dict[str, dict[str, Any]]:
-        """Evaluate all applicable metrics for one answered turn."""
-        contexts = list(turn.retrieved_contexts)
-        has_contexts = len(contexts) > 0
-        has_reference = bool(turn.reference and turn.reference.strip())
-        cells: dict[str, dict[str, Any]] = {}
-        tasks: dict[str, Any] = {}
-
-        if has_contexts and has_reference:
-            tasks["contextPrecision"] = self._run_metric(
-                self._context_precision.ascore(
-                    user_input=turn.user_input,
-                    reference=turn.reference or "",
-                    retrieved_contexts=contexts,
-                )
-            )
-            tasks["contextRecall"] = self._run_metric(
-                self._context_recall.ascore(
-                    user_input=turn.user_input,
-                    retrieved_contexts=contexts,
-                    reference=turn.reference or "",
-                )
-            )
-        else:
-            reason = "no-supplied-contexts" if not has_contexts else "missing-reference"
-            cells["contextPrecision"] = make_cell("not-applicable", None, reason)
-            cells["contextRecall"] = make_cell("not-applicable", None, reason)
-
-        if has_contexts:
-            tasks["faithfulness"] = self._run_metric(
-                self._faithfulness.ascore(
-                    user_input=turn.user_input,
-                    response=turn.response,
-                    retrieved_contexts=contexts,
-                )
-            )
-        else:
-            cells["faithfulness"] = make_cell("not-applicable", None, "no-supplied-contexts")
-
-        tasks["responseRelevancy"] = self._run_metric(
-            self._response_relevancy.ascore(
-                user_input=turn.user_input,
-                response=turn.response,
-            )
-        )
-
-        if has_reference:
-            tasks["factualCorrectness"] = self._run_metric(
-                self._factual_correctness.ascore(
-                    response=turn.response,
-                    reference=turn.reference or "",
-                )
-            )
-        else:
-            cells["factualCorrectness"] = make_cell("not-applicable", None, "missing-reference")
-
-        if tasks:
-            resolved = await asyncio.gather(*tasks.values())
-            for key, cell in zip(tasks.keys(), resolved):
-                cells[key] = cell
-        return {key: cells[key] for key in METRIC_KEYS}
+__all__ = [
+    "DEFAULT_MODELS",
+    "MetricScorer",
+    "RagasCollectionsScorer",
+    "create_ragas_scorer",
+    "evaluate_campaign_turns",
+    "evaluate_dry_run_campaign",
+    "main",
+    "parse_args",
+    "resolve_evaluator_api_key",
+]
 
 
-def resolve_evaluator_api_key(environ: dict[str, str] | None = None) -> str:
-    """Require dedicated RAGAS_EVALUATOR_API_KEY without falling back to target keys."""
-    env = os.environ if environ is None else environ
-    key = (env.get("RAGAS_EVALUATOR_API_KEY") or "").strip()
-    if not key:
-        raise RuntimeError(
-            "RAGAS_EVALUATOR_API_KEY is required for live Ragas evaluation "
-            "(GEMINI_API_KEY and GOOGLE_API_KEY are intentionally ignored)."
-        )
-    return key
+def _is_metric_reusable(cell: Any) -> bool:
+    return isinstance(cell, dict) and cell.get("status") in ("evaluated", "not-applicable")
 
 
-def create_ragas_scorer(
-    provider: str,
-    model: str,
-    embedding_model: str,
-    api_key: str,
-    base_url: str | None = None,
-) -> RagasCollectionsScorer:
-    """Construct provider-specific Ragas LLM and embedding clients using only api_key."""
-    from ragas.llms import llm_factory
-
-    if provider == "google":
-        import google.genai as genai
-        from ragas.embeddings.google_provider import GoogleEmbeddings
-
-        client = genai.Client(api_key=api_key)
-        llm = llm_factory(model, provider="google", client=client)
-        # Instantiate GoogleEmbeddings directly because embedding_factory strips client when REQUIRES_CLIENT is False.
-        embeddings = GoogleEmbeddings(client=client, model=embedding_model)
-        return RagasCollectionsScorer(llm=llm, embeddings=embeddings, api_key=api_key)
-
-    if provider == "openai":
-        import openai
-        from ragas.embeddings.base import embedding_factory
-
-        kwargs: dict[str, Any] = {"api_key": api_key}
-        if base_url:
-            kwargs["base_url"] = base_url
-        client = openai.AsyncOpenAI(**kwargs)
-        llm = llm_factory(model, provider="openai", client=client)
-        embeddings = embedding_factory("openai", model=embedding_model, client=client)
-        return RagasCollectionsScorer(llm=llm, embeddings=embeddings, api_key=api_key)
-
-    raise ValueError(f"Unsupported provider: {provider!r}")
-
-
-def _resolve_turn_status(metrics: dict[str, dict[str, Any]]) -> tuple[str, str | None]:
+def _resolve_turn_status(metrics: dict[str, dict[str, Any]], pause_reason: str | None = None) -> tuple[str, str | None]:
     statuses = [metrics[key]["status"] for key in METRIC_KEYS]
     if "evaluated" in statuses:
-        return "evaluated", None
+        return "evaluated", pause_reason
     if "error" in statuses:
         return "error", "all-metrics-errored"
     if all(s == "not-run" for s in statuses):
-        return "not-run", "not-run"
+        return "not-run", pause_reason or "not-run"
+    if "not-run" in statuses:
+        return "not-run", pause_reason or "paused"
     return "not-applicable", "no-applicable-metrics"
 
 
@@ -248,10 +126,13 @@ async def evaluate_campaign_turns(
     scorer: MetricScorer | None,
     *,
     dry_run: bool = False,
-    max_workers: int = 4,
+    max_workers: int = 1,
     ragas_version: str | None = None,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate all extracted turns in campaign-report.json and return Ragas report."""
+    """Evaluate campaign turns metric-by-metric with checkpoint/resume and safe pause on 429/RPD."""
     if dry_run:
         return evaluate_dry_run_campaign(
             campaign=campaign,
@@ -260,20 +141,108 @@ async def evaluate_campaign_turns(
             embedding_model=embedding_model,
             ragas_version=ragas_version,
         )
-    turns_in = extract_campaign_turns(campaign)
-    semaphore = asyncio.Semaphore(max(1, max_workers))
 
-    async def process_one(turn: ExtractedTurnInput) -> dict[str, Any]:
+    turns_in = extract_campaign_turns(campaign)
+    checkpoint = init_or_load_checkpoint(
+        checkpoint_path,
+        resume=resume,
+        experiment_id=str(campaign["experimentId"]),
+        binding_digest=str(campaign["bindingDigest"]),
+        provider=provider,
+        model=model,
+        embedding_model=embedding_model,
+    )
+    completed_metrics: dict[str, dict[str, Any]] = checkpoint["completedMetrics"]
+    pause_reason: str | None = None
+    total_turns = len(turns_in)
+    per_metric_mode = scorer is not None and hasattr(scorer, "score_metric")
+    semaphore = asyncio.Semaphore(max(1, max_workers))
+    turns_out: list[dict[str, Any]] = []
+
+    def persist_checkpoint(reason: str | None) -> None:
+        if checkpoint_path is not None:
+            checkpoint["pauseReason"] = reason
+            write_json_atomic(checkpoint_path, checkpoint)
+
+    for idx, turn in enumerate(turns_in, start=1):
+        label = f"[{idx}/{total_turns}] {turn.case_id} (rep {turn.repetition}, turn {turn.turn_index})"
         if turn.initial_status != "evaluated":
             metrics = empty_metrics_map(turn.initial_status, turn.skip_reason)
-            return _format_turn_result(turn, turn.initial_status, turn.skip_reason, metrics)
-        assert scorer is not None
-        async with semaphore:
-            metrics = await scorer.score_turn(turn)
-        turn_status, turn_reason = _resolve_turn_status(metrics)
-        return _format_turn_result(turn, turn_status, turn_reason, metrics)
+            if progress_cb:
+                progress_cb(f"{label} -> {turn.initial_status} ({turn.skip_reason})")
+            turns_out.append(_format_turn_result(turn, turn.initial_status, turn.skip_reason, metrics))
+            continue
 
-    turns_out = list(await asyncio.gather(*(process_one(t) for t in turns_in)))
+        if pause_reason is not None:
+            pause_tag = f"paused:{pause_reason}"
+            metrics = {
+                key: (
+                    completed_metrics[metric_checkpoint_key(turn.case_id, turn.repetition, turn.turn_index, key)]
+                    if _is_metric_reusable(
+                        completed_metrics.get(metric_checkpoint_key(turn.case_id, turn.repetition, turn.turn_index, key))
+                    )
+                    else make_cell("not-run", None, pause_tag)
+                )
+                for key in METRIC_KEYS
+            }
+            turn_status, turn_reason = _resolve_turn_status(metrics, pause_tag)
+            turns_out.append(_format_turn_result(turn, turn_status, turn_reason, metrics))
+            continue
+
+        assert scorer is not None
+        if not per_metric_mode:
+            if progress_cb:
+                progress_cb(f"{label} -> dang cham...")
+            async with semaphore:
+                metrics = await scorer.score_turn(turn)
+            for key in METRIC_KEYS:
+                if _is_metric_reusable(metrics[key]):
+                    completed_metrics[metric_checkpoint_key(turn.case_id, turn.repetition, turn.turn_index, key)] = metrics[key]
+            persist_checkpoint(None)
+            turn_status, turn_reason = _resolve_turn_status(metrics)
+            turns_out.append(_format_turn_result(turn, turn_status, turn_reason, metrics))
+            continue
+
+        cells: dict[str, dict[str, Any]] = {}
+        cached_count = 0
+        for key in METRIC_KEYS:
+            ckey = metric_checkpoint_key(turn.case_id, turn.repetition, turn.turn_index, key)
+            cached = completed_metrics.get(ckey) if resume else None
+            if _is_metric_reusable(cached):
+                assert cached is not None
+                cells[key] = cached
+                cached_count += 1
+                continue
+            if pause_reason is not None:
+                cells[key] = make_cell("not-run", None, f"paused:{pause_reason}")
+                continue
+            try:
+                async with semaphore:
+                    cell = await getattr(scorer, "score_metric")(turn, key)
+                cells[key] = cell
+                if _is_metric_reusable(cell):
+                    completed_metrics[ckey] = cell
+                    persist_checkpoint(None)
+                elif cell.get("status") == "error" and progress_cb:
+                    progress_cb(f"  {label} [{key}] LOI: {cell.get('reason', 'unknown')}")
+            except RagasRateLimitPauseError as pause_exc:
+                pause_reason = pause_exc.reason
+                persist_checkpoint(pause_reason)
+                cells[key] = make_cell("not-run", None, f"paused:{pause_reason}")
+                if progress_cb:
+                    progress_cb(f"{label} -> TAM DUNG ({pause_reason}): {pause_exc.detail}")
+
+        if progress_cb and pause_reason is None:
+            scores_str = ", ".join(
+                f"{k}={(cells[k]['score'] if cells[k]['score'] is not None else cells[k]['status'])}"
+                for k in METRIC_KEYS
+            )
+            prefix_note = f" (resume={cached_count}/5)" if cached_count else ""
+            progress_cb(f"{label}{prefix_note}: {scores_str}")
+
+        turn_status, turn_reason = _resolve_turn_status(cells, f"paused:{pause_reason}" if pause_reason else None)
+        turns_out.append(_format_turn_result(turn, turn_status, turn_reason, cells))
+
     version = ragas_version or importlib.metadata.version("ragas")
     return build_ragas_report(
         campaign=campaign,
@@ -282,6 +251,8 @@ async def evaluate_campaign_turns(
         model=model,
         embedding_model=embedding_model,
         ragas_version=version,
+        status="paused" if pause_reason else "completed",
+        pause_reason=pause_reason,
     )
 
 
@@ -294,13 +265,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", default=None, help="Judge LLM model name (defaults by provider)")
     parser.add_argument("--embedding-model", default=None, help="Judge embedding model name (defaults by provider)")
     parser.add_argument("--base-url", default=None, help="Optional OpenAI-compatible base URL")
-    parser.add_argument("--max-workers", type=int, default=4, help="Maximum concurrent Ragas turn evaluations")
+    parser.add_argument("--max-workers", type=int, default=1, help="Max concurrent Ragas calls (default: 1)")
+    parser.add_argument("--checkpoint", default=None, help="Per-metric checkpoint file path")
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint skipping evaluated/NA metrics")
+    parser.add_argument("--rate-limit-state", default=None, help="Persistent PT-day RPD state JSON path")
+    parser.add_argument("--llm-max-rpm", type=int, default=12, help="LLM max requests/min (default: 12)")
+    parser.add_argument("--llm-max-tpm", type=int, default=220_000, help="LLM max tokens/min (default: 220000)")
+    parser.add_argument("--llm-max-rpd", type=int, default=480, help="LLM max requests/PT-day (default: 480)")
+    parser.add_argument("--embed-max-rpm", type=int, default=80, help="Embedding max requests/min (default: 80)")
+    parser.add_argument("--embed-max-tpm", type=int, default=25_000, help="Embedding max tokens/min (default: 25000)")
+    parser.add_argument("--embed-max-rpd", type=int, default=900, help="Embedding max requests/PT-day (default: 900)")
     parser.add_argument("--dry-run", action="store_true", help="Validate campaign & schema without API keys or calls")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint returning exit status."""
+    """CLI entrypoint returning 0 (completed), 2 (paused on rate limit/RPD), or 1 (fatal)."""
     args = parse_args(argv)
     default_llm, default_emb = DEFAULT_MODELS[args.provider]
     model = args.model or default_llm
@@ -308,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
 
     campaign_path = Path(args.campaign)
     campaign = json.loads(campaign_path.read_text(encoding="utf-8"))
+    out_path = Path(args.out)
 
     if args.dry_run:
         report = evaluate_dry_run_campaign(
@@ -316,33 +297,65 @@ def main(argv: list[str] | None = None) -> int:
             model=model,
             embedding_model=embedding_model,
         )
-    else:
-        api_key = resolve_evaluator_api_key()
-        scorer = create_ragas_scorer(
+        write_json_atomic(out_path, report)
+        print(f"Ragas dry-run report written to {args.out} (turns={len(report['turns'])})")
+        return 0
+
+    api_key = resolve_evaluator_api_key()
+    checkpoint_path = Path(args.checkpoint) if args.checkpoint else out_path.with_suffix(".checkpoint.json")
+    rate_state_path = Path(args.rate_limit_state) if args.rate_limit_state else out_path.with_suffix(".rate-limit.json")
+
+    def on_wait(bucket: str, wait_s: float) -> None:
+        print(f"[rate-limiter] {bucket}: cho {wait_s:.1f}s de tranh vuot RPM/TPM...", flush=True)
+
+    limiter = RagasRateLimiter(
+        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd),
+        embedding_limits=BucketLimits(args.embed_max_rpm, args.embed_max_tpm, args.embed_max_rpd),
+        state_path=rate_state_path,
+        on_wait=on_wait,
+    )
+    scorer = create_ragas_scorer(
+        provider=args.provider,
+        model=model,
+        embedding_model=embedding_model,
+        api_key=api_key,
+        base_url=args.base_url,
+        limiter=limiter,
+    )
+    report = asyncio.run(
+        evaluate_campaign_turns(
+            campaign=campaign,
             provider=args.provider,
             model=model,
             embedding_model=embedding_model,
-            api_key=api_key,
-            base_url=args.base_url,
+            scorer=scorer,
+            dry_run=False,
+            max_workers=args.max_workers,
+            checkpoint_path=checkpoint_path,
+            resume=args.resume,
+            progress_cb=lambda msg: print(msg, flush=True),
         )
-        report = asyncio.run(
-            evaluate_campaign_turns(
-                campaign=campaign,
-                provider=args.provider,
-                model=model,
-                embedding_model=embedding_model,
-                scorer=scorer,
-                dry_run=False,
-                max_workers=args.max_workers,
-            )
-        )
-    write_json_atomic(Path(args.out), report)
+    )
+    write_json_atomic(out_path, report)
     overall = report["overall"]
     summary = ", ".join(
         f"{key}={overall[key]['mean'] if overall[key]['mean'] is not None else 'null'}"
         for key in METRIC_KEYS
     )
-    print(f"Ragas supplemental report written to {args.out} (turns={len(report['turns'])}; {summary})")
+    snap = limiter.snapshot()
+    print(
+        f"Ragas {report['status']} -> {args.out} (turns={len(report['turns'])}; {summary}; "
+        f"llmRpd={snap['llm']['callsToday']}, embedRpd={snap['embedding']['callsToday']})",
+        flush=True,
+    )
+    if report.get("status") == "paused":
+        print(
+            f"TAM DUNG DO RATE LIMIT ({report.get('pauseReason')}). "
+            f"Chay lai voi `--resume --checkpoint \"{checkpoint_path}\" --rate-limit-state \"{rate_state_path}\"` "
+            f"de cham tiep cac metric con thieu.",
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 
@@ -350,5 +363,6 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:  # noqa: BLE001 - clean CLI error reporting
-        print(f"ERROR: {exc}", file=sys.stderr)
+        api_key = os.environ.get("RAGAS_EVALUATOR_API_KEY", "")
+        print(f"ERROR: {format_clear_error(exc, api_key)}", file=sys.stderr)
         raise SystemExit(1)

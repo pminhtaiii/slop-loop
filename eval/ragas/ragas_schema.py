@@ -306,6 +306,57 @@ def summarize_turns(turns: list[dict[str, Any]]) -> tuple[dict[str, Any], list[d
     return overall, buckets
 
 
+CHECKPOINT_VERSION = "question-ragas-checkpoint/1"
+
+
+def metric_checkpoint_key(case_id: str, repetition: int, turn_index: int, metric: str) -> str:
+    """Return canonical per-metric checkpoint key."""
+    return f"{case_id}#{repetition}#t{turn_index}#{metric}"
+
+
+def init_or_load_checkpoint(
+    path: Path | None,
+    *,
+    resume: bool,
+    experiment_id: str,
+    binding_digest: str,
+    provider: str,
+    model: str,
+    embedding_model: str,
+) -> dict[str, Any]:
+    """Load and verify matching checkpoint on --resume, or initialize a fresh checkpoint."""
+    fresh: dict[str, Any] = {
+        "schemaVersion": CHECKPOINT_VERSION,
+        "experimentId": experiment_id,
+        "bindingDigest": binding_digest,
+        "provider": provider,
+        "model": model,
+        "embeddingModel": embedding_model,
+        "completedMetrics": {},
+        "pauseReason": None,
+    }
+    if not resume or path is None or not path.exists():
+        return fresh
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schemaVersion") != CHECKPOINT_VERSION:
+        raise ValueError(f"Unsupported checkpoint schema at {path}")
+    for field_name, expected in (
+        ("experimentId", experiment_id),
+        ("bindingDigest", binding_digest),
+        ("provider", provider),
+        ("model", model),
+        ("embeddingModel", embedding_model),
+    ):
+        if raw.get(field_name) != expected:
+            raise ValueError(
+                f"Checkpoint mismatch on {field_name}: expected {expected!r}, got {raw.get(field_name)!r}"
+            )
+    completed = raw.get("completedMetrics")
+    if not isinstance(completed, dict):
+        raise ValueError("Checkpoint missing completedMetrics dict")
+    return raw
+
+
 def build_ragas_report(
     campaign: dict[str, Any],
     turns: list[dict[str, Any]],
@@ -313,13 +364,18 @@ def build_ragas_report(
     model: str,
     embedding_model: str,
     ragas_version: str,
+    *,
+    status: str = "completed",
+    pause_reason: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the canonical question-ragas-evaluation/1 payload."""
     overall, by_dimension = summarize_turns(turns)
-    return {
+    payload: dict[str, Any] = {
         "schemaVersion": LIVE_RAGAS_VERSION,
         "role": "supplemental-advisory",
         "replacesAcceptanceGate": False,
+        "status": status,
+        "pauseReason": pause_reason,
         "experimentId": str(campaign["experimentId"]),
         "bindingDigest": str(campaign["bindingDigest"]),
         "evaluator": {
@@ -333,6 +389,7 @@ def build_ragas_report(
         "byDimension": by_dimension,
         "turns": turns,
     }
+    return payload
 
 
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:

@@ -52,7 +52,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
   const subcommand = positionals[0];
 
   if (!subcommand || subcommand === 'help' || flags['help'] === true) {
-    out('Usage: question-eval <check|run|regrade|merge-ragas> [--smoke|--cases ids|--full] [--resume] [--workspace dir] [--held-out file] [--ragas file] [--out dir]');
+    out('Usage: question-eval <check|run|regrade|merge-ragas> [--smoke|--cases ids|--full] [--resume] [--workspace dir] [--held-out file] [--ragas file] [--translations file] [--out dir]');
     return { exitCode: 0, command: 'help', ok: true };
   }
 
@@ -121,6 +121,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     });
 
   const suppliedContextsByRun = new Map<string, Map<string, LiveCampaignCitedSnippet>>();
+  let lastDiagnostic: string | null = null;
   const provider = createGeminiQuestionProvider({
     mode: hostTier,
     apiKey,
@@ -138,7 +139,9 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
       suppliedContextsByRun.set(evt.runId, existing);
     },
     onDiagnostic: diag => {
-      err(formatGeminiDiagnosticLine('provider diagnostic:', diag, secrets));
+      const line = formatGeminiDiagnosticLine('provider diagnostic:', diag, secrets);
+      lastDiagnostic = line;
+      err(line);
     },
   });
   if (!provider.ok) {
@@ -225,7 +228,9 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
       rateLimiter,
       controlledLimitsEvidence,
       secrets,
+      onProgress: out,
       async prepareCase(caseDef) {
+        lastDiagnostic = null;
         let preparedWs: string;
         let preparedFs: WorkspaceFilesystemPort;
         let actualBinding: RepositoryBindingV1;
@@ -279,6 +284,11 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
           readSuppliedContexts: runId => {
             const found = suppliedContextsByRun.get(runId);
             return found ? Array.from(found.values()) : [];
+          },
+          readLastDiagnostic: () => {
+            const current = lastDiagnostic;
+            lastDiagnostic = null;
+            return current;
           },
           runtimeFactory: async (): Promise<QuestionEvaluationRuntime> => {
             const models = deps.createModels?.();

@@ -2,7 +2,7 @@
 
 See [architecture.md](architecture.md) for runtime authority and flow.
 
-UC-02 shared v3 reuses native graders (36+10), keeping `limits-01..03` `not-run` on `tier: 'live'`; `live-campaign`/`report-html`/`live-fixture-tree` and `eval/ragas` add resumable runs, held-out, HTML adjudication and advisory Ragas (`T041` gated). See [testing](testing.md).
+UC-02 shared v3 reuses native graders (36+10), keeping `limits-01..03` `not-run` on `tier: 'live'`; `live-campaign`/`report-html` + `eval/ragas` add resumable runs, held-out, VI HTML adjudication, Ragas limiter/resume (`T041` gated). See [testing](testing.md).
 
 UC-02 index checks use disposable on-disk SQLite with controlled embedding and repository ports. They exercise incremental refresh, atomic publication, explicit reopen admission, vector reuse, interruption, revocation and finite resources through the public index boundary. These local-store observations do not establish real embedding quality, Recall@5, graph delivery or durable question-session recovery; the [retrieval contract](../specs/008-retrieval-augmented-generation/contracts/retrieval.md) and task ledger keep those scopes separate.
 

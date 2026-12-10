@@ -745,34 +745,88 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
 
     const mergedHtml = await readFile(mergedRes.outcome?.htmlPath ?? '', 'utf8');
     assert.equal(mergedHtml.includes('id="ragas-summary"'), true);
-    assert.equal(mergedHtml.includes('Supplied Contexts to Gemini'), true);
-    assert.equal(mergedHtml.includes('Ragas Supplemental Evaluation'), true);
+    assert.equal(mergedHtml.includes('id="manual-rubric-guide"'), true);
+    assert.equal(mergedHtml.includes('id="ragas-metrics-guide"'), true);
+    assert.equal(mergedHtml.includes('Ngữ cảnh thực tế đã gửi cho Gemini'), true);
+    assert.equal(mergedHtml.includes('Đánh giá bổ trợ Ragas'), true);
+    assert.equal(mergedHtml.includes('Xem bản gốc'), true);
     assert.equal(mergedHtml.includes('</script><img'), false);
     assert.equal(mergedHtml.includes('</script><script>'), false);
 
-    // Offline Python --dry-run -> merge-ragas round-trip when local venv exists
+    // Reject tampered displayVi (affectsGrading !== false or bindingDigest mismatch) and accept valid Vietnamese display overlay
+    const tamperedViPath = join(outRoot, 'tampered-vi.json');
+    await writeFile(
+      tamperedViPath,
+      JSON.stringify({
+        schemaVersion: 'question-campaign-display-vi/1',
+        role: 'display-only',
+        affectsGrading: true,
+        experimentId: report.experimentId,
+        bindingDigest: report.bindingDigest,
+        translations: { x: 'y' },
+      }),
+      'utf8',
+    );
+    const badViRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--translations', tamperedViPath, '--out', join(outRoot, 'bad-vi')]);
+    assert.equal(badViRes.exitCode, 1);
+
+    const validViPath = join(outRoot, 'valid-vi.json');
+    const qOrig = firstObserved.questions[0] ?? '';
+    await writeFile(
+      validViPath,
+      JSON.stringify({
+        schemaVersion: 'question-campaign-display-vi/1',
+        role: 'display-only',
+        affectsGrading: false,
+        experimentId: report.experimentId,
+        bindingDigest: report.bindingDigest,
+        translations: {
+          ...(qOrig ? { [qOrig]: 'Hàm submit_order thực hiện chức năng gì?' } : {}),
+        },
+      }),
+      'utf8',
+    );
+    const viMergedRes = await runQuestionEvalCli(['merge-ragas', '--campaign', mergedRes.outcome?.jsonPath ?? '', '--translations', validViPath, '--out', join(outRoot, 'merged-vi')]);
+    assert.equal(viMergedRes.exitCode, 0);
+    assert.equal(viMergedRes.outcome?.report.displayVi?.affectsGrading, false);
+    assert.deepEqual(
+      viMergedRes.outcome?.report.disaggregated.find(b => b.dimension === 'overall'),
+      beforeOverall,
+    );
+    assert.equal(viMergedRes.outcome?.report.entries[0]?.questions[0], firstObserved.questions[0]);
+    const viHtml = await readFile(viMergedRes.outcome?.htmlPath ?? '', 'utf8');
+    assert.equal(viHtml.includes('Hàm submit_order thực hiện chức năng gì?'), true);
+
+    // Offline Python --dry-run (Ragas + Vietnamese display) -> merge-ragas round-trip when local venv exists
     const venvPyWin = join(process.cwd(), 'eval', 'ragas', '.venv', 'Scripts', 'python.exe');
     const venvPyPosix = join(process.cwd(), 'eval', 'ragas', '.venv', 'bin', 'python');
     const pyBin = existsSync(venvPyWin) ? venvPyWin : existsSync(venvPyPosix) ? venvPyPosix : null;
     if (pyBin) {
       const dryRagasPath = join(outRoot, 'ragas-dry-run.json');
-      const pyExit = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
-        const child = spawn(pyBin, [join(process.cwd(), 'eval', 'ragas', 'evaluate_ragas.py'), '--campaign', runRes.outcome?.jsonPath ?? '', '--out', dryRagasPath, '--dry-run'], {
-          stdio: ['ignore', 'pipe', 'pipe'],
+      const dryViPath = join(outRoot, 'vi-dry-run.json');
+      for (const [scriptName, outFile] of [
+        ['evaluate_ragas.py', dryRagasPath],
+        ['translate_report_vi.py', dryViPath],
+      ] as const) {
+        const pyExit = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+          const child = spawn(pyBin, [join(process.cwd(), 'eval', 'ragas', scriptName), '--campaign', runRes.outcome?.jsonPath ?? '', '--out', outFile, '--dry-run'], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', d => {
+            stderr += String(d);
+          });
+          child.on('error', reject);
+          child.on('exit', code => resolve({ code, stderr }));
         });
-        let stderr = '';
-        child.stderr.on('data', d => {
-          stderr += String(d);
-        });
-        child.on('error', reject);
-        child.on('exit', code => resolve({ code, stderr }));
-      });
-      assert.equal(pyExit.code, 0, pyExit.stderr);
+        assert.equal(pyExit.code, 0, pyExit.stderr);
+      }
 
       const roundTripDir = join(outRoot, 'merged-dry-run');
-      const roundTripRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', dryRagasPath, '--out', roundTripDir]);
+      const roundTripRes = await runQuestionEvalCli(['merge-ragas', '--campaign', runRes.outcome?.jsonPath ?? '', '--ragas', dryRagasPath, '--translations', dryViPath, '--out', roundTripDir]);
       assert.equal(roundTripRes.exitCode, 0);
       assert.equal(roundTripRes.outcome?.report.ragas?.schemaVersion, 'question-ragas-evaluation/1');
+      assert.equal(roundTripRes.outcome?.report.displayVi?.schemaVersion, 'question-campaign-display-vi/1');
       assert.equal((roundTripRes.outcome?.report.ragas?.turns.length ?? 0) > 0, true);
     }
   } finally {

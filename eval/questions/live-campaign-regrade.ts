@@ -7,6 +7,7 @@ import { compareQuestionEvaluations } from './compare.ts';
 import { gradeQuestionEvaluation } from './grade.ts';
 import { QUESTION_HUMAN_VERSION, type QuestionGradeArtifactRequest, type QuestionHumanAdjudicationV1 } from './grade-types.ts';
 import { createHeldOutBinding } from './held-out-loader.ts';
+import { parseDisplayViInput } from './live-campaign-i18n.ts';
 import { parseRagasReportInput } from './live-campaign-ragas.ts';
 import {
   createLiveLargeEvaluationProfile,
@@ -75,12 +76,15 @@ function parseCampaignInput(raw: unknown): Omit<LiveCampaignReportV1, 'entries'>
   const experimentId = parseString(raw, 'experimentId');
   const bindingDigest = parseString(raw, 'bindingDigest');
   const ragas = raw['ragas'] !== undefined ? parseRagasReportInput(raw['ragas'], { experimentId, bindingDigest }) : undefined;
+  const displayVi = raw['displayVi'] !== undefined ? parseDisplayViInput(raw['displayVi'], { experimentId, bindingDigest }) : undefined;
+  const pauseDetail = typeof raw['pauseDetail'] === 'string' ? raw['pauseDetail'] : raw['pauseDetail'] === null ? null : undefined;
   return {
     schemaVersion: LIVE_CAMPAIGN_VERSION,
     experimentId,
     mode,
     status,
     pauseReason: typeof raw['pauseReason'] === 'string' ? raw['pauseReason'] : null,
+    ...(pauseDetail !== undefined ? { pauseDetail } : {}),
     bindingDigest,
     modelId: parseString(raw, 'modelId'),
     profileId: parseString(raw, 'profileId'),
@@ -93,6 +97,7 @@ function parseCampaignInput(raw: unknown): Omit<LiveCampaignReportV1, 'entries'>
     disaggregated: [],
     comparisonDigest: typeof raw['comparisonDigest'] === 'string' ? raw['comparisonDigest'] : null,
     ...(ragas ? { ragas } : {}),
+    ...(displayVi ? { displayVi } : {}),
   };
 }
 
@@ -101,6 +106,7 @@ export interface RegradeLiveCampaignOptions {
   readonly adjudicationsPath: string;
   readonly outDir: string;
   readonly ragasPath?: string;
+  readonly translationsPath?: string;
   readonly artifactRoot?: string;
   readonly behaviorCases?: readonly QuestionEvaluationCaseV1[];
   readonly heldOutInputPort?: QuestionHeldOutInputPortV1;
@@ -109,20 +115,26 @@ export interface RegradeLiveCampaignOptions {
 
 export interface MergeRagasCampaignOptions {
   readonly campaignJsonPath: string;
-  readonly ragasPath: string;
+  readonly ragasPath?: string;
+  readonly translationsPath?: string;
   readonly outDir: string;
   readonly secrets?: readonly string[];
 }
 
 export async function mergeRagasIntoLiveCampaign(options: MergeRagasCampaignOptions): Promise<LiveCampaignOutcome> {
+  if (!options.ragasPath && !options.translationsPath) {
+    throw new Error('LIVE_CAMPAIGN_MERGE_INPUT_MISSING');
+  }
   const rawCampaign: unknown = JSON.parse(await readFile(options.campaignJsonPath, 'utf8'));
   const campaignRaw = parseCampaignInput(rawCampaign);
-  const ragasRaw: unknown = JSON.parse(await readFile(options.ragasPath, 'utf8'));
-  const ragas = parseRagasReportInput(ragasRaw, { experimentId: campaignRaw.experimentId, bindingDigest: campaignRaw.bindingDigest });
+  const expected = { experimentId: campaignRaw.experimentId, bindingDigest: campaignRaw.bindingDigest };
+  const ragas = options.ragasPath ? parseRagasReportInput(JSON.parse(await readFile(options.ragasPath, 'utf8')), expected) : campaignRaw.ragas;
+  const displayVi = options.translationsPath ? parseDisplayViInput(JSON.parse(await readFile(options.translationsPath, 'utf8')), expected) : campaignRaw.displayVi;
   const mergedReport: LiveCampaignReportV1 = {
     ...campaignRaw,
     disaggregated: summarizeCampaignMetrics(campaignRaw.entries),
-    ragas,
+    ...(ragas ? { ragas } : {}),
+    ...(displayVi ? { displayVi } : {}),
   };
   await mkdir(options.outDir, { recursive: true });
   const jsonPath = join(options.outDir, 'campaign-report-ragas.json');
@@ -199,12 +211,9 @@ export async function regradeLiveQuestionCampaign(options: RegradeLiveCampaignOp
     comparisonDigest = questionEvaluationDigest(cmp.comparison);
   }
 
-  const ragas = options.ragasPath
-    ? parseRagasReportInput(JSON.parse(await readFile(options.ragasPath, 'utf8')), {
-        experimentId: campaignRaw.experimentId,
-        bindingDigest: campaignRaw.bindingDigest,
-      })
-    : campaignRaw.ragas;
+  const expected = { experimentId: campaignRaw.experimentId, bindingDigest: campaignRaw.bindingDigest };
+  const ragas = options.ragasPath ? parseRagasReportInput(JSON.parse(await readFile(options.ragasPath, 'utf8')), expected) : campaignRaw.ragas;
+  const displayVi = options.translationsPath ? parseDisplayViInput(JSON.parse(await readFile(options.translationsPath, 'utf8')), expected) : campaignRaw.displayVi;
 
   const finalReport: LiveCampaignReportV1 = {
     ...campaignRaw,
@@ -212,6 +221,7 @@ export async function regradeLiveQuestionCampaign(options: RegradeLiveCampaignOp
     disaggregated: summarizeCampaignMetrics(regradedEntries),
     comparisonDigest,
     ...(ragas ? { ragas } : {}),
+    ...(displayVi ? { displayVi } : {}),
   };
   await mkdir(options.outDir, { recursive: true });
   const jsonPath = join(options.outDir, 'campaign-report-final.json');

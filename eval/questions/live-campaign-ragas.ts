@@ -55,6 +55,8 @@ export interface LiveCampaignRagasReportV1 {
   readonly schemaVersion: typeof LIVE_RAGAS_VERSION;
   readonly role: 'supplemental-advisory';
   readonly replacesAcceptanceGate: false;
+  readonly status?: 'completed' | 'paused';
+  readonly pauseReason?: string | null;
   readonly experimentId: string;
   readonly bindingDigest: string;
   readonly evaluator: {
@@ -211,10 +213,16 @@ export function parseRagasReportInput(raw: unknown, expected?: { readonly experi
       metrics: parseSummaryMap(bucket['metrics']),
     };
   });
+  const statusRaw = raw['status'];
+  const status = statusRaw === 'completed' || statusRaw === 'paused' ? statusRaw : undefined;
+  const pauseReasonRaw = raw['pauseReason'];
+  const pauseReason = typeof pauseReasonRaw === 'string' ? cleanText(pauseReasonRaw, 256) : pauseReasonRaw === null ? null : undefined;
   return {
     schemaVersion: LIVE_RAGAS_VERSION,
     role: 'supplemental-advisory',
     replacesAcceptanceGate: false,
+    ...(status ? { status } : {}),
+    ...(pauseReason !== undefined ? { pauseReason } : {}),
     experimentId,
     bindingDigest,
     evaluator: {

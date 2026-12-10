@@ -1,35 +1,14 @@
-/** Self-contained CSS and DOM-safe script assets (textContent only, single-line rationale normalization) for HTML reports. */
+/** DOM-safe client script (textContent only, Vietnamese UI + original-content toggle) for HTML reports. */
 
-export const REPORT_HTML_CSS = `
-  :root { color-scheme: light; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
-  body { margin: 0; padding: 20px; background: #f7f8fa; color: #161b22; line-height: 1.45; }
-  header, section { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-  h1, h2, h3 { margin: 0 0 10px 0; }
-  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; font-size: 13px; }
-  .card { background: #f6f8fa; border: 1px solid #d8dee4; border-radius: 6px; padding: 10px; }
-  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  label { font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
-  select, input, textarea, button { font: inherit; padding: 6px 8px; border: 1px solid #afb8c1; border-radius: 6px; background: #fff; }
-  button { cursor: pointer; background: #0969da; color: #fff; border-color: #0969da; font-weight: 600; }
-  button.secondary { background: #fff; color: #161b22; border-color: #d0d7de; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { border-bottom: 1px solid #d8dee4; padding: 8px; text-align: left; vertical-align: top; }
-  tr:hover td { background: #f6f8fa; }
-  .badge { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; }
-  .b-pass { background: #dafbe1; color: #1a7f37; border-color: #aceebb; }
-  .b-fail { background: #ffebe9; color: #cf222e; border-color: #ffcecb; }
-  .b-pending-human { background: #fff8c5; color: #9a6700; border-color: #fae17d; }
-  .b-not-run { background: #eaeef2; color: #57606a; border-color: #d0d7de; }
-  .split-pane { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; }
-  pre { background: #f6f8fa; border: 1px solid #d8dee4; padding: 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
-  @media (max-width: 960px) { .split-pane { grid-template-columns: 1fr; } }
-`;
-
-export const REPORT_HTML_SCRIPT = `
+export const REPORT_HTML_ASSETS_SCRIPT = `
 (() => {
   const dataEl = document.getElementById('campaign-data');
   if (!dataEl) return;
   const campaign = JSON.parse(dataEl.textContent || '{}');
+  const viMap = (campaign.displayVi && campaign.displayVi.translations) || {};
+  let langMode = 'vi';
+  const fieldOverrides = new Map();
+
   const el = (tag, cls, txt) => {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -38,8 +17,10 @@ export const REPORT_HTML_SCRIPT = `
   };
   const normRationale = (raw) => {
     const clean = String(raw || '').replace(/[\\u0000-\\u001F\\u007F\\r\\n\\t]+/g, ' ').replace(/\\s+/g, ' ').trim();
-    return (clean || 'Reviewed.').slice(0, 1024);
+    return (clean || 'Da kiem tra.').slice(0, 1024);
   };
+  const dispVi = { pass: 'Đạt (pass)', fail: 'Không đạt (fail)', 'pending-human': 'Chờ chấm (pending-human)', 'not-run': 'Chưa chạy (not-run)' };
+  const statusVi = { evaluated: 'Đã chấm', 'not-applicable': 'Không áp dụng', 'not-run': 'Chưa chạy', error: 'Lỗi' };
   const keyOf = (e) => e.caseId + '#' + e.repetition;
   const targetsOf = (e) => (Array.isArray(e.adjudicationTargets) && e.adjudicationTargets.length > 0
     ? e.adjudicationTargets
@@ -47,6 +28,48 @@ export const REPORT_HTML_SCRIPT = `
       ? [{ turnIndex: e.report?.observations?.[0]?.turnIndex ?? 0, outcome: e.report?.observations?.[0]?.outcome ?? e.status, sanitizedAnswer: e.sanitizedAnswer, claims: e.claims || [], citedSnippets: e.citedSnippets || [], ...e.adjudicationTarget }]
       : []);
   const targetKey = (e, t) => keyOf(e) + '#' + t.turnIndex;
+
+  const translateLine = (raw) => {
+    const k = String(raw || '').trim();
+    return k && typeof viMap[k] === 'string' ? viMap[k] : null;
+  };
+  const translateBlock = (items) => {
+    const list = (items || []).map((s) => String(s || '')).filter(Boolean);
+    if (list.length === 0) return { orig: '(không có)', vi: '(không có)', hasVi: true };
+    const orig = list.join('\\n---\\n');
+    let anyVi = false;
+    const vi = list.map((s) => {
+      const t = translateLine(s);
+      if (t) { anyVi = true; return t; }
+      return s;
+    }).join('\\n---\\n');
+    return { orig, vi, hasVi: anyVi };
+  };
+
+  function appendToggleTextBlock(parent, fieldId, label, origText, viText, hasVi) {
+    const row = el('div', 'field-hdr');
+    const left = el('strong', '', label);
+    row.appendChild(left);
+    const defaultShowVi = langMode === 'vi' && hasVi;
+    const showVi = fieldOverrides.has(fieldId) ? fieldOverrides.get(fieldId) : defaultShowVi;
+    const pre = el('pre', '', showVi ? viText : origText);
+    if (hasVi && origText !== viText) {
+      const btn = el('button', 'secondary', showVi ? 'Xem bản gốc' : 'Xem tiếng Việt');
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        const next = !showVi;
+        fieldOverrides.set(fieldId, next);
+        btn.textContent = next ? 'Xem bản gốc' : 'Xem tiếng Việt';
+        pre.textContent = next ? viText : origText;
+      });
+      row.appendChild(btn);
+    } else if (langMode === 'vi' && !hasVi && origText !== '(không có)') {
+      row.appendChild(el('span', 'muted', '(Hiển thị bản gốc)'));
+    }
+    parent.appendChild(row);
+    parent.appendChild(pre);
+  }
+
   const adjudications = new Map();
   for (const e of campaign.entries || []) {
     for (const t of targetsOf(e)) {
@@ -74,16 +97,22 @@ export const REPORT_HTML_SCRIPT = `
     return e.grade?.disposition || 'pass';
   };
 
+  const pauseBanner = document.getElementById('pause-banner');
+  if (pauseBanner && (campaign.pauseReason || campaign.pauseDetail)) {
+    pauseBanner.hidden = false;
+    pauseBanner.textContent = 'Chiến dịch đang tạm dừng (' + (campaign.pauseReason || 'paused') + '): ' + (campaign.pauseDetail || 'Kiểm tra checkpoint và tiếp tục bằng --resume.');
+  }
+
   const hdr = document.getElementById('summary-cards');
   if (hdr) {
     const overall = (campaign.disaggregated || []).find((b) => b.dimension === 'overall');
     const cards = [
-      ['Campaign', (campaign.experimentId || '') + ' (' + (campaign.mode || '') + ')'],
-      ['Model / Profile', (campaign.modelId || '') + ' / ' + (campaign.profileId || '')],
-      ['Status', (campaign.status || '') + (campaign.pauseReason ? ' — ' + campaign.pauseReason : '')],
-      ['Observed / Not-Run', overall ? overall.observed + ' observed / ' + overall.notRun + ' not-run' : '-'],
-      ['Det. Pass / Pending Human', overall ? overall.deterministicPass + ' det pass / ' + overall.pendingHuman + ' pending' : '-'],
-      ['Limits (Controlled)', campaign.controlledLimitsEvidence ? campaign.controlledLimitsEvidence.caseIds.join(', ') + ': ' + campaign.controlledLimitsEvidence.disposition : '-'],
+      ['Chiến dịch', (campaign.experimentId || '') + ' (' + (campaign.mode || '') + ')'],
+      ['Mô hình / Ngân sách', (campaign.modelId || '') + ' / ' + (campaign.profileId || '')],
+      ['Trạng thái chiến dịch', (campaign.status === 'completed' ? 'Hoàn tất' : 'Tạm dừng (' + (campaign.pauseReason || '') + ')')],
+      ['Đã chạy / Chưa chạy', overall ? overall.observed + ' đã chạy / ' + overall.notRun + ' chưa chạy' : '-'],
+      ['Kiểm tra tự động / Chờ chấm', overall ? overall.deterministicPass + ' đạt tự động / ' + overall.pendingHuman + ' chờ chấm' : '-'],
+      ['Case giới hạn (Controlled)', campaign.controlledLimitsEvidence ? campaign.controlledLimitsEvidence.caseIds.join(', ') + ': ' + campaign.controlledLimitsEvidence.disposition : '-'],
     ];
     for (const [k, v] of cards) {
       const c = el('div', 'card');
@@ -95,11 +124,11 @@ export const REPORT_HTML_SCRIPT = `
 
   const ragasSection = document.getElementById('ragas-summary');
   const ragasMetrics = [
-    ['contextPrecision', 'Context Precision'],
-    ['contextRecall', 'Context Recall'],
-    ['faithfulness', 'Faithfulness'],
-    ['responseRelevancy', 'Response Relevancy'],
-    ['factualCorrectness', 'Factual Correctness'],
+    ['contextPrecision', 'Context Precision (Chính xác ngữ cảnh)'],
+    ['contextRecall', 'Context Recall (Bao phủ ngữ cảnh)'],
+    ['faithfulness', 'Faithfulness (Trung thực)'],
+    ['responseRelevancy', 'Response Relevancy (Liên quan câu hỏi)'],
+    ['factualCorrectness', 'Factual Correctness (Đúng sự kiện)'],
   ];
   const ragasByTurn = new Map();
   if (campaign.ragas) {
@@ -108,10 +137,13 @@ export const REPORT_HTML_SCRIPT = `
     }
     if (ragasSection) {
       ragasSection.hidden = false;
-      ragasSection.appendChild(el('h2', '', 'Ragas Supplemental Evaluation (Advisory Only — Does Not Replace Deterministic / Human Gates)'));
+      ragasSection.appendChild(el('h2', '', 'Đánh giá bổ trợ Ragas (Chỉ tham khảo — không thay thế kiểm tra tự động hay chấm thủ công)'));
+      if (campaign.ragas.status === 'paused') {
+        ragasSection.appendChild(el('div', 'err-box', 'Ragas tạm dừng (' + (campaign.ragas.pauseReason || 'rate-limit') + '). Chạy lại lệnh Ragas với --resume để chấm tiếp phần còn lại.'));
+      }
       const ev = campaign.ragas.evaluator || {};
-      ragasSection.appendChild(el('p', '', 'Evaluator: ' + (ev.provider || '-') + ' / ' + (ev.model || '-') + ' | Embedding: ' + (ev.embeddingModel || '-') + ' | Ragas: ' + (ev.ragasVersion || '-') + ' | Schema: ' + (campaign.ragas.schemaVersion || '')));
-      const fmtSum = (s) => !s ? '-' : (s.mean !== null ? s.mean.toFixed(3) + ' (n=' + s.evaluatedCount + ', min=' + s.min.toFixed(3) + ', max=' + s.max.toFixed(3) + ')' : 'n/a (na=' + s.notApplicableCount + ', nr=' + s.notRunCount + ', err=' + s.errorCount + ')');
+      ragasSection.appendChild(el('p', '', 'Mô hình chấm: ' + (ev.provider || '-') + ' / ' + (ev.model || '-') + ' | Nhúng (Embedding): ' + (ev.embeddingModel || '-') + ' | Phiên bản Ragas: ' + (ev.ragasVersion || '-') + ' | Schema: ' + (campaign.ragas.schemaVersion || '')));
+      const fmtSum = (s) => !s ? '-' : (s.mean !== null ? s.mean.toFixed(3) + ' (n=' + s.evaluatedCount + ', min=' + s.min.toFixed(3) + ', max=' + s.max.toFixed(3) + ')' : 'N/A (KAD=' + s.notApplicableCount + ', chưa chạy=' + s.notRunCount + ', lỗi=' + s.errorCount + ')');
       const rGrid = el('div', 'meta-grid');
       for (const [mk, label] of ragasMetrics) {
         const card = el('div', 'card');
@@ -125,7 +157,7 @@ export const REPORT_HTML_SCRIPT = `
         const tbl = el('table');
         const thead = el('thead');
         const htr = el('tr');
-        for (const h of ['Dimension', 'Key', 'Turns (Ev/NA/NR/Err)', 'Ctx Prec', 'Ctx Rec', 'Faith', 'Resp Rel', 'Fact Corr']) htr.appendChild(el('th', '', h));
+        for (const h of ['Chiều phân rã', 'Khóa', 'Lượt (Đã chấm/KAD/Chưa/Lỗi)', 'Ctx Prec', 'Ctx Rec', 'Faith', 'Resp Rel', 'Fact Corr']) htr.appendChild(el('th', '', h));
         thead.appendChild(htr);
         tbl.appendChild(thead);
         const tb = el('tbody');
@@ -151,6 +183,7 @@ export const REPORT_HTML_SCRIPT = `
   const fBand = document.getElementById('f-band');
   const fRep = document.getElementById('f-rep');
   const fStatus = document.getElementById('f-status');
+  const fLang = document.getElementById('f-lang');
   const fSearch = document.getElementById('f-search');
   const evalInput = document.getElementById('evaluator-id');
 
@@ -174,46 +207,63 @@ export const REPORT_HTML_SCRIPT = `
   function renderDetail(e) {
     if (!detail) return;
     detail.replaceChildren();
-    detail.appendChild(el('h3', '', e.caseId + ' (Rep ' + e.repetition + ') — ' + e.split + ' / ' + e.category + ' / ' + e.sizeBand));
-    detail.appendChild(el('p', '', 'Latency: ' + (e.latencyMs ?? '-') + ' ms | Pacing wait: ' + (e.rateLimitWaitMs ?? 0) + ' ms | Calls/In/Out: ' + (e.turnUsage ? e.turnUsage.calls + '/' + e.turnUsage.inputTokens + '/' + e.turnUsage.outputTokens : '-')));
-    detail.appendChild(el('strong', '', 'Question(s):'));
-    detail.appendChild(el('pre', '', (e.questions || []).join('\\n---\\n')));
-    detail.appendChild(el('strong', '', 'Expected Facts & Outcomes (' + (e.expectedOutcomes || []).join(', ') + '):'));
-    detail.appendChild(el('pre', '', (e.expectedFacts || []).join('\\n') || '(none)'));
+    detail.appendChild(el('h3', '', e.caseId + ' (Lần lặp ' + e.repetition + ') — ' + e.split + ' / ' + e.category + ' / ' + e.sizeBand));
+    detail.appendChild(el('p', '', 'Độ trễ: ' + (e.latencyMs ?? '-') + ' ms | Chờ rate limit: ' + (e.rateLimitWaitMs ?? 0) + ' ms | Số lượt gọi/Input/Output token: ' + (e.turnUsage ? e.turnUsage.calls + '/' + e.turnUsage.inputTokens + '/' + e.turnUsage.outputTokens : '-')));
+    if (e.errorDetail || (e.status === 'observed' && e.reasonCode !== 'ok' && e.reasonCode !== 'awaiting-clarification')) {
+      detail.appendChild(el('div', 'err-box', 'Chi tiết chẩn đoán/lỗi (' + e.reasonCode + '): ' + (e.errorDetail || e.reasonCode)));
+    }
+    const qBlock = translateBlock(e.questions || []);
+    appendToggleTextBlock(detail, keyOf(e) + '#q', 'Câu hỏi:', qBlock.orig, qBlock.vi, qBlock.hasVi);
+    const fBlock = translateBlock(e.expectedFacts || []);
+    appendToggleTextBlock(detail, keyOf(e) + '#facts', 'Đáp án chuẩn (Trạng thái kỳ vọng: ' + (e.expectedOutcomes || []).join(', ') + (e.clarificationPolicy ? '; làm rõ: ' + e.clarificationPolicy : '') + '):', fBlock.orig, fBlock.vi, fBlock.hasVi);
+    if (Array.isArray(e.acceptableUncertainty) && e.acceptableUncertainty.length > 0) {
+      const uBlock = translateBlock(e.acceptableUncertainty);
+      appendToggleTextBlock(detail, keyOf(e) + '#unc', 'Giới hạn không chắc chắn chấp nhận được:', uBlock.orig, uBlock.vi, uBlock.hasVi);
+    }
+
     const targets = targetsOf(e);
     if (targets.length === 0) {
-      detail.appendChild(el('strong', '', 'Sanitized Answer (' + e.reasonCode + '):'));
-      detail.appendChild(el('pre', '', e.sanitizedAnswer || '[No answer / not-run]'));
+      const aOrig = e.sanitizedAnswer || '[Không có câu trả lời / chưa chạy]';
+      const aVi = translateLine(e.sanitizedAnswer) || aOrig;
+      appendToggleTextBlock(detail, keyOf(e) + '#ans', 'Câu trả lời của hệ thống (' + e.reasonCode + '):', aOrig, aVi, aVi !== aOrig);
     }
     for (const t of targets) {
       const turnBox = el('div', 'card');
-      turnBox.appendChild(el('strong', '', 'Turn ' + t.turnIndex + ' (' + (t.outcome || e.reasonCode) + ')'));
-      turnBox.appendChild(el('pre', '', t.sanitizedAnswer || '[No answer / not-run]'));
+      turnBox.appendChild(el('strong', '', 'Lượt ' + t.turnIndex + ' (Kết quả: ' + (t.outcome || e.reasonCode) + ')'));
+      if (t.question) {
+        const tqVi = translateLine(t.question) || t.question;
+        appendToggleTextBlock(turnBox, targetKey(e, t) + '#tq', 'Câu hỏi lượt ' + t.turnIndex + ':', t.question, tqVi, tqVi !== t.question);
+      }
+      const taOrig = t.sanitizedAnswer || '[Không có câu trả lời / chưa chạy]';
+      const taVi = translateLine(t.sanitizedAnswer) || taOrig;
+      appendToggleTextBlock(turnBox, targetKey(e, t) + '#ta', 'Câu trả lời của hệ thống:', taOrig, taVi, taVi !== taOrig);
+
       const supText = (t.suppliedContexts || []).map((s) => s.path + ':' + s.startLine + '-' + s.endLine + ' [' + s.evidenceId + ']\\n' + s.excerpt).join('\\n\\n');
       if (supText) {
-        turnBox.appendChild(el('strong', '', 'Supplied Contexts to Gemini (' + t.suppliedContexts.length + '):'));
+        turnBox.appendChild(el('strong', '', 'Ngữ cảnh thực tế đã gửi cho Gemini (' + t.suppliedContexts.length + ' đoạn):'));
         turnBox.appendChild(el('pre', '', supText));
       }
       const snipText = (t.citedSnippets || []).map((s) => s.path + ':' + s.startLine + '-' + s.endLine + ' [' + s.evidenceId + ']\\n' + s.excerpt).join('\\n\\n');
-      turnBox.appendChild(el('strong', '', 'Cited Evidence Snippets:'));
-      turnBox.appendChild(el('pre', '', snipText || '(none)'));
+      turnBox.appendChild(el('strong', '', 'Đoạn mã bằng chứng được trích dẫn:'));
+      turnBox.appendChild(el('pre', '', snipText || '(không có)'));
+
       const rt = ragasByTurn.get(targetKey(e, t));
       if (rt) {
-        turnBox.appendChild(el('strong', '', 'Ragas Supplemental Metrics (' + rt.status + (rt.reason ? ': ' + rt.reason : '') + '):'));
+        turnBox.appendChild(el('strong', '', 'Điểm Ragas tham khảo (' + (statusVi[rt.status] || rt.status) + (rt.reason ? ': ' + rt.reason : '') + '):'));
         const rLines = ragasMetrics.map(([mk, label]) => {
           const cell = rt.metrics?.[mk];
           if (!cell) return label + ': -';
-          const scoreStr = cell.score !== null && cell.score !== undefined ? cell.score.toFixed(4) : cell.status;
-          return label + ': ' + scoreStr + (cell.reason ? ' (' + cell.reason + ')' : '');
+          const scoreStr = cell.score !== null && cell.score !== undefined ? cell.score.toFixed(4) : (statusVi[cell.status] || cell.status);
+          return label + ': ' + scoreStr + (cell.reason ? ' — Lý do: ' + cell.reason : '');
         }).join('\\n');
         turnBox.appendChild(el('pre', '', rLines));
       }
       const adj = adjudications.get(targetKey(e, t));
       if (adj) {
-        turnBox.appendChild(el('strong', '', 'Manual Human Adjudication (Turn ' + t.turnIndex + '):'));
+        turnBox.appendChild(el('strong', '', 'Chấm thủ công của con người (Lượt ' + t.turnIndex + '):'));
         const sel = el('select');
         for (const v of ['pending-human', 'pass', 'fail']) {
-          const o = el('option', '', v);
+          const o = el('option', '', dispVi[v] || v);
           o.value = v;
           if (adj.verdict === v) o.selected = true;
           sel.appendChild(o);
@@ -221,7 +271,7 @@ export const REPORT_HTML_SCRIPT = `
         const ta = el('textarea');
         ta.rows = 3;
         ta.style.width = '100%';
-        ta.placeholder = 'Enter single-line adjudication rationale (<= 1024 bytes)...';
+        ta.placeholder = 'Nhập nhận xét một dòng (<= 1024 bytes) đối chiếu đáp án chuẩn...';
         ta.value = adj.rationale || '';
         sel.addEventListener('change', () => { adj.verdict = sel.value; renderRows(); });
         ta.addEventListener('input', () => { adj.rationale = ta.value; });
@@ -232,9 +282,9 @@ export const REPORT_HTML_SCRIPT = `
       }
       detail.appendChild(turnBox);
     }
-    detail.appendChild(el('strong', '', 'Deterministic Checks:'));
+    detail.appendChild(el('strong', '', 'Các kiểm tra tự động (Deterministic Checks):'));
     const dims = e.grade?.dimensions || {};
-    const dimSummary = Object.entries(dims).map(([k, v]) => k + ': ' + v.disposition + ' (' + v.reasonCode + ')').join('\\n');
+    const dimSummary = Object.entries(dims).map(([k, v]) => k + ': ' + (dispVi[v.disposition] || v.disposition) + ' — mã: ' + v.reasonCode).join('\\n');
     detail.appendChild(el('pre', '', dimSummary));
   }
 
@@ -247,6 +297,7 @@ export const REPORT_HTML_SCRIPT = `
     const rVal = fRep?.value || '';
     const stVal = fStatus?.value || '';
     const qVal = (fSearch?.value || '').toLowerCase();
+    let activeEntry = null;
     for (const e of campaign.entries || []) {
       const disp = effectiveDisp(e);
       if (sVal && e.split !== sVal) continue;
@@ -262,26 +313,32 @@ export const REPORT_HTML_SCRIPT = `
       tr.appendChild(el('td', '', e.category));
       tr.appendChild(el('td', '', e.sizeBand));
       const tdDisp = el('td');
-      tdDisp.appendChild(el('span', 'badge b-' + disp, disp));
+      tdDisp.appendChild(el('span', 'badge b-' + disp, dispVi[disp] || disp));
       tr.appendChild(tdDisp);
       tr.appendChild(el('td', '', (e.latencyMs ?? '-') + ' ms'));
       tr.appendChild(el('td', '', (e.rateLimitWaitMs ?? 0) + ' ms'));
       tr.appendChild(el('td', '', e.turnUsage ? e.turnUsage.calls + ' (' + (e.turnUsage.inputTokens + e.turnUsage.outputTokens) + 't)' : '-'));
       const entryRagas = targetsOf(e).map((t) => ragasByTurn.get(targetKey(e, t))).filter(Boolean);
       const ragasLabel = entryRagas.length === 0 ? '-' : entryRagas.map((rt) => {
-        if (rt.status !== 'evaluated') return 'T' + rt.turnIndex + ':' + rt.status;
+        if (rt.status !== 'evaluated') return 'L' + rt.turnIndex + ':' + (statusVi[rt.status] || rt.status);
         const vals = ragasMetrics.map(([mk]) => rt.metrics?.[mk]?.score).filter((v) => typeof v === 'number');
         const avg = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : '-';
-        return 'T' + rt.turnIndex + ':' + avg;
+        return 'L' + rt.turnIndex + ':' + avg;
       }).join(', ');
       tr.appendChild(el('td', '', ragasLabel));
       tr.addEventListener('click', () => { activeKey = keyOf(e); renderDetail(e); });
       tbody.appendChild(tr);
-      if (activeKey === null) { activeKey = keyOf(e); renderDetail(e); }
+      if (activeKey === null || activeKey === keyOf(e)) { activeKey = keyOf(e); activeEntry = e; }
     }
+    if (activeEntry) renderDetail(activeEntry);
   }
 
   for (const ctrl of [fSplit, fCat, fBand, fRep, fStatus, fSearch]) ctrl?.addEventListener('input', renderRows);
+  fLang?.addEventListener('change', () => {
+    langMode = fLang.value === 'orig' ? 'orig' : 'vi';
+    fieldOverrides.clear();
+    renderRows();
+  });
   document.getElementById('export-btn')?.addEventListener('click', () => {
     const evaluatorId = (evalInput?.value || 'human-reviewer-1').trim() || 'human-reviewer-1';
     const out = Array.from(adjudications.values()).map((a) => ({
