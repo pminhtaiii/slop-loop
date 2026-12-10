@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
 import { QUESTION_FIXTURE_PROFILES } from './cases.ts';
+import { QUESTION_PRODUCT_PROFILES } from '../../src/questions/config.ts';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from './grade.ts';
 import type { QuestionEvaluationGradeV1 } from './grade-types.ts';
 import type { LiveCampaignDisplayViV1 } from './live-campaign-i18n.ts';
@@ -145,15 +146,24 @@ export interface LiveCampaignReportV1 {
 
 export function createLiveLargeEvaluationProfile(): QuestionEvaluationProfileV1 {
   const baseLarge = QUESTION_FIXTURE_PROFILES[2];
-  if (!baseLarge || baseLarge.profileId !== 'large') throw new Error('LIVE_LARGE_BASE_PROFILE_MISSING');
+  const productLarge = QUESTION_PRODUCT_PROFILES['large'];
+
+  if (!baseLarge || baseLarge.profileId !== 'large' || !productLarge) {
+    throw new Error('LIVE_LARGE_BASE_PROFILE_MISSING');
+  }
+
   const body = {
     profileVersion: baseLarge.profileVersion,
     profileId: 'large',
     purpose: 'live-large' as const,
     ioChunkBytes: baseLarge.ioChunkBytes,
-    profile: baseLarge.profile,
+    profile: productLarge,
   };
-  return freezeQuestionEvaluation({ ...body, profileDigest: questionEvaluationDigest(body) });
+
+  return freezeQuestionEvaluation({
+    ...body,
+    profileDigest: questionEvaluationDigest(body),
+  });
 }
 
 export function sanitizeCampaignText(text: string, secrets: readonly string[] = []): string {
