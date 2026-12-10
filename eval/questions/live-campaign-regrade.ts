@@ -191,7 +191,7 @@ export async function regradeLiveQuestionCampaign(options: RegradeLiveCampaignOp
   let comparisonDigest = campaignRaw.comparisonDigest;
   const firstObserved = regradedEntries[0]?.report;
   const selectedCases = Array.from(selectedCasesById.values());
-  if (firstObserved && regradedEntries.length === selectedCases.length * campaignRaw.repetitions.length && (campaignRaw.repetitions.length === 2 || campaignRaw.repetitions.length === 3)) {
+  if (firstObserved && regradedEntries.length === selectedCases.length * campaignRaw.repetitions.length && campaignRaw.repetitions.length >= 1 && campaignRaw.repetitions.length <= 3) {
     const selBody = {
       experimentId: campaignRaw.experimentId,
       tier: 'live' as const,

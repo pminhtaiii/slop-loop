@@ -225,6 +225,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--llm-max-rpm", type=int, default=12)
     parser.add_argument("--llm-max-tpm", type=int, default=220_000)
     parser.add_argument("--llm-max-rpd", type=int, default=480)
+    parser.add_argument("--llm-min-interval", type=float, default=5.0)
     parser.add_argument("--dry-run", action="store_true", help="Count unique/cached strings without API calls")
     return parser.parse_args(argv)
 
@@ -251,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     api_key = resolve_translator_api_key()
     rate_state_path = Path(args.rate_limit_state) if args.rate_limit_state else out_path.with_suffix(".rate-limit.json")
     limiter = RagasRateLimiter(
-        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd),
+        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd, min_interval_seconds=args.llm_min_interval),
         state_path=rate_state_path,
         on_wait=lambda b, w: print(f"[rate-limiter] {b}: cho {w:.1f}s...", flush=True),
     )

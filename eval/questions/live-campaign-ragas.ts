@@ -66,6 +66,16 @@ export interface LiveCampaignRagasReportV1 {
     readonly ragasVersion: string;
   };
   readonly generatedAt: string;
+  readonly sampling?: {
+    readonly mode: string;
+    readonly selectedCaseIds: readonly string[];
+    readonly totalCampaignCases: number;
+    readonly sampledCases: number;
+    readonly heldOutCount: number;
+    readonly behaviorCount: number;
+    readonly excludedCount: number;
+    readonly note: string;
+  };
   readonly overall: Readonly<Record<RagasMetricKey, RagasMetricSummaryV1>>;
   readonly byDimension: readonly RagasDisaggregatedBucketV1[];
   readonly turns: readonly RagasTurnEvaluationV1[];
@@ -217,6 +227,28 @@ export function parseRagasReportInput(raw: unknown, expected?: { readonly experi
   const status = statusRaw === 'completed' || statusRaw === 'paused' ? statusRaw : undefined;
   const pauseReasonRaw = raw['pauseReason'];
   const pauseReason = typeof pauseReasonRaw === 'string' ? cleanText(pauseReasonRaw, 256) : pauseReasonRaw === null ? null : undefined;
+  let sampling: LiveCampaignRagasReportV1['sampling'];
+  if (raw['sampling'] !== undefined) {
+    const sp = raw['sampling'];
+    if (!isPlainRecord(sp) || !Array.isArray(sp['selectedCaseIds'])) {
+      throw new Error('LIVE_CAMPAIGN_RAGAS_INVALID:sampling');
+    }
+    const rawIds: readonly unknown[] = sp['selectedCaseIds'];
+    sampling = {
+      mode: reqString(sp, 'mode', 64),
+      selectedCaseIds: rawIds.map(id => {
+        const s = cleanText(id, 128);
+        if (!s) throw new Error('LIVE_CAMPAIGN_RAGAS_INVALID:sampling.selectedCaseIds');
+        return s;
+      }),
+      totalCampaignCases: reqCount(sp, 'totalCampaignCases'),
+      sampledCases: reqCount(sp, 'sampledCases'),
+      heldOutCount: reqCount(sp, 'heldOutCount'),
+      behaviorCount: reqCount(sp, 'behaviorCount'),
+      excludedCount: reqCount(sp, 'excludedCount'),
+      note: reqString(sp, 'note', 512),
+    };
+  }
   return {
     schemaVersion: LIVE_RAGAS_VERSION,
     role: 'supplemental-advisory',
@@ -232,6 +264,7 @@ export function parseRagasReportInput(raw: unknown, expected?: { readonly experi
       ragasVersion: reqString(ev, 'ragasVersion', 64),
     },
     generatedAt: reqString(raw, 'generatedAt', 64),
+    ...(sampling ? { sampling } : {}),
     overall: parseSummaryMap(raw['overall']),
     byDimension,
     turns: raw['turns'].map(parseTurnEvaluation),

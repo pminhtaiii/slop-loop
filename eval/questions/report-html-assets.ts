@@ -143,6 +143,10 @@ export const REPORT_HTML_ASSETS_SCRIPT = `
       }
       const ev = campaign.ragas.evaluator || {};
       ragasSection.appendChild(el('p', '', 'Mô hình chấm: ' + (ev.provider || '-') + ' / ' + (ev.model || '-') + ' | Nhúng (Embedding): ' + (ev.embeddingModel || '-') + ' | Phiên bản Ragas: ' + (ev.ragasVersion || '-') + ' | Schema: ' + (campaign.ragas.schemaVersion || '')));
+      const sp = campaign.ragas.sampling;
+      if (sp) {
+        ragasSection.appendChild(el('p', 'muted', 'Phạm vi mẫu Ragas (' + sp.mode + '): ' + sp.sampledCases + '/' + sp.totalCampaignCases + ' cases (' + sp.heldOutCount + ' held-out + ' + sp.behaviorCount + ' behavior; ' + sp.excludedCount + ' case ngoài mẫu chưa chấm Ragas).'));
+      }
       const fmtSum = (s) => !s ? '-' : (s.mean !== null ? s.mean.toFixed(3) + ' (n=' + s.evaluatedCount + ', min=' + s.min.toFixed(3) + ', max=' + s.max.toFixed(3) + ')' : 'N/A (KAD=' + s.notApplicableCount + ', chưa chạy=' + s.notRunCount + ', lỗi=' + s.errorCount + ')');
       const rGrid = el('div', 'meta-grid');
       for (const [mk, label] of ragasMetrics) {

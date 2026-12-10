@@ -94,7 +94,7 @@ function admitSelection(input: unknown): QuestionComparisonSelection {
   requireEvaluation(record['tier'] === 'controlled' || record['tier'] === 'live');
   if (record['tier'] === 'controlled') requireEvaluation(profiles.every(p => p.purpose === 'controlled-fixture'));
   if (record['tier'] === 'live') {
-    requireEvaluation((repetitions.length === 2 || repetitions.length === 3) && profiles.every(p => p.purpose === 'live-large' && p.profileId === 'large'));
+    requireEvaluation(repetitions.length >= 1 && repetitions.length <= 3 && profiles.every(p => p.purpose === 'live-large' && p.profileId === 'large'));
   }
   // Array and schema validation below establish this evaluator-owned immutable selection.
   const selected = { ...record, cases, profiles, repetitions } as unknown as QuestionComparisonSelection;

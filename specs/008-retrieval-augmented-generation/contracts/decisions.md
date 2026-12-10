@@ -1,5 +1,14 @@
 # Scope and authorization decisions
 
+### 2026-12-10 — Post-`ragas-pilot-02` T041–T042 scope, sampling, and spacing amendment
+
+Authority: approved post-`ragas-pilot-02` design adjustments on 2026-12-10 prior to executing `T041`, preserving locked Mục 5 retrieval defaults, `QUESTION_FIXTURE_PROFILES`, 36 behavior cases/rubrics, safety/validity criteria, `503`/missing-result transparency, and the non-gating supplemental role of Ragas (`replacesAcceptanceGate: false`).
+
+- **1-repetition × 45-case G-QUALITY campaign (amending Q4/Q9 for live tier)**: Run `Large` budget across `1` repetition (`compare.ts` and `live-campaign.ts` admit `1..3` live reps, CLI `--repetitions` defaults to `1`) over all `45` cases (`33` behavior + `9` held-out = `42` live runs + `3` controlled-only `limits-01..03` kept as `not-run`). Manual `QuestionHumanAdjudicationV1` covers all `45` cases (`42` live human verdicts + `3` controlled-only evidence records).
+- **15-case representative Ragas sample**: Run Ragas (`eval/ragas/evaluate_ragas.py --sample-15`) strictly on `15` pre-defined cases (`9` held-out + `6` representative behavior cases: `exact-01`, `paraphrase-02`, `flow-04`, `architecture-03`, `session-01`, `unsupported-02` — balanced 5 small / 5 medium / 5 large across key scenario families), leaving excluded cases transparently marked `not-run` (`outside-ragas-sample`) and non-answer/clarification turns marked `not-applicable` in JSON + `#ragas-summary`.
+- **`>= 5s` minimum LLM inter-request spacing**: `eval/ragas/ragas_rate_limiter.py` enforces `--llm-min-interval 5.0` between consecutive LLM requests on top of `12 RPM / 220k TPM / 480 RPD` (keeping the embedding bucket independent at `80 RPM / 25k TPM / 900 RPD`, concurrent worker structure, and per-metric checkpoint/resume intact).
+- **Official `T041` execution order**: Live Evaluation (`42` live runs + `3` controlled-only) → Vietnamese translation (`translate_report_vi.py`) → Ragas Evaluation (`15` sampled cases via `--sample-15`) → Merge Report (`merge-ragas --ragas ... --translations ...`) → Manual Adjudication → Regrade → Acceptance, prioritizing Google quota for live Q&A and translation before Ragas. Real API execution and `T041` remain gated pending user approval.
+
 ### 2026-12-10 — Standalone Python Ragas supplemental quality evaluation (`T042`)
 
 Authority: user instruction on 2026-12-10 prior to executing `T041` to add an isolated Python Ragas evaluator (`eval/ragas/`, virtual environment under `eval/ragas/.venv`, `ragas>=0.4,<0.5`) measuring 5 metrics (`contextPrecision`, `contextRecall`, `faithfulness`, `responseRelevancy`, `factualCorrectness`) over the saved `84` live campaign artifacts without re-running RAG, without adding npm dependencies, and without changing locked Mục 5 retrieval defaults or historical empirical records.

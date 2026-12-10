@@ -52,7 +52,9 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
   const subcommand = positionals[0];
 
   if (!subcommand || subcommand === 'help' || flags['help'] === true) {
-    out('Usage: question-eval <check|run|regrade|merge-ragas> [--smoke|--cases ids|--full] [--resume] [--workspace dir] [--held-out file] [--ragas file] [--translations file] [--out dir]');
+    out(
+      'Usage: question-eval <check|run|regrade|merge-ragas> [--smoke|--cases ids|--full] [--repetitions 1|2|3] [--resume] [--workspace dir] [--held-out file] [--ragas file] [--translations file] [--out dir]',
+    );
     return { exitCode: 0, command: 'help', ok: true };
   }
 
@@ -85,6 +87,13 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     ?.split(',')
     .map(s => s.trim())
     .filter(Boolean);
+  const repsArg = stringFlag(flags, 'repetitions');
+  const repCount = repsArg === undefined ? 1 : Number(repsArg);
+  if (!Number.isSafeInteger(repCount) || repCount < 1 || repCount > 3) {
+    err('run failed: --repetitions must be 1, 2, or 3');
+    return { exitCode: 1, command: 'run', ok: false, reasonCode: 'invalid-repetitions' };
+  }
+  const repetitions = Array.from({ length: repCount }, (_, i) => i + 1);
   const resume = flags['resume'] === true;
   const experimentId = stringFlag(flags, 'experiment-id') ?? `live-${mode}`;
   const repoRoot = await safeRealpath(cwd);
@@ -218,6 +227,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     const outcome = await runLiveQuestionCampaign({
       experimentId,
       mode,
+      repetitions,
       ...(caseIds ? { caseIds } : {}),
       ...(deps.behaviorCases ? { behaviorCases: deps.behaviorCases } : {}),
       ...(heldOutPort ? { heldOutInputPort: heldOutPort } : {}),

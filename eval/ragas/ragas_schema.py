@@ -160,7 +160,74 @@ def _resolve_turn_skip(
     return "evaluated", None
 
 
-def extract_campaign_turns(campaign: dict[str, Any]) -> list[ExtractedTurnInput]:
+DEFAULT_RAGAS_BEHAVIOR_SAMPLE_IDS = (
+    "exact-01",
+    "paraphrase-02",
+    "flow-04",
+    "architecture-03",
+    "session-01",
+    "unsupported-02",
+)
+
+
+def select_sampled_case_ids(
+    campaign: dict[str, Any],
+    *,
+    sample_15: bool = False,
+    explicit_case_ids: list[str] | None = None,
+) -> tuple[set[str] | None, dict[str, Any] | None]:
+    """Resolve optional Ragas case subset and transparent sampling metadata."""
+    entries = campaign.get("entries") or []
+    all_case_ids: list[str] = []
+    seen_all: set[str] = set()
+    held_out_ids: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        cid = str(entry.get("caseId") or "").strip()
+        if not cid or cid in seen_all:
+            continue
+        seen_all.add(cid)
+        all_case_ids.append(cid)
+        if entry.get("split") == "held-out":
+            held_out_ids.append(cid)
+
+    if explicit_case_ids:
+        chosen_set = {c.strip() for c in explicit_case_ids if c.strip()}
+        mode = "custom-subset"
+    elif sample_15:
+        chosen_set = set(held_out_ids) | set(DEFAULT_RAGAS_BEHAVIOR_SAMPLE_IDS)
+        mode = "sample-15"
+    else:
+        return None, None
+
+    ordered_selected = [cid for cid in all_case_ids if cid in chosen_set]
+    missing = sorted(chosen_set - seen_all)
+    if missing:
+        raise ValueError(f"Requested Ragas sample caseId(s) missing from campaign: {', '.join(missing)}")
+    held_count = sum(1 for cid in ordered_selected if cid in set(held_out_ids))
+    beh_count = len(ordered_selected) - held_count
+    sampling = {
+        "mode": mode,
+        "selectedCaseIds": ordered_selected,
+        "totalCampaignCases": len(all_case_ids),
+        "sampledCases": len(ordered_selected),
+        "heldOutCount": held_count,
+        "behaviorCount": beh_count,
+        "excludedCount": max(0, len(all_case_ids) - len(ordered_selected)),
+        "note": (
+            f"Chi cham Ragas tren {len(ordered_selected)}/{len(all_case_ids)} cases "
+            f"({held_count} held-out + {beh_count} behavior dai dien); cac case con lai duoc ghi nhan not-run (outside-ragas-sample)."
+        ),
+    }
+    return chosen_set, sampling
+
+
+def extract_campaign_turns(
+    campaign: dict[str, Any],
+    *,
+    selected_case_ids: set[str] | None = None,
+) -> list[ExtractedTurnInput]:
     """Validate minimal campaign fields and extract turn inputs for Ragas."""
     if not isinstance(campaign, dict):
         raise ValueError("campaign JSON must be an object")
@@ -186,6 +253,25 @@ def extract_campaign_turns(campaign: dict[str, Any]) -> list[ExtractedTurnInput]
 
         questions = [str(q) for q in (entry.get("questions") or [])]
         primary_question = questions[0].strip() if questions else ""
+        if selected_case_ids is not None and case_id not in selected_case_ids:
+            extracted.append(
+                ExtractedTurnInput(
+                    case_id=case_id,
+                    repetition=repetition,
+                    turn_index=0,
+                    split=split,
+                    category=category,
+                    size_band=size_band,
+                    question=primary_question,
+                    user_input=primary_question,
+                    response="",
+                    reference=_build_reference(entry),
+                    retrieved_contexts=(),
+                    initial_status="not-run",
+                    skip_reason="outside-ragas-sample",
+                )
+            )
+            continue
         if entry.get("status") == "not-run":
             reason = clean_reason(entry.get("reasonCode") or "not-run") or "not-run"
             extracted.append(
@@ -323,6 +409,7 @@ def init_or_load_checkpoint(
     provider: str,
     model: str,
     embedding_model: str,
+    sample_key: str = "all",
 ) -> dict[str, Any]:
     """Load and verify matching checkpoint on --resume, or initialize a fresh checkpoint."""
     fresh: dict[str, Any] = {
@@ -332,6 +419,7 @@ def init_or_load_checkpoint(
         "provider": provider,
         "model": model,
         "embeddingModel": embedding_model,
+        "sampleKey": sample_key,
         "completedMetrics": {},
         "pauseReason": None,
     }
@@ -346,6 +434,7 @@ def init_or_load_checkpoint(
         ("provider", provider),
         ("model", model),
         ("embeddingModel", embedding_model),
+        ("sampleKey", sample_key),
     ):
         if raw.get(field_name) != expected:
             raise ValueError(
@@ -367,6 +456,7 @@ def build_ragas_report(
     *,
     status: str = "completed",
     pause_reason: str | None = None,
+    sampling: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the canonical question-ragas-evaluation/1 payload."""
     overall, by_dimension = summarize_turns(turns)
@@ -389,6 +479,8 @@ def build_ragas_report(
         "byDimension": by_dimension,
         "turns": turns,
     }
+    if sampling is not None:
+        payload["sampling"] = sampling
     return payload
 
 

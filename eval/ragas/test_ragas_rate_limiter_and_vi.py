@@ -75,25 +75,28 @@ def test_google_default_models_and_limiter_separates_llm_and_embedding_buckets()
             clock[0] += sec
 
         limiter = RagasRateLimiter(
-            llm_limits=BucketLimits(max_rpm=2, max_tpm=1000, max_rpd=3),
-            embedding_limits=BucketLimits(max_rpm=4, max_tpm=2000, max_rpd=5),
+            llm_limits=BucketLimits(max_rpm=2, max_tpm=1000, max_rpd=3, min_interval_seconds=5.0),
+            embedding_limits=BucketLimits(max_rpm=4, max_tpm=2000, max_rpd=5, min_interval_seconds=0.0),
             state_path=state_path,
             now_fn=lambda: clock[0],
             sleep_fn=fake_sleep,
         )
         limiter.acquire_sync("llm", 100)
-        limiter.acquire_sync("llm", 100)
+        limiter.acquire_sync("llm", 100)  # Slept >= 5s before 2nd LLM call even below RPM=2
+        assert len(sleeps) == 1 and sleeps[0] >= 4.9
         limiter.acquire_sync("embedding", 100)
+        limiter.acquire_sync("embedding", 100)  # Embedding has 0s min_interval -> no extra sleep
+        assert len(sleeps) == 1
         snap = limiter.snapshot()
         assert snap["llm"]["callsToday"] == 2
-        assert snap["embedding"]["callsToday"] == 1
+        assert snap["embedding"]["callsToday"] == 2
 
-        limiter.acquire_sync("llm", 100)
-        assert len(sleeps) == 1 and sleeps[0] >= 59.9
+        limiter.acquire_sync("llm", 100)  # Slept >= 55s to clear RPM=2 window
+        assert len(sleeps) == 2 and sleeps[1] >= 54.9
 
         reopened = RagasRateLimiter(
-            llm_limits=BucketLimits(max_rpm=2, max_tpm=1000, max_rpd=3),
-            embedding_limits=BucketLimits(max_rpm=4, max_tpm=2000, max_rpd=5),
+            llm_limits=BucketLimits(max_rpm=2, max_tpm=1000, max_rpd=3, min_interval_seconds=5.0),
+            embedding_limits=BucketLimits(max_rpm=4, max_tpm=2000, max_rpd=5, min_interval_seconds=0.0),
             state_path=state_path,
             now_fn=lambda: clock[0],
             sleep_fn=fake_sleep,
@@ -102,7 +105,7 @@ def test_google_default_models_and_limiter_separates_llm_and_embedding_buckets()
             reopened.acquire_sync("llm", 10)
         assert exc_info.value.reason == "llm-rpd-exhausted"
         reopened.acquire_sync("embedding", 10)
-        assert reopened.snapshot()["embedding"]["callsToday"] == 2
+        assert reopened.snapshot()["embedding"]["callsToday"] == 3
 
 
 def test_wrap_google_client_routes_buckets_reconciles_tokens_and_halts_on_429() -> None:
@@ -202,3 +205,97 @@ def test_translate_report_vi_deduplicates_caches_and_supports_dry_run(monkeypatc
         dry_out = json.loads(out_file.read_text(encoding="utf-8"))
         assert dry_out["schemaVersion"] == "question-campaign-display-vi/1"
         assert dry_out["affectsGrading"] is False
+
+
+def test_sample_15_selection_marks_outside_cases_not_run_and_binds_checkpoint() -> None:
+    from evaluate_ragas import main as eval_main
+    from ragas_schema import DEFAULT_RAGAS_BEHAVIOR_SAMPLE_IDS, select_sampled_case_ids
+
+    assert len(DEFAULT_RAGAS_BEHAVIOR_SAMPLE_IDS) == 6
+    entries: list[dict[str, Any]] = []
+    for i in range(1, 10):
+        entries.append(
+            {
+                "caseId": f"heldout-{i:02d}",
+                "split": "held-out",
+                "category": "exact-function",
+                "sizeBand": ("small", "medium", "large")[(i - 1) % 3],
+                "required": True,
+                "repetition": 1,
+                "status": "observed",
+                "reasonCode": "ok",
+                "questions": [f"Held out q{i}?"],
+                "expectedFacts": [f"fact {i}"],
+                "expectedOutcomes": ["answered"],
+                "sanitizedAnswer": f"ans {i}",
+                "adjudicationTargets": [
+                    {
+                        "turnIndex": 0,
+                        "outcome": "answered",
+                        "question": f"Held out q{i}?",
+                        "sanitizedAnswer": f"ans {i}",
+                        "suppliedContexts": [{"evidenceId": "e1", "path": "src/x.ts", "startLine": 1, "endLine": 2, "excerpt": "code"}],
+                        "reportDigest": "r",
+                        "caseDigest": "c",
+                        "observationDigest": "o",
+                        "rubricDigest": "u",
+                    }
+                ],
+            }
+        )
+    for cid in (*DEFAULT_RAGAS_BEHAVIOR_SAMPLE_IDS, "extra-excluded-01", "extra-excluded-02"):
+        entries.append(
+            {
+                "caseId": cid,
+                "split": "development",
+                "category": "exact-function",
+                "sizeBand": "small",
+                "required": True,
+                "repetition": 1,
+                "status": "observed",
+                "reasonCode": "ok",
+                "questions": [f"Q {cid}?"],
+                "expectedFacts": ["fact"],
+                "expectedOutcomes": ["answered"],
+                "sanitizedAnswer": "ans",
+                "adjudicationTargets": [
+                    {
+                        "turnIndex": 0,
+                        "outcome": "answered",
+                        "question": f"Q {cid}?",
+                        "sanitizedAnswer": "ans",
+                        "suppliedContexts": [{"evidenceId": "e2", "path": "src/y.ts", "startLine": 1, "endLine": 2, "excerpt": "code"}],
+                        "reportDigest": "r",
+                        "caseDigest": "c",
+                        "observationDigest": "o",
+                        "rubricDigest": "u",
+                    }
+                ],
+            }
+        )
+    campaign = {
+        "schemaVersion": "question-live-campaign/1",
+        "experimentId": "exp-sample-15",
+        "bindingDigest": "bind-sample-15",
+        "entries": entries,
+    }
+    selected, sampling = select_sampled_case_ids(campaign, sample_15=True)
+    assert selected is not None and len(selected) == 15
+    assert sampling is not None
+    assert sampling["mode"] == "sample-15"
+    assert sampling["sampledCases"] == 15
+    assert sampling["heldOutCount"] == 9
+    assert sampling["behaviorCount"] == 6
+    assert sampling["excludedCount"] == 2
+
+    with tempfile.TemporaryDirectory(dir=RAGAS_DIR, prefix=".tmp-s15-") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        camp_file = tmp_path / "campaign.json"
+        out_file = tmp_path / "ragas-s15.json"
+        camp_file.write_text(json.dumps(campaign), encoding="utf-8")
+        assert eval_main(["--campaign", str(camp_file), "--out", str(out_file), "--sample-15", "--dry-run"]) == 0
+        out = json.loads(out_file.read_text(encoding="utf-8"))
+        assert out["sampling"]["sampledCases"] == 15
+        excluded = [t for t in out["turns"] if t["caseId"].startswith("extra-excluded")]
+        assert len(excluded) == 2
+        assert all(t["status"] == "not-run" and t["reason"] == "outside-ragas-sample" for t in excluded)

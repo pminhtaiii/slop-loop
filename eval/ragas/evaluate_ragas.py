@@ -26,6 +26,7 @@ from ragas_schema import (
     init_or_load_checkpoint,
     make_cell,
     metric_checkpoint_key,
+    select_sampled_case_ids,
     write_json_atomic,
 )
 from ragas_scorer import (
@@ -104,9 +105,11 @@ def evaluate_dry_run_campaign(
     embedding_model: str,
     *,
     ragas_version: str | None = None,
+    selected_case_ids: set[str] | None = None,
+    sampling: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Synchronously validate and build a dry-run Ragas report without network or event-loop sockets."""
-    turns_out = [_build_dry_run_turn(t) for t in extract_campaign_turns(campaign)]
+    turns_out = [_build_dry_run_turn(t) for t in extract_campaign_turns(campaign, selected_case_ids=selected_case_ids)]
     version = ragas_version or importlib.metadata.version("ragas")
     return build_ragas_report(
         campaign=campaign,
@@ -115,6 +118,7 @@ def evaluate_dry_run_campaign(
         model=model,
         embedding_model=embedding_model,
         ragas_version=version,
+        sampling=sampling,
     )
 
 
@@ -130,6 +134,8 @@ async def evaluate_campaign_turns(
     ragas_version: str | None = None,
     checkpoint_path: Path | None = None,
     resume: bool = False,
+    selected_case_ids: set[str] | None = None,
+    sampling: dict[str, Any] | None = None,
     progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Evaluate campaign turns metric-by-metric with checkpoint/resume and safe pause on 429/RPD."""
@@ -140,9 +146,12 @@ async def evaluate_campaign_turns(
             model=model,
             embedding_model=embedding_model,
             ragas_version=ragas_version,
+            selected_case_ids=selected_case_ids,
+            sampling=sampling,
         )
 
-    turns_in = extract_campaign_turns(campaign)
+    turns_in = extract_campaign_turns(campaign, selected_case_ids=selected_case_ids)
+    sample_key = ",".join(sorted(selected_case_ids)) if selected_case_ids is not None else "all"
     checkpoint = init_or_load_checkpoint(
         checkpoint_path,
         resume=resume,
@@ -151,6 +160,7 @@ async def evaluate_campaign_turns(
         provider=provider,
         model=model,
         embedding_model=embedding_model,
+        sample_key=sample_key,
     )
     completed_metrics: dict[str, dict[str, Any]] = checkpoint["completedMetrics"]
     pause_reason: str | None = None
@@ -253,6 +263,7 @@ async def evaluate_campaign_turns(
         ragas_version=version,
         status="paused" if pause_reason else "completed",
         pause_reason=pause_reason,
+        sampling=sampling,
     )
 
 
@@ -266,12 +277,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--embedding-model", default=None, help="Judge embedding model name (defaults by provider)")
     parser.add_argument("--base-url", default=None, help="Optional OpenAI-compatible base URL")
     parser.add_argument("--max-workers", type=int, default=1, help="Max concurrent Ragas calls (default: 1)")
+    parser.add_argument("--sample-15", action="store_true", help="Evaluate 9 held-out + 6 representative behavior cases only")
+    parser.add_argument("--case-ids", default=None, help="Comma-separated explicit case IDs to evaluate")
     parser.add_argument("--checkpoint", default=None, help="Per-metric checkpoint file path")
     parser.add_argument("--resume", action="store_true", help="Resume from checkpoint skipping evaluated/NA metrics")
     parser.add_argument("--rate-limit-state", default=None, help="Persistent PT-day RPD state JSON path")
     parser.add_argument("--llm-max-rpm", type=int, default=12, help="LLM max requests/min (default: 12)")
     parser.add_argument("--llm-max-tpm", type=int, default=220_000, help="LLM max tokens/min (default: 220000)")
     parser.add_argument("--llm-max-rpd", type=int, default=480, help="LLM max requests/PT-day (default: 480)")
+    parser.add_argument("--llm-min-interval", type=float, default=5.0, help="Minimum seconds between LLM requests (default: 5.0)")
     parser.add_argument("--embed-max-rpm", type=int, default=80, help="Embedding max requests/min (default: 80)")
     parser.add_argument("--embed-max-tpm", type=int, default=25_000, help="Embedding max tokens/min (default: 25000)")
     parser.add_argument("--embed-max-rpd", type=int, default=900, help="Embedding max requests/PT-day (default: 900)")
@@ -289,6 +303,10 @@ def main(argv: list[str] | None = None) -> int:
     campaign_path = Path(args.campaign)
     campaign = json.loads(campaign_path.read_text(encoding="utf-8"))
     out_path = Path(args.out)
+    explicit_ids = [s.strip() for s in args.case_ids.split(",") if s.strip()] if args.case_ids else None
+    selected_case_ids, sampling = select_sampled_case_ids(campaign, sample_15=args.sample_15, explicit_case_ids=explicit_ids)
+    if sampling is not None:
+        print(f"[sampling] {sampling['note']}", flush=True)
 
     if args.dry_run:
         report = evaluate_dry_run_campaign(
@@ -296,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
             provider=args.provider,
             model=model,
             embedding_model=embedding_model,
+            selected_case_ids=selected_case_ids,
+            sampling=sampling,
         )
         write_json_atomic(out_path, report)
         print(f"Ragas dry-run report written to {args.out} (turns={len(report['turns'])})")
@@ -306,10 +326,10 @@ def main(argv: list[str] | None = None) -> int:
     rate_state_path = Path(args.rate_limit_state) if args.rate_limit_state else out_path.with_suffix(".rate-limit.json")
 
     def on_wait(bucket: str, wait_s: float) -> None:
-        print(f"[rate-limiter] {bucket}: cho {wait_s:.1f}s de tranh vuot RPM/TPM...", flush=True)
+        print(f"[rate-limiter] {bucket}: cho {wait_s:.1f}s...", flush=True)
 
     limiter = RagasRateLimiter(
-        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd),
+        llm_limits=BucketLimits(args.llm_max_rpm, args.llm_max_tpm, args.llm_max_rpd, min_interval_seconds=args.llm_min_interval),
         embedding_limits=BucketLimits(args.embed_max_rpm, args.embed_max_tpm, args.embed_max_rpd),
         state_path=rate_state_path,
         on_wait=on_wait,
@@ -333,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
             max_workers=args.max_workers,
             checkpoint_path=checkpoint_path,
             resume=args.resume,
+            selected_case_ids=selected_case_ids,
+            sampling=sampling,
             progress_cb=lambda msg: print(msg, flush=True),
         )
     )

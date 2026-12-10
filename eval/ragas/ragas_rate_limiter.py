@@ -187,10 +187,13 @@ class BucketLimits:
     max_rpm: int
     max_tpm: int
     max_rpd: int
+    min_interval_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_rpm < 1 or self.max_tpm < 1 or self.max_rpd < 1:
             raise ValueError("Rate limits must be positive integers")
+        if self.min_interval_seconds < 0:
+            raise ValueError("min_interval_seconds must be non-negative")
 
 
 @dataclass
@@ -213,8 +216,8 @@ class RagasRateLimiter:
         sleep_fn: Callable[[float], None] | None = None,
         on_wait: Callable[[str, float], None] | None = None,
     ) -> None:
-        self.llm_limits = llm_limits or BucketLimits(max_rpm=12, max_tpm=220_000, max_rpd=480)
-        self.embedding_limits = embedding_limits or BucketLimits(max_rpm=80, max_tpm=25_000, max_rpd=900)
+        self.llm_limits = llm_limits or BucketLimits(max_rpm=12, max_tpm=220_000, max_rpd=480, min_interval_seconds=5.0)
+        self.embedding_limits = embedding_limits or BucketLimits(max_rpm=80, max_tpm=25_000, max_rpd=900, min_interval_seconds=0.0)
         self._state_path = state_path
         self._now = now_fn or time.monotonic
         self._wall_now = time.time
@@ -315,7 +318,11 @@ class RagasRateLimiter:
                         wait_tpm = max(0.0, float(ts) + WINDOW_SECONDS - now_s)
                         break
 
-            wait_s = max(wait_rpm, wait_tpm)
+            wait_interval = 0.0
+            if limits.min_interval_seconds > 0.0 and st.calls:
+                wait_interval = max(0.0, st.calls[-1] + limits.min_interval_seconds - now_s)
+
+            wait_s = max(wait_rpm, wait_tpm, wait_interval)
             if wait_s > 0.0:
                 return wait_s, None
 

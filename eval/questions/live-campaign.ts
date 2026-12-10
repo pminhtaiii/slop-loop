@@ -86,8 +86,8 @@ function entryKey(caseId: string, repetition: number): string {
 
 export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): Promise<LiveCampaignOutcome> {
   const profile = createLiveLargeEvaluationProfile();
-  const repetitions = options.repetitions ?? [1, 2];
-  if (repetitions.length !== 2 && repetitions.length !== 3) {
+  const repetitions = options.repetitions ?? [1];
+  if (repetitions.length < 1 || repetitions.length > 3) {
     throw new Error('LIVE_CAMPAIGN_REPETITIONS_INVALID');
   }
   const behavior = options.behaviorCases ?? QUESTION_EVALUATION_CASES;

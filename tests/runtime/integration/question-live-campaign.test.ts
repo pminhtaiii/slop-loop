@@ -151,7 +151,7 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
       reranker: createControlledQuestionReranker({ id: 'rerank-camp/1', maxTokens: 512 }, (_q, d) => d.map((_, i) => 1 - i * 0.01)),
     });
 
-    const pausedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
+    const pausedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--repetitions', '2', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
       env: { GEMINI_API_KEY: fakeKey },
       fetch: fetchPause,
       rateLimiter: limiter1,
@@ -167,14 +167,17 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
     assert.equal(pausedRes.outcome?.report.entries.length, 1);
 
     // 3. Resume with mismatched modelId fails closed!
-    const mismatchRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--resume', '--model', 'gemini-other', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
-      env: { GEMINI_API_KEY: fakeKey },
-      fetch: fetchPause,
-      createModels: makeModels,
-      behaviorCases,
-      stdout: s => logs.push(s),
-      stderr: s => errs.push(s),
-    });
+    const mismatchRes = await runQuestionEvalCli(
+      ['run', '--cases', 'exact-01,limits-01', '--repetitions', '2', '--resume', '--model', 'gemini-other', '--workspace', workspace, '--held-out', hoFile, '--out', runDir],
+      {
+        env: { GEMINI_API_KEY: fakeKey },
+        fetch: fetchPause,
+        createModels: makeModels,
+        behaviorCases,
+        stdout: s => logs.push(s),
+        stderr: s => errs.push(s),
+      },
+    );
     assert.equal(mismatchRes.exitCode, 1);
     assert.equal(mismatchRes.reasonCode, 'LIVE_CAMPAIGN_CONFIG_MISMATCH');
 
@@ -217,7 +220,7 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
       });
     };
 
-    const completedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--resume', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
+    const completedRes = await runQuestionEvalCli(['run', '--cases', 'exact-01,limits-01', '--repetitions', '2', '--resume', '--workspace', workspace, '--held-out', hoFile, '--out', runDir], {
       env: { GEMINI_API_KEY: fakeKey },
       fetch: fetchResume,
       rateLimiter: limiter2,
@@ -283,7 +286,7 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
       makeCase('unsupported-01', 'development', 'small', 'repo-camp', revDigest),
     ];
     let smokeCalls = 0;
-    const smokeRes = await runQuestionEvalCli(['run', '--smoke', '--workspace', workspace, '--held-out', hoFile, '--out', join(outRoot, 'smoke')], {
+    const smokeRes = await runQuestionEvalCli(['run', '--smoke', '--repetitions', '2', '--workspace', workspace, '--held-out', hoFile, '--out', join(outRoot, 'smoke')], {
       env: { GEMINI_API_KEY: fakeKey },
       fetch: async (url, init) => {
         if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
@@ -416,6 +419,15 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     };
 
     const runDir = join(outRoot, 'mt-run');
+    const badReps = await runQuestionEvalCli(['run', '--cases', 'mt-01', '--repetitions', '4', '--workspace', workspace, '--out', runDir], {
+      env: { GEMINI_API_KEY: fakeKey },
+      fetch: mockFetch,
+      createModels: makeModels,
+      behaviorCases: [mtCase],
+    });
+    assert.equal(badReps.exitCode, 1);
+    assert.equal(badReps.reasonCode, 'invalid-repetitions');
+
     const mtRes = await runQuestionEvalCli(['run', '--cases', 'mt-01', '--workspace', workspace, '--out', runDir], {
       env: { GEMINI_API_KEY: fakeKey },
       fetch: mockFetch,
@@ -423,8 +435,9 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
       behaviorCases: [mtCase],
     });
     assert.equal(mtRes.exitCode, 0);
+    assert.deepEqual(mtRes.outcome?.report.repetitions, [1]);
     const mtEntries = mtRes.outcome?.report.entries ?? [];
-    assert.equal(mtEntries.length, 2);
+    assert.equal(mtEntries.length, 1);
     for (const entry of mtEntries) {
       assert.equal(entry.adjudicationTargets.length, 2);
       assert.equal(entry.turnUsage?.calls, 2);
@@ -446,7 +459,7 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
         rationale: `Turn ${t.turnIndex} verified against calc.py.`,
       })),
     );
-    assert.equal(allTurnAdj.length, 4);
+    assert.equal(allTurnAdj.length, 2);
     const adjPath = join(outRoot, 'mt-adj.json');
     await writeFile(adjPath, JSON.stringify(allTurnAdj), 'utf8');
 
@@ -463,9 +476,9 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     assert.equal(safeRegrade.exitCode, 0);
     const mtOverall = safeRegrade.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
     assert.equal(mtOverall?.pendingHuman, 0);
-    assert.equal(mtOverall?.humanPass, 2);
+    assert.equal(mtOverall?.humanPass, 1);
 
-    // Real QUESTION_EVALUATION_CASES exact-01 runs without --workspace via live-fixture-tree
+    // Real QUESTION_EVALUATION_CASES exact-01 runs 1 repetition by default without --workspace via live-fixture-tree
     const fixtureRun = await runQuestionEvalCli(['run', '--cases', 'exact-01', '--out', join(outRoot, 'fixture-exact-01')], {
       env: { GEMINI_API_KEY: fakeKey },
       fetch: mockFetch,
@@ -473,7 +486,7 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     });
     assert.equal(fixtureRun.exitCode, 0);
     const fxOverall = fixtureRun.outcome?.report.disaggregated.find(b => b.dimension === 'overall');
-    assert.equal(fxOverall?.observed, 2);
+    assert.equal(fxOverall?.observed, 1);
   } finally {
     await rm(workspace, { recursive: true, force: true });
     await rm(outRoot, { recursive: true, force: true });
@@ -697,6 +710,16 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
         bindingDigest: report.bindingDigest,
         evaluator: { provider: 'google', model: 'gemini-2.5-flash', embeddingModel: 'gemini-embedding-001', ragasVersion: '0.4.4' },
         generatedAt: '2026-12-10T00:00:00Z',
+        sampling: {
+          mode: 'sample-15',
+          selectedCaseIds: ['exact-01'],
+          totalCampaignCases: 45,
+          sampledCases: 15,
+          heldOutCount: 9,
+          behaviorCount: 6,
+          excludedCount: 30,
+          note: 'Sample 15/45 cases.',
+        },
         overall: overallEval,
         byDimension: [
           {
@@ -745,6 +768,9 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
 
     const mergedHtml = await readFile(mergedRes.outcome?.htmlPath ?? '', 'utf8');
     assert.equal(mergedHtml.includes('id="ragas-summary"'), true);
+    assert.equal(mergedHtml.includes('Phạm vi mẫu Ragas'), true);
+    assert.equal(mergedHtml.includes('"sampledCases":15'), true);
+    assert.equal(mergedHtml.includes('"totalCampaignCases":45'), true);
     assert.equal(mergedHtml.includes('id="manual-rubric-guide"'), true);
     assert.equal(mergedHtml.includes('id="ragas-metrics-guide"'), true);
     assert.equal(mergedHtml.includes('Ngữ cảnh thực tế đã gửi cho Gemini'), true);
