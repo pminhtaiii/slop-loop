@@ -162,7 +162,7 @@ async function runScenario(scenarioId, type, tempBase) {
 
   if (type === 'crash-during-settlement') {
     // Save budget journal with pending reservation
-    await store.saveBudgetJournal({
+    const pendingJournal = {
       schemaVersion: UC04_SCHEMA_VERSION,
       taskId,
       runId: initialTask.runId,
@@ -185,7 +185,9 @@ async function runScenario(scenarioId, type, tempBase) {
       ],
       replanCount: 0,
       updatedAt: new Date().toISOString(),
-    });
+    };
+    const expectedTokenExposure = tokenExposure(pendingJournal.ledgers);
+    await store.saveBudgetJournal(pendingJournal);
 
     // Reopen the persisted pending reservation in the same process.
     const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
@@ -193,7 +195,6 @@ async function runScenario(scenarioId, type, tempBase) {
 
     const journal = await freshStore.loadBudgetJournal(taskId);
     if (!journal) throw new Error('Expected persisted pending reservation');
-    const beforeConsumed = journal?.ledgers[0]?.consumed ?? 0;
 
     // Mutate and settle within lock retry
     await freshStore.mutateBudgetJournal(taskId, current => {
@@ -215,14 +216,13 @@ async function runScenario(scenarioId, type, tempBase) {
     const settled = await freshStore.loadBudgetJournal(taskId);
     if (!settled) throw new Error('Expected persisted settlement');
     const afterConsumed = settled?.ledgers[0]?.consumed ?? 0;
-    const expectedConsumed = beforeConsumed + 800;
-    const success = afterConsumed === expectedConsumed && settled?.ledgers[0]?.reservations.length === 0;
+    const success = afterConsumed === expectedTokenExposure && settled?.ledgers[0]?.reservations.length === 0;
 
     return {
       scenarioId,
       type,
       success,
-      ...observedBudget(tokenExposure(journal.ledgers), settled.ledgers),
+      ...observedBudget(expectedTokenExposure, settled.ledgers),
       details: 'Same-process locked settlement converted a persisted pending reservation to consumption',
     };
   }

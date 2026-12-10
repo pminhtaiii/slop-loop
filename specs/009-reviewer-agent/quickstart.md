@@ -57,6 +57,8 @@ Run UC-04 and UC-06 Phase 6 acceptance tests:
 
 ```powershell
 node --test tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-quality.test.ts tests/runtime/integration/uc06-review-restart.test.ts
+node node_modules/typescript/bin/tsc
+node --test dist/tests/runtime/uc04/review-evidence-store.test.js dist/tests/runtime/integration/uc06-review-real.test.js dist/tests/runtime/integration/uc06-review-quality.test.js dist/tests/runtime/integration/uc06-review-restart.test.js
 node scripts/ci/check-context.mjs
 ```
 
