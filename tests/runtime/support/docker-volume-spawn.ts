@@ -1,12 +1,27 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 /** Controlled Docker volume substrate; never starts a process. */
-import type { StructuredSpawn, StructuredSpawnOptions } from '../../../src/foundation/docker-controller.ts';
+import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
+import { createControlledDockerHost, type TrustedDockerHost } from '../../../src/foundation/docker-spawn.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 import { randomBytes } from 'node:crypto';
 
-export function createVolumeSpawn(stateFile?: string): {
+export type VolumeSpawnExecHook = (
+  args: readonly string[],
+  options: StructuredSpawnOptions,
+  volumes: Map<string, Map<string, Buffer>>,
+) => Promise<Partial<StructuredSpawnResult> | undefined> | Partial<StructuredSpawnResult> | undefined;
+
+export function controlledDockerHost(spawn: StructuredSpawn, namespace = 'uc03-rt'): TrustedDockerHost {
+  return createControlledDockerHost({ endpoint: 'unix:///run/uc03-controlled-runtime.sock', daemonIdentity: 'controlled-runtime-daemon-01', namespace, spawn });
+}
+
+export function createVolumeSpawn(
+  stateFile?: string,
+  hook?: { readonly onExec?: VolumeSpawnExecHook },
+): {
   readonly spawn: StructuredSpawn;
+  readonly host: TrustedDockerHost;
   readonly volumes: Map<string, Map<string, Buffer>>;
   readonly containers: Map<string, { args: readonly string[]; started: boolean; exit: number }>;
   readonly calls: { readonly args: readonly string[]; readonly options: StructuredSpawnOptions }[];
@@ -24,7 +39,14 @@ export function createVolumeSpawn(stateFile?: string): {
       writeFileSync(stateFile, JSON.stringify({ volumes: [...volumes].map(([id, files]) => [id, [...files].map(([path, bytes]) => [path, bytes.toString('base64')])]), containers: [...containers] }));
   };
 
-  const program = (args: readonly string[], options: StructuredSpawnOptions) => {
+  const program = async (args: readonly string[], options: StructuredSpawnOptions): Promise<{ exit: number; result: { exitCode: number; stdout: string; stderr: string; timedOut: boolean } }> => {
+    if (hook?.onExec) {
+      const override = await hook.onExec(args, options, volumes);
+      if (override !== undefined) {
+        const exit = override.exitCode ?? 1;
+        return { exit, result: { stdout: '', stderr: '', timedOut: false, ...override, exitCode: exit } };
+      }
+    }
     const ok = (stdout = '') => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
     const mount = args.find(arg => arg.startsWith('--mount=') && arg.includes('target=/workspace/repo'));
     const source = mount?.match(/source=([^,]+)/u)?.[1];
@@ -36,11 +58,11 @@ export function createVolumeSpawn(stateFile?: string): {
       if (script.includes('wanted=')) volume.clear();
       for (const item of payload.files) volume.set(item.path, Buffer.from(item.b64, 'base64'));
       persist();
-      if (script.includes('wanted=')) return ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, digest: computeFileDigest(content) })) }));
-      return ok(JSON.stringify({ written: payload.files.length }));
+      if (script.includes('wanted=')) return { exit: 0, result: ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, digest: computeFileDigest(content) })) })) };
+      return { exit: 0, result: ok(JSON.stringify({ written: payload.files.length })) };
     }
     const entries = [...volume].map(([path, content]) => ({ path, kind: 'regular', content: content.toString('base64') }));
-    return ok(JSON.stringify({ version: 1, complete: true, entries }));
+    return { exit: 0, result: ok(JSON.stringify({ version: 1, complete: true, entries })) };
   };
   const spawn: StructuredSpawn = async (_command, all, options) => {
     calls.push({ args: all, options });
@@ -76,8 +98,10 @@ export function createVolumeSpawn(stateFile?: string): {
       if (args[1] === 'wait') return ok(container.exit + '\n');
       if (args[1] === 'start') {
         container.started = true;
+        const ran = await program(container.args, options);
+        container.exit = ran.exit;
         persist();
-        return program(container.args, options);
+        return ran.result;
       }
       if (args[1] === 'inspect') {
         const labelArgs = container.args.filter(arg => arg.startsWith('--label=')).map(arg => arg.slice(8));
@@ -125,5 +149,5 @@ export function createVolumeSpawn(stateFile?: string): {
     }
     return ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, content: content.toString('base64') })) }));
   };
-  return { spawn, volumes, calls, containers };
+  return { spawn, host: controlledDockerHost(spawn), volumes, calls, containers };
 }

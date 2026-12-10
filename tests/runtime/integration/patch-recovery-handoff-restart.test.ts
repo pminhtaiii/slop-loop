@@ -34,6 +34,9 @@ function makeWorkspaceManager(workspaceId: string, initialRevision: string, gene
     hasActiveReaderLease(): boolean {
       return false;
     },
+    within<T>(_id: string, _kind: string, _op: unknown, fn: () => Promise<T>): Promise<T> {
+      return fn();
+    },
     async acquireWriteLease(id: string, expectedRevision: string): Promise<WorkspaceLease> {
       return {
         leaseId: `lease-${id}-${generation}`,
@@ -133,6 +136,7 @@ function runKilledPatchPhase(opts: {
       getFencingGeneration: () => 1,
       hasActiveWriterLease: () => false,
       hasActiveReaderLease: () => false,
+      within: (_id, _kind, _op, fn) => fn(),
       acquireWriteLease: async (id, rev) => ({ leaseId: 'lease-' + id, kind: 'write', workspaceId: id, canonicalRevision: rev, fencingGeneration: 1, release: async () => undefined }),
     };
 

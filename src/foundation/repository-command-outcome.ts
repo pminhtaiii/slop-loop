@@ -99,19 +99,23 @@ export class RepositoryOutcomeRecoveryV02 {
     if (operation !== undefined && pending.outcome.repositoryOperation !== operation) throw notFoundRecoveryError(operation);
     if (pending.recovering) throw new Error('REPOSITORY_OUTCOME_RECOVERY_IN_PROGRESS: Recovery is already running');
     if (!statePort || !handoff) throw new Error('REPOSITORY_OUTCOME_RECOVERY_REQUIRED: StatePortV02 and its UC-04 recovery handoff are required');
+    const manager = this.options.workspaceManager;
+    if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for repository recovery');
     pending.recovering = true;
     try {
-      if (pending.settledReceiptId !== undefined) {
-        await this.finishSettlement(attemptId, pending);
-        return { outcome: 'settled', receiptId: pending.settledReceiptId };
-      }
-      const releasePending = async () => {
-        await pending.lease.release();
-        this.pending.delete(attemptId);
-      };
-      const res = await this.reconcileTarget(pending, statePort, handoff, releasePending);
-      if (res.outcome !== 'settled' && pending.releaseOnNonSettled) await releasePending();
-      return res;
+      return await manager.within(pending.context.workspaceId, 'repository-recovery', undefined, async () => {
+        if (pending.settledReceiptId !== undefined) {
+          await this.finishSettlement(attemptId, pending);
+          return { outcome: 'settled', receiptId: pending.settledReceiptId };
+        }
+        const releasePending = async () => {
+          await pending.lease.release();
+          this.pending.delete(attemptId);
+        };
+        const res = await this.reconcileTarget(pending, statePort, handoff, releasePending);
+        if (res.outcome !== 'settled' && pending.releaseOnNonSettled) await releasePending();
+        return res;
+      });
     } finally {
       pending.recovering = false;
     }
@@ -180,61 +184,63 @@ export class RepositoryOutcomeRecoveryV02 {
       if (manager.hasActiveWriterLease(wsId) || (op === 'apply-patch' && manager.hasActiveReaderLease(wsId))) {
         throw new Error(`REPOSITORY_OUTCOME_LEASE_HELD: Workspace '${wsId}' lease is held; retry via original or pending receiver`);
       }
-      const lease = op === 'apply-patch' ? await manager.acquireWriteLease(wsId) : await manager.acquireReadLease(wsId);
-      let keepLease = false;
-      let target: RecoveryTargetV02 | undefined;
-      try {
-        let intentRestored = false;
-        if ((!raw || raw.status === 'uncertain') && op === 'apply-patch' && handoff.readIntent && handoff.restoreIntent) {
-          const intent = await handoff.readIntent(attemptId);
-          if (intent) {
-            const generation = manager.getFencingGeneration(wsId);
-            if (lease.fencingGeneration !== generation) throw new Error('FENCED_EXECUTOR');
-            const revision = await this.options.fsPort.getCurrentRevisionDigest();
-            await handoff.restoreIntent(intent, revision, generation);
-            intentRestored = true;
+      return await manager.within(wsId, 'repository-recovery', undefined, async scope => {
+        const lease = op === 'apply-patch' ? await manager.acquireWriteLease(wsId, undefined, scope) : await manager.acquireReadLease(wsId, undefined, scope);
+        let keepLease = false;
+        let target: RecoveryTargetV02 | undefined;
+        try {
+          let intentRestored = false;
+          if ((!raw || raw.status === 'uncertain') && op === 'apply-patch' && handoff.readIntent && handoff.restoreIntent) {
+            const intent = await handoff.readIntent(attemptId);
+            if (intent) {
+              const generation = manager.getFencingGeneration(wsId);
+              if (lease.fencingGeneration !== generation) throw new Error('FENCED_EXECUTOR');
+              const revision = await this.options.fsPort.getCurrentRevisionDigest();
+              await handoff.restoreIntent(intent, revision, generation);
+              intentRestored = true;
+            }
           }
+          // Re-read and verify current open outcome under the held lease before preparation/reconciliation/mirror.
+          const currentRaw = await statePort.readOpenOutcome(attemptId);
+          const currentValidated = currentRaw
+            ? validateOpenOutcomeLookupV02(currentRaw, {
+                expectedAttemptId: attemptId,
+                expectedSubjectKind: 'repository-action',
+                ...(operation !== undefined ? { expectedRepositoryOperation: operation } : { expectedRepositoryOperation: op }),
+              })
+            : undefined;
+          if (!currentValidated?.ok) throw notFoundRecoveryError(operation);
+          const current = currentValidated.value;
+          if (
+            initialValidated?.ok &&
+            ((!intentRestored && current.status !== initialValidated.value.status) ||
+              current.claim.claimId !== initialValidated.value.claim.claimId ||
+              current.claim.claimDigest !== initialValidated.value.claim.claimDigest ||
+              current.attempt.attemptId !== initialValidated.value.attempt.attemptId ||
+              current.outcome.receiptId !== initialValidated.value.outcome.receiptId ||
+              (!intentRestored && current.outcome.receiptDigest !== initialValidated.value.outcome.receiptDigest) ||
+              !sameDigest(current.admission, initialValidated.value.admission))
+          ) {
+            throw new Error('REPOSITORY_RECOVERY_STALE_SNAPSHOT: Open outcome changed before recovery lease acquisition');
+          }
+          target = {
+            context: current.admission as RepositoryAdmissionContextV02,
+            claim: current.claim,
+            attempt: current.attempt,
+            outcome: current.outcome as RepositoryActionOutcomeReceiptV02,
+          };
+          return await this.reconcileTarget(target, statePort, handoff);
+        } catch (error: unknown) {
+          // ponytail: retain lease and target across mirror failures or ambiguous owner throws after receipt prep.
+          if (target && (target.settledReceiptId !== undefined || target.reconciliationReceipt !== undefined) && !this.pending.has(attemptId)) {
+            keepLease = true;
+            this.pending.set(attemptId, { ...target, lease, recovering: false, releaseOnNonSettled: true });
+          }
+          throw error;
+        } finally {
+          if (!keepLease) await lease.release();
         }
-        // Re-read and verify current open outcome under the held lease before preparation/reconciliation/mirror.
-        const currentRaw = await statePort.readOpenOutcome(attemptId);
-        const currentValidated = currentRaw
-          ? validateOpenOutcomeLookupV02(currentRaw, {
-              expectedAttemptId: attemptId,
-              expectedSubjectKind: 'repository-action',
-              ...(operation !== undefined ? { expectedRepositoryOperation: operation } : { expectedRepositoryOperation: op }),
-            })
-          : undefined;
-        if (!currentValidated?.ok) throw notFoundRecoveryError(operation);
-        const current = currentValidated.value;
-        if (
-          initialValidated?.ok &&
-          ((!intentRestored && current.status !== initialValidated.value.status) ||
-            current.claim.claimId !== initialValidated.value.claim.claimId ||
-            current.claim.claimDigest !== initialValidated.value.claim.claimDigest ||
-            current.attempt.attemptId !== initialValidated.value.attempt.attemptId ||
-            current.outcome.receiptId !== initialValidated.value.outcome.receiptId ||
-            (!intentRestored && current.outcome.receiptDigest !== initialValidated.value.outcome.receiptDigest) ||
-            !sameDigest(current.admission, initialValidated.value.admission))
-        ) {
-          throw new Error('REPOSITORY_RECOVERY_STALE_SNAPSHOT: Open outcome changed before recovery lease acquisition');
-        }
-        target = {
-          context: current.admission as RepositoryAdmissionContextV02,
-          claim: current.claim,
-          attempt: current.attempt,
-          outcome: current.outcome as RepositoryActionOutcomeReceiptV02,
-        };
-        return await this.reconcileTarget(target, statePort, handoff);
-      } catch (error: unknown) {
-        // ponytail: retain lease and target across mirror failures or ambiguous owner throws after receipt prep.
-        if (target && (target.settledReceiptId !== undefined || target.reconciliationReceipt !== undefined) && !this.pending.has(attemptId)) {
-          keepLease = true;
-          this.pending.set(attemptId, { ...target, lease, recovering: false, releaseOnNonSettled: true });
-        }
-        throw error;
-      } finally {
-        if (!keepLease) await lease.release();
-      }
+      });
     } finally {
       this.recoveringIds.delete(attemptId);
     }

@@ -16,7 +16,7 @@ import type { StructuredCommandExecutor } from '../foundation/docker-command-exe
 import { DockerLifecycleController, type StructuredSpawn } from '../foundation/docker-controller.ts';
 import { DockerWorkspaceManager } from '../foundation/docker-workspace-manager.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
-import { structuredSpawn } from '../foundation/docker-spawn.ts';
+import { pinnedHostOf, structuredSpawn, type PinnedDockerHost, type TrustedDockerHost } from '../foundation/docker-spawn.ts';
 import { validateDockerProfile } from '../foundation/docker-workspace-policy.ts';
 import type { DockerProfile } from '../foundation/docker-workspace-types.ts';
 import { gitHead } from './git-head.ts';
@@ -44,6 +44,7 @@ export interface RealTierDependencies {
   readonly env?: RealTierEnvironment | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
+  readonly host?: TrustedDockerHost | undefined;
   /** Overrides the profile's `stateRoot`; tests point it at a temp directory. */
   readonly stateRoot?: string | undefined;
   /** Pinned revision every delivery declares; host.json supplies it (T060). */
@@ -127,18 +128,16 @@ export interface RealTierAssembly {
 export type RealTierResolution = RealTierAssembly | RealTierUnavailable;
 
 const unavailable = (reasonCode: string, path = '$'): RealTierUnavailable => Object.freeze({ status: 'unavailable', reasonCode, path });
+const assemblyHosts = new WeakMap<RealTierAssembly, Readonly<{ trusted: TrustedDockerHost; pinned: PinnedDockerHost }>>();
 
-/**
- * The four owner components this host never takes from an owner: `baselineEvidence` is a host producer
- * (host contract §3), and the other three are T061's task-bound producers. Listing one twice denies all.
- */
+export function pinnedRealTierHost(assembly: RealTierAssembly): Readonly<{ trusted: TrustedDockerHost; pinned: PinnedDockerHost }> | undefined {
+  return assemblyHosts.get(assembly);
+}
+
+/** Owner-supplied producer components stripped before host delivery composition. */
 const PRODUCER_COMPONENTS = ['guardedRead', 'baselineEvidence', 'hostAuthority', 'contextSource'] as const;
 
-/**
- * The owner delivery list the host bootstrap composes: the T050 owner deliveries, plus a host delivery
- * for every other non-producer component, pinned by `revisionOf`. Producers are excluded because they
- * arrive through `producers`, and the owner's own `baselineEvidence` (a producer, §3) is dropped too.
- */
+/** Composes T050 owner and host non-producer deliveries pinned by `revisionOf`. */
 export function hostDeliveries(owner: RealTierOwners['deliveries'], components: RealTierComponents, ports: RealTierHostPorts, revisionOf: (component: string) => string): readonly OwnerDelivery[] {
   const adapters: Record<string, unknown> = { ...components, ...ports };
   const covered = new Set(owner.map(delivery => delivery.component));
@@ -172,9 +171,7 @@ export function dockerProfileOf(profile: RealTierProfile): DockerProfile | RealT
       maxPids: profile.limits.processes,
       maxOutputBytes: profile.limits.outputBytes,
     },
-    // shortcut: the trusted profile carries no mounts, because volume ids are per (task, workspace)
-    // and only T061 knows them. The plan's own two mounts are still validated per execution; add the
-    // bound mounts here if a caller ever passes `profile` into the executor.
+    // shortcut: volume ids are per-workspace (added per plan), not on the static profile.
     mounts: [],
   };
   const validated = validateDockerProfile(candidate);
@@ -192,14 +189,11 @@ function metadataOf(profile: RealTierProfile): RealTierMetadata {
   });
 }
 
-/**
- * The assembly itself. A `catch` here is deliberate: a transport, limiter or Docker profile that
- * refuses construction (invalid run limits, an invalid pinned image) is exactly the `unavailable`
- * outcome the contract asks for, and its message is translated to a bounded code, never echoed.
- */
 function build(profile: RealTierProfile, dependencies: RealTierDependencies, stateRoot: string): RealTierResolution {
   const dockerProfile = dockerProfileOf(profile);
   if ('status' in dockerProfile) return dockerProfile;
+  const pinnedHost = dependencies.host === undefined ? undefined : pinnedHostOf(dependencies.host);
+  if (dependencies.host !== undefined && !pinnedHost) return unavailable('docker-host-invalid', '$.host');
   const spawn = dependencies.spawn ?? structuredSpawn;
   // The controller builds before the manager that resolves its per-workspace binding, so the
   // binding closure reads the manager once it exists; before that it has nothing to resolve.
@@ -295,7 +289,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   const refused = mockSwap(merged);
   if (refused !== undefined) return refused;
 
-  return Object.freeze({
+  const assembly: RealTierAssembly = Object.freeze({
     status: 'assembly-ready',
     runUsageCountersFor: runLimiter.countersFor,
     providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
@@ -314,6 +308,8 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     config: UNBOUND_CONFIG,
     evidenceTier: 'controlled-prerequisite',
   });
+  if (dependencies.host !== undefined && pinnedHost !== undefined) assemblyHosts.set(assembly, { trusted: dependencies.host, pinned: pinnedHost });
+  return assembly;
 }
 
 /**

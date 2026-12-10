@@ -93,6 +93,10 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     this.#lifecycles.set(lifecycle.workspaceId, lifecycle);
   }
 
+  hasWorkspaceLifecycle(workspaceId: string): boolean {
+    return this.#lifecycles.has(workspaceId);
+  }
+
   /** Runs `fn` inside `outer` when it is an open scope for this workspace, else inside one new installed-lifecycle operation. */
   async operate<T>(workspaceId: string, kind: string, outer: WorkspaceEffectScope | undefined, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     outer ??= ambientWorkspaceOperation();

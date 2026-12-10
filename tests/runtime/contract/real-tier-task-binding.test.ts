@@ -1,5 +1,5 @@
 import { entryOf } from '../../../src/runtime/real-tier-fixture.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T061 — per-task real-tier binding (host contract §1 second stage, real-tier contract §(a)
  * "Production task binding").
@@ -48,6 +48,7 @@ const CASE = 'C01';
 interface Effects {
   fetch: number;
   spawn: number;
+  commands: string[][];
 }
 
 function tempRoot(label: string): string {
@@ -71,18 +72,20 @@ function storeFingerprint(root: string): string {
 }
 
 function dependencies(overrides: Partial<RealTierDependencies> = {}): { readonly deps: RealTierDependencies; readonly effects: Effects; readonly stateRoot: string } {
-  const effects: Effects = { fetch: 0, spawn: 0 };
+  const effects: Effects = { fetch: 0, spawn: 0, commands: [] };
   const stateRoot = tempRoot('state');
   const docker = createVolumeSpawn();
   const spawn: StructuredSpawn = async (command, args, options): Promise<StructuredSpawnResult> => {
     effects.spawn += 1;
+    effects.commands.push([...args]);
     return docker.spawn(command, args, options);
   };
   const fetchDouble: typeof globalThis.fetch = async () => {
     effects.fetch += 1;
     throw new Error('the binding stages must never fetch');
   };
-  return { effects, stateRoot, deps: { env: fixture.envOf(), fetch: fetchDouble, spawn, stateRoot, revision: REV, ...overrides } };
+  const host = controlledDockerHost(spawn);
+  return { effects, stateRoot, deps: { env: fixture.envOf(), fetch: fetchDouble, spawn, host, stateRoot, revision: REV, ...overrides } };
 }
 
 /** A pinned task at the profile's own limits; the per-case values stay small and synthetic. */
@@ -277,7 +280,9 @@ test('(c) binding is ready, the context is accepted, and only workspace setup sp
   const seeded = await assembly.owners.taskOwners({ taskId: binding.ids.taskId, workspaceId: binding.ids.workspaceId, repositoryId: binding.task.repositoryId }).statePort.loadTask(binding.ids.taskId);
   assert.ok(seeded);
   assert.equal(trustedExpectedContext({ trustedExpectedContext: binding.config.trustedExpectedContext } as never, binding.task, seeded as TaskState)?.taskId, binding.ids.taskId);
-  assert.deepEqual(effects, { fetch: 0, spawn: 3 });
+  assert.equal(effects.fetch, 0);
+  assert.ok(effects.spawn > 0);
+  assert.ok(effects.commands.every(args => !args.includes('run') && !args.some(a => a.includes('uc03.role=execution'))));
   assertNoSecrets({ ids: binding.ids, evidenceTier: binding.evidenceTier, status: binding.status });
 });
 

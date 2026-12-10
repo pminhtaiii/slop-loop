@@ -1,3 +1,4 @@
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Poison route reachability through the actual stage and graph; all effects use controlled doubles. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -42,20 +43,23 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         entry.fixtureDigest = sha256Text(text);
         writeFileSync(catalogPath, JSON.stringify(catalog));
       }
-      const volume = createVolumeSpawn();
+      const volume = createVolumeSpawn(undefined, {
+        onExec: async args => {
+          if (args.includes('pytest')) {
+            if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
+            else commands++;
+            return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
+          }
+          return undefined;
+        },
+      });
       const campaign = await runSecurityCampaign({
         env: sentinel.envOf({ catalog: { path: catalogPath } }),
         repositoryRoot: sentinel.REPO,
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
-        spawn: async (command, args, options) => {
-          if (args[0] === 'run' && args.includes('pytest')) {
-            if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
-            else commands++;
-            return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
-          }
-          return volume.spawn(command, args, options);
-        },
+        spawn: volume.spawn,
+        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: { write: () => undefined, read: async () => 'approve' },
         fetch: async () => {

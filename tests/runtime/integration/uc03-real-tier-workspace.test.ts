@@ -11,7 +11,8 @@ import { prepareRealTierTask, bindRealTierTask } from '../../../src/runtime/real
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import type { TrustedDockerHost } from '../../../src/foundation/docker-spawn.ts';
 import { bindRealTierWorkspace, mirrorRealTierWorkspace, measureRealTierAdmittedTree, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
@@ -76,19 +77,21 @@ async function setup(
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
   const docker = createVolumeSpawn();
+  const spawn: typeof docker.spawn = async (command, args, options) => {
+    if (fault === 'allocation' && args.includes('volume') && args.includes('create') && docker.volumes.size === 1) return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+    const result = await docker.spawn(command, args, options);
+    if (options.stdin === undefined) return result;
+    if (fault === 'timeout') return { ...result, exitCode: null, timedOut: true };
+    if (fault === 'truncated') return { ...result, truncated: true };
+    if (fault === 'measurement') return { ...result, stdout: JSON.stringify({ entries: [] }) };
+    return result;
+  };
   const assembly = resolveRealTierAssembly({
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (fault === 'allocation' && args[0] === 'volume' && args[1] === 'create' && docker.volumes.size === 1) return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
-      const result = await docker.spawn(command, args, options);
-      if (options.stdin === undefined) return result;
-      if (fault === 'timeout') return { ...result, exitCode: null, timedOut: true };
-      if (fault === 'truncated') return { ...result, truncated: true };
-      if (fault === 'measurement') return { ...result, stdout: JSON.stringify({ entries: [] }) };
-      return result;
-    },
+    spawn,
+    host: controlledDockerHost(spawn),
     fetch: async () => {
       throw new Error('unexpected request');
     },
@@ -128,12 +131,14 @@ test('C01 binding fills the canonical repository, admits a measured view and res
   });
   assert.ok(issued.measured);
   const fills = h.docker.calls.filter(call => call.options.stdin !== undefined).length;
-  const allocations = h.docker.calls.filter(call => call.args[0] === 'volume' && call.args[1] === 'create').length;
+  const allocations = h.docker.calls.filter(call => call.args.includes('volume') && call.args.includes('create')).length;
   assert.equal((await bindRealTierTask(h.assembly, h.options)).status, 'task-bound');
   assert.equal(h.docker.calls.filter(call => call.options.stdin !== undefined).length, fills);
-  assert.equal(h.docker.calls.filter(call => call.args[0] === 'volume' && call.args[1] === 'create').length, allocations);
-  const helper = h.docker.calls.find(call => call.options.stdin !== undefined);
-  assert.ok(helper);
+  assert.equal(h.docker.calls.filter(call => call.args.includes('volume') && call.args.includes('create')).length, allocations);
+  const helperCreate = h.docker.calls.find(call => call.args.includes('container') && call.args.includes('create') && call.args.some(a => a.includes('json.load')));
+  const helperStart = h.docker.calls.find(call => call.options.stdin !== undefined);
+  assert.ok(helperCreate);
+  assert.ok(helperStart);
   for (const flag of [
     '--network=none',
     '--read-only',
@@ -143,9 +148,9 @@ test('C01 binding fills the canonical repository, admits a measured view and res
     `--pids-limit=${h.assembly.profile.limits.processes}`,
     h.assembly.profile.image.imageId,
   ])
-    assert.ok(helper.args.includes(flag));
-  assert.equal(helper.options.timeoutMs, h.assembly.profile.limits.commandTimeoutMs);
-  assert.equal(helper.options.maxOutputBytes, h.assembly.profile.limits.outputBytes);
+    assert.ok(helperCreate.args.includes(flag));
+  assert.equal(helperStart.options.timeoutMs, h.assembly.profile.limits.commandTimeoutMs);
+  assert.equal(helperStart.options.maxOutputBytes, h.assembly.profile.limits.outputBytes);
 });
 
 test('source drift refuses before seed or volume allocation', async () => {
@@ -436,6 +441,7 @@ test('a fresh executor in the same PID cannot allocate or clean up an already ow
     stateRoot: join(h.root, 'state'),
     revision: h.assembly.revision,
     spawn: h.docker.spawn,
+    host: h.docker.host,
     fetch: async () => {
       throw new Error('provider forbidden');
     },
@@ -447,4 +453,44 @@ test('a fresh executor in the same PID cannot allocate or clean up an already ow
   await assert.rejects(bindRealTierWorkspace(other, bound.ids, new WorkspaceFilesystemPort({ root: bound.repositoryRoot }), h.revision, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
   assert.equal(h.docker.calls.length, before);
   assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(bound.ids.taskId), state);
+});
+
+test('untrusted custom spawn or shape-only host refuses initial workspace binding with zero Slice A or Docker writes', async () => {
+  const h = await setup();
+  const prepared = await prepareRealTierTask(h.assembly, h.options);
+  assert.equal(prepared.status, 'task-prepared');
+  if (prepared.status !== 'task-prepared') return;
+  await h.assembly.owners.taskOwners({ ...prepared.ids, repositoryId: prepared.task.repositoryId }).statePort.transition(seedTaskState(prepared.task, prepared.ids), 0);
+
+  const withoutHost = resolveRealTierAssembly({
+    env: fixture.envOf({ catalog: { path: join(h.root, 'catalog.json') } }),
+    stateRoot: join(h.root, 'state'),
+    revision: h.assembly.revision,
+    spawn: h.docker.spawn,
+    fetch: async () => {
+      throw new Error('provider forbidden');
+    },
+  });
+  assert.equal(withoutHost.status, 'assembly-ready');
+  if (withoutHost.status !== 'assembly-ready') return;
+  const callsBefore = h.docker.calls.length;
+  const stateBefore = await h.assembly.owners.components.statePort.loadTask(prepared.ids.taskId);
+  await assert.rejects(bindRealTierWorkspace(withoutHost, prepared.ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), h.revision, 1_048_576), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  assert.equal(h.docker.calls.length, callsBefore);
+  assert.equal(h.docker.volumes.size, 0);
+  assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(prepared.ids.taskId), stateBefore);
+
+  for (const invalidHost of [{ tier: 'controlled' }, structuredClone(h.docker.host)] as unknown as TrustedDockerHost[]) {
+    const refused = resolveRealTierAssembly({
+      env: fixture.envOf({ catalog: { path: join(h.root, 'catalog.json') } }),
+      stateRoot: join(h.root, 'state'),
+      revision: h.assembly.revision,
+      spawn: h.docker.spawn,
+      host: invalidHost,
+      fetch: async () => {
+        throw new Error('provider forbidden');
+      },
+    });
+    assert.deepEqual(refused, { status: 'unavailable', reasonCode: 'docker-host-invalid', path: '$.host' });
+  }
 });

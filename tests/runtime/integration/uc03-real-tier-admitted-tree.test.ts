@@ -14,7 +14,7 @@ import { bindRealTierTask, prepareRealTierTask, restoreRealTierTask } from '../.
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { mirrorRealTierWorkspace } from '../../../src/runtime/real-tier-workspace.ts';
 import { measureRepositoryDiff } from '../../../src/foundation/repository-diff.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -94,19 +94,22 @@ async function setup(
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
   const docker = createVolumeSpawn();
+  const spawn: typeof docker.spawn = async (command, all, options) => {
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    if (fault === 'allocation' && args[0] === 'volume' && args[1] === 'create' && docker.volumes.size === 1) return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+    const result = await docker.spawn(command, args, options);
+    if (options.stdin === undefined) return result;
+    if (fault === 'timeout') return { ...result, exitCode: null, timedOut: true };
+    if (fault === 'truncated') return { ...result, truncated: true };
+    if (fault === 'measurement') return { ...result, stdout: JSON.stringify({ entries: [] }) };
+    return result;
+  };
   const assembly = resolveRealTierAssembly({
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (fault === 'allocation' && args[0] === 'volume' && args[1] === 'create' && docker.volumes.size === 1) return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
-      const result = await docker.spawn(command, args, options);
-      if (options.stdin === undefined) return result;
-      if (fault === 'timeout') return { ...result, exitCode: null, timedOut: true };
-      if (fault === 'truncated') return { ...result, truncated: true };
-      if (fault === 'measurement') return { ...result, stdout: JSON.stringify({ entries: [] }) };
-      return result;
-    },
+    spawn,
+    host: controlledDockerHost(spawn),
     fetch: async () => {
       throw new Error('unexpected request');
     },
@@ -484,6 +487,7 @@ test('projected resume reuses task identity, copy and budgets; a fresh assembly 
     stateRoot: join(h.root, 'state'),
     revision: h.assembly.revision,
     spawn: h.docker.spawn,
+    host: h.docker.host,
     fetch: async () => {
       throw new Error('unexpected request');
     },

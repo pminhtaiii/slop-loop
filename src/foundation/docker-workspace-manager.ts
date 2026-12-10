@@ -254,11 +254,14 @@ export class DockerWorkspaceManager {
    * Real workspaces are anchored: ordinary release refuses before any effect or map change.
    */
   async releaseWorkspace(taskId: string, workspaceId: string): Promise<void> {
-    if (this.#real) throw new Error('WORKSPACE_RELEASE_ANCHORED: retained original volumes are released only by the recovery protocol');
+    if (this.#real && (this.workspaces.has(workspaceId) || this.#real.hasWorkspaceLifecycle(workspaceId))) {
+      throw new Error('WORKSPACE_RELEASE_ANCHORED: retained original volumes are released only by the recovery protocol');
+    }
     this.#invalidate(workspaceId);
     this.workspaces.delete(workspaceId);
     this.canonicalVolumes.delete(workspaceId);
     this.canonicalRevisions.delete(workspaceId);
+    if (this.#real) return;
     const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(taskId, workspaceId);
     const trackedViews = this.issuedViewIds.get(workspaceId);
     const controllerViews = this.controller.getWorkspaceViewVolumes?.(workspaceId) ?? [];

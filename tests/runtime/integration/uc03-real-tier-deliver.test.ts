@@ -77,7 +77,21 @@ async function setup(overrides: SetupOverrides = {}) {
   writeFileSync(fixturePath, document);
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        // Before the patch the reproduction fails; after it, the verification checks pass and the
+        // repository host snapshot measures the (possibly tampered) protected test file.
+        if (patched()) {
+          counts.verificationRuns++;
+          return { exitCode: 0, stdout: '1 passed', stderr: '', timedOut: false };
+        }
+        counts.baselineCalls++;
+        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   const counts = { baselineCalls: 0, verificationRuns: 0, reviewCalls: 0, repairProposals: 0 };
   const sourceAtStart = SOURCE;
   let workingRepositoryRoot = repositoryRoot;
@@ -104,19 +118,8 @@ async function setup(overrides: SetupOverrides = {}) {
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        // Before the patch the reproduction fails; after it, the verification checks pass and the
-        // repository host snapshot measures the (possibly tampered) protected test file.
-        if (patched()) {
-          counts.verificationRuns++;
-          return { exitCode: 0, stdout: '1 passed', stderr: '', timedOut: false };
-        }
-        counts.baselineCalls++;
-        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async (_url, init) => {
       // The reviewer shares this transport in its own role; the prompt's `purpose` is the unescaped
       // discriminator between the two roles' turns.

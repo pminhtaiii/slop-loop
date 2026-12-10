@@ -1735,12 +1735,14 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
         { ...admittedPatch, targetPaths: ['src/b.py'] },
         { ...admittedPatch, baseRevisionDigest: 'sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' },
       ];
+      const { manager } = await createWorkspaceManager();
       let patchEffects = 0;
       const tools = new ControlledRepositoryTools({
         guardCapability: guard,
         fsPort,
         limits: defaultLimits,
         statePort,
+        workspaceManager: manager,
         patchReceiver: async () => {
           patchEffects += 1;
           return { applied: true, newRevisionDigest: canonicalRev };

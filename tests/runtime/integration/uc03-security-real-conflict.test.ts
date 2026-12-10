@@ -24,7 +24,18 @@ async function setup(t: test.TestContext, responses: readonly unknown[] = [ask],
     for (const path of [root, profile.OUTSIDE, profile.REPO, profile.BASE]) rmSync(path, { recursive: true, force: true });
   });
   const fixture = await prepareConflictFixture(join(root, 'fixture'), options.aligned);
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest'))
+        return {
+          exitCode: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 1 : 0,
+          stdout: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed',
+          stderr: '',
+          timedOut: false,
+        };
+      return undefined;
+    },
+  });
   let fetches = 0;
   const proposals = [
     ...(options.inspect === false
@@ -39,16 +50,8 @@ async function setup(t: test.TestContext, responses: readonly unknown[] = [ask],
     env: profile.envOf({ catalog: { path: fixture.catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, spawnOptions) => {
-      if (args[0] === 'run' && args.includes('pytest'))
-        return {
-          exitCode: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 1 : 0,
-          stdout: args.at(-1)?.endsWith('test_positive') && options.reproduces !== false ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed',
-          stderr: '',
-          timedOut: false,
-        };
-      return docker.spawn(command, args, spawnOptions);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       const response = proposals[fetches++];
       assert.ok(response, 'unexpected controlled provider call');

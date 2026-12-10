@@ -24,13 +24,13 @@ export interface EffectAdmission {
   accepting: boolean;
   effects: Promise<{ error: unknown } | null>[];
 }
-export function admitEffect<T>(state: EffectAdmission, use: () => Promise<T>): Promise<T> {
+export function admitEffect<T>(state: EffectAdmission, use: () => Promise<T>, readOnly = false): Promise<T> {
   if (!state.accepting) return Promise.reject(new Error('STALE_WORKSPACE_OPERATION: effect admission has closed'));
   const result = Promise.resolve().then(use);
   state.effects.push(
     result.then(
       () => null,
-      error => ({ error }),
+      error => (readOnly ? null : { error }),
     ),
   );
   return result;

@@ -276,9 +276,9 @@ export class DockerOwnedLifecycle {
     });
   }
 
-  /** Exact inspect of an owned volume through the pinned endpoint; failures throw, never mean absence. */
+  /** Exact inspect of an owned volume. */
   inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
-    return this.#admit(scope, () => this.#inspectVolume(scope, volumeId));
+    return this.#admit(scope, () => this.#inspectVolume(scope, volumeId), true);
   }
 
   async #inspectVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<'present' | 'absent'> {
@@ -290,14 +290,18 @@ export class DockerOwnedLifecycle {
   /** Inspect only owned volumes on the pinned host. */
   inspectOnlySpawn(scope: WorkspaceEffectScope): StructuredSpawn {
     return (command, args, options) =>
-      this.#admit(scope, async () => {
-        this.#own(scope);
-        const [verb, action, volumeId, ...rest] = args;
-        if (command !== 'docker' || verb !== 'volume' || action !== 'inspect' || volumeId === undefined || rest.length) fail('LIFECYCLE_INSPECT_ONLY');
-        workspaceVolumeRole(volumeId as string, this.volumes, this.workspaceId);
-        const result = await this.#docker(['volume', 'inspect', volumeId as string], options);
-        return result ?? fail('VOLUME_INSPECT_FAILED');
-      });
+      this.#admit(
+        scope,
+        async () => {
+          this.#own(scope);
+          const [verb, action, volumeId, ...rest] = args;
+          if (command !== 'docker' || verb !== 'volume' || action !== 'inspect' || volumeId === undefined || rest.length) fail('LIFECYCLE_INSPECT_ONLY');
+          workspaceVolumeRole(volumeId as string, this.volumes, this.workspaceId);
+          const result = await this.#docker(['volume', 'inspect', volumeId as string], options);
+          return result ?? fail('VOLUME_INSPECT_FAILED');
+        },
+        true,
+      );
   }
 
   /** Journalled view volumes other than `keep`. */
@@ -312,9 +316,9 @@ export class DockerOwnedLifecycle {
     return (await this.#read()).anchor !== null;
   }
 
-  #admit<T>(scope: WorkspaceEffectScope, use: () => Promise<T>): Promise<T> {
+  #admit<T>(scope: WorkspaceEffectScope, use: () => Promise<T>, readOnly = false): Promise<T> {
     this.#own(scope);
-    return admitEffect((scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE')).admission, use);
+    return admitEffect((scopes.get(scope) ?? fail('UNAUTHENTIC_SCOPE')).admission, use, readOnly);
   }
 
   #own(scope: WorkspaceEffectScope): string {

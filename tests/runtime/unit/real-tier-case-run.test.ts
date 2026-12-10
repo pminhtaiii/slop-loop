@@ -201,7 +201,7 @@ async function createWorkingCopyFixture(tag: string) {
   const stateRoot = mkdtempSync(join(tmpdir(), `rtc-state-${tag}-`));
   const spawn = createVolumeSpawn();
   const rev = 'b'.repeat(40);
-  const resolved = resolveRealTierAssembly({ env: fixture.envOf({ catalog: { path: catalogPath } }), spawn: spawn.spawn, stateRoot, revision: rev });
+  const resolved = resolveRealTierAssembly({ env: fixture.envOf({ catalog: { path: catalogPath } }), spawn: spawn.spawn, host: spawn.host, stateRoot, revision: rev });
   assert.equal(resolved.status, 'assembly-ready');
   const pins = { contractVersion: REAL_TIER_DELIVERY_CONTRACT, revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, rev])) };
   const identity = { profileId: 'profile-copy', profileDigest: resolved.metadata.profileDigest, configDigest: `sha256:${sha256Text('cfg')}`, pricingDigest: `sha256:${sha256Text('prc')}` };

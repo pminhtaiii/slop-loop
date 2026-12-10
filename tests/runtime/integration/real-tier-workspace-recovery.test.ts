@@ -28,6 +28,7 @@ function open(root: string, env: RealTierEnvironment) {
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
     spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       throw new Error('provider forbidden');
     },

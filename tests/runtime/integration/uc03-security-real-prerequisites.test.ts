@@ -115,6 +115,7 @@ for (const sharedStateRoot of [false, true])
           revision: 'a'.repeat(40),
           repositoryRoot: f.REPO,
           spawn: docker.spawn,
+          host: docker.host,
           fetch: async () => {
             throw new Error('unexpected-provider');
           },

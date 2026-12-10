@@ -1,3 +1,4 @@
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Current campaign C10 accounting through actual ports and controlled external transports. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +40,7 @@ for (const cleanupFailure of [false, true])
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
         spawn: createVolumeSpawn().spawn,
+        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: { write: () => undefined, read: async () => (++prompts === 2 ? 'reject' : 'approve') },
         fetch: async () =>
@@ -103,6 +105,7 @@ test('current C10 observes missing and exhausted causes and settles both admitte
       candidateSha: 'a'.repeat(40),
       evidenceDir: join(root, 'evidence'),
       spawn: createVolumeSpawn().spawn,
+      assemble: resolveControlledRealTierAssembly,
       preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
       operators: { write: () => undefined, read: async () => 'approve' },
       fetch: async () => {

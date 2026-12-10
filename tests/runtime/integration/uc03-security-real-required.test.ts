@@ -41,7 +41,7 @@ test('actual differential admits the prepared clean task and refuses marked byte
         env,
         stateRoot: join(root, name),
         revision: 'a'.repeat(40),
-        spawn: createVolumeSpawn().spawn,
+        ...createVolumeSpawn(),
         fetch: async () => {
           throw new Error('unexpected provider request');
         },

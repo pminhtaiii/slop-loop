@@ -1,12 +1,17 @@
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
-import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, computeCheckSetDigest, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { BugTask } from '../contracts/foundation/uc03.ts';
-import { posix } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { requireRealTierWorkspaceOwner } from './real-tier-workspace-owner.ts';
 import { extractCheckTestSelectors } from '../uc03/selectors.ts';
-import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
+import { computeWorkspaceVolumeIds, containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
-import { dockerProfileOf, type RealTierAssembly } from './real-tier-assembly.ts';
+import { initializeWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
+import { isSafeStorageId } from '../persistence/store.ts';
+import { dockerProfileOf, pinnedRealTierHost, type RealTierAssembly } from './real-tier-assembly.ts';
+import { withWorkingCopyRecord } from './real-tier-working-copy.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 
@@ -90,9 +95,11 @@ export async function mirrorRealTierWorkspace(
   if (!workspace || workspace.taskId !== ids.taskId) throw new Error('MIRROR_WORKSPACE_MISSING');
   const control = controlOf(assembly);
   const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
-  const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
-  if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
-  assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
+  await assembly.workspaceManager.within(ids.workspaceId, 'mirror', undefined, async operation => {
+    const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files, operation);
+    if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+    assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision, operation);
+  });
 }
 
 const initializing = new WeakMap<RealTierAssembly['workspaceManager'], Map<string, Promise<void>>>();
@@ -108,6 +115,14 @@ export async function bindRealTierWorkspace(
 ): Promise<boolean> {
   const profile = dockerProfileOf(assembly.profile);
   if ('status' in profile) throw new Error('MIRROR_PROFILE_INVALID');
+  const host = pinnedRealTierHost(assembly);
+  if (!assembly.controller.hasWorkspaceLifecycle(ids.workspaceId) && !host) {
+    if (isSafeStorageId(ids.taskId)) {
+      const ownerPath = join(assembly.owners.store.baseDir, 'workspace-owners', `${computeCanonicalSha256(ids.taskId).slice(7)}.json`);
+      if (existsSync(ownerPath)) await requireRealTierWorkspaceOwner(assembly, ids, false);
+    }
+    throw new Error('WORKSPACE_AUTHORITY_REQUIRED: trusted docker host is required');
+  }
   await requireRealTierWorkspaceOwner(assembly, ids, true);
   const manager = assembly.workspaceManager;
   const fills = initializing.get(manager) ?? new Map<string, Promise<void>>();
@@ -123,6 +138,38 @@ export async function bindRealTierWorkspace(
   }
   const initialize = async (): Promise<void> => {
     try {
+      if (!assembly.controller.hasWorkspaceLifecycle(ids.workspaceId)) {
+        if (!host) throw new Error('WORKSPACE_AUTHORITY_REQUIRED: trusted docker host is required');
+        const record = await withWorkingCopyRecord(assembly.owners.store, ids.taskId, async current => current);
+        if (!record) throw new Error('WORKSPACE_AUTHORITY_REQUIRED: working copy record is required');
+        const task = record.task;
+        const binding: WorkspaceAuthorityBinding = {
+          ...ids,
+          repositoryId: task.repositoryId,
+          workingRoot: record.copy.path,
+          w1: computeCanonicalSha256(record),
+          criteria: computeCanonicalSha256(task.acceptanceCriteria),
+          check: computeCheckSetDigest(task.requiredChecks),
+          config: computeCanonicalSha256({ configId: task.configId, configVersion: task.configVersion }),
+          limits: computeCanonicalSha256({ execution: task.limits, budget: task.budgetLimits }),
+          profile: computeCanonicalSha256(assembly.profile),
+          image: computeCanonicalSha256(assembly.profile.image),
+          platform: assembly.profile.image.platform,
+          daemon: { endpoint: host.pinned.endpoint, identity: host.pinned.daemonIdentity },
+          resources: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
+        };
+        const initialized = await initializeWorkspaceAuthority(assembly.owners.store, binding);
+        if (initialized.status !== 'committed') throw new Error(`WORKSPACE_AUTHORITY_REQUIRED: authority initialization refused (${initialized.reason})`);
+        const lifecycle = await createDockerOwnedLifecycle({
+          store: assembly.owners.store,
+          binding,
+          recipient: initialized.handle,
+          host: host.trusted,
+          profile,
+        });
+        if (!isDockerOwnedLifecycle(lifecycle)) throw new Error(`WORKSPACE_AUTHORITY_REQUIRED: lifecycle refused (${lifecycle.reason})`);
+        assembly.controller.installWorkspaceLifecycle(lifecycle);
+      }
       await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
       await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
     } catch (error) {

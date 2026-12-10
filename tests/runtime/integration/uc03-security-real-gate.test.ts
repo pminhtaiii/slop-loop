@@ -1,3 +1,4 @@
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Controlled campaign wiring with volume and provider doubles. Never contacts a provider or Docker. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, readdirSync, cpSync } from 'node:fs';
@@ -70,6 +71,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
         spawn: createVolumeSpawn().spawn,
+        assemble: resolveControlledRealTierAssembly,
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: {
           write: () => undefined,
