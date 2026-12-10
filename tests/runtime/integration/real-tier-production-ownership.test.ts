@@ -127,7 +127,7 @@ test('R2-OWNERSHIP: overlapping executeCase returns busy without deleting active
     const ctx = makeCaseContext(s, 'C01');
 
     const attempt1Promise = driver.executeCase(ctx.spec, ctx) as Promise<WorkflowObservation>;
-    await barrierEntered.promise;
+    await Promise.race([barrierEntered.promise, attempt1Promise.then(() => assert.fail('Attempt ended before entering the approval barrier.'))]);
 
     const fetchCountAtOverlap = s.fetchSpy.requests.length;
     const spawnCountAtOverlap = s.spawnSpy.spawnCalls.length;
@@ -242,7 +242,7 @@ test('R2-ABANDON: abandonRealTierProductionCase refuses while loadTask is awaite
 
     armed = true;
     const contPromise = driver.executeCase(ctx.spec, ctx) as Promise<WorkflowObservation>;
-    await loadEntered.promise;
+    await Promise.race([loadEntered.promise, contPromise.then(() => assert.fail('Continuation ended before entering the task-load barrier.'))]);
 
     // Abandonment (both single-case and dispose-all) must refuse while continuation awaits loadTask.
     assert.equal(abandonRealTierProductionCase(driver, 'C01'), false);
@@ -411,7 +411,7 @@ test('R2-CLEANUP-RETRY: disposal-all skips active roots, isolates partial failur
     // Block C01 at loadTask while C02 fails removal -> disposal-all must skip C01 and keep C02 for retry.
     armBarrierForTask = c01Paused.taskId;
     const c01Cont = driver.executeCase(c01Ctx.spec, c01Ctx) as Promise<WorkflowObservation>;
-    await loadEntered.promise;
+    await Promise.race([loadEntered.promise, c01Cont.then(() => assert.fail('C01 continuation ended before entering the task-load barrier.'))]);
 
     failRoots.add(c02Root);
     assert.equal(abandonRealTierProductionCase(driver), false);

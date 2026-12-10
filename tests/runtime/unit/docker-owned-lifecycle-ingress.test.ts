@@ -266,14 +266,14 @@ lifecycleTest('T032B authority: copied, serialized, stale and foreign scopes ref
   await w.lifecycle.withOperation('command', async op => {
     stale = op;
     const copies = [{ ...op }, JSON.parse(JSON.stringify(op)) as WorkspaceEffectScope, Object.freeze({ kind: 'workspace-effect-scope' as const, operationId: op.operationId })];
-    for (const copy of copies) await assert.rejects(w.lifecycle.run(copy, 'helper', helper(), OPTS), /WORKSPACE_AUTHORITY_REQUIRED/u);
+    for (const copy of copies) await assert.rejects(async () => w.lifecycle.run(copy, 'helper', helper(), OPTS), /WORKSPACE_AUTHORITY_REQUIRED/u);
     assert.equal(w.docker.effects(), effects);
     const result = await w.lifecycle.run(op, 'helper', helper(), OPTS);
     assert.equal(result.exitCode, 0);
   });
   assert.equal(w.docker.calls.filter(a => a[1] === 'start').length, 1);
   const after = w.docker.effects();
-  await assert.rejects(w.lifecycle.run(stale as WorkspaceEffectScope, 'helper', helper(), OPTS), /STALE_WORKSPACE_OPERATION/u);
+  await assert.rejects(async () => w.lifecycle.run(stale as WorkspaceEffectScope, 'helper', helper(), OPTS), /STALE_WORKSPACE_OPERATION/u);
   await assert.rejects(w.controller.createVolume('view-ws-authority-x', stale), /STALE_WORKSPACE_OPERATION/u);
   assert.equal(w.docker.effects(), after);
 });
@@ -283,7 +283,7 @@ lifecycleTest('T032B authority: a scope of another selected store governs nothin
   try {
     await other.lifecycle.withOperation('command', async foreign => {
       await assert.rejects(w.controller.createVolume(REPO, foreign), /FOREIGN_WORKSPACE_OPERATION/u);
-      await assert.rejects(w.lifecycle.createVolume(foreign, REPO), /FOREIGN_WORKSPACE_OPERATION/u);
+      await assert.rejects(async () => w.lifecycle.createVolume(foreign, REPO), /FOREIGN_WORKSPACE_OPERATION/u);
     });
   } finally {
     removeFixture(other.root);
@@ -442,8 +442,7 @@ lifecycleTest('T032B launch: a failed durable ID write starts nothing and keeps 
 lifecycleTest('T032B launch: helpers keep bounded stdin, attached output and the independently waited exit status', async w => {
   await allocate(w);
   let seen: string | undefined;
-  w.docker.state.program = (_c, stdin) => ((seen = stdin), { stdout: 'out', stderr: 'err', exit: 3 });
-  w.docker.setOverride(args => (args[1] === 'start' ? undefined : args[1] === 'wait' ? { stdout: '7\n' } : undefined));
+  w.docker.state.program = (_c, stdin) => ((seen = stdin), { stdout: 'out', stderr: 'err', exit: 7 });
   const result = await w.lifecycle.withOperation('command', op =>
     w.lifecycle.run(op, 'helper', helper([{ source: SCRATCH, target: '/workspace/scratch', readOnly: false }], true), { ...OPTS, stdin: '{"x":1}' }),
   );
@@ -536,10 +535,15 @@ lifecycleTest('T032B anchor: the original-volume anchor is read-only, no-copy, n
   const anchor = [...w.docker.containers.values()].find(c => c.labels['uc03.role'] === 'anchor');
   assert.ok(anchor);
   assert.ok(!w.docker.calls.some(a => a.at(-1) === anchor.id && a[1] !== 'inspect'));
-  await w.lifecycle.withOperation('cleanup', async op => {
-    await w.controller.cleanup(op);
-    await assert.rejects(w.controller.removeVolume(REPO, op), /ORIGINAL_VOLUME_ANCHORED/u);
-  });
+  await assert.rejects(
+    w.lifecycle.withOperation('cleanup', async op => {
+      await w.controller.cleanup(op);
+      await w.controller.removeVolume(REPO, op);
+    }),
+    /ORIGINAL_VOLUME_ANCHORED/u,
+  );
+  assert.equal((await authority(w)).pending, null);
+  assert.equal(w.docker.calls.filter(a => a[0] === 'volume' && a[1] === 'rm').length, 0);
   assert.equal(w.docker.containers.get(anchor.id)?.status, 'created');
   assert.equal(journal(w).content.anchor !== null, true);
 });
