@@ -4,10 +4,11 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { opendir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ReviewObservationV1, ReviewEvidenceAckV1 } from '../contracts/review.ts';
+import type { ReviewObservationV1 } from '../contracts/review.ts';
 import { validateReviewObservation, validateReviewEvidenceAck, validateRecoverReviewObservationRequest } from '../uc06/validation.ts';
 import { createDurableReviewEvidenceStore } from '../persistence/adapters/review-evidence-store.ts';
 import { inspectTaskStatus, type TaskStatusReport } from '../persistence/inspection.ts';
@@ -27,8 +28,16 @@ export interface WorkspaceUc06Context {
 interface InspectedReviewRecord {
   readonly filePath: string;
   readonly mtimeMs: number;
-  readonly observation: ReviewObservationV1;
-  readonly ack: ReviewEvidenceAckV1;
+  readonly summary: Readonly<{
+    receiptId: string;
+    observationDigest: string;
+    storeRecordVersion: number;
+    status: ReviewObservationV1['status'];
+    evidenceTier: ReviewObservationV1['evidenceTier'];
+    findingsCount: number;
+    binding: ReviewObservationV1['binding'];
+    authority: ReviewObservationV1['authority'];
+  }>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -106,11 +115,11 @@ function handleUc06Review(res: ServerResponse): void {
   sendError(res, 503, 'REVIEW_ROUTE_UNCONFIGURED', 'Run review through an admitted UC-03 workflow. This workspace has no bound reviewer authority, accounting or verification context.');
 }
 
-function readStoredReview(filePath: string): InspectedReviewRecord | null {
+async function readStoredReview(filePath: string): Promise<InspectedReviewRecord | null> {
   try {
-    const stat = statSync(filePath, { throwIfNoEntry: false });
-    if (!stat?.isFile()) return null;
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+    const metadata = await stat(filePath);
+    if (!metadata.isFile()) return null;
+    const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
     if (Object.keys(record).length !== 3 || !Number.isSafeInteger(record['recordVersion']) || Number(record['recordVersion']) < 1) return null;
@@ -118,34 +127,51 @@ function readStoredReview(filePath: string): InspectedReviewRecord | null {
     if (!observation.ok) return null;
     const ack = validateReviewEvidenceAck(record['ack'], observation.value);
     if (!ack.ok || record['recordVersion'] !== ack.value.storeRecordVersion) return null;
-    return { filePath, mtimeMs: stat.mtimeMs, observation: observation.value, ack: ack.value };
+    return {
+      filePath,
+      mtimeMs: metadata.mtimeMs,
+      summary: {
+        receiptId: ack.value.receiptId,
+        observationDigest: ack.value.observationDigest,
+        storeRecordVersion: ack.value.storeRecordVersion,
+        status: observation.value.status,
+        evidenceTier: observation.value.evidenceTier,
+        findingsCount: observation.value.result?.findings.length ?? 0,
+        binding: observation.value.binding,
+        authority: observation.value.authority,
+      },
+    };
   } catch {
     // Corrupt or unavailable records cannot become accepted inspection metadata.
     return null;
   }
 }
 
-function readStoredReviews(storeRoot: string): { readonly count: number; readonly skippedCount: number; readonly recent: readonly unknown[] } {
+async function readStoredReviews(storeRoot: string): Promise<{ readonly count: number; readonly skippedCount: number; readonly recent: readonly unknown[] }> {
   const recordsDir = join(storeRoot, 'review-evidence', 'records');
-  const dirStat = statSync(recordsDir, { throwIfNoEntry: false });
-  if (!dirStat || !dirStat.isDirectory()) return { count: 0, skippedCount: 0, recent: [] };
-  const files = readdirSync(recordsDir).filter(f => f.endsWith('.json'));
-  const valid = files.map(file => readStoredReview(join(recordsDir, file))).filter(record => record !== null);
-  valid.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0));
-  const recent: unknown[] = [];
-  for (const parsed of valid.slice(0, 10)) {
-    recent.push({
-      receiptId: parsed.ack.receiptId,
-      observationDigest: parsed.ack.observationDigest,
-      storeRecordVersion: parsed.ack.storeRecordVersion,
-      status: parsed.observation.status,
-      evidenceTier: parsed.observation.evidenceTier,
-      findingsCount: parsed.observation.result?.findings.length ?? 0,
-      binding: parsed.observation.binding,
-      authority: parsed.observation.authority,
-    });
+  const directory = await opendir(recordsDir).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return undefined;
+    throw error;
+  });
+  if (!directory) return { count: 0, skippedCount: 0, recent: [] };
+  const recent: InspectedReviewRecord[] = [];
+  let count = 0;
+  let skippedCount = 0;
+  // Stream the directory and inspect one record at a time: no unbounded read fanout
+  // or retained observation history, and filesystem waits yield to other requests.
+  for await (const file of directory) {
+    if (!file.name.endsWith('.json')) continue;
+    const parsed = await readStoredReview(join(recordsDir, file.name));
+    if (!parsed) {
+      skippedCount++;
+      continue;
+    }
+    count++;
+    recent.push(parsed);
+    recent.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0));
+    if (recent.length > 10) recent.pop();
   }
-  return { count: valid.length, skippedCount: files.length - valid.length, recent };
+  return { count, skippedCount, recent: recent.map(record => record.summary) };
 }
 
 async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context): Promise<void> {
@@ -163,7 +189,7 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
     const report = await inspectTaskStatus(store, id);
     if (report) tasks.push(report);
   }
-  const reviews = readStoredReviews(ctx.storeRoot);
+  const reviews = await readStoredReviews(ctx.storeRoot);
   const currentBranch = runGit(ctx.repoRoot, ['branch', '--show-current']).trim();
   const rawBranches = runGit(ctx.repoRoot, ['branch', '--format=%(refname:short)'])
     .split(/\r?\n/)

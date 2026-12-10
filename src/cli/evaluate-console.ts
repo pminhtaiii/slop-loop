@@ -15,6 +15,11 @@ export interface EvaluationConsoleCliDependencies {
   readonly readinessReport: (readiness: UC03HostReadiness, observed?: ConsoleReadinessObservation | undefined) => string;
 }
 
+/** Trusted per-listener configuration supplied by the embedding operator, never argv. */
+export interface EvaluationConsoleCliOptions {
+  readonly operatorToken?: string | undefined;
+}
+
 const refused = (exitCode: number, error: string): EvaluateCliResult => ({ exitCode, output: JSON.stringify({ error }) });
 const REFERENCE = /^[^\u0000-\u001f]{1,1024}$/u;
 
@@ -25,7 +30,12 @@ function hostPathOf(args: readonly string[]): string | undefined {
 }
 
 /** Parse fully before calling a host loader, assembly resolver or readiness capability. */
-export async function runEvaluationConsoleCli(args: readonly string[], dependencies: EvaluationConsoleCliDependencies, directExecution: boolean): Promise<EvaluateCliResult> {
+export async function runEvaluationConsoleCli(
+  args: readonly string[],
+  dependencies: EvaluationConsoleCliDependencies,
+  directExecution: boolean,
+  options?: EvaluationConsoleCliOptions,
+): Promise<EvaluateCliResult> {
   const path = hostPathOf(args);
   if (path === undefined) return refused(2, 'INVALID_ARGUMENTS');
   const loaded = dependencies.loadConfiguration(path);
@@ -53,7 +63,7 @@ export async function runEvaluationConsoleCli(args: readonly string[], dependenc
     }
   }
 
-  const started = await createEvaluationConsoleHost(readiness, loaded.value, resolved.console as EvaluationConsoleFactory);
+  const started = await createEvaluationConsoleHost(readiness, loaded.value, resolved.console as EvaluationConsoleFactory, options?.operatorToken);
   if (!started.ok) return refused(4, started.reasonCode);
   if (directExecution) installShutdown(started.host.close);
   return {

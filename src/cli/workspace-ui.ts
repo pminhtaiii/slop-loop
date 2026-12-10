@@ -112,6 +112,12 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
     delete headers['x-operator-token'];
   }
 
+  const fail = (): void => {
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) res.destroy();
+    else if (uc02Errors) sendUc02Error(res, 502, 'UPSTREAM_UNREACHABLE');
+    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', 'The configured console could not complete the request.');
+  };
   const upstream = requester(
     {
       protocol: target.protocol,
@@ -122,6 +128,15 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
       headers,
     },
     upstreamRes => {
+      upstreamRes.on('error', fail);
+      upstreamRes.on('aborted', fail);
+      upstreamRes.on('close', () => {
+        if (!upstreamRes.complete) fail();
+      });
+      if (res.destroyed) {
+        upstreamRes.destroy();
+        return;
+      }
       const outHeaders: Record<string, string | string[] | undefined> = { ...upstreamRes.headers };
       delete outHeaders['transfer-encoding'];
       res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
@@ -130,9 +145,10 @@ export function proxyRequest(targetOrigin: string, req: IncomingMessage, res: Se
   );
 
   upstream.setTimeout(30_000, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
-  upstream.on('error', () => {
-    if (uc02Errors) sendUc02Error(res, 502, 'UPSTREAM_UNREACHABLE');
-    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', 'The configured console could not complete the request.');
+  upstream.on('error', fail);
+  req.on('aborted', () => upstream.destroy());
+  res.on('close', () => {
+    if (!res.writableFinished) upstream.destroy();
   });
 
   req.pipe(upstream);
@@ -163,10 +179,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     if (process.env['UC03_CONSOLE_OPERATOR_TOKEN'] && process.env['UC03_CONSOLE_OPERATOR_TOKEN'] !== proxyToken) {
       throw new Error('EMBEDDED_OPERATOR_TOKEN_MISMATCH');
     }
-    if (!process.env['UC03_CONSOLE_OPERATOR_TOKEN']) {
-      process.env['UC03_CONSOLE_OPERATOR_TOKEN'] = proxyToken;
-    }
-    const cliResult = await runEvaluateCli(['serve', '--host', options.hostPath]);
+    const cliResult = await runEvaluateCli(['serve', '--host', options.hostPath], undefined, { operatorToken: proxyToken });
     if (cliResult.exitCode !== 0) {
       throw new Error(`EMBEDDED_CONSOLE_FAILED:${cliResult.output}`);
     }

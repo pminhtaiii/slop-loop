@@ -379,6 +379,42 @@ test('UC-04 / UC-03: Accounting & Recovery Adapter', async t => {
     );
   });
 
+  await t.test('a known exhausted replan count survives a lower journal reload without reservation effects', async () => {
+    const store = newStore();
+    const tracker = new BudgetTracker(initialLedgers);
+    const adapter = new UC03AccountingAdapter(tracker, store);
+    await adapter.reserveInvestigation(taskId, runId, 100, 1);
+    const before = await store.loadBudgetJournal(taskId);
+    assert.ok(before);
+    assert.equal(before.replanCount, 0);
+    const available = tracker.getAvailable('task', 'tokens');
+
+    await assert.rejects(() => adapter.reserveReplan(taskId, runId, 50, 3), UC03ReplanExhaustionError);
+    await assert.rejects(() => adapter.reserveReplan(taskId, 'run-2', 50, 0), UC03ReplanExhaustionError, 'a stale caller must not reopen a known exhausted task');
+    assert.deepEqual(await store.loadBudgetJournal(taskId), before, 'refusals must preserve every journal field and reservation');
+    assert.equal(tracker.getAvailable('task', 'tokens'), available, 'refusals must reserve no allowance');
+
+    const unrelated = await adapter.reserveReplan('task-unrelated', 'run-1', 50, 0);
+    assert.equal(unrelated.kind, 'replan');
+    assert.equal((await store.loadBudgetJournal('task-unrelated'))?.replanCount, 1, 'the high-water count belongs to one task');
+  });
+
+  await t.test('settlement and ordinary reservations retain a higher known replan count', async () => {
+    const store = newStore();
+    const adapter = new UC03AccountingAdapter(new BudgetTracker(initialLedgers), store);
+    const held = await adapter.reserveInvestigation(taskId, runId, 100, 1);
+    await assert.rejects(() => adapter.reserveReplan(taskId, runId, 50, 3), UC03ReplanExhaustionError);
+
+    const settled = await adapter.settleAttempt(held.reservationId, { tokens: 80, cost: 1 });
+    assert.equal(settled.consumedReplan, 3, 'settlement must report the known task high-water count');
+    assert.equal((await store.loadBudgetJournal(taskId))?.replanCount, 3, 'settlement must persist the retained count');
+
+    const ordinary = await adapter.reserveInvestigation(taskId, 'run-2', 100, 1);
+    assert.equal(ordinary.kind, 'investigation', 'replan exhaustion does not refuse unrelated operation kinds');
+    assert.equal((await store.loadBudgetJournal(taskId))?.replanCount, 3);
+    await assert.rejects(() => adapter.reserveReplan(taskId, 'run-2', 50, 0), UC03ReplanExhaustionError);
+  });
+
   await t.test('a failed journal write neither acknowledges nor retains the reservation', async () => {
     class ToggleStore extends DurableStore {
       failSaves = true;

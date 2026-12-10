@@ -102,15 +102,15 @@ test('status counts valid review records while skipping corrupt JSON and invalid
 test('status selects the ten most recent valid reviews by mtime with deterministic filename ties', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'workspace-chronology-'));
   const storeRoot = join(directory, 'store');
-  const records = [];
+  const records: Awaited<ReturnType<typeof persistReview>>[] = [];
   for (let index = 0; index < 12; index++) records.push(await persistReview(storeRoot, `chronology-${index}`));
   records.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  // Lexically first records must survive truncation; the newest pair shares an mtime.
+  // The lexically last pair is newest; filename-first truncation would drop both.
   for (const [index, record] of records.entries()) {
-    const timestamp = new Date((1_700_000_000 + (index < 2 ? 100 : 12 - index)) * 1000);
+    const timestamp = new Date((1_700_000_000 + (index >= 10 ? 100 : index + 1)) * 1000);
     await utimes(record.file, timestamp, timestamp);
   }
-  const expected = records.slice(0, 10).map(record => record.ack.observationDigest);
+  const expected = [10, 11, 9, 8, 7, 6, 5, 4, 3, 2].map(index => records[index]?.ack.observationDigest);
   const ui = await startWorkspaceUiServer({ standalone: true, token: TOKEN, port: 0, repoRoot: directory, storeRoot });
   try {
     for (let repeat = 0; repeat < 2; repeat++) {

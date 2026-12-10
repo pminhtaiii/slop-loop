@@ -120,6 +120,7 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
 **Goal**: Close open concurrency defect SPEC-C-006, provide official LangGraph checkpointer, provide operator CLI, and benchmark recovery resilience.
 
 - [x] T015 [US3] Resolve SPEC-C-006: Add retry-capable file lock and atomic mutation for budget journal in src/persistence/store.ts and src/persistence/accounting.ts.
+  - **CodeRabbit Correction (2026-12-10)**: CR-LOCAL-001 preserves the known per-task replan high-water across lower journal/caller reloads, including settlement and ordinary reservations. Refusal preserves journal/allowance; unrelated tasks retain their own cap. Focused source 111 pass/0 skip and freshly built emitted 111 pass/0 skip; immutable commands, RED/GREEN and scoped mutation artifacts are retained in `.agent-work/2026-12-10/coderabbit-six-fixes/`. Independent merger, two-axis review, local deep rerun and exact-head public CI are separately retained contributor gates, not full-feature acceptance.
   - **Dependencies**: T010.
   - **Owned Paths**: src/persistence/store.ts; src/persistence/accounting.ts; tests/runtime/uc04/concurrent-accounting.test.ts.
   - **Acceptance Checks**: Concurrent budget journal mutations acquire retry-capable file locks with zero lost updates or reservation erasure under multi-adapter or multi-process concurrency. Passes concurrent accounting test suite.

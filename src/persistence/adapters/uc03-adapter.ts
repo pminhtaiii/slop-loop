@@ -57,10 +57,9 @@ export class UC03AccountingAdapter {
     this.budgetTracker.restoreTask(taskId, journal?.ledgers);
     if (journal) {
       this.runIdsByTask.set(taskId, journal.runId);
-      this.replanCountsByTask.set(taskId, journal.replanCount);
       this.totalReplans = Math.max(this.totalReplans, journal.replanCount);
     }
-    const count = Math.max(this.replanCountsByTask.get(taskId) ?? 0, callerCount);
+    const count = Math.max(this.replanCountsByTask.get(taskId) ?? 0, journal?.replanCount ?? 0, callerCount);
     this.replanCountsByTask.set(taskId, count);
     return count;
   }
