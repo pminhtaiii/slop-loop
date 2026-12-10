@@ -61,3 +61,13 @@ node scripts/ci/check-context.mjs
 ```
 
 The ordinary suites perform no provider call from a credential alone. Optional live-transport smoke additionally requires explicit `UC06_RUN_CONTROLLED_LIVE_SMOKE=1`; it still uses controlled owners and requires COMPLETED delivery, so it cannot close actual-owner T011 gates. T012 has no approved real-quality execution and is explicitly not-run. Its mock registration cannot execute model-quality cases; label-derived scoring calibrates only the grader. The restart suite labels observations controlled and requires disk discovery before idempotent re-persist; joined durable accounting/holds remain unverified. Phase 7 T014 records scoped context refresh without closing these gates.
+
+## Workspace-local robustness regressions (2026-12-10)
+
+Review status skips malformed JSON/invalid owner records, counts valid observations, and selects the newest ten by mtime with deterministic ties; malformed recovery requests return400 before store initialization through the existing owner validator; missing task actions return404 TASK_NOT_FOUND from a structural existence check, while existing-task conflicts remain409. Source 51 pass/0 skip and freshly built emitted 51 pass/0 skip, with immutable commands/input hashes in `.agent-work/2026-12-10/ui-local-resilience/`. Valid recovery retains `controlScope: workspace-local` and `authorityGranted: false`. UC-04 T012–T014/T018 and UC-06 actual-owner/quality/restart acceptance remain open.
+
+```powershell
+node --test --test-timeout=30000 tests/runtime/unit/workspace-ui-resilience.test.ts tests/runtime/unit/workspace-ui.test.ts tests/runtime/unit/workspace-ui-security.test.ts tests/runtime/integration/question-workspace-proxy.test.ts tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/uc04/cli.test.ts tests/runtime/contract/uc06-review.test.ts
+node node_modules/typescript/bin/tsc
+node --test --test-timeout=30000 dist/tests/runtime/unit/workspace-ui-resilience.test.js dist/tests/runtime/unit/workspace-ui.test.js dist/tests/runtime/unit/workspace-ui-security.test.js dist/tests/runtime/integration/question-workspace-proxy.test.js dist/tests/runtime/uc04/review-evidence-store.test.js dist/tests/runtime/uc04/cli.test.js dist/tests/runtime/contract/uc06-review.test.js
+```

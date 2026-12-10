@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ReviewAuthorityV1, ReviewObservationV1 } from '../contracts/review.ts';
+import type { ReviewObservationV1, ReviewEvidenceAckV1 } from '../contracts/review.ts';
+import { validateReviewObservation, validateReviewEvidenceAck, validateRecoverReviewObservationRequest } from '../uc06/validation.ts';
 import { createDurableReviewEvidenceStore } from '../persistence/adapters/review-evidence-store.ts';
 import { inspectTaskStatus, type TaskStatusReport } from '../persistence/inspection.ts';
 import { DurableStore } from '../persistence/store.ts';
@@ -23,14 +24,11 @@ export interface WorkspaceUc06Context {
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
-interface StoredReviewRecord {
-  readonly recordVersion: number;
+interface InspectedReviewRecord {
+  readonly filePath: string;
+  readonly mtimeMs: number;
   readonly observation: ReviewObservationV1;
-  readonly ack: {
-    readonly receiptId: string;
-    readonly observationDigest: string;
-    readonly storeRecordVersion: number;
-  };
+  readonly ack: ReviewEvidenceAckV1;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -108,15 +106,34 @@ function handleUc06Review(res: ServerResponse): void {
   sendError(res, 503, 'REVIEW_ROUTE_UNCONFIGURED', 'Run review through an admitted UC-03 workflow. This workspace has no bound reviewer authority, accounting or verification context.');
 }
 
-function readStoredReviews(storeRoot: string): { readonly count: number; readonly recent: readonly unknown[] } {
+function readStoredReview(filePath: string): InspectedReviewRecord | null {
+  try {
+    const stat = statSync(filePath, { throwIfNoEntry: false });
+    if (!stat?.isFile()) return null;
+    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).length !== 3 || !Number.isSafeInteger(record['recordVersion']) || Number(record['recordVersion']) < 1) return null;
+    const observation = validateReviewObservation(record['observation']);
+    if (!observation.ok) return null;
+    const ack = validateReviewEvidenceAck(record['ack'], observation.value);
+    if (!ack.ok || record['recordVersion'] !== ack.value.storeRecordVersion) return null;
+    return { filePath, mtimeMs: stat.mtimeMs, observation: observation.value, ack: ack.value };
+  } catch {
+    // Corrupt or unavailable records cannot become accepted inspection metadata.
+    return null;
+  }
+}
+
+function readStoredReviews(storeRoot: string): { readonly count: number; readonly skippedCount: number; readonly recent: readonly unknown[] } {
   const recordsDir = join(storeRoot, 'review-evidence', 'records');
   const dirStat = statSync(recordsDir, { throwIfNoEntry: false });
-  if (!dirStat || !dirStat.isDirectory()) return { count: 0, recent: [] };
+  if (!dirStat || !dirStat.isDirectory()) return { count: 0, skippedCount: 0, recent: [] };
   const files = readdirSync(recordsDir).filter(f => f.endsWith('.json'));
+  const valid = files.map(file => readStoredReview(join(recordsDir, file))).filter(record => record !== null);
+  valid.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0));
   const recent: unknown[] = [];
-  for (const file of files.slice(-10).reverse()) {
-    const raw = readFileSync(join(recordsDir, file), 'utf8');
-    const parsed = JSON.parse(raw) as StoredReviewRecord;
+  for (const parsed of valid.slice(0, 10)) {
     recent.push({
       receiptId: parsed.ack.receiptId,
       observationDigest: parsed.ack.observationDigest,
@@ -128,7 +145,7 @@ function readStoredReviews(storeRoot: string): { readonly count: number; readonl
       authority: parsed.observation.authority,
     });
   }
-  return { count: files.length, recent };
+  return { count: valid.length, skippedCount: files.length - valid.length, recent };
 }
 
 async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context): Promise<void> {
@@ -167,6 +184,7 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
       storeExists: existsSync(ctx.storeRoot),
       tasks,
       reviewEvidenceCount: reviews.count,
+      reviewEvidenceSkippedCount: reviews.skippedCount,
       recentReviews: reviews.recent,
       currentBranch,
       branches,
@@ -181,15 +199,13 @@ async function handleUc04Recover(req: IncomingMessage, res: ServerResponse, ctx:
     sendError(res, 400, 'INVALID_JSON', 'Request body must be a valid JSON object.');
     return;
   }
+  const request = validateRecoverReviewObservationRequest(body);
+  if (!request.ok) {
+    sendError(res, 400, 'INVALID_RECOVERY_REQUEST', 'Request must contain a valid candidate binding and expected authority.');
+    return;
+  }
   const store = createDurableReviewEvidenceStore(ctx.storeRoot);
-  const recovered = await store.recoverObservation({
-    taskId: String(body['taskId'] ?? ''),
-    workspaceId: String(body['workspaceId'] ?? ''),
-    repositoryId: String(body['repositoryId'] ?? ''),
-    headRevisionDigest: String(body['headRevisionDigest'] ?? ''),
-    diffDigest: String(body['diffDigest'] ?? ''),
-    expectedAuthority: body['expectedAuthority'] as ReviewAuthorityV1,
-  });
+  const recovered = await store.recoverObservation(request.value);
   sendJson(res, 200, { ok: true, result: recovered, controlScope: 'workspace-local', authorityGranted: false });
 }
 
