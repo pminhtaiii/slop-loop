@@ -1082,14 +1082,10 @@ test('C12 concurrent racing decisions across two real ApprovalService instances 
 });
 
 /** Controlled substrate, genuine selected-store A/B; no actual Docker or real execution proof. */
-async function installC07Lifecycle(
-  store: DurableStore,
-  controller: import('../../../src/foundation/docker-controller.ts').DockerLifecycleController,
-  profile: import('../../../src/foundation/docker-workspace-types.ts').DockerProfile,
-  taskId: string,
-  workspaceId: string,
-  spawn: import('../../../src/foundation/docker-controller.ts').StructuredSpawn,
-) {
+import type { DockerLifecycleController as ConcreteDockerLifecycleController, StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
+import type { DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
+
+async function installC07Lifecycle(store: DurableStore, controller: ConcreteDockerLifecycleController, profile: DockerProfile, taskId: string, workspaceId: string, spawn: StructuredSpawn) {
   const { computeCanonicalSha256 } = await import('../../../src/contracts/foundation/uc03.ts');
   const { computeWorkspaceVolumeIds } = await import('../../../src/foundation/docker-workspace-policy.ts');
   const { initializeWorkspaceAuthority } = await import('../../../src/persistence/adapters/workspace-operation-authority.ts');
@@ -1207,7 +1203,7 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
     const wired: { manager?: InstanceType<typeof DockerWorkspaceManager> } = {};
     const { createVolumeSpawn } = await import('../support/docker-volume-spawn.ts');
     const substrate = createVolumeSpawn();
-    const controlledSpawn: import('../../../src/foundation/docker-controller.ts').StructuredSpawn = async (command, all, opts) => {
+    const controlledSpawn: StructuredSpawn = async (command, all, opts) => {
       const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
       const id = requireFixture(args.at(-1));
       if (args[0] === 'container' && args[1] === 'rm') removedContainers.push(id);
@@ -1500,7 +1496,7 @@ test('C07 fail-closed cancellation: failed docker kill preserves uncertainty/lea
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { createVolumeSpawn } = await import('../support/docker-volume-spawn.ts');
   const substrate = createVolumeSpawn();
-  const controlledSpawn: import('../../../src/foundation/docker-controller.ts').StructuredSpawn = async (command, all, opts) => {
+  const controlledSpawn: StructuredSpawn = async (command, all, opts) => {
     const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
     if (args[0] === 'container' && args[1] === 'rm') return { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false };
     if (args[0] === 'container' && args[1] === 'start') return { exitCode: null, stdout: '', stderr: '', timedOut: false, cancelled: true };
