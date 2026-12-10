@@ -210,7 +210,8 @@ export async function startAndWaitPinned(host: PinnedDockerHost, id: string, std
   const start = await callPinnedHost(host, ['container', 'start', '--attach', ...(stdin ? ['--interactive'] : []), id], options);
   const waited = spawnSettled(start) ? await callPinnedHost(host, ['container', 'wait', id], PINNED_OP) : null;
   const code = spawnSucceeded(waited) ? waited.stdout.trim() : '';
-  const exitCode = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
+  const parsed = /^[0-9]{1,3}$/u.test(code) ? Number(code) : null;
+  const exitCode = spawnSettled(start) && parsed !== null && parsed <= 255 && start.exitCode === parsed ? parsed : null;
   const cancelled = start?.cancelled === true ? { cancelled: true } : {};
   return { exitCode, stdout: start?.stdout ?? '', stderr: start?.stderr ?? '', timedOut: start?.timedOut === true, ...cancelled, truncated: start?.truncated === true };
 }

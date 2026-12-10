@@ -1,3 +1,4 @@
+import { validateWorkspaceLifecycleHostConfig } from '../foundation/docker-spawn.ts';
 /**
  * Real-tier console profile/catalog admission and shared host-template digest computation
  * (Feature 007 T017, ticket #270).
@@ -9,7 +10,7 @@
  */
 import { createHmac } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { isModelId } from '../contracts/approvals/v01/validation.ts';
 import { realTierCaseDigestOf } from './real-tier-fixture.ts';
 import { pinnedEndpointUrl } from '../foundation/deepseek-transport-request.ts';
@@ -63,7 +64,22 @@ const PINNED_BASE = /^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u;
 const SHA256_OPT = /^(?:sha256:)?([a-f0-9]{64})$/u;
 const SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
-const PROFILE_KEYS = ['profileDigest', 'schema', 'campaignId', 'stateRoot', 'endpoint', 'transport', 'pricing', 'runLimits', 'limits', 'image', 'catalog', 'artifacts', 'approvalPolicy'] as const;
+const PROFILE_KEYS = [
+  'profileDigest',
+  'schema',
+  'campaignId',
+  'stateRoot',
+  'endpoint',
+  'transport',
+  'pricing',
+  'runLimits',
+  'limits',
+  'image',
+  'catalog',
+  'artifacts',
+  'approvalPolicy',
+  'workspaceLifecycle',
+] as const;
 const ENDPOINT_KEYS = ['endpointDigest', 'scheme', 'insecureHttpAcknowledged', 'model'] as const;
 const RUN_LIMIT_KEYS = ['perRunInputTokens', 'perRunOutputTokens'] as const;
 const IMAGE_KEYS = ['label', 'imageId', 'base', 'platform', 'user'] as const;
@@ -183,6 +199,9 @@ function verifyRealTierProfile(value: unknown): VerifiedRealProfile {
   const retainRoot = absPath(artifacts.retainRoot, `${p}.artifacts.retainRoot`);
   const approvalVersion = text(keysOf(rec.approvalPolicy, ['profileVersion'], `${p}.approvalPolicy`).profileVersion, `${p}.approvalPolicy.profileVersion`, 128);
 
+  const lifecycle = rec.workspaceLifecycle === undefined ? undefined : validateWorkspaceLifecycleHostConfig(rec.workspaceLifecycle);
+  if (lifecycle === null || (lifecycle !== undefined && resolve(lifecycle.selectedStore) !== join(absPath(rec.stateRoot, `${p}.stateRoot`), 'store')))
+    deny('INVALID_WORKSPACE_LIFECYCLE', `${p}.workspaceLifecycle`);
   const fields = {
     schema: PROFILE_SCHEMA,
     campaignId: text(rec.campaignId, `${p}.campaignId`, 256),
@@ -196,6 +215,7 @@ function verifyRealTierProfile(value: unknown): VerifiedRealProfile {
     catalog: { path: catalogPath },
     artifacts: { retainRoot, retainRawStreams: false as const },
     approvalPolicy: { profileVersion: approvalVersion },
+    ...(lifecycle === undefined ? {} : { workspaceLifecycle: lifecycle }),
   };
   assertNoSecret(fields, p);
   const profileDigest = digestValue(rec.profileDigest, `${p}.profileDigest`);
