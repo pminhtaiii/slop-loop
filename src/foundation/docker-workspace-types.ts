@@ -115,6 +115,7 @@ const operation = (value: unknown): value is string => typeof value === 'string'
 /** Checks nested entries before any access or effect; checksums alone confer no schema validity. */
 function validLifecycleContent(value: unknown): value is LifecycleJournal {
   if (!isObject(value) || !exactKeys(value, ['volumes', 'containers', 'anchor']) || !isObject(value.volumes) || !isObject(value.containers)) return false;
+  const volumes = value.volumes;
   if (Object.keys(value.volumes).length > 100000 || Object.keys(value.containers).length > 100000) return false;
   for (const [name, entry] of Object.entries(value.volumes)) {
     if (!safeName(name) || !isObject(entry) || !exactKeys(entry, ['role', 'state', 'operationId']) || !operation(entry.operationId)) return false;
@@ -156,7 +157,7 @@ function validLifecycleContent(value: unknown): value is LifecycleJournal {
     anchor.id !== null &&
     anchor.exitCode === null &&
     Object.values(value.containers).filter(entry => isObject(entry) && entry.kind === 'anchor' && entry.state !== 'removed').length === 1 &&
-    ['repo', 'scratch'].every(role => Object.values(value.volumes).filter(entry => isObject(entry) && entry.role === role && entry.state === 'created').length === 1)
+    ['repo', 'scratch'].every(role => Object.values(volumes).filter(entry => isObject(entry) && entry.role === role && entry.state === 'created').length === 1)
   );
 }
 
