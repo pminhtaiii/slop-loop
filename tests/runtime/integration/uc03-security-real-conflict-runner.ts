@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { assembleCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
@@ -103,7 +104,7 @@ export async function collectCurrentConflict(
     taskId = fixture.task.taskId;
     const derived = join(root, 'profile.json');
     writeFileSync(derived, JSON.stringify({ ...raw, catalog: { path: fixture.catalogPath } }), { flag: 'wx', mode: 0o600 });
-    const resolved = resolveRealTierAssembly({ ...dependencies, revision: initial.revision, env: { ...env, UC03_REAL_TIER_PROFILE: derived }, stateRoot: join(root, 'state') });
+    const resolved = assembleCase(resolveRealTierAssembly, { ...dependencies, revision: initial.revision, env: { ...env, UC03_REAL_TIER_PROFILE: derived }, stateRoot: join(root, 'state') });
     if (resolved.status !== 'assembly-ready') return refuse(resolved.reasonCode, resolved.path);
     assembly = resolved;
     witness = { ...witness, derivedProfileDigest: assembly.metadata.profileDigest };

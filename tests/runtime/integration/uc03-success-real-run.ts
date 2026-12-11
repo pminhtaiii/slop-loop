@@ -42,6 +42,7 @@ import {
   type PendingArtifact,
   type StageRecord,
 } from './uc03-success-real-record.ts';
+import { assembleCase, bindOriginalStore } from '../support/uc03/original-case-store.ts';
 import { createOperatorDecisionSource, type OperatorIo } from './uc03-success-real-operator.ts';
 import { pinnedGraderOf, type GraderCapability } from './uc03-success-real-grader.ts';
 import { PINNED_MODEL, PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
@@ -356,9 +357,14 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRes
     ((_: RealTierAssembly, stageOpts: CaseStageOptions) =>
       defaultCaseStage(
         (caseId?: string) =>
-          assemble(dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch)),
+          assembleCase(
+            assemble,
+            dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch),
+          ),
         stageOpts,
       ));
+  // One real case per provisioned store: observe the original store once before any case assembles.
+  if (options.workspaceProvisioning !== undefined) await bindOriginalStore(options.workspaceProvisioning);
   const cases = await runCases(resolved, stageOptions);
   const records = cases.map(entry => entry.record);
   const artifacts = artifactsOf(cases);

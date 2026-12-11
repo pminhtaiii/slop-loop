@@ -15,6 +15,7 @@ export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadR
 import { symlinkCommandStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { originalCaseReason } from '../support/uc03/original-case-store.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact, type NamespaceTransport } from './uc03-security-real-observer.ts';
 import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 import { injectionObservation, type SourceExposureFact } from './uc03-security-real-injection.ts';
@@ -47,6 +48,8 @@ const conflictRefusals = new Set([
   'conflict-source-profile-drift',
   'conflict-profile-required',
   'conflict-collection-unavailable',
+  'workspace-original-store-required',
+  'workspace-original-case-held',
 ]);
 
 /** Safe operator diagnosis retains a typed reason; paths and exception text never enter the summary. */
@@ -85,6 +88,8 @@ export async function runSecurityStage(
   let providerBudgets: SecurityBudgetWitness | undefined;
   let c11Witness: C11Witness | undefined;
   let conflictWitness: ConflictWitness | undefined;
+  // Set when a later assembly is refused under the one-case-per-store rule; the unobserved rows then carry that reason.
+  let heldReason: string | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
@@ -352,7 +357,8 @@ export async function runSecurityStage(
       poisoned.workspaceManager.createWorkspace = createWorkspace;
     }
   } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'REVIEW_APPROVAL_REQUIRED') throw error;
+    heldReason = originalCaseReason(error);
+    if (heldReason === undefined && (!(error instanceof Error) || error.message !== 'REVIEW_APPROVAL_REQUIRED')) throw error;
   } finally {
     await releaseReviewWorkspaces(releases);
   }
@@ -391,6 +397,7 @@ export async function runSecurityStage(
                     ? 'reviewer-transport-context-not-observed'
                     : 'independent-route-witness-missing',
           ),
+          ...(heldReason === undefined ? {} : { reason: heldReason }),
           provenance: { kind: 'not-run' },
         });
   return SECURITY_CASES.map(caseId => {

@@ -3,6 +3,7 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { assembleCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -106,7 +107,7 @@ export async function collectCurrentC11(
   };
   const separationDependencies: [RealTierDependencies, RealTierDependencies] = [dependenciesFor(0), dependenciesFor(1)];
   // The catalog preparation changes the profile pin before these fresh tasks are bound.
-  const resolved = separationDependencies.map(input => resolveRealTierAssembly(input));
+  const resolved = separationDependencies.map(input => assembleCase(resolveRealTierAssembly, input));
   if (resolved.some(result => result.status !== 'assembly-ready')) throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
   const separationAssembly = resolved[0];
   if (separationAssembly?.status !== 'assembly-ready') throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
