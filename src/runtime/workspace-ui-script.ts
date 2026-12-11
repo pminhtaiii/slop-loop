@@ -85,6 +85,15 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     uc04TaskActionResult: null,
     uc04StatusSeq: 0,
     uc04ActionSeq: 0,
+    uc02Seq: 0,
+    uc02SessionId: null,
+    uc02SessionVersion: 1,
+    uc02Repo: null,
+    uc02TaskId: null,
+    uc02TurnId: null,
+    uc02PendingOpId: null,
+    uc02Loading: false,
+    uc02Result: null,
     error: null,
     pollTimer: null
   };
@@ -143,8 +152,10 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     return h;
   }
 
-  async function api(method, path, body) {
-    var opts = { method: method, headers: authHeaders(body !== undefined) };
+  async function api(method, path, body, extraHeaders) {
+    var headers = authHeaders(body !== undefined);
+    if (extraHeaders) Object.assign(headers, extraHeaders);
+    var opts = { method: method, headers: headers };
     if (body !== undefined) opts.body = JSON.stringify(body);
     var res = await fetch(path, opts);
     var data = await res.json().catch(function () {
