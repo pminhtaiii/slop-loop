@@ -189,7 +189,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       }
       if (!fetched.ok) {
         if (fetched.status === 429) rateLimiter.recordRateLimitResponse();
-        const extracted = extractGeminiError(fetched.text, apiKey);
+        const extracted = extractGeminiError(fetched.text);
         emitGeminiDiagnostic(options.onDiagnostic, {
           stage: 'countTokens',
           modelId,
@@ -213,7 +213,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
           modelId,
           httpStatus: fetched.status,
           code: 'invalid-total-tokens',
-          message: sanitizeGeminiMessage(fetched.text, apiKey) || 'Missing positive totalTokens',
+          message: 'Missing or invalid positive totalTokens',
         });
         throw new Error('GEMINI_COUNT_TOKENS_INVALID');
       }
@@ -286,7 +286,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       }
       if (!fetched.ok) {
         if (fetched.status === 429) rateLimiter.recordRateLimitResponse();
-        const extracted = extractGeminiError(fetched.text, apiKey);
+        const extracted = extractGeminiError(fetched.text);
         emitGeminiDiagnostic(options.onDiagnostic, {
           stage: 'generateContent',
           modelId,

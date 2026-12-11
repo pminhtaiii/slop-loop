@@ -62,6 +62,163 @@ test('Gemini invalid decisions expose only validator codes and paths, preserving
   assert.equal(issues.join('\n').includes('private provider payload'), false);
 });
 
+for (const field of ['modelVersion', 'finishReason', 'totalTokenCount'] as const) {
+  test(`Gemini diagnostics never reflect rejected ${field} values`, async () => {
+    const sentinel = 'opaque-private-upstream-value';
+    const diagnostics: GeminiProviderDiagnosticV1[] = [];
+    const provider = createGeminiQuestionProvider({
+      mode: 'controlled',
+      apiKey: 'controlled-diagnostics-key',
+      maxResponseBytes: 65_536,
+      onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+      fetch: async url =>
+        String(url).endsWith(':countTokens')
+          ? Response.json({ totalTokens: 100 })
+          : Response.json({
+              modelVersion: field === 'modelVersion' ? sentinel : DEFAULT_GEMINI_MODEL_ID,
+              usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: field === 'totalTokenCount' ? sentinel : 120 },
+              candidates: [
+                {
+                  finishReason: field === 'finishReason' ? sentinel : 'STOP',
+                  content: { parts: [{ text: JSON.stringify({ kind: 'insufficient', explanation: 'The inspected material does not establish that fact.' }) }] },
+                },
+              ],
+            }),
+    });
+    assert.ok(provider.ok);
+    const budget = createQuestionBudgetLedger(largeProfile, { pricing: provider.value.pricing });
+    assert.ok(budget.ok);
+    const model = createQuestionModelPort({
+      identity,
+      profile: largeProfile,
+      budget: budget.value,
+      providerId: GEMINI_PROVIDER_ID,
+      modelId: DEFAULT_GEMINI_MODEL_ID,
+      counter: provider.value.counter,
+      transport: provider.value.transport,
+    });
+    assert.ok(model.ok);
+    assert.equal((await model.value.decide({ question: 'Explain the selected dispatch flow.' }, new AbortController().signal)).status, 'stopped');
+    assert.equal(JSON.stringify(diagnostics).includes(sentinel), false, 'rejected provider fields must not enter diagnostics');
+    assert.equal(diagnostics.length, 1);
+  });
+}
+
+test('malformed decision diagnostics distinguish structural errors without exposing unknown fields', () => {
+  const cases = [
+    { proposal: { kind: 'clarify', question: 'Which channel?', explanation: 'The channel is unspecified.' }, expected: /missing=unresolvedReferents/ },
+    { proposal: { kind: 'insufficient', explanation: 'No authoritative deployment evidence.', 'private-field-name': 'private-field-value' }, expected: /extra=1/ },
+    { proposal: { decision: { kind: 'insufficient', explanation: 'Wrong envelope.' } }, expected: /kind=missing/ },
+  ];
+  for (const { proposal, expected } of cases) {
+    const messages: string[] = [];
+    const result = parseGeminiResponse(
+      {
+        modelVersion: DEFAULT_GEMINI_MODEL_ID,
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 30 },
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(proposal) }] } }],
+      },
+      DEFAULT_GEMINI_MODEL_ID,
+      undefined,
+      (_code, message) => messages.push(message),
+    );
+    assert.equal(result.decision, null);
+    assert.match(messages.join(' '), expected);
+    assert.equal(messages.join(' ').includes('private-field-'), false);
+    assert.deepEqual(result.usage, { status: 'complete', inputTokens: 10, outputTokens: 20 });
+  }
+});
+
+for (const stage of ['countTokens', 'generateContent'] as const) {
+  test('Gemini HTTP diagnostics retain only allowlisted metadata at ' + stage, async () => {
+    const sentinel = 'opaque-private-notification-payload';
+    const bodies = [
+      { body: JSON.stringify({ error: { status: sentinel, code: sentinel, message: sentinel } }), expectedStatus: undefined },
+      { body: JSON.stringify({ error: { status: 'UNAVAILABLE', code: 503, message: sentinel } }), expectedStatus: 'UNAVAILABLE' },
+      { body: JSON.stringify({ error: { code: sentinel, message: sentinel } }), expectedStatus: undefined },
+      { body: sentinel, expectedStatus: undefined },
+      { body: '{"error":' + sentinel, expectedStatus: undefined },
+    ];
+    for (const { body, expectedStatus } of bodies) {
+      const diagnostics: GeminiProviderDiagnosticV1[] = [];
+      let generations = 0;
+      let counts = 0;
+      const provider = createGeminiQuestionProvider({
+        mode: 'controlled',
+        apiKey: 'controlled-http-key',
+        maxResponseBytes: 65_536,
+        onDiagnostic: value => diagnostics.push(value),
+        fetch: async url => {
+          if (String(url).endsWith(':countTokens')) {
+            counts++;
+            if (stage !== 'countTokens') return Response.json({ totalTokens: 100 });
+          } else generations++;
+          return new Response(body, { status: 503 });
+        },
+      });
+      assert.ok(provider.ok);
+      const budget = createQuestionBudgetLedger(largeProfile, { pricing: provider.value.pricing });
+      assert.ok(budget.ok);
+      const model = createQuestionModelPort({
+        identity,
+        profile: largeProfile,
+        budget: budget.value,
+        providerId: GEMINI_PROVIDER_ID,
+        modelId: DEFAULT_GEMINI_MODEL_ID,
+        counter: provider.value.counter,
+        transport: provider.value.transport,
+      });
+      assert.ok(model.ok);
+      const result = await model.value.decide({ question: 'Explain notification dispatch.' }, new AbortController().signal);
+      assert.equal(result.status, 'stopped');
+      assert.equal(counts, 1);
+      assert.equal(generations, stage === 'countTokens' ? 0 : 1);
+      assert.equal(diagnostics.length, 1);
+      assert.equal(diagnostics[0]?.httpStatus, 503);
+      assert.equal(diagnostics[0]?.apiStatus, expectedStatus);
+      assert.equal(diagnostics[0]?.code, expectedStatus ?? 'http-error');
+      assert.equal(JSON.stringify(diagnostics).includes(sentinel), false, 'no upstream payload may leave through diagnostics');
+      if (stage === 'generateContent') assert.equal(budget.value.snapshot().status, 'blocked', 'failed generation retains uncertain accounting');
+    }
+  });
+}
+
+test('Gemini invalid count responses never expose rejected token values or payloads', async () => {
+  const sentinel = 'opaque-private-count-payload';
+  const diagnostics: GeminiProviderDiagnosticV1[] = [];
+  let generations = 0;
+  const provider = createGeminiQuestionProvider({
+    mode: 'controlled',
+    apiKey: 'controlled-count-key',
+    maxResponseBytes: 65_536,
+    onDiagnostic: value => diagnostics.push(value),
+    fetch: async url => {
+      if (!String(url).endsWith(':countTokens')) generations++;
+      return Response.json({ totalTokens: sentinel, details: sentinel });
+    },
+  });
+  assert.ok(provider.ok);
+  const budget = createQuestionBudgetLedger(largeProfile, { pricing: provider.value.pricing });
+  assert.ok(budget.ok);
+  const model = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: budget.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: provider.value.counter,
+    transport: provider.value.transport,
+  });
+  assert.ok(model.ok);
+  const result = await model.value.decide({ question: 'Explain notification dispatch.' }, new AbortController().signal);
+  assert.equal(result.status, 'stopped');
+  assert.equal(generations, 0);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0]?.code, 'invalid-total-tokens');
+  assert.equal(JSON.stringify(diagnostics).includes(sentinel), false);
+  assert.equal(budget.value.snapshot().consumed.modelCalls, 0);
+});
+
 test('Gemini provider enforces 1x :countTokens inside ledger, zero transport retries, thoughtsTokenCount, and pacing outside maxElapsedMsTask', async () => {
   const urls: string[] = [];
   const headersSeen: Record<string, string>[] = [];

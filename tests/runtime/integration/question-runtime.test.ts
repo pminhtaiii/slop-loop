@@ -1225,6 +1225,121 @@ test('follow-up retrieval rediscovers the task referent after rebind clears sour
   }
 });
 
+test('fresh directory results survive context pressure and permit supplemental source investigation', async () => {
+  const f = fixture(
+    [
+      () => ({ kind: 'list', path: '.' }),
+      context => {
+        const page = context.observations.items.map(item => JSON.parse(item) as { kind: string; entries?: { path: string }[] }).find(item => item.kind === 'list');
+        if (!page) return { kind: 'insufficient', explanation: 'The directory result was not supplied.' };
+        assert.ok(page.entries?.some(entry => entry.path === 'delivery.py'));
+        return { kind: 'read', path: 'delivery.py', startLine: 1, endLine: 2 };
+      },
+      context => {
+        const source = context.evidence.spans.find(span => span.path === 'delivery.py');
+        assert.ok(source);
+        return {
+          kind: 'answer',
+          claims: [{ claimId: 'delivery', kind: 'observation', text: 'Delivery returns the supplied message.', evidence: [{ evidenceId: source.evidenceId, range: source.range }] }],
+          limitations: [],
+        };
+      },
+    ],
+    new Map([
+      ['entry.py', 'def start():\n    return "entry"'],
+      ['delivery.py', 'def deliver(message):\n    return message'],
+    ]),
+    undefined,
+    { maxInputTokensPerCall: 230 },
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as VisibleContext;
+          return 100 + payload.evidence.spans.length * 90 + payload.observations.items.length * 60;
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery flow.', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.turnUsage?.calls, 3);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.path, 'delivery.py');
+});
+
+test('model source presentation labels absolute lines without changing issued source bytes', async () => {
+  const lines = [...Array.from({ length: 70 }, () => '# prelude'), 'def deliver(message):', '', '    return message'];
+  const f = fixture([context => answer(context, ['delivery.py'])], new Map([['delivery.py', lines.join('\n')]]), [{ path: 'delivery.py', startLine: 71, endLine: 73, symbol: 'deliver' }]);
+  const graph = createQuestionInvestigation(f.options);
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery definition.', control());
+  assert.equal(run.result.kind, 'answered');
+  const request = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: { line: number; text: string }[] }[] } };
+  const span = request.evidence.spans[0];
+  assert.equal(span?.excerpt, lines.slice(70).join('\n'));
+  assert.deepEqual(span?.sourceLines, [
+    { line: 71, text: 'def deliver(message):' },
+    { line: 72, text: '' },
+    { line: 73, text: '    return message' },
+  ]);
+});
+
+for (const kind of ['list', 'search'] as const) {
+  test('unfitting fresh ' + kind + ' results stop before another provider dispatch', async () => {
+    const f = fixture([() => (kind === 'list' ? { kind, path: '.' } : { kind, query: 'return' })], undefined, undefined, { maxInputTokensPerCall: 150 });
+    const graph = createQuestionInvestigation({
+      ...f.options,
+      model: {
+        ...f.options.model,
+        counter: {
+          kind: 'controlled',
+          countRequest: serialized => {
+            const payload = JSON.parse(serialized) as VisibleContext;
+            return 100 + payload.evidence.spans.length * 20 + payload.observations.items.length * 100;
+          },
+        },
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run('Inspect the available source.', control());
+    assert.equal(run.result.kind, 'blocked');
+    if (run.result.kind === 'blocked') assert.equal(run.result.reasonCode, 'context-limit');
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.budget.snapshot().consumed.modelCalls, 1);
+    assert.equal(f.budget.snapshot().reserved.modelCalls, 0);
+  });
+}
+
+test('unfitting optional line labels retain raw source and valid citation authority', async () => {
+  const f = fixture([context => answer(context, ['entry.py'])], undefined, undefined, { maxInputTokensPerCall: 150 });
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as { evidence: { spans: { sourceLines?: unknown }[] } };
+          return 100 + payload.evidence.spans.length * 20 + (payload.evidence.spans.some(span => span.sourceLines !== undefined) ? 100 : 0);
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the entry point.', control());
+  assert.equal(run.result.kind, 'answered');
+  const payload = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: unknown }[] } };
+  assert.equal(payload.evidence.spans[0]?.excerpt, f.texts.get('entry.py'));
+  assert.equal(payload.evidence.spans[0]?.sourceLines, undefined);
+  assert.equal(f.requests[0]?.inputTokens, 120);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.originalByteDigest, digest(f.texts.get('entry.py') ?? ''));
+});
+
 test('investigation delivers guarded ranked evidence with final citations through the actual graph', async () => {
   const f = fixture([context => answer(context, ['entry.py'])]);
   const graph = createQuestionInvestigation(f.options);

@@ -39,6 +39,7 @@ export type { QuestionInvestigation, QuestionInvestigationCreation, QuestionInve
 const InvestigationState = Annotation.Root({
   evidence: Annotation<readonly AdmittedSpanV1[]>(),
   observations: Annotation<readonly string[]>(),
+  requiredObservation: Annotation<string | null>(),
   decision: Annotation<QuestionModelDecisionV1 | null>(),
   visibleEvidenceIds: Annotation<readonly string[]>(),
   usage: Annotation<QuestionUsageV1>(),
@@ -214,6 +215,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
                 conversation: continuation.context?.conversation ?? [],
                 evidence: state.evidence,
                 observations: state.observations,
+                ...(state.requiredObservation === null ? {} : { requiredObservation: state.requiredObservation }),
               },
               bounded.signal,
               bounded.deadlineEpochMs,
@@ -263,7 +265,12 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           return hint ? [hint] : [];
         });
         const previous = state.observations.filter(item => (JSON.parse(item) as { kind: string }).kind !== 'definition-continuation');
-        return { evidence, observations: Object.freeze([...previous, ...(result.observation === undefined ? [] : [result.observation]), ...hints]), decision: null };
+        return {
+          evidence,
+          observations: Object.freeze([...previous, ...(result.observation === undefined ? [] : [result.observation]), ...hints]),
+          requiredObservation: state.decision.kind === 'list' || state.decision.kind === 'search' ? (result.observation ?? null) : null,
+          decision: null,
+        };
       })
       .addNode('Deliver', async (state: State) => {
         const before = stop();
@@ -308,7 +315,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       .compile();
     try {
       const final = await app.invoke(
-        { evidence: [], observations: [], decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
+        { evidence: [], observations: [], requiredObservation: null, decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
         { recursionLimit: Math.min(100000, config.profile.runtime.maxModelCalls * 4 + 8) },
       );
       const result = final.result ?? closedResult(questionStop('invalid-decision'), final.usage);

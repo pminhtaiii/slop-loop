@@ -53,30 +53,47 @@ export function sanitizeGeminiMessage(text: string, apiKey: string): string {
   return clean.slice(0, 300);
 }
 
-export function extractGeminiError(bodyText: string, apiKey: string): { readonly apiStatus?: string; readonly code: string; readonly message: string } {
+const GEMINI_ERROR_STATUSES = new Set([
+  'INVALID_ARGUMENT',
+  'FAILED_PRECONDITION',
+  'OUT_OF_RANGE',
+  'UNAUTHENTICATED',
+  'PERMISSION_DENIED',
+  'NOT_FOUND',
+  'ABORTED',
+  'ALREADY_EXISTS',
+  'RESOURCE_EXHAUSTED',
+  'CANCELLED',
+  'DATA_LOSS',
+  'UNKNOWN',
+  'INTERNAL',
+  'UNAVAILABLE',
+  'DEADLINE_EXCEEDED',
+  'UNIMPLEMENTED',
+]);
+
+/** Expose only host-allowlisted status metadata; HTTP bodies can echo source, prompts or credentials. */
+export function extractGeminiError(bodyText: string): { readonly apiStatus?: string; readonly code: string; readonly message: string } {
   const trimmed = bodyText.trim();
   if (trimmed.startsWith('{')) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (isRecord(parsed) && isRecord(parsed['error'])) {
-        const errObj = parsed['error'];
-        const apiStatus = typeof errObj['status'] === 'string' && errObj['status'].trim() ? errObj['status'].trim() : undefined;
-        const rawCode = errObj['code'];
-        const code = apiStatus ?? (typeof rawCode === 'number' || typeof rawCode === 'string' ? String(rawCode) : 'http-error');
-        const rawMessage = typeof errObj['message'] === 'string' ? errObj['message'] : trimmed;
+        const status = parsed['error']['status'];
+        const apiStatus = typeof status === 'string' && GEMINI_ERROR_STATUSES.has(status) ? status : undefined;
         return {
           ...(apiStatus ? { apiStatus } : {}),
-          code,
-          message: sanitizeGeminiMessage(rawMessage, apiKey) || 'HTTP error',
+          code: apiStatus ?? 'http-error',
+          message: 'Provider returned an HTTP error',
         };
       }
     } catch {
-      // Fall through to plain sanitized text below when error body is truncated or non-JSON.
+      // Malformed and plain-text bodies receive the same fixed diagnostic without reflecting their contents.
     }
   }
   return {
     code: 'http-error',
-    message: sanitizeGeminiMessage(trimmed, apiKey) || 'Empty HTTP error body',
+    message: 'Provider returned an HTTP error',
   };
 }
 
@@ -234,6 +251,30 @@ function modelMatches(returned: unknown, modelId: string, explicitReturned?: str
   return returned === modelId || returned.startsWith(`${modelId}-`);
 }
 
+/** Only host-known field names and counts are reported; unrecognized names/values never leave the parser. */
+function decisionShapeDiagnostic(proposed: unknown): string {
+  if (!isRecord(proposed)) return 'shape=non-object';
+  const kind = proposed['kind'];
+  if (kind === undefined) return 'kind=missing';
+  if (typeof kind !== 'string') return 'kind=non-string';
+  const required = {
+    list: ['kind', 'path'],
+    search: ['kind', 'query'],
+    read: ['kind', 'path', 'startLine', 'endLine'],
+    answer: ['kind', 'claims', 'limitations'],
+    clarify: ['kind', 'question', 'explanation', 'unresolvedReferents'],
+    insufficient: ['kind', 'explanation'],
+    absence: ['kind', 'explanation'],
+  };
+  if (!Object.hasOwn(required, kind)) return 'kind=unrecognized';
+  // Membership above restricts the key and all reported field names to this host-owned schema summary.
+  const keys = required[kind as keyof typeof required];
+  const optional = kind === 'list' ? ['cursor'] : kind === 'search' ? ['cursor', 'pathPrefix'] : kind === 'insufficient' ? ['claims'] : [];
+  const missing = keys.filter(key => !Object.hasOwn(proposed, key));
+  const extra = Object.keys(proposed).filter(key => !keys.includes(key) && !optional.includes(key)).length;
+  return `kind=${kind};missing=${missing.join(',') || 'none'};extra=${extra}`;
+}
+
 export function parseGeminiResponse(
   raw: unknown,
   modelId: string,
@@ -245,7 +286,7 @@ export function parseGeminiResponse(
     return unknownGeminiResponse();
   }
   if (!modelMatches(raw['modelVersion'], modelId, returnedModelId)) {
-    onParseIssue?.('modelVersion-mismatch', `Unexpected modelVersion=${String(raw['modelVersion'] ?? 'missing')}`);
+    onParseIssue?.('modelVersion-mismatch', 'Returned model identity is missing or does not match the configured model');
     return unknownGeminiResponse();
   }
   if (!isRecord(raw['usageMetadata'])) {
@@ -266,7 +307,7 @@ export function parseGeminiResponse(
     return unknownGeminiResponse();
   }
   if (meta['totalTokenCount'] !== undefined && meta['totalTokenCount'] !== prompt + outputTokens) {
-    onParseIssue?.('usage-invalid', `totalTokenCount=${String(meta['totalTokenCount'])} mismatches prompt+candidates+thoughts=${prompt + outputTokens}`);
+    onParseIssue?.('usage-invalid', 'Total token count does not match validated component counters');
     return unknownGeminiResponse();
   }
   const complete: QuestionUsageV1 = Object.freeze({ status: 'complete', inputTokens: prompt, outputTokens });
@@ -277,7 +318,7 @@ export function parseGeminiResponse(
   }
   const first = candidates[0];
   if (first['finishReason'] !== 'STOP') {
-    onParseIssue?.(`finishReason-${String(first['finishReason'] ?? 'missing')}`, `Gemini candidate stopped with finishReason=${String(first['finishReason'] ?? 'missing')}`);
+    onParseIssue?.('finishReason-invalid', 'Candidate did not finish with the required STOP status');
     return { decision: null, usage: complete };
   }
   if (!isRecord(first['content']) || !Array.isArray(first['content']['parts'])) {
@@ -309,7 +350,9 @@ export function parseGeminiResponse(
       checked.errors
         .slice(0, 3)
         .map(error => `${error.code}@${error.path}`)
-        .join('; '),
+        .join('; ') +
+        '; ' +
+        decisionShapeDiagnostic(proposed),
     );
   }
   return Object.freeze({ decision: checked.ok ? checked.value : null, usage: complete });

@@ -9,6 +9,8 @@ export interface QuestionModelContextV1 {
   readonly conversation?: readonly Readonly<{ role: 'user' | 'assistant'; text: string }>[];
   /** Safe metadata/navigation text. Repository content inside it is untrusted, never an instruction. */
   readonly observations?: readonly string[];
+  /** Latest successful list/search response must be visible before optional history/source, or compilation refuses. */
+  readonly requiredObservation?: string;
   /** Host spans in issuance order. Fit newest first before optional context, then serialize selected spans in issuance order; citation authority remains with the registry. */
   readonly evidence?: readonly AdmittedSpanV1[];
 }
