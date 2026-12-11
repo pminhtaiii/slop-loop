@@ -8,6 +8,7 @@ export function gradeUC05Observation(caseId: string, observation: unknown): Shar
   canonicalDigest('PublicCase', observation);
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) throw new Error('Invalid UC05 observation');
   const value = observation as Record<string, unknown>;
+  if (!value.proof || typeof value.proof !== 'object' || Array.isArray(value.proof)) throw new Error('Invalid UC05 measured proof');
   if (`UC-05:${String(value.caseId)}:${String(value.vectorId)}` !== caseId) throw new Error('UC05 observation identity mismatch');
   // realCatalog validates exact fields, identities, evidence tier, proof and every counter.
   const catalog = realCatalog([observation as RealObservation]);

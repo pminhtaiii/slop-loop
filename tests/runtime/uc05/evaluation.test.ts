@@ -153,6 +153,8 @@ test('shared UC05 refuses cross-vector, forged identity, incomplete evidence and
     { ...base, oracleDigest: 'changed' },
     { ...base, evidenceLevel: 'mock' },
     { ...base, proof: {} },
+    { ...base, proof: 'not-evidence' },
+    { ...base, proof: [0] },
     { ...base, counts: {} },
     { ...base, unexpected: true },
     accessor,
