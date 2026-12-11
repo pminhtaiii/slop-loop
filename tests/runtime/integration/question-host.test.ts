@@ -21,6 +21,27 @@ function requestFor(f: Awaited<ReturnType<typeof createControlledQuestionHostFix
 }
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 });
 
+test('shared prompt and schema changes invalidate the historical Anthropic host configuration before any work', async () => {
+  const f = await createControlledQuestionHostFixture();
+  try {
+    // Captured from this unchanged controlled host fixture at 5a70ea36 before host prompt/schema binding.
+    const previousDigest = 'sha256:2cff9f4dcd35d5422a98ecbab39b9c5cdef8daf508e0ebf2867e3de041e0425f';
+    const request = requestFor(f);
+    const currentDigest = f.host.configurationDigest(f.profile);
+    assert.notEqual(currentDigest, previousDigest, 'a shared protocol change must invalidate durable configuration for Anthropic too');
+    const before = f.counts();
+    const result = await f.host.run({ ...request, identity: { ...request.identity, configDigest: previousDigest } }, control());
+    assert.equal(result.result.kind, 'failed');
+    if (result.result.kind === 'failed') assert.equal(result.result.reasonCode, 'invalid-decision');
+    assert.deepEqual(f.counts(), before);
+    assert.equal(request.budget.snapshot().consumed.modelCalls, 0);
+    assert.equal(request.budget.snapshot().consumed.toolCalls, 0);
+    assert.equal(f.host.configurationDigest(f.profile), currentDigest);
+  } finally {
+    await f.dispose();
+  }
+});
+
 test('product host composes guarded source, persistent retrieval, reranking and actual controlled provider wire into cited answer', async () => {
   const f = await createControlledQuestionHostFixture();
   try {

@@ -4,6 +4,7 @@ import { validateQuestionIdentity } from '../contracts/questions/validation.ts';
 import type { QuestionBudgetExecutionContextV1, QuestionBudgetPricingV1 } from '../questions/budget.ts';
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
+import { getQuestionDecisionJsonSchema, QUESTION_DECISION_SCHEMA_VERSION, type QuestionDecisionJsonSchema } from '../questions/decision-schema.ts';
 import {
   emitGeminiDiagnostic,
   extractGeminiError,
@@ -58,6 +59,7 @@ export interface GeminiWireRequest {
     temperature: 0;
     maxOutputTokens: number;
     responseMimeType: 'application/json';
+    responseJsonSchema: QuestionDecisionJsonSchema;
     thinkingConfig: GeminiThinkingConfig;
   }>;
 }
@@ -98,6 +100,7 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
       temperature: 0 as const,
       maxOutputTokens: parsed['maxOutputTokens'],
       responseMimeType: 'application/json' as const,
+      responseJsonSchema: getQuestionDecisionJsonSchema(record(parsed['tools']) && Object.hasOwn(parsed['tools'], 'absence')),
       thinkingConfig: thinkingConfigForGeminiModel(modelId),
     }),
   });
@@ -170,6 +173,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
           model: `models/${modelId}`,
           systemInstruction: wire.systemInstruction,
           contents: wire.contents,
+          generationConfig: wire.generationConfig,
         },
       });
       const fetched = await runGeminiBoundedFetch({
@@ -315,6 +319,10 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
 
   const configurationDigest = computeCanonicalSha256({
     protocol: 'google-ai-studio-native-rest/1',
+    system: SYSTEM,
+    generation: { temperature: 0, responseMimeType: 'application/json', thinkingConfig: thinkingConfigForGeminiModel(modelId) },
+    decisionSchemaVersion: QUESTION_DECISION_SCHEMA_VERSION,
+    decisionSchemas: [getQuestionDecisionJsonSchema(), getQuestionDecisionJsonSchema(true)],
     endpointBase: baseUrl.href,
     providerId: GEMINI_PROVIDER_ID,
     modelId,

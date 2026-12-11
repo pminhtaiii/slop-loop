@@ -248,7 +248,7 @@ test('Gemini provider enforces 1x :countTokens inside ledger, zero transport ret
       if (String(url).endsWith(':countTokens')) {
         const parsed = JSON.parse(String(init?.body)) as { generateContentRequest: Record<string, unknown> };
         assert.equal(parsed.generateContentRequest['model'], `models/${DEFAULT_GEMINI_MODEL_ID}`);
-        assert.equal('generationConfig' in parsed.generateContentRequest, false);
+        assert.equal('generationConfig' in parsed.generateContentRequest, true, 'authoritative counting must include native output schema/configuration');
         assert.equal('systemInstruction' in parsed.generateContentRequest, true);
         assert.equal('contents' in parsed.generateContentRequest, true);
         return Response.json({ totalTokens: 420 });

@@ -16,7 +16,7 @@ import { createQuestionIndex } from '../questions/index.ts';
 import { createQuestionInvestigation } from '../questions/graph.ts';
 import { budgetStop, questionStop, repositoryStop } from '../questions/graph-investigation.ts';
 import { composeQuestionModelText, prepareQuestionContinuation } from '../questions/graph-continuation.ts';
-import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
+import { computeQuestionModelPromptDigest, QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
 import { safeSessionText } from '../questions/session-projection.ts';
 import { trackRepositoryWork } from '../questions/retrieval-control.ts';
 import { waitForIndexControl } from '../questions/index-client.ts';
@@ -155,6 +155,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       providerId: model.providerId,
       modelId: model.modelId,
       providerConfigDigest: provider.configurationDigest,
+      promptDigest: computeQuestionModelPromptDigest(checked.value),
       pricing,
       counter: {
         kind: provider.counter.kind,
