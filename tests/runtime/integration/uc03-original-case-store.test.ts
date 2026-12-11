@@ -1,6 +1,6 @@
 /** Controlled checks of the sequential-cases-on-one-provisioned-store rule in the UC-03 campaign runners. Zero real Docker effects. */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -163,6 +163,8 @@ test('sequential cases with distinct identities on one store each keep their own
   await withCapability(async (capability, store) => {
     const { counts, dependencies } = effects();
     const root = mkdtempSync(join(tmpdir(), 'uc03-sequential-store-'));
+    const tempRepos = () => new Set(readdirSync(tmpdir()).filter(name => name.startsWith('repo-')));
+    const tempBefore = tempRepos();
     try {
       const catalog = await prepareSecurityFixtures(join(root, 'fixtures'), '0123456789abcdef0123456789abcdef');
       const base = { ...dependencies(capability), env: scan.envOf({ catalog: { path: catalog } }) };
@@ -171,9 +173,12 @@ test('sequential cases with distinct identities on one store each keep their own
       const withHost = { ...base, ...controlledDockerDependencies(spawn) };
       await bindOriginalStore(capability);
       const digest = computeCanonicalSha256('sequential-store');
+      mkdirSync(join(root, 'copies'));
       const bind = async (assembly: RealTierAssembly, caseId: string) =>
         bindRealTierTask(assembly, {
           caseId,
+          workingCopyRoot: join(root, 'copies'),
+          retainedRoot: join(root, 'retained'),
           ids: kind => `sequential-${kind}-${caseId}`,
           pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, assembly.revision])) },
           identity: { profileId: 'sequential-store', profileDigest: assembly.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
@@ -226,6 +231,13 @@ test('sequential cases with distinct identities on one store each keep their own
         firstDigest,
       );
       releaseCase(reused.assembly);
+      // The working copies and retained evidence of every case live under the test-owned root, which the finally removes.
+      assert.ok(readdirSync(join(root, 'copies')).filter(name => name.startsWith('repo-')).length >= 2);
+      assert.deepEqual(
+        [...tempRepos()].filter(name => !tempBefore.has(name)),
+        [],
+        'no copy was left in the system temp directory',
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

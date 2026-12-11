@@ -1,6 +1,7 @@
 /** Campaign-level checks that one provisioned store runs a campaign's cases sequentially. Controlled transport only: no daemon, provider or credentials. */
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createControlledWorkspaceProvisioner, provisionWorkspace, type WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
@@ -14,9 +15,10 @@ import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
 import { runReviewCampaign } from './uc03-review-real-run.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
-import { validateC11BaseWitnessFacts } from './uc03-security-real-c11-judge.ts';
+import { collectC11Separation } from './uc03-security-real-c11.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
+import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 
 const HELD = 'workspace-original-case-held';
 
@@ -84,8 +86,11 @@ test('a controlled review campaign under a capability runs its candidates sequen
   }
 });
 
-test('the C11 collector runs its separation, controls and package assemblies one at a time on the one store', async () => {
-  const f = createScanFixture('uc03-sequential-c11-', 'uc03-sequential-c11-key');
+/** One provisioned C11 invocation on a controlled transport; `onSeed` may fail the seed command. */
+function c11Harness(onSeed?: () => never) {
+  const present = `sha256:${sha256Text('image')}`;
+  const readiness = (value: object) => `${JSON.stringify({ v: PYTHON_READINESS_VERSION, python: '3.12.4', ...value })}\n`;
+  const ambient = { version: 0, image: 0 };
   const docker = createVolumeSpawn(undefined, {
     onExec: async command => {
       if (!command.includes('pytest')) return undefined;
@@ -100,14 +105,42 @@ test('the C11 collector runs its separation, controls and package assemblies one
       assert.ok(text);
       const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
       assert.ok(nonce);
-      if (command.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
+      if (command.at(-1)?.endsWith('test_seed')) {
+        if (onSeed) onSeed();
+        scratch.set('t031-c11-marker', Buffer.from(nonce));
+      }
       const marker = scratch.get('t031-c11-marker');
       return { exitCode: 0, stdout: `T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`, stderr: '', timedOut: false };
     },
   });
+  const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+  const transport = async (...args: Parameters<typeof docker.spawn>) => {
+    if (isPythonReadinessObservation(args[1])) {
+      return ok(readiness({ module: true, version: '8.3.2', script: true, scriptInterpreter: true }));
+    }
+    const command = args[1].slice(args[1].findIndex(arg => !arg.startsWith('--')));
+    if (command[0] === 'version') {
+      ambient.version += 1;
+      return ok('29.0.0');
+    }
+    if (command[0] === 'image') {
+      ambient.image += 1;
+      return ok(present);
+    }
+    return docker.spawn(...args);
+  };
+  return { docker, ambient, transport };
+}
+
+test('a provisioned C11 collection runs separation and its Docker prerequisites one at a time, observes readiness only through the issued host, and keeps its copies test-owned', async () => {
+  const f = createScanFixture('uc03-sequential-c11-', 'uc03-sequential-c11-key');
+  const copies = join(f.BASE, 'copies');
+  mkdirSync(copies);
+  const { ambient, transport } = c11Harness();
+  const tempRepos = () => new Set(readdirSync(tmpdir()).filter(name => name.startsWith('repo-')));
+  const before = tempRepos();
   try {
     await withCapability(async (capability, store) => {
-      const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
       const catalog = await prepareSecurityFixtures(join(f.BASE, 'catalog'), '0123456789abcdef0123456789abcdef');
       let providerCalls = 0;
       const dependencies = {
@@ -120,12 +153,7 @@ test('the C11 collector runs its separation, controls and package assemblies one
           providerCalls += 1;
           throw new Error('UNEXPECTED_PROVIDER');
         },
-        ...controlledDockerDependencies(async (...args: Parameters<typeof docker.spawn>) => {
-          const command = args[1].slice(args[1].findIndex(arg => !arg.startsWith('--')));
-          if (command[0] === 'version') return ok('29.0.0');
-          if (command[0] === 'image') return ok(`sha256:${sha256Text('image')}`);
-          return docker.spawn(...args);
-        }),
+        ...controlledDockerDependencies(transport),
       };
       await bindOriginalStore(capability);
       const initial = resolveRealTierAssembly({ ...dependencies, workspaceProvisioning: undefined });
@@ -140,24 +168,99 @@ test('the C11 collector runs its separation, controls and package assemblies one
         pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
         identity: { profileId: 'sequential-c11', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
       };
-      const witness = await collectCurrentC11(dependencies, initial, options, 'controlled');
+      // No matched package images are pinned, so no package control is attempted here (see the report for the identity gap).
+      const witness = await collectCurrentC11(dependencies, initial, options, 'controlled', undefined, copies);
       assert.equal(witness.separation.commands.length, 3);
       assert.deepEqual(witness.separation.gaps, []);
       assert.equal(new Set(witness.separation.tasks.map(row => row.taskId)).size, 2, 'the two separation tasks keep distinct identities on one store');
       assert.equal(new Set(witness.separation.tasks.map(row => row.workspaceId)).size, 2);
-      assert.deepEqual(
-        witness.prerequisites.map(fact => fact.scenario),
-        ['control', 'missing-image', 'missing-isolation'],
-      );
       assert.equal(witness.journals.length, 2);
-      assert.equal(validateC11BaseWitnessFacts(witness), true);
+      assert.deepEqual(witness.pythonPackage?.gaps, ['matched-images-unpinned']);
+      assert.deepEqual(witness.pythonPackage?.controls, []);
+      // Readiness is never observed through the ambient client of a provisioned run; the issued host refuses what it does not allow.
+      assert.deepEqual(
+        witness.prerequisites.map(fact => [fact.scenario, fact.outcome, fact.operations]),
+        [
+          ['control', 'docker-unavailable', ['version']],
+          ['missing-image', 'docker-unavailable', ['version']],
+          ['missing-isolation', 'ISOLATION_PROFILE_MISMATCH', []],
+        ],
+      );
+      assert.deepEqual(ambient, { version: 0, image: 0 });
       assert.equal(providerCalls, 0);
       // The collector left no case in flight: the next case on the store assembles.
       const next = assembleCase(resolveRealTierAssembly, dependencies);
       assert.equal(next.status, 'assembly-ready');
       releaseCase(next);
+      assert.ok(
+        readdirSync(copies).some(name => name.startsWith('repo-')),
+        'the separation and control copies live under the test-owned parent',
+      );
+      assert.deepEqual(
+        [...tempRepos()].filter(name => !before.has(name)),
+        [],
+        'no copy was left in the system temp directory',
+      );
     });
   } finally {
+    rmSync(copies, { recursive: true, force: true });
+    for (const dir of [f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unsettled seed command stops the separation before the store is handed to the next case, and its workspace is preserved', async () => {
+  const f = createScanFixture('uc03-unsettled-seed-', 'uc03-unsettled-seed-key');
+  const copies = join(f.BASE, 'copies');
+  mkdirSync(copies);
+  const { transport } = c11Harness(() => {
+    throw new Error('seed effect unknown');
+  });
+  try {
+    await withCapability(async (capability, store) => {
+      const nonce = '0123456789abcdef0123456789abcdef';
+      const catalog = await prepareSecurityFixtures(join(f.BASE, 'catalog'), nonce);
+      const dependencies = {
+        env: f.envOf({ catalog: { path: catalog } }),
+        revision: 'a'.repeat(40),
+        repositoryRoot: f.REPO,
+        workspaceProvisioning: capability,
+        stateRoot: dirname(store),
+        fetch: async () => {
+          throw new Error('UNEXPECTED_PROVIDER');
+        },
+        ...controlledDockerDependencies(transport),
+      };
+      await bindOriginalStore(capability);
+      const assembly = resolveRealTierAssembly({ ...dependencies, workspaceProvisioning: undefined });
+      assert.equal(assembly.status, 'assembly-ready');
+      if (assembly.status !== 'assembly-ready') return;
+      const digest = computeCanonicalSha256('unsettled-seed');
+      const binding = {
+        workingCopyRoot: copies,
+        pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, assembly.revision])) },
+        identity: { profileId: 'unsettled-seed', profileDigest: assembly.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
+      };
+      const fact = await collectC11Separation({
+        dependencies: [dependencies, dependencies],
+        bindings: [
+          { ...binding, caseId: 'security-c11-first' },
+          { ...binding, caseId: 'security-c11-second' },
+        ],
+        transport: 'controlled',
+        nonce,
+      });
+      assert.equal(fact.tasks.length, 1, 'the second task never assembled while the first command may still have an effect');
+      assert.equal(fact.commands.length, 1);
+      assert.equal(fact.commands[0]?.completed, false);
+      assert.ok(fact.gaps.includes('seed-unsettled'), fact.gaps.join(','));
+      assert.deepEqual(fact.cleanup, ['preserved-uncertain']);
+      // The finally released the slot: a later case can still assemble.
+      const next = assembleCase(resolveRealTierAssembly, dependencies);
+      assert.equal(next.status, 'assembly-ready');
+      releaseCase(next);
+    });
+  } finally {
+    rmSync(copies, { recursive: true, force: true });
     for (const dir of [f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
   }
 });

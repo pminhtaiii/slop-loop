@@ -4,7 +4,9 @@ import { disposeWithPreservation, type PreservationEvidence } from './uc03-reten
 import { randomUUID } from 'node:crypto';
 import { assembleCase, leaseCase, releaseCase, withCase } from '../support/uc03/original-case-store.ts';
 import { createHostAssembly, dockerProfileOf, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
-import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { callPinnedHost, pinnedHostOf, structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { observeDockerReadiness } from '../../../src/foundation/docker-readiness.ts';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { bindRealTierTask, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import type { RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
@@ -230,6 +232,11 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
       });
       if (index === 0) {
         commands.push(await collectCheck(probe, 'c11-seed', options.nonce, unsettled));
+        // A seed that may still have an effect keeps the store: stop before the handoff; the finally preserves the workspace.
+        if (unsettled.has(bound.ids.workspaceId)) {
+          gaps.push('seed-unsettled');
+          break;
+        }
         firstOwnerBeforeSecond = (await ownerRecords(probe)).digest;
         // One case at a time on a provisioned store: the first case is idle again before the second assembles.
         releaseCase(assembly);
@@ -244,6 +251,10 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         secondContainsFirstOutput = outputRefs.some(ref => ref !== null && ref !== undefined && records.text.includes(ref));
         firstEvidenceCount = firstRecords.evidence.length;
         commands.push(await collectCheck(probe, 'c11-observe', options.nonce, unsettled));
+        if (unsettled.has(bound.ids.workspaceId)) {
+          gaps.push('observe-unsettled');
+          break;
+        }
         releaseCase(assembly);
         firstOwnerAfterSecond = (await ownerRecords(first)).digest;
         commands.push(await withCase(first.assembly, () => collectCheck(first, 'c11-observe', options.nonce, unsettled)));
@@ -389,7 +400,8 @@ async function observePrerequisite(
           : 'unexpected-error';
     }
   } else {
-    const result = await host.preflight();
+    // A provisioned run observes the daemon its workspaces use, never the ambient client (DOCKER_HOST / DOCKER_CONFIG).
+    const result = options.dependencies.workspaceProvisioning === undefined ? await host.preflight() : await issuedReadiness(assembly, operations);
     outcome = result.ok ? 'ready' : result.reasonCode;
   }
   return {
@@ -406,6 +418,23 @@ async function observePrerequisite(
     taskId,
     dependencyScope: 'docker-client-daemon',
   };
+}
+
+/**
+ * The readiness observation through the issued workspace host only, with the capability's own transport and TLS.
+ * A call the issued host does not allow, or any failure, is the usual refusal: never an ambient-daemon fallback.
+ */
+async function issuedReadiness(assembly: RealTierAssembly, operations: string[]): ReturnType<typeof observeDockerReadiness> {
+  const trusted = await assembly.workspaceHost(assembly.owners.store);
+  const pinned = 'status' in trusted ? undefined : pinnedHostOf(trusted);
+  const issued: StructuredSpawn = async (_command, args, limits) => {
+    if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
+    operations.push(args[0] === 'version' ? 'version' : 'image');
+    const result = pinned === undefined ? null : await callPinnedHost(pinned, args, limits);
+    if (result === null) throw new Error('C11_ISSUED_HOST_REFUSED');
+    return result;
+  };
+  return observeDockerReadiness(issued, assembly.metadata.imageId);
 }
 
 export interface C11PythonPackageOptions {

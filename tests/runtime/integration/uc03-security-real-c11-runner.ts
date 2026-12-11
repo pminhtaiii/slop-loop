@@ -62,6 +62,8 @@ export async function collectCurrentC11(
   options: CaseStageOptions,
   transport: 'controlled' | 'external',
   packageControl?: C11PackageControlImages,
+  /** A caller-owned parent for the task working copies; absent, they keep the system temp default. */
+  workingCopyRoot?: string,
 ): Promise<C11Witness> {
   if (!options.binding || !options.campaignId) throw new Error('C11_CAMPAIGN_BINDING_REQUIRED');
   const env = dependencies.env ?? process.env;
@@ -118,10 +120,12 @@ export async function collectCurrentC11(
   if (refused !== undefined) readyOrThrow(refused, 'C11_SEPARATION_PROFILE_UNAVAILABLE');
   const separationAssembly = resolved[0];
   if (separationAssembly?.status !== 'assembly-ready') throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
+  const copyParent = workingCopyRoot === undefined ? {} : { workingCopyRoot };
   const bindingFor = (caseId: string) => ({
     caseId,
     pins: options.pins,
     identity: { ...options.identity, profileDigest: separationAssembly.metadata.profileDigest },
+    ...copyParent,
   });
   const separation = await collectC11Separation({ dependencies: separationDependencies, bindings: [bindingFor('security-c11-first'), bindingFor('security-c11-second')], transport, nonce });
   const journals: SecurityJournal[] = [];
@@ -163,7 +167,7 @@ export async function collectCurrentC11(
       dependencies,
       transport,
       // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
-      bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest } }),
+      bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest }, ...copyParent }),
     });
   } catch {
     // Optional preparation cannot discard completed separation, prerequisites or owner records.
