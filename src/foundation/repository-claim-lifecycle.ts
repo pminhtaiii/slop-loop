@@ -1,8 +1,12 @@
+import { isApprovedPlanPatchV02, validateAttemptReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
+import type { StatePortV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 import type { ClaimReceiptV02, ExecutorIdentityV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02 } from '../contracts/foundation/uc03/v02/ports.ts';
 import type { DockerWorkspaceManager, StructuredCommandExecutor, WorkspaceLease } from './docker-workspace.ts';
 import type { UnattemptedClaimClosureHandoffV02 } from './repository-types.ts';
+import type { BorrowedExclusiveLease, WorkspaceEffectScope } from './docker-workspace-types.ts';
+import { validateConsequentialInvocation, type ConsequentialCapability } from './consequential-command.ts';
 
 interface PendingClaimClosureV02 {
   readonly lease: WorkspaceLease;
@@ -163,10 +167,22 @@ export function assertCurrentCommandFenceV02(
   adapterIdentity: string,
   processIncarnation: string,
   receiverGeneration: number,
+  consequential?:
+    | { readonly capability: ConsequentialCapability; readonly borrower: BorrowedExclusiveLease; readonly scope: WorkspaceEffectScope | undefined; readonly context: RepositoryAdmissionContextV02 }
+    | undefined,
 ): void {
+  const validWriter =
+    consequential !== undefined &&
+    lease.kind === 'write' &&
+    manager.validateBorrowedExclusiveLease(consequential.borrower, workspaceId, lease.canonicalRevision, consequential.context.actionDigest, consequential.scope) === lease;
+  if (validWriter) {
+    if (consequential.context.action.kind !== 'run_command') throw new Error('CONSEQUENTIAL_ACTION_REQUIRED');
+    const entry = validateConsequentialInvocation(consequential.capability, consequential.context.action, consequential.scope);
+    if (entry.manager !== manager || entry.borrower !== consequential.borrower) throw new Error('CONSEQUENTIAL_BORROWER_MISMATCH');
+  }
   const currentGeneration = manager.getFencingGeneration(workspaceId);
   if (
-    lease.kind !== 'read' ||
+    (lease.kind !== 'read' && !validWriter) ||
     lease.workspaceId !== workspaceId ||
     !Number.isSafeInteger(currentGeneration) ||
     currentGeneration <= 0 ||
@@ -206,4 +222,44 @@ function isPlainRecord(input: unknown): input is Record<string, unknown> {
 
 function sameStrings(input: unknown, expected: readonly string[]): boolean {
   return Array.isArray(input) && input.length === expected.length && input.every((value, index) => value === expected[index]);
+}
+
+const noopAttemptCallback = (): void => undefined;
+export async function beginRepositoryAttempt(
+  statePort: StatePortV02,
+  context: RepositoryAdmissionContextV02,
+  executorIdentity: ExecutorIdentityV02,
+  _isRepairPatch: boolean,
+  beforeBeginAttempt: () => void,
+): Promise<AttemptReceiptV02> {
+  return (await beginRepositoryAttemptWithClaim(statePort, context, executorIdentity, _isRepairPatch, beforeBeginAttempt)).attempt;
+}
+
+/** The admission defines progression; retain the legacy flag. */
+export async function beginRepositoryAttemptWithClaim(
+  statePort: StatePortV02,
+  context: RepositoryAdmissionContextV02,
+  executorIdentity: ExecutorIdentityV02,
+  _isRepairPatch: boolean,
+  beforeBeginAttempt: () => void,
+  onClaim: (claim: ClaimReceiptV02) => void | Promise<void> = noopAttemptCallback,
+  onBeginAttempt: () => void = noopAttemptCallback,
+): Promise<{ readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 }> {
+  const claimInput: unknown = await statePort.claim(context);
+  const claim = validateRepositoryClaimV02(claimInput, context);
+  if (!claim) throw new Error('CLAIM_DENIED: StatePort returned a mismatched repository claim');
+
+  await onClaim(claim);
+  beforeBeginAttempt();
+  onBeginAttempt();
+  const attemptInput: unknown = await statePort.beginAttempt(claim.claimId, executorIdentity);
+  const result = validateAttemptReceiptV02(attemptInput, {
+    expectedTaskId: context.taskId,
+    expectedClaimId: claim.claimId,
+    isRepairPatch: isApprovedPlanPatchV02(context),
+  });
+  if (!result.ok || !matchesRepositoryAttemptV02(result.value, claim, executorIdentity)) {
+    throw new Error('BEGIN_ATTEMPT_DENIED: StatePort returned a mismatched attempt receipt');
+  }
+  return { claim, attempt: attemptInput as AttemptReceiptV02 };
 }

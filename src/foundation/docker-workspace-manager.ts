@@ -1,5 +1,5 @@
 import { releaseMockWorkspaceVolumes, disposeWorkspacePolicy, type WorkspaceDisposition } from './docker-workspace-disposition.ts';
-import { createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
+import { BorrowedLeaseRegistry, createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
 import { ambientWorkspaceOperation, resolveCommandEnvironmentPolicy } from './docker-workspace-types.ts';
 import { openScopeLifecycle } from './docker-owned-lifecycle.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -18,6 +18,7 @@ import type {
   ResumeWorkspaceParams,
   WorkspaceEffectScope,
   WorkspaceLease,
+  BorrowedExclusiveLease,
 } from './docker-workspace-types.ts';
 
 /** Operation-bound workspaces, leases and views. */
@@ -37,6 +38,19 @@ export class DockerWorkspaceManager {
   private readonly activeReaderLeases = new Map<string, Set<WorkspaceLease>>();
   private readonly leaseWaiters = new Map<string, (() => void)[]>();
   private readonly fencingGenerations = new Map<string, number>();
+  readonly #borrowers = new BorrowedLeaseRegistry(this.activeWriterLeases, this.canonicalRevisions, this.fencingGenerations, (workspace, scope) => this.#requireScope(workspace, scope));
+  borrowExclusiveLease(lease: WorkspaceLease, digest: string, scope: WorkspaceEffectScope | undefined): BorrowedExclusiveLease {
+    return this.#borrowers.issue(lease, digest, scope);
+  }
+  bindBorrowedAttempt(token: BorrowedExclusiveLease, attemptId: string): void {
+    this.#borrowers.bind(token, attemptId);
+  }
+  validateBorrowedExclusiveLease(token: BorrowedExclusiveLease, workspaceId: string, revision: string, digest: string, scope: WorkspaceEffectScope | undefined, attemptId?: string): WorkspaceLease {
+    return this.#borrowers.validate(token, workspaceId, revision, digest, scope, attemptId);
+  }
+  closeBorrowedExclusiveLease(token: BorrowedExclusiveLease): void {
+    this.#borrowers.close(token);
+  }
 
   private wakeNextLeaseWaiter(workspaceId: string): void {
     wakeWorkspaceLeaseWaiters(workspaceId, this.activeWriterLeases, this.leaseWaiters);
@@ -53,12 +67,10 @@ export class DockerWorkspaceManager {
     this.#real = RealDockerLifecycleController.isAuthentic(options.controller) ? options.controller : null;
   }
 
-  /** Real operations nest; mocks run directly. */
   within<T>(workspaceId: string, kind: string, operation: WorkspaceEffectScope | undefined, fn: (operation?: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     return this.#real ? this.#real.operate(workspaceId, kind, operation, fn) : fn(operation);
   }
 
-  /** Authenticated detached metadata. */
   observeApprovalActivity<T>(workspaceId: string, use: (facts: WorkspaceActivityObservation | null) => T): Promise<T> {
     return observeManagerActivity(workspaceId, { workspaces: this.workspaces, readers: this.activeReaderLeases, writers: this.activeWriterLeases }, this.#real, use);
   }
@@ -181,7 +193,6 @@ export class DockerWorkspaceManager {
       throw new Error(`WORKSPACE_ALREADY_EXISTS: Workspace '${params.workspaceId}' already exists; use resumeWorkspace`);
     }
 
-    // Commit the anchor before publishing metadata.
     return this.within(params.workspaceId, 'workspace-create', params.operation, async operation => {
       await this.controller.createVolume(repoVolumeId, operation);
       await this.controller.createVolume(scratchVolumeId, operation);
@@ -252,14 +263,12 @@ export class DockerWorkspaceManager {
     this.#invalidate(workspaceId);
   }
 
-  /** Retention records policy only; it grants no execution or successor authority. */
   async disposeWorkspace(taskId: string, workspaceId: string): Promise<WorkspaceDisposition> {
     return disposeWorkspacePolicy(taskId, workspaceId, this.workspaces.get(workspaceId)?.taskId, this.#real !== null, this.#real?.hasWorkspaceLifecycle(workspaceId) ?? false, () =>
       this.releaseWorkspace(taskId, workspaceId),
     );
   }
 
-  /** Ordinary release preserves real anchors. */
   async releaseWorkspace(taskId: string, workspaceId: string): Promise<void> {
     if (this.#real && (this.workspaces.has(workspaceId) || this.#real.hasWorkspaceLifecycle(workspaceId))) {
       throw new Error('WORKSPACE_RELEASE_ANCHORED: retained original volumes are released only by the recovery protocol');
@@ -281,10 +290,6 @@ export class DockerWorkspaceManager {
     this.activeViews.delete(workspaceId);
   }
 
-  /**
-   * Scope and revision checks, then waits until the lease kind is free. A woken real waiter must still hold its
-   * open operation, and revision drift while waiting refuses; either refusal passes the wake-up on.
-   */
   async #awaitLease(
     workspaceId: string,
     expectedRevision: string | undefined,
@@ -300,7 +305,6 @@ export class DockerWorkspaceManager {
     };
     drift(currentRev, 'before acquiring');
     const blocked = () => this.activeWriterLeases.has(workspaceId) || (kind === 'write' && (this.activeReaderLeases.get(workspaceId)?.size ?? 0) > 0);
-    // A real operation cannot wait on a retained lease whose recovery needs that same operation gate.
     if (this.#real && blocked()) throw new Error('WORKSPACE_LEASE_BUSY: retained lease requires settlement before admission');
     while (blocked()) {
       await new Promise<void>(resolve => {

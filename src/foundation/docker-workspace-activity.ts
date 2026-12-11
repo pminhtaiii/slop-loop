@@ -4,6 +4,54 @@ import type { LifecycleScopeState, WorkspaceEffectScope, WorkspaceLease, CreateL
 /** Metadata-only observation: never installs an effect scope in the observing async context. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TaskWorkspace } from '../contracts/foundation/uc03.ts';
+import { ambientWorkspaceOperation, type BorrowedExclusiveLease } from './docker-workspace-types.ts';
+
+/** Private per-manager registry. Structural tokens never establish writer custody. */
+export class BorrowedLeaseRegistry {
+  readonly #entries = new WeakMap<BorrowedExclusiveLease, { lease: WorkspaceLease; digest: string; scope: WorkspaceEffectScope | undefined; attemptId?: string; open: boolean }>();
+  readonly #current: (lease: WorkspaceLease, scope: WorkspaceEffectScope | undefined) => boolean;
+  constructor(
+    writers: ReadonlyMap<string, WorkspaceLease>,
+    revisions: ReadonlyMap<string, string>,
+    generations: ReadonlyMap<string, number>,
+    assertScope: (workspace: string, scope: WorkspaceEffectScope | undefined) => void,
+  ) {
+    this.#current = (lease, scope) => {
+      assertScope(lease.workspaceId, scope);
+      return writers.get(lease.workspaceId) === lease && revisions.get(lease.workspaceId) === lease.canonicalRevision && (generations.get(lease.workspaceId) ?? 1) === lease.fencingGeneration;
+    };
+  }
+  issue(lease: WorkspaceLease, digest: string, scope: WorkspaceEffectScope | undefined): BorrowedExclusiveLease {
+    scope ??= ambientWorkspaceOperation();
+    if (lease.kind !== 'write' || !digest || !this.#current(lease, scope)) throw new Error('BORROWED_LEASE_INVALID');
+    const token = Object.freeze({ kind: 'borrowed-exclusive-lease' as const });
+    this.#entries.set(token, { lease, digest, scope, open: true });
+    return token;
+  }
+  bind(token: BorrowedExclusiveLease, attemptId: string): void {
+    const entry = this.#entries.get(token);
+    if (!entry?.open || entry.attemptId !== undefined || !attemptId || !this.#current(entry.lease, entry.scope)) throw new Error('BORROWED_LEASE_INVALID');
+    entry.attemptId = attemptId;
+  }
+  validate(token: BorrowedExclusiveLease, workspaceId: string, revision: string, digest: string, scope: WorkspaceEffectScope | undefined, attemptId?: string): WorkspaceLease {
+    const entry = this.#entries.get(token);
+    if (
+      !entry?.open ||
+      entry.scope !== (scope ?? ambientWorkspaceOperation()) ||
+      entry.digest !== digest ||
+      entry.lease.workspaceId !== workspaceId ||
+      entry.lease.canonicalRevision !== revision ||
+      (attemptId !== undefined && entry.attemptId !== attemptId) ||
+      !this.#current(entry.lease, entry.scope)
+    )
+      throw new Error('BORROWED_LEASE_INVALID');
+    return entry.lease;
+  }
+  close(token: BorrowedExclusiveLease): void {
+    const entry = this.#entries.get(token);
+    if (entry) entry.open = false;
+  }
+}
 
 export interface WorkspaceActivityObservation {
   readonly workspace: TaskWorkspace;
