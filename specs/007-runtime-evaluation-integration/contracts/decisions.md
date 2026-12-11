@@ -167,3 +167,9 @@ Provenance: relayed by the user. No message link, signature or GitHub statement 
 3. T031: the correction-evidence and remaining-gates handoff.
 
 Provenance: one user's delegated direction. T019 was later checked on three owner statements (entry above); G-OWNERS still lacks pinned owner deliveries and real owner implementations. This releases no G-RESTART, full-suite, real-isolation or merge authority.
+
+**UC-05 validator cap amendment for the success-campaign AwaitPlan deadline — 2026-12-11.** On 2026-12-11 the success campaign's real C01 run ended `INCOMPLETE` at `AwaitPlan`. The plan request's fence ran a workspace `approval-activity` operation on the isolated daemon that ended about 36 s after the request, past the 15,000 ms deadline (see [real-tier contract](real-tier.md) §(k), 2026-12-11 amendment). Asked to choose, the user selected "Authorize 60 s (Recommended)". This raises `REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS` and the shared `operationDeadlineMs` cap in `src/contracts/approvals/v01/policy-validator.ts` from 15,000 to 60,000.
+- The `uc05-local-v1` fixture value and UC-05 test vectors stay at 2,000 ms, and every other cap is unchanged.
+- A profile with a deadline between 15,000 and 60,000 ms now validates; one above 60,000 is still refused.
+
+Provenance: one user's delegated UC-05 lane authority, as in the 2026-11-28 amendment. It is not Trong Tan's delivery or signature; G-OWNERS stays single-attested. This releases no T031/T032 acceptance, restart acceptance or merge authority beyond the session's standing scoped-PR authorization.
