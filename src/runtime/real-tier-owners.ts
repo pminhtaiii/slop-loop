@@ -131,10 +131,15 @@ const unbound = (): never => {
 /** The host console's operator identity; a decision is only ever recorded when an operator submits one. */
 const HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' });
 
-/** Bounded real-tier UC-05 approval host operation deadline (real-tier contract §(k)). */
-export const REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS = 15_000;
+/**
+ * Bounded real-tier UC-05 approval host operation deadline (real-tier contract §(k)). A plan request
+ * fences the paused task inside one workspace approval-activity operation, which verifies the isolated
+ * daemon and anchor before it lends the observation; that operation took about 36 s on the 2026-12-11
+ * isolated daemon, so the deadline must outlast it.
+ */
+export const REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS = 60_000;
 
-/** Builds the real-tier UC-05 policy profile: keeps fixture bounds except the 15 s operation deadline. */
+/** Builds the real-tier UC-05 policy profile: keeps fixture bounds except the 60 s operation deadline. */
 export function realTierApprovalProfile(profileVersion: string, policyIdentity?: PolicyIdentity): PolicyProfile {
   return Object.freeze({
     ...DEFAULT_POLICY_PROFILE,

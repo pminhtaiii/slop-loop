@@ -275,19 +275,19 @@ test('3. real-tier profile still fails with approval-operation-deadline-exceeded
       error.outcome === 'unavailable' &&
       error.reasonCode === 'approval-operation-deadline-exceeded' &&
       error.operationName === 'resolve' &&
-      error.deadlineMs === 15_000 &&
+      error.deadlineMs === 60_000 &&
       error.deadlineMs === REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS,
   );
 });
 
-test('4. realTierApprovalProfile validates, sets operationDeadlineMs to 15,000 ms, and keeps every other fixture field', () => {
-  assert.equal(REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS, 15_000);
+test('4. realTierApprovalProfile validates, sets operationDeadlineMs to 60,000 ms, and keeps every other fixture field', () => {
+  assert.equal(REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS, 60_000);
   assert.equal(DEFAULT_POLICY_PROFILE.operationDeadlineMs, 2_000);
 
   const defaultIdentityProfile = realTierApprovalProfile('real-tier-2026-11-14');
   const validatedDefault = validatePolicyProfile(defaultIdentityProfile);
   assert.equal(validatedDefault.ok, true, validatedDefault.ok ? undefined : JSON.stringify(validatedDefault.errors));
-  assert.equal(defaultIdentityProfile.operationDeadlineMs, 15_000);
+  assert.equal(defaultIdentityProfile.operationDeadlineMs, 60_000);
   assert.equal(defaultIdentityProfile.profileVersion, 'real-tier-2026-11-14');
   assert.deepEqual({ ...defaultIdentityProfile, profileVersion: DEFAULT_POLICY_PROFILE.profileVersion, operationDeadlineMs: DEFAULT_POLICY_PROFILE.operationDeadlineMs }, DEFAULT_POLICY_PROFILE);
 
@@ -295,13 +295,13 @@ test('4. realTierApprovalProfile validates, sets operationDeadlineMs to 15,000 m
   const customProfile = realTierApprovalProfile('real-tier-2026-11-28', customIdentity);
   const validatedCustom = validatePolicyProfile(customProfile);
   assert.equal(validatedCustom.ok, true, validatedCustom.ok ? undefined : JSON.stringify(validatedCustom.errors));
-  assert.equal(customProfile.operationDeadlineMs, 15_000);
+  assert.equal(customProfile.operationDeadlineMs, 60_000);
   assert.deepEqual(customProfile.policyIdentity, customIdentity);
 
-  const capAccepted = validatePolicyProfile({ ...DEFAULT_POLICY_PROFILE, operationDeadlineMs: 15_000 });
+  const capAccepted = validatePolicyProfile({ ...DEFAULT_POLICY_PROFILE, operationDeadlineMs: 60_000 });
   assert.equal(capAccepted.ok, true, capAccepted.ok ? undefined : JSON.stringify(capAccepted.errors));
 
-  const capRejected = validatePolicyProfile({ ...DEFAULT_POLICY_PROFILE, operationDeadlineMs: 15_001 });
+  const capRejected = validatePolicyProfile({ ...DEFAULT_POLICY_PROFILE, operationDeadlineMs: 60_001 });
   assert.equal(capRejected.ok, false);
   if (!capRejected.ok) {
     assert.equal(
