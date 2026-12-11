@@ -88,8 +88,8 @@ function fixture() {
     },
     Config: {
       Image: config.provisioningImage,
-      Entrypoint: ['dockerd'],
-      Cmd: ['--host=unix:///var/run/docker.sock', '--host=tcp://0.0.0.0:2376', '--tlsverify', '--tlscacert=/ca.pem', '--tlscert=/server.pem', '--tlskey=/server-key.pem'],
+      Entrypoint: ['dind'],
+      Cmd: ['dockerd', '--host=unix:///var/run/docker.sock', '--host=tcp://0.0.0.0:2376', '--tlsverify', '--tlscacert=/ca.pem', '--tlscert=/server.pem', '--tlskey=/server-key.pem'],
       Labels: { 'uc03.namespace': config.namespace, 'uc03.issuer': facts.issuer },
     },
     HostConfig: {
@@ -113,6 +113,9 @@ function fixture() {
       assert.ok(existsSync(join(config.authorityRoot, 'client-key.pem')));
       assert.ok(existsSync(join(config.authorityRoot, 'ca-key.pem')));
       assert.ok(!args.includes('--rm'));
+      // cgroup v2 nesting needs the image's dind wrapper ahead of dockerd (real Docker 29 evidence, 2026-12-11).
+      assert.equal(args[args.indexOf('--entrypoint=dind') + 2], 'dockerd');
+      assert.equal(args.indexOf('--entrypoint=dind') + 1, args.indexOf(config.provisioningImage));
       const label = args.find(arg => arg.startsWith('--label=uc03.issuer='));
       assert.ok(label);
       facts.issuer = label.slice('--label=uc03.issuer='.length);
