@@ -116,11 +116,11 @@ The real-tier workspace host needs a genuine private provisioning capability, wh
   "preparedImage": "sha256:<64 hex>",
   "preparedArchive": "<prepared task image tar>",
   "opensslExecutable": "<absolute openssl path>",
-  "limits": { "memoryBytes": 0, "cpus": 0, "pids": 0 }
+  "limits": { "memoryBytes": "<positive integer>", "cpus": "<positive number ≤ 64>", "pids": "<positive integer>" }
 }
 ~~~
 
-2. `node --experimental-strip-types src/cli/real-tier-host-bootstrap.ts provision <config>` makes the single authorized provisioning attempt. It prints only `{"workspaceLifecycle": {...}}` (endpoint, daemonIdentity, namespace, selectedStore, provisioningReference, tls file paths, provisioning endpoint and container id), never key material. Any refusal prints `HOST_BOOTSTRAP_REFUSED <code>` and exits 2; a repeat `provision` over an existing `authorityRoot` is refused (`already-attempted`) before any call, and an unknown result is never retried or cleaned up. `status <config>` loads the existing issuance in a fresh process and prints the same section, or refuses; it never initializes records or adopts a daemon.
+2. `node --experimental-strip-types src/cli/real-tier-host-bootstrap.ts provision <config>` makes the single authorized provisioning attempt. It prints only `{"workspaceLifecycle": {...}}` (endpoint, daemonIdentity, namespace, selectedStore, provisioningReference, tls file paths, provisioning endpoint and container id), never key material. Any refusal prints `HOST_BOOTSTRAP_REFUSED <code>` and exits 2; a repeat or concurrent `provision` for the same `authorityRoot` is refused (`already-attempted`) before any call, via an exclusive `<authorityRoot>.attempt` marker that is never removed, and an unknown result is never retried or cleaned up. `status <config>` loads the existing issuance in a fresh process and prints the same section, or refuses; it never initializes records or adopts a daemon.
 3. Put the printed section into the campaign profile as `workspaceLifecycle`. Its `selectedStore` must equal `<profile stateRoot>/store`, and it grants nothing without the capability.
 4. Run the real campaign entry with `UC03_REAL_TIER_HOST_OPERATOR=<config path>` in the operator environment. The trusted entry loads the capability once (`loadWorkspaceProvisioning`) and passes it as `workspaceProvisioning` to every assembly. A profile cannot carry or name this path; if the variable is absent or the config or load refuses, the entry prints `HOST_OPERATOR_REFUSED <code>` and the assembly keeps its existing refusal (`host-unconfigured` or `trusted-provisioning-required`) with no Docker effect.
 

@@ -31,10 +31,11 @@ const exactKeys = (value: Record<string, unknown>, keys: readonly string[]): boo
 
 /** Reads and shape-checks the operator config. Any failure is one `null`; paths and content are never echoed. */
 export function readOperatorConfig(path: string): WorkspaceProvisionerConfig | null {
-  const stat = path === '' ? undefined : statSync(path, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size > MAX_CONFIG_BYTES) return null;
   let parsed: unknown;
   try {
+    // Translate: a looping, unreadable or malformed config is one refusal, never an escaping filesystem error.
+    const stat = path === '' ? undefined : statSync(path, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > MAX_CONFIG_BYTES) return null;
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     return null;

@@ -1,6 +1,6 @@
 /** Controlled checks of the trusted operator host bootstrap: CLI, capability loading and campaign composition. Zero real Docker effects. */
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runHostBootstrap } from '../../../src/cli/real-tier-host-bootstrap.ts';
@@ -61,6 +61,38 @@ test('provision prints only the non-secret lifecycle section and refuses a secon
     assert.deepEqual([second.code, second.out, second.err], [2, '', 'HOST_BOOTSTRAP_REFUSED already-attempted\n']);
     assert.equal(f.calls.length, before, 'a second attempt makes no Docker call');
     assert.equal(existsSync(join(f.config.authorityRoot, '06-held.json')), false, 'a refused repeat must not hold the good issuance');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('concurrent provision commands claim the single attempt atomically: exactly one reaches Docker', async () => {
+  const f = provisioningFixture();
+  try {
+    const path = configFile(f);
+    const results = await Promise.all([bootstrap(f, ['provision', path]), bootstrap(f, ['provision', path])]);
+    assert.deepEqual(results.map(result => result.code).sort(), [0, 2]);
+    assert.equal(results.find(result => result.code === 2)?.err, 'HOST_BOOTSTRAP_REFUSED already-attempted\n');
+    assert.equal(f.calls.filter(args => args.includes('create')).length, 1);
+    assert.equal(existsSync(join(f.config.authorityRoot, '06-held.json')), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a looping config path refuses as config-invalid instead of escaping a filesystem error', async t => {
+  const f = provisioningFixture();
+  try {
+    const loop = join(f.root, 'loop.json');
+    try {
+      symlinkSync(loop, loop);
+    } catch {
+      t.skip('symbolic links are unavailable on this host');
+      return;
+    }
+    const result = await bootstrap(f, ['status', loop]);
+    assert.deepEqual([result.code, result.out, result.err], [2, '', 'HOST_BOOTSTRAP_REFUSED config-invalid\n']);
+    assert.equal(f.calls.length, 0);
   } finally {
     f.cleanup();
   }

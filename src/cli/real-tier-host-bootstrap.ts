@@ -6,11 +6,26 @@
  * refusal code on stderr with a nonzero exit. The config is an operator-only `WorkspaceProvisionerConfig` file;
  * no key material, config content or Docker output is ever printed. `status` never initializes records or adopts a daemon.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWorkspaceProvisioning, provisionWorkspace, createWorkspaceProvisioner } from '../foundation/docker-workspace-provisioning.ts';
 import { lifecycleSectionOf, operatorProvisioner, type ProvisionerFactory } from '../runtime/real-tier-host-operator.ts';
+
+/**
+ * Atomically claims the single provisioning attempt with an exclusive sibling marker, so two concurrent
+ * `provision` commands cannot both pass the existence check. The marker is never removed: one attempt per root.
+ */
+function claimAttempt(authorityRoot: string): boolean {
+  try {
+    mkdirSync(`${authorityRoot}.attempt`);
+    return true;
+  } catch (error) {
+    // Translate: an existing marker or an uncreatable one both mean no attempt may start.
+    if (error instanceof Error) return false;
+    throw error;
+  }
+}
 
 export type HostBootstrapIo = Readonly<{ stdout: (text: string) => void; stderr: (text: string) => void }>;
 
@@ -25,7 +40,7 @@ export async function runHostBootstrap(args: readonly string[], io: HostBootstra
   const operator = operatorProvisioner(path, provisionerFor);
   if (!operator) return refuse('config-invalid');
   // A repeated attempt would fail inside the module and permanently hold the existing issuance, so refuse it first.
-  if (command === 'provision' && existsSync(operator.config.authorityRoot)) return refuse('already-attempted');
+  if (command === 'provision' && (existsSync(operator.config.authorityRoot) || !claimAttempt(operator.config.authorityRoot))) return refuse('already-attempted');
   const capability = command === 'provision' ? await provisionWorkspace(operator.provisioner) : await loadWorkspaceProvisioning(operator.provisioner);
   if (!('kind' in capability)) return refuse(command === 'provision' ? 'provisioning-refused' : 'status-refused');
   const section = await lifecycleSectionOf(capability, operator.config);
