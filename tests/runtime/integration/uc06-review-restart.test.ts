@@ -1,7 +1,7 @@
 /**
- * T013 [US3] Cumulative review recovery across process termination (R18, SC-006).
- * Proves distinct PIDs, atomic persistence before crash, candidate-index discovery,
- * exact byte recovery without provider replay, and safe stop on missing pre-persist.
+ * Partial T013 evidence: actual evidence-store process termination and discovery.
+ * Observations/authority are controlled inputs. No provider, durable owner accounting
+ * or pause/journal recovery is exercised, so this does not establish R18/SC-006.
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -66,7 +66,7 @@ const OBSERVATION: ReviewObservationV1 = {
     findings: [],
   },
   accountingRefs: ['res-restart-001', 'task-tokens:bound-review-8-1'],
-  evidenceTier: 'real-integration',
+  evidenceTier: 'controlled',
 };
 
 // Child Process Dispatcher
@@ -85,7 +85,7 @@ if (process.env.RESTART_CHILD_MODE) {
     };
 
     store.persistObservation(req).then(() => {
-      // Flush confirmation synchronously before SIGKILL at the lost-ACK boundary
+      // The store ACK has returned; terminate before any consumer checkpoint.
       writeSync(1, `${JSON.stringify({ pid: process.pid, status: 'COMMITTED_CRASHING' })}\n`);
       process.kill(process.pid, 'SIGKILL');
     });
@@ -97,20 +97,23 @@ if (process.env.RESTART_CHILD_MODE) {
       expectedAuthority: AUTHORITY,
       idempotencyKey: `review-${obsDigest.slice(7)}`,
     };
-    Promise.all([
-      store.recoverObservation({
+    store
+      .recoverObservation({
         taskId: TASK_ID,
         workspaceId: WORKSPACE_ID,
         repositoryId: REPO_ID,
         headRevisionDigest: HEAD_REV,
         diffDigest: DIFF_DIGEST,
         expectedAuthority: AUTHORITY,
-      }),
-      store.persistObservation(replayReq),
-    ]).then(([res, replayAck]) => {
-      console.log(JSON.stringify({ pid: process.pid, status: 'RECOVER_RESULT', res, replayAck }));
-      process.exit(0);
-    });
+      })
+      .then(async res => {
+        // Discovery must succeed before the full original observation is submitted again.
+        assert.equal(res.outcome, 'found');
+        assert.equal(hash(res.observation), obsDigest);
+        const replayAck = await store.persistObservation(replayReq);
+        console.log(JSON.stringify({ pid: process.pid, status: 'RECOVER_RESULT', res, replayAck }));
+        process.exit(0);
+      });
   } else if (mode === 'recover-unpersisted') {
     store
       .recoverObservation({
@@ -128,10 +131,10 @@ if (process.env.RESTART_CHILD_MODE) {
   }
 } else {
   // Main Test Runner
-  test('T013 process termination: atomic persist before crash recovers without provider replay across distinct PIDs', () => {
+  test('UC06 evidence-store SIGKILL recovery discovers exact bytes before idempotent re-persist (partial T013)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'uc06-restart-t013-'));
     try {
-      // Process 1: Persist observation into durable store and terminate via SIGKILL at lost-ACK boundary
+      // Process 1: Commit controlled observation, receive store ACK, then SIGKILL.
       const p1 = spawnSync(process.execPath, [import.meta.filename], {
         env: { ...process.env, RESTART_CHILD_MODE: 'persist-and-crash', STORE_DIR: dir },
         encoding: 'utf8',
@@ -157,7 +160,7 @@ if (process.env.RESTART_CHILD_MODE) {
       assert.equal(p2Out.res.outcome, 'found');
       assert.equal(p2Out.res.observation.reviewId, OBSERVATION.reviewId);
       assert.equal(p2Out.res.observation.status, 'accepted');
-      assert.equal(p2Out.res.observation.evidenceTier, 'real-integration');
+      assert.equal(p2Out.res.observation.evidenceTier, 'controlled');
       assert.equal(p2Out.replayAck.outcome, 'acknowledged');
       assert.equal(p2Out.replayAck.ack.receiptId, p2Out.res.ack.receiptId);
 

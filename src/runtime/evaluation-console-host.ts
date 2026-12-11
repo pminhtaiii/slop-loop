@@ -134,6 +134,7 @@ export async function createEvaluationConsoleHost(
   readiness: UC03HostReadiness | UC03ControlledHostReadiness,
   configuration: EvaluationConsoleConfiguration,
   factory: EvaluationConsoleFactory,
+  operatorToken?: string,
 ): Promise<EvaluationConsoleHostResult> {
   let server: ReturnType<typeof createConsoleServer> | undefined;
   let closePromise: Promise<void> | undefined;
@@ -164,7 +165,7 @@ export async function createEvaluationConsoleHost(
       control: assembly.control,
       graph,
     });
-    const token = assembly.operatorToken();
+    const token = operatorToken ?? assembly.operatorToken();
     if (typeof token !== 'string' || token.length < 16 || token.length > 512) return unavailable();
     const controlVersions = assembly.control.versions?.bind(assembly.control);
     server = createConsoleServer({

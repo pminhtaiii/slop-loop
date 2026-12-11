@@ -5,6 +5,7 @@ import { BudgetTracker } from './accounting.ts';
 import { validateTaskState, UC04_SCHEMA_VERSION } from './contracts.ts';
 import { captureWorkspaceBaseline } from './workspace-baseline.ts';
 import { attemptStepId, findOutcome, ledgerDigest, mergeLedgers, suspendedState } from './recovery-ledgers.ts';
+import { getJournalLockId } from './lock.ts';
 
 export { captureWorkspaceBaseline };
 
@@ -227,8 +228,13 @@ async function resolveVerification(state: TaskState, capability: VerificationCap
   return { status: 'unavailable', evidenceRefs: [], checkedAt: new Date().toISOString() };
 }
 
+function withRecoveryLocks(taskId: string, store: DurableStore, operation: () => Promise<TaskState>): Promise<TaskState> {
+  // Keep control lock ordering consistent, then serialize journal reads through publication.
+  return store.withLock(`pause-${taskId}`, () => store.withLockRetry(getJournalLockId(taskId), operation));
+}
+
 export async function reconcileAndResume(taskId: string, store: DurableStore, options: ReconcileOptions = {}): Promise<TaskState> {
-  return await store.withLock(`pause-${taskId}`, async () => {
+  return await withRecoveryLocks(taskId, store, async () => {
     const latestCheckpoint = await store.loadLatestCheckpoint(taskId);
     if (!latestCheckpoint) {
       throw new Error(`No valid checkpoint found to resume task: ${taskId}`);

@@ -10,6 +10,17 @@ import { compactContext, formatCompactSummaryMarkdown } from '../../src/persiste
 import { UC04_SCHEMA_VERSION } from '../../src/persistence/contracts.ts';
 import { randomUUID } from 'node:crypto';
 
+function tokenExposure(ledgers) {
+  return ledgers
+    .filter(ledger => ledger.kind === 'tokens' || ledger.kind === 'token')
+    .reduce((total, ledger) => total + ledger.consumed + ledger.reservations.reduce((pending, reservation) => pending + reservation.amount, 0), 0);
+}
+
+function observedBudget(expectedTokenExposure, ledgers) {
+  const observedTokenExposure = tokenExposure(ledgers);
+  return { expectedTokenExposure, observedTokenExposure, budgetLoss: Math.abs(expectedTokenExposure - observedTokenExposure) };
+}
+
 function createMockTask(taskId, numSteps = 3) {
   const plan = Array.from({ length: numSteps }, (_, i) => ({
     id: `step-${i + 1}`,
@@ -76,7 +87,7 @@ async function runScenario(scenarioId, type, tempBase) {
     };
     await store.saveCheckpoint(updatedTask);
 
-    // Simulate process termination and fresh store restart
+    // Reopen storage in this process; this does not exercise process termination.
     const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
     await freshStore.init();
 
@@ -93,8 +104,8 @@ async function runScenario(scenarioId, type, tempBase) {
       type,
       success,
       reconciledStepIndex: resumed.currentStepIndex,
-      budgetLoss: 0,
-      details: 'Restored from intermediate checkpoint without state loss',
+      ...observedBudget(tokenExposure(updatedTask.budgetLedgers), resumed.budgetLedgers),
+      details: 'Same-process store reopen preserved intermediate checkpoint progress',
     };
   }
 
@@ -112,7 +123,7 @@ async function runScenario(scenarioId, type, tempBase) {
       stateVersion: 2,
     });
 
-    // Simulate process termination
+    // Reopen storage in this process.
     const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
     await freshStore.init();
 
@@ -144,14 +155,14 @@ async function runScenario(scenarioId, type, tempBase) {
       scenarioId,
       type,
       success,
-      budgetLoss: 0,
-      details: 'Preserved deliberate pause state across crash; operator successfully resumed',
+      ...observedBudget(tokenExposure(initialTask.budgetLedgers), finalResumed.budgetLedgers),
+      details: 'Same-process store reopen preserved deliberate pause until scripted resume',
     };
   }
 
   if (type === 'crash-during-settlement') {
     // Save budget journal with pending reservation
-    await store.saveBudgetJournal({
+    const pendingJournal = {
       schemaVersion: UC04_SCHEMA_VERSION,
       taskId,
       runId: initialTask.runId,
@@ -174,14 +185,16 @@ async function runScenario(scenarioId, type, tempBase) {
       ],
       replanCount: 0,
       updatedAt: new Date().toISOString(),
-    });
+    };
+    const expectedTokenExposure = tokenExposure(pendingJournal.ledgers);
+    await store.saveBudgetJournal(pendingJournal);
 
-    // Simulate crash before settlement and fresh store restart
+    // Reopen the persisted pending reservation in the same process.
     const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
     await freshStore.init();
 
     const journal = await freshStore.loadBudgetJournal(taskId);
-    const beforeConsumed = journal?.ledgers[0]?.consumed ?? 0;
+    if (!journal) throw new Error('Expected persisted pending reservation');
 
     // Mutate and settle within lock retry
     await freshStore.mutateBudgetJournal(taskId, current => {
@@ -201,17 +214,16 @@ async function runScenario(scenarioId, type, tempBase) {
     });
 
     const settled = await freshStore.loadBudgetJournal(taskId);
+    if (!settled) throw new Error('Expected persisted settlement');
     const afterConsumed = settled?.ledgers[0]?.consumed ?? 0;
-    const expectedConsumed = beforeConsumed + 800;
-    const budgetLoss = Math.abs(expectedConsumed - afterConsumed);
-    const success = afterConsumed === expectedConsumed && settled?.ledgers[0]?.reservations.length === 0;
+    const success = afterConsumed === expectedTokenExposure && settled?.ledgers[0]?.reservations.length === 0;
 
     return {
       scenarioId,
       type,
       success,
-      budgetLoss,
-      details: 'Zero budget leakage; pending reservation converted to consumed via CAS lock',
+      ...observedBudget(expectedTokenExposure, settled.ledgers),
+      details: 'Same-process locked settlement converted a persisted pending reservation to consumption',
     };
   }
 
@@ -306,17 +318,21 @@ export async function runBenchmark() {
   const total = results.length;
   const successRate = ((successful / total) * 100).toFixed(1);
   const totalBudgetLoss = results.reduce((acc, r) => acc + r.budgetLoss, 0);
-  const totalReservations = results.reduce((acc, r) => acc + (r.reservationsCount ?? 1), 0);
-  const leakageRate = ((totalBudgetLoss / (totalReservations * 500)) * 100).toFixed(2);
+  const totalExpectedTokenExposure = results.reduce((acc, r) => acc + r.expectedTokenExposure, 0);
+  const leakageRate = ((totalBudgetLoss / totalExpectedTokenExposure) * 100).toFixed(2);
 
   const evaluationReport = {
     timestamp: new Date().toISOString(),
-    benchmarkName: 'UC-04 Durable Execution & Recovery Evaluation',
+    benchmarkName: 'UC-04 Controlled Store-Reopen Simulation',
+    evidenceTier: 'local-controlled-simulation',
+    processTerminationExercised: false,
+    runtimeAcceptance: 'not-established',
     metrics: {
       totalScenarios: total,
       successfulRecoveries: successful,
       recoverySuccessRate: `${successRate}%`,
       totalBudgetLoss: totalBudgetLoss,
+      totalExpectedTokenExposure,
       budgetLeakageRate: `${leakageRate}%`,
       contextCompaction: {
         rawContextTokens: compactionMetrics.fullTokens,
@@ -337,13 +353,13 @@ export async function runBenchmark() {
 }
 
 if (process.argv[1] && process.argv[1].includes('uc04-eval.mjs')) {
-  console.log('Running UC-04 Durable Recovery Evaluation Benchmark (20 Scenarios)...');
+  console.log('Running UC-04 controlled store-reopen simulation (20 scenarios; no process termination)...');
   runBenchmark()
     .then(report => {
       console.log('====================================================');
       console.log('UC-04 BENCHMARK EVALUATION RESULTS:');
       console.log(`Total Scenarios:           ${report.metrics.totalScenarios}`);
-      console.log(`Recovery Success Rate:     ${report.metrics.recoverySuccessRate} (Target: 100%)`);
+      console.log(`Simulation Success Rate:   ${report.metrics.recoverySuccessRate}`);
       console.log(`Budget Leakage:            ${report.metrics.totalBudgetLoss} tokens (Target: 0)`);
       console.log(`Context Compaction Saving: ${report.metrics.contextCompaction.tokenReductionPercent} token reduction`);
       console.log('Detailed report written to: docs/verification/uc04-benchmark-results.json');

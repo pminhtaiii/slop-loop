@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 describe('UC-04: Durable Foundation Process Restart & Crash Recovery (T012)', () => {
@@ -18,7 +18,7 @@ describe('UC-04: Durable Foundation Process Restart & Crash Recovery (T012)', ()
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('proves state durability and safe progress resumption across distinct process lifecycles', () => {
+  it('proves state durability and safe progress resumption across distinct process lifecycles', async () => {
     const taskId = 'task-restart-t012';
 
     // 1. Process 1: Initialize Task
@@ -35,12 +35,34 @@ describe('UC-04: Durable Foundation Process Restart & Crash Recovery (T012)', ()
     assert.equal(step1Out.status, 'STEP1_OK');
     const pid2 = step1Out.pid;
 
-    // 3. Process 3: Start Step 2 & Abruptly Crash (code 137)
-    const crashRes = spawnSync(process.execPath, [childScript, '--store-dir', tempDir, '--task-id', taskId, '--command', 'crash-on-step2'], { encoding: 'utf8' });
-    assert.equal(crashRes.status, 137, 'Expected child process to exit with code 137');
-    const crashOut = JSON.parse(crashRes.stdout.trim());
-    assert.equal(crashOut.status, 'CRASHING_BEFORE_SETTLE');
-    const pid3 = crashOut.pid;
+    // The parent observes the committed failpoint before terminating the old runtime.
+    const crashing = spawn(process.execPath, [childScript, '--store-dir', tempDir, '--task-id', taskId, '--command', 'crash-on-step2']);
+    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      crashing.once('error', reject);
+      crashing.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    const acknowledged = new Promise<{ pid: number; status: string }>((resolve, reject) => {
+      let output = '';
+      crashing.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString();
+        const lineEnd = output.indexOf('\n');
+        if (lineEnd !== -1) resolve(JSON.parse(output.slice(0, lineEnd)) as { pid: number; status: string });
+      });
+      crashing.once('error', reject);
+      crashing.once('close', () => reject(new Error('Runtime exited before its failpoint acknowledgement')));
+    });
+    let pid3: number;
+    try {
+      const crashOut = await acknowledged;
+      assert.equal(crashOut.status, 'CRASHING_BEFORE_SETTLE');
+      pid3 = crashOut.pid;
+      crashing.kill('SIGKILL');
+      const termination = await closed;
+      assert.equal(termination.signal, 'SIGKILL', 'Parent must force-kill the acknowledged runtime, not accept a voluntary exit code');
+    } finally {
+      crashing.kill('SIGKILL');
+      await closed;
+    }
 
     // 4. Process 4: Fresh Process Resumes and Completes Workflow
     const resumeRes = spawnSync(process.execPath, [childScript, '--store-dir', tempDir, '--task-id', taskId, '--command', 'resume'], { encoding: 'utf8' });

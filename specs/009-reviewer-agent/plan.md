@@ -2,7 +2,7 @@
 
 **Branch**: `feat/uc06-reviewer-planning` | **Date**: 2026-11-12 (Asia/Saigon) | **Spec**: [spec.md](spec.md)
 **Input**: specs/009-reviewer-agent/spec.md
-**Status**: [Decisions](contracts/decisions.md) own release/owner gates; T002 and Phase 3 T003–T006 have separate source/controlled releases. Dependency and acceptance gates remain mandatory.
+**Status**: [Decisions](contracts/decisions.md) own release/owner gates, including the 2026-11-26 Phase 6 release and 2026-12-09 correction. T011–T013 full acceptance remains open; T012 is controlled grader calibration only, real quality not-run, G-QUALITY open. Dependency and acceptance gates remain mandatory.
 
 ## Summary
 
@@ -65,7 +65,7 @@ Exact tests and serialized path handoffs are in [tasks](tasks.md).
 5. T006 resolves context before admission, replaces [] consistently, and requires current observation before Repair/Deliver. Both completion calls use fresh owner lookup. TaskState-only/lost-ACK continuation with no graph locator calls the supplement's recoverObservation by current measured candidate, then exact load; owner commits observation/ACK/discovery index atomically before acknowledging. Missing latest evidence or uncertainty stops safely without replay/older acceptance. No model-copied acknowledgment.
 6. T007 exercises actual reviewer/HostModelPortV02 with hostile/failure vectors; T008 drives real graph transitions using controlled ports/fresh authority/new candidate evidence. No graph-side second reservation.
 7. T009/T010 add frozen independent-label catalog/grade and registration through existing runner, preserving not-run coverage. Controlled handling is separate from quality.
-8. T011 consumes predecessor route/owner/security proofs for one real integrated review; T012 evaluates the frozen quality set; T013 kills/restores process with actual durable owners. They remain unchecked/unreleased; no fabricated real success blocks useful controlled work.
+8. T011 consumes predecessor route/owner/security proofs for one real integrated review; T012 evaluates the independently approved frozen quality set; T013 kills/restores process with actual durable owners. Phase 6 was released on 2026-11-26, but full acceptance is unchecked after the 2026-12-09 reassessment. Calibration/partial store evidence cannot replace those prerequisites.
 9. T014 refreshes affected context and records criterion evidence for the explicitly released batch. Original ledgers retain acceptance ownership.
 
 ## Contract evolution and compatibility

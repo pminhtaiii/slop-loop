@@ -70,8 +70,10 @@ async function main() {
       await store.saveCheckpoint(state);
 
       console.log(JSON.stringify({ pid: process.pid, status: 'CRASHING_BEFORE_SETTLE' }));
-      // Simulate sudden kill / crash
-      process.exit(137);
+      // Keep the acknowledged checkpoint writer alive until the parent force-kills it.
+      await new Promise<never>(() => {
+        setInterval(() => undefined, 1000);
+      });
       break;
     }
 

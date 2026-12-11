@@ -22,7 +22,13 @@ Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integrat
 
 UC-06 contract validation:
 
-Run `node --test tests/runtime/contract/uc06-review.test.ts tests/runtime/unit/uc06-context.test.ts tests/runtime/unit/uc06-reviewer.test.ts tests/runtime/unit/uc06-review-prompt.test.ts tests/runtime/integration/uc06-review-route.test.ts tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-quality.test.ts tests/runtime/integration/uc06-review-restart.test.ts`, then the corresponding fresh `dist/tests/**.js` files after build. Include existing model, runtime-reviewer, reviewer-v02-accounting, deepseek-transport, graph/verification, host-pipeline/v02-route and uc03-review-regressions suites when shared ingress/completion changes. Phase 6 tests add `DurableReviewEvidenceStore` persistence, live OpenRouter dispatch (requiring `OPENROUTER_API_KEY`; skips cleanly when unset), quality rubric calibration, and distinct-PID `SIGKILL` crash recovery. Current criterion evidence is in [UC-06 tasks](../specs/009-reviewer-agent/tasks.md) and the [UC-06 Phase 3 record](../specs/009-reviewer-agent/checklists/phase3-verification.md).
+Use the source and fresh emitted safety, review-repair, grading, evaluation, evidence-store and workspace sets in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Optional live smoke needs `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners, not real T011 acceptance. Grader calibration is not real quality; evidence-store SIGKILL is partial T013. G-QUALITY stays open; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery, restart and benchmark commands (run source, rebuild, then emitted; these tests do not close full T012–T014/T018):
+
+```powershell
+node --test tests/runtime/uc04/recovery.test.ts tests/runtime/uc04/restart.test.ts tests/runtime/uc04/eval.test.ts
+node node_modules/typescript/bin/tsc
+node --test dist/tests/runtime/uc04/recovery.test.js dist/tests/runtime/uc04/restart.test.js dist/tests/runtime/uc04/eval.test.js
+```
 
 ## What to test
 

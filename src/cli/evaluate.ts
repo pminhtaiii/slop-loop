@@ -11,7 +11,7 @@ import type { UC03HostReadiness } from '../runtime/uc03-host-bootstrap.ts';
 import { abandonRealTierProductionCase } from '../runtime/real-tier-production.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../uc03/graph-types-v02.ts';
 import { isEvaluationControlCommand, parseEvaluationControlArgs, runEvaluationControlCli, type EvaluationControlBindings } from './evaluate-control.ts';
-import { runEvaluationConsoleCli } from './evaluate-console.ts';
+import { runEvaluationConsoleCli, type EvaluationConsoleCliOptions } from './evaluate-console.ts';
 import {
   cliError,
   classifyPreflightResult,
@@ -216,7 +216,7 @@ async function assemble(parsed: ParsedArgs, options: EvaluateCliOptions | undefi
   return { ok: true, readiness, configuration: loaded.value, ...(production === undefined ? {} : { production }), ...(checked.observed === undefined ? {} : { observed: checked.observed }) };
 }
 
-export async function runEvaluateCli(args: readonly string[], options?: EvaluateCliOptions): Promise<EvaluateCliResult> {
+export async function runEvaluateCli(args: readonly string[], options?: EvaluateCliOptions, consoleOptions?: EvaluationConsoleCliOptions): Promise<EvaluateCliResult> {
   if (args[0] === 'serve') {
     return runEvaluationConsoleCli(
       args,
@@ -227,6 +227,7 @@ export async function runEvaluateCli(args: readonly string[], options?: Evaluate
         readinessReport,
       },
       isDirectExecution(),
+      consoleOptions,
     );
   }
   if (isEvaluationControlCommand(args[0])) {

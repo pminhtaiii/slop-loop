@@ -9,6 +9,46 @@ import { DurableStore } from '../../../src/persistence/store.ts';
 import { UC01AccountingAdapter } from '../../../src/persistence/adapters/uc01-adapter.ts';
 import { captureWorkspaceBaseline, reconcileAndResume } from '../../../src/persistence/recovery.ts';
 import type { BudgetLedger } from '../../../src/persistence/contracts.ts';
+import { getJournalLockId } from '../../../src/persistence/lock.ts';
+
+test('UC01 adapters refresh shared reservations before later reserve and settlement', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc01-cached-adapters-'));
+  const ledgers: BudgetLedger[] = ['tokens', 'cost'].map(kind => ({
+    scope: 'task',
+    kind: kind as 'tokens' | 'cost',
+    limit: 1000,
+    consumed: 0,
+    reservations: [],
+    configurationId: `cfg-${kind}`,
+    version: 1,
+  }));
+  const first = new UC01AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  const second = new UC01AccountingAdapter(new BudgetTracker(ledgers), new DurableStore(root));
+  const context = (requestId: string) => ({ taskId: 'task-shared', runId: 'run-1', requestId, accountingRef: 'acct-shared' });
+  const ceiling = (totalTokens: number) => ({ inputTokens: totalTokens, outputTokens: 0, totalTokens, costUnits: 1, pricingId: 'price-1' });
+  try {
+    assert.equal((await first.reserve(context('req-a'), ceiling(100))).ok, true);
+    assert.equal((await second.reserve(context('req-b'), ceiling(200))).ok, true);
+    assert.equal((await first.reserve(context('req-c'), ceiling(300))).ok, true);
+    const reserved = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.deepEqual(
+      reserved?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId),
+      ['req-a', 'req-b', 'req-c'],
+    );
+    await second.settle(context('req-a'), 'req-a', { inputTokens: 80, outputTokens: 0, totalTokens: 80, costUnits: 1, state: 'settled', reservationRef: 'req-a' });
+    await first.settle(context('req-b'), 'req-b', { inputTokens: 150, outputTokens: 0, totalTokens: 150, costUnits: 1, state: 'settled', reservationRef: 'req-b' });
+    const settled = await new DurableStore(root).loadBudgetJournal('task-shared');
+    assert.equal(settled?.ledgers.find(l => l.kind === 'tokens')?.consumed, 230);
+    assert.deepEqual(
+      settled?.ledgers.find(l => l.kind === 'tokens')?.reservations.map(r => r.keyedId),
+      ['req-c'],
+    );
+    assert.equal((await second.reserve(context('req-denied'), ceiling(500))).ok, false);
+    assert.deepEqual(await new DurableStore(root).loadBudgetJournal('task-shared'), settled);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('UC-04 / UC-01: Accounting & Recovery Adapter', async t => {
   const stores: DurableStore[] = [];
@@ -362,5 +402,42 @@ test('UC-04 / UC-01: Accounting & Recovery Adapter', async t => {
     const resumed = await reconcileAndResume(taskId, store, { repoRoot });
     assert.equal(resumed.taskId, taskId);
     assert.ok(resumed.stateVersion > state.stateVersion);
+  });
+
+  await t.test('reserve refuses without persisting when deadline expires while waiting for the journal lock', async () => {
+    const budgetTracker = new BudgetTracker(initialLedgers);
+    const store = newStore();
+    const adapter = new UC01AccountingAdapter(budgetTracker, store);
+    const ceiling = { inputTokens: 300, outputTokens: 200, totalTokens: 500, costUnits: 1, pricingId: 'pricing-1' };
+    let releaseLock!: () => void;
+    let acquired!: () => void;
+    const lockReady = new Promise<void>(resolveReady => {
+      acquired = resolveReady;
+    });
+    const holder = store.withLockRetry(getJournalLockId(taskId), async () => {
+      acquired();
+      await new Promise<void>(resolveHold => {
+        releaseLock = resolveHold;
+      });
+    });
+    await lockReady;
+    const deadlineEpochMs = Date.now() + 40;
+    let finished = false;
+    const pendingReserve = adapter.reserve({ taskId, runId, requestId: 'req-expired', accountingRef: 'account-expired', deadlineEpochMs }, ceiling);
+    void pendingReserve.then(() => {
+      finished = true;
+    });
+    try {
+      while (Date.now() <= deadlineEpochMs) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(finished, false, 'the actual journal lock must still block reservation');
+    } finally {
+      releaseLock();
+      await holder;
+    }
+
+    const result = await pendingReserve;
+    assert.equal(result.ok, false);
+    assert.equal(result.reasonCode, 'deadline-exceeded');
+    assert.equal(await store.loadBudgetJournal(taskId), null);
   });
 });

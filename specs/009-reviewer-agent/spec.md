@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feat/uc06-reviewer-planning`
 **Created**: 2026-11-12 (Asia/Saigon)
-**Status**: [Decisions](contracts/decisions.md) govern the separately released T002 and Phase 3 T003–T006 source/controlled work. Tasks record acceptance; successor and real tiers remain gated.
+**Status**: [Decisions](contracts/decisions.md) govern controlled releases and the 2026-11-26 Phase 6 release. The 2026-12-09 correction reopens full T011–T013 acceptance; T012 is controlled grader calibration only, real quality not-run, G-QUALITY open. Tasks record progress and candidate-bound evidence; authorization alone does not establish real acceptance.
 **Input**: Product reviewer checks a diff against requirements, acceptance criteria, repository conventions and verification evidence, returning located, reasoned findings under shared read-only authority and finite accounting.
 
 ## User Scenarios & Testing *(mandatory)*
