@@ -348,8 +348,10 @@ export function provisioningArguments(config: WorkspaceProvisionerConfig, issuer
     `--publish=127.0.0.1:${port}:2376`,
     `--mount=type=volume,src=${config.namespace}-data-${issuer},dst=/var/lib/docker`,
     '--env=DOCKER_TLS_CERTDIR=',
-    '--entrypoint=dockerd',
+    // The image's dind wrapper enables cgroup v2 nesting before dockerd; without it no inner container can start.
+    '--entrypoint=dind',
     config.provisioningImage,
+    'dockerd',
     '--host=unix:///var/run/docker.sock',
     '--host=tcp://0.0.0.0:2376',
     '--tlsverify',

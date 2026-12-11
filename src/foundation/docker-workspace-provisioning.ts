@@ -161,7 +161,7 @@ async function inspect(op: Operator, id: string, running: boolean, deadline?: nu
     field(item, 'Id') !== id ||
     !ID.test(String(field(item, 'Image')).replace(/^sha256:/u, '')) ||
     field(config, 'Image') !== op.config.provisioningImage ||
-    !same(field(config, 'Entrypoint'), ['dockerd']) ||
+    !same(field(config, 'Entrypoint'), ['dind']) ||
     !same(field(config, 'Cmd'), args.slice(imageIndex + 1)) ||
     field(labels, 'uc03.namespace') !== op.config.namespace ||
     field(host, 'Privileged') !== true ||
