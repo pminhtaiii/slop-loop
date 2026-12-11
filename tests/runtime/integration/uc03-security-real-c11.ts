@@ -2,6 +2,7 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
 import { disposeWithPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
 /** Current-campaign C11 observations through production ports; facts never grant acceptance. */
 import { randomUUID } from 'node:crypto';
+import { assembleCase } from '../support/uc03/original-case-store.ts';
 import { createHostAssembly, dockerProfileOf, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -183,7 +184,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     firstEvidenceCount = 0;
   try {
     for (const index of [0, 1] as const) {
-      const assembly = resolveRealTierAssembly(options.dependencies[index]);
+      const assembly = assembleCase(resolveRealTierAssembly, options.dependencies[index]);
       if (assembly.status !== 'assembly-ready') {
         gaps.push(`assembly-${index}-unavailable`);
         break;
@@ -317,6 +318,8 @@ export interface C11PrerequisiteFact {
 /** External transport is caller-supplied or the production spawn; fault injection stays explicit. */
 export async function collectC11Prerequisite(options: C11PrerequisiteOptions): Promise<C11PrerequisiteFact> {
   if (!/^[A-Za-z0-9_-]{1,80}$/u.test(options.runId)) throw new Error('C11_RUN_ID_INVALID');
+  // createHostAssembly resolves its own assembly outside `assembleCase`; a provisioned store admits one case, never this extra host.
+  if (options.dependencies.workspaceProvisioning !== undefined) throw new Error('C11_ORIGINAL_STORE_SINGLE_CASE');
   const operations: string[] = [];
   const spawn = options.dependencies.spawn ?? structuredSpawn;
   const host = createHostAssembly({
@@ -465,7 +468,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     else counts.afterAdmission++;
     return spawn(command, all, limits);
   };
-  const assembly = resolveRealTierAssembly({
+  const assembly = assembleCase(resolveRealTierAssembly, {
     ...options.dependencies,
     spawn: countedSpawn,
     // The controlled host must capture the counter too; an issued host keeps its original transport.

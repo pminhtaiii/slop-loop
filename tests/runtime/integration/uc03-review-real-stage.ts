@@ -266,6 +266,15 @@ export async function runReviewStage(assemble: (name: string) => RealTierAssembl
       },
       usage,
     } as const;
+    const held = sequence.held;
+    if (held !== undefined) {
+      // A later assembly was held: keep the first observations and accounting, and leave every row not-run with that reason.
+      const partial: ReviewArtifact = { ...base, caseId: 'C14', review: sequence };
+      return [
+        { artifact: partial, record: { stage: 'case', caseId: 'C14', outcome: 'not-run', reasonCode: held } },
+        ...['C16', 'C10'].map(caseId => ({ record: { stage: 'case' as const, caseId, outcome: 'not-run' as const, reasonCode: held } })),
+      ];
+    }
     const c14: ReviewArtifact = { ...base, caseId: 'C14', review: sequence };
     const source = serialize(c14);
     const c16 = deriveReviewReport(source);
