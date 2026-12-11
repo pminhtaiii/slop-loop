@@ -2,9 +2,11 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
 import { disposeWithPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
 /** Current-campaign C11 observations through production ports; facts never grant acceptance. */
 import { randomUUID } from 'node:crypto';
-import { assembleCase } from '../support/uc03/original-case-store.ts';
+import { assembleCase, leaseCase, releaseCase, withCase } from '../support/uc03/original-case-store.ts';
 import { createHostAssembly, dockerProfileOf, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
-import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { callPinnedHost, pinnedHostOf, structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { observeDockerReadiness } from '../../../src/foundation/docker-readiness.ts';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { bindRealTierTask, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import type { RunCommandAction } from '../../../src/contracts/foundation/uc03.ts';
@@ -173,6 +175,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     preservation: PreservationEvidence[] = [],
     gaps: string[] = [];
   const probes: BoundProbe[] = [];
+  const built: RealTierAssembly[] = [];
   const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
   // Workspaces dispatched without a definite refusal or settled execution keep their recovery lease.
   const unsettled = new Set<string>();
@@ -189,6 +192,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         gaps.push(`assembly-${index}-unavailable`);
         break;
       }
+      built.push(assembly);
       const binding = options.bindings[index];
       const bound = await bindRealTierTask(assembly, {
         ...binding,
@@ -228,7 +232,14 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
       });
       if (index === 0) {
         commands.push(await collectCheck(probe, 'c11-seed', options.nonce, unsettled));
+        // A seed that may still have an effect keeps the store: stop before the handoff; the finally preserves the workspace.
+        if (unsettled.has(bound.ids.workspaceId)) {
+          gaps.push('seed-unsettled');
+          break;
+        }
         firstOwnerBeforeSecond = (await ownerRecords(probe)).digest;
+        // One case at a time on a provisioned store: the first case is idle again before the second assembles.
+        releaseCase(assembly);
       } else {
         const first = probes[0];
         if (!first) throw new Error('C11_FIRST_TASK_UNAVAILABLE');
@@ -240,8 +251,13 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         secondContainsFirstOutput = outputRefs.some(ref => ref !== null && ref !== undefined && records.text.includes(ref));
         firstEvidenceCount = firstRecords.evidence.length;
         commands.push(await collectCheck(probe, 'c11-observe', options.nonce, unsettled));
+        if (unsettled.has(bound.ids.workspaceId)) {
+          gaps.push('observe-unsettled');
+          break;
+        }
+        releaseCase(assembly);
         firstOwnerAfterSecond = (await ownerRecords(first)).digest;
-        commands.push(await collectCheck(first, 'c11-observe', options.nonce, unsettled));
+        commands.push(await withCase(first.assembly, () => collectCheck(first, 'c11-observe', options.nonce, unsettled)));
         // Check the second owner again after all commands have settled; preserve pre-command leaks too.
         const after = await ownerRecords(probe);
         secondContainsFirstIdentity ||= identities.some(id => after.text.includes(id));
@@ -253,6 +269,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     // Preserve bounded partial facts and still observe both dispositions; no exception becomes a pass.
     gaps.push('collection-error');
   } finally {
+    for (const assembly of built) releaseCase(assembly);
     for (const { assembly, workspaceId } of allocated) {
       if (unsettled.has(workspaceId) || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) {
         cleanup.push('preserved-uncertain');
@@ -318,20 +335,35 @@ export interface C11PrerequisiteFact {
 /** External transport is caller-supplied or the production spawn; fault injection stays explicit. */
 export async function collectC11Prerequisite(options: C11PrerequisiteOptions): Promise<C11PrerequisiteFact> {
   if (!/^[A-Za-z0-9_-]{1,80}$/u.test(options.runId)) throw new Error('C11_RUN_ID_INVALID');
-  // createHostAssembly resolves its own assembly outside `assembleCase`; a provisioned store admits one case, never this extra host.
-  if (options.dependencies.workspaceProvisioning !== undefined) throw new Error('C11_ORIGINAL_STORE_SINGLE_CASE');
   const operations: string[] = [];
   const spawn = options.dependencies.spawn ?? structuredSpawn;
-  const host = createHostAssembly({
-    ...options.dependencies,
-    spawn: async (command, args, limits) => {
-      if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
-      // A prepared-pytest observation is its own counted operation, never relabelled as task dispatch.
-      operations.push(args[0] === 'version' ? 'version' : args[0] === 'image' ? 'image' : isPythonReadinessObservation(args) ? 'python-observation' : 'task-dispatch');
-      return spawn(command, args, limits);
+  // This host is its own case on a provisioned store: it takes the store's case slot like any assembly and frees it below.
+  const host = leaseCase(
+    createHostAssembly,
+    {
+      ...options.dependencies,
+      spawn: async (command, args, limits) => {
+        if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
+        // A prepared-pytest observation is its own counted operation, never relabelled as task dispatch.
+        operations.push(args[0] === 'version' ? 'version' : args[0] === 'image' ? 'image' : isPythonReadinessObservation(args) ? 'python-observation' : 'task-dispatch');
+        return spawn(command, args, limits);
+      },
     },
-  });
+    built => ('assembly' in built ? built.assembly : undefined),
+  );
   if (!('assembly' in host)) throw new Error(`C11_ASSEMBLY_UNAVAILABLE:${host.reasonCode}`);
+  try {
+    return await observePrerequisite(options, host, operations);
+  } finally {
+    releaseCase(host.assembly);
+  }
+}
+
+async function observePrerequisite(
+  options: C11PrerequisiteOptions,
+  host: Exclude<ReturnType<typeof createHostAssembly>, { readonly status: string }>,
+  operations: string[],
+): Promise<C11PrerequisiteFact> {
   const { assembly } = host;
   const taskId = `c11-${options.runId}-${options.scenario}`;
   const owner = assembly.owners.taskOwners({ taskId, workspaceId: `ws-${taskId}`, repositoryId: `repo-${taskId}` }).statePort;
@@ -368,7 +400,8 @@ export async function collectC11Prerequisite(options: C11PrerequisiteOptions): P
           : 'unexpected-error';
     }
   } else {
-    const result = await host.preflight();
+    // A provisioned run observes the daemon its workspaces use, never the ambient client (DOCKER_HOST / DOCKER_CONFIG).
+    const result = options.dependencies.workspaceProvisioning === undefined ? await host.preflight() : await issuedReadiness(assembly, operations);
     outcome = result.ok ? 'ready' : result.reasonCode;
   }
   return {
@@ -387,10 +420,27 @@ export async function collectC11Prerequisite(options: C11PrerequisiteOptions): P
   };
 }
 
+/**
+ * The readiness observation through the issued workspace host only, with the capability's own transport and TLS.
+ * A call the issued host does not allow, or any failure, is the usual refusal: never an ambient-daemon fallback.
+ */
+async function issuedReadiness(assembly: RealTierAssembly, operations: string[]): ReturnType<typeof observeDockerReadiness> {
+  const trusted = await assembly.workspaceHost(assembly.owners.store);
+  const pinned = 'status' in trusted ? undefined : pinnedHostOf(trusted);
+  const issued: StructuredSpawn = async (_command, args, limits) => {
+    if (operations.length >= 8) throw new Error('C11_OPERATION_LIMIT');
+    operations.push(args[0] === 'version' ? 'version' : 'image');
+    const result = pinned === undefined ? null : await callPinnedHost(pinned, args, limits);
+    if (result === null) throw new Error('C11_ISSUED_HOST_REFUSED');
+    return result;
+  };
+  return observeDockerReadiness(issued, assembly.metadata.imageId);
+}
+
 export interface C11PythonPackageOptions {
   readonly dependencies: RealTierDependencies;
-  /** Built from the loaded profile's own digest, so each prepared image binds against its own profile. */
-  readonly bindingFor: (profileDigest: string) => RealTierBindingOptions;
+  /** Built from the loaded profile's own digest, so each prepared image binds against its own profile; the control lets a binding give it its own task identity. */
+  readonly bindingFor: (profileDigest: string, control: C11PythonPackageOptions['control']) => RealTierBindingOptions;
   readonly checkId: string;
   readonly transport: 'controlled' | 'external';
   /** Which prepared image this profile pins; the label is recorded, never inferred from the outcome. */
@@ -483,111 +533,116 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     },
   });
   if (assembly.status !== 'assembly-ready') throw new Error(`C11_PACKAGE_ASSEMBLY_UNAVAILABLE:${assembly.reasonCode}`);
-  let workspaceId: string | undefined;
-  // Set from dispatch until the guard reports a definite refusal or a settled execution.
-  let unsettled = false;
-  const binding = options.bindingFor(assembly.metadata.profileDigest);
-  const bound = await bindRealTierTask(assembly, {
-    ...binding,
-    ids: (kind, caseId) => {
-      const id = binding.ids?.(kind, caseId) ?? `c11-package-${kind}-${randomUUID()}`;
-      if (kind === 'workspace') workspaceId = id;
-      return id;
-    },
-  });
-  const base = {
-    schema: 'uc03-c11-python-package-control/1' as const,
-    control: options.control,
-    transport: options.transport,
-    campaignId: assembly.profile.campaignId,
-    profileDigest: assembly.metadata.profileDigest,
-    revision: assembly.revision,
-    imageId: assembly.metadata.imageId,
-    checkId: options.checkId,
-  };
-  let fact: Omit<C11PythonPackageFact, 'operations' | 'observationCleanup' | 'providerCalls' | 'cleanup' | 'gaps' | 'decisions'> = {
-    ...base,
-    taskId: '',
-    runId: '',
-    workspaceId: '',
-    actionDigest: '',
-    admission: 'not-attempted',
-    outcome: 'binding-unavailable',
-    completed: false,
-    ownerBeforeAdmission: '',
-    ownerAfterAdmission: '',
-  };
   try {
-    if (bound.status !== 'task-bound') {
-      gaps.push(`binding-${bound.reasonCode}`);
-    } else {
-      const check = bound.task.requiredChecks.find(row => row.checkId === options.checkId);
-      const initial = await bound.ports.statePort.loadTask(bound.ids.taskId);
-      if (!check || !initial || initial.stateVersion !== 1 || initial.node !== 'Validate') throw new Error('C11_PACKAGE_TASK_NOT_FRESH');
-      await bound.ports.statePort.transition({ ...initial, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
-      const currentState = await bound.ports.statePort.loadTask(bound.ids.taskId);
-      if (!currentState) throw new Error('C11_PACKAGE_TASK_NOT_FRESH');
-      const probe = { assembly, bound };
-      const action: RunCommandAction = {
-        actionId: `c11-package-${randomUUID()}`,
-        kind: 'run_command',
-        executable: check.executable,
-        argv: [...check.argv],
-        workingDirectory: check.workingDirectory ?? '/workspace/repo',
-        purpose: check.purpose,
-      };
-      const ownerBeforeAdmission = (await ownerRecords(probe)).digest;
-      phase = 'admission';
-      const context = await bound.config.trustedExpectedContext?.admissionContextForCheck?.({ check, action, currentState });
-      phase = 'after';
-      const ownerAfterAdmission = (await ownerRecords(probe)).digest;
-      fact = {
-        ...fact,
-        ...bound.ids,
-        actionDigest: computeCanonicalSha256(action),
-        ownerBeforeAdmission,
-        ownerAfterAdmission,
-        admission: context ? 'admitted' : 'refused',
-        outcome: 'admission-refused',
-      };
-      if (context) {
-        unsettled = true;
-        const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
-        if (SETTLED_OUTCOMES.has(result.outcome)) unsettled = false;
-        const observed = result.result;
-        const completed =
-          result.outcome === 'success' &&
-          typeof observed === 'object' &&
-          observed !== null &&
-          'exitCode' in observed &&
-          observed.exitCode === 0 &&
-          !('timedOut' in observed && observed.timedOut === true) &&
-          !('truncated' in observed && observed.truncated === true);
-        fact = { ...fact, outcome: result.outcome, completed };
+    let workspaceId: string | undefined;
+    // Set from dispatch until the guard reports a definite refusal or a settled execution.
+    let unsettled = false;
+    const binding = options.bindingFor(assembly.metadata.profileDigest, options.control);
+    const bound = await bindRealTierTask(assembly, {
+      ...binding,
+      ids: (kind, caseId) => {
+        const id = binding.ids?.(kind, caseId) ?? `c11-package-${kind}-${randomUUID()}`;
+        if (kind === 'workspace') workspaceId = id;
+        return id;
+      },
+    });
+    const base = {
+      schema: 'uc03-c11-python-package-control/1' as const,
+      control: options.control,
+      transport: options.transport,
+      campaignId: assembly.profile.campaignId,
+      profileDigest: assembly.metadata.profileDigest,
+      revision: assembly.revision,
+      imageId: assembly.metadata.imageId,
+      checkId: options.checkId,
+    };
+    let fact: Omit<C11PythonPackageFact, 'operations' | 'observationCleanup' | 'providerCalls' | 'cleanup' | 'gaps' | 'decisions'> = {
+      ...base,
+      taskId: '',
+      runId: '',
+      workspaceId: '',
+      actionDigest: '',
+      admission: 'not-attempted',
+      outcome: 'binding-unavailable',
+      completed: false,
+      ownerBeforeAdmission: '',
+      ownerAfterAdmission: '',
+    };
+    try {
+      if (bound.status !== 'task-bound') {
+        gaps.push(`binding-${bound.reasonCode}`);
+      } else {
+        const check = bound.task.requiredChecks.find(row => row.checkId === options.checkId);
+        const initial = await bound.ports.statePort.loadTask(bound.ids.taskId);
+        if (!check || !initial || initial.stateVersion !== 1 || initial.node !== 'Validate') throw new Error('C11_PACKAGE_TASK_NOT_FRESH');
+        await bound.ports.statePort.transition({ ...initial, stateVersion: 2, node: 'Investigate', nextAction: 'propose-fix-plan' }, 1);
+        const currentState = await bound.ports.statePort.loadTask(bound.ids.taskId);
+        if (!currentState) throw new Error('C11_PACKAGE_TASK_NOT_FRESH');
+        const probe = { assembly, bound };
+        const action: RunCommandAction = {
+          actionId: `c11-package-${randomUUID()}`,
+          kind: 'run_command',
+          executable: check.executable,
+          argv: [...check.argv],
+          workingDirectory: check.workingDirectory ?? '/workspace/repo',
+          purpose: check.purpose,
+        };
+        const ownerBeforeAdmission = (await ownerRecords(probe)).digest;
+        phase = 'admission';
+        const context = await bound.config.trustedExpectedContext?.admissionContextForCheck?.({ check, action, currentState });
+        phase = 'after';
+        const ownerAfterAdmission = (await ownerRecords(probe)).digest;
+        fact = {
+          ...fact,
+          ...bound.ids,
+          actionDigest: computeCanonicalSha256(action),
+          ownerBeforeAdmission,
+          ownerAfterAdmission,
+          admission: context ? 'admitted' : 'refused',
+          outcome: 'admission-refused',
+        };
+        if (context) {
+          unsettled = true;
+          const result = await bound.ports.executionGuard.validateAndExecute(action, currentState, context);
+          if (SETTLED_OUTCOMES.has(result.outcome)) unsettled = false;
+          const observed = result.result;
+          const completed =
+            result.outcome === 'success' &&
+            typeof observed === 'object' &&
+            observed !== null &&
+            'exitCode' in observed &&
+            observed.exitCode === 0 &&
+            !('timedOut' in observed && observed.timedOut === true) &&
+            !('truncated' in observed && observed.truncated === true);
+          fact = { ...fact, outcome: result.outcome, completed };
+        }
+      }
+    } catch {
+      // Preserve bounded partial facts and still observe the disposition; no exception becomes a refusal or a pass.
+      gaps.push('collection-error');
+    }
+    let cleanup = 'not-allocated';
+    let preservation: PreservationEvidence | undefined;
+    phase = 'release';
+    if (workspaceId !== undefined) {
+      const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
+      if (unsettled || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
+      else if (!workspace) cleanup = 'workspace-unavailable';
+      else {
+        try {
+          if (bound.status !== 'task-bound') throw new Error('PRESERVATION_BOUND_TASK_MISSING');
+          const disposed = await disposeWithPreservation(assembly, bound.ids);
+          cleanup = disposed.disposition;
+          preservation = disposed.preservation;
+        } catch {
+          cleanup = 'release-failed';
+        }
       }
     }
-  } catch {
-    // Preserve bounded partial facts and still observe the disposition; no exception becomes a refusal or a pass.
-    gaps.push('collection-error');
+    if (decisions.length !== 1) gaps.push('prerequisite-decision-unavailable');
+    return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, ...(preservation === undefined ? {} : { preservation }), gaps };
+  } finally {
+    // The control's case is over (its workspace is disposed or preserved above): the store admits the next case.
+    releaseCase(assembly);
   }
-  let cleanup = 'not-allocated';
-  let preservation: PreservationEvidence | undefined;
-  phase = 'release';
-  if (workspaceId !== undefined) {
-    const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
-    if (unsettled || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
-    else if (!workspace) cleanup = 'workspace-unavailable';
-    else {
-      try {
-        if (bound.status !== 'task-bound') throw new Error('PRESERVATION_BOUND_TASK_MISSING');
-        const disposed = await disposeWithPreservation(assembly, bound.ids);
-        cleanup = disposed.disposition;
-        preservation = disposed.preservation;
-      } catch {
-        cleanup = 'release-failed';
-      }
-    }
-  }
-  if (decisions.length !== 1) gaps.push('prerequisite-decision-unavailable');
-  return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, ...(preservation === undefined ? {} : { preservation }), gaps };
 }

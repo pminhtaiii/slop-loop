@@ -23,6 +23,7 @@ import {
 } from './docker-workspace-provisioning-records.ts';
 import type * as RecoveryVerifier from './docker-workspace-recovery.ts';
 import type { PinnedDockerHost } from './docker-workspace-host.ts';
+import { observation } from './docker-observation-calls.ts';
 
 export interface WorkspaceProvisioner {
   readonly kind: 'workspace-provisioner';
@@ -368,8 +369,6 @@ export async function pinnedCallAllowed(host: PinnedDockerHost, args: readonly s
   recoveryVerifier ??= await import('./docker-workspace-recovery.ts');
   return recoveryVerifier.recoveryCallAllowed(scope, host, args);
 }
-const observation = (args: readonly string[]): boolean =>
-  (args[0] === 'info' && args.length === 1) || (args[0] === 'container' && ['inspect', 'ls'].includes(args[1] ?? '')) || (args[0] === 'volume' && ['inspect', 'ls'].includes(args[1] ?? ''));
 /** Final synchronous scope check after the owner's registry check. */
 export function pinnedCallCurrent(host: PinnedDockerHost, args: readonly string[], scope?: unknown): boolean {
   return observation(args) || scopeVerifier?.(scope, host) === true || recoveryVerifier?.recoveryCallCurrent(scope, host, args) === true;

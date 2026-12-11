@@ -187,6 +187,53 @@ test('G1 issuance: original capability loads through a new operator and stays co
   }
 });
 
+test('G1 readiness reads: exactly the version and image-id forms are observations; every near variant needs a scope and is refused', async () => {
+  const f = fixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const pinned = pinnedHostOf(await issueIsolatedDockerHost(undefined, { baseDir: f.config.selectedStore } as DurableStore, capability));
+    assert.ok(pinned);
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const image = `sha256:${'2'.repeat(64)}`;
+    for (const args of [
+      ['version', '--format', '{{.Server.Version}}'],
+      ['image', 'inspect', '--format', '{{.Id}}', image],
+    ]) {
+      const before = f.calls.length;
+      assert.notEqual(await callPinnedHost(pinned, args, options), null, args.join(' '));
+      // The issued daemon verifies its own identity first; the read itself is issued exactly once.
+      assert.equal(f.calls.slice(before).filter(call => JSON.stringify(call.slice(-args.length)) === JSON.stringify(args)).length, 1);
+    }
+    for (const args of [
+      ['version'],
+      ['version', '--format'],
+      ['version', '--format', '{{json .}}'],
+      ['version', '--format', '{{.Server.Version}}', '--short'],
+      ['version', '--format', '{{.Server.Version}}', 'extra'],
+      ['version', '--short', '{{.Server.Version}}'],
+      ['image', 'inspect', image],
+      ['image', 'inspect', '--format', '{{.Id}}'],
+      ['image', 'inspect', '--format', '{{json .}}', image],
+      ['image', 'inspect', '--format', '{{.Id}}', image, 'extra'],
+      ['image', 'inspect', '--format', '{{.Id}}', '--force'],
+      ['image', 'inspect', '--format', '{{.Id}}', ''],
+      ['image', 'rm', image],
+      ['image', 'rm', '--format', '{{.Id}}', image],
+      ['image', 'ls'],
+      ['image', 'ls', '--format', '{{.Id}}'],
+      ['image', 'pull', image],
+      ['image', 'load'],
+    ]) {
+      const before = f.calls.length;
+      assert.equal(await callPinnedHost(pinned, args, options), null, args.join(' '));
+      assert.equal(f.calls.length, before, `no Docker call for: ${args.join(' ')}`);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('G1 raw-host: forged and copied transport facts cannot invoke Docker; genuine effects still require a B operation', async () => {
   let calls = 0;
   const spawn: StructuredSpawn = async () => {

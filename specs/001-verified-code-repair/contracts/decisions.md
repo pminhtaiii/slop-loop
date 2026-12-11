@@ -488,3 +488,21 @@ The user explicitly answered "Fix bug + 1 more attempt". This releases two thing
 The further attempt released above issued a capability (namespace uc03-success-c01b, endpoint tcp://127.0.0.1:23782, container 4037574e0d14), and the success campaign loaded it. C01 then recorded binding-unavailable. The inner dockerd could not start any container: runc reported unable to apply cgroup configuration, cannot enter cgroupv2 /sys/fs/cgroup/docker with domain controllers. Docker Desktop runs cgroup v2. The pinned docker:29-dind image enables cgroup v2 nesting only in its dind wrapper, and provisioning bypassed that wrapper with the entrypoint dockerd. A throwaway probe outside every UC-03 namespace confirmed the cause: an inner limited container failed under the dockerd entrypoint and ran under the dind entrypoint. That daemon was stopped, not removed, and its store, volumes and records are preserved. C01 was not run to a coder turn. Evidence is retained under C:/coding agent/.agent-work/2026-12-11/uc03-real-tier/success-c01-r2/.
 
 The user explicitly answered "Code fix + 1 new attempt". This releases two things only. The first is a source change that provisions through the image dind wrapper (entrypoint dind, command dockerd with the unchanged daemon flags), with the matching inspection expectation. The second is, after it merges, exactly one further capability-bound provisioning attempt in a fresh namespace, endpoint port, authority root and selected store, under the same five-minute, no-retry, no-cleanup and preserve-on-unknown terms, followed by one real success campaign whose first case (C01) binds that store. No held or previously issued daemon is adopted, retried or deleted. No other attempt or acceptance is granted. T028 remains complete, and T029, T031, T032, G-RESTART and full UC-03 acceptance remain open.
+
+## T031 sequential cases on one provisioned store - 2026-12-11
+
+T031's security campaign cannot produce a real case under the one-case-per-store rule (original-case-store.ts): C11 needs more than one assembly, and every further provisioning attempt is a separate, single, operator-confirmed effect. Asked how a campaign should use a provisioned store, the user answered "Many cases, one store (Recommended)", and "Ask me each time" for provisioning. This releases two things only.
+
+1. A source change so one campaign process runs its cases sequentially on the single selected store of one issued capability, replacing the first-assembly-only claim. Each case keeps its own task, run and workspace identity, its own initial workspace-owner reservation and W1 binding, and the existing foreign or fresh-assembly refusals for an identity already reserved. Concurrent cases on one store, cross-process sharing, reuse of a task identity, and any relaxed custody, binding or recovery check stay refused.
+2. Provisioning attempts for T031 only after the user confirms each one, each in a fresh namespace, endpoint port, authority root and selected store, single 5-minute attempt, no retry and no cleanup.
+
+Provenance: one user's delegated direction. Campaign prompts remain agent decisions under the 2026-12-06 delegation and are never human approval. T031, T032 and G-RESTART stay open.
+
+## T031 provisioned readiness reads and C11 package-control identity - 2026-12-11
+
+On the shared store, C11 readiness now observes the issued host, whose read-only observation allowlist refuses version and image inspection; the present package control reused the separation task identity and was refused as already reserved. Asked to choose, the user answered "Add the 2 reads (Recommended)" and "Distinct id, same profile (Recommended)". This releases two things only.
+
+1. Widen the issued host's read-only observation allowlist in src/foundation/docker-workspace-provisioning.ts by exactly two fixed forms: version --format {{.Server.Version}} and image inspect --format {{.Id}} <image>. No other command, format or write effect is admitted.
+2. Give the C11 present package control its own task identity while keeping the separation execution profile, so the judge's profile-digest equality is unchanged. The judge and its acceptance criteria are not modified; if the digest covers task identity, stop and report.
+
+Provenance: one user's delegated direction. T031, T032 and G-RESTART stay open; nothing is recorded as human approval.

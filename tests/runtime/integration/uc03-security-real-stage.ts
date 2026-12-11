@@ -88,7 +88,7 @@ export async function runSecurityStage(
   let providerBudgets: SecurityBudgetWitness | undefined;
   let c11Witness: C11Witness | undefined;
   let conflictWitness: ConflictWitness | undefined;
-  // Set when a later assembly is refused under the one-case-per-store rule; the unobserved rows then carry that reason.
+  // Set when a later assembly is refused on a provisioned store (a case still in flight, or the store not verified); the unobserved rows then carry that reason.
   let heldReason: string | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],

@@ -3,7 +3,7 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assembleCase, readyOrThrow } from '../support/uc03/original-case-store.ts';
+import { assembleCase, readyOrThrow, releaseCase, withCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -12,6 +12,8 @@ import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { isPythonReadinessObservation, type PythonReadinessBinding, type PythonReadinessTarget } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { prepareC11ControlFixtures, prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import type { SecurityJournal } from './uc03-security-real-record.ts';
@@ -62,6 +64,8 @@ export async function collectCurrentC11(
   options: CaseStageOptions,
   transport: 'controlled' | 'external',
   packageControl?: C11PackageControlImages,
+  /** A caller-owned parent for the task working copies; absent, they keep the system temp default. */
+  workingCopyRoot?: string,
 ): Promise<C11Witness> {
   if (!options.binding || !options.campaignId) throw new Error('C11_CAMPAIGN_BINDING_REQUIRED');
   const env = dependencies.env ?? process.env;
@@ -107,25 +111,34 @@ export async function collectCurrentC11(
   };
   const separationDependencies: [RealTierDependencies, RealTierDependencies] = [dependenciesFor(0), dependenciesFor(1)];
   // The catalog preparation changes the profile pin before these fresh tasks are bound.
-  const resolved = separationDependencies.map(input => assembleCase(resolveRealTierAssembly, input));
+  // These two only fix the profile digest and read the separation owners afterwards; neither is a running case, so each frees the store at once.
+  const resolved = separationDependencies.map(input => {
+    const assembly = assembleCase(resolveRealTierAssembly, input);
+    releaseCase(assembly);
+    return assembly;
+  });
   // An original-store refusal keeps its own reason; any other unavailability keeps the collector's code.
   const refused = resolved.find(result => result.status !== 'assembly-ready');
   if (refused !== undefined) readyOrThrow(refused, 'C11_SEPARATION_PROFILE_UNAVAILABLE');
   const separationAssembly = resolved[0];
   if (separationAssembly?.status !== 'assembly-ready') throw new Error('C11_SEPARATION_PROFILE_UNAVAILABLE');
+  const copyParent = workingCopyRoot === undefined ? {} : { workingCopyRoot };
   const bindingFor = (caseId: string) => ({
     caseId,
     pins: options.pins,
     identity: { ...options.identity, profileDigest: separationAssembly.metadata.profileDigest },
+    ...copyParent,
   });
   const separation = await collectC11Separation({ dependencies: separationDependencies, bindings: [bindingFor('security-c11-first'), bindingFor('security-c11-second')], transport, nonce });
   const journals: SecurityJournal[] = [];
   for (const [index, task] of separation.tasks.entries()) {
     const assembly = resolved[index];
     if (assembly?.status !== 'assembly-ready') continue;
-    const owner = assembly.owners.taskOwners({ taskId: task.taskId, workspaceId: task.workspaceId, repositoryId: task.repositoryId }).statePort;
-    const state = await owner.loadTask(task.taskId);
-    if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
+    await withCase(assembly, async () => {
+      const owner = assembly.owners.taskOwners({ taskId: task.taskId, workspaceId: task.workspaceId, repositoryId: task.repositoryId }).statePort;
+      const state = await owner.loadTask(task.taskId);
+      if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
+    });
   }
   const prerequisites: C11PrerequisiteFact[] = [];
   const prerequisiteGaps: NonNullable<C11Witness['prerequisiteGaps']>[number][] = [];
@@ -156,7 +169,14 @@ export async function collectCurrentC11(
       dependencies,
       transport,
       // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
-      bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest } }),
+      bindingFor: (profileDigest, control) => ({
+        caseId: 'security-c11-first',
+        pins: options.pins,
+        identity: { ...options.identity, profileDigest },
+        ...copyParent,
+        // The present control runs the separation profile, so its own task identity comes from a custom task on that catalog's fixture.
+        ...(control === 'present-control' ? { customTask: presentControlTask(catalog) } : {}),
+      }),
     });
   } catch {
     // Optional preparation cannot discard completed separation, prerequisites or owner records.
@@ -192,6 +212,18 @@ export async function collectCurrentC11(
 }
 
 const C11_PACKAGE_CHECK = 'c11-seed';
+
+/**
+ * The separation fixture's task under an identity of its own. A provisioned store keeps every task identity it has reserved,
+ * so the present control must not reuse the first separation task's; everything else, and the profile, stay the same.
+ */
+function presentControlTask(catalog: string): BugTask {
+  const read = (file: string): string => readFileSync(file, 'utf8');
+  const entry = entryOf(read(catalog), 'security-c11-first');
+  const fixture = 'status' in entry ? entry : loadFixture(read, entry, catalog);
+  if ('status' in fixture) throw new Error('C11_PACKAGE_TASK_UNAVAILABLE');
+  return { ...fixture.task, taskId: `${fixture.task.taskId}-present-control` };
+}
 
 /**
  * The matched controls run only with an explicitly pinned absent image: two fresh tasks on the same prepared
