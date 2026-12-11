@@ -10,8 +10,10 @@ import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { dockerProfileOf, type RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
-import { realTierWorkspaceBinding, originalRealTierWorkspaceOwner, installRestoredRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
+import { realTierWorkspaceBinding, attachableRealTierWorkspaceOwner, installRestoredRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
+import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
+import { withRecoveryBinding, readLockedRecoveryEligibility } from '../persistence/adapters/workspace-recovery-eligibility.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { observeHeldDockerWorkspace } from '../foundation/docker-workspace-recovery.ts';
 import {
@@ -43,15 +45,15 @@ async function attachWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, a
     throw new Error('WORKSPACE_ATTACHMENT_HELD');
   };
   const store = assembly.owners.store;
+  const owner = await attachableRealTierWorkspaceOwner(assembly, ids);
+  const state = await assembly.owners.components.statePort.loadTask(ids.taskId);
+  if (!state || state.runId !== ids.runId || state.workspaceId !== ids.workspaceId) return fail();
   const host = await assembly.workspaceHost(store);
   if ('status' in host) return fail();
   const pinned = pinnedHostOf(host);
   const profile = dockerProfileOf(assembly.profile);
-  if (!pinned || 'status' in profile || (await pinned.verify()) !== null) return fail();
+  if (!pinned || 'status' in profile) return fail();
   const binding = await realTierWorkspaceBinding(assembly, ids, pinned);
-  const owner = await originalRealTierWorkspaceOwner(assembly, ids);
-  const state = await assembly.owners.components.statePort.loadTask(ids.taskId);
-  if (!state || state.runId !== ids.runId || state.workspaceId !== ids.workspaceId) return fail();
   const filesystem = new WorkspaceFilesystemPort({ root: binding.workingRoot });
   let current = await readWorkspaceAuthority(store, binding);
   if (current.status !== 'observed') return fail();
@@ -63,12 +65,16 @@ async function attachWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, a
     current = await readWorkspaceAuthority(store, binding);
     if (current.status !== 'observed' || current.view.pending) return fail();
   }
-  const frozen = await freezeWorkspaceAuthority(store, binding);
-  if (frozen.status !== 'committed' && frozen.status !== 'replayed') return fail();
   const policy = { policyId: authority.policyId, policyVersion: authority.policyVersion, configId: authority.configId, configVersion: authority.configVersion };
   const reader = assembly.owners.workspaceRecoveryReader(binding, owner, policy, authority);
+  // Refuse incomplete canonical facts before freezing A; issuance still repeats eligibility under its lock.
+  const preflight = await withRecoveryBinding(reader, facts => new StatePortStore(facts.store, facts.binding.taskId).locked(facts.binding.taskId, () => readLockedRecoveryEligibility(facts)));
+  if (!preflight) return fail();
+  const frozen = await freezeWorkspaceAuthority(store, binding);
+  if (frozen.status !== 'committed' && frozen.status !== 'replayed') return fail();
   const eligible = await readWorkspaceRecoveryEligibility(reader);
   if (eligible.status !== 'observed' || computeCanonicalSha256(await assembly.owners.components.statePort.loadTask(ids.taskId)) !== computeCanonicalSha256(state)) return fail();
+  if ((await pinned.verify()) !== null) return fail();
   const issued = await issueEligibleWorkspaceSuccessor(reader, {
     expectedGeneration: eligible.generation,
     expectedHeadChecksum: eligible.headChecksum,

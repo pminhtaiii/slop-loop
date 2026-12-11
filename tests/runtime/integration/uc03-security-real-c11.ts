@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { disposeWithPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
 /** Current-campaign C11 observations through production ports; facts never grant acceptance. */
 import { randomUUID } from 'node:crypto';
@@ -452,18 +453,23 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   const spawn = options.dependencies.spawn ?? structuredSpawn;
   const fetch = options.dependencies.fetch ?? globalThis.fetch;
   const passive = options.dependencies.onCheckPrerequisite;
+  const countedSpawn: typeof spawn = async (command, all, limits) => {
+    // Pinned-host calls include Docker global options before the operation.
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    if (isPythonReadinessObservation(args)) counts.observation++;
+    else if (isPythonReadinessCleanup(args)) observationCleanup++;
+    else if (phase === 'setup') counts.setup++;
+    else if (phase === 'admission') counts.admission++;
+    else if (phase === 'release') counts.release++;
+    else if (args.includes('pytest') && (args.includes('run') || (args.includes('container') && args.includes('create')))) counts.dispatch++;
+    else counts.afterAdmission++;
+    return spawn(command, all, limits);
+  };
   const assembly = resolveRealTierAssembly({
     ...options.dependencies,
-    spawn: async (command, args, limits) => {
-      if (isPythonReadinessObservation(args)) counts.observation++;
-      else if (isPythonReadinessCleanup(args)) observationCleanup++;
-      else if (phase === 'setup') counts.setup++;
-      else if (phase === 'admission') counts.admission++;
-      else if (phase === 'release') counts.release++;
-      else if (args.includes('pytest') && (args.includes('run') || (args.includes('container') && args.includes('create')))) counts.dispatch++;
-      else counts.afterAdmission++;
-      return spawn(command, args, limits);
-    },
+    spawn: countedSpawn,
+    // The controlled host must capture the counter too; an issued host keeps its original transport.
+    ...(options.transport === 'controlled' ? controlledDockerDependencies(countedSpawn) : {}),
     fetch: async (...input) => {
       providerCalls++;
       return fetch(...input);

@@ -6,8 +6,9 @@
 import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { DockerLifecycleController, type StructuredSpawn, type StructuredSpawnOptions, type StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
@@ -16,7 +17,9 @@ import { createControlledDockerHost, issueIsolatedDockerHost, validateWorkspaceL
 import type { DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
 import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-workspace-activity.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { checksum } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 import {
+  beginWorkspaceOperation,
   freezeWorkspaceAuthority,
   initializeWorkspaceAuthority,
   readWorkspaceAuthority,
@@ -902,4 +905,65 @@ lifecycleTest('terminal-first-source: original retained release survives acknowl
   } finally {
     StatePortStore.prototype.writeJson = write;
   }
+});
+
+lifecycleTest('pending-metadata-terminal: rehashed evidence drift refuses before acknowledgement without retained B entries', async w => {
+  await allocate(w);
+  const storage = new StatePortStore(w.store, BOUND.taskId);
+  const bPath = storage.statePath(BOUND.taskId, 'docker-lifecycle.json');
+  const bBytes = readFileSync(bPath);
+  const write = StatePortStore.prototype.writeJson;
+  let id = '';
+  StatePortStore.prototype.writeJson = async function (path, value) {
+    if (id && basename(path) === 'workspace-authority.json') throw new Error('controlled head acknowledgement lost');
+    return write.call(this, path, value);
+  };
+  try {
+    await assert.rejects(
+      w.lifecycle.withOperation('repository-read', async scope => {
+        id = scope.operationId;
+      }),
+      /WORKSPACE_EFFECT_UNRESOLVED/u,
+    );
+  } finally {
+    StatePortStore.prototype.writeJson = write;
+  }
+  const pending = await readWorkspaceAuthority(w.store, BOUND);
+  assert.equal(pending.status, 'observed');
+  if (pending.status !== 'observed') throw new Error('pending metadata fixture unavailable');
+  assert.equal(pending.view.pending?.operationId, id);
+  assert.equal(pending.view.tail, 'operation-terminal');
+  assert.deepEqual(readFileSync(bPath), bBytes, 'metadata terminal has no B effect history to prune');
+  assert.equal(Object.values(journal(w).content.containers).filter(entry => entry.kind !== 'anchor').length, 0);
+  const terminalPath = storage.statePath(BOUND.taskId, `workspace-operation-${id}.json`);
+  const original = readFileSync(terminalPath);
+  const record = JSON.parse(original.toString('utf8')) as { binding: string; content: { terminal: { evidenceDigest: string } }; checksum: string };
+  record.content.terminal.evidenceDigest = computeCanonicalSha256('foreign metadata terminal evidence');
+  record.checksum = checksum(record.binding, record.content);
+  writeFileSync(terminalPath, JSON.stringify(record));
+  const before = durableHashes(w.root);
+  const calls = w.docker.calls.length;
+  const operation = { operationId: id, kind: 'repository-read', generation: 1 };
+  assert.deepEqual(await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation }), {
+    status: 'refused',
+    reason: 'terminal-evidence-mismatch',
+  });
+  assert.deepEqual(durableHashes(w.root), before);
+  assert.equal(w.docker.calls.length, calls);
+  writeFileSync(terminalPath, original);
+  const valid = await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation });
+  assert.equal(valid.status, 'replayed');
+  if (valid.status === 'replayed') assert.equal(valid.pruned, false);
+  assert.equal((await authority(w)).pending, null);
+  const settled = durableHashes(w.root);
+  assert.equal((await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation })).status, 'replayed');
+  assert.deepEqual(durableHashes(w.root), settled);
+  assert.deepEqual(readFileSync(bPath), bBytes);
+  assert.equal(w.docker.calls.length, calls);
+  const next = await beginWorkspaceOperation(w.recipient, { kind: 'repository-read', payloadDigest: computeCanonicalSha256('next metadata'), resources: Object.values(BOUND.resources) });
+  assert.equal(next.status, 'committed');
+  const differentPending = durableHashes(w.root);
+  assert.equal((await replayDockerLifecycleTerminal({ store: w.store, binding: BOUND, host: w.host, operation })).status, 'refused');
+  assert.deepEqual(durableHashes(w.root), differentPending, 'an old terminal cannot clear a different pending operation');
+  assert.equal(w.docker.calls.length, calls);
 });

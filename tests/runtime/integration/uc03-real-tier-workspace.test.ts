@@ -1,7 +1,6 @@
-import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { PatchOutcomePendingError } from '../../../src/foundation/repository-outcome.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -16,6 +15,7 @@ import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volum
 import type { TrustedDockerHost } from '../../../src/foundation/docker-spawn.ts';
 import { bindRealTierWorkspace, mirrorRealTierWorkspace, measureRealTierAdmittedTree, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
 import { createRefusingPatchRecoveryHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -113,10 +113,13 @@ test('C01 binding fills the canonical repository, admits a measured view and res
   const bound = await bindRealTierTask(h.assembly, h.options);
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') return;
-  const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+  const { workspace, canonicalRevision } = await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => ({
+    workspace: h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId),
+    canonicalRevision: h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId),
+  }));
   assert.ok(workspace);
   assert.deepEqual([...(h.docker.volumes.get(workspace.repoVolumeId) ?? [])], [['src/calc.py', Buffer.from('value = 1\n')]]);
-  assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), h.revision);
+  assert.equal(canonicalRevision, h.revision);
   const issued = await h.assembly.workspaceManager.admitMeasuredCommandView({
     workspaceId: bound.ids.workspaceId,
     expectedRevisionDigest: h.revision,
@@ -229,7 +232,7 @@ test('a clean required check is admitted while a non-required protected file sta
     view.admittedFiles.map(file => file.path),
     ['src/calc.py', 'tests/test_calc.py'],
   );
-  const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+  const workspace = await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId));
   assert.ok(workspace);
   assert.deepEqual(h.docker.volumes.get(workspace.repoVolumeId)?.get('tests/test_calc.py'), Buffer.from(content));
 });
@@ -251,8 +254,15 @@ test('a later mirror refuses protected required node selectors without leaking c
     assert.equal(error.message.includes(marker), false);
     return true;
   });
-  assert.equal(h.docker.calls.length, calls);
-  assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), h.revision);
+  const observed = h.docker.calls.slice(calls);
+  assert.ok(
+    observed.every(call => (call.args.includes('info') && call.args.at(-1) === '{{.ID}}') || (call.args.includes('container') && call.args.includes('inspect'))),
+    'a protected mirror may only verify its existing host and anchor identity',
+  );
+  assert.equal(
+    await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId)),
+    h.revision,
+  );
 });
 
 test('protected paths and protected content never enter a helper payload', async () => {
@@ -298,7 +308,7 @@ test('a bind during a failed initial fill shares the failure and retains the hel
   const first = bind();
   await entered.promise;
   const second = bind();
-  const results = Promise.all([assert.rejects(first, /controlled failure/), assert.rejects(second, /controlled failure/)]);
+  const results = Promise.all([assert.rejects(first, /controlled failure/), assert.rejects(second, /WORKSPACE_LIFECYCLE_HELD: unresolved-effects/u)]);
   release.resolve(undefined);
   await results;
   const bytes = [...h.docker.volumes].map(([id, files]) => [id, [...files].map(([path, b]) => [path, b.toString('hex')])]);
@@ -337,7 +347,7 @@ for (const failMirror of [false, true])
     const bound = await bindRealTierTask(h.assembly, h.options);
     assert.equal(bound.status, 'task-bound');
     if (bound.status !== 'task-bound') return;
-    const allocated = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+    const allocated = await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId));
     assert.ok(allocated);
     const volume = h.docker.volumes.get(allocated.repoVolumeId);
     assert.ok(volume);
@@ -387,6 +397,7 @@ for (const failMirror of [false, true])
       onSettledPatch: async revision => {
         assert.equal(journal.getJournalSnapshot().activeClaimId, null);
         assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(bound.ids.workspaceId), true);
+        assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), revision);
         if (failOnce) {
           failOnce = false;
           throw new Error('controlled mirror failure');
@@ -395,28 +406,34 @@ for (const failMirror of [false, true])
         mirrored = true;
       },
     });
-    if (failMirror) {
-      const error = await tools.applyPatch(patch, context).catch((error: unknown) => error);
-      assert.ok(error instanceof PatchOutcomePendingError);
-      // The receiver has advanced the host revision; the writer lease fences the stale volume.
-      const hostRevision = await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest();
-      assert.notEqual(hostRevision, h.revision);
-      assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), hostRevision);
-      assert.equal(h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId)?.expectedRepoState, hostRevision);
-      assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(bound.ids.workspaceId), true);
-      assert.deepEqual((await tools.recoverPatchOutcome(error.attemptId)).outcome, 'settled');
-      assert.equal(journal.getJournalSnapshot().outcomes.length, 1);
-    } else {
-      const result = await tools.applyPatch(patch, context);
-      assert.equal(result.executionReceipt.settlement.outcome, 'settled');
-    }
-    assert.equal(mirrored, true);
-    const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
-    assert.ok(workspace);
-    assert.deepEqual([...(h.docker.volumes.get(workspace.repoVolumeId) ?? [])], [['src/calc.py', Buffer.from('value = 2\n')]]);
-    assert.equal(h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId), await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
-    assert.equal(workspace.expectedRepoState, await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
-    assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(bound.ids.workspaceId), false);
+    await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'test-patch-mirror', undefined, async () => {
+      if (failMirror) {
+        const error = await tools.applyPatch(patch, context).catch((error: unknown) => error);
+        assert.ok(error instanceof PatchOutcomePendingError);
+        // The receiver has advanced the host revision; the writer lease fences the stale volume.
+        const hostRevision = await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest();
+        assert.notEqual(hostRevision, h.revision);
+        const held = await h.assembly.workspaceManager.observeApprovalActivity(bound.ids.workspaceId, facts => facts);
+        assert.equal(held?.workspace.expectedRepoState, hostRevision);
+        assert.equal(held?.writer, true);
+        assert.deepEqual((await tools.recoverPatchOutcome(error.attemptId)).outcome, 'settled');
+        assert.equal(journal.getJournalSnapshot().outcomes.length, 1);
+      } else {
+        const result = await tools.applyPatch(patch, context);
+        assert.equal(result.executionReceipt.settlement.outcome, 'settled');
+      }
+      assert.equal(mirrored, true);
+      const { workspace, canonicalRevision, writer } = await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => ({
+        workspace: h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId),
+        canonicalRevision: h.assembly.workspaceManager.getCanonicalRevision(bound.ids.workspaceId),
+        writer: h.assembly.workspaceManager.hasActiveWriterLease(bound.ids.workspaceId),
+      }));
+      assert.ok(workspace);
+      assert.deepEqual([...(h.docker.volumes.get(workspace.repoVolumeId) ?? [])], [['src/calc.py', Buffer.from('value = 2\n')]]);
+      assert.equal(canonicalRevision, await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
+      assert.equal(workspace.expectedRepoState, await new WorkspaceFilesystemPort({ root: bound.repositoryRoot }).getCurrentRevisionDigest());
+      assert.equal(writer, false);
+    });
   });
 
 for (const fault of ['timeout', 'truncated', 'measurement', 'allocation'] as const) {
@@ -432,7 +449,8 @@ for (const fault of ['timeout', 'truncated', 'measurement', 'allocation'] as con
       volumes,
     );
     assert.equal(h.docker.calls.filter(call => ['create', 'start', 'rm'].some(action => call.args.includes(action))).length, effects, 'failed fill must not replay effects');
-    if (fault === 'timeout') assert.ok(h.docker.calls.some(call => call.args[0] === 'rm' && call.args[1] === '-f'));
+    if (fault === 'timeout')
+      assert.ok(h.docker.calls.some(call => call.args.includes('container') && call.args.includes('rm') && call.args.includes('--force') && /^[a-f0-9]{64}$/u.test(call.args.at(-1) ?? '')));
   });
 }
 
@@ -441,7 +459,7 @@ test('binding preserves raw binary file bytes', async () => {
   const bound = await bindRealTierTask(h.assembly, h.options);
   assert.equal(bound.status, 'task-bound');
   if (bound.status !== 'task-bound') return;
-  const workspace = h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+  const workspace = await h.assembly.workspaceManager.within(bound.ids.workspaceId, 'repository-read', undefined, async () => h.assembly.workspaceManager.getWorkspace(bound.ids.workspaceId));
   assert.ok(workspace);
   assert.deepEqual(h.docker.volumes.get(workspace.repoVolumeId)?.get('asset.bin'), Buffer.from([0, 255, 128, 10]));
 });
@@ -468,6 +486,13 @@ test('a fresh executor in the same PID cannot allocate or clean up an already ow
   await assert.rejects(bindRealTierWorkspace(other, bound.ids, new WorkspaceFilesystemPort({ root: bound.repositoryRoot }), h.revision, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
   assert.equal(h.docker.calls.length, before);
   assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(bound.ids.taskId), state);
+  const storage = new StatePortStore(h.assembly.owners.store, bound.ids.taskId);
+  const authorityPath = storage.statePath(bound.ids.taskId, 'workspace-authority.json');
+  const authority = readFileSync(authorityPath);
+  assert.equal((await bindRealTierTask(other, h.options)).status, 'unavailable');
+  assert.equal(h.docker.calls.length, before, 'a live foreign recipient refuses before host observation');
+  assert.deepEqual(readFileSync(authorityPath), authority, 'a foreign recipient cannot freeze the issuing owner');
+  assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(bound.ids.taskId), state);
 });
 
 test('untrusted custom spawn or shape-only host refuses initial workspace binding with zero Slice A or Docker writes', async () => {
@@ -481,7 +506,7 @@ test('untrusted custom spawn or shape-only host refuses initial workspace bindin
     env: fixture.envOf({ catalog: { path: join(h.root, 'catalog.json') } }),
     stateRoot: join(h.root, 'state'),
     revision: h.assembly.revision,
-    ...controlledDockerDependencies(h.docker.spawn),
+    spawn: (command, args, options) => h.docker.spawn(command, args, options),
     fetch: async () => {
       throw new Error('provider forbidden');
     },
@@ -490,7 +515,7 @@ test('untrusted custom spawn or shape-only host refuses initial workspace bindin
   if (withoutHost.status !== 'assembly-ready') return;
   const callsBefore = h.docker.calls.length;
   const stateBefore = await h.assembly.owners.components.statePort.loadTask(prepared.ids.taskId);
-  await assert.rejects(bindRealTierWorkspace(withoutHost, prepared.ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), h.revision, 1_048_576), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  await assert.rejects(bindRealTierWorkspace(withoutHost, prepared.ids, new WorkspaceFilesystemPort({ root: prepared.repositoryRoot }), h.revision, 1_048_576), /WORKSPACE_HOST_UNAVAILABLE/u);
   assert.equal(h.docker.calls.length, callsBefore);
   assert.equal(h.docker.volumes.size, 0);
   assert.deepEqual(await h.assembly.owners.components.statePort.loadTask(prepared.ids.taskId), stateBefore);

@@ -284,7 +284,8 @@ function createSpawnDouble(options: { versionFail?: boolean; imageFail?: boolean
   const hiddenChecks: { readonly args: readonly string[] }[] = [];
   const state = { versionFail: options.versionFail ?? false, imageFail: options.imageFail ?? false };
 
-  const spawn: StructuredSpawn = async (command, args, spawnOpts) => {
+  const spawn: StructuredSpawn = async (command, rawArgs, spawnOpts) => {
+    const args = rawArgs.slice(rawArgs.findIndex(arg => !arg.startsWith('--')));
     if (command !== 'docker') return { exitCode: 1, stdout: '', stderr: 'unexpected command', timedOut: false };
     if (args[0] === 'version') {
       return state.versionFail ? { exitCode: 1, stdout: '', stderr: 'daemon unavailable', timedOut: false } : { exitCode: 0, stdout: '27.3.1\n', stderr: '', timedOut: false };
@@ -1684,9 +1685,12 @@ async function runRestartProcess(input: RestartScenario): Promise<void> {
     const volumes = JSON.parse(readFileSync(input.volumesPath, 'utf8')) as [string, [string, string][]][];
     for (const [name, files] of volumes) spawnSpy.volumes.set(name, new Map(files.map(([path, bytes]) => [path, Buffer.from(bytes, 'base64')])));
   }
+  const volumeBytes = () => JSON.stringify([...spawnSpy.volumes].map(([name, files]) => [name, [...files].map(([path, bytes]) => [path, bytes.toString('base64')])]));
+  const retained = volumeBytes();
+  const effects: string[][] = [];
   const spawn: StructuredSpawn = (command, args, options) => {
-    // Docker volume create is idempotent and does not empty an existing volume.
-    if (args[0] === 'volume' && args[1] === 'create' && spawnSpy.volumes.has(args[2] ?? '')) return Promise.resolve({ exitCode: 0, stdout: '', stderr: '', timedOut: false });
+    const commandArgs = args.slice(args.findIndex(arg => !arg.startsWith('--')));
+    if (['create', 'start', 'rm', 'kill'].includes(commandArgs[1] ?? '') || options.stdin !== undefined) effects.push([...commandArgs]);
     return spawnSpy.spawn(command, args, options);
   };
   const deps: RealTierDependencies = { env: input.env, stateRoot: input.stateRoot, revision: REV, fetch: createFetchDouble().fetch, ...controlledDockerDependencies(spawn) };
@@ -1702,6 +1706,14 @@ async function runRestartProcess(input: RestartScenario): Promise<void> {
         'restart-start',
       ).experiment;
     const first = await startCase('C01');
+    if (input.incarnation > 0) {
+      assert.equal(first.status, 'incomplete', 'a fresh factory cannot adopt retained originals with reused resource IDs');
+      assert.equal(first.workflowReport, null);
+      assert.deepEqual(effects, [], 'collision refuses before Docker writes or execution');
+      assert.equal(volumeBytes(), retained, 'all prior volume bytes remain intact');
+      writeFileSync(input.resultPath, JSON.stringify({ status: 'held', retained: true }), 'utf8');
+      return;
+    }
     assert.equal(first.status, 'waiting-approval', JSON.stringify(first.workflowReport));
     assert.equal(first.workflowReport?.cases[0]?.workflowOutcome, 'waiting-approval');
     const pending = client.unwrap<ApprovalPresentationShape>(await client.get(`/api/experiments/${first.id}/approval`), 'restart-pending');
@@ -1736,7 +1748,7 @@ async function runRestartProcess(input: RestartScenario): Promise<void> {
   }
 }
 
-test('serve --host real assembly: restarted factory with advancing clock reaches the plan pause', async () => {
+test('serve --host real assembly: restarted factory retains terminal originals and refuses reused resource IDs', async () => {
   const childScenario = process.env['UC03_TEST_RESTART_SCENARIO'];
   if (childScenario !== undefined) {
     await runRestartProcess(JSON.parse(readFileSync(childScenario, 'utf8')) as RestartScenario);
@@ -1766,10 +1778,15 @@ test('serve --host real assembly: restarted factory with advancing clock reaches
         cwd: resolveRepoRoot(),
         env: childEnv,
         timeout: 600_000,
+      }).catch((error: unknown) => {
+        throw new Error('restart child failed: ' + (error instanceof Error && 'stdout' in error ? String(error.stdout) : 'output unavailable'), { cause: error });
       });
       const result: unknown = JSON.parse(readFileSync(resultPath, 'utf8'));
       if (incarnation === 0) first = result;
-      else assert.deepEqual(result, first, 'new process repeats run, workspace and decision ids while reaching a fresh pending plan');
+      else {
+        assert.ok(first, 'the initial process reached its plan pause and completed');
+        assert.deepEqual(result, { status: 'held', retained: true });
+      }
     }
   } finally {
     sc.cleanup();
@@ -2008,7 +2025,8 @@ test('serve --host real assembly: long baseline and investigation reach the plan
     ...sc.deps,
     ...controlledDockerDependencies(async (command, args, options) => {
       const result = await sc.spawnSpy.spawn(command, args, options);
-      if (args[0] === 'container' && args[1] === 'start' && sc.spawnSpy.containers.get(args.at(-1) ?? '')?.args.includes('--label=uc03.role=execution')) {
+      const commandArgs = args.slice(args.findIndex(arg => !arg.startsWith('--')));
+      if (commandArgs[0] === 'container' && commandArgs[1] === 'start' && sc.spawnSpy.containers.get(commandArgs.at(-1) ?? '')?.args.includes('--label=uc03.role=execution')) {
         baselineRuns += 1;
         t.mock.timers.tick(180_000);
       }

@@ -228,7 +228,7 @@ test('continuation refuses context, spec, profile, grader, and missing-copy drif
 
     rmSync(pausedCopyRoot, { recursive: true, force: true });
     assertBlockedNoEffects((await setup.driver.executeCase(setup.caseContext.spec, setup.caseContext)) as WorkflowObservation, 'missing-working-copy');
-    assert.equal(prodCopyTempCount(), copyBefore + 1);
+    assert.equal(prodCopyTempCount(), copyBefore, 'the caller removed the retained copy');
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), false);
 
     // Explicit disposal releases a retained copy when caller abandons without resuming.

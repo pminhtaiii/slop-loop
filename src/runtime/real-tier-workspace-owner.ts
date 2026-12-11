@@ -256,6 +256,15 @@ export async function realTierWorkspaceBinding(assembly: RealTierAssembly, ids: 
 
 /** Read the original actor only after independently checking every immutable runtime expectation. */
 export async function originalRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<WorkspaceOwner> {
+  return readOriginalWorkspaceOwner(assembly, ids, false);
+}
+
+/** Attachment preflight also requires confirmed death of the current successor before host effects. */
+export async function attachableRealTierWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<WorkspaceOwner> {
+  return readOriginalWorkspaceOwner(assembly, ids, true);
+}
+
+async function readOriginalWorkspaceOwner(assembly: RealTierAssembly, ids: SeededTaskIds, attachment: boolean): Promise<WorkspaceOwner> {
   return withWorkingCopyRecord(assembly.owners.store, ids.taskId, async record => {
     if (
       !record ||
@@ -277,7 +286,8 @@ export async function originalRealTierWorkspaceOwner(assembly: RealTierAssembly,
       executor: { adapter: assembly.executor.getAdapterIdentity(), incarnation: assembly.executor.getProcessIncarnation(), generation: 1, pid: process.pid },
     };
     const owner = initialOwner(readOwnerContent(join(assembly.owners.store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json')), expected) ?? refuse();
-    if (owner.executor.adapter !== expected.executor.adapter) return refuse();
+    const chain = successor(readOwnerContent(join(assembly.owners.store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json')), owner);
+    if (!chain || chain.current.adapter !== expected.executor.adapter || (attachment && !confirmedDead(chain.current.pid))) return refuse();
     return structuredClone(owner);
   });
 }

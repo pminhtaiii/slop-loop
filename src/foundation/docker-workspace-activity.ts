@@ -353,7 +353,7 @@ export async function replayDockerLifecycleTerminal(
   const { realpath } = await import('node:fs/promises');
   const { computeCanonicalSha256: hash } = await import('../contracts/foundation/uc03.ts');
   const { StatePortStore } = await import('../persistence/adapters/state-port-v02-storage.ts');
-  const { replayWorkspaceOperationTerminal, readWorkspaceOperationTerminal } = await import('../persistence/adapters/workspace-operation-authority.ts');
+  const { replayWorkspaceOperationTerminal, readWorkspaceOperationTerminal, readWorkspaceAuthority } = await import('../persistence/adapters/workspace-operation-authority.ts');
   const { LIFECYCLE_PROTOCOL, openLifecycleJournal, prepareLifecycleClosure, commitLifecycleClosure } = await import('./docker-lifecycle-records.ts');
   const refused = (reason: string) => ({ status: 'refused' as const, reason });
   const host = pinnedHostOf(options?.host);
@@ -388,7 +388,10 @@ export async function replayDockerLifecycleTerminal(
   const retained =
     Object.values(journal.containers).some(c => c.operationId === operation.operationId && c.kind !== 'anchor') ||
     Object.values(journal.volumes).some(v => v.operationId === operation.operationId && v.state === 'removed');
-  if (retained && terminal.evidenceDigest !== prepared.evidenceDigest) return refused('terminal-evidence-mismatch');
+  const current = await readWorkspaceAuthority(store, binding);
+  if (current.status !== 'observed') return refused(`terminal-authority-${current.reason}`);
+  // A pending metadata terminal still binds B's closure even when it created no B entries.
+  if ((retained || current.view.pending?.operationId === operation.operationId) && terminal.evidenceDigest !== prepared.evidenceDigest) return refused('terminal-evidence-mismatch');
   const acknowledged = await replayWorkspaceOperationTerminal(store, binding, expected.operationId);
   if (acknowledged.status !== 'replayed') return refused(`terminal-${acknowledged.reason}`);
   if (retained) {

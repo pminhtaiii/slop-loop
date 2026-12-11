@@ -509,22 +509,24 @@ for (const refusal of ['waiting', 'stale-version', 'reader', 'writer', 'ended'] 
       current = await service.list(h.bound.ids.taskId);
       assert.equal(current.control.mode, 'ended');
     }
-    const lease =
-      refusal === 'reader'
-        ? await h.assembly.workspaceManager.acquireReadLease(h.bound.ids.workspaceId)
-        : refusal === 'writer'
-          ? await h.assembly.workspaceManager.acquireWriteLease(h.bound.ids.workspaceId)
-          : undefined;
-    const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
-    try {
-      await assert.rejects(() =>
-        service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version - (refusal === 'stale-version' ? 1 : 0), direction: 'resume', responseKey: `resume-${refusal}` }),
-      );
-      assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
-      assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
-    } finally {
-      lease?.release();
-    }
+    await h.assembly.workspaceManager.within(h.bound.ids.workspaceId, 'test-held-lease', undefined, async () => {
+      const lease =
+        refusal === 'reader'
+          ? await h.assembly.workspaceManager.acquireReadLease(h.bound.ids.workspaceId)
+          : refusal === 'writer'
+            ? await h.assembly.workspaceManager.acquireWriteLease(h.bound.ids.workspaceId)
+            : undefined;
+      const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+      try {
+        await assert.rejects(() =>
+          service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version - (refusal === 'stale-version' ? 1 : 0), direction: 'resume', responseKey: `resume-${refusal}` }),
+        );
+        assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
+        assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+      } finally {
+        await lease?.release();
+      }
+    });
   });
 }
 
@@ -539,8 +541,10 @@ test('C09 missing, uncertain or active journal observations never produce cancel
     { ...snapshot, attempts: [{ attemptId: 'attempt-unknown', claimId: 'claim-unknown', status: 'unknown', outcomeReceiptId: null }] },
   ]) {
     const activity = createQuiescentApprovalActivity(h.bound.ids.taskId, h.bound.ids.workspaceId, { getJournalSnapshot: () => observed }, h.assembly.workspaceManager);
-    if (observed === null) assert.throws(() => activity.requestCancellation(h.bound.ids.taskId));
-    else assert.equal(activity.requestCancellation(h.bound.ids.taskId).outcome, 'unavailable');
+    await activity.within(() => {
+      if (observed === null) assert.throws(() => activity.requestCancellation(h.bound.ids.taskId));
+      else assert.equal(activity.requestCancellation(h.bound.ids.taskId).outcome, 'unavailable');
+    });
   }
   assert.deepEqual(journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId)), snapshot, 'injected port challenges do not modify the actual owner');
 });

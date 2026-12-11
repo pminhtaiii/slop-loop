@@ -285,7 +285,7 @@ function retainedReviewerIdentity(fact: Record<string, unknown>): boolean {
   const identity = fact['identity'];
   if (!record(identity) || typeof identity['taskId'] !== 'string') return false;
   const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind: fact['kind'], allowance: fact['allowance'] }).slice(7, 19);
-  return identity['runId'] === `run-${identity['taskId']}-${suffix}` && identity['workspaceId'] === `workspace-${identity['taskId']}-${suffix}`;
+  return identity['runId'] === `run-C14-runtime-drift-${suffix}` && identity['workspaceId'] === `workspace-C14-runtime-drift-${suffix}`;
 }
 
 /** Validate untrusted retained facts; counters alone cannot certify a provider pass. */

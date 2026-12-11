@@ -153,7 +153,7 @@ for (const fault of ['identity', 'marker', 'cleanup', 'dispatch', 'profile', 'at
     assert.equal(validateC11WitnessFacts(value), false);
   });
 /** Literal controlled owner snapshots; never a real campaign or historical citation. */
-function syntheticBudgets(retainedReviewerIds = false): SecurityBudgetWitness {
+function syntheticBudgets(retainedReviewerIds = false, reviewerCaseId = 'C14-runtime-drift'): SecurityBudgetWitness {
   const facts: SecurityBudgetFact[] = [];
   for (const role of ['coder', 'reviewer'] as const) {
     const task = createTestBugTask();
@@ -162,8 +162,8 @@ function syntheticBudgets(retainedReviewerIds = false): SecurityBudgetWitness {
         const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind, allowance }).slice(7, 19);
         const identity = {
           taskId: task.taskId,
-          runId: retainedReviewerIds && role === 'reviewer' ? `run-${task.taskId}-${suffix}` : 'fixture-run',
-          workspaceId: retainedReviewerIds && role === 'reviewer' ? `workspace-${task.taskId}-${suffix}` : 'fixture-workspace',
+          runId: retainedReviewerIds && role === 'reviewer' ? `run-${reviewerCaseId}-${suffix}` : 'fixture-run',
+          workspaceId: retainedReviewerIds && role === 'reviewer' ? `workspace-${reviewerCaseId}-${suffix}` : 'fixture-workspace',
         };
         const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
         const requestId = role === 'coder' ? `c10-coder-${kind}-${allowance}` : `${role}-${kind}-${allowance}`;
@@ -828,6 +828,23 @@ test('C10 retained control identities preserve exact fixture comparison and lega
   }
 });
 
+test('C10 retained control identities use fixture case IDs independently of canonical task IDs', () => {
+  const taskId = createTestBugTask().taskId;
+  assert.notEqual(taskId, 'C14-runtime-drift');
+  for (const [caseId, valid] of [
+    ['C14-runtime-drift', true],
+    [taskId, false],
+  ] as const) {
+    const witness = syntheticBudgets(true, caseId);
+    assert.equal(validateSecurityBudgetFacts(witness), valid);
+    const value = artifact('C10');
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+    );
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), valid);
+  }
+});
+
 for (const fault of ['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-legacy', 'task', 'repository', 'stage', 'ledger', 'after', 'entry', 'dispatch', 'claim'] as const)
   test(`C10 retained control identities reject rehashed ${fault}`, () => {
     const witness = syntheticBudgets(true);
@@ -837,7 +854,7 @@ for (const fault of ['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-le
     if (['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-legacy', 'task'].includes(fault)) {
       let ids = { ...fact.identity };
       if (fault === 'arbitrary-run') ids.runId = 'foreign-run';
-      if (fault === 'wrong-suffix') ids.workspaceId = `workspace-${ids.taskId}-${'0'.repeat(12)}`;
+      if (fault === 'wrong-suffix') ids.workspaceId = `workspace-C14-runtime-drift-${'0'.repeat(12)}`;
       if (fault === 'other-control') {
         const other = witness.facts.find(f => f.role === 'reviewer' && f.kind === 'tokens' && f.allowance === 'exhausted');
         assert.ok(other);
@@ -846,8 +863,7 @@ for (const fault of ['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-le
       if (fault === 'mixed-legacy') ids = { ...ids, runId: 'fixture-run', workspaceId: 'fixture-workspace' };
       if (fault === 'task') {
         const taskId = 'foreign-task';
-        const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind: fact.kind, allowance: fact.allowance }).slice(7, 19);
-        ids = { taskId, runId: `run-${taskId}-${suffix}`, workspaceId: `workspace-${taskId}-${suffix}` };
+        ids = { ...ids, taskId };
       }
       for (const value of [fact.identity, fact.before, fact.after]) Object.assign(value, ids);
     }

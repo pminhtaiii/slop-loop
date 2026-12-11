@@ -25,7 +25,7 @@ import type { BugTask, FixPlan, TaskState } from '../../../src/contracts/foundat
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { computeFileDigest, computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
 import { createHostAssembly, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
-import { bindRealTierTask, pinnedExecutionProfileOf, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { bindRealTierTask, prepareRealTierTask, pinnedExecutionProfileOf, type RealTierBindingOptions, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { DEFAULT_EXCLUSIONS_POLICY_VERSION } from '../../../src/foundation/docker-view-builder.ts';
 import { retainedDiffSource } from '../../../src/runtime/real-tier-task-producers.ts';
 import { seedLedgers } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -208,6 +208,36 @@ function assertNoSecrets(value: unknown): void {
   const serialized = JSON.stringify(value);
   for (const needle of [fixture.KEY, fixture.HREF, '192.0.2.10', '54321', fixture.DIGEST_KEY]) assert.ok(!serialized.includes(needle), 'serialized output must not carry a sentinel');
 }
+
+test('C10 allocator contract: preparation passes the fixture case ID independently of the canonical task ID', async () => {
+  const catalog = fixtureOf();
+  const { assembly, effects, stateRoot } = assemblyFor(catalog);
+  const workingCopyRoot = tempRoot('allocator-copy');
+  const calls: [string, string][] = [];
+  try {
+    assert.notEqual(catalog.task.taskId, CASE);
+    const prepared = await prepareRealTierTask(
+      assembly,
+      optionsOf(catalog, {
+        workingCopyRoot,
+        ids: (kind, caseId) => {
+          calls.push([kind, caseId]);
+          return `${kind}-${caseId}-allocator-control`;
+        },
+      }),
+    );
+    assert.equal(prepared.status, 'task-prepared', JSON.stringify(prepared));
+    if (prepared.status !== 'task-prepared') return;
+    assert.deepEqual(calls, [
+      ['run', CASE],
+      ['workspace', CASE],
+    ]);
+    assert.deepEqual(prepared.ids, { taskId: catalog.task.taskId, runId: 'run-C01-allocator-control', workspaceId: 'workspace-C01-allocator-control' });
+    assert.deepEqual(effects, { fetch: 0, spawn: 0, commands: [] });
+  } finally {
+    for (const directory of [catalog.catalogDir, stateRoot, workingCopyRoot]) rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('(a) the static stage is ready through the CLI loader with zero fetches, spawns and task writes', () => {
   const { deps, effects, stateRoot } = dependencies();
