@@ -57,9 +57,13 @@ Run UC-04 and UC-06 Phase 6 acceptance tests:
 
 ```powershell
 node --test tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-quality.test.ts tests/runtime/integration/uc06-review-restart.test.ts
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node node_modules/typescript/bin/tsc
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node --test dist/tests/runtime/uc04/review-evidence-store.test.js dist/tests/runtime/integration/uc06-review-real.test.js dist/tests/runtime/integration/uc06-review-quality.test.js dist/tests/runtime/integration/uc06-review-restart.test.js
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node scripts/ci/check-context.mjs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
 The ordinary suites perform no provider call from a credential alone. Optional live-transport smoke in `uc06-review-real.test.ts` additionally requires both `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` and configured `OPENROUTER_API_KEY`; it still uses controlled owners and requires COMPLETED delivery, so it cannot close actual-owner T011 gates. T012 has no approved real-quality execution and is explicitly not-run. Its mock registration cannot execute model-quality cases; label-derived scoring calibrates only the grader. The restart suite labels observations controlled and requires disk discovery before idempotent re-persist; joined durable accounting/holds remain unverified. Phase 7 T014 records scoped context refresh without closing these gates.
@@ -112,6 +116,9 @@ Ubuntu bedf6c63 runtime CI executed the actual POSIX FIFOHTTP regression success
 
 ```powershell
 node --test --test-timeout=45000 tests/runtime/uc04/uc03-adapter.test.ts tests/runtime/uc04/uc01-adapter.test.ts tests/runtime/uc04/multi-task-accounting.test.ts tests/runtime/uc04/concurrent-accounting.test.ts tests/runtime/unit/workspace-ui-boundaries.test.ts tests/runtime/unit/workspace-ui-resilience.test.ts tests/runtime/unit/workspace-ui.test.ts tests/runtime/unit/workspace-ui-security.test.ts tests/runtime/integration/question-workspace-proxy.test.ts tests/runtime/unit/evaluation-console-host.test.ts tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/uc04/cli.test.ts tests/runtime/contract/uc06-review.test.ts tests/runtime/unit/uc01-accounting-deadline.test.ts tests/runtime/unit/workspace-ui-antifix.test.ts tests/runtime/integration/uc06-durable-delivery.test.ts tests/runtime/integration/uc06-review-route.test.ts tests/runtime/integration/uc06-review-repair.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-restart.test.ts tests/runtime/security/uc06-review-safety.test.ts tests/runtime/unit/workspace-ui-record-files.test.ts tests/runtime/uc01/shared-adapters.test.ts tests/runtime/unit/uc01-projection-clock.test.ts
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node node_modules/typescript/bin/tsc
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 node --test --test-timeout=45000 dist/tests/runtime/uc04/uc03-adapter.test.js dist/tests/runtime/uc04/uc01-adapter.test.js dist/tests/runtime/uc04/multi-task-accounting.test.js dist/tests/runtime/uc04/concurrent-accounting.test.js dist/tests/runtime/unit/workspace-ui-boundaries.test.js dist/tests/runtime/unit/workspace-ui-resilience.test.js dist/tests/runtime/unit/workspace-ui.test.js dist/tests/runtime/unit/workspace-ui-security.test.js dist/tests/runtime/integration/question-workspace-proxy.test.js dist/tests/runtime/unit/evaluation-console-host.test.js dist/tests/runtime/uc04/review-evidence-store.test.js dist/tests/runtime/uc04/cli.test.js dist/tests/runtime/contract/uc06-review.test.js dist/tests/runtime/unit/uc01-accounting-deadline.test.js dist/tests/runtime/unit/workspace-ui-antifix.test.js dist/tests/runtime/integration/uc06-durable-delivery.test.js dist/tests/runtime/integration/uc06-review-route.test.js dist/tests/runtime/integration/uc06-review-repair.test.js dist/tests/runtime/integration/uc06-review-real.test.js dist/tests/runtime/integration/uc06-review-restart.test.js dist/tests/runtime/security/uc06-review-safety.test.js dist/tests/runtime/unit/workspace-ui-record-files.test.js dist/tests/runtime/uc01/shared-adapters.test.js dist/tests/runtime/unit/uc01-projection-clock.test.js
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
