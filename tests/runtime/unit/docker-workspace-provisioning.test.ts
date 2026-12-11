@@ -99,6 +99,8 @@ function fixture() {
       Memory: config.limits.memoryBytes,
       NanoCpus: 1e9,
       PidsLimit: config.limits.pids,
+      // Real Docker 29: false while created, null once running.
+      OomKillDisable: facts.running ? null : false,
       Binds: null,
       PortBindings: { '2376/tcp': [{ HostIp: '127.0.0.1', HostPort: '24760' }] },
     },
