@@ -1,7 +1,7 @@
 /**
- * T011 [US3] Real integrated review with actual provider and durable store.
- * Verifies live reviewer execution over real transport, structured output validation,
- * accounting, and durable evidence persistence (SC-001–SC-004).
+ * Optional live-transport smoke using controlled owner/approval fixtures.
+ * This suite cannot establish T011 actual-owner, profile or containment acceptance.
+ * A completed traversal is still required; a parked Review node is not success.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,8 +14,8 @@ import { createDeepSeekTransport } from '../../../src/foundation/deepseek-transp
 import { DEEPSEEK_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-profile.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
-import { controlledReviewFixture, REVIEW_PROFILE } from '../support/uc06/review-evidence.ts';
-import { createProductionRoute } from '../../../src/uc03/graph-v02.ts';
+import { controlledReviewCompletion, controlledReviewFixture, REVIEW_PROFILE } from '../support/uc06/review-evidence.ts';
+import { createProductionRoute, runControlledUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { currentPlanBindingDigest } from '../../../src/uc03/graph-patch-ancestry.ts';
 import { createFixtureExecutorIdentityV02, createFixtureProviderAdmissionReceiptV02 } from '../support/uc03/port-fixtures.ts';
 import { createTestProviderAdmissionTrustedContextV02 } from '../support/uc03/state-fixtures.ts';
@@ -59,9 +59,9 @@ async function approveVerification(fixture: Awaited<ReturnType<typeof controlled
   fixture.approval.scriptDecision({ ...d1, status: 'approved' });
 }
 
-test('T011 live acceptance: execute real integrated review with live provider and durable persistence', { timeout: 45000 }, async t => {
-  if (!API_KEY) {
-    t.skip('OPENROUTER_API_KEY environment variable not set; live network dispatch skipped in unauthenticated environment');
+test('UC06 optional live transport with controlled owners requires completed delivery (partial T011 evidence)', { timeout: 45000 }, async t => {
+  if (!API_KEY || process.env['UC06_RUN_CONTROLLED_LIVE_SMOKE'] !== '1') {
+    t.skip('Optional provider smoke requires explicit UC06_RUN_CONTROLLED_LIVE_SMOKE=1 and configured credentials; T011 real-owner gates remain separate');
     return;
   }
   const dir = mkdtempSync(join(tmpdir(), 'uc06-real-t011-'));
@@ -69,7 +69,10 @@ test('T011 live acceptance: execute real integrated review with live provider an
     const durableStore = createDurableReviewEvidenceStore(dir);
     assert.equal(durableStore.provenance, 'real');
 
-    const fixture = await controlledReviewFixture();
+    const probe = await controlledReviewFixture();
+    await approveVerification(probe);
+    await runControlledUC03GraphV02(probe.task, probe.ports, probe.config);
+    const fixture = await controlledReviewFixture(controlledReviewCompletion(probe));
 
     const liveTransport = createDeepSeekTransport({
       apiKey: API_KEY,
@@ -141,10 +144,8 @@ test('T011 live acceptance: execute real integrated review with live provider an
     const graphResult = await app.invoke({ task: fixture.task, state: undefined, reasons: [], milestones: [] });
 
     const finalOutcome = graphResult.finalReport?.outcome ?? graphResult.terminalOutcome ?? graphResult.state?.outcome;
-    assert.ok(
-      finalOutcome === 'COMPLETED' || graphResult.state?.node === 'Review' || graphResult.state?.node === 'Deliver',
-      `Graph reached unexpected outcome: ${finalOutcome}, node: ${graphResult.state?.node}`,
-    );
+    assert.equal(finalOutcome, 'COMPLETED', `Incomplete review cannot pass: ${finalOutcome}, node: ${graphResult.state?.node}`);
+    assert.equal(graphResult.state?.node, 'Deliver');
 
     // Verify durable storage committed review observation
     const { readdirSync } = await import('node:fs');
@@ -168,7 +169,8 @@ test('T011 live acceptance: execute real integrated review with live provider an
       headRevisionDigest: taskState.repositoryRevisionDigest,
       diffDigest: diffInfo.diffDigest,
       expectedAuthority: {
-        taskStateVersion: taskState.stateVersion,
+        // Completion already validated this exact Review→Deliver predecessor.
+        taskStateVersion: taskState.stateVersion - 1,
         controlVersion: snapshot.controlVersion,
         epoch: snapshot.epoch,
         decisionAuthorityGeneration: snapshot.decisionAuthorityGeneration,

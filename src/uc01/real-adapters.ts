@@ -118,7 +118,7 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
       { scope: 'task', kind: 'tokens', limit: options.maxTokensPerTask ?? 500_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
       { scope: 'task', kind: 'cost', limit: options.maxCostPerTask ?? 1_000_000, consumed: 0, reservations: [], configurationId: 'uc01-config', version: 1 },
     ]);
-    return new UC01AccountingAdapter(tracker, store, options.storeRoot);
+    return new UC01AccountingAdapter(tracker, store, options.storeRoot, now);
   };
   const now = options.now ?? Date.now;
   const receiptsDir = join(options.storeRoot, 'uc01-accounting');
@@ -260,7 +260,7 @@ export function createUC01DurableAccountingAdapter(options: UC01DurableAccountin
           });
           return {
             kind: 'failure',
-            status: res.reasonCode === 'call-budget-exhausted' ? 'exhausted' : 'uncertain',
+            status: res.reasonCode === 'deadline-exceeded' ? 'timeout' : res.reasonCode === 'call-budget-exhausted' ? 'exhausted' : 'uncertain',
             reasonCode: res.reasonCode ?? 'reservation-failed',
             eventRef: 'uc04-accounting',
           };

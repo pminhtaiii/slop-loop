@@ -1,10 +1,181 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, utimes, readFile } from 'node:fs/promises';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DurableStore } from '../../../src/persistence/store.ts';
+import { BudgetTracker } from '../../../src/persistence/accounting.ts';
+import { UC03AccountingAdapter } from '../../../src/persistence/adapters/uc03-adapter.ts';
+import { reconcileAndResume } from '../../../src/persistence/recovery.ts';
+import { getJournalLockId } from '../../../src/persistence/lock.ts';
+import { createStandardTestTask, baselineWorkspace } from '../support/uc04/scenarios.ts';
 import { UC04_SCHEMA_VERSION, type BudgetJournalRecord, type BudgetLedger } from '../../../src/persistence/contracts.ts';
+
+function startProcess(code: string): { child: ChildProcessWithoutNullStreams; ready: Promise<void>; done: Promise<string> } {
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', code], { env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP } });
+  let output = '';
+  let error = '';
+  let markReady!: () => void;
+  const ready = new Promise<void>(resolve => {
+    markReady = resolve;
+  });
+  child.stdout.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+    if (output.includes('READY\n')) markReady();
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    error += chunk.toString();
+  });
+  const done = new Promise<string>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => (code === 0 ? resolve(output) : reject(new Error(`Child failed (${code}): ${error}`))));
+  });
+  return {
+    child,
+    ready: Promise.race([
+      ready,
+      done.then(() => {
+        throw new Error('Child ended before readiness');
+      }),
+    ]),
+    done,
+  };
+}
+
+const moduleUrl = (name: string): string => new URL(`../../../src/persistence/${name}.${import.meta.url.endsWith('.js') ? 'js' : 'ts'}`, import.meta.url).href;
+
+test('recovery holds journal ownership across awaited inspection and preserves the next adapter reservation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'uc04-recovery-journal-'));
+  const store = new DurableStore(root);
+  const task = createStandardTestTask('task-recovery-journal');
+  const adapter = new UC03AccountingAdapter(new BudgetTracker(task.budgetLedgers), new DurableStore(root));
+  let releaseInspection!: () => void;
+  const inspectionGate = new Promise<void>(resolve => {
+    releaseInspection = resolve;
+  });
+  let inspected!: () => void;
+  const inspectionStarted = new Promise<void>(resolve => {
+    inspected = resolve;
+  });
+  let recovery: ReturnType<typeof reconcileAndResume> | undefined;
+  try {
+    await store.saveCheckpoint(task);
+    await adapter.reserveInvestigation(task.taskId, task.runId, 100, 1);
+    recovery = reconcileAndResume(task.taskId, store, {
+      gitInspector: async () => {
+        inspected();
+        await inspectionGate;
+        return baselineWorkspace;
+      },
+      unresolvedReservationAction: 'retain_as_uncertain',
+    });
+    await inspectionStarted;
+    let effects = 0;
+    await assert.rejects(
+      store.withLockRetry(
+        getJournalLockId(task.taskId),
+        async () => {
+          effects += 1;
+        },
+        { maxRetries: 0, retryDelayMs: 1 },
+      ),
+      /busy/,
+    );
+    assert.equal(effects, 0);
+    const nextReservation = adapter.reserveInvestigation(task.taskId, task.runId, 200, 1);
+    releaseInspection();
+    await recovery;
+    await nextReservation;
+    const journal = await store.loadBudgetJournal(task.taskId);
+    assert.equal(
+      journal?.ledgers.find(ledger => ledger.kind === 'tokens')?.reservations.reduce((sum, reservation) => sum + reservation.amount, 0),
+      300,
+    );
+  } finally {
+    releaseInspection();
+    if (recovery) await Promise.allSettled([recovery]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('independent processes preserve cached adapter reservations across interleaved operations', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'uc04-process-adapters-'));
+  const prelude = `
+    import { BudgetTracker } from ${JSON.stringify(moduleUrl('accounting'))};
+    import { DurableStore } from ${JSON.stringify(moduleUrl('store'))};
+    import { UC03AccountingAdapter } from ${JSON.stringify(moduleUrl('adapters/uc03-adapter'))};
+    const ledgers = ['tokens','cost'].map(kind=>({scope:'task',kind,limit:1000,consumed:0,reservations:[],configurationId:'cfg-'+kind,version:1}));
+    const adapter = new UC03AccountingAdapter(new BudgetTracker(ledgers),new DurableStore(${JSON.stringify(root)}));
+    const wait = () => new Promise(resolve => process.stdin.once('data',()=>{process.stdin.pause();resolve();}));
+  `;
+  const first = startProcess(
+    `${prelude} await adapter.reserveInvestigation('task-process','run-a',100,1); console.log('READY'); await wait(); await adapter.reserveInvestigation('task-process','run-a',300,1); console.log(process.pid);`,
+  );
+  let second: ReturnType<typeof startProcess> | undefined;
+  try {
+    await first.ready;
+    second = startProcess(`${prelude} console.log('READY'); await wait(); await adapter.reserveInvestigation('task-process','run-b',200,1); console.log(process.pid);`);
+    await second.ready;
+    second.child.stdin.end('go');
+    const secondOutput = await second.done;
+    first.child.stdin.end('go');
+    const firstOutput = await first.done;
+    assert.notEqual(firstOutput.trim().split('\n').at(-1), secondOutput.trim().split('\n').at(-1));
+    const journal = await new DurableStore(root).loadBudgetJournal('task-process');
+    const reservations = journal?.ledgers.find(l => l.kind === 'tokens')?.reservations;
+    assert.equal(reservations?.length, 3);
+    assert.equal(
+      reservations?.reduce((sum, r) => sum + r.amount, 0),
+      600,
+    );
+  } finally {
+    first.child.kill();
+    second?.child.kill();
+    await Promise.allSettled([first.done, ...(second ? [second.done] : [])]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('two processes reclaim one stale lock without overlapping critical sections', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'uc04-stale-processes-'));
+  await mkdir(join(root, 'locks'));
+  const lock = join(root, 'locks', 'shared.lock');
+  await writeFile(lock, 'abandoned-invalid-owner');
+  const old = new Date(Date.now() - 60000);
+  await utimes(lock, old, old);
+  await writeFile(join(root, 'count'), '0');
+  const code = `
+    import { DurableStore } from ${JSON.stringify(moduleUrl('store'))};
+    import { open,readFile,writeFile,unlink } from 'node:fs/promises';
+    import { join } from 'node:path';
+    const root=${JSON.stringify(root)};
+    const store=new DurableStore(root);
+    console.log('READY');
+    await new Promise(resolve=>process.stdin.once('data',()=>{process.stdin.pause();resolve();}));
+    await store.withLockRetry('shared',async()=>{
+      const witness=await open(join(root,'inside'),'wx');
+      try {
+        const n=Number(await readFile(join(root,'count'),'utf8'));
+        await new Promise(resolve=>setTimeout(resolve,40));
+        await writeFile(join(root,'count'),String(n+1));
+      } finally {await witness.close();await unlink(join(root,'inside'));}
+    });
+    console.log(process.pid);
+  `;
+  const children = [startProcess(code), startProcess(code)];
+  try {
+    await Promise.all(children.map(c => c.ready));
+    for (const c of children) c.child.stdin.end('go');
+    const outputs = await Promise.all(children.map(c => c.done));
+    assert.notEqual(outputs[0]?.trim().split('\n').at(-1), outputs[1]?.trim().split('\n').at(-1));
+    assert.equal(await readFile(join(root, 'count'), 'utf8'), '2');
+  } finally {
+    for (const c of children) c.child.kill();
+    await Promise.allSettled(children.map(c => c.done));
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function makeMockLedger(scope: 'task' | 'run', kind: 'tokens' | 'cost' | 'repair', reservations: { keyedId: string; amount: number }[]): BudgetLedger {
   return {

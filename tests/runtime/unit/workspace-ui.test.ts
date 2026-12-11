@@ -7,11 +7,16 @@ import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
+import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
+import { computeCanonicalSha256 as hash } from '../../../src/contracts/foundation/uc03.ts';
+import type { ReviewObservationV1 } from '../../../src/contracts/review.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../../../src/runtime/workspace-ui-html.ts';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
 import { WORKSPACE_UI_UC_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-uc-view.ts';
 import { WORKSPACE_UI_WIDGETS_SCRIPT } from '../../../src/runtime/workspace-ui-widgets.ts';
 import { WORKSPACE_UI_VIEW_SCRIPT } from '../../../src/runtime/workspace-ui-view.ts';
+
+const OPERATOR_TOKEN = 'controlled-workspace-test-token';
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -104,7 +109,7 @@ describe('Workspace UI HTTP server & proxy', () => {
     assert.ok(upAddr && typeof upAddr !== 'string');
     const targetUrl = `http://127.0.0.1:${upAddr.port}`;
 
-    const ui = await startWorkspaceUiServer({ targetUrl, token: 'server-auto-tok', port: 0 });
+    const ui = await startWorkspaceUiServer({ targetUrl, token: OPERATOR_TOKEN, port: 0 });
     try {
       const pageRes = await fetch(`${ui.url}/`);
       assert.equal(pageRes.status, 200);
@@ -114,12 +119,10 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.ok(html.includes('slop-loop — Coding Agent Studio'));
 
       const autoRes = await fetch(`${ui.url}/api/catalog`);
-      assert.equal(autoRes.status, 200);
-      const autoJson = (await autoRes.json()) as { auth: string };
-      assert.equal(autoJson.auth, 'server-auto-tok');
+      assert.equal(autoRes.status, 401, 'The proxy cannot issue operator authority to an unauthenticated caller');
 
       const catRes = await fetch(`${ui.url}/api/catalog`, {
-        headers: { 'x-operator-token': 'tok-123', Origin: ui.url },
+        headers: { 'x-operator-token': OPERATOR_TOKEN, Origin: ui.url },
       });
       assert.equal(catRes.status, 200);
       const catJson = (await catRes.json()) as {
@@ -128,20 +131,20 @@ describe('Workspace UI HTTP server & proxy', () => {
         origin: string;
         result: { cases: { caseId: string }[] };
       };
-      assert.equal(catJson.auth, 'tok-123');
+      assert.equal(catJson.auth, OPERATOR_TOKEN);
       assert.equal(catJson.origin, targetUrl);
       assert.equal(catJson.result.cases[0]?.caseId, 'C01');
 
       const postRes = await fetch(`${ui.url}/api/experiments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'x-operator-token': OPERATOR_TOKEN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ caseId: 'C01' }),
       });
       assert.equal(postRes.status, 201);
       const postJson = (await postRes.json()) as { ok: boolean; received: { caseId: string } };
       assert.equal(postJson.received.caseId, 'C01');
 
-      const classicRes = await fetch(`${ui.url}/classic`);
+      const classicRes = await fetch(`${ui.url}/classic`, { headers: { 'x-operator-token': OPERATOR_TOKEN } });
       assert.equal(classicRes.status, 200);
       assert.equal(await classicRes.text(), 'classic-console-root');
 
@@ -149,7 +152,7 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(missingRes.status, 404);
 
       await new Promise<void>(resolve => upstream.close(() => resolve()));
-      const downRes = await fetch(`${ui.url}/api/catalog`);
+      const downRes = await fetch(`${ui.url}/api/catalog`, { headers: { 'x-operator-token': OPERATOR_TOKEN } });
       assert.equal(downRes.status, 502);
       const downJson = (await downRes.json()) as { ok: boolean; error: { code: string } };
       assert.equal(downJson.error.code, 'UPSTREAM_UNREACHABLE');
@@ -158,121 +161,108 @@ describe('Workspace UI HTTP server & proxy', () => {
     }
   });
 
-  it('runs UC-06 review, persists to UC-04 store, inspects status, and recovers observation', async () => {
+  it('refuses unbound review and inspects existing local evidence without granting runtime authority', async () => {
     const storeDir = mkdtempSync(join(tmpdir(), 'ws-ui-uc04-uc06-'));
-    const prevKey = process.env['OPENROUTER_API_KEY'];
-    process.env['OPENROUTER_API_KEY'] = 'test-openrouter-key-123456';
-
-    const fakeFetch: typeof globalThis.fetch = async () =>
-      new Response(
-        JSON.stringify({
-          id: 'msg_uc06_test_1',
-          type: 'message',
-          role: 'assistant',
-          model: 'nvidia/nemotron-3.5-lightning:free',
-          stop_reason: 'end_turn',
-          usage: { input_tokens: 120, output_tokens: 45 },
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                status: 'findings',
-                findings: [
-                  {
-                    file: 'src/app.py',
-                    line: 2,
-                    side: 'new',
-                    severity: 'warning',
-                    message: 'Avoid bare except.',
-                    evidenceRef: 'ev-diff',
-                  },
-                ],
-              }),
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-
-    const ui = await startWorkspaceUiServer({ standalone: true, port: 0, storeRoot: storeDir, fetch: fakeFetch });
+    const ui = await startWorkspaceUiServer({ standalone: true, token: OPERATOR_TOKEN, port: 0, storeRoot: storeDir });
+    const headers = { 'x-operator-token': OPERATOR_TOKEN, 'Content-Type': 'application/json' };
     try {
-      const sampleDiff = ['--- a/src/app.py', '+++ b/src/app.py', '@@ -1,2 +1,3 @@', ' def run():', '+    pass', '     return 1'].join('\n');
-      const revRes = await fetch(`${ui.url}/api/uc06/review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ diff: sampleDiff, criteria: 'Check Python style' }),
-      });
-      assert.equal(revRes.status, 200);
-      const revJson = (await revRes.json()) as {
-        ok: boolean;
-        result: {
-          status: string;
-          findings: { file: string; line: number }[];
-          persistence: { outcome: string; ack: { receiptId: string } };
-          binding: { taskId: string; workspaceId: string; repositoryId: string; headRevisionDigest: string; diffDigest: string };
-          authority: Record<string, unknown>;
-        };
+      const denied = await fetch(ui.url + '/api/uc06/review', { method: 'POST', headers, body: '{}' });
+      assert.equal(denied.status, 503);
+      assert.match(await denied.text(), /REVIEW_ROUTE_UNCONFIGURED/u);
+
+      // Seed an already issued controlled observation through the owner port. UI only looks it up.
+      const digest = 'sha256:' + 'a'.repeat(64);
+      const authority = { taskStateVersion: 1, controlVersion: 2, epoch: 1, decisionAuthorityGeneration: 1, planDecisionRef: 'D1', planBindingDigest: digest };
+      const binding = {
+        taskId: 'existing-review-task',
+        runId: 'run-1',
+        repositoryId: 'slop-loop',
+        workspaceId: 'local-workspace',
+        baseRevisionDigest: digest,
+        headRevisionDigest: digest,
+        diffDigest: digest,
+        criteriaDigest: digest,
+        checkSetDigest: digest,
+        verificationDigest: digest,
+        conventionsDigest: digest,
+        evidenceDigest: digest,
+        profileDigest: digest,
       };
-      assert.equal(revJson.ok, true);
-      assert.equal(revJson.result.status, 'findings');
-      assert.equal(revJson.result.findings[0]?.file, 'src/app.py');
-      assert.equal(revJson.result.persistence.outcome, 'acknowledged');
+      const observation: ReviewObservationV1 = {
+        schemaVersion: 'uc06-review-observation/1',
+        contextDigest: digest,
+        binding,
+        authority,
+        reviewId: 'review-existing',
+        providerRequestId: 'provider-existing',
+        status: 'accepted',
+        reasonCode: 'OK',
+        result: {
+          reviewId: 'review-existing',
+          reviewerRoleConfigId: 'reviewer',
+          repoDigest: digest,
+          diffDigest: digest,
+          checkSetDigest: digest,
+          status: 'accepted',
+          findings: [],
+          iterationReservationRef: 'reservation-existing',
+        },
+        accountingRefs: ['reservation-existing'],
+        evidenceTier: 'controlled',
+      };
+      const persisted = await createDurableReviewEvidenceStore(storeDir).persistObservation({
+        observation,
+        observationDigest: hash(observation),
+        expectedAuthority: authority,
+        idempotencyKey: 'existing-review',
+      });
+      assert.equal(persisted.outcome, 'acknowledged');
+      if (persisted.outcome !== 'acknowledged') throw new Error('Controlled owner fixture was not stored');
 
-      const stRes = await fetch(`${ui.url}/api/uc04/status`);
-      assert.equal(stRes.status, 200);
-      const stJson = (await stRes.json()) as { ok: boolean; result: { reviewEvidenceCount: number } };
-      assert.equal(stJson.ok, true);
-      assert.equal(stJson.result.reviewEvidenceCount, 1);
+      const statusResponse = await fetch(ui.url + '/api/uc04/status', { headers });
+      assert.equal(statusResponse.status, 200);
+      const status = (await statusResponse.json()) as {
+        readonly ok: boolean;
+        readonly result: { readonly reviewEvidenceCount: number; readonly controlScope: string; readonly reviewAvailable: boolean };
+      };
+      assert.equal(status.ok, true);
+      assert.equal(status.result.reviewEvidenceCount, 1);
+      assert.equal(status.result.controlScope, 'workspace-local');
+      assert.equal(status.result.reviewAvailable, false);
 
-      const recRes = await fetch(`${ui.url}/api/uc04/recover`, {
+      const recoverResponse = await fetch(ui.url + '/api/uc04/recover', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          taskId: revJson.result.binding.taskId,
-          workspaceId: revJson.result.binding.workspaceId,
-          repositoryId: revJson.result.binding.repositoryId,
-          headRevisionDigest: revJson.result.binding.headRevisionDigest,
-          diffDigest: revJson.result.binding.diffDigest,
-          expectedAuthority: revJson.result.authority,
+          taskId: binding.taskId,
+          workspaceId: binding.workspaceId,
+          repositoryId: binding.repositoryId,
+          headRevisionDigest: binding.headRevisionDigest,
+          diffDigest: binding.diffDigest,
+          expectedAuthority: authority,
         }),
       });
-      assert.equal(recRes.status, 200);
-      const recJson = (await recRes.json()) as { ok: boolean; result: { outcome: string; ack: { receiptId: string } } };
-      assert.equal(recJson.ok, true);
-      assert.equal(recJson.result.outcome, 'found');
-      assert.equal(recJson.result.ack.receiptId, revJson.result.persistence.ack.receiptId);
+      assert.equal(recoverResponse.status, 200);
+      const recovered = (await recoverResponse.json()) as {
+        readonly ok: boolean;
+        readonly authorityGranted: boolean;
+        readonly result: { readonly outcome: string; readonly ack: { readonly receiptId: string } };
+      };
+      assert.equal(recovered.ok, true);
+      assert.equal(recovered.result.outcome, 'found');
+      assert.equal(recovered.result.ack.receiptId, persisted.ack.receiptId);
+      assert.equal(recovered.authorityGranted, false);
 
-      // Cross-origin POST, text/plain POST, and unknown UC-04/UC-06 route must fail cleanly
-      const csrfRes = await fetch(`${ui.url}/api/uc06/review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
-        body: JSON.stringify({ diff: sampleDiff }),
-      });
-      assert.equal(csrfRes.status, 403);
-
-      const textRes = await fetch(`${ui.url}/api/uc06/review`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ diff: sampleDiff }),
-      });
-      assert.equal(textRes.status, 415);
-
-      const unknownUcRes = await fetch(`${ui.url}/api/uc06/review`, { method: 'GET' });
-      assert.equal(unknownUcRes.status, 404);
-
-      const badTaskRes = await fetch(`${ui.url}/api/uc04/tasks/bad%20id/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(badTaskRes.status, 400);
-
-      const missingTaskRes = await fetch(`${ui.url}/api/uc04/tasks/missing-task-1/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(missingTaskRes.status, 404);
+      const csrf = await fetch(ui.url + '/api/uc06/review', { method: 'POST', headers: { ...headers, Origin: 'https://evil.invalid' }, body: '{}' });
+      assert.equal(csrf.status, 403);
+      const text = await fetch(ui.url + '/api/uc06/review', { method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body: '{}' });
+      assert.equal(text.status, 415);
+      const unknown = await fetch(ui.url + '/api/uc06/review', { headers });
+      assert.equal(unknown.status, 404);
+      const badTask = await fetch(ui.url + '/api/uc04/tasks/bad%20id/pause', { method: 'POST', headers, body: '{}' });
+      assert.equal(badTask.status, 400);
+      const missingTask = await fetch(ui.url + '/api/uc04/tasks/missing-task/pause', { method: 'POST', headers, body: '{}' });
+      assert.equal(missingTask.status, 404);
 
       const store = new DurableStore(storeDir);
       await store.init();
@@ -296,30 +286,18 @@ describe('Workspace UI HTTP server & proxy', () => {
         changedFiles: [],
         workspaceBaseline: { commitHash: '0'.repeat(40), branch: 'development', isClean: true, trackedFilesHash: 'a'.repeat(64) },
       });
-
-      const pauseRes = await fetch(`${ui.url}/api/uc04/tasks/uc04-ui-task-1/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(pauseRes.status, 200);
-      const pauseJson = (await pauseRes.json()) as { ok: boolean; result: { action: string; output: string } };
+      const pause = await fetch(ui.url + '/api/uc04/tasks/uc04-ui-task-1/pause', { method: 'POST', headers, body: '{}' });
+      assert.equal(pause.status, 200);
+      const pauseJson = (await pause.json()) as { readonly ok: boolean; readonly result: { readonly action: string } };
       assert.equal(pauseJson.ok, true);
       assert.equal(pauseJson.result.action, 'pause');
-
-      const compactRes = await fetch(`${ui.url}/api/uc04/tasks/uc04-ui-task-1/compact`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(compactRes.status, 200);
-      const compactJson = (await compactRes.json()) as { ok: boolean; result: { action: string; output: string } };
+      const compact = await fetch(ui.url + '/api/uc04/tasks/uc04-ui-task-1/compact', { method: 'POST', headers, body: '{}' });
+      assert.equal(compact.status, 200);
+      const compactJson = (await compact.json()) as { readonly ok: boolean; readonly result: { readonly output: string } };
       assert.equal(compactJson.ok, true);
-      assert.ok(compactJson.result.output.includes('Compacted Task Context'));
+      assert.match(compactJson.result.output, /Compacted Task Context/u);
     } finally {
       await ui.close();
-      if (prevKey === undefined) delete process.env['OPENROUTER_API_KEY'];
-      else process.env['OPENROUTER_API_KEY'] = prevKey;
       rmSync(storeDir, { recursive: true, force: true });
     }
   });

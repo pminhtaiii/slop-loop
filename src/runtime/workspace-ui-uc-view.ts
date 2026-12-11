@@ -10,7 +10,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
       var loadingCard = el("div", "msg");
       loadingCard.style.textAlign = "left";
       loadingCard.appendChild(el("div", "msg-head", "Code Reviewer"));
-      loadingCard.appendChild(el("div", "msg-title", "Analyzing diff and saving checkpoint..."));
+      loadingCard.appendChild(el("div", "msg-title", "Checking admitted review availability..."));
       hero.appendChild(loadingCard);
       return;
     }
@@ -55,7 +55,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     var recCard = el("div", "msg");
     recCard.style.textAlign = "left";
     var recHead = el("div", "msg-head");
-    recHead.appendChild(el("span", null, "Saved Checkpoints"));
+    recHead.appendChild(el("span", null, "Local Tasks & Saved Reviews"));
     var refBtn = el("button", "btn sm primary", "Refresh");
     refBtn.type = "button";
     refBtn.addEventListener("click", loadUc04Status);
@@ -66,6 +66,7 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
       recCard.appendChild(el("div", "crumb", "Loading store status..."));
     } else {
       var st = state.uc04Status;
+      recCard.appendChild(el("div", "crumb", "Local workspace controls do not operate on console experiments. Recovering an observation grants no execution authority."));
       recCard.appendChild(el("div", "crumb mono", "storeRoot: " + st.storeRoot + " • reviewEvidence: " + st.reviewEvidenceCount + " • tasks: " + ((st.tasks && st.tasks.length) || 0)));
       var tasks = Array.isArray(st.tasks) ? st.tasks : [];
       tasks.forEach(function (t) {
