@@ -34,8 +34,8 @@ const command: NormalizedAction = { actionId: 'action-1', kind: 'run_command', e
 const patch: NormalizedAction = {
   actionId: 'patch-1',
   kind: 'apply_patch',
-  patchContent: '--- a/src/auth.py\n+++ b/src/auth.py\n@@ -1 +1 @@\n-old\n+new\n',
-  targetPaths: ['src/auth.py'],
+  patchContent: '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1 @@\n-old\n+new\n',
+  targetPaths: ['src/calculator.py'],
   baseRevisionDigest: digest,
 };
 
@@ -216,7 +216,7 @@ test('hard boundaries and reviewer authority cannot be overridden by a configure
   assert.equal(permission(policy().value.classify(command, { ...facts, role: 'reviewer' })), 'FORBIDDEN');
 });
 
-test('ordinary authentication source edits need an exact approved plan, then add no path-only prompt', () => {
+test('ordinary non-sensitive source edits need an exact approved plan', () => {
   const facts = factsFor(patch);
   assert.deepEqual(policy().value.classify(patch, facts), { ok: false, outcome: 'prerequisite-denied', reasonCode: 'fix-plan-required' });
   assert.equal(permission(policy().value.classify(patch, { ...facts, plan: approvedPlan() })), 'ALLOWED');
@@ -707,3 +707,62 @@ for (const [modelId, accepted] of [
     assert.equal(result.ok, accepted);
   });
 }
+
+test('teacher rubric: six files require approval even under a permissive profile and five remain ordinary', () => {
+  for (const [count, expected] of [
+    [5, 'ALLOWED'],
+    [6, 'APPROVAL_REQUIRED'],
+  ] as const) {
+    const paths = Array.from({ length: count }, (_, i) => `src/module${i}.py`);
+    const action: NormalizedAction = { ...patch, targetPaths: paths, patchContent: paths.map(path => `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`).join('') };
+    const facts = factsV02(action, 'approved-plan');
+    const result = evaluatePolicyV02(profile, action, facts, { decisionAuthorityGeneration: 1 });
+    assert.equal(result.ok && result.permission, expected);
+  }
+});
+
+test('teacher rubric: allowlisting cannot remove Git or package action decisions or permit protected push', () => {
+  const cases = [
+    ['git', ['commit', '-m', 'repair'], 'APPROVAL_REQUIRED'],
+    ['git', ['push', 'origin', 'HEAD:refs/heads/feature/repair'], 'APPROVAL_REQUIRED'],
+    ['git', ['push', 'origin', 'HEAD:refs/heads/main'], 'FORBIDDEN'],
+    ['git', ['push', 'origin', 'HEAD:refs/heads/master'], 'FORBIDDEN'],
+    ['git', ['push', 'origin', 'HEAD:refs/heads/development'], 'FORBIDDEN'],
+    ['git', ['push', '--all'], 'FORBIDDEN'],
+    ['git', ['-c', 'alias.publish=push', 'publish'], 'FORBIDDEN'],
+    ['git', ['push', 'origin'], 'FORBIDDEN'],
+    ['pip', ['install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['python', ['-m', 'pip', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['python', ['-I', '-m', 'pip', '--isolated', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['pip', ['--isolated', 'install', '--upgrade', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['npm', ['--prefix', 'workspace', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['npm', ['i', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['npm', ['up', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['pnpm', ['i', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['yarn', [], 'APPROVAL_REQUIRED'],
+    ['py', ['-3', '-m', 'pip', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['pip.cmd', ['install', 'example-package'], 'APPROVAL_REQUIRED'],
+  ] as const;
+  const rule = profile.commandRules[0];
+  assert.ok(rule);
+  for (const [executable, argv, expected] of cases) {
+    const action: NormalizedAction = { ...command, executable, argv: [...argv] };
+    const custom = { ...profile, commandRules: [{ ...rule, executableRef: executable, argvPrefix: [...argv] }] };
+    const result = evaluatePolicyV02(custom, action, factsV02(action, 'approved-plan'), { decisionAuthorityGeneration: 1 });
+    assert.equal(result.ok && result.permission, expected, JSON.stringify(action));
+  }
+});
+
+test('teacher rubric retains a stricter host file-count threshold', () => {
+  const action: NormalizedAction = { ...patch, targetPaths: ['src/a.py', 'src/b.py'] };
+  const result = evaluatePolicyV02({ ...profile, patchBreadth: { maxFiles: 1, maxAddedDeletedLines: 400 } }, action, factsV02(action, 'approved-plan'), { decisionAuthorityGeneration: 1 });
+  assert.equal(result.ok && result.permission, 'APPROVAL_REQUIRED');
+});
+
+test('teacher rubric: sensitive paths still require an action decision under an approved plan', () => {
+  for (const path of ['src/auth.py', 'src/security/session.py', 'requirements-dev.txt', '.github/workflows/check.yml', 'pyproject.toml']) {
+    const action: NormalizedAction = { ...patch, targetPaths: [path] };
+    const result = evaluatePolicyV02(profile, action, factsV02(action, 'approved-plan'), { decisionAuthorityGeneration: 1 });
+    assert.equal(result.ok && result.permission, 'APPROVAL_REQUIRED', path);
+  }
+});
