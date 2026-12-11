@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { teacherAssembly, repairedDomain, prepareOperation, executeOperation, stateOf, decide, type TeacherSetup } from '../../approvals/teacher-integration.ts';
+import { teacherAssembly, repairedDomain, prepareOperation, executeOperation, stateOf, decide, auditDecision, type TeacherSetup } from '../../approvals/teacher-integration.ts';
 import { WorkspaceFilesystemPort } from '../../../../src/foundation/host-filesystem-port.ts';
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
@@ -25,11 +25,11 @@ const retainedFile = join(root, 'operation.json');
 if (phase === 'effect') {
   const d = await repairedDomain(assembly);
   if (family === 'push') {
-    const first = await prepareOperation(d, { kind: 'git-commit', message: 'Export repaired source for interrupted push' });
+    const first = await prepareOperation(d, { kind: 'git-commit', message: 'Export repaired source for interrupted push' }, assembly);
     await executeOperation(d, first);
   }
   if (family === 'upgrade') {
-    const first = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '1.0.0' });
+    const first = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '1.0.0' }, assembly);
     await executeOperation(d, first);
   }
   const intent =
@@ -38,7 +38,7 @@ if (phase === 'effect') {
       : family === 'push'
         ? { kind: 'git-push' as const, remoteId: 'task-local', destinationBranch: 'feature/interrupted' }
         : { kind: 'install-package' as const, packageId: 'uc05-demo', version: '2.0.0' };
-  const operationId = await prepareOperation(d, intent);
+  const operationId = await prepareOperation(d, intent, assembly);
   await decide(d, operationId, 'approve');
   const commands = d.bound.consequentialCommands;
   assert.ok(commands);
@@ -50,7 +50,7 @@ if (phase === 'effect') {
     const task = await stateOf(d);
     const record = await d.owners.statePort.consequentialOperations().loadForRecovery(operationId);
     const journal = d.owners.statePort.getJournalSnapshot(d.task.taskId);
-    writeFileSync(join(root, 'checkpoint.json'), JSON.stringify({ pid: process.pid, task, record, journal }));
+    writeFileSync(join(root, 'checkpoint.json'), JSON.stringify({ pid: process.pid, task, record, journal, audit: auditDecision(assembly, d, operationId) }));
     assert.ok(process.send);
     process.send({ phase: 'checkpoint', pid: process.pid, operationId, window, family });
     await new Promise<never>(() => {
@@ -60,7 +60,8 @@ if (phase === 'effect') {
   armed = true;
   const result = await commands.execute(operationId, await stateOf(d));
   if (window === 'complete') {
-    assert.equal((result as { outcome: string }).outcome, 'success');
+    assert.ok('exitCode' in result);
+    assert.equal(result.exitCode, 0);
     await checkpoint();
   }
   assert.fail('parent must kill the live production child at the requested seam');
@@ -83,6 +84,9 @@ if (phase === 'effect') {
   const journal = owners.statePort.getJournalSnapshot(ids.taskId);
   const prior = await owners.statePort.consequentialOperations().loadForRecovery(operationId);
   assert.equal(prior.spent, true);
+  const checkpoint = JSON.parse(readFileSync(join(root, 'checkpoint.json'), 'utf8'));
+  assert.deepEqual(auditDecision(assembly, { task, ids }, operationId), checkpoint.audit);
+  if (window === 'post-effect' || window === 'spent') assert.equal((await owners.readFence.observeReadControl()).readAllowed, false);
   let recovery = '';
   try {
     await attachRealTierWorkspace(assembly, ids, authorityRef);

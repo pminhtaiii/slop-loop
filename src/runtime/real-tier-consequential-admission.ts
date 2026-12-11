@@ -1,7 +1,8 @@
 /** Opt-in task-bound finite consequential producer. Human decisions remain in ApprovalService/CLI. */
 import { randomUUID } from 'node:crypto';
 import { computeActionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { BugTask, TaskState, RunCommandAction, RepositoryAdmissionContextV02, ExecutionGuardV02 } from '../contracts/foundation/uc03.ts';
+import type { BugTask, TaskState, RunCommandAction, RepositoryAdmissionContextV02, ExecutionGuardV02, RepositoryCommandResultV02 } from '../contracts/foundation/uc03.ts';
+import { validateRepositoryExecutionReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { RealTierBoundOwners } from './real-tier-owners.ts';
 import type { HostActionContext } from './host-action-context.ts';
@@ -19,7 +20,13 @@ import {
 } from './real-tier-verify-admission.ts';
 import { finiteConsequentialAction, type ConsequentialIntent, type ConsequentialHostPolicy } from '../foundation/consequential-command-scripts.ts';
 import { issueConsequentialCapability, bindConsequentialAdmission, type ConsequentialCapability, type ConsequentialStage } from '../foundation/consequential-command.ts';
-import { isConsequentialMeasurement, type ConsequentialOperation, type ConsequentialMeasurement } from '../persistence/adapters/consequential-operation-records.ts';
+import {
+  isConsequentialMeasurement,
+  isManagedPackageObservation,
+  type ManagedPackageObservation,
+  type ConsequentialOperation,
+  type ConsequentialMeasurement,
+} from '../persistence/adapters/consequential-operation-records.ts';
 
 export interface ConsequentialConfiguration {
   readonly policy: ConsequentialHostPolicy;
@@ -41,8 +48,8 @@ export interface PreparedConsequentialOperation {
 export interface ConsequentialCommands {
   prepare(intent: ConsequentialIntent, state: TaskState): Promise<PreparedConsequentialOperation | ConsequentialRefusal>;
   admit(operationId: string, state: TaskState): Promise<{ outcome: 'pending-approval'; decisionId: string } | { outcome: 'admitted' } | ConsequentialRefusal>;
-  execute(operationId: string, state: TaskState): Promise<unknown>;
-  consume(state: TaskState): Promise<unknown>;
+  execute(operationId: string, state: TaskState): Promise<RepositoryCommandResultV02 | ConsequentialRefusal>;
+  consume(state: TaskState): Promise<ManagedPackageObservation | ConsequentialRefusal>;
 }
 const refused = (reason: string): ConsequentialRefusal => ({ outcome: 'refused', reason });
 const boundProducers = new WeakMap<RealTierAssembly, Map<string, { digest: string; commands: ConsequentialCommands }>>();
@@ -188,8 +195,8 @@ export function createConsequentialCommands(
             : operation.kind === 'install-package'
               ? [`uc05/packages/${id}`, 'uc05/packages/active.json']
               : [`uc05/remote.git/refs/heads/${operation.action.argv[2]?.slice('HEAD:refs/heads/'.length)}`],
-        consequences: `Risk: HIGH. ${operation.kind === 'install-package' ? 'Install a pinned offline wheel and atomically switch the active task-managed consumer; ordinary pytest keeps its existing environment.' : operation.kind === 'git-commit' ? 'Create one exported Git commit of the admitted repaired source tree; the contributor repository is unchanged.' : `Update ${operation.targetIdentity}; no public network publication.`} Fingerprint ${operation.expected.fingerprint}.`,
-        verificationStatus: `Source ${operation.sourceRevision}; ${operation.expected.diff}; operation has not executed`,
+        consequences: `Risk: HIGH. ${operation.kind === 'install-package' ? `Active consumer ${operation.expected.version || 'none'} (${operation.expected.activeDigest}); install ${operation.action.argv.at(-1)} and atomically activate its verified target. Ordinary pytest remains unchanged.` : operation.kind === 'git-commit' ? 'Create one exported Git commit of the admitted repaired source tree; the contributor repository is unchanged.' : `Update ${operation.targetIdentity}; no public network publication.`} Fingerprint ${operation.expected.fingerprint}.`,
+        verificationStatus: `Source ${operation.sourceRevision}; artifact HEAD ${operation.expected.head || 'none'}; staged tree ${operation.expected.tree}; ${operation.expected.diff}; operation has not executed`,
       },
     });
     const evaluation = await owners.approvalService.evaluatePolicy(operation.action, {
@@ -248,11 +255,36 @@ export function createConsequentialCommands(
     prepare,
     admit,
     execute: async (id: string, state: TaskState) => {
-      const record = await store.loadForRecovery(id);
+      const record = await store.loadForRecovery(id).catch(() => null);
+      if (!record) return refused('operation-record-unavailable');
       if (record.spent) return refused(record.phase === 'settled' ? 'operation-already-complete' : 'operation-uncertain');
       const entry = operations.get(id);
       if (!entry?.context || !(await fresh(state))) return refused('admission-required');
-      return guard.validateAndExecute(entry.operation.action, state, entry.context);
+      try {
+        const guarded = await guard.validateAndExecute(entry.operation.action, state, entry.context);
+        if (guarded.outcome !== 'success') return refused('operation-uncertain');
+        const value = guarded.result;
+        if (
+          typeof value !== 'object' ||
+          value === null ||
+          !('exitCode' in value) ||
+          typeof value.exitCode !== 'number' ||
+          !Number.isSafeInteger(value.exitCode) ||
+          value.exitCode !== 0 ||
+          !('stdout' in value) ||
+          typeof value.stdout !== 'string' ||
+          !('stderr' in value) ||
+          typeof value.stderr !== 'string' ||
+          !('executionReceipt' in value)
+        )
+          return refused('operation-unverified');
+        const validated = validateRepositoryExecutionReceiptV02(value.executionReceipt, entry.context);
+        const settled = await store.loadForRecovery(id);
+        if (!validated.ok || settled.phase !== 'settled' || settled.outcomeReceiptId !== validated.value.outcome.receiptId) return refused('operation-unverified');
+        return { exitCode: value.exitCode, stdout: value.stdout, stderr: value.stderr, executionReceipt: validated.value };
+      } catch {
+        return refused('operation-uncertain');
+      }
     },
     consume: async (state: TaskState) => {
       if (!(await fresh(state)) || owners.statePort.readControlHead(task.taskId)?.mode !== 'runnable') return refused('task-held');
@@ -261,7 +293,8 @@ export function createConsequentialCommands(
         try {
           const view = assembly.workspaceManager.getActiveCommandView(state.workspaceId);
           if (!view) return refused('view-required');
-          return assembly.controller.consequentialHelper(view, 'consume', { operationId: 'consumer', kind: 'install-package' }, scope);
+          const output = await assembly.controller.consequentialHelper(view, 'consume', { operationId: 'consumer', kind: 'install-package' }, scope);
+          return isManagedPackageObservation(output) ? output : refused('consumer-unverified');
         } finally {
           await lease.release();
         }

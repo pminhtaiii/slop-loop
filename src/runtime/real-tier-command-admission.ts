@@ -109,7 +109,7 @@ export async function constrainedCommandAdmission(
     action: `${action.executable} ${action.argv.join(' ')}`,
     necessity: plan.strategy,
     targets: [testPath],
-    consequences: 'Runs constrained pytest command in read-only repository container',
+    consequences: 'Risk: HIGH. Runs constrained pytest command in read-only repository container',
     verificationStatus: 'Command has not executed; container remains read-only',
   };
   await source.register({ action, facts, elements });

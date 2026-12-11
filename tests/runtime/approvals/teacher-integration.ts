@@ -8,10 +8,13 @@ import { createHostAssembly, type RealTierAssembly } from '../../../src/runtime/
 import type { ConsequentialStage } from '../../../src/foundation/consequential-command.ts';
 import type { ConsequentialIntent } from '../../../src/foundation/consequential-command-scripts.ts';
 import { runApprovalCli } from '../../../src/approvals/cli.ts';
-import { computeCanonicalSha256, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
-import { createDomain, createDomainRoot, approvePlan, historyCounts, type RealDomain } from '../support/uc05/real-domain.ts';
+import { computeCanonicalSha256, computeActionDigest, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { createDomain, createDomainRoot, historyCounts, type RealDomain } from '../support/uc05/real-domain.ts';
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
+import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
+import { realTierApprovalProfile } from '../../../src/runtime/real-tier-owners.ts';
+import { ApprovalServiceError } from '../../../src/approvals/service.ts';
 
 const PATCH = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,4 @@\n def divide(a, b):\n+    if b == 0:\n+        raise ValueError("divisor")\n     return a / b\n';
 export interface TeacherSetup {
@@ -65,12 +68,93 @@ export async function decide(d: RealDomain, id: string, decision: 'approve' | 'r
   );
   assert.equal(result.exitCode, 0, result.output);
 }
+export async function assertHighRiskView(d: RealDomain, id: string): Promise<void> {
+  const view = await d.owners.approvalService.show(d.task.taskId, id);
+  assert.match(view.presentation.elements.consequences, /^Risk: HIGH\./);
+  let content = '';
+  for (let page = 1; page <= view.presentation.page.pageCount; page++) {
+    const inspected = await d.owners.approvalService.inspect(d.task.taskId, id, page);
+    assert.equal(inspected.presentationDigest, view.presentation.presentationDigest);
+    content += inspected.content;
+  }
+  assert.equal(computeActionDigest(JSON.parse(content)), view.binding.normalizedActionDigest);
+}
+async function approveInitialPlan(d: RealDomain): Promise<void> {
+  const state = await stateOf(d);
+  const plan = state.plan;
+  assert.ok(plan?.decisionRef);
+  const binding = {
+    decisionId: plan.decisionRef,
+    actionKind: 'fix_plan' as const,
+    normalizedActionDigest: computeCanonicalSha256({
+      actionId: plan.decisionRef,
+      kind: 'approve_fix_plan',
+      planVersion: plan.planVersion,
+      strategyDigest: plan.strategyDigest,
+      diagnosisEvidenceRefs: plan.evidenceRefs,
+      checkSetDigest: plan.checkSetDigest,
+    }),
+    taskId: state.taskId,
+    workspaceId: state.workspaceId,
+    repositoryRevisionDigest: state.repositoryRevisionDigest,
+    policyId: d.task.configId,
+    policyVersion: d.task.configVersion,
+    planVersion: plan.planVersion,
+    strategyDigest: plan.strategyDigest,
+    baselineRef: plan.baselineRef,
+    evidenceRefs: plan.evidenceRefs,
+    criteriaDigest: computeCanonicalSha256(d.task.acceptanceCriteria),
+    checkSetDigest: plan.checkSetDigest,
+    status: 'pending' as const,
+  };
+  assert.equal((await d.bound.ports.approvalPort.requestDecision(binding)).status, 'pending');
+  await assertHighRiskView(d, binding.decisionId);
+  await decide(d, binding.decisionId, 'approve');
+  const current = await stateOf(d);
+  await d.owners.statePort.transition({ ...current, stateVersion: current.stateVersion + 1, node: 'Patch', nextAction: 'apply-patch' }, current.stateVersion);
+}
+/** Bounded per-decision owner readback; aggregate history limits remain unchanged. */
+export function auditDecision(assembly: RealTierAssembly, d: Pick<RealDomain, 'task' | 'ids'>, id: string): Record<string, unknown> {
+  const policy = { policyId: d.task.configId, policyVersion: d.task.configVersion, configId: d.task.configId, configVersion: d.task.configVersion };
+  const adapter = new DurableApprovalStore({
+    storageDir: join(dirname(assembly.owners.store.baseDir), 'approvals'),
+    durableStore: assembly.owners.store,
+    profile: realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, policy),
+    provenance: 'real',
+  });
+  const request = adapter.readRequest(id);
+  const history = adapter.readHistory(d.ids.taskId);
+  const events = adapter.readEvents(d.ids.taskId);
+  assert.equal(request.safe.outcome, 'ok');
+  assert.equal(history.safe.outcome, 'ok');
+  assert.equal(events.safe.outcome, 'ok');
+  assert.ok(request.value && history.value && events.value);
+  const resolutions = history.value.resolutions.filter(row => row.decisionId === id);
+  assert.equal(resolutions.length, 1);
+  const resolution = resolutions[0];
+  assert.ok(resolution);
+  assert.equal(resolution.expectedRequestVersion, request.value.requestVersion);
+  assert.equal(resolution.operatorChannelRef, 'host-console');
+  assert.match(resolution.decidedAt, /^\d{4}-/);
+  assert.ok(events.value.some(event => event.eventId === resolution.eventId && event.decisionId === id && event.type === 'human-resolution-recorded'));
+  return {
+    decisionId: id,
+    actionDigest: request.value.actionDigest,
+    presentationDigest: request.value.presentationDigest,
+    requestVersion: request.value.requestVersion,
+    createdAt: request.value.createdAt,
+    operatorChannelRef: resolution.operatorChannelRef,
+    decidedAt: resolution.decidedAt,
+    decision: resolution.decision,
+    eventId: resolution.eventId,
+  };
+}
 export async function repairedDomain(assembly: RealTierAssembly): Promise<RealDomain> {
   const root = createDomainRoot(assembly, 'uc05-teacher-');
   const d = await createDomain(assembly, root, 'ordinary-patch');
   assert.equal(assembly.consequentialForTask(d.task.taskId), d.bound.consequentialCommands);
   assert.equal(assembly.consequentialForTask('unbound-foreign-task'), undefined);
-  await approvePlan(d);
+  await approveInitialPlan(d);
   const state = await stateOf(d);
   const action = {
     actionId: `teacher-repair-${d.task.taskId}`,
@@ -94,6 +178,7 @@ export async function repairedDomain(assembly: RealTierAssembly): Promise<RealDo
   const prepared = prepareVerificationApproval(d.task, repaired, snapshot, state.plan.decisionRef);
   assert.ok(prepared);
   assert.equal((await d.bound.ports.approvalPort.requestDecision(prepared.binding)).status, 'pending');
+  await assertHighRiskView(d, prepared.binding.decisionId);
   await decide(d, prepared.binding.decisionId, 'approve');
   const currentSnapshot = await d.owners.statePort.readVerificationAuthoritySnapshot(d.task.taskId);
   assert.ok(currentSnapshot);
@@ -102,7 +187,7 @@ export async function repairedDomain(assembly: RealTierAssembly): Promise<RealDo
   assert.equal((await d.owners.statePort.recordVerificationApproval(currentApproval.request)).outcome, 'approved');
   return d;
 }
-export async function prepareOperation(d: RealDomain, intent: ConsequentialIntent): Promise<string> {
+export async function prepareOperation(d: RealDomain, intent: ConsequentialIntent, assembly: RealTierAssembly): Promise<string> {
   console.log(JSON.stringify({ phase: 'prepare', kind: intent.kind, taskId: d.task.taskId }));
   const commands = d.bound.consequentialCommands;
   assert.ok(commands);
@@ -114,9 +199,12 @@ export async function prepareOperation(d: RealDomain, intent: ConsequentialInten
   assert.deepEqual(pending, { outcome: 'pending-approval', decisionId: prepared.operationId });
   const shown = await d.owners.approvalService.show(d.task.taskId, prepared.operationId);
   const inspect = await d.owners.approvalService.inspect(d.task.taskId, prepared.operationId, 1);
-  assert.match(JSON.stringify(shown), /Risk: HIGH/);
+  await assertHighRiskView(d, prepared.operationId);
+  if (intent.kind === 'install-package') assert.match(shown.presentation.elements.consequences, new RegExp(`Active consumer ${prepared.measurement.version || 'none'}`));
   assert.match(inspect.content, new RegExp(prepared.action.executable));
   assert.deepEqual(await commands.execute(prepared.operationId, await stateOf(d)), { outcome: 'refused', reason: 'admission-required' });
+  const unchanged = (await inspectArtifact(assembly, d)) as { fingerprint: string };
+  assert.equal(unchanged.fingerprint, prepared.measurement.fingerprint, 'pending approval must leave the measured scratch inventory unchanged');
   return prepared.operationId;
 }
 export async function executeOperation(d: RealDomain, id: string): Promise<unknown> {
@@ -126,7 +214,9 @@ export async function executeOperation(d: RealDomain, id: string): Promise<unkno
   await decide(d, id, 'approve');
   assert.deepEqual(await commands.admit(id, await stateOf(d)), { outcome: 'admitted' });
   const result = await commands.execute(id, await stateOf(d));
-  assert.equal((result as { outcome: string }).outcome, 'success', JSON.stringify(result));
+  assert.ok('exitCode' in result, JSON.stringify(result));
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.executionReceipt.settlement.outcome, 'settled');
   const record = await d.owners.statePort.consequentialOperations().loadForRecovery(id);
   assert.equal(record.phase, 'settled');
   assert.equal(record.spent, true);
@@ -138,7 +228,7 @@ async function otherTeacherCases(setup: TeacherSetup): Promise<Record<string, un
   const assembly = await teacherAssembly(setup);
   const root = createDomainRoot(assembly, 'uc05-teacher-other-');
   const d = await createDomain(assembly, root, 'teacher-other', { path: 'notes.txt', source: 'remove this task-owned note\n' });
-  await approvePlan(d);
+  await approveInitialPlan(d);
   const state = await stateOf(d);
   const action = {
     actionId: `teacher-command-${d.task.taskId}`,
@@ -153,6 +243,7 @@ async function otherTeacherCases(setup: TeacherSetup): Promise<Record<string, un
   assert.ok(journalBefore);
   const pending = await resolver(action, state);
   assert.ok(pending?.outcome === 'pending-approval');
+  await assertHighRiskView(d, pending.decisionId);
   const journalPending = journalSnapshotV02(d.owners.statePort.getJournalSnapshot(d.task.taskId));
   assert.ok(journalPending);
   assert.deepEqual(journalPending.claims, journalBefore.claims);
@@ -169,6 +260,7 @@ async function otherTeacherCases(setup: TeacherSetup): Promise<Record<string, un
   assert.ok(typeof patchResolver === 'function');
   const deletion = await patchResolver({ task: d.task, state: await stateOf(d), patchContent: patch, targetPaths: ['notes.txt'], actionId: `teacher-delete-${d.task.taskId}` });
   assert.ok(deletion && 'outcome' in deletion && deletion.outcome === 'pending-approval');
+  await assertHighRiskView(d, deletion.decisionId);
   assert.equal(readFileSync(join(d.repositoryRoot, 'notes.txt'), 'utf8'), 'remove this task-owned note\n');
   await decide(d, deletion.decisionId, 'approve');
   const afterDecision = await stateOf(d);
@@ -181,8 +273,8 @@ async function otherTeacherCases(setup: TeacherSetup): Promise<Record<string, un
     false,
   );
   return [
-    { criterion: 'supported-nonallowlisted-command', outcome: 'pass', taskId: d.task.taskId, decisionId: pending.decisionId },
-    { criterion: 'approved-deletion', outcome: 'pass', taskId: d.task.taskId, decisionId: deletion.decisionId },
+    { criterion: 'supported-nonallowlisted-command', outcome: 'pass', taskId: d.task.taskId, decisionId: pending.decisionId, audit: auditDecision(assembly, d, pending.decisionId) },
+    { criterion: 'approved-deletion', outcome: 'pass', taskId: d.task.taskId, decisionId: deletion.decisionId, audit: auditDecision(assembly, d, deletion.decisionId) },
   ];
 }
 export async function inspectArtifact(assembly: RealTierAssembly, d: RealDomain, verb: 'measure' | 'consume' | 'refs' = 'measure'): Promise<unknown> {
@@ -217,35 +309,47 @@ export async function runTeacher(setup: TeacherSetup, evidencePath: string): Pro
     assert.deepEqual(await commands.prepare({ kind: 'git-push', remoteId: 'task-local', destinationBranch: branch }, await stateOf(d)), { outcome: 'refused', reason: 'finite-intent-required' });
   }
   assert.deepEqual(await historyCounts(d), beforeSecret);
-  const packageV1 = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '1.0.0' });
+  const packageV1 = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '1.0.0' }, assembly);
   assert.equal(((await inspectArtifact(assembly, d, 'consume')) as { version: string }).version, '');
   await executeOperation(d, packageV1);
   assert.equal(((await commands.consume(await stateOf(d))) as { version: string }).version, '1.0.0');
   rows.push({ criterion: 'offline-install', outcome: 'pass', operationId: packageV1 });
-  const packageV2 = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '2.0.0' });
+  const packageV2 = await prepareOperation(d, { kind: 'install-package', packageId: 'uc05-demo', version: '2.0.0' }, assembly);
   assert.equal(((await inspectArtifact(assembly, d, 'consume')) as { version: string }).version, '1.0.0');
   await executeOperation(d, packageV2);
   assert.equal(((await commands.consume(await stateOf(d))) as { version: string }).version, '2.0.0');
   rows.push({ criterion: 'active-consumer-upgrade', outcome: 'pass', operationId: packageV2 });
-  const commit = await prepareOperation(d, { kind: 'git-commit', message: 'Export actual repaired calculator' });
+  const commit = await prepareOperation(d, { kind: 'git-commit', message: 'Export actual repaired calculator' }, assembly);
   const beforeCommit = (await inspectArtifact(assembly, d)) as { head: string };
   assert.equal(beforeCommit.head, '');
   await executeOperation(d, commit);
   const afterCommit = (await inspectArtifact(assembly, d)) as { head: string };
   assert.match(afterCommit.head, /^[a-f0-9]{40}$/);
   rows.push({ criterion: 'commit-repaired-source', outcome: 'pass', operationId: commit, head: afterCommit.head });
-  const push = await prepareOperation(d, { kind: 'git-push', remoteId: 'task-local', destinationBranch: 'feature/teacher' });
+  const push = await prepareOperation(d, { kind: 'git-push', remoteId: 'task-local', destinationBranch: 'feature/teacher' }, assembly);
   assert.deepEqual(await inspectArtifact(assembly, d, 'refs'), {});
   await executeOperation(d, push);
   assert.deepEqual(await inspectArtifact(assembly, d, 'refs'), { 'refs/heads/feature/teacher': afterCommit.head });
   rows.push({ criterion: 'local-feature-push', outcome: 'pass', operationId: push });
-  const rejected = await prepareOperation(d, { kind: 'git-commit', message: 'Rejected duplicate export' });
+  const rejected = await prepareOperation(d, { kind: 'git-commit', message: 'Rejected duplicate export' }, assembly);
+  const beforeReject = await inspectArtifact(assembly, d);
   await decide(d, rejected, 'reject');
   assert.equal(((await commands.execute(rejected, await stateOf(d))) as { outcome: string }).outcome, 'refused');
   assert.equal((await commands.prepare({ kind: 'git-commit', message: 'Alternate rejected spelling' }, await stateOf(d))).outcome, 'refused');
   rows.push({ criterion: 'reject-equivalent-intent', outcome: 'pass', operationId: rejected });
+  assert.deepEqual(await inspectArtifact(assembly, d), beforeReject);
   assert.equal(await d.filesystem.getCurrentRevisionDigest(), initialSource);
   rows.push(...(await otherTeacherCases(setup)));
+  let aggregateHistory = 'available';
+  try {
+    await d.owners.approvalService.history(d.task.taskId, 1);
+  } catch (error) {
+    assert.ok(error instanceof ApprovalServiceError && error.outcome === 'denied');
+    aggregateHistory = 'bounded-unavailable';
+  }
+  const finalState = await stateOf(d);
+  assert.ok(d.plan.decisionRef && finalState.plan?.decisionRef);
+  const decisions = [d.plan.decisionRef, finalState.plan.decisionRef, packageV1, packageV2, commit, push, rejected].map(id => auditDecision(assembly, d, id));
   const report = {
     tier: 'real',
     pid: process.pid,
@@ -253,7 +357,8 @@ export async function runTeacher(setup: TeacherSetup, evidencePath: string): Pro
     ids: d.ids,
     rows,
     sourceRevision: initialSource,
-    history: await historyCounts(d),
+    aggregateHistory,
+    decisions,
     journalDigest: computeCanonicalSha256(d.owners.statePort.getJournalSnapshot(d.task.taskId)),
     limitations: ['exported artifact commit', 'workspace-local bare remote', 'managed package consumer; pytest unchanged', 'no provider dispatch'],
   };

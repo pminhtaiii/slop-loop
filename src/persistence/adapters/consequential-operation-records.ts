@@ -15,6 +15,21 @@ export interface ConsequentialMeasurement {
   readonly paths: readonly string[];
   readonly diff: string;
 }
+export interface ManagedPackageObservation {
+  readonly version: '' | '1.0.0' | '2.0.0';
+  readonly value: '' | 'managed-v1' | 'managed-v2';
+  readonly environmentDigest: string;
+  readonly pointerDigest: string;
+}
+export function isManagedPackageObservation(v: unknown): v is ManagedPackageObservation {
+  if (!object(v) || !keys(v, ['version', 'value', 'environmentDigest', 'pointerDigest']) || typeof v['pointerDigest'] !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(v['pointerDigest'])) return false;
+  return v['version'] === ''
+    ? v['value'] === '' && v['environmentDigest'] === ''
+    : ['1.0.0', '2.0.0'].includes(String(v['version'])) &&
+        v['value'] === (v['version'] === '1.0.0' ? 'managed-v1' : 'managed-v2') &&
+        typeof v['environmentDigest'] === 'string' &&
+        /^sha256:[a-f0-9]{64}$/.test(v['environmentDigest']);
+}
 export interface ConsequentialOperation {
   readonly schemaVersion: 1;
   readonly operationId: string;

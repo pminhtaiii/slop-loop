@@ -56,6 +56,10 @@ export function validateControlRecord(value: unknown): ControlRecordV02 {
 }
 
 export class StatePortStore {
+  readonly #brand = true;
+  static isAuthentic(value: unknown): value is StatePortStore {
+    return typeof value === 'object' && value !== null && #brand in value;
+  }
   readonly store: DurableStore;
   readonly taskId?: string | undefined;
 

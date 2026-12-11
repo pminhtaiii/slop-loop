@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
 import type { BorrowedExclusiveLease, DockerLifecycleController, DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
 import { finiteConsequentialAction } from '../../../src/foundation/consequential-command-scripts.ts';
+import { issueConsequentialCapability } from '../../../src/foundation/consequential-command.ts';
+import { DockerLifecycleController as EnforcingDockerController } from '../../../src/foundation/docker-controller.ts';
+import { computeActionDigest } from '../../../src/contracts/foundation/uc03.ts';
+import { isManagedPackageObservation } from '../../../src/persistence/adapters/consequential-operation-records.ts';
 
 const revision = `sha256:${'a'.repeat(64)}`;
 const digest = 'b'.repeat(64);
@@ -78,4 +82,67 @@ test('finite operation factory refuses protected custom main, injected authority
     `/workspace/scratch/uc05/packages/${id}`,
     '/opt/uc05/wheels/uc05_demo-2.0.0-py3-none-any.whl',
   ]);
+});
+
+test('host finite capability factory refuses structural effect collaborators before any callback', () => {
+  let effects = 0;
+  const controller = new EnforcingDockerController({
+    profile,
+    platform: 'linux/amd64',
+    spawn: async () => {
+      effects++;
+      throw new Error('must not spawn');
+    },
+    resolveWorkspace: () => undefined,
+  });
+  const managed = new DockerWorkspaceManager({ controller });
+  const policy = { actualMainBranch: 'trunk', protectedBranches: [], remoteId: 'task-local' as const, packageId: 'uc05-demo' as const };
+  const intent = { kind: 'git-commit' as const, message: 'Finite test' };
+  const operationId = 'op-00000000-0000-0000-0000-000000000001';
+  const finite = finiteConsequentialAction(intent, policy, operationId);
+  assert.ok(finite);
+  const structural = {
+    spend: () => {
+      effects++;
+    },
+    consequentialHelper: () => {
+      effects++;
+    },
+    executeContainer: () => {
+      effects++;
+    },
+    getController: () => {
+      effects++;
+    },
+  };
+  for (const forged of [
+    { manager: structural, controller },
+    { manager: managed, controller: structural },
+    { manager: managed, controller },
+  ]) {
+    assert.throws(
+      () =>
+        issueConsequentialCapability(
+          { ...forged, operation: { operationId, action: finite.action, actionDigest: computeActionDigest(finite.action) }, store: structural, data: {}, view: {}, onStage: undefined } as never,
+          intent,
+          policy,
+        ),
+      /CONSEQUENTIAL_AUTHENTIC_COLLABORATORS_REQUIRED/,
+    );
+  }
+  assert.equal(effects, 0);
+});
+
+test('managed consumer boundary rejects a label without matching version, digest and closed shape', () => {
+  const observed = { version: '2.0.0', value: 'managed-v2', environmentDigest: `sha256:${'d'.repeat(64)}`, pointerDigest: `sha256:${'e'.repeat(64)}` };
+  assert.equal(isManagedPackageObservation(observed), true);
+  for (const changed of [
+    { ...observed, value: 'managed-v1' },
+    { ...observed, version: '3.0.0' },
+    { ...observed, environmentDigest: '' },
+    { ...observed, pointerDigest: 'unverified' },
+    { ...observed, PYTHONPATH: '/workspace/repo' },
+  ])
+    assert.equal(isManagedPackageObservation(changed), false);
+  assert.equal(isManagedPackageObservation({ version: '', value: '', environmentDigest: '', pointerDigest: observed.pointerDigest }), true);
 });

@@ -1,17 +1,20 @@
 /** Strict-task-locked one-shot journal, constructed only from the bound owner's storage. */
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, RepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
-import type { StatePortStore } from './state-port-v02-storage.ts';
+import { StatePortStore } from './state-port-v02-storage.ts';
 import { isSafeStorageId } from '../store.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 import { consequentialId, isConsequentialOperation, validateConsequentialRecord, type ConsequentialOperation, type ConsequentialOperationRecord } from './consequential-operation-records.ts';
 
 export class ConsequentialOperationStore {
+  static isAuthentic(value: unknown): value is ConsequentialOperationStore {
+    return typeof value === 'object' && value !== null && #storage in value;
+  }
   readonly #storage: StatePortStore;
   readonly #taskId: string;
   readonly #seed: ControlRecordV02;
   constructor(storage: StatePortStore, taskId: string, seed: ControlRecordV02) {
-    if (storage.taskId !== taskId || !isSafeStorageId(taskId)) throw new Error('CONSEQUENTIAL_TASK_BINDING');
+    if (!StatePortStore.isAuthentic(storage) || storage.taskId !== taskId || !isSafeStorageId(taskId)) throw new Error('CONSEQUENTIAL_TASK_BINDING');
     this.#storage = storage;
     this.#taskId = taskId;
     this.#seed = seed;

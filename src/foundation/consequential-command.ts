@@ -11,9 +11,9 @@ import type {
   RepositoryActionOutcomeReceiptV02,
 } from '../contracts/foundation/uc03.ts';
 import type { DockerContainerPlan, WorkspaceEffectScope, BorrowedExclusiveLease } from './docker-workspace-types.ts';
-import type { DockerWorkspaceManager } from './docker-workspace-manager.ts';
-import type { DockerLifecycleController } from './docker-controller.ts';
-import type { ConsequentialOperationStore } from '../persistence/adapters/consequential-operation-store.ts';
+import { DockerWorkspaceManager } from './docker-workspace-manager.ts';
+import { DockerLifecycleController } from './docker-controller.ts';
+import { ConsequentialOperationStore } from '../persistence/adapters/consequential-operation-store.ts';
 import type { ConsequentialOperation } from '../persistence/adapters/consequential-operation-records.ts';
 import { isConsequentialMeasurement } from '../persistence/adapters/consequential-operation-records.ts';
 import type { ConsequentialHelperData } from './consequential-command-scripts.ts';
@@ -44,6 +44,13 @@ const plans = new WeakMap<DockerContainerPlan, { capability: ConsequentialCapabi
 
 /** Host-only factory: inputs are produced by the bound finite producer, never repository data. */
 export function issueConsequentialCapability(input: Omit<Entry, 'active' | 'spent'>, intent: ConsequentialIntent, policy: ConsequentialHostPolicy): ConsequentialCapability {
+  if (
+    !DockerWorkspaceManager.isAuthentic(input?.manager) ||
+    !DockerLifecycleController.isAuthentic(input.controller) ||
+    input.manager.getController() !== input.controller ||
+    !ConsequentialOperationStore.isAuthentic(input.store)
+  )
+    throw new Error('CONSEQUENTIAL_AUTHENTIC_COLLABORATORS_REQUIRED');
   const finite = finiteConsequentialAction(intent, policy, input.operation.operationId);
   if (!finite || computeActionDigest(finite.action) !== input.operation.actionDigest || computeCanonicalSha256(input.operation.action) !== computeCanonicalSha256(finite.action))
     throw new Error('CONSEQUENTIAL_FINITE_ACTION_REQUIRED');
