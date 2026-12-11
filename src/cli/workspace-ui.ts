@@ -260,6 +260,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
 
+    if (urlPath === '/api/uc06/review' && method === 'POST' && resolvedTarget !== 'standalone') {
+      proxyRequest(resolvedTarget, req, res, undefined, proxyToken, false, proxyTimeoutMs);
+      return;
+    }
+
     if (urlPath.startsWith('/api/uc06/') || urlPath.startsWith('/api/uc04/')) {
       void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
         .then(handled => {

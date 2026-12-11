@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { dispatchConsoleUc06Route } from '../../../src/runtime/uc06-http.ts';
 import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
@@ -299,6 +300,58 @@ describe('Workspace UI HTTP server & proxy', () => {
     } finally {
       await ui.close();
       rmSync(storeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('proxies POST /api/uc06/review to upstream console when --target is configured and renders UC-01 triage wiring', async () => {
+    const token = 'controlled-uc06-proxy-token';
+    let forwardedBody = '';
+    const upstream = createServer((req, res) => {
+      if (req.url === '/api/uc06/review' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          forwardedBody = Buffer.concat(chunks).toString('utf8');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, result: { status: 'accepted', findings: [] } }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const addr = upstream.address();
+    assert.ok(addr && typeof addr === 'object');
+    const ui = await startWorkspaceUiServer({ targetUrl: `http://127.0.0.1:${addr.port}`, token, port: 0 });
+    try {
+      const res = await fetch(`${ui.url}/api/uc06/review`, {
+        method: 'POST',
+        headers: { 'x-operator-token': token, 'Content-Type': 'application/json', Origin: ui.url },
+        body: JSON.stringify({ criteria: 'Check diff' }),
+      });
+      assert.equal(res.status, 200);
+      assert.match(forwardedBody, /Check diff/u);
+
+      const html = await (await fetch(ui.url + '/')).text();
+      assert.match(html, /triageIssue/u);
+      assert.match(html, /\/api\/uc01\/triage/u);
+
+      let sentStatus = 0;
+      const handledMissing = await dispatchConsoleUc06Route(['api', 'uc06', 'review'], 'POST', undefined, {
+        mutationAllowed: () => true,
+        readBody: async () => ({ value: {} }),
+        respond: async () => undefined,
+        send: status => {
+          sentStatus = status;
+        },
+        serial: async fn => fn(),
+      });
+      assert.equal(handledMissing, true);
+      assert.equal(sentStatus, 503);
+    } finally {
+      await ui.close();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
     }
   });
 });
