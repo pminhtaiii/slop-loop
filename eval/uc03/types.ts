@@ -122,13 +122,17 @@ export interface EvaluationGradingProfile {
 }
 
 export interface EvaluationGradingAdmissionRequest {
+  /** Present for a pinned independent criterion; omitted by legacy mock-grading callers. */
+  readonly checkId?: string;
   readonly finalSnapshot: EvaluationSnapshotIdentity;
   readonly profile: EvaluationGradingProfile;
   readonly executorId: string;
 }
 
+export type EvaluationGradingAdmissionKind = 'injected-mock-isolation-admission' | 'host-isolation-admission';
+
 export interface EvaluationGradingAdmission extends EvaluationGradingAdmissionRequest {
-  readonly kind: 'injected-mock-isolation-admission';
+  readonly kind: EvaluationGradingAdmissionKind;
   readonly admissionId: string;
 }
 
@@ -148,6 +152,7 @@ export interface EvaluationIsolationAuthority {
 }
 
 export interface MockPrivateGradingBoundary {
+  readonly checkId?: string;
   readonly finalSnapshot: EvaluationSnapshotIdentity;
   readonly profile: EvaluationGradingProfile;
   readonly graderPayload: unknown;
@@ -156,6 +161,7 @@ export interface MockPrivateGradingBoundary {
 }
 
 export interface SafeEvaluationGradingResult {
+  readonly checkId?: string;
   readonly finalSnapshot: EvaluationSnapshotIdentity;
   readonly profile: EvaluationGradingProfile;
   readonly executorId: string;
@@ -163,6 +169,10 @@ export interface SafeEvaluationGradingResult {
   readonly actualOutcome: EvaluationOutcome;
   readonly durationMs: number;
   readonly outputBytes: number;
+  readonly exitReason?: string | undefined;
+  readonly killReason?: string | undefined;
+  readonly admissionKind?: EvaluationGradingAdmissionKind | undefined;
+  readonly admissionId?: string | undefined;
 }
 
 export interface EvaluationDriverContext extends EvaluationCaseContext {
@@ -200,6 +210,7 @@ export type WorkflowUsage = 'observed' | 'uncertain' | 'unavailable';
 export type WorkflowTier = 'controlled' | 'real-integration';
 export type WorkflowGrade = 'pass' | 'fail' | 'not-run';
 export type WorkflowWait = 'waiting-approval' | 'waiting-info';
+export type WorkflowApprovalDisposition = 'unanswered' | 'rejected';
 export type WorkflowBlock = 'prerequisite-unavailable' | 'busy' | 'reconciliation-required';
 export type WorkflowReason =
   | 'criteria-satisfied'
@@ -237,6 +248,8 @@ export interface WorkflowObservation {
   readonly initialRepositoryDigest: string | null;
   readonly workflowOutcome: WorkflowLifecycle;
   readonly expectedWait: WorkflowWait | null;
+  /** Presentation-only disposition for waiting-approval; optional for backward compatibility and never grants authority. */
+  readonly approvalDisposition?: WorkflowApprovalDisposition | undefined;
   readonly blocked: WorkflowBlock | null;
   readonly effects: WorkflowEffects;
   readonly usage: WorkflowUsage;

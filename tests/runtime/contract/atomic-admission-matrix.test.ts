@@ -28,6 +28,22 @@
  * 20. Patch workspace-gate lifetime
  * 21. Uncertain receipt versus final reconciliation (critical)
  * 22. Version migration and old continuation receipt
+ *
+ * UC-04 boundary status (T066 Decisions 2–5 against targeted-gap-diagnosis-r3.md):
+ *   - RESOLVED R3 L46 (T066 Decision 2): Case 11 asserts fresh-receiver recovery through `StatePortV02.readOpenOutcome`.
+ *   - RESOLVED R3 L47 (Decision 3): receivers continue sending `proposedEffects.invalidatedEvidence: []`
+ *     without naming references. When a patch settles and advances from `supersededRevisionDigest` to a
+ *     different revision, the state port derives and prunes superseded-revision evidence references and
+ *     exposes the exact removed `SafeReferenceV02[]` set via `readInvalidatedEvidence(claimId)`.
+ *   - DELIVERED R3 L48 (T066 Decision 4): `StatePortV02.confirmDispatch` and the public `dispatched`
+ *     status/fencing rules are delivered and exercised across Cases 7, 8, 14, and 15 (including
+ *     `HostModelPortV02` launch confirmation and separate `possibleLaunch` vs `dispatchConfirmed`
+ *     semantics). Remaining repository-receiver gap: `ControlledRepositoryTools` does not emit
+ *     `confirmDispatch` itself on `applyPatch`/`runCommand`, so Case 20 observes `attempting` after
+ *     `applyPatch` and additionally verifies `confirmDispatch` directly on a live patch claim.
+ *   - AUTHORIZED CONTROLLED STAGING R3 L49 (T066 Decision 5): private `internalSetTask` is explicitly
+ *     authorized in single-process controlled tests ONLY for Cases 6, 7, 8, 10, and 18 to stage
+ *     concurrent writer/same-version conflicts without adding a public setter or broadening scope.
  */
 
 import test from 'node:test';
@@ -72,11 +88,13 @@ import { MemoryStatePortV02, isNeutralClaimReceiptV02, isNeutralAttemptReceiptV0
 import {
   createTestAdmissionTaskStateV02,
   createTestAdmissionTransitionContextsV02,
+  createTestBaselineEvidenceCandidateV02,
   createTestExecutorIdentityV02,
   createTestRepositoryAdmissionContextV02,
   createTestRepositoryAdmissionTrustedContextV02,
   createTestRepositoryCommandAdmissionContextV02,
   createTestRepositoryOutcomeReceiptV02,
+  createTestReviewObservationFixtureV02,
   createTestProviderAdmissionContextV02,
   createTestProviderRequest,
   createTestAttemptOutcomeValidationContextV02,
@@ -90,7 +108,7 @@ import {
 import { FakeRepositoryPort } from '../support/uc03/fake-repository.ts';
 import { createRecoveryScenario, recoveryProfile } from '../support/uc05/mock-recovery.ts';
 import { createExecutionGuardV02 } from '../../../src/foundation/execution-guard.ts';
-import { HostModelPortV02, computeContextDigest, type HostModelTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
+import { HostModelPortV02, computeContextDigest, type ExecuteTransportOptions, type HostModelTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
 import { createFixtureSourceEvidence, createFixtureBugTask, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
 import {
@@ -189,9 +207,30 @@ function asProviderOutcome(receipt: AttemptOutcomeReceiptV02) {
   return receipt;
 }
 
+function repairReservationIds(journal: MemoryStatePortV02): readonly string[] {
+  return (
+    journal
+      .getLedgers()
+      .find(ledger => ledger.kind === 'repair')
+      ?.reservations.map(item => item.reservationId) ?? []
+  );
+}
+
+function openClaimIds(journal: MemoryStatePortV02): readonly string[] {
+  return journal
+    .getJournalSnapshot()
+    .claims.filter(claim => claim.status !== 'settled' && claim.status !== 'closed')
+    .map(claim => claim.claimId);
+}
+
+async function repairedRepositoryRevision(harness: { readonly journal: MemoryStatePortV02; readonly context: { readonly taskId: string } }): Promise<string | undefined> {
+  return (await harness.journal.loadTask(harness.context.taskId))?.repositoryRevisionDigest;
+}
+
 async function createIntegratedPatchHarness(options?: {
   readonly context?: RepositoryAdmissionContextV02;
   readonly statePort?: MemoryStatePortV02;
+  readonly onSettledPatch?: (revision: string) => Promise<void>;
   readonly beforePatch?: (input: {
     readonly patch: ApplyPatchAction;
     readonly context: RepositoryAdmissionContextV02;
@@ -299,6 +338,7 @@ async function createIntegratedPatchHarness(options?: {
     statePort: journal,
     taskControl: journal,
     workspaceManager: manager,
+    onSettledPatch: options?.onSettledPatch,
     adapterIdentity: 'matrix-patch-receiver',
     processIncarnation: 'matrix-patch-actor-1',
     fencingGeneration: 1,
@@ -858,6 +898,9 @@ function createMatrixAttemptStartRecoveryHandoff(
 class StubTransport implements HostModelTransport {
   callCount = 0;
   beforeExecute?: () => Promise<void>;
+  confirmLaunchOnExecute = false;
+  beforeConfirmLaunch?: () => Promise<void>;
+  lastConfirmLaunchResult: boolean | undefined;
   lastPayload: HostModelTransportPayload | null = null;
   response: unknown = {
     proposal: {
@@ -873,9 +916,13 @@ class StubTransport implements HostModelTransport {
   };
   throwError: Error | null = null;
 
-  async execute(payload: HostModelTransportPayload): Promise<unknown> {
+  async execute(payload: HostModelTransportPayload, options?: ExecuteTransportOptions): Promise<unknown> {
     this.callCount++;
     this.lastPayload = payload;
+    if (this.confirmLaunchOnExecute && options?.confirmLaunch) {
+      await this.beforeConfirmLaunch?.();
+      this.lastConfirmLaunchResult = await options.confirmLaunch();
+    }
     await this.beforeExecute?.();
     if (this.throwError) {
       throw this.throwError;
@@ -931,11 +978,16 @@ function createValidV02Setup(options?: {
   requestId?: string;
   transport?: StubTransport;
   statePort?: MemoryStatePortV02;
+  confirmLaunchOnExecute?: boolean;
+  currentDispatchAuthority?: () => boolean;
 }) {
   const role = options?.role ?? 'coder';
   const planApplicability = options?.planApplicability ?? 'approved-plan';
   const requestId = options?.requestId ?? 'req-model-001';
   const transport = options?.transport ?? new StubTransport();
+  if (options?.confirmLaunchOnExecute !== undefined) {
+    transport.confirmLaunchOnExecute = options.confirmLaunchOnExecute;
+  }
 
   const state = createFixtureTaskState();
   const evidence = [createFixtureSourceEvidence({ revisionDigest: state.repositoryRevisionDigest })];
@@ -1012,6 +1064,7 @@ function createValidV02Setup(options?: {
     statePort,
     executorIdentity: actor,
     currentExecutorIdentity: () => actor,
+    ...(options?.currentDispatchAuthority ? { currentDispatchAuthority: options.currentDispatchAuthority } : {}),
     providerConfig: {
       providerId: baseRequest.providerId,
       modelId: baseRequest.modelId,
@@ -1128,6 +1181,9 @@ test('Section 10 Case 1: Policy/config publication before beginAttempt leaves ol
   const repairLedger = harness.journal.getLedgers().find(ledger => ledger.kind === 'repair');
   assert.equal(repairLedger?.consumed, 0);
   assert.deepEqual(repairLedger?.reservations, []);
+  assert.deepEqual(openClaimIds(harness.journal), [], 'The fenced closure leaves no open claim behind');
+  assert.equal(await repairedRepositoryRevision(harness), harness.context.canonicalRevision, 'Zero invocation never advances the repository revision');
+  assert.equal(claim.claimDigest, computeCanonicalSha256({ ...claim, claimDigest: undefined }), 'The claim receipt digest binds its own identity');
 });
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1248,9 @@ test('Section 10 Case 2: beginAttempt before policy publication or pause admits 
   assert.equal(taskAfter?.stateVersion, harness.context.expectedTaskStateVersion + 2);
   const repairLedger = harness.journal.getLedgers().find(ledger => ledger.kind === 'repair');
   assert.equal(repairLedger?.consumed, 1);
+  assert.deepEqual(repairLedger?.reservations, [], 'Settlement releases the claim reservation');
+  assert.deepEqual(openClaimIds(harness.journal), [], 'The settled attempt leaves no open claim');
+  assert.equal(await repairedRepositoryRevision(harness), harness.currentRevision, 'Settlement advances the repository revision once to the observed revision');
 
   // An ended/cancel request after begin also cannot erase an already admitted call's observed result.
   const endingEntered = createBarrier();
@@ -1290,6 +1349,11 @@ test('Section 10 Case 3: Pause and rejection after claim deny begin, then close 
     const attemptStartQuery = harness.attemptStartQueries[0];
     assert.ok(attemptStartQuery);
     assert.equal(closure.fencedExecutorIdentity.fencingGeneration, attemptStartQuery.fencingGeneration + 1);
+    assert.equal(closure.receiptDigest, computeCanonicalSha256({ ...closure, receiptDigest: undefined }), 'The closure receipt digest binds its exact content');
+    assert.equal((await harness.journal.loadTask(harness.context.taskId))?.stateVersion, harness.context.expectedTaskStateVersion, 'A pre-attempt closure never bumps the task-state version');
+    assert.equal(snapshot.controlVersion, harness.context.expectedControlVersion + 4, 'Claim, pause/rejection, fence and closure each advance control');
+    assert.deepEqual(openClaimIds(harness.journal), [], 'The fenced closure leaves no open claim');
+    assert.equal(await repairedRepositoryRevision(harness), harness.context.canonicalRevision, 'A pre-attempt closure never advances the repository revision');
     const repairLedger = harness.journal.getLedgers().find(ledger => ledger.kind === 'repair');
     assert.equal(repairLedger?.consumed, 0, 'No repair allowance is consumed without a beginAttempt receipt');
     assert.deepEqual(repairLedger?.reservations, []);
@@ -1308,6 +1372,13 @@ test('Section 10 Case 4: Repository writer/view drift before beginAttempt yields
   assert.equal(commandResult.outcome, 'uncertain-effect', 'A pinned view invalidated before beginAttempt is refused by the receiver');
   assert.equal(command.journal.getJournalSnapshot().claims.length, 0);
   assert.equal(command.controller.executedPlans.length, 0);
+  assert.deepEqual(
+    command.journal.getLedgers().flatMap(ledger => ledger.reservations),
+    [],
+    'Drift before any claim stages zero reservations',
+  );
+  assert.equal((await command.journal.loadTask(command.context.taskId))?.stateVersion, command.initialTaskState.stateVersion, 'Refused drift leaves the task version on the admitted snapshot');
+  assert.equal(command.journal.getJournalSnapshot().controlVersion, command.context.expectedControlVersion, 'Refused drift consumes no control version');
 
   const patch = await createIntegratedPatchHarness();
   patch.setFilesystemRevision(rev2);
@@ -1316,6 +1387,12 @@ test('Section 10 Case 4: Repository writer/view drift before beginAttempt yields
   assert.equal(patch.journal.getJournalSnapshot().claims.length, 0);
   assert.equal(patch.receiverCallCount, 0);
   assert.equal(patch.effectCount, 0);
+  assert.deepEqual(
+    patch.journal.getLedgers().flatMap(ledger => ledger.reservations),
+    [],
+    'Patch drift before beginAttempt stages zero reservations',
+  );
+  assert.equal(await repairedRepositoryRevision(patch), patch.context.canonicalRevision, 'A refused patch never advances the repository revision');
 
   // When the admitted immutable view wins, later live snapshot changes cannot replace its bytes.
   const pinned = await createIntegratedCommandHarness();
@@ -1343,6 +1420,13 @@ test('Section 10 Case 4: Repository writer/view drift before beginAttempt yields
   assert.equal(pinned.controller.executedPlans[0]?.mounts.find(mount => mount.target === '/workspace/repo')?.source, pinnedView.viewId);
   assert.deepEqual(pinned.controller.materializedViews[0]?.files['tests/test_calculator.py'], originalBytes, 'Execution stays on the exact bytes admitted before the concurrent source changed');
   assert.equal(pinned.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+  assert.deepEqual(openClaimIds(pinned.journal), [], 'The pinned-view win settles its claim and leaves nothing open');
+  assert.deepEqual(
+    pinned.journal.getJournalSnapshot().attempts.map(attempt => attempt.status),
+    ['settled'],
+    'Exactly one attempt settled for the pinned view',
+  );
+  assert.equal(pinned.journal.getJournalSnapshot().mode, 'runnable', 'A successful pinned-view run retains no hold');
 });
 
 // ---------------------------------------------------------------------------
@@ -1422,6 +1506,15 @@ test('Section 10 Case 5: Duplicate successful receipt to same executor incarnati
   );
   assert.equal(harness.controller.executedPlans.length, 1);
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+  const settledAttempt = harness.journal.getJournalSnapshot().attempts[0];
+  assert.ok(settledAttempt);
+  const settledOutcome = harness.outcomes[0];
+  assert.ok(settledOutcome);
+  assert.equal(settledAttempt.outcomeReceiptId, settledOutcome.receiptId, 'The settled attempt binds its one outcome receipt');
+  assert.equal(settledOutcome.receiptDigest, settledOutcome.receiptDigest.trim());
+  assert.equal((await harness.journal.loadTask(harness.context.taskId))?.stateVersion, harness.initialTaskState.stateVersion, 'A run_command settles without bumping the task-state version');
+  assert.deepEqual(openClaimIds(harness.journal), [], 'The settled duplicate vector leaves no open claim');
+  assert.equal(await repairedRepositoryRevision(harness), harness.context.canonicalRevision, 'A run_command settles without advancing the repository revision');
 
   // A lost low-level response after invocation remains uncertain and cannot mint a second permit.
   const lostResponse = await createIntegratedCommandHarness({
@@ -1475,6 +1568,12 @@ test('Section 10 Case 5: Duplicate successful receipt to same executor incarnati
   );
   assert.equal(lostResponse.controller.executedPlans.length, 1);
   assert.equal(lostResponse.journal.getJournalSnapshot().attempts[0]?.status, 'uncertain');
+  assert.deepEqual(openClaimIds(lostResponse.journal), [lostResponse.claims[0]?.claimId], 'An uncertain claim stays open and blocks further work');
+  assert.equal(
+    (await lostResponse.journal.loadTask(lostResponse.context.taskId))?.stateVersion,
+    lostResponse.initialTaskState.stateVersion,
+    'A lost run_command response leaves the task version unchanged',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1495,6 +1594,9 @@ test('Section 10 Case 6: Protocol-owned version progression increments task/cont
   assert.equal(integrated.effectCount, 1);
   assert.equal(integrated.journal.getLedgers().find(ledger => ledger.kind === 'tokens')?.consumed ?? 0, 0);
   assert.equal(integrated.journal.getLedgers().find(ledger => ledger.kind === 'cost')?.consumed ?? 0, 0);
+  assert.equal(integrated.journal.getJournalSnapshot().mode, 'runnable', 'A repair patch settles under no hold');
+  assert.equal(await repairedRepositoryRevision(integrated), integrated.currentRevision, 'The settlement persists the exact observed repository revision');
+  assert.deepEqual(openClaimIds(integrated.journal), [], 'The settled repair leaves no open claim');
 
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
@@ -1543,6 +1645,8 @@ test('Section 10 Case 6: Protocol-owned version progression increments task/cont
   const unrelatedActor = createTestExecutorIdentityV02({ payloadDigest: unrelatedContext.actionDigest });
   const unrelatedBefore = await unrelatedJournal.loadTask(unrelatedContext.taskId);
   assert.ok(unrelatedBefore);
+  // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only)
+  // to stage concurrent task-state updates without introducing a public setter.
   unrelatedJournal.getUnderlying().internalSetTask({
     ...unrelatedBefore,
     goal: `${unrelatedBefore.goal} (concurrent owner update)`,
@@ -1559,6 +1663,12 @@ test('Section 10 Case 6: Protocol-owned version progression increments task/cont
   assert.deepEqual(unrelatedJournal.getLedgers(), ledgersBeforeStaleBegin, 'Stale beginAttempt retains the exact outstanding reservation');
   assert.equal(unrelatedJournal.getJournalSnapshot().claims[0]?.status, 'claimed');
   assert.equal(unrelatedJournal.getJournalSnapshot().attempts.length, 0);
+  assert.deepEqual(openClaimIds(unrelatedJournal), [unrelatedClaim.claimId], 'A denied stale beginAttempt leaves its claim open');
+  assert.equal(
+    (await unrelatedJournal.loadTask(unrelatedContext.taskId))?.repositoryRevisionDigest,
+    unrelatedContext.canonicalRevision,
+    'A denied stale beginAttempt never advances the repository revision',
+  );
 
   const provider = createValidV02Setup({ requestId: 'req-version-progression-006' });
   const providerReceipts = captureJournalReceipts(provider.statePort);
@@ -1594,6 +1704,9 @@ test('Section 10 Case 6: Protocol-owned version progression increments task/cont
   assert.equal(providerObserved.observedUsage?.costUsd, 0.005);
   assert.equal(provider.statePort.getJournalSnapshot().controlVersion, provider.context.expectedControlVersion + 3);
   assert.equal((await provider.statePort.loadTask(provider.context.taskId))?.stateVersion, providerBefore.stateVersion);
+  assert.equal(providerObserved.receiptDigest, computeAttemptOutcomeDigest({ ...providerObserved, receiptDigest: undefined }), 'The provider outcome digest binds its content');
+  assert.deepEqual(openClaimIds(provider.statePort), [], 'A settled provider request leaves no open claim');
+  assert.equal(provider.statePort.getJournalSnapshot().mode, 'runnable', 'A settled provider request retains no hold');
 });
 
 // ---------------------------------------------------------------------------
@@ -1624,6 +1737,9 @@ test('Section 10 Case 7: Fresh action/run ID is denied task-wide while any claim
   assert.equal((await dispatch).outcome, 'success');
   assert.equal(integrated.controller.executedPlans.length, 0, 'Patch receiver dispatch remains separate from command plans');
   assert.equal(integrated.effectCount, 1);
+  assert.deepEqual(repairReservationIds(integrated.journal), [], 'The settled patch leaves no held reservation');
+  assert.equal(integrated.journal.getJournalSnapshot().mode, 'runnable', 'The blocked competitor leaves no hold on the owner task');
+  assert.equal(await repairedRepositoryRevision(integrated), integrated.currentRevision, 'The owner patch advances the repository revision exactly once though a competitor was denied');
 
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
@@ -1650,7 +1766,33 @@ test('Section 10 Case 7: Fresh action/run ID is denied task-wide while any claim
   );
   assert.equal(isNeutralClaimReceiptV02(freshClaim2), true, 'Deny fresh claim while attempting');
 
-  // 3. uncertain status
+  // 3. dispatched status (Decision 4: StatePortV02.confirmDispatch)
+  const confirmed = await journal.confirmDispatch({
+    claimId: claim.claimId,
+    attemptId: attempt.attemptId,
+    payloadDigest: actor.payloadDigest,
+    expectedControlVersion: attempt.postBeginControlVersion,
+    expectedEpoch: attempt.epoch,
+  });
+  assert.equal(confirmed.outcome, 'dispatched');
+  assert.equal(journal.getJournalSnapshot().claims[0]?.status, 'dispatched');
+  assert.equal(journal.getJournalSnapshot().attempts[0]?.status, 'dispatched');
+  assert.equal(journal.getJournalSnapshot().controlVersion, attempt.postBeginControlVersion + 1);
+  const dispatchedTask = await journal.loadTask(context.taskId);
+  assert.ok(dispatchedTask);
+  const freshClaimDispatched = await journal.claim(
+    createTestRepositoryAdmissionContextV02({
+      taskId: context.taskId,
+      runId: 'run-fresh-competitor-dispatched',
+      expectedTaskStateVersion: dispatchedTask.stateVersion,
+      expectedControlVersion: journal.getJournalSnapshot().controlVersion,
+    }),
+  );
+  assert.equal(isNeutralClaimReceiptV02(freshClaimDispatched), true, 'Deny fresh claim while dispatched');
+  assert.equal(isNeutralAttemptReceiptV02(await journal.beginAttempt(claim.claimId, actor)), true, 'Deny second beginAttempt while dispatched');
+  assert.equal(journal.getJournalSnapshot().activeClaimId, claim.claimId);
+
+  // 4. uncertain status
   const outcomeReceipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
   const recorded = await journal.recordOutcome(outcomeReceipt);
   assert.equal(recorded.outcome, 'uncertain');
@@ -1662,6 +1804,7 @@ test('Section 10 Case 7: Fresh action/run ID is denied task-wide while any claim
   );
   assert.equal(isNeutralClaimReceiptV02(freshClaim3), true, 'Deny fresh claim while uncertain');
 
+  // 5. observed-unsettled status (Decision 5: private internalSetTask authorized in Cases 6, 7, 8, 10, 18 only)
   const unsettled: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
     beforePatch: async ({ apply }) => {
       const effect = apply();
@@ -1688,6 +1831,9 @@ test('Section 10 Case 7: Fresh action/run ID is denied task-wide while any claim
   assert.equal(isNeutralClaimReceiptV02(freshObservedClaim), true);
   assert.equal(unsettled.journal.getJournalSnapshot().activeClaimId, unsettledSnapshot.activeClaimId);
   assert.equal(unsettled.effectCount, 1);
+  assert.deepEqual(repairReservationIds(unsettled.journal), [], 'A denied competitor holds no new reservation; the owner repair allowance was consumed at beginAttempt');
+  assert.equal(unsettled.journal.getJournalSnapshot().mode, 'runnable', 'A denied fresh claim leaves the owner hold unchanged');
+  assert.equal(unsettled.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1, 'The open claim blocks a competitor without recharging the repair allowance');
 });
 
 // ---------------------------------------------------------------------------
@@ -1700,6 +1846,7 @@ test('Section 10 Case 8: Stale executor actor after fencing refuses execution', 
     beforeExecute: async () => {
       stateAtAttempt = (await harness.journal.loadTask(harness.context.taskId)) ?? undefined;
       assert.ok(stateAtAttempt);
+      // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only).
       harness.journal.getUnderlying().internalSetTask({ ...stateAtAttempt, node: 'Investigate' });
     },
   });
@@ -1716,16 +1863,27 @@ test('Section 10 Case 8: Stale executor actor after fencing refuses execution', 
   assert.equal(
     await harness.journal.fenceAttemptRecipient(openClaim.claimId, attempt.executorIdentity),
     null,
-    'The current mock fence API only accepts uncertain attempts, so this observed-unsettled owner cannot be fenced',
+    'fenceAttemptRecipient targets uncertain attempts; observed-unsettled recovers through reconcileObservedOutcome',
   );
   assert.equal(harness.journal.getJournalSnapshot().holdRef, recoveryHold);
   assert.equal(harness.journal.getJournalSnapshot().activeClaimId, openClaim.claimId);
 
   assert.ok(stateAtAttempt);
+  const controlBeforeRecovery = harness.journal.getJournalSnapshot().controlVersion;
+  // Decision 5: single-process controlled restoration of task state for observed reconciliation in Case 8.
   harness.journal.getUnderlying().internalSetTask(stateAtAttempt);
   const recovered = await harness.tools.recoverCommandOutcome(attempt.attemptId);
   assert.equal(recovered.outcome, 'settled', 'Recovery settles the exact observed predecessor before fencing the old actor');
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+  assert.deepEqual(openClaimIds(harness.journal), [], 'Recovery closes the open claim');
+  assert.ok(harness.journal.getJournalSnapshot().controlVersion > controlBeforeRecovery, 'Recovery advances control past the conflict point');
+  assert.equal(harness.journal.getJournalSnapshot().outcomes[0]?.receiptDigest, harness.outcomes[0]?.receiptDigest, 'Recovery reuses the immutable observed receipt digest');
+  assert.deepEqual(
+    harness.journal.getLedgers().flatMap(ledger => ledger.reservations),
+    [],
+    'Exact recovery settles the command reservation exactly once',
+  );
+  assert.equal(await repairedRepositoryRevision(harness), harness.context.canonicalRevision, 'A settled command keeps the admitted repository revision');
 
   harness.manager.setFencingGeneration(harness.context.workspaceId, 2);
   harness.executor.setFencingGeneration(2);
@@ -1741,6 +1899,45 @@ test('Section 10 Case 8: Stale executor actor after fencing refuses execution', 
     /STALE_FENCING_GENERATION/,
   );
   assert.equal(harness.controller.executedPlans.length, 1, 'A reconciled, fenced attempt cannot dispatch a second time');
+
+  // Decision 4: confirmed dispatched launch that turns uncertain refuses proven-not-dispatched even after actor fencing.
+  const dispatchedLaunch = createValidV02Setup({
+    requestId: 'req-dispatched-fence-008',
+    confirmLaunchOnExecute: true,
+  });
+  const captured = captureJournalReceipts(dispatchedLaunch.statePort);
+  dispatchedLaunch.transport.throwError = new Error('provider socket dropped after dispatch confirmation');
+  const launchResult = await dispatchedLaunch.port.propose(dispatchedLaunch.state, dispatchedLaunch.evidence, dispatchedLaunch.request, dispatchedLaunch.context);
+  assert.equal(launchResult.outcome, 'uncertain');
+  const dClaim = captured.claims[0];
+  const dAttempt = captured.attempts[0];
+  const dOutcome = captured.outcomes[0];
+  assert.ok(dClaim && dAttempt && dOutcome);
+  assert.equal(await dispatchedLaunch.statePort.setTaskControl(dispatchedLaunch.context.taskId, 'paused', 'pause-dispatched-fence-008'), true);
+  assert.equal(await dispatchedLaunch.statePort.fenceClaimRecipient(dClaim.claimId, dAttempt.executorIdentity), null, 'Claim fence refuses dispatched/uncertain attempt');
+  const attemptFence = await dispatchedLaunch.statePort.fenceAttemptRecipient(dClaim.claimId, dAttempt.executorIdentity);
+  assert.ok(attemptFence);
+  assert.equal(
+    isNeutralAttemptReceiptV02(await dispatchedLaunch.statePort.beginAttempt(dClaim.claimId, dAttempt.executorIdentity)),
+    true,
+    'Old actor generation cannot re-enter after attempt fencing',
+  );
+  const dTask = await dispatchedLaunch.statePort.loadTask(dispatchedLaunch.context.taskId);
+  assert.ok(dTask);
+  const nonDispatchReconcile = createTestUncertainReconciliationReceiptV02(dOutcome, dClaim, dAttempt, dispatchedLaunch.context, {
+    disposition: 'proven-not-dispatched',
+    fencedRecipientIdentity: attemptFence.recipientIdentity,
+    fencingGeneration: attemptFence.fencingGeneration,
+    fencingProof: attemptFence.proofRef,
+    adapterEvidenceRefs: attemptFence.adapterEvidenceRefs,
+    evidenceRefs: [...attemptFence.adapterEvidenceRefs, attemptFence.proofRef],
+    expectedCurrentTaskStateVersion: dTask.stateVersion,
+    expectedCurrentControlVersion: dispatchedLaunch.statePort.getJournalSnapshot().controlVersion,
+  });
+  const refusedNonDispatch = await dispatchedLaunch.statePort.reconcileUncertain(nonDispatchReconcile);
+  assert.equal(refusedNonDispatch.outcome, 'conflict', 'Confirmed dispatched launch cannot close as proven-not-dispatched');
+  assert.equal(dispatchedLaunch.statePort.getJournalSnapshot().claims[0]?.status, 'uncertain');
+  assert.equal(dispatchedLaunch.statePort.getJournalSnapshot().activeClaimId, dClaim.claimId);
 });
 
 // ---------------------------------------------------------------------------
@@ -1748,8 +1945,14 @@ test('Section 10 Case 8: Stale executor actor after fencing refuses execution', 
 // ---------------------------------------------------------------------------
 
 test('Section 10 Case 9: Crash or lost response rereads journal state; replaying outcome is idempotent with no blind retry', async () => {
+  const mirrored: string[] = [];
   const harness: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
     uncertainEvidence: 'observed-patch',
+    onSettledPatch: async revision => {
+      assert.ok(harness.manager.hasActiveWriterLease(harness.context.workspaceId));
+      mirrored.push(revision);
+      if (mirrored.length === 1) throw new Error('mirror failed');
+    },
     beforePatch: async ({ apply }) => {
       apply();
       throw new Error('simulated lost receiver response after patch dispatch');
@@ -1768,12 +1971,19 @@ test('Section 10 Case 9: Crash or lost response rereads journal state; replaying
   assert.equal(pending.attempts[0]?.attemptId, attempt.attemptId);
   assert.equal(pending.attempts[0]?.status, 'uncertain');
   assert.equal(pending.outcomes[0]?.receiptId, uncertainOutcome.receiptId);
+  await assert.rejects(harness.tools.recoverPatchOutcome(attempt.attemptId), /mirror failed/);
+  assert.ok(harness.manager.hasActiveWriterLease(harness.context.workspaceId));
   const recovered = await harness.tools.recoverPatchOutcome(attempt.attemptId);
+  const revision = (await harness.journal.loadTask(harness.context.taskId))?.repositoryRevisionDigest;
+  assert.deepEqual(mirrored, [revision, revision]);
   assert.equal(recovered.outcome, 'settled');
   const replay = await harness.journal.recordOutcome(uncertainOutcome);
   assert.deepEqual(replay, { outcome: 'already-recorded', receiptId: uncertainOutcome.receiptId });
   assert.equal(harness.effectCount, 1, 'Recovery and exact receipt replay do not blind-retry the patch');
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
+  assert.deepEqual(openClaimIds(harness.journal), [], 'Exact recovery closes the uncertain claim');
+  assert.equal(await repairedRepositoryRevision(harness), revision, 'Recovery commits the exact observed repository revision once');
+  assert.deepEqual(harness.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, [], 'Recovery releases the held repair reservation');
 
   const baseContext = createTestRepositoryAdmissionContextV02();
   const lostClaimContext = createTestRepositoryAdmissionContextV02({
@@ -1828,11 +2038,13 @@ test('Section 10 Case 9: Crash or lost response rereads journal state; replaying
     context: lostBegin.context,
     statePort: lostBegin.journal,
   });
-  assert.throws(
+  await assert.rejects(
     () => restartedReceiver.tools.recoverAttemptStart(lostBeginRecoveryId),
     /ATTEMPT_START_RECOVERY_NOT_FOUND/,
     'The retained StatePort does not restore the first receiver incarnation’s pending recovery identity',
   );
+  assert.deepEqual(openClaimIds(lostBegin.journal), [lostBeginClaim.claimId], 'An unconfirmed beginAttempt keeps its claim open');
+  assert.equal(await repairedRepositoryRevision(lostBegin), lostBegin.context.canonicalRevision, 'No repository advance follows an unconfirmed beginAttempt');
 
   const lostSettlement = await createIntegratedPatchHarness();
   const originalRecordOutcome = lostSettlement.journal.recordOutcome.bind(lostSettlement.journal);
@@ -1859,6 +2071,8 @@ test('Section 10 Case 9: Crash or lost response rereads journal state; replaying
   );
   assert.equal(lostSettlement.effectCount, 1);
   assert.equal(lostSettlement.manager.hasActiveWriterLease(lostSettlement.context.workspaceId), true);
+  assert.deepEqual(openClaimIds(lostSettlement.journal), [], 'The committed settlement already closed its claim though the reply was lost');
+  assert.equal(await repairedRepositoryRevision(lostSettlement), lostSettlement.currentRevision, 'The committed settlement persisted the exact observed revision exactly once');
 });
 
 // ---------------------------------------------------------------------------
@@ -1872,10 +2086,29 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
       const effect = apply();
       stateAtAttempt = (await harness.journal.loadTask(harness.context.taskId)) ?? undefined;
       assert.ok(stateAtAttempt);
+      // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only)
+      // to stage same-node/same-version settlement conflicts without adding a public mutation setter.
       harness.journal.getUnderlying().internalSetTask({ ...stateAtAttempt, node: 'Repair' });
       return effect;
     },
   });
+  const seededBaselineRef = harness.journal.seedBaselineEvidence(
+    createTestBaselineEvidenceCandidateV02({
+      taskId: harness.context.taskId,
+      workspaceId: harness.context.workspaceId,
+      repositoryId: harness.context.repositoryId,
+      repositorySnapshotDigest: harness.context.canonicalRevision,
+    }),
+  );
+  const seededReview = createTestReviewObservationFixtureV02({
+    taskId: harness.context.taskId,
+    runId: harness.context.runId,
+    workspaceId: harness.context.workspaceId,
+    repositoryId: harness.context.repositoryId,
+    headRevisionDigest: harness.context.canonicalRevision,
+    reviewId: 'review-case10-r0',
+  });
+  const seededReviewRef = harness.journal.seedReviewObservation(seededReview);
   const first = await harness.guard.validateAndExecute(harness.patch, harness.initialTaskState, harness.context);
   assert.equal(first.outcome, 'uncertain-effect', 'Settlement conflict leaves the observed patch held for reconciliation');
   assert.equal(harness.effectCount, 1);
@@ -1900,11 +2133,10 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.equal(repositoryObservedOutcome.versions.postAttemptControlVersion, attempt.postBeginControlVersion);
   assert.equal(repositoryObservedOutcome.observedResultRevisionDigest, harness.currentRevision);
   assert.deepEqual(repositoryObservedOutcome.proposedEffects.accounting.reservationRefs, claim.reservationRefs);
-  assert.deepEqual(
-    repositoryObservedOutcome.proposedEffects.invalidatedEvidence,
-    [],
-    'The current patch receiver records an exact empty invalidation set; named invalidations are not produced by this path',
-  );
+  assert.deepEqual(repositoryObservedOutcome.proposedEffects.invalidatedEvidence, [], 'Decision 3 (R3 L47): receiver continues emitting empty invalidatedEvidence without naming references');
+  assert.equal(harness.journal.hasBaselineEvidence(harness.context.taskId, harness.context.workspaceId, harness.context.repositoryId), true, 'Unsettled outcome retains R0 baseline evidence');
+  assert.equal(harness.journal.hasReviewObservation(seededReview.observationDigest), true, 'Unsettled outcome retains R0 review evidence');
+  assert.deepEqual(await harness.journal.readInvalidatedEvidence(claim.claimId), [], 'Unsettled outcome reports no derived invalidation yet');
   const unsettledTask = await harness.journal.loadTask(harness.context.taskId);
   assert.ok(unsettledTask);
   const unsettledSnapshot = harness.journal.getJournalSnapshot();
@@ -1942,6 +2174,14 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
   assert.ok(finalTask);
   assert.equal(finalTask.node, 'Verify', 'The receiver reconciliation transitions to Verify once');
   assert.equal(finalTask.repositoryRevisionDigest, harness.currentRevision);
+  assert.equal(harness.journal.hasBaselineEvidence(harness.context.taskId, harness.context.workspaceId, harness.context.repositoryId), false, 'Settled patch prunes superseded R0 baseline evidence');
+  assert.equal(harness.journal.hasReviewObservation(seededReview.observationDigest), false, 'Settled patch prunes superseded R0 review observation');
+  assert.deepEqual(
+    await harness.journal.readInvalidatedEvidence(claim.claimId),
+    [seededBaselineRef, seededReviewRef].sort((a, b) => a.reference.localeCompare(b.reference)),
+    'State port reports exact derived invalidatedEvidence set for settled patch',
+  );
+  assert.deepEqual(repositoryObservedOutcome.proposedEffects.invalidatedEvidence, [], 'Receiver outcome receipt remains immutable with invalidatedEvidence: []');
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().claims[0]?.status, 'settled');
   assert.equal(harness.journal.getJournalSnapshot().mode, 'paused');
@@ -1969,6 +2209,7 @@ test('Section 10 Case 10: Settlement failure after patch records observed-unsett
       const effect = apply();
       lostRecoveryStateAtAttempt = (await lostRecoveryHarness.journal.loadTask(lostRecoveryHarness.context.taskId)) ?? undefined;
       assert.ok(lostRecoveryStateAtAttempt);
+      // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only).
       lostRecoveryHarness.journal.getUnderlying().internalSetTask({ ...lostRecoveryStateAtAttempt, node: 'Repair' });
       return effect;
     },
@@ -2083,17 +2324,22 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   const restartedObservedReceiver = await createIntegratedPatchHarness({
     context: observed.context,
     statePort: observed.journal,
+    uncertainEvidence: 'observed-patch',
   });
-  await assert.rejects(
-    () => restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId),
-    /PATCH_RECOVERY_NOT_FOUND/,
-    'A new receiver has no durable recovery cursor for the observed predecessor retained in StatePort',
+  restartedObservedReceiver.setFilesystemRevision(observed.currentRevision);
+  assert.equal(
+    (await restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId)).outcome,
+    'settled',
+    'A fresh receiver recovers the open predecessor through StatePortV02.readOpenOutcome and settles cleanly',
   );
-  assert.equal((await observed.tools.recoverPatchOutcome(observedAttempt.attemptId)).outcome, 'settled');
   assert.equal(observed.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
   assert.equal(observed.effectCount, 1, 'Only the exact observed predecessor authorizes recovery, never a retry');
-  await assert.rejects(() => observed.tools.recoverPatchOutcome(observedAttempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'The completed local recovery cannot be applied a second time');
+  assert.equal(restartedObservedReceiver.manager.hasActiveWriterLease(observed.context.workspaceId), false, 'Fresh receiver recovery releases its transient lease after settlement');
+  await assert.rejects(() => restartedObservedReceiver.tools.recoverPatchOutcome(observedAttempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/, 'The completed recovery cannot be applied a second time');
   assert.equal(observed.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
+  assert.equal(observed.journal.getJournalSnapshot().mode, 'paused', 'Observed recovery retains the recovery hold it was minted under');
+  assert.deepEqual(openClaimIds(observed.journal), [], 'Observed recovery closes the open claim');
+  assert.equal(await repairedRepositoryRevision(observed), observed.currentRevision, 'Observed recovery commits the exact observed repository revision once');
 
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
@@ -2149,6 +2395,15 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
   // Replay of reconcileUncertain is idempotent
   const replayU = await journal.reconcileUncertain(reconU);
   assert.deepEqual(replayU, settledU);
+  assert.deepEqual(openClaimIds(journal), [], 'Uncertain reconciliation closes the reconciled claim');
+  assert.equal(
+    (await journal.loadTask(context.taskId))?.stateVersion,
+    attempt.postBeginTaskStateVersion + 1,
+    'A patch observed-and-accounted reconciliation commits exactly one Verify transition on replay',
+  );
+  assert.equal((await journal.loadTask(context.taskId))?.node, 'Verify', 'Uncertain reconciliation commits the patch successor once');
+  assert.equal(journal.getJournalSnapshot().mode, 'paused', 'Uncertain reconciliation preserves the pause hold');
+  assert.equal(journal.getJournalSnapshot().outcomes[0]?.receiptId, outcomeU.receiptId, 'The immutable uncertain predecessor stays in the journal unchanged');
 });
 
 // ---------------------------------------------------------------------------
@@ -2177,6 +2432,10 @@ test('Section 10 Case 12: Failed or partial repair attempt charges repair allowa
   assert.equal(repairAfter?.consumed, 1, 'Failed or partial repair is charged exactly once without refund');
   assert.deepEqual(repairAfter?.reservations, []);
   assert.equal(harness.effectCount, 1);
+  assert.equal(harness.journal.getJournalSnapshot().mode, 'paused', 'Partial-repair recovery preserves the recovery hold');
+  assert.deepEqual(openClaimIds(harness.journal), [], 'Partial-repair recovery closes the recovered claim');
+  assert.ok(harness.journal.getJournalSnapshot().controlVersion > harness.context.expectedControlVersion + 3, 'Recovery advances control past the uncertain record');
+  assert.equal(await repairedRepositoryRevision(harness), harness.currentRevision, 'Partial-repair recovery commits the exact observed revision once');
 
   const failedRevisionCheck = await createIntegratedPatchHarness({
     uncertainEvidence: 'observed-patch',
@@ -2198,6 +2457,8 @@ test('Section 10 Case 12: Failed or partial repair attempt charges repair allowa
   const repairAfterVerificationFailure = failedRevisionCheck.journal.getLedgers().find(ledger => ledger.kind === 'repair');
   assert.equal(repairAfterVerificationFailure?.consumed, 1, 'Failed result verification cannot refund the repair attempt already charged at beginAttempt');
   assert.equal(failedRevisionCheck.effectCount, 1);
+  assert.deepEqual(openClaimIds(failedRevisionCheck.journal), [], 'Recovery of the verification failure closes the recovered claim');
+  assert.equal((await failedRevisionCheck.journal.loadTask(failedRevisionCheck.context.taskId))?.node, 'Verify', 'Recovery commits the observed successor once despite the wrong reported revision');
 });
 
 // ---------------------------------------------------------------------------
@@ -2316,6 +2577,8 @@ test('Section 10 Case 13: Pre-plan baseline runTests succeeds without plan decis
   assert.equal(commandHarness.controller.executedPlans.length, task.requiredChecks.length, 'Each baseline check uses its own current public command admission and receiver call');
   assert.equal(baselineCheckAdmissions.length, task.requiredChecks.length);
   assert.equal(new Set(baselineCheckAdmissions.map(admission => admission.actionDigest)).size, task.requiredChecks.length);
+  assert.equal(snapshot.mode, 'runnable', 'A pre-plan baseline leaves no hold after all checks settle');
+  assert.deepEqual(openClaimIds(commandHarness.journal), [], 'The baseline leaves no open claim behind');
   assert.deepEqual(
     commandHarness.claims.map(claim => claim.reservationRefs),
     baselineCheckAdmissions.map(admission => admission.reservationRefs),
@@ -2542,10 +2805,12 @@ test('Section 10 Case 13: Pre-plan baseline runTests succeeds without plan decis
   });
   const invalidProdHarness = await createIntegratedPatchHarness({ context: invalidProdPatch });
   const invalidProdResult = await invalidProdHarness.guard.validateAndExecute(invalidProdHarness.patch, invalidProdHarness.initialTaskState, invalidProdHarness.context);
-  assert.notEqual(invalidProdResult.outcome, 'success', 'Production patch without approved plan decision is denied by the guard');
+  assert.equal(invalidProdResult.outcome !== 'success', true, 'Production patch without approved plan decision is denied by the guard');
   assert.equal(invalidProdHarness.receiverCallCount, 0);
   assert.equal(invalidProdHarness.effectCount, 0);
   assert.equal(invalidProdHarness.controller.executedPlans.length, 0);
+  assert.equal(await repairedRepositoryRevision(invalidProdHarness), invalidProdHarness.context.canonicalRevision, 'A denied production patch never advances the repository revision');
+  assert.deepEqual(openClaimIds(invalidProdHarness.journal), [], 'A denied production patch leaves no claim behind');
 });
 
 // ---------------------------------------------------------------------------
@@ -2556,6 +2821,7 @@ test('Section 10 Case 14: Exact provider request ID reuses single claim; fresh c
   const entered = createBarrier();
   const release = createBarrier();
   const transport = new StubTransport();
+  transport.confirmLaunchOnExecute = true;
   transport.beforeExecute = async () => {
     entered.signal();
     await release.wait();
@@ -2570,7 +2836,10 @@ test('Section 10 Case 14: Exact provider request ID reuses single claim; fresh c
   assert.ok(ownerAttempt);
   const stateAtTransport = setup.statePort.getJournalSnapshot();
   const ledgersAtTransport = setup.statePort.getLedgers();
-  assert.equal(stateAtTransport.claims[0]?.status, 'attempting', 'Provider dispatch has a durable attempting claim while the transport is live');
+  assert.equal(transport.lastConfirmLaunchResult, true, 'HostModelPortV02 confirmLaunch advances the claim to dispatched before transport work completes');
+  assert.equal(stateAtTransport.claims[0]?.status, 'dispatched', 'Decision 4 (R3 L48): live provider transport holds a durable dispatched claim');
+  assert.equal(stateAtTransport.attempts[0]?.status, 'dispatched');
+  assert.equal(stateAtTransport.controlVersion, setup.context.expectedControlVersion + 3);
   assert.equal(ownerClaim.preClaimControlVersion, setup.context.expectedControlVersion);
   assert.equal(ownerClaim.postClaimControlVersion, setup.context.expectedControlVersion + 1);
   assert.equal(ownerAttempt.preAttemptControlVersion, ownerClaim.postClaimControlVersion);
@@ -2612,7 +2881,18 @@ test('Section 10 Case 14: Exact provider request ID reuses single claim; fresh c
   assert.equal(providerReceipt.providerAdmissionReceiptDigest, setup.context.providerAdmissionReceipt.receiptDigest);
   assert.equal(providerReceipt.role, setup.context.role);
   assert.deepEqual(providerReceipt.budgetRefs, setup.context.budgetRefs);
-  assert.equal(setup.statePort.getJournalSnapshot().controlVersion, setup.context.expectedControlVersion + 3);
+  assert.equal(setup.statePort.getJournalSnapshot().controlVersion, setup.context.expectedControlVersion + 4);
+  assert.equal((await setup.statePort.loadTask(setup.context.taskId))?.stateVersion, setup.context.expectedTaskStateVersion, 'A provider request under the claim race preserves the task version');
+  assert.equal(setup.statePort.getJournalSnapshot().mode, 'runnable', 'The settled owner request retains no hold');
+  assert.deepEqual(openClaimIds(setup.statePort), [], 'The race settles its one owner claim');
+  assert.deepEqual(
+    await setup.statePort.recordOutcome(providerReceipt),
+    {
+      outcome: 'already-recorded',
+      receiptId: providerReceipt.receiptId,
+    },
+    'The race winner replays its exact receipt idempotently',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -2623,7 +2903,7 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
   // Coder branch
   const coderEntered = createBarrier();
   const coderRelease = createBarrier();
-  const coderSetup = createValidV02Setup({ role: 'coder', requestId: 'req-branch-coder-15' });
+  const coderSetup = createValidV02Setup({ role: 'coder', requestId: 'req-branch-coder-15', confirmLaunchOnExecute: true });
   coderSetup.transport.beforeExecute = async () => {
     coderEntered.signal();
     await coderRelease.wait();
@@ -2637,7 +2917,9 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
   assert.ok(coderAttempt);
   assert.equal(coderClaim.subjectKind, 'provider-request');
   assert.deepEqual(coderClaim.reservationRefs, [coderSetup.context.requestReservationReceipt, ...coderSetup.context.budgetRefs]);
-  assert.equal(coderSetup.statePort.getJournalSnapshot().claims[0]?.status, 'attempting');
+  assert.equal(coderSetup.statePort.getJournalSnapshot().claims[0]?.status, 'dispatched');
+  assert.equal(coderSetup.statePort.getJournalSnapshot().attempts[0]?.status, 'dispatched');
+  assert.equal(coderSetup.statePort.getJournalSnapshot().controlVersion, coderSetup.context.expectedControlVersion + 3);
   for (const reservationRef of coderSetup.context.budgetRefs) {
     assert.equal(
       coderSetup.statePort
@@ -2652,6 +2934,7 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
   assert.equal(coderSetup.transport.callCount, 1);
   assert.equal(coderResult.outcome, 'observed');
   assert.equal(coderSetup.statePort.getJournalSnapshot().outcomes[0]?.outcome, 'observed');
+  assert.equal(coderSetup.statePort.getJournalSnapshot().controlVersion, coderSetup.context.expectedControlVersion + 4);
   const coderOutcome = coderReceipts.outcomes[0];
   assert.ok(coderOutcome);
   const coderProviderOutcome = asProviderOutcome(coderOutcome);
@@ -2667,11 +2950,14 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
     coderLedgers.every(ledger => ledger.reservations.length === 0),
     'Coder reservations settle exactly once',
   );
+  assert.equal((await coderSetup.statePort.loadTask(coderSetup.context.taskId))?.stateVersion, coderSetup.context.expectedTaskStateVersion, 'A provider request preserves the task-state version');
+  assert.equal(coderSetup.statePort.getJournalSnapshot().mode, 'runnable', 'A settled coder request retains no hold');
+  assert.deepEqual(openClaimIds(coderSetup.statePort), [], 'The coder branch leaves no open claim');
 
   // Reviewer branch
   const reviewerEntered = createBarrier();
   const reviewerRelease = createBarrier();
-  const reviewerSetup = createValidV02Setup({ role: 'reviewer', requestId: 'req-branch-rev-15' });
+  const reviewerSetup = createValidV02Setup({ role: 'reviewer', requestId: 'req-branch-rev-15', confirmLaunchOnExecute: true });
   reviewerSetup.transport.beforeExecute = async () => {
     reviewerEntered.signal();
     await reviewerRelease.wait();
@@ -2685,7 +2971,9 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
   assert.ok(reviewerAttempt);
   assert.equal(reviewerClaim.subjectKind, 'provider-request');
   assert.deepEqual(reviewerClaim.reservationRefs, [reviewerSetup.context.requestReservationReceipt, ...reviewerSetup.context.budgetRefs]);
-  assert.equal(reviewerSetup.statePort.getJournalSnapshot().claims[0]?.status, 'attempting');
+  assert.equal(reviewerSetup.statePort.getJournalSnapshot().claims[0]?.status, 'dispatched');
+  assert.equal(reviewerSetup.statePort.getJournalSnapshot().attempts[0]?.status, 'dispatched');
+  assert.equal(reviewerSetup.statePort.getJournalSnapshot().controlVersion, reviewerSetup.context.expectedControlVersion + 3);
   for (const reservationRef of reviewerSetup.context.budgetRefs.filter(reference => !reference.includes('iteration'))) {
     assert.equal(
       reviewerSetup.statePort
@@ -2700,6 +2988,7 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
   assert.equal(reviewerSetup.transport.callCount, 1);
   assert.equal(reviewerResult.outcome, 'observed');
   assert.equal(reviewerSetup.statePort.getJournalSnapshot().outcomes[0]?.outcome, 'observed');
+  assert.equal(reviewerSetup.statePort.getJournalSnapshot().controlVersion, reviewerSetup.context.expectedControlVersion + 4);
   const reviewerOutcome = reviewerReceipts.outcomes[0];
   assert.ok(reviewerOutcome);
   const reviewerProviderOutcome = asProviderOutcome(reviewerOutcome);
@@ -2718,6 +3007,161 @@ test('Section 10 Case 15: Coder and reviewer provider branches each use branch r
     reviewerLedgers.every(ledger => ledger.reservations.length === 0),
     'Reviewer reservations settle exactly once',
   );
+  assert.equal(
+    (await reviewerSetup.statePort.loadTask(reviewerSetup.context.taskId))?.stateVersion,
+    reviewerSetup.context.expectedTaskStateVersion,
+    'A reviewer request preserves the task-state version',
+  );
+  assert.equal(reviewerSetup.statePort.getJournalSnapshot().mode, 'runnable', 'A settled reviewer request retains no hold');
+  assert.deepEqual(openClaimIds(reviewerSetup.statePort), [], 'The reviewer branch leaves no open claim');
+  assert.equal(
+    (await reviewerSetup.statePort.loadTask(reviewerSetup.context.taskId))?.repositoryRevisionDigest,
+    reviewerSetup.state.repositoryRevisionDigest,
+    'A provider branch never advances the repository revision',
+  );
+
+  // Decision 4 separate possibleLaunch vs dispatchConfirmed semantics:
+  // 1. Confirmed dispatch (dispatchConfirmed: true, possibleLaunch: false) blocks proven-not-dispatched.
+  const confirmedUncertain = createValidV02Setup({
+    role: 'coder',
+    requestId: 'req-confirmed-uncertain-15',
+    confirmLaunchOnExecute: true,
+  });
+  const confirmedReceipts = captureJournalReceipts(confirmedUncertain.statePort);
+  confirmedUncertain.transport.throwError = new Error('provider network reset after dispatch confirmation');
+  assert.equal((await confirmedUncertain.port.propose(confirmedUncertain.state, confirmedUncertain.evidence, confirmedUncertain.request, confirmedUncertain.context)).outcome, 'uncertain');
+  const confirmedUncertainOutcome = confirmedReceipts.outcomes[0];
+  const confirmedUncertainClaim = confirmedReceipts.claims[0];
+  const confirmedUncertainAttempt = confirmedReceipts.attempts[0];
+  assert.ok(confirmedUncertainOutcome && confirmedUncertainClaim && confirmedUncertainAttempt);
+  assert.equal(
+    confirmedUncertainOutcome.evidenceRefs.some(ref => ref.reference.startsWith('provider-launch-attempted:')),
+    false,
+    'Confirmed dispatch does not conflate dispatchConfirmed with possibleLaunch evidence',
+  );
+  assert.equal(confirmedUncertain.statePort.getJournalSnapshot().controlVersion, confirmedUncertain.context.expectedControlVersion + 4);
+  assert.equal(await confirmedUncertain.statePort.setTaskControl(confirmedUncertain.context.taskId, 'paused', 'pause-confirmed-uncertain-15'), true);
+  const confirmedFence = await confirmedUncertain.statePort.fenceAttemptRecipient(confirmedUncertainClaim.claimId, confirmedUncertainAttempt.executorIdentity);
+  assert.ok(confirmedFence);
+  const confirmedTask = await confirmedUncertain.statePort.loadTask(confirmedUncertain.context.taskId);
+  assert.ok(confirmedTask);
+  assert.equal(
+    (
+      await confirmedUncertain.statePort.reconcileUncertain(
+        createTestUncertainReconciliationReceiptV02(confirmedUncertainOutcome, confirmedUncertainClaim, confirmedUncertainAttempt, confirmedUncertain.context, {
+          disposition: 'proven-not-dispatched',
+          fencedRecipientIdentity: confirmedFence.recipientIdentity,
+          fencingGeneration: confirmedFence.fencingGeneration,
+          fencingProof: confirmedFence.proofRef,
+          adapterEvidenceRefs: confirmedFence.adapterEvidenceRefs,
+          evidenceRefs: [...confirmedFence.adapterEvidenceRefs, confirmedFence.proofRef],
+          expectedCurrentTaskStateVersion: confirmedTask.stateVersion,
+          expectedCurrentControlVersion: confirmedUncertain.statePort.getJournalSnapshot().controlVersion,
+        }),
+      )
+    ).outcome,
+    'conflict',
+  );
+
+  // 2. Failed confirmLaunch without usage (dispatchConfirmed: false, possibleLaunch: true) still blocks proven-not-dispatched.
+  const failedConfirm = createValidV02Setup({
+    role: 'coder',
+    requestId: 'req-failed-confirm-15',
+    confirmLaunchOnExecute: true,
+  });
+  failedConfirm.statePort.confirmDispatch = async () => ({ outcome: 'refused', claimId: '', attemptId: '' });
+  const failedConfirmReceipts = captureJournalReceipts(failedConfirm.statePort);
+  failedConfirm.transport.throwError = new Error('provider socket failed after refused dispatch confirmation');
+  assert.equal((await failedConfirm.port.propose(failedConfirm.state, failedConfirm.evidence, failedConfirm.request, failedConfirm.context)).outcome, 'uncertain');
+  assert.equal(failedConfirm.transport.lastConfirmLaunchResult, false);
+  const failedConfirmOutcome = failedConfirmReceipts.outcomes[0];
+  const failedConfirmClaim = failedConfirmReceipts.claims[0];
+  const failedConfirmAttempt = failedConfirmReceipts.attempts[0];
+  assert.ok(failedConfirmOutcome && failedConfirmClaim && failedConfirmAttempt);
+  assert.equal(
+    failedConfirmOutcome.evidenceRefs.some(ref => ref.reference === `provider-launch-attempted:${failedConfirmAttempt.attemptId}`),
+    true,
+    'Failed launch confirmation records distinct possibleLaunch evidence without asserting dispatchConfirmed',
+  );
+  assert.equal(failedConfirm.statePort.getJournalSnapshot().controlVersion, failedConfirm.context.expectedControlVersion + 3);
+  assert.equal(await failedConfirm.statePort.setTaskControl(failedConfirm.context.taskId, 'paused', 'pause-failed-confirm-15'), true);
+  const failedConfirmFence = await failedConfirm.statePort.fenceAttemptRecipient(failedConfirmClaim.claimId, failedConfirmAttempt.executorIdentity);
+  assert.ok(failedConfirmFence);
+  const failedConfirmTask = await failedConfirm.statePort.loadTask(failedConfirm.context.taskId);
+  assert.ok(failedConfirmTask);
+  assert.equal(
+    (
+      await failedConfirm.statePort.reconcileUncertain(
+        createTestUncertainReconciliationReceiptV02(failedConfirmOutcome, failedConfirmClaim, failedConfirmAttempt, failedConfirm.context, {
+          disposition: 'proven-not-dispatched',
+          fencedRecipientIdentity: failedConfirmFence.recipientIdentity,
+          fencingGeneration: failedConfirmFence.fencingGeneration,
+          fencingProof: failedConfirmFence.proofRef,
+          adapterEvidenceRefs: failedConfirmFence.adapterEvidenceRefs,
+          evidenceRefs: [...failedConfirmFence.adapterEvidenceRefs, failedConfirmFence.proofRef],
+          expectedCurrentTaskStateVersion: failedConfirmTask.stateVersion,
+          expectedCurrentControlVersion: failedConfirm.statePort.getJournalSnapshot().controlVersion,
+        }),
+      )
+    ).outcome,
+    'conflict',
+  );
+  assert.equal(
+    failedConfirm.statePort
+      .getLedgers()
+      .filter(ledger => ledger.kind === 'tokens' || ledger.kind === 'cost')
+      .every(ledger => ledger.reservations.length === 1),
+    true,
+    'Blocked possibleLaunch keeps pre-network reservations held',
+  );
+
+  // 3. Fenced before transport (neither dispatchConfirmed nor possibleLaunch) settles as proven-not-dispatched.
+  const fencedBeforeTransport = createValidV02Setup({
+    role: 'coder',
+    requestId: 'req-fenced-pretransport-15',
+    currentDispatchAuthority: () => false,
+  });
+  const fencedReceipts = captureJournalReceipts(fencedBeforeTransport.statePort);
+  const fencedResult = await fencedBeforeTransport.port.propose(fencedBeforeTransport.state, fencedBeforeTransport.evidence, fencedBeforeTransport.request, fencedBeforeTransport.context);
+  assert.equal(fencedResult.outcome, 'denied');
+  assert.equal(fencedResult.reason, 'FENCED_EXECUTOR');
+  assert.equal(fencedBeforeTransport.transport.callCount, 0);
+  const fencedOutcome = fencedReceipts.outcomes[0];
+  const fencedClaim = fencedReceipts.claims[0];
+  const fencedAttempt = fencedReceipts.attempts[0];
+  assert.ok(fencedOutcome && fencedClaim && fencedAttempt);
+  assert.equal(
+    fencedOutcome.evidenceRefs.some(ref => ref.reference.startsWith('provider-launch-attempted:')),
+    false,
+  );
+  assert.equal(await fencedBeforeTransport.statePort.setTaskControl(fencedBeforeTransport.context.taskId, 'paused', 'pause-fenced-pretransport-15'), true);
+  const preTransportFence = await fencedBeforeTransport.statePort.fenceAttemptRecipient(fencedClaim.claimId, fencedAttempt.executorIdentity);
+  assert.ok(preTransportFence);
+  const fencedTask = await fencedBeforeTransport.statePort.loadTask(fencedBeforeTransport.context.taskId);
+  assert.ok(fencedTask);
+  assert.equal(
+    (
+      await fencedBeforeTransport.statePort.reconcileUncertain(
+        createTestUncertainReconciliationReceiptV02(fencedOutcome, fencedClaim, fencedAttempt, fencedBeforeTransport.context, {
+          disposition: 'proven-not-dispatched',
+          fencedRecipientIdentity: preTransportFence.recipientIdentity,
+          fencingGeneration: preTransportFence.fencingGeneration,
+          fencingProof: preTransportFence.proofRef,
+          adapterEvidenceRefs: preTransportFence.adapterEvidenceRefs,
+          evidenceRefs: [...preTransportFence.adapterEvidenceRefs, preTransportFence.proofRef],
+          expectedCurrentTaskStateVersion: fencedTask.stateVersion,
+          expectedCurrentControlVersion: fencedBeforeTransport.statePort.getJournalSnapshot().controlVersion,
+        }),
+      )
+    ).outcome,
+    'settled',
+  );
+  assert.deepEqual(
+    fencedBeforeTransport.statePort.getLedgers().flatMap(ledger => ledger.reservations),
+    [],
+    'Proven-not-dispatched after pre-transport fence releases reservations without charging usage',
+  );
+  assert.deepEqual(openClaimIds(fencedBeforeTransport.statePort), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -2784,6 +3228,9 @@ test('Section 10 Case 16: Pre-plan outcomes settle with exact branch fields and 
   // Exact receipt replay is idempotent
   const cmdReplay = await cmdJournal.recordOutcome(cmdOutcome);
   assert.deepEqual(cmdReplay, { outcome: 'already-recorded', receiptId: cmdOutcome.receiptId });
+  assert.deepEqual(openClaimIds(cmdJournal), [], 'A settled pre-plan command leaves no open claim');
+  assert.equal((await cmdJournal.loadTask(cmdContext.taskId))?.stateVersion, cmdInitial.stateVersion, 'A pre-plan command preserves the task-state version');
+  assert.equal(cmdJournal.getJournalSnapshot().mode, 'runnable', 'A settled pre-plan command retains no hold');
 
   // Test-only regression patch is also a tagged repository-action receipt with exact replay.
   const testPatchContext = createTestDiagnosticPatchAdmissionContextV02();
@@ -2827,6 +3274,13 @@ test('Section 10 Case 16: Pre-plan outcomes settle with exact branch fields and 
     receiptId: prePlanProviderReceipt.receiptId,
   });
   assert.deepEqual(prePlanSetup.statePort.getLedgers(), providerLedgersBeforeReplay, 'Exact provider receipt replay does not charge observed usage twice');
+  assert.deepEqual(openClaimIds(prePlanSetup.statePort), [], 'A settled pre-plan provider request leaves no open claim');
+  assert.equal(prePlanSetup.statePort.getJournalSnapshot().mode, 'runnable', 'A settled pre-plan provider request retains no hold');
+  assert.equal(
+    (await prePlanSetup.statePort.loadTask(prePlanSetup.context.taskId))?.repositoryRevisionDigest,
+    prePlanSetup.state.repositoryRevisionDigest,
+    'A pre-plan provider request never advances the repository revision',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -2848,6 +3302,9 @@ test('Section 10 Case 17: Cross-branch and fabricated fields are rejected fail-c
   assert.equal(isNeutralOutcomeRecordResultV02(rejectedCrossBranch), true);
   assert.deepEqual(integrated.journal.getJournalSnapshot(), stateBeforeCrossBranch, 'The retained journal owner refuses a cross-branch outcome without mutation');
   assert.equal(integrated.effectCount, 1);
+  assert.deepEqual(integrated.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, [], 'The settled cross-branch source patch left no held reservation to rewrite');
+  assert.equal(await repairedRepositoryRevision(integrated), integrated.currentRevision, 'A rejected cross-branch replay never changes the repository revision');
+  assert.equal(integrated.journal.getJournalSnapshot().mode, 'runnable', 'A rejected cross-branch replay never fabricates a hold');
 
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
@@ -2910,6 +3367,8 @@ test('Section 10 Case 17: Cross-branch and fabricated fields are rejected fail-c
   assert.equal(isNeutralOutcomeRecordResultV02(await provider.statePort.recordOutcome(malformedProvider(['providerAdmissionReceiptDigest']))), true);
   assert.deepEqual(provider.statePort.getJournalSnapshot(), providerStateBeforeInvalidVectors);
   assert.deepEqual(provider.statePort.getLedgers(), providerLedgersBeforeInvalidVectors, 'Malformed provider replays leave settled task/control and accounting unchanged');
+  assert.equal(provider.statePort.getJournalSnapshot().controlVersion, providerStateBeforeInvalidVectors.controlVersion, 'Malformed provider replays consume no control version');
+  assert.deepEqual(openClaimIds(provider.statePort), [], 'Malformed provider replays leave no open claim');
 });
 
 // ---------------------------------------------------------------------------
@@ -2924,6 +3383,8 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
       taskAtAttempt = (await integrated.journal.loadTask(integrated.context.taskId)) ?? undefined;
       assert.ok(taskAtAttempt);
       assert.equal(await integrated.journal.setTaskControl(integrated.context.taskId, 'paused', 'pause-case18'), true);
+      // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only)
+      // to stage compatible same-node/same-version task-state drift without introducing a public setter.
       integrated.journal.getUnderlying().internalSetTask({ ...taskAtAttempt, node: 'Repair' });
       return effect;
     },
@@ -2952,6 +3413,102 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.equal(integrated.journal.getJournalSnapshot().activeClaimId, null);
   assert.equal(integrated.effectCount, 1);
 
+  for (const hold of ['paused', 'rejected'] as const) {
+    let beforeConflict: TaskState | undefined;
+    const retained: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
+      beforePatch: async ({ apply }) => {
+        const effect = apply();
+        beforeConflict = (await retained.journal.loadTask(retained.context.taskId)) ?? undefined;
+        assert.ok(beforeConflict);
+        assert.equal(await retained.journal.setTaskControl(retained.context.taskId, hold, `hold-fresh-case18-${hold}`), true);
+        // Decision 5: Case 18 controlled competing writer; no production setter.
+        retained.journal.getUnderlying().internalSetTask({ ...beforeConflict, node: 'Repair' });
+        return effect;
+      },
+    });
+    const baselineRef = retained.journal.seedBaselineEvidence(
+      createTestBaselineEvidenceCandidateV02({
+        taskId: retained.context.taskId,
+        workspaceId: retained.context.workspaceId,
+        repositoryId: retained.context.repositoryId,
+        repositorySnapshotDigest: retained.context.canonicalRevision,
+      }),
+    );
+    const review = createTestReviewObservationFixtureV02({
+      taskId: retained.context.taskId,
+      runId: retained.context.runId,
+      workspaceId: retained.context.workspaceId,
+      repositoryId: retained.context.repositoryId,
+      headRevisionDigest: retained.context.canonicalRevision,
+      reviewId: `review-fresh-case18-${hold}`,
+    });
+    const reviewRef = retained.journal.seedReviewObservation(review);
+    assert.equal((await retained.guard.validateAndExecute(retained.patch, retained.initialTaskState, retained.context)).outcome, 'uncertain-effect');
+    const claim = retained.claims[0];
+    const attempt = retained.attempts[0];
+    const predecessor = retained.outcomes.find(outcome => outcome.outcome === 'observed');
+    assert.ok(claim);
+    assert.ok(attempt);
+    assert.ok(predecessor);
+    assert.ok(beforeConflict);
+    const held = retained.journal.getJournalSnapshot();
+    assert.equal(held.attempts[0]?.status, 'observed-unsettled');
+    assert.equal(held.activeClaimId, claim.claimId);
+    assert.equal(retained.journal.hasReviewObservation(review.observationDigest), true);
+    assert.deepEqual(await retained.journal.readInvalidatedEvidence(claim.claimId), []);
+    retained.journal.getUnderlying().internalSetTask({ ...beforeConflict, repositoryRevisionDigest: retained.currentRevision });
+    // Controlled new receiver/manager only: retained journal and authoritative revision, no process restart claim.
+    const fresh = await createIntegratedPatchHarness({ context: retained.context, statePort: retained.journal });
+    fresh.setFilesystemRevision(retained.currentRevision);
+    const readOpenOutcome = retained.journal.readOpenOutcome.bind(retained.journal);
+    let lookupCount = 0;
+    retained.journal.readOpenOutcome = async attemptId => {
+      lookupCount++;
+      return await readOpenOutcome(attemptId);
+    };
+    const recovered = await fresh.tools.recoverPatchOutcome(attempt.attemptId);
+    assert.equal(recovered.outcome, 'settled', 'Fresh observed-unsettled lookup must recover the retained predecessor');
+    assert.equal(lookupCount, 2, 'Fresh recovery reads the public open outcome before and under its workspace lease');
+    const receipt = fresh.recoveryReceipts[0];
+    assert.ok(receipt);
+    assert.equal(fresh.recoveryReceipts.length, 1);
+    assert.equal(receipt.reconciliationKind, 'observed-unsettled');
+    assert.equal(receipt.predecessorReceiptId, predecessor.receiptId);
+    assert.deepEqual(recovered, { outcome: 'settled', receiptId: receipt.reconciliationId });
+    const settled = retained.journal.getJournalSnapshot();
+    const ledgers = retained.journal.getLedgers();
+    const task = await retained.journal.loadTask(retained.context.taskId);
+    assert.equal(task?.node, 'Verify');
+    assert.equal(task?.repositoryRevisionDigest, retained.currentRevision);
+    assert.equal(task?.stateVersion, beforeConflict.stateVersion + 1, 'Exactly one recovery transition advances the task version');
+    assert.equal(settled.controlVersion, held.controlVersion + 1);
+    assert.equal(settled.mode, hold);
+    assert.equal(settled.holdRef, held.holdRef);
+    assert.deepEqual(settled.outcomes, held.outcomes, 'Recovery preserves the exact immutable observed predecessor');
+    assert.equal(settled.reconciliations.length, 1);
+    assert.equal(settled.reconciliations[0]?.receiptDigest, receipt.reconciliationDigest);
+    assert.deepEqual(openClaimIds(retained.journal), []);
+    assert.equal(ledgers.find(ledger => ledger.kind === 'repair')?.consumed, 1);
+    assert.deepEqual(ledgers.find(ledger => ledger.kind === 'repair')?.reservations, []);
+    const invalidated = [baselineRef, reviewRef].sort((a, b) => a.reference.localeCompare(b.reference));
+    assert.deepEqual(await retained.journal.readInvalidatedEvidence(claim.claimId), invalidated);
+    assert.equal(retained.journal.hasBaselineEvidence(retained.context.taskId, retained.context.workspaceId, retained.context.repositoryId), false);
+    assert.equal(retained.journal.hasReviewObservation(review.observationDigest), false);
+    assert.equal(retained.receiverCallCount, 1);
+    assert.equal(retained.effectCount, 1);
+    assert.equal(fresh.receiverCallCount, 0);
+    assert.equal(fresh.effectCount, 0);
+    assert.equal(fresh.manager.hasActiveWriterLease(retained.context.workspaceId), false);
+    await assert.rejects(() => fresh.tools.recoverPatchOutcome(attempt.attemptId), /PATCH_RECOVERY_NOT_FOUND/);
+    assert.deepEqual(await retained.journal.reconcileObservedOutcome(receipt), recovered);
+    assert.deepEqual(retained.journal.getJournalSnapshot(), settled);
+    assert.deepEqual(retained.journal.getLedgers(), ledgers);
+    assert.deepEqual(await retained.journal.readInvalidatedEvidence(claim.claimId), invalidated, 'Duplicate recovery cannot invalidate evidence again');
+    assert.equal((await retained.journal.loadTask(retained.context.taskId))?.stateVersion, task?.stateVersion);
+    assert.equal(retained.effectCount, 1);
+    assert.equal(fresh.effectCount, 0);
+  }
+
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
   const claim = await journal.claim(context);
@@ -2961,7 +3518,7 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   const afterAttempt = await journal.loadTask(context.taskId);
   assert.ok(afterAttempt);
 
-  // Inject compatible state drift to produce recorded-unsettled
+  // Inject compatible state drift to produce recorded-unsettled (Decision 5: Cases 6, 7, 8, 10, 18 only).
   journal.getUnderlying().internalSetTask({ ...afterAttempt, node: 'Repair' });
   const outcomeReceipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
   const recorded = await journal.recordOutcome(outcomeReceipt);
@@ -2988,19 +3545,34 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.ok(finalTask);
   assert.equal(finalTask.node, 'Verify');
   assert.equal(finalTask.repositoryRevisionDigest, outcomeReceipt.observedResultRevisionDigest);
+  assert.deepEqual(openClaimIds(journal), [], 'Observed reconciliation closes the conflicted claim');
+  assert.deepEqual(journal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, [], 'Observed reconciliation releases the held repair reservation');
+  assert.deepEqual(await journal.reconcileObservedOutcome(reconciliation), { outcome: 'settled', receiptId: reconciliation.reconciliationId }, 'Exact observed reconciliation replay is idempotent');
 
   const incompatible: Awaited<ReturnType<typeof createIntegratedPatchHarness>> = await createIntegratedPatchHarness({
     beforePatch: async ({ apply }) => {
       const effect = apply();
       const current = await incompatible.journal.loadTask(incompatible.context.taskId);
       assert.ok(current);
+      // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only).
       incompatible.journal.getUnderlying().internalSetTask({ ...current, repositoryId: 'repo-incompatible-recovery-018' });
       return effect;
     },
   });
+  const incompatibleReview = createTestReviewObservationFixtureV02({
+    taskId: incompatible.context.taskId,
+    runId: incompatible.context.runId,
+    workspaceId: incompatible.context.workspaceId,
+    repositoryId: incompatible.context.repositoryId,
+    headRevisionDigest: incompatible.context.canonicalRevision,
+    reviewId: 'review-case18-r0',
+  });
+  incompatible.journal.seedReviewObservation(incompatibleReview);
   assert.equal((await incompatible.guard.validateAndExecute(incompatible.patch, incompatible.initialTaskState, incompatible.context)).outcome, 'uncertain-effect');
+  const incompatibleClaim = incompatible.claims[0];
   const incompatibleAttempt = incompatible.attempts[0];
   const incompatibleOutcome = incompatible.outcomes.find(outcome => outcome.outcome === 'observed');
+  assert.ok(incompatibleClaim);
   assert.ok(incompatibleAttempt);
   assert.ok(incompatibleOutcome);
   const incompatiblePause = 'pause-incompatible-observed-recovery-018';
@@ -3010,6 +3582,8 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   assert.equal((await incompatible.tools.recoverPatchOutcome(incompatibleAttempt.attemptId)).outcome, 'conflict');
   assert.deepEqual(incompatible.journal.getJournalSnapshot(), incompatibleBeforeRecovery, 'An incompatible repository identity leaves the exact observed predecessor, open claim and hold unchanged');
   assert.deepEqual(incompatible.journal.getLedgers(), incompatibleLedgers);
+  assert.equal(incompatible.journal.hasReviewObservation(incompatibleReview.observationDigest), true, 'Conflict reconciliation performs zero evidence removals');
+  assert.deepEqual(await incompatible.journal.readInvalidatedEvidence(incompatibleClaim.claimId), []);
   assert.equal(
     incompatible.manager.hasActiveWriterLease(incompatible.context.workspaceId),
     true,
@@ -3017,7 +3591,11 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
   );
   assert.equal(incompatible.effectCount, 1);
   assert.equal(incompatible.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
-  assert.equal(incompatibleOutcome.proposedEffects.invalidatedEvidence.length, 0, 'The integrated patch receiver supplies no named evidence invalidation refs for this conflict path');
+  assert.equal(
+    incompatibleOutcome.proposedEffects.invalidatedEvidence.length,
+    0,
+    'Decision 3 (R3 L47): receiver still supplies empty invalidatedEvidence; conflict/unsettled recovery performs zero state-port pruning',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -3036,6 +3614,8 @@ test('Section 10 Case 19: Repository actions create zero provider token/cost ent
     assert.equal(ledger.reservations.length, 0, 'Zero provider reservations created by repository action');
     assert.equal(ledger.consumed, 0, 'Zero provider consumed amount in repository action');
   }
+  assert.deepEqual(openClaimIds(repositoryHarness.journal), [], 'A settled repository action leaves no open claim');
+  assert.equal(repositoryHarness.journal.getJournalSnapshot().mode, 'runnable', 'A settled repository action retains no hold');
 
   const observedProvider = createValidV02Setup({ requestId: 'req-observed-usage-019' });
   const observedProviderReceipts = captureJournalReceipts(observedProvider.statePort);
@@ -3055,6 +3635,15 @@ test('Section 10 Case 19: Repository actions create zero provider token/cost ent
     if (ledger.kind === 'cost') assert.equal(ledger.consumed, 0.005);
     assert.deepEqual(ledger.reservations, []);
   }
+  assert.deepEqual(openClaimIds(observedProvider.statePort), [], 'A settled provider request leaves no open claim');
+  assert.deepEqual(
+    await observedProvider.statePort.recordOutcome(observedProviderReceipt),
+    {
+      outcome: 'already-recorded',
+      receiptId: observedProviderReceipt.receiptId,
+    },
+    'Exact observed provider replay never recharges usage',
+  );
 
   const failingTransport = new StubTransport();
   failingTransport.throwError = new Error('provider response unavailable after transport dispatch');
@@ -3202,7 +3791,13 @@ test('Section 10 Case 20: Patch workspace gate lifetime blocks competing writer 
   assert.match(competingWrite.message, /STALE_REVISION_DRIFT/, 'The writer queued with the old revision fails closed after settlement');
   assert.equal(harness.manager.hasActiveWriterLease(harness.context.workspaceId), false);
   assert.equal(harness.effectCount, 1);
-
+  assert.deepEqual(repairReservationIds(harness.journal), [], 'Settlement releases the patch reservation once the gate opens');
+  assert.equal(
+    (await harness.journal.loadTask(harness.context.taskId))?.stateVersion,
+    harness.context.expectedTaskStateVersion + 2,
+    'The gated patch commits exactly the begin and settlement version increments',
+  );
+  assert.equal(harness.journal.getJournalSnapshot().controlVersion, harness.context.expectedControlVersion + 3, 'The gated patch advances control exactly once per protocol step');
   const settlementEntered = createBarrier();
   const releaseSettlement = createBarrier();
   const afterInvoke = await createIntegratedPatchHarness();
@@ -3218,6 +3813,9 @@ test('Section 10 Case 20: Patch workspace gate lifetime blocks competing writer 
   await settlementEntered.wait();
   assert.equal(afterInvoke.effectCount, 1, 'The patch effect has completed before settlement begins');
   assert.equal(afterInvoke.receiverCallCount, 1);
+  // Decision 4 / R3 L48: StatePortV02.confirmDispatch and 'dispatched' state are delivered, while
+  // ControlledRepositoryTools.applyPatch does not emit confirmDispatch itself (remaining
+  // repository-receiver wiring gap), so the public journal reports 'attempting' here until settlement.
   assert.equal(afterInvoke.journal.getJournalSnapshot().attempts[0]?.status, 'attempting');
   assert.equal(afterInvoke.journal.getJournalSnapshot().claims[0]?.status, 'attempting');
   assert.equal(afterInvoke.journal.getJournalSnapshot().outcomes.length, 0, 'The observed outcome is not durable until the barrier is released');
@@ -3258,6 +3856,55 @@ test('Section 10 Case 20: Patch workspace gate lifetime blocks competing writer 
   if ('lease' in settledWriter) await settledWriter.lease.release();
   assert.equal(afterInvoke.manager.hasActiveWriterLease(afterInvoke.context.workspaceId), false);
   assert.equal(afterInvoke.effectCount, 1);
+
+  // Confirming dispatch directly on an active patch attempt at the StatePortV02 boundary preserves
+  // the exclusive workspace writer lease across invocation until settlement without opening a DB lock.
+  const dispatchedEntered = createBarrier();
+  const releaseDispatchedPatch = createBarrier();
+  const dispatchedLease = await createIntegratedPatchHarness({
+    beforePatch: async ({ apply }) => {
+      dispatchedEntered.signal();
+      await releaseDispatchedPatch.wait();
+      return apply();
+    },
+  });
+  const dispatchedPatchRun = dispatchedLease.guard.validateAndExecute(dispatchedLease.patch, dispatchedLease.initialTaskState, dispatchedLease.context);
+  await dispatchedEntered.wait();
+  const activePatchClaim = dispatchedLease.claims[0];
+  const activePatchAttempt = dispatchedLease.attempts[0];
+  assert.ok(activePatchClaim && activePatchAttempt);
+  const confirmedPatch = await dispatchedLease.journal.confirmDispatch({
+    claimId: activePatchClaim.claimId,
+    attemptId: activePatchAttempt.attemptId,
+    payloadDigest: dispatchedLease.context.actionDigest,
+    expectedControlVersion: activePatchAttempt.postBeginControlVersion,
+    expectedEpoch: activePatchAttempt.epoch,
+  });
+  assert.equal(confirmedPatch.outcome, 'dispatched');
+  assert.equal(dispatchedLease.journal.getJournalSnapshot().claims[0]?.status, 'dispatched');
+  assert.equal(dispatchedLease.journal.getJournalSnapshot().attempts[0]?.status, 'dispatched');
+  assert.equal(dispatchedLease.manager.hasActiveWriterLease(dispatchedLease.context.workspaceId), true);
+  let queuedWriterSettled = false;
+  const queuedWriter = dispatchedLease.manager.acquireWriteLease(dispatchedLease.context.workspaceId, dispatchedLease.context.canonicalRevision).then(
+    lease => {
+      queuedWriterSettled = true;
+      return lease;
+    },
+    (error: unknown) => {
+      queuedWriterSettled = true;
+      return error;
+    },
+  );
+  assert.equal(queuedWriterSettled, false, 'A competing writer stays queued while a dispatched patch holds the lease');
+  releaseDispatchedPatch.signal();
+  assert.equal((await dispatchedPatchRun).outcome, 'success');
+  const queuedWriterOut = await queuedWriter;
+  assert.ok(queuedWriterSettled);
+  assert.ok(queuedWriterOut instanceof Error);
+  assert.match(queuedWriterOut.message, /STALE_REVISION_DRIFT/);
+  assert.equal(dispatchedLease.journal.getJournalSnapshot().claims[0]?.status, 'settled');
+  assert.equal(dispatchedLease.journal.getJournalSnapshot().controlVersion, dispatchedLease.context.expectedControlVersion + 4);
+  assert.equal(dispatchedLease.manager.hasActiveWriterLease(dispatchedLease.context.workspaceId), false);
 
   const recoveryEntered = createBarrier();
   const releaseRecovery = createBarrier();
@@ -3353,6 +4000,8 @@ test('Section 10 Case 21: Conflicting outcome receipt cannot replace U; only rec
   );
   assert.equal((await integrated.journal.reconcileObservedOutcome(fabricatedObserved)).outcome, 'conflict', 'An observed reconciliation cannot replace uncertain predecessor U');
   assert.equal(integrated.journal.getJournalSnapshot().attempts[0]?.status, 'uncertain');
+  assert.equal(integrated.journal.getJournalSnapshot().reconciliations.length, 0, 'A refused observed reconciliation appends no reconciliation record');
+  assert.equal(integrated.effectCount, 1, 'A refused observed reconciliation never re-invokes the patch');
 
   // Recovery evidence is published only after the retained journal confirms the exact predecessor.
   integrated.setUncertainRecoveryEvidence('observed-patch');
@@ -3371,6 +4020,8 @@ test('Section 10 Case 21: Conflicting outcome receipt cannot replace U; only rec
   assert.equal(integrated.journal.getJournalSnapshot().mode, 'paused');
   assert.equal(integrated.journal.getJournalSnapshot().activeClaimId, null);
   assert.equal(integrated.effectCount, 1, 'Neither bad receipt replay nor final recovery repeats the patch');
+  assert.equal(await repairedRepositoryRevision(integrated), integrated.currentRevision, 'Final recovery commits the exact observed revision once');
+  assert.deepEqual(integrated.journal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, [], 'Final recovery releases the held repair reservation');
 
   const context = createTestRepositoryAdmissionContextV02();
   const journal = createJournal(context);
@@ -3446,6 +4097,8 @@ test('Section 10 Case 21: Conflicting outcome receipt cannot replace U; only rec
   assert.equal(badReconResult.outcome, 'conflict', 'Conflicting replay rejected');
   assert.deepEqual(journal.getLedgers(), ledgersBeforeBad, 'Ledgers unchanged on conflicting replay');
   assert.equal(journal.getJournalSnapshot().mode, modeBeforeBad, 'Mode unchanged on conflicting replay');
+  assert.deepEqual(openClaimIds(journal), [], 'The finalized claim stays closed through a conflicting replay');
+  assert.equal((await journal.loadTask(context.taskId))?.stateVersion, attempt.postBeginTaskStateVersion + 1, 'A conflicting replay never advances the task version further');
 });
 
 // ---------------------------------------------------------------------------
@@ -3704,6 +4357,16 @@ test('Section 10 Case 22: Version migration cutover admits explicit v0.2 records
   assert.equal(continuedJournal.getJournalSnapshot().claims[0]?.status, 'settled');
   assert.equal(continuedJournal.getLedgers().find(ledger => ledger.kind === 'repair')?.consumed, 1);
   assert.deepEqual(continuedJournal.getLedgers().find(ledger => ledger.kind === 'repair')?.reservations, []);
+  assert.deepEqual(openClaimIds(continuedJournal), [], 'The consumed continuation claim is closed once');
+  assert.equal(continuedJournal.getJournalSnapshot().mode, 'runnable', 'The consumed continuation leaves no hold');
+  assert.deepEqual(
+    await continuedJournal.recordOutcome(consumingHarness.outcomes[0] as AttemptOutcomeReceiptV02),
+    {
+      outcome: 'already-recorded',
+      receiptId: consumingHarness.outcomes[0]?.receiptId,
+    },
+    'An exact continuation outcome replay is idempotent',
+  );
 
   // Obtain a literal v0.1 continuation claim and prove it cannot cross the v0.2 cutover.
   const oldScenario = createRecoveryScenario();

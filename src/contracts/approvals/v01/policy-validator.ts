@@ -48,7 +48,7 @@ const UC05_LOCAL_PROFILE_CAPS = Object.freeze({
   maxPresentationPages: 3,
   maxPresentationTotalBytes: 24_576,
   maxEventBytes: 1_024,
-  operationDeadlineMs: 2_000,
+  operationDeadlineMs: 60_000,
   maxMutationAttempts: 1,
 });
 

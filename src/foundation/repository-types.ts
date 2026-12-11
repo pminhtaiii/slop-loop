@@ -14,6 +14,69 @@ import type { DockerWorkspaceManager, StructuredCommandExecutor } from './docker
 import type { RepositoryCommandResourcePolicy } from './repository-admission.ts';
 import type { RepositoryDiffSourceOptions } from './repository-diff-types.ts';
 export type { RepositoryDiffSourceOptions };
+import type { QuestionIdentityV1, RepositoryBindingV1, RepositoryOperationLimitsV1 } from '../contracts/questions/contracts.ts';
+
+export interface QuestionRepositoryWork {
+  readonly scannedFiles?: number;
+  readonly scannedBytes?: number;
+  readonly returnedBytes?: number;
+}
+
+/** Shared admission for the entire operation. Charge before dispatching work. */
+export interface QuestionRepositoryWorkMeter {
+  remaining(key: keyof QuestionRepositoryWork): number;
+  charge(work: QuestionRepositoryWork): boolean;
+}
+
+/** Caller-owned cancellation and wall-clock deadline for one question repository operation. */
+export interface QuestionRepositoryOperationControl {
+  readonly signal: AbortSignal;
+  readonly deadlineEpochMs: number;
+  readonly work?: QuestionRepositoryWorkMeter;
+}
+
+/** Per-task source work ceilings plus finite per-operation and cursor bounds. */
+export interface QuestionRepositoryReadLimits extends RepositoryOperationLimitsV1 {
+  readonly maxScannedFiles: number;
+  readonly maxScannedBytes: number;
+  readonly maxReturnedBytes: number;
+  readonly maxCursors: number;
+  readonly contextLinesBefore: number;
+  readonly contextLinesAfter: number;
+}
+
+/** The host rechecks current owner/repository binding around each snapshot operation. */
+export interface QuestionRepositoryBindingPort {
+  /** Checks the binding with all traversal charged to control.work before IO. */
+  checkBindingBounded?(expected: RepositoryBindingV1, control: QuestionRepositoryOperationControl & { readonly work: QuestionRepositoryWorkMeter }): Promise<unknown>;
+  checkBinding(expected: RepositoryBindingV1, control: QuestionRepositoryOperationControl): Promise<unknown>;
+}
+
+export type QuestionSnapshotFileReadResult =
+  | { readonly status: 'ok'; readonly bytes: Uint8Array; readonly scannedBytes: number }
+  | { readonly status: 'unreadable'; readonly scannedBytes: number }
+  | { readonly status: 'oversized'; readonly scannedBytes: number };
+
+/** A stable, host-owned view; it never forwards reads to a mutable workspace path. */
+export interface TrustedQuestionRepositorySnapshotLease {
+  readonly snapshot: unknown;
+  readFile(canonicalPath: string, maxBytes: number, control: QuestionRepositoryOperationControl): Promise<unknown>;
+}
+
+/** Acquires a stable immutable source lease under the supplied finite admission limits. */
+export interface TrustedQuestionRepositorySnapshotPort {
+  /** Acquires the stable source while charging actual scan work before IO. */
+  acquireSnapshotBounded?(request: {
+    readonly binding: RepositoryBindingV1;
+    readonly admissionLimits: Readonly<{ maxFiles: number; maxBytes: number; maxElapsedMs: number }>;
+    readonly control: QuestionRepositoryOperationControl & { readonly work: QuestionRepositoryWorkMeter };
+  }): Promise<unknown>;
+  acquireSnapshot(request: {
+    readonly binding: RepositoryBindingV1;
+    readonly admissionLimits: Readonly<{ maxFiles: number; maxBytes: number; maxElapsedMs: number }>;
+    readonly control: QuestionRepositoryOperationControl;
+  }): Promise<unknown>;
+}
 
 export interface FileStat {
   readonly isFile: boolean;
@@ -30,10 +93,12 @@ export interface TrustedFilesystemEntry {
 }
 
 export interface TrustedFilesystemPort extends PortIdentity {
-  stat(canonicalPath: string): Promise<FileStat>;
-  lstat(canonicalPath: string): Promise<FileStat>;
-  realpath(canonicalPath: string): Promise<string>;
-  readDir(canonicalPath: string): Promise<readonly TrustedFilesystemEntry[]>;
+  stat(canonicalPath: string, control?: QuestionRepositoryOperationControl): Promise<FileStat>;
+  lstat(canonicalPath: string, control?: QuestionRepositoryOperationControl): Promise<FileStat>;
+  realpath(canonicalPath: string, control?: QuestionRepositoryOperationControl): Promise<string>;
+  readDir(canonicalPath: string, control?: QuestionRepositoryOperationControl): Promise<readonly TrustedFilesystemEntry[]>;
+  /** Bounded streaming enumeration; rejects when the directory exceeds maxEntries. */
+  readDirBounded?(canonicalPath: string, maxEntries: number, control: QuestionRepositoryOperationControl): Promise<readonly TrustedFilesystemEntry[]>;
   /**
    * If maxBytes is supplied, enforce it on raw bytes from the opened file handle
    * throughout the read, even if the file grows or is replaced after stat.
@@ -41,13 +106,15 @@ export interface TrustedFilesystemPort extends PortIdentity {
    * FILE_TOO_LARGE on overflow, and close the handle on success or failure.
    * Never load the whole oversized file and then validate or truncate it.
    */
-  readTextFile(canonicalPath: string, maxBytes?: number): Promise<string>;
+  readTextFile(canonicalPath: string, maxBytes?: number, control?: QuestionRepositoryOperationControl): Promise<string>;
   /**
    * If maxBytes is supplied, enforce it while hashing each file: read raw bytes from the
    * open handle with at most one maxBytes + 1 read, never loading the whole oversized file,
    * and reject with an Error whose message starts with FILE_TOO_LARGE on overflow.
    */
-  getCurrentRevisionDigest(maxBytes?: number): Promise<string>;
+  getCurrentRevisionDigest(maxBytes?: number, control?: QuestionRepositoryOperationControl): Promise<string>;
+  /** A digest traversal with explicit finite metadata, file and byte budgets. */
+  getCurrentRevisionDigestBounded?(limits: Readonly<{ maxEntries: number; maxFiles: number; maxBytes: number }>, control: QuestionRepositoryOperationControl): Promise<string>;
 }
 
 export interface GuardedReadOperation<T = unknown> {
@@ -84,11 +151,21 @@ export interface PatchRecoveryRequestV02 {
 export interface PatchRecoveryPreparationV02 {
   readonly receipt: AttemptReconciliationReceiptV02;
   readonly validationContext: AttemptReconciliationValidationContextV02;
+  /** Owner-observed patch revision to recheck immediately before settlement, including receipt retries. */
+  readonly observedRevisionDigest?: string | undefined;
 }
 
 /** Supplies UC-04's trusted recovery facts; StatePortV02 remains the authority. */
 export interface PatchRecoveryHandoffV02 {
   prepare(request: PatchRecoveryRequestV02): Promise<PatchRecoveryPreparationV02>;
+  recordIntent?(outcome: RepositoryActionOutcomeReceiptV02, expectedRevision: string): Promise<boolean>;
+  readIntent?(attemptId: string): Promise<PatchRecoveryIntentV02 | null>;
+  restoreIntent?(intent: PatchRecoveryIntentV02, measuredRevision: string, fencingGeneration: number): Promise<void>;
+}
+
+export interface PatchRecoveryIntentV02 extends PatchRecoveryRequestV02 {
+  readonly expectedRevision: string;
+  readonly producerPid: number;
 }
 
 export interface UnattemptedClaimClosureRequestV02 {
@@ -124,7 +201,7 @@ export interface ControlledRepositoryToolsOptions {
   readonly guardCapability: ExecutionGuardReadCapability;
   readonly fsPort: TrustedFilesystemPort;
   readonly limits: RepositoryReadLimits;
-  readonly expectedRevisionDigest?: string | undefined;
+  readonly expectedRevisionDigest?: string | (() => string | undefined) | undefined;
   readonly provenance?: PortProvenance | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly statePort?: StatePortV02 | undefined;
@@ -138,11 +215,27 @@ export interface ControlledRepositoryToolsOptions {
   readonly patchReceiver?:
     ((patch: ApplyPatchAction, context: RepositoryAdmissionContextV02, attempt: AttemptReceiptV02) => Promise<{ readonly applied: boolean; readonly newRevisionDigest: string }>) | undefined;
   readonly patchRecoveryHandoff?: PatchRecoveryHandoffV02 | undefined;
+  /** Registers the live claim-only operation before any attempt can start; cancellation fences this receiver path. */
+  readonly onPatchClaimed?:
+    | ((entry: { readonly taskId: string; readonly claimId: string; readonly cancel: () => 'cancelled' | 'completed' | 'uncertain' }) => (() => void) | undefined | Promise<(() => void) | undefined>)
+    | undefined;
+  /** Computes the full expected post-image before any patch effect, under the writer lease. */
+  readonly patchRecoveryRevision?: ((patch: ApplyPatchAction) => Promise<string>) | undefined;
+  /** Runs under the held writer lease after owner settlement, including recovery. Failure keeps the lease held. */
+  readonly onSettledPatch?: ((revision: string) => Promise<void>) | undefined;
   readonly attemptStartRecoveryHandoff?: RepositoryAttemptStartRecoveryHandoffV02 | undefined;
   readonly unattemptedClaimClosureHandoff?: UnattemptedClaimClosureHandoffV02 | undefined;
+  readonly onCommandInFlight?:
+    | ((entry: { readonly taskId: string; readonly claimId: string; readonly attemptId: string; readonly cancel: () => 'cancelled' | 'completed' | 'uncertain' }) => (() => void) | undefined)
+    | undefined;
+  readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
   /** Absent means `inspectDiff` stays fail-closed: no baseline, no measurement. */
   readonly repositoryDiff?: RepositoryDiffSourceOptions | undefined;
   readonly neutralStub?: boolean | undefined;
+  readonly questionIdentity?: QuestionIdentityV1 | undefined;
+  readonly questionLimits?: QuestionRepositoryReadLimits | undefined;
+  readonly questionBindingPort?: QuestionRepositoryBindingPort | undefined;
+  readonly questionSnapshotPort?: TrustedQuestionRepositorySnapshotPort | undefined;
 }
 
 export type ControlledRepositoryToolsV02Options = ControlledRepositoryToolsOptions;
@@ -151,8 +244,12 @@ export interface RepositoryReadOperationsOptions {
   readonly guardCapability: ExecutionGuardReadCapability;
   readonly fsPort: TrustedFilesystemPort;
   readonly limits: RepositoryReadLimits;
-  readonly expectedRevisionDigest?: string | undefined;
+  readonly expectedRevisionDigest?: string | (() => string | undefined) | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly statePort?: StatePortV02 | undefined;
   readonly taskControl?: RepositoryTaskControlReadPortV02 | undefined;
+  readonly questionIdentity?: QuestionIdentityV1 | undefined;
+  readonly questionLimits?: QuestionRepositoryReadLimits | undefined;
+  readonly questionBindingPort?: QuestionRepositoryBindingPort | undefined;
+  readonly questionSnapshotPort?: TrustedQuestionRepositorySnapshotPort | undefined;
 }

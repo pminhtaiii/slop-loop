@@ -39,11 +39,14 @@ import {
   validateStateTransition,
   validateRepositoryAdmissionV02,
 } from '../../../src/contracts/foundation/uc03.ts';
-import { runUC03Graph, type UC03GraphPorts, type UC03GraphState } from '../../../src/uc03/graph.ts';
+import { createAwaitPlanNode, runUC03Graph, type UC03GraphConfig, type UC03GraphPorts, type UC03GraphState } from '../../../src/uc03/graph.ts';
 import { createAwaitFeedbackNode } from '../../../src/uc03/graph-feedback.ts';
-import { validSettledPatchEvidence } from '../../../src/uc03/graph-validation.ts';
+import { currentPlanBindingDigest, validSettledPatchEvidence } from '../../../src/uc03/graph-validation.ts';
 import { createRepairNode } from '../../../src/uc03/graph-nodes.ts';
 import { runUC03Cli } from '../../../src/cli/uc03.ts';
+import { createCoderAgentV02 } from '../../../src/uc03/agent.ts';
+import { computeContextDigest } from '../../../src/foundation/model.ts';
+import type { CoderBudget, UC03CoderAdmission } from '../../../src/uc03/agent-types.ts';
 import {
   createFixtureBugTask,
   createFixtureCheckDefinition,
@@ -449,6 +452,7 @@ function createMockReviewerAdmissionResolver(statePort: MemoryStatePortV02) {
     const contextDigest = reviewerContextDigest(task, diff.diff, [], state.repositoryRevisionDigest, {
       runId: state.runId,
       expectedTaskStateVersion: state.stateVersion,
+      clarification: state.clarification,
     });
     if (contextDigest === null) return undefined;
     const request = createTestProviderRequest({
@@ -719,7 +723,9 @@ test('Route exceptions return a fixed safe reason and do not expose exception te
   const { task, ports, statePort, repositoryPort, trustedExpectedContext } = createTestSetup();
   await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
   statePort.getUnderlying().transition = async () => {
-    throw new Error('MARKER_SECRET_GRAPH_EXCEPTION');
+    const error = new Error('MARKER_SECRET_GRAPH_EXCEPTION');
+    error.name = 'GraphRecursionError';
+    throw error;
   };
 
   const result = await runUC03Graph(task, ports, {
@@ -731,7 +737,27 @@ test('Route exceptions return a fixed safe reason and do not expose exception te
 
   assert.equal(result.outcome, 'INCOMPLETE');
   assert.deepEqual(result.reasons, ['UC-03 route stopped after an unconfirmed owner transition']);
+  assert.equal(result.diagnostic?.reasonCode, 'unconfirmed-owner-transition', 'A same-name foreign error is not LangGraph exhaustion');
   assert.doesNotMatch(serialized, /MARKER_SECRET_GRAPH_EXCEPTION/u);
+  assert.equal(repositoryPort.patches.length, 0);
+  assert.equal(repositoryPort.commands.length, 0);
+});
+
+test('Route reports the actual LangGraph recursion error with the bounded project reason', async () => {
+  const { task, ports, statePort, repositoryPort, trustedExpectedContext } = createTestSetup();
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+
+  const result = await runUC03Graph(task, ports, {
+    mode: 'development',
+    trustedExpectedContext,
+    planDetails: ROUTE_PLAN_DETAILS,
+    recursionLimit: 1,
+  });
+
+  assert.equal(result.outcome, 'INCOMPLETE');
+  assert.deepEqual(result.reasons, ['UC-03 route stopped at the project graph recursion limit']);
+  assert.equal(result.diagnostic?.reasonCode, 'graph-recursion-exhausted');
+  assert.equal(result.state?.node, 'Investigate');
   assert.equal(repositoryPort.patches.length, 0);
   assert.equal(repositoryPort.commands.length, 0);
 });
@@ -865,6 +891,7 @@ test('AwaitFeedback requires a bound revise direction and a validated changed ca
     stateVersion: 1,
     node: 'AwaitFeedback',
     plan,
+    activeDecisionId: decisionRef,
     evidenceRefs: [baselineRef],
     nextAction: 'await-human-feedback-and-direction',
   });
@@ -893,6 +920,325 @@ test('AwaitFeedback requires a bound revise direction and a validated changed ca
   assert.deepEqual(replanLedger?.reservations, []);
   assert.equal(repositoryPort.patches.length, 0);
   assert.equal(repositoryPort.commands.length, 0);
+});
+
+test('AwaitFeedback rejects a missing or different rejected-decision pointer before coder or replan admission', async () => {
+  for (const pointer of ['missing', 'different', 'matching'] as const) {
+    const setup = createTestSetup();
+    const { task, ports, statePort } = setup;
+    const decisionId = 'decision-feedback-pointer';
+    const strategy = 'Keep the approved strategy while awaiting a specific revision';
+    const plan: FixPlan = {
+      planVersion: 1,
+      diagnosis: 'The denominator guard is missing.',
+      suspectedCauseLocations: ['src/calculator.py'],
+      evidenceRefs: [task.initialRevisionDigest],
+      strategy,
+      scopedChanges: ['src/calculator.py'],
+      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+      baselineRef: task.initialRevisionDigest,
+      strategyDigest: computeCanonicalSha256(strategy),
+      decisionRef: decisionId,
+    };
+    const feedback = createGraphTaskState(task, {
+      stateVersion: 1,
+      node: 'AwaitFeedback',
+      plan,
+      ...(pointer === 'missing' ? {} : { activeDecisionId: pointer === 'different' ? 'decision-other' : decisionId }),
+      evidenceRefs: [task.initialRevisionDigest],
+      nextAction: 'await-human-feedback-and-direction',
+    });
+    await seedGraphTaskState(statePort, feedback);
+    let coderAdmissions = 0;
+    let modelCalls = 0;
+    let replanCalls = 0;
+    const portsWithReplan: UC03GraphPorts = {
+      ...ports,
+      replanPort: {
+        provenance: 'mock',
+        accept: async () => {
+          replanCalls += 1;
+          throw new Error('replan should not be reached');
+        },
+      },
+    };
+    const config: UC03GraphConfig = {
+      mode: 'controlled',
+      trustedExpectedContext: setup.trustedExpectedContext,
+      trustedDirection: {
+        directive: 'revise',
+        taskId: feedback.taskId,
+        workspaceId: feedback.workspaceId,
+        repositoryRevisionDigest: feedback.repositoryRevisionDigest,
+        stateVersion: feedback.stateVersion,
+        planVersion: feedback.planVersion,
+        rejectedDecisionId: decisionId,
+        strategyDigest: plan.strategyDigest,
+      },
+      generation: {
+        budget: { maxModelCalls: 2, maxActiveMs: 1000, maxRepairs: 1, maxReplans: 1 },
+        agent: {
+          counters: { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 },
+          turn: async () => {
+            modelCalls += 1;
+            return { outcome: 'waiting', reason: 'unexpected', counters: { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 } };
+          },
+        },
+      },
+      coderAdmission: () => {
+        coderAdmissions += 1;
+        return undefined;
+      },
+    };
+
+    const result = await createAwaitFeedbackNode(portsWithReplan, config)(createGraphState({ task, state: feedback }));
+    if (pointer === 'matching') assert.equal(coderAdmissions, 1, 'matching pointer must reach the admission resolver');
+    else assert.equal(coderAdmissions, 0, `${pointer} pointer must refuse before coder admission`);
+    assert.equal(modelCalls, 0);
+    assert.equal(replanCalls, 0);
+    if (pointer !== 'matching') {
+      assert.equal(result.terminalOutcome, 'INCOMPLETE');
+      assert.deepEqual(await statePort.loadTask(task.taskId), feedback);
+    }
+  }
+});
+
+test('Generated AwaitFeedback revisions call the owner once and require renewed plan approval', async () => {
+  for (const ownerOutcome of ['accepted', 'uncertain'] as const) {
+    const setup = createTestSetup();
+    const { task, statePort, repositoryPort } = setup;
+    const decisionId = 'decision-generated-replan';
+    const strategy = 'Use the original bounded strategy';
+    const plan: FixPlan = {
+      planVersion: 1,
+      diagnosis: 'The denominator guard is missing.',
+      suspectedCauseLocations: ['src/calculator.py'],
+      evidenceRefs: [task.initialRevisionDigest],
+      strategy,
+      scopedChanges: ['src/calculator.py'],
+      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+      baselineRef: task.initialRevisionDigest,
+      strategyDigest: computeCanonicalSha256(strategy),
+      decisionRef: decisionId,
+    };
+    const feedback = createGraphTaskState(task, {
+      stateVersion: 1,
+      node: 'AwaitFeedback',
+      plan,
+      activeDecisionId: decisionId,
+      evidenceRefs: [task.initialRevisionDigest],
+      nextAction: 'await-human-feedback-and-direction',
+    });
+    await seedGraphTaskState(statePort, feedback);
+    const authority = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+    assert.ok(authority);
+    const journal = statePort.getJournalSnapshot();
+    const requestId = `coder-replan-${ownerOutcome}`;
+    const request = createTestProviderRequest({
+      providerRequestId: requestId,
+      taskId: task.taskId,
+      runId: feedback.runId,
+      role: 'coder',
+      purpose: 'propose-replan',
+      configId: authority.policyIdentity.configId,
+      pricingPolicyId: authority.policyIdentity.policyId,
+      contextDigest: computeContextDigest(feedback, []),
+      reservationRef: `replan-provider-reservation:${requestId}`,
+    });
+    const providerIdentity: ProviderPricingIdentityV02 = {
+      providerId: request.providerId,
+      modelId: request.modelId,
+      configId: request.configId,
+      configVersion: authority.policyIdentity.configVersion,
+      pricingPolicyId: authority.policyIdentity.policyId,
+      pricingPolicyVersion: authority.policyIdentity.policyVersion,
+      issuerKeyRef: authority.policyIdentity.issuerKeyRef,
+      decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
+    };
+    const providerAdmissionReceipt = createFixtureProviderAdmissionReceiptV02({
+      providerRequestId: requestId,
+      role: 'coder',
+      requestContentDigest: computeRequestContentDigest(request),
+      providerId: providerIdentity.providerId,
+      modelId: providerIdentity.modelId,
+      configId: providerIdentity.configId,
+      configVersion: providerIdentity.configVersion,
+      decisionAuthorityGeneration: providerIdentity.decisionAuthorityGeneration,
+    });
+    const context = createTestProviderAdmissionContextV02({
+      providerRequest: request,
+      providerIdentity,
+      providerAdmissionReceipt,
+      taskId: task.taskId,
+      runId: feedback.runId,
+      runnableNode: 'AwaitFeedback',
+      role: 'coder',
+      expectedTaskStateVersion: feedback.stateVersion,
+      expectedControlVersion: journal.controlVersion,
+      expectedEpoch: journal.epoch,
+      planApplicability: 'approved-plan',
+      planDecisionRef: decisionId,
+      planBindingDigest: currentPlanBindingDigest(task, feedback),
+      budgetRefs: [`task-tokens:${requestId}`, `task-cost:${requestId}`, `run-tokens:${requestId}`, `run-cost:${requestId}`],
+    });
+    const admission: UC03CoderAdmission = { request, context, trustedContext: createTestProviderAdmissionTrustedContextV02(context) };
+    const scripted = new ScriptedModelPort({
+      statePort,
+      executorIdentity: createFixtureExecutorIdentityV02({ payloadDigest: computeRequestContentDigest(request) }),
+      responses: [
+        {
+          outcome: 'observed',
+          result: {
+            observedUsage: { inputTokens: 1, outputTokens: 1, costUsd: 0.01, billableTokens: 2 },
+            proposal: {
+              proposalId: `model-${requestId}`,
+              content: JSON.stringify({
+                kind: 'propose-plan',
+                proposalId: `proposal-${requestId}`,
+                diagnosis: 'The denominator guard is missing.',
+                strategy: 'Check zero before division, then raise the domain error.',
+                suspectedLocations: ['src/calculator.py'],
+                scopedPaths: ['src/calculator.py'],
+                evidenceRefs: [task.initialRevisionDigest],
+              }),
+            },
+          },
+        },
+      ],
+    });
+    const agent = createCoderAgentV02({
+      model: new ScriptedModelPortV02(scripted),
+      repository: repositoryPort,
+      budget: { maxModelCalls: 2, maxActiveMs: 60_000, maxRepairs: 1, maxReplans: 3 } satisfies CoderBudget,
+    });
+    let ownerCalls = 0;
+    const ports: UC03GraphPorts = {
+      ...setup.ports,
+      // The accepted owner path must run through the v0.2 port: the legacy port cannot own the transaction.
+      statePort,
+      replanPort: {
+        provenance: 'mock',
+        accept: async request => {
+          ownerCalls += 1;
+          assert.equal(request.direction.rejectedDecisionId, decisionId);
+          if (ownerOutcome === 'uncertain') return { outcome: 'uncertain', operationRef: `uncertain-${requestId}` };
+          const owner = statePort.getUnderlying();
+          const current = await owner.loadTask(task.taskId);
+          assert.ok(current);
+          const replanLedger = owner.getLedgers().find(ledger => ledger.scope === 'task' && ledger.kind === 'replan');
+          assert.ok(replanLedger);
+          // The owner's one durable transaction records the allowance as a reservation bound to the proposal.
+          owner.internalSetLedger({
+            ...replanLedger,
+            reservations: [...replanLedger.reservations, { reservationId: `reservation-${requestId}`, keyedId: request.proposalId, amount: 1 }],
+            version: replanLedger.version + 1,
+          });
+          const next: TaskState = {
+            ...current,
+            // AwaitFeedback reaches AwaitPlan only through Investigate, so the state advances by two.
+            stateVersion: request.priorStateVersion + 2,
+            node: 'AwaitPlan',
+            nextAction: 'approve-fix-plan',
+            planVersion: request.priorPlanVersion + 1,
+            plan: { ...request.candidatePlan, planVersion: request.priorPlanVersion + 1, decisionRef: `renewed-${requestId}` },
+            activeDecisionId: `renewed-${requestId}`,
+            latestReviewRef: undefined,
+            reviewRefs: [],
+            replanCount: request.expectedNextReplanCount,
+            budgetLedgers: owner.getLedgers(),
+          };
+          owner.internalSetTask(next);
+          const saved = await owner.loadTask(task.taskId);
+          assert.ok(saved);
+          return { outcome: 'accepted', state: saved, reservationReceipt: `reservation-${requestId}`, transitionReceipt: `transition-${requestId}` };
+        },
+      },
+    };
+    const direction = {
+      directive: 'revise' as const,
+      taskId: feedback.taskId,
+      workspaceId: feedback.workspaceId,
+      repositoryRevisionDigest: feedback.repositoryRevisionDigest,
+      stateVersion: feedback.stateVersion,
+      planVersion: feedback.planVersion,
+      rejectedDecisionId: decisionId,
+      strategyDigest: plan.strategyDigest,
+    };
+    const result = await createAwaitFeedbackNode(ports, {
+      mode: 'controlled',
+      trustedExpectedContext: setup.trustedExpectedContext,
+      trustedDirection: direction,
+      generationV02: { agent },
+      coderAdmission: admission,
+    })(createGraphState({ task, state: feedback }));
+
+    assert.equal(scripted.simulatedDispatches, 1, JSON.stringify({ outcome: result.terminalOutcome, reasons: result.reasons, admissions: scripted.attemptedCalls }));
+    assert.equal(scripted.v02Calls.length, 1);
+    assert.equal(ownerCalls, 1, JSON.stringify({ outcome: result.terminalOutcome, reasons: result.reasons, model: scripted.v02Calls.map(call => call.outcome) }));
+    assert.equal(repositoryPort.patches.length, 0);
+    assert.equal(repositoryPort.commands.length, 0);
+    if (ownerOutcome === 'accepted') {
+      assert.equal(result.state?.node, 'AwaitPlan');
+      assert.equal(result.state?.planVersion, feedback.planVersion + 1);
+      assert.equal(result.state?.plan?.decisionRef, `renewed-${requestId}`);
+      assert.equal(result.state?.activeDecisionId, result.state?.plan?.decisionRef);
+      assert.equal(result.state?.nextAction, 'approve-fix-plan');
+      assert.equal(result.state?.replanCount, feedback.replanCount + 1);
+      assert.deepEqual(result.state?.reviewRefs, []);
+      assert.equal(result.state?.latestReviewRef, undefined);
+      assert.equal(result.terminalOutcome, undefined);
+
+      const renewedState = result.state;
+      assert.ok(renewedState?.plan);
+      const renewedDecisionId = renewedState.activeDecisionId;
+      assert.ok(renewedDecisionId);
+      const renewedPlan = renewedState.plan;
+      const pendingBinding: ApprovalBinding = {
+        decisionId: renewedDecisionId,
+        actionKind: 'fix_plan',
+        normalizedActionDigest: computeCanonicalSha256({
+          actionId: renewedDecisionId,
+          kind: 'approve_fix_plan',
+          planVersion: renewedPlan.planVersion,
+          strategyDigest: renewedPlan.strategyDigest,
+          diagnosisEvidenceRefs: renewedPlan.evidenceRefs,
+          checkSetDigest: renewedPlan.checkSetDigest,
+        }),
+        taskId: renewedState.taskId,
+        workspaceId: renewedState.workspaceId,
+        repositoryRevisionDigest: renewedState.repositoryRevisionDigest,
+        policyId: renewedState.taskContext?.configId ?? '',
+        policyVersion: renewedState.taskContext?.configVersion ?? '',
+        planVersion: renewedPlan.planVersion,
+        strategyDigest: renewedPlan.strategyDigest,
+        baselineRef: renewedPlan.baselineRef,
+        evidenceRefs: renewedPlan.evidenceRefs,
+        criteriaDigest: computeCanonicalSha256(renewedState.acceptanceCriteria),
+        checkSetDigest: renewedPlan.checkSetDigest,
+        status: 'pending',
+      };
+      let renewedResolveCalls = 0;
+      const renewedApprovalNode = createAwaitPlanNode({
+        ...ports,
+        approvalPort: {
+          ...ports.approvalPort,
+          resolve: async decisionId => {
+            renewedResolveCalls += 1;
+            assert.equal(decisionId, renewedDecisionId);
+            return pendingBinding;
+          },
+        },
+      });
+      const renewedApproval = await renewedApprovalNode(createGraphState({ task, state: renewedState }));
+      assert.equal(renewedResolveCalls, 1);
+      assert.equal(renewedApproval.terminalOutcome, 'pending-approval');
+      assert.equal(renewedApproval.state?.activeDecisionId, renewedDecisionId);
+    } else {
+      assert.equal(result.terminalOutcome, 'INCOMPLETE');
+      assert.equal(result.state?.node, 'AwaitFeedback');
+      assert.equal(result.state?.replanCount, feedback.replanCount);
+    }
+  }
 });
 
 test('Restored Deliver without baseline, current checks, and review cannot claim completion', async () => {
@@ -1153,6 +1499,19 @@ test('Mock route delivers only after baseline, owner-settled patch, current chec
   assert.equal(result.state.node, 'Deliver');
   assert.ok(result.finalReport !== undefined);
   assert.equal(result.finalReport.isComplete, true);
+  const executionEvidence = result.executionEvidence;
+  assert.ok(executionEvidence?.baseline);
+  assert.equal(executionEvidence?.verificationResults?.length, task.requiredChecks.length);
+  assert.ok(executionEvidence?.reviewRequest);
+  assert.ok(executionEvidence?.reviewResult);
+  assert.ok(executionEvidence?.patchAdmission);
+  assert.ok(executionEvidence?.patchReceipt);
+  assert.deepEqual(executionEvidence?.finalState, result.state);
+  assert.equal(Object.getOwnPropertyDescriptor(result, 'executionEvidence')?.enumerable, false);
+  assert.equal(({ ...result } as typeof result).executionEvidence, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /executionEvidence|patchAdmission|patchReceipt/u);
+  assert.ok(Object.isFrozen(executionEvidence));
+  assert.ok(Object.isFrozen(executionEvidence.verificationResults));
   assert.equal(result.finalReport.outcome, 'COMPLETED');
   assert.equal(result.finalReport.evidence.verificationRefs.length, task.requiredChecks.length);
   assert.ok(result.finalReport.evidence.baselineRef);
@@ -1219,6 +1578,28 @@ test('Mock route delivers only after baseline, owner-settled patch, current chec
   assert.equal(staleD0Setup.repositoryPort.commands.length, staleD0Setup.task.requiredChecks.length);
   assert.equal(staleD0Setup.repositoryPort.patches.length, 1);
   assert.equal(staleD0Run.reviewerCalls, 0);
+
+  for (const keepOrdinary of [false, true]) {
+    const bounded = createTestSetup({ contextualApprovalIssuer: true, initialReviewStatus: 'findings' });
+    const originalReview = bounded.reviewerPort.review.bind(bounded.reviewerPort);
+    bounded.reviewerPort.review = async (...args) => {
+      const result = await originalReview(...args);
+      const ordinary = result.findings[0];
+      assert.ok(ordinary);
+      const file = `${('a'.repeat(64) + '/').repeat(8)}x.py`;
+      assert.equal(Buffer.byteLength(file), 524);
+      return { ...result, findings: [{ ...ordinary, file }, ...(keepOrdinary ? [ordinary] : [])] };
+    };
+    const repaired = await runPassingMockRoute(bounded);
+    assert.equal(repaired.reviewerCalls, 1);
+    assert.equal(repaired.result.state?.node, 'Repair');
+    assert.equal(repaired.result.state.nextAction, 'repair-review-findings');
+    assert.equal(repaired.result.state.reviewFindings?.truncated, true);
+    assert.deepEqual(
+      repaired.result.state.reviewFindings?.findings.map(item => item.file),
+      keepOrdinary ? ['src/calculator.py'] : [],
+    );
+  }
 
   const openClaimSetup = createTestSetup({ contextualApprovalIssuer: true });
   let concurrentResult: Awaited<ReturnType<typeof runUC03Graph>> | undefined;
@@ -1584,6 +1965,7 @@ test('Plan rejection: transitions to AwaitFeedback and pauses or replans', async
   assert.equal(feedbackResult.outcome, 'needs-info');
   assert.ok(feedbackResult.state !== null);
   assert.equal(feedbackResult.state.node, 'AwaitFeedback');
+  assert.equal(feedbackResult.state.activeDecisionId, feedbackResult.state.plan?.decisionRef);
 
   // Now terminate via human direction
   const terminateResult = await runUC03Graph(
@@ -1724,13 +2106,38 @@ for (const evidenceKind of ['verification', 'review'] as const) {
       checkResults: task.requiredChecks.map(check => ({ checkId: check.checkId, outcome: check.purpose === 'reproduction' ? 'fail' : 'pass', outputExcerpt: 'mock check', durationMs: 1 })),
       testProtectionDigest: computeCanonicalSha256('protected-test-snapshot'),
     };
-    const graphState = createGraphState({ task, state: repairState, baseline, failureEvidence: [failure] });
+    const retainedPatch: NonNullable<UC03GraphConfig['retainedPatch']> = async () => ({
+      outcome: 'retained',
+      request: {
+        task,
+        state: repairState,
+        patchContent: repairPatch.diff,
+        targetPaths: repairPatch.affectedPaths,
+        failureEvidence: [failure],
+      },
+    });
+    const pending = await runUC03Graph(
+      task,
+      ports,
+      {
+        mode: 'development',
+        trustedExpectedContext,
+        retainedPatch,
+        admissionContext: () => ({ outcome: 'pending-approval', decisionId: 'pending-repair-action' }),
+      },
+      repairState,
+    );
+    assert.equal(pending.outcome, 'pending-approval', pending.reasons.join('; '));
+    assert.equal(pending.state?.node, 'Repair');
+    assert.equal(repositoryPort.patches.length, 0, 'pending repair cannot dispatch');
+    // A TaskState-only continuation has lost graph-local failureEvidence; the retained original restores it.
+    const graphState = createGraphState({ task, state: repairState, baseline });
     const repaired = await createRepairNode(ports, {
       mode: 'development',
       trustedExpectedContext,
       trustedTransitionContext: createPlanApprovalContext(task)[3],
       admissionContext: createMockPatchAdmissionResolver(repositoryPort, statePort),
-      repairPatch,
+      retainedPatch,
     })(graphState);
 
     assert.equal(repaired.terminalOutcome, undefined, repaired.reasons?.join('; '));
@@ -2002,4 +2409,860 @@ test('production runner refuses a real-labeled reviewer without canonical accoun
   assert.equal(result.state, null);
   assert.ok(result.reasons.some(reason => reason.includes('canonical accounted model ingress')));
   assert.equal(calls, 0);
+});
+
+test('Route identifies a bounded approval deadline without exposing exception text', async () => {
+  const { ApprovalServiceError } = await import('../../../src/approvals/service.ts');
+  const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+  statePort.getUnderlying().transition = async () => {
+    const error = new ApprovalServiceError('unavailable', 'approval-operation-deadline-exceeded');
+    error.message = 'MARKER_SECRET_APPROVAL_EXCEPTION';
+    throw error;
+  };
+  const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+  assert.equal(result.outcome, 'INCOMPLETE');
+  assert.ok(result.diagnostic?.limitations.includes('Thrown error class: ApprovalServiceError; code: approval-operation-deadline-exceeded'));
+  assert.equal(result.diagnostic?.component, 'approval');
+  assert.equal(result.diagnostic?.reasonCode, 'approval-operation-deadline-exceeded');
+  assert.equal(result.diagnostic?.attributionConfidence, 'observed');
+  assert.equal(result.diagnostic?.effects, 'unknown');
+  assert.doesNotMatch(JSON.stringify(result), /MARKER_SECRET_APPROVAL_EXCEPTION/u);
+});
+
+test('Route keeps unknown approval codes on the generic thrown-route fallback', async () => {
+  const { ApprovalServiceError } = await import('../../../src/approvals/service.ts');
+  const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+  statePort.getUnderlying().transition = async () => {
+    throw new ApprovalServiceError('unavailable', 'MARKER_SECRET_UNKNOWN_APPROVAL_CODE');
+  };
+  const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+  assert.equal(result.diagnostic?.component, 'workflow');
+  assert.equal(result.diagnostic?.reasonCode, 'unconfirmed-owner-transition');
+  assert.equal(result.diagnostic?.attributionConfidence, 'unknown');
+  assert.doesNotMatch(JSON.stringify(result), /MARKER_SECRET_UNKNOWN_APPROVAL_CODE/u);
+});
+
+test('Route classifies bounded project errors and omits unsafe codes and plain Error messages', async () => {
+  class OwnerTransitionError extends Error {
+    readonly code: string;
+    constructor(code: string) {
+      super('DO_NOT_RETAIN_MESSAGE https://private.invalid/payload');
+      this.code = code;
+    }
+  }
+  const constructorless = [null, undefined].map(constructor => Object.defineProperty(new Error('DO_NOT_RETAIN_MESSAGE'), 'constructor', { value: constructor }));
+  for (const [error, expected] of [
+    ...constructorless.map(error => [error, 'Thrown error class: unknown'] as const),
+    [new OwnerTransitionError('owner-state-conflict'), 'Thrown error class: OwnerTransitionError; code: owner-state-conflict'],
+    [new OwnerTransitionError('https://private.invalid/DO_NOT_RETAIN_CODE'), 'Thrown error class: OwnerTransitionError'],
+    [new Error('DO_NOT_RETAIN_MESSAGE'), 'Thrown error class: unknown'],
+  ] as const) {
+    const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+    await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+    statePort.getUnderlying().transition = async () => {
+      throw error;
+    };
+    const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+    assert.equal(result.diagnostic?.reasonCode, 'unconfirmed-owner-transition');
+    assert.ok(result.diagnostic?.limitations.includes(expected));
+    assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RETAIN|private\.invalid/u);
+  }
+});
+
+test('Route reports the operation and deadline of an actual stalled approval service call', async () => {
+  const { createApprovalServiceCore } = await import('../../../src/approvals/service-v01.ts');
+  const { recoveryProfile } = await import('../support/uc05/mock-recovery.ts');
+  const { task, ports, statePort, trustedExpectedContext } = createTestSetup();
+  const { service } = createApprovalServiceCore({
+    taskId: task.taskId,
+    profile: { ...recoveryProfile, operationDeadlineMs: 20, commandRules: recoveryProfile.commandRules.map(rule => ({ ...rule, timeoutMs: 20 })) },
+    context: {
+      loadForAction: () =>
+        new Promise(() => {
+          /* Host never responds. */
+        }),
+      loadForDecision: () =>
+        new Promise(() => {
+          /* Host never responds. */
+        }),
+    },
+  });
+  await seedGraphTaskState(statePort, createGraphTaskState(task, { node: 'Validate' }));
+  statePort.getUnderlying().transition = async () => {
+    await service.requestDecision(createTestApprovalBinding({ status: 'pending' }));
+    throw new Error('Expected deadline');
+  };
+  const result = await runUC03Graph(task, ports, { mode: 'development', trustedExpectedContext, planDetails: ROUTE_PLAN_DETAILS });
+  assert.equal(result.diagnostic?.component, 'approval');
+  assert.equal(result.diagnostic?.reasonCode, 'approval-operation-deadline-exceeded');
+  assert.ok(result.diagnostic?.limitations.some(line => line.includes('operation: requestDecision; deadlineMs: 20')));
+  const { observeAndGradeWorkflowResult } = await import('../../../eval/uc03/workflow-driver.ts');
+  const digest = task.initialRevisionDigest;
+  const observation = await observeAndGradeWorkflowResult(
+    {
+      task,
+      expectedWait: null,
+      entry: {
+        catalogEntryId: 'entry-C01',
+        caseId: 'C01',
+        version: '1.0.0',
+        caseDigest: digest,
+        publicTaskDigest: digest,
+        initialRepositoryDigest: digest,
+        fixturePath: 'fixture.json',
+        fixtureDigest: digest,
+        grader: { version: '1.0.0', digest, path: 'grader.json' },
+      },
+    },
+    result,
+    undefined,
+    'controlled-model',
+    'real',
+  );
+  assert.ok(observation.limitations.some(line => line.includes('operation: requestDecision; deadlineMs: 20')));
+});
+
+/* ------------------------------------------------------------------
+ * 7. T026 Historical Gap Route Witnesses (Replan, STD-R3-002, SPEC-R3-001)
+ * ------------------------------------------------------------------ */
+
+function createDynamicRouteSetup(overrides?: {
+  initialDecision?: 'approved' | 'pending' | 'rejected';
+  initialReviewStatus?: 'accepted' | 'findings';
+  initialFiles?: Readonly<Record<string, string>>;
+  taskOverrides?: Partial<BugTask>;
+  transitionContextFor?: (next: Readonly<TaskState>) => NonNullable<StateTransitionOptions['trusted']> | undefined;
+}) {
+  const checkRepro = createFixtureCheckDefinition({
+    checkId: 'check-pytest-reproduction',
+    executable: 'pytest',
+    argv: ['-q', 'tests/test_calculator.py', '-k', 'test_divide_zero'],
+    purpose: 'reproduction',
+  });
+  const checkRegression = createFixtureCheckDefinition({
+    checkId: 'check-pytest-regression',
+    executable: 'pytest',
+    argv: ['-q', 'tests/test_calculator.py'],
+    purpose: 'regression',
+  });
+  const task = createFixtureBugTask({
+    requiredChecks: [checkRepro, checkRegression],
+    ...overrides?.taskOverrides,
+  });
+  const initialPlanApproval = createPlanApprovalContext(task)[3]?.approval;
+  assert.ok(initialPlanApproval);
+  const authorityRef = createFixturePolicyAuthorityRefV02({
+    policyId: task.configId,
+    policyVersion: task.configVersion,
+    configId: task.configId,
+    configVersion: task.configVersion,
+    decisionAuthorityGeneration: 3,
+  });
+  const approvalIssuer = new ScriptedApprovalPort({
+    decisions: [{ ...initialPlanApproval.binding, status: overrides?.initialDecision ?? 'pending' }],
+    currentContext: initialPlanApproval.freshness,
+    v02AuthorityRef: authorityRef,
+  });
+  const approvalPort = {
+    provenance: 'mock' as const,
+    setDecision(status: ApprovalBinding['status']) {
+      const current = approvalIssuer.getRecordedBindings().at(-1) ?? initialPlanApproval.binding;
+      approvalIssuer.scriptDecision({ ...current, status });
+    },
+    classify: (action: Parameters<ScriptedApprovalPort['classify']>[0]) => approvalIssuer.classify(action),
+    requestDecision: (binding: ApprovalBinding) => approvalIssuer.requestDecision(binding),
+    validateBinding: (binding: ApprovalBinding) => approvalIssuer.validateBinding(binding),
+    resolve: (decisionId: string) => approvalIssuer.resolve(decisionId),
+    scriptDecision: (binding: ApprovalBinding, generation?: number) => approvalIssuer.scriptDecision(binding, generation),
+    scriptClassification: (actionIdOrKind: string, permission: 'ALLOWED' | 'APPROVAL_REQUIRED' | 'FORBIDDEN') => approvalIssuer.scriptClassification(actionIdOrKind, permission),
+    getRecordedBindings: () => approvalIssuer.getRecordedBindings(),
+    setV02AuthorityRef: (authority: PolicyAuthorityRefV02 | undefined) => approvalIssuer.setV02AuthorityRef(authority),
+    resolvePlanDecisionInContext: (decisionId: string, context: Parameters<ContextualApprovalVerifierV02['resolvePlanDecisionInContext']>[1]) =>
+      approvalIssuer.resolvePlanDecisionInContext(decisionId, context),
+  };
+  const dynamicContexts = new Map<number, NonNullable<StateTransitionOptions['trusted']>>();
+  const statePort = new MemoryStatePortV02({
+    initialAuthorityRef: authorityRef,
+    verificationApprovalVerifier: approvalPort,
+    transitionContextFor: next => {
+      if (next.node === 'Patch' && next.planVersion === 1) return createPlanApprovalContext(task)[3];
+      return overrides?.transitionContextFor?.(next) ?? dynamicContexts.get(next.stateVersion);
+    },
+  });
+  const repositoryPort = new FakeRepositoryPort({
+    initialRevision: task.initialRevisionDigest,
+    initialFiles: overrides?.initialFiles ?? {
+      'tests/test_calculator.py': 'def test_divide(): pass\n',
+      'src/calculator.py': 'def divide(a, b): return a / b\n',
+    },
+    commandResults: {
+      'pytest -q tests/test_calculator.py -k test_divide_zero': {
+        exitCode: 1,
+        stdout: 'FAILED tests/test_calculator.py::test_divide_zero - ZeroDivisionError: division by zero',
+        stderr: '',
+      },
+      'pytest -q tests/test_calculator.py': {
+        exitCode: 0,
+        stdout: '1 passed',
+        stderr: '',
+      },
+      default: { exitCode: 0, stdout: '1 passed', stderr: '' },
+    },
+  });
+  repositoryPort.setStatePort(statePort);
+  const ownerSettledRepositoryPort = createGraphRepositoryPort(repositoryPort, statePort);
+  const modelPort = new ScriptedModelPort();
+  let currentReviewStatus: 'accepted' | 'findings' = overrides?.initialReviewStatus ?? 'accepted';
+  const reviewerPort: ControllableReviewerPort = {
+    provenance: 'mock' as const,
+    setStatus(s: 'accepted' | 'findings') {
+      currentReviewStatus = s;
+    },
+    async review(reviewTask, diff, _evidence, request, admission, claim) {
+      const effectiveClaim = claim ?? (await statePort.claim(admission));
+      if (!effectiveClaim.claimId) throw new Error('Persisted reviewer allowance was not supplied by the route');
+      const attempt = await statePort.beginAttempt(effectiveClaim.claimId, createFixtureExecutorIdentityV02({ payloadDigest: computeRequestContentDigest(request) }));
+      if (!attempt.attemptId) throw new Error('Persisted reviewer attempt was refused');
+      const outcome = await statePort.recordOutcome(
+        createTestProviderOutcomeReceiptV02(effectiveClaim, attempt, admission, {
+          receiptId: `prov-out-${attempt.attemptId}`,
+        }),
+      );
+      if (outcome.outcome !== 'settled') throw new Error('Persisted reviewer allowance did not settle');
+      return {
+        reviewId: `review-${request.providerRequestId}`,
+        status: currentReviewStatus,
+        repoDigest: repositoryPort.currentRevision,
+        diffDigest: computeCanonicalSha256(diff || ''),
+        checkSetDigest: computeCheckSetDigest(reviewTask.requiredChecks),
+        reviewerRoleConfigId: admission.providerIdentity.configId,
+        iterationReservationRef: request.reservationRef,
+        findings:
+          currentReviewStatus === 'findings'
+            ? [
+                {
+                  file: 'src/calculator.py',
+                  line: 2,
+                  side: 'new',
+                  severity: 'error',
+                  message: 'Zero check missing',
+                },
+              ]
+            : [],
+      };
+    },
+  };
+  const executionGuard = createExecutionGuardV02({ ports: { statePort, repositoryPort: ownerSettledRepositoryPort, approvalPort } });
+  const hostAuthority = createMockHostAuthority();
+  const baselineEvidenceWriter = createMockBaselineEvidenceWriter();
+  const trustedExpectedContext: TrustedHostExpectedContext = {
+    taskId: task.taskId,
+    workspaceId: createGraphTaskState(task).workspaceId,
+    repositoryId: task.repositoryId,
+    revisionDigest: task.initialRevisionDigest,
+    criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+    checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+    expectedTestFiles: ['tests/test_calculator.py'],
+    executionGuard,
+    statePort,
+    admissionContextForCheck: async ({ check, action, currentState }) => {
+      const ownerAuthority = await statePort.readVerificationAuthoritySnapshot(currentState.taskId);
+      if (!ownerAuthority) return undefined;
+      const isVerify = currentState.node === 'Verify';
+      const journal = statePort.getJournalSnapshot();
+      const context = createTestRepositoryCommandAdmissionContextV02({
+        taskId: currentState.taskId,
+        runId: currentState.runId,
+        workspaceId: currentState.workspaceId,
+        repositoryId: currentState.repositoryId,
+        canonicalRevision: currentState.repositoryRevisionDigest,
+        expectedTaskStateVersion: currentState.stateVersion,
+        expectedControlVersion: journal.controlVersion,
+        expectedEpoch: journal.epoch,
+        policyAuthorityRef: {
+          ...ownerAuthority.policyIdentity,
+          decisionAuthorityGeneration: ownerAuthority.decisionAuthorityGeneration,
+        },
+        action,
+        reservationRefs: createResourceReservationRefs(action.actionId),
+        runnableNode: isVerify ? 'Verify' : 'Investigate',
+        planApplicability: isVerify ? 'approved-plan' : 'pre-plan-diagnostic',
+        taskCriteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+        checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+        checkId: check.checkId,
+        testPath: 'tests/test_calculator.py',
+        ...(isVerify
+          ? { planBindingDigest: createPlanBindingDigest(task, currentState), planDecisionRef: currentState.plan?.decisionRef }
+          : { planBindingDigest: undefined, planDecisionRef: undefined, diagnosticPurpose: check.purpose }),
+      });
+      repositoryPort.setExecutorIdentity(createFixtureExecutorIdentityV02({ payloadDigest: computeActionDigest(action) }));
+      return context;
+    },
+  };
+  const ports: UC03GraphPorts = {
+    statePort,
+    approvalPort,
+    repositoryPort: ownerSettledRepositoryPort,
+    modelPort,
+    reviewerPort,
+    hostAuthority,
+    baselineEvidenceWriter,
+    executionGuard,
+  };
+  return { task, ports, statePort, repositoryPort, approvalPort, reviewerPort, authorityRef, trustedExpectedContext, dynamicContexts };
+}
+
+test('Route Gap 1: material replan retains baseline evidence ID, enforces renewed AwaitPlan approval, and completes', async () => {
+  let mintedCompletion: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> | undefined;
+  const setup = createDynamicRouteSetup({
+    initialDecision: 'rejected',
+    transitionContextFor: next =>
+      next.node === 'Deliver' && next.outcome === 'COMPLETED' && mintedCompletion?.repositoryRevisionDigest === next.repositoryRevisionDigest ? { completion: mintedCompletion } : undefined,
+  });
+  const { task, statePort, repositoryPort, approvalPort, authorityRef, trustedExpectedContext, dynamicContexts } = setup;
+  await seedGraphTaskState(statePort, createGraphTaskState(task));
+
+  const patchContent =
+    '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1,3 @@\n-def divide(a, b): return a / b\n+def divide(a, b):\n+    if b == 0: raise CalculationError("zero denominator")\n+    return a / b\n';
+  const baseConfig: UC03GraphConfig = {
+    mode: 'development',
+    trustedExpectedContext,
+    planDetails: ROUTE_PLAN_DETAILS,
+    admissionContext: createMockPatchAdmissionResolver(repositoryPort, statePort),
+    reviewerAdmission: createMockReviewerAdmissionResolver(statePort),
+    completionContextFor: async input => {
+      const record: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> = {
+        taskId: input.task.taskId,
+        runId: input.state.runId,
+        repositoryRevisionDigest: input.state.repositoryRevisionDigest,
+        diffDigest: input.diffInfo.diffDigest,
+        checkSetDigest: input.checkSetDigest,
+        baselineRef: input.baseline.evidenceId,
+        criteriaDigest: computeCanonicalSha256(input.task.acceptanceCriteria),
+        authorizedDiffDigest: input.diffInfo.diffDigest,
+        protectedTestsDigest: input.protectedTestsDigest,
+        originalProtectedTestsDigest: input.originalProtectedTestsDigest,
+        reviewerRoleConfigId: input.reviewResult.reviewerRoleConfigId,
+        reviewIterationReservationRef: input.reviewRequest.reservationRef,
+        checks: input.verificationResults,
+        review: input.reviewResult,
+      };
+      mintedCompletion = record;
+      return structuredClone(record);
+    },
+    patchContent,
+    targetPaths: ['src/calculator.py'],
+  };
+
+  // 1. Initial plan is rejected -> pauses at AwaitFeedback with baseline evidence ID preserved.
+  const feedbackPaused = await runUC03Graph(task, setup.ports, baseConfig);
+  assert.equal(feedbackPaused.outcome, 'needs-info');
+  assert.equal(feedbackPaused.state?.node, 'AwaitFeedback');
+  const expectedBaselineRef = `uc04://baseline/${task.taskId}/1`;
+  assert.equal(feedbackPaused.state?.plan?.baselineRef, expectedBaselineRef);
+  assert.ok(feedbackPaused.state?.plan);
+
+  const direction = {
+    directive: 'revise' as const,
+    taskId: feedbackPaused.state.taskId,
+    workspaceId: feedbackPaused.state.workspaceId,
+    repositoryRevisionDigest: feedbackPaused.state.repositoryRevisionDigest,
+    stateVersion: feedbackPaused.state.stateVersion,
+    planVersion: feedbackPaused.state.planVersion,
+    rejectedDecisionId: feedbackPaused.state.activeDecisionId ?? '',
+    strategyDigest: feedbackPaused.state.plan.strategyDigest,
+  };
+  const revisedStrategy = 'Raise CalculationError explicitly when denominator is zero';
+  const validRevisedPlan: FixPlan = {
+    ...feedbackPaused.state.plan,
+    strategy: revisedStrategy,
+    strategyDigest: computeCanonicalSha256(revisedStrategy),
+    decisionRef: undefined,
+  };
+
+  // 2. Swapping baselineRef for initialRevisionDigest must be rejected before replanPort is called.
+  let replanCalls = 0;
+  const renewedDecisionId = 'decision-route-renewed-002';
+  let renewedPendingBinding: ApprovalBinding | undefined;
+  const portsWithReplan: UC03GraphPorts = {
+    ...setup.ports,
+    replanPort: {
+      provenance: 'mock',
+      accept: async request => {
+        replanCalls += 1;
+        const owner = statePort.getUnderlying();
+        const current = await owner.loadTask(task.taskId);
+        assert.ok(current);
+        const replanLedger = owner.getLedgers().find(ledger => ledger.scope === 'task' && ledger.kind === 'replan');
+        assert.ok(replanLedger);
+        owner.internalSetLedger({
+          ...replanLedger,
+          reservations: [...replanLedger.reservations, { reservationId: `res-${request.proposalId}`, keyedId: request.proposalId, amount: 1 }],
+          version: replanLedger.version + 1,
+        });
+        const renewedPlan: FixPlan = { ...request.candidatePlan, planVersion: request.priorPlanVersion + 1, decisionRef: renewedDecisionId };
+        renewedPendingBinding = createTestApprovalBinding({
+          decisionId: renewedDecisionId,
+          actionKind: 'fix_plan',
+          normalizedActionDigest: computeCanonicalSha256({
+            actionId: renewedDecisionId,
+            kind: 'approve_fix_plan',
+            planVersion: renewedPlan.planVersion,
+            strategyDigest: renewedPlan.strategyDigest,
+            diagnosisEvidenceRefs: renewedPlan.evidenceRefs,
+            checkSetDigest: renewedPlan.checkSetDigest,
+          }),
+          taskId: task.taskId,
+          workspaceId: current.workspaceId,
+          repositoryRevisionDigest: current.repositoryRevisionDigest,
+          policyId: task.configId,
+          policyVersion: task.configVersion,
+          planVersion: renewedPlan.planVersion,
+          strategyDigest: renewedPlan.strategyDigest,
+          baselineRef: renewedPlan.baselineRef,
+          evidenceRefs: renewedPlan.evidenceRefs,
+          criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+          checkSetDigest: renewedPlan.checkSetDigest,
+          status: 'pending',
+        });
+        approvalPort.scriptDecision(renewedPendingBinding);
+        const committed: TaskState = {
+          ...current,
+          stateVersion: request.priorStateVersion + 2,
+          node: 'AwaitPlan',
+          nextAction: 'approve-fix-plan',
+          planVersion: renewedPlan.planVersion,
+          plan: renewedPlan,
+          activeDecisionId: renewedDecisionId,
+          latestReviewRef: undefined,
+          reviewRefs: [],
+          replanCount: request.expectedNextReplanCount,
+          budgetLedgers: owner.getLedgers(),
+        };
+        owner.internalSetTask(committed);
+        const saved = await owner.loadTask(task.taskId);
+        assert.ok(saved);
+        return { outcome: 'accepted', state: saved, reservationReceipt: `res-${request.proposalId}`, transitionReceipt: `tr-${request.proposalId}` };
+      },
+    },
+  };
+
+  const swappedBaseline = await runUC03Graph(
+    task,
+    portsWithReplan,
+    { ...baseConfig, trustedDirection: direction, revisedPlan: { ...validRevisedPlan, baselineRef: task.initialRevisionDigest } },
+    feedbackPaused.state,
+  );
+  assert.equal(swappedBaseline.outcome, 'INCOMPLETE');
+  assert.ok(swappedBaseline.reasons.includes('candidate-plan-binding-mismatch'));
+  assert.equal(replanCalls, 0);
+  assert.equal(repositoryPort.patches.length, 0);
+
+  // 3. Valid material replan commits renewed plan at AwaitPlan and pauses for renewed human approval.
+  const replannedPending = await runUC03Graph(task, portsWithReplan, { ...baseConfig, trustedDirection: direction, revisedPlan: validRevisedPlan }, feedbackPaused.state);
+  assert.equal(replannedPending.outcome, 'pending-approval', JSON.stringify(replannedPending.reasons));
+  assert.equal(replannedPending.state?.node, 'AwaitPlan');
+  assert.equal(replannedPending.state?.planVersion, 2);
+  assert.equal(replannedPending.state?.replanCount, 1);
+  assert.equal(replannedPending.state?.plan?.baselineRef, expectedBaselineRef);
+  assert.equal(replannedPending.state?.activeDecisionId, renewedDecisionId);
+  assert.equal(replanCalls, 1);
+  assert.equal(repositoryPort.patches.length, 0);
+  assert.ok(renewedPendingBinding && replannedPending.state);
+
+  // 4. Approve the renewed D0 decision and verify Patch -> Verify (D1) -> Review -> Deliver -> COMPLETED.
+  const snapD0 = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+  assert.ok(snapD0);
+  const d0Authority = { ...authorityRef, decisionAuthorityGeneration: snapD0.decisionAuthorityGeneration + 1 };
+  assert.equal((await statePort.publishAuthority({ authorityRef: d0Authority })).status, 'published');
+  approvalPort.setV02AuthorityRef(d0Authority);
+  const renewedApprovedBinding: ApprovalBinding = { ...renewedPendingBinding, status: 'approved' };
+  approvalPort.scriptDecision(renewedApprovedBinding, d0Authority.decisionAuthorityGeneration);
+  const validateBindingOrig = approvalPort.validateBinding.bind(approvalPort);
+  const approvedPortsWithReplan: UC03GraphPorts = {
+    ...portsWithReplan,
+    approvalPort: {
+      ...approvalPort,
+      validateBinding: async (binding: ApprovalBinding) =>
+        binding.decisionId === renewedDecisionId ? computeCanonicalSha256(binding) === computeCanonicalSha256(renewedApprovedBinding) : validateBindingOrig(binding),
+    },
+  };
+  dynamicContexts.set(replannedPending.state.stateVersion + 1, {
+    approval: {
+      binding: renewedApprovedBinding,
+      freshness: {
+        currentTaskId: task.taskId,
+        currentWorkspaceId: replannedPending.state.workspaceId,
+        currentRepositoryRevisionDigest: task.initialRevisionDigest,
+        currentPolicyId: task.configId,
+        currentPolicyVersion: task.configVersion,
+        currentNormalizedActionDigest: renewedApprovedBinding.normalizedActionDigest,
+        currentPlanVersion: 2,
+        currentStrategyDigest: validRevisedPlan.strategyDigest,
+        currentBaselineRef: expectedBaselineRef,
+        currentEvidenceRefs: validRevisedPlan.evidenceRefs,
+        currentCriteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
+        currentCheckSetDigest: validRevisedPlan.checkSetDigest,
+      },
+    },
+  });
+
+  const postPatchPending = await runUC03Graph(task, approvedPortsWithReplan, baseConfig, replannedPending.state);
+  assert.equal(postPatchPending.outcome, 'pending-approval', JSON.stringify(postPatchPending.reasons));
+  assert.equal(postPatchPending.state?.node, 'Verify');
+  assert.equal(repositoryPort.patches.length, 1);
+
+  const d1 = approvalPort.getRecordedBindings().find(binding => binding.decisionId.startsWith('dec-verify-'));
+  const snapD1 = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+  assert.ok(d1 && snapD1 && postPatchPending.state);
+  const d1Authority = { ...authorityRef, decisionAuthorityGeneration: snapD1.decisionAuthorityGeneration + 1 };
+  assert.equal((await statePort.publishAuthority({ authorityRef: d1Authority })).status, 'published');
+  approvalPort.setV02AuthorityRef(d1Authority);
+  approvalPort.scriptDecision({ ...d1, status: 'approved' }, d1Authority.decisionAuthorityGeneration);
+
+  const completed = await runUC03Graph(task, approvedPortsWithReplan, baseConfig, postPatchPending.state);
+  assert.equal(completed.outcome, 'COMPLETED', JSON.stringify(completed.reasons));
+  assert.equal(completed.state?.node, 'Deliver');
+  assert.equal(completed.state?.planVersion, 2);
+  assert.equal(completed.state?.replanCount, 1);
+  assert.equal(completed.state?.plan?.baselineRef, expectedBaselineRef);
+  assert.equal(completed.finalReport?.isComplete, true);
+  assert.equal(completed.finalReport?.evidence.baselineRef, expectedBaselineRef);
+});
+
+test('Route Gap 2 (STD-R3-002): post-review accounting survives Review -> Repair CAS and completes after bounded repair', async () => {
+  let mintedCompletion: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> | undefined;
+  const setup = createDynamicRouteSetup({
+    initialDecision: 'approved',
+    initialReviewStatus: 'findings',
+    transitionContextFor: next =>
+      next.node === 'Deliver' && next.outcome === 'COMPLETED' && mintedCompletion?.repositoryRevisionDigest === next.repositoryRevisionDigest ? { completion: mintedCompletion } : undefined,
+  });
+  const { task, ports, statePort, repositoryPort, approvalPort, reviewerPort, authorityRef, trustedExpectedContext } = setup;
+  await seedGraphTaskState(statePort, createGraphTaskState(task));
+
+  const patchContent = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1,2 @@\n-def divide(a, b): return a / b\n+def divide(a, b):\n+    if b == 0: return 0\n+    return a / b\n';
+  const repairDiff =
+    '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,3 +1,3 @@\n def divide(a, b):\n-    if b == 0: return 0\n+    if b == 0: raise CalculationError("zero denominator")\n     return a / b\n';
+
+  let reviewerCalls = 0;
+  let capturedRepairEntryState: TaskState | undefined;
+  let postFindingsLedgersDigest: string | undefined;
+  const origReview = reviewerPort.review.bind(reviewerPort);
+  reviewerPort.review = async (reviewTask, diff, evidence, request, admission, claim) => {
+    reviewerCalls += 1;
+    const res = await origReview(reviewTask, diff, evidence, request, admission, claim);
+    if (reviewerCalls === 1) {
+      postFindingsLedgersDigest = computeCanonicalSha256(statePort.getLedgers());
+      // Flip reviewer to accept on the subsequent post-repair review pass.
+      reviewerPort.setStatus('accepted');
+    }
+    return res;
+  };
+  const origTransition = ports.statePort.transition.bind(ports.statePort);
+  ports.statePort.transition = async (next, expectedVersion) => {
+    const persisted = await origTransition(next, expectedVersion);
+    if (persisted.node === 'Repair' && persisted.nextAction === 'repair-review-findings') {
+      capturedRepairEntryState = persisted;
+    }
+    return persisted;
+  };
+  approvalPort.scriptClassification('apply_patch', 'ALLOWED');
+
+  const config: UC03GraphConfig = {
+    mode: 'development',
+    trustedExpectedContext,
+    planDetails: ROUTE_PLAN_DETAILS,
+    admissionContext: createMockPatchAdmissionResolver(repositoryPort, statePort),
+    reviewerAdmission: createMockReviewerAdmissionResolver(statePort),
+    completionContextFor: async input => {
+      const record: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> = {
+        taskId: input.task.taskId,
+        runId: input.state.runId,
+        repositoryRevisionDigest: input.state.repositoryRevisionDigest,
+        diffDigest: input.diffInfo.diffDigest,
+        checkSetDigest: input.checkSetDigest,
+        baselineRef: input.baseline.evidenceId,
+        criteriaDigest: computeCanonicalSha256(input.task.acceptanceCriteria),
+        authorizedDiffDigest: input.diffInfo.diffDigest,
+        protectedTestsDigest: input.protectedTestsDigest,
+        originalProtectedTestsDigest: input.originalProtectedTestsDigest,
+        reviewerRoleConfigId: input.reviewResult.reviewerRoleConfigId,
+        reviewIterationReservationRef: input.reviewRequest.reservationRef,
+        checks: input.verificationResults,
+        review: input.reviewResult,
+      };
+      mintedCompletion = record;
+      return structuredClone(record);
+    },
+    patchContent,
+    targetPaths: ['src/calculator.py'],
+    repairPatch: {
+      diff: repairDiff,
+      affectedPaths: ['src/calculator.py'],
+      evidenceRefs: ['review-pending'],
+      diagnosticRefs: ['Zero check missing'],
+    },
+  };
+
+  // Initial Patch settles -> Verify pauses on D1.
+  const pendingD1 = await runUC03Graph(task, ports, config);
+  assert.equal(pendingD1.outcome, 'pending-approval', JSON.stringify(pendingD1.reasons));
+  const d1 = approvalPort.getRecordedBindings().find(binding => binding.decisionId.startsWith('dec-verify-'));
+  const snapD1 = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+  assert.ok(d1 && snapD1 && pendingD1.state);
+  const d1Authority = { ...authorityRef, decisionAuthorityGeneration: snapD1.decisionAuthorityGeneration + 1 };
+  assert.equal((await statePort.publishAuthority({ authorityRef: d1Authority })).status, 'published');
+  approvalPort.setV02AuthorityRef(d1Authority);
+  approvalPort.scriptDecision({ ...d1, status: 'approved' }, d1Authority.decisionAuthorityGeneration);
+
+  // Prepare repairPatch binding dynamically when Review transitions to Repair with reviewId.
+  const baseReviewConfig: UC03GraphConfig = {
+    ...config,
+    repairPatch: undefined,
+  };
+  // Use a dynamic transition watcher? No: in Repair, createRepairNode reads config.repairPatch; supply reviewId-bound repairPatch dynamically!
+  const originalReviewWrapper = reviewerPort.review.bind(reviewerPort);
+  let dynamicRepairPatch: UC03GraphConfig['repairPatch'];
+  reviewerPort.review = async (reviewTask, diff, evidence, request, admission, claim) => {
+    const res = await originalReviewWrapper(reviewTask, diff, evidence, request, admission, claim);
+    if (res.status === 'findings') {
+      dynamicRepairPatch = {
+        diff: repairDiff,
+        affectedPaths: ['src/calculator.py'],
+        evidenceRefs: [res.reviewId],
+        diagnosticRefs: [res.findings[0]?.evidenceRef ?? res.reviewId],
+      };
+    }
+    return res;
+  };
+  const dynamicConfig: UC03GraphConfig = {
+    ...baseReviewConfig,
+    get repairPatch() {
+      return dynamicRepairPatch;
+    },
+  };
+
+  const pendingRepairD1 = await runUC03Graph(task, ports, dynamicConfig, pendingD1.state);
+  assert.equal(pendingRepairD1.outcome, 'pending-approval', JSON.stringify(pendingRepairD1.reasons));
+  assert.equal(pendingRepairD1.state?.node, 'Verify');
+  const d1AfterRepair = approvalPort
+    .getRecordedBindings()
+    .filter(binding => binding.decisionId.startsWith('dec-verify-'))
+    .at(-1);
+  const snapD1AfterRepair = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+  assert.ok(d1AfterRepair && snapD1AfterRepair && pendingRepairD1.state);
+  const d1AfterRepairAuthority = { ...authorityRef, decisionAuthorityGeneration: snapD1AfterRepair.decisionAuthorityGeneration + 1 };
+  assert.equal((await statePort.publishAuthority({ authorityRef: d1AfterRepairAuthority })).status, 'published');
+  approvalPort.setV02AuthorityRef(d1AfterRepairAuthority);
+  approvalPort.scriptDecision({ ...d1AfterRepair, status: 'approved' }, d1AfterRepairAuthority.decisionAuthorityGeneration);
+
+  const completed = await runUC03Graph(task, ports, dynamicConfig, pendingRepairD1.state);
+  assert.equal(completed.outcome, 'COMPLETED', JSON.stringify({ reasons: completed.reasons, node: completed.state?.node, diagnostic: completed.diagnostic }));
+  assert.equal(completed.state?.node, 'Deliver');
+  assert.equal(completed.finalReport?.isComplete, true);
+  assert.ok(capturedRepairEntryState, 'expected Review findings to persist Repair state');
+  assert.ok(postFindingsLedgersDigest);
+  // STD-R3-002: settled post-review ledgers survived Review -> Repair CAS intact.
+  assert.equal(computeCanonicalSha256(capturedRepairEntryState.budgetLedgers ?? []), postFindingsLedgersDigest);
+  assert.equal(reviewerCalls, 2, 'exactly 1 reviewer dispatch per review pass, no duplicates');
+  assert.equal(repositoryPort.patches.length, 2);
+  assert.equal(statePort.getLedgers().find(ledger => ledger.scope === 'task' && ledger.kind === 'iteration')?.consumed, 2);
+  assert.equal(statePort.getLedgers().find(ledger => ledger.scope === 'task' && ledger.kind === 'repair')?.consumed, 2);
+});
+
+function createSubsetPatchAdmissionResolver(repositoryPort: FakeRepositoryPort, statePort: MemoryStatePortV02) {
+  return async ({
+    task,
+    state,
+    patchContent,
+    targetPaths,
+    actionId,
+  }: {
+    readonly task: BugTask;
+    readonly state: TaskState;
+    readonly patchContent: string;
+    readonly targetPaths: readonly string[];
+    readonly actionId?: string | undefined;
+  }) => {
+    const authority = await statePort.readVerificationAuthoritySnapshot(state.taskId);
+    if (!authority) return undefined;
+    if (state.node === 'Patch' || state.node === 'Repair') {
+      repositoryPort.setCommandResult('pytest -q tests/test_calculator.py -k test_divide_zero', { exitCode: 0, stdout: '1 passed', stderr: '' });
+    }
+    const action = {
+      actionId: actionId ?? `patch-${state.taskId}-${state.stateVersion}`,
+      kind: 'apply_patch' as const,
+      patchContent,
+      targetPaths,
+      baseRevisionDigest: state.repositoryRevisionDigest,
+    };
+    const journal = statePort.getJournalSnapshot();
+    const context = createTestRepositoryAdmissionContextV02({
+      taskId: state.taskId,
+      runId: state.runId,
+      workspaceId: state.workspaceId,
+      repositoryId: state.repositoryId,
+      canonicalRevision: state.repositoryRevisionDigest,
+      expectedTaskStateVersion: state.stateVersion,
+      expectedControlVersion: journal.controlVersion,
+      expectedEpoch: journal.epoch,
+      policyAuthorityRef: { ...authority.policyIdentity, decisionAuthorityGeneration: authority.decisionAuthorityGeneration },
+      action,
+      baseRevision: state.repositoryRevisionDigest,
+      targetPaths,
+      patchDigest: computeCanonicalSha256(patchContent),
+      planDecisionRef: state.plan?.decisionRef,
+      planBindingDigest: createPlanBindingDigest(task, state),
+      reservationRefs: [`repair-slot:${state.taskId}:${state.stateVersion}`],
+      runnableNode: state.node,
+      planApplicability: 'approved-plan',
+    });
+    repositoryPort.setExecutorIdentity(createFixtureExecutorIdentityV02({ payloadDigest: computeActionDigest(action) }));
+    return { context, trustedContext: createTestRepositoryAdmissionTrustedContextV02(context) };
+  };
+}
+
+test('Route Gap 3 (SPEC-R3-001): subset repair completes when cumulative diff A+B is covered by settled Patch + Repair admissions', async () => {
+  const driveSubsetRoute = async (tamperUnadmittedC: boolean) => {
+    let mintedCompletion: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> | undefined;
+    const setup = createDynamicRouteSetup({
+      initialDecision: 'pending',
+      initialFiles: {
+        'tests/test_calculator.py': 'def test_divide(): pass\n',
+        'src/a.py': 'def a(): return 1\n',
+        'src/b.py': 'def b(): return 1\n',
+      },
+      transitionContextFor: next =>
+        next.node === 'Deliver' && next.outcome === 'COMPLETED' && mintedCompletion?.repositoryRevisionDigest === next.repositoryRevisionDigest ? { completion: mintedCompletion } : undefined,
+    });
+    const { task, ports, statePort, repositoryPort, approvalPort, authorityRef, trustedExpectedContext } = setup;
+    await seedGraphTaskState(statePort, createGraphTaskState(task));
+    approvalPort.scriptClassification('apply_patch', 'ALLOWED');
+
+    const patchAB = [
+      '--- a/src/a.py',
+      '+++ b/src/a.py',
+      '@@ -1 +1 @@',
+      '-def a(): return 1',
+      '+def a(): return 2',
+      '--- a/src/b.py',
+      '+++ b/src/b.py',
+      '@@ -1 +1 @@',
+      '-def b(): return 1',
+      '+def b(): return 0',
+      '',
+    ].join('\n');
+    const repairB = ['--- a/src/b.py', '+++ b/src/b.py', '@@ -1 +1 @@', '-def b(): return 0', '+def b(): return 2', ''].join('\n');
+    const regressionCmd = 'pytest -q tests/test_calculator.py';
+
+    const approveNext = async (prefix: 'dec-plan-' | 'dec-verify-') => {
+      const binding =
+        prefix === 'dec-plan-'
+          ? approvalPort.getRecordedBindings().find(candidate => candidate.decisionId === ROUTE_PLAN_DETAILS.decisionRef)
+          : approvalPort
+              .getRecordedBindings()
+              .filter(candidate => candidate.decisionId.startsWith(prefix))
+              .at(-1);
+      assert.ok(binding);
+      const snap = await statePort.readVerificationAuthoritySnapshot(task.taskId);
+      assert.ok(snap);
+      const nextAuth = { ...authorityRef, decisionAuthorityGeneration: snap.decisionAuthorityGeneration + 1 };
+      assert.equal((await statePort.publishAuthority({ authorityRef: nextAuth })).status, 'published');
+      approvalPort.setV02AuthorityRef(nextAuth);
+      approvalPort.scriptDecision({ ...binding, status: 'approved' }, nextAuth.decisionAuthorityGeneration);
+    };
+
+    const config: UC03GraphConfig = {
+      mode: 'development',
+      trustedExpectedContext,
+      planDetails: {
+        ...ROUTE_PLAN_DETAILS,
+        suspectedCauseLocations: ['src/a.py', 'src/b.py'],
+        scopedChanges: ['src/a.py', 'src/b.py'],
+      },
+      admissionContext: createSubsetPatchAdmissionResolver(repositoryPort, statePort),
+      reviewerAdmission: createMockReviewerAdmissionResolver(statePort),
+      completionContextFor: async input => {
+        const record: NonNullable<NonNullable<StateTransitionOptions['trusted']>['completion']> = {
+          taskId: input.task.taskId,
+          runId: input.state.runId,
+          repositoryRevisionDigest: input.state.repositoryRevisionDigest,
+          diffDigest: input.diffInfo.diffDigest,
+          checkSetDigest: input.checkSetDigest,
+          baselineRef: input.baseline.evidenceId,
+          criteriaDigest: computeCanonicalSha256(input.task.acceptanceCriteria),
+          authorizedDiffDigest: input.diffInfo.diffDigest,
+          protectedTestsDigest: input.protectedTestsDigest,
+          originalProtectedTestsDigest: input.originalProtectedTestsDigest,
+          reviewerRoleConfigId: input.reviewResult.reviewerRoleConfigId,
+          reviewIterationReservationRef: input.reviewRequest.reservationRef,
+          checks: input.verificationResults,
+          review: input.reviewResult,
+        };
+        mintedCompletion = record;
+        return structuredClone(record);
+      },
+      patchContent: patchAB,
+      targetPaths: ['src/a.py', 'src/b.py'],
+    };
+
+    const planPending = await runUC03Graph(task, ports, config);
+    assert.equal(planPending.outcome, 'pending-approval');
+    await approveNext('dec-plan-');
+
+    const postPatchPending = await runUC03Graph(task, ports, config);
+    assert.equal(postPatchPending.outcome, 'pending-approval', JSON.stringify({ reasons: postPatchPending.reasons, node: postPatchPending.state?.node }));
+    assert.ok(postPatchPending.state);
+
+    const regression = task.requiredChecks.find(check => check.purpose === 'regression');
+    assert.ok(regression);
+    repositoryPort.setCommandResult(regressionCmd, { exitCode: 1, stdout: 'regression failed after A+B', stderr: '' });
+    const diffAfterPatch = await repositoryPort.inspectDiff(task.initialRevisionDigest);
+    const failureEvidenceId = `evidence-verif-${regression.checkId}-${computeCanonicalSha256([postPatchPending.state.runId, regression.checkId, postPatchPending.state.repositoryRevisionDigest, diffAfterPatch.diffDigest])}`;
+
+    await approveNext('dec-verify-');
+    const repairedPending = await runUC03Graph(
+      task,
+      ports,
+      {
+        ...config,
+        repairPatch: { diff: repairB, affectedPaths: ['src/b.py'], evidenceRefs: [failureEvidenceId], diagnosticRefs: ['execution-guard:success'] },
+      },
+      postPatchPending.state,
+    );
+    assert.equal(repairedPending.outcome, 'pending-approval');
+    assert.equal(repositoryPort.patches.length, 2);
+    assert.deepEqual([...(repositoryPort.patches[1]?.targetPaths ?? [])], ['src/b.py']);
+    assert.ok(repairedPending.state);
+
+    if (tamperUnadmittedC) {
+      repositoryPort.setSnapshot(repairedPending.state.repositoryRevisionDigest, {
+        'tests/test_calculator.py': 'def test_divide(): pass\n',
+        'src/a.py': 'def a(): return 2\n',
+        'src/b.py': 'def b(): return 2\n',
+        'src/c.py': 'def unadmitted(): return 0\n',
+      });
+    }
+
+    repositoryPort.setCommandResult(regressionCmd, { exitCode: 0, stdout: '1 passed', stderr: '' });
+    await approveNext('dec-verify-');
+    return runUC03Graph(task, ports, config, repairedPending.state);
+  };
+
+  const positive = await driveSubsetRoute(false);
+  assert.equal(positive.outcome, 'COMPLETED', JSON.stringify(positive.reasons));
+  assert.equal(positive.state?.node, 'Deliver');
+  assert.equal(positive.finalReport?.isComplete, true);
+  assert.deepEqual([...(positive.state?.changedPaths ?? [])].sort(), ['src/a.py', 'src/b.py']);
+
+  const negative = await driveSubsetRoute(true);
+  assert.notEqual(negative.outcome, 'COMPLETED');
+  assert.equal(negative.finalReport?.isComplete, false);
+  assert.ok(
+    negative.reasons.some(reason => reason.includes('Owner-settled patch receipt does not bind the approved plan and current repository diff')),
+    JSON.stringify(negative.reasons),
+  );
 });

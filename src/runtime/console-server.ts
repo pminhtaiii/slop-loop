@@ -3,15 +3,17 @@
  *
  * A local operator tool over the same injected `EvaluationService` the CLI uses. It owns transport
  * policy only: loopback binding, exact Host/Origin, operator token, a 64 KiB body cap, path-segment
- * decoding before any owner call, serialised mutations and no CORS. UC-05 approval/decision and
- * comparison arrive as narrow injected ports; nothing here reimplements or reconstructs them.
+ * decoding before any owner call, serialised mutations and no CORS. UC-05 approval remains injected;
+ * comparison uses an injected port or validates host-looked-up workflow reports.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { sha256Text } from '../uc01/contracts.ts';
 import type { CatalogEntry } from './evaluation-profile.ts';
 import { renderConsolePage } from './console-page.ts';
-import { DIGEST, ID, type EvaluationService, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
+import { dispatchConsoleUc01Route } from './uc01-http.ts';
+import { DIGEST, ID, versionValue, type EvaluationService, type ExperimentControlVersions, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
+import { comparisonRequest, storedWorkflowComparison } from './console-comparison.ts';
 
 const LOOPBACK = '127.0.0.1';
 const MAX_BODY_BYTES = 64 * 1024;
@@ -47,6 +49,21 @@ export interface ConsoleComparisonPort {
   compare(input: ConsoleComparisonRequest): ConsoleOutcome;
 }
 
+/** Host-owned read-only lookup of persisted workflow reports, indexed by experiment ID. */
+export interface ConsoleWorkflowReportLookup {
+  getWorkflowReport(experimentId: string): unknown | null | undefined | Promise<unknown | null | undefined>;
+}
+
+/** Read-only lookup of current owner task and control versions for an experiment. */
+export type ConsoleControlVersionsPort = (experimentId: string) => ExperimentControlVersions | null | Promise<ExperimentControlVersions | null>;
+
+/** Bounded UC-01 issue triage port exposed at `/api/uc01/triage*`. */
+export interface ConsoleUc01Port {
+  startTriage(input: unknown): ConsoleOutcome;
+  getTriage(id: string): ConsoleOutcome;
+  answerTriage(input: unknown): ConsoleOutcome;
+}
+
 type ConsoleOutcome = ServiceResult<unknown> | Promise<ServiceResult<unknown>>;
 
 export interface ConsoleServerOptions {
@@ -56,6 +73,9 @@ export interface ConsoleServerOptions {
   readonly artifacts?: ReadonlyMap<string, ConsoleArtifact> | undefined;
   readonly approval?: ConsoleApprovalPort | undefined;
   readonly comparison?: ConsoleComparisonPort | undefined;
+  readonly controlVersions?: ConsoleControlVersionsPort | undefined;
+  readonly workflowReportLookup?: ConsoleWorkflowReportLookup | undefined;
+  readonly uc01?: ConsoleUc01Port | undefined;
 }
 
 export interface ConsoleAddress {
@@ -75,21 +95,6 @@ function safeId(value: string | undefined): string | undefined {
   return value !== undefined && ID.test(value) ? value : undefined;
 }
 
-const COMPARISON_KEYS: readonly string[] = ['idempotencyKey', 'baselineId', 'candidateId', 'policy'];
-const COMPARISON_POLICIES: ReadonlySet<string> = new Set(['guarded', 'strict']);
-
-/** Exact key set, bounded key and safe ids; anything else leaves the port uncalled. */
-function comparisonRequest(body: Record<string, unknown>): ConsoleComparisonRequest | undefined {
-  const keys = Object.keys(body);
-  if (keys.length !== COMPARISON_KEYS.length || !COMPARISON_KEYS.every(key => Object.hasOwn(body, key))) return undefined;
-  const { idempotencyKey, baselineId, candidateId, policy } = body;
-  if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0 || idempotencyKey.length > 128) return undefined;
-  const baseline = safeId(typeof baselineId === 'string' ? baselineId : undefined);
-  const candidate = safeId(typeof candidateId === 'string' ? candidateId : undefined);
-  if (baseline === undefined || candidate === undefined || typeof policy !== 'string' || !COMPARISON_POLICIES.has(policy)) return undefined;
-  return { idempotencyKey, baselineId: baseline, candidateId: candidate, policy: policy as ConsoleComparisonRequest['policy'] };
-}
-
 function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.writableEnded || res.destroyed) return;
   const text = JSON.stringify(body);
@@ -102,9 +107,25 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
+function safeControlVersions(value: unknown): ExperimentControlVersions | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== 2 || !Object.hasOwn(value, 'taskVersion') || !Object.hasOwn(value, 'controlVersion')) return null;
+  const raw = value as Readonly<Record<string, unknown>>;
+  const taskVersion = versionValue(raw['taskVersion']);
+  const controlVersion = versionValue(raw['controlVersion']);
+  if (taskVersion === undefined || controlVersion === undefined) return null;
+  return Object.freeze({ taskVersion, controlVersion });
+}
+
+function plainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
 /** @param port the actual bound port; the token is the only credential and never enters a URL. */
 export function createConsoleServer(options: ConsoleServerOptions): ConsoleServer {
-  const { service, catalog, operatorToken, artifacts, approval, comparison } = options;
+  const { service, catalog, operatorToken, artifacts, approval, controlVersions, uc01 } = options;
+  const comparison = options.comparison ?? (options.workflowReportLookup ? storedWorkflowComparison(options.workflowReportLookup) : undefined);
   if (typeof operatorToken !== 'string' || operatorToken.length < 16 || operatorToken.length > 512) throw new Error('Invalid operator token');
   // shortcut: no TLS, the socket is loopback-only and never bound to a routable interface; upgrade if serving off-host.
   const tokenDigest = createHash('sha256').update(operatorToken, 'utf8').digest();
@@ -130,11 +151,22 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
 
   let port = 0;
   let tail: Promise<void> = Promise.resolve();
+  let triageTail: Promise<void> = Promise.resolve();
 
   /** One in-process chain: mutations never interleave, and a rejected mutation leaves the chain usable. */
   const serial = <T>(task: () => Promise<T>): Promise<T> => {
     const started = tail.then(task, task);
     tail = started.then(
+      () => undefined,
+      () => undefined,
+    );
+    return started;
+  };
+
+  /** Separate UC-01 triage mutation queue so provider waits never block experiment/approval mutations. */
+  const triageSerial = <T>(task: () => Promise<T>): Promise<T> => {
+    const started = triageTail.then(task, task);
+    triageTail = started.then(
       () => undefined,
       () => undefined,
     );
@@ -171,6 +203,27 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       return;
     }
     send(res, 200, { ok: true, result: result.value });
+  };
+
+  const attachControl = async (run: () => ConsoleOutcome): Promise<ServiceResult<unknown>> => {
+    const result = await run();
+    if (!result.ok || !controlVersions) return result;
+    const val = result.value;
+    if (!plainRecord(val)) return result;
+    const exp = val['experiment'] ?? val;
+    if (!plainRecord(exp) || typeof exp['id'] !== 'string') return result;
+    const view = Object.freeze({ ...exp, control: safeControlVersions(await controlVersions(exp['id'])) });
+    return { ok: true, value: val['experiment'] ? Object.freeze({ ...val, experiment: view }) : view };
+  };
+
+  const serialView = (res: ServerResponse, run: () => ConsoleOutcome): Promise<void> => respond(res, () => serial(() => attachControl(run)));
+
+  const readAllowed = (req: IncomingMessage, res: ServerResponse): boolean => {
+    if (!tokenOk(req.headers[TOKEN_HEADER])) {
+      send(res, 403, { ok: false, error: 'FORBIDDEN_TOKEN' });
+      return false;
+    }
+    return true;
   };
 
   /** Denies a non-mutation, a missing/incorrect token, a cross/missing origin or a non-JSON body before any owner call. */
@@ -303,7 +356,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       if (!mutationAllowed(req, res)) return;
       const body = await readBody(req, res);
       if (body === null) return;
-      await respond(res, () => serial(() => service.startExperiment(body.value)));
+      await serialView(res, () => service.startExperiment(body.value));
       return;
     }
 
@@ -317,7 +370,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         send(res, 400, { ok: false, error: 'INVALID_ID' });
         return;
       }
-      await respond(res, () => service.getExperiment(id));
+      await respond(res, () => attachControl(() => service.getExperiment(id)));
       return;
     }
 
@@ -356,14 +409,14 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         return;
       }
       if (action === 'answers') {
-        await respond(res, () => serial(() => service.answerClarification({ ...body.value, id })));
+        await serialView(res, () => service.answerClarification({ ...body.value, id }));
         return;
       }
       if (action === 'directions') {
-        await respond(res, () => serial(() => service.issueDirection({ ...body.value, id })));
+        await serialView(res, () => service.issueDirection({ ...body.value, id }));
         return;
       }
-      await respond(res, () => serial(() => service.continueExperiment({ ...body.value, id })));
+      await serialView(res, () => service.continueExperiment({ ...body.value, id }));
       return;
     }
 
@@ -390,6 +443,20 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         return;
       }
       await respond(res, () => serial(async () => comparison.compare(request)));
+      return;
+    }
+
+    if (
+      await dispatchConsoleUc01Route(segments, req.method ?? 'GET', uc01, {
+        safeId,
+        readAllowed: () => readAllowed(req, res),
+        mutationAllowed: () => mutationAllowed(req, res),
+        readBody: () => readBody(req, res),
+        respond: run => respond(res, run),
+        send: (status, body) => send(res, status, body),
+        serial: triageSerial,
+      })
+    ) {
       return;
     }
 

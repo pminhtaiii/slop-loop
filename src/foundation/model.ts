@@ -54,8 +54,12 @@ export interface HostModelTransportPayload {
   };
 }
 
+export interface ExecuteTransportOptions {
+  readonly confirmLaunch?: (() => Promise<boolean> | boolean) | undefined;
+}
+
 export interface HostModelTransport {
-  execute(payload: HostModelTransportPayload): Promise<unknown>;
+  execute(payload: HostModelTransportPayload, options?: ExecuteTransportOptions): Promise<unknown>;
 }
 
 export type AuthoritativeAdmissionLoader = (request: ProviderRequest) => Promise<DispatchAdmissionContext | null | undefined> | DispatchAdmissionContext | null | undefined;
@@ -146,7 +150,7 @@ export function containsProtectedContent(text: string): boolean {
     /MARKER_SECRET/i.test(text) ||
     /UNAPPROVED_CONTEXT/i.test(text) ||
     /BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY/i.test(text) ||
-    /(?:sk-|api[_-]?key\s*[:=]|token\s*[:=]|password\s*[:=]|bearer\s+)[a-zA-Z0-9_\-.]+/i.test(text) ||
+    /(?:(?<![A-Za-z0-9_])sk-|api[_-]?key\s*[:=]|token\s*[:=]|password\s*[:=]|bearer\s+)[a-zA-Z0-9_\-.]+/i.test(text) ||
     /SECRET_KEY/i.test(text)
   );
 }
@@ -306,10 +310,15 @@ export type ExecutedTransportResult =
   | { readonly outcome: 'denied'; readonly reason: string }
   | { readonly outcome: 'invalid'; readonly errors: readonly ValidationError[]; readonly observedUsage?: ProviderUsage | undefined };
 
-export async function executeTransport(transport: HostModelTransport, payload: HostModelTransportPayload, snapshotRequest: ProviderRequest): Promise<ExecutedTransportResult> {
+export async function executeTransport(
+  transport: HostModelTransport,
+  payload: HostModelTransportPayload,
+  snapshotRequest: ProviderRequest,
+  options?: ExecuteTransportOptions,
+): Promise<ExecutedTransportResult> {
   let rawResult: unknown;
   try {
-    rawResult = await transport.execute(payload);
+    rawResult = await (options === undefined ? transport.execute(payload) : transport.execute(payload, options));
   } catch (err: unknown) {
     let timeout = false;
     try {
@@ -333,7 +342,12 @@ export async function executeTransport(transport: HostModelTransport, payload: H
   if (isPlainObject(rawResult)) {
     if (rawResult['outcome'] === 'uncertain') {
       const reason = typeof rawResult['reason'] === 'string' ? redactSensitiveData(rawResult['reason']) : 'PROVIDER_UNCERTAIN';
-      return { outcome: 'uncertain', reason };
+      let observedUsage: ProviderUsage | undefined;
+      if (rawResult['observedUsage'] !== undefined) {
+        const usageCheck = validateProviderUsage(rawResult['observedUsage']);
+        if (usageCheck.ok) observedUsage = usageCheck.value;
+      }
+      return { outcome: 'uncertain', reason, ...(observedUsage !== undefined ? { observedUsage } : {}) };
     }
     if (rawResult['outcome'] === 'denied') {
       const reason = typeof rawResult['reason'] === 'string' ? redactSensitiveData(rawResult['reason']) : 'PROVIDER_DENIED';

@@ -1,26 +1,33 @@
-/** UC-03 mock-capable route orchestration. Real execution remains gated. */
-
+import { ApprovalServiceError } from '../approvals/service-data.ts';
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { isAdmittedForProduction, type BugTask, type TaskState } from '../contracts/foundation/uc03.ts';
 import { createInvestigateNode, createPatchNode, createRepairNode } from './graph-nodes.ts';
 import { createVerifyNode } from './graph-verify.ts';
 import { restoreVerificationEvidence } from './graph-patch-ancestry.ts';
-import { addMilestone, decisionMatchesState, validateGraphInput, validDiffInfo, trustedExpectedContext, trustedOwnerStateMatches } from './graph-validation.ts';
+import { addMilestone, decisionMatchesState, validateGraphInput, trustedExpectedContext } from './graph-validation.ts';
 import { createAwaitFeedbackNode } from './graph-feedback.ts';
 import { reloadAuthoritativeState, transitionState } from './graph-transitions.ts';
-import { incompleteDelivery, loadCompletionPredicateInput, reportForPredicate } from './graph-completion.ts';
-import { evaluateDeterministicCompletion } from './verification.ts';
-import { buildFinalReport, type Milestone } from './report.ts';
+import { createDeliverNode, createIncompleteNode } from './graph-deliver.ts';
+import { type Milestone } from './report.ts';
 import { UC03StateAnnotation, type UC03GraphNode, type UC03GraphState } from './graph-state.ts';
-import { type UC03GraphConfig, type UC03GraphPorts, type UC03WorkflowResult } from './graph-types.ts';
+import {
+  attachUC03ExecutionEvidence,
+  graphRecursionLimit,
+  isGraphRecursionError,
+  type UC03ExecutionEvidence,
+  type UC03GraphConfig,
+  type UC03GraphPorts,
+  type UC03WorkflowResult,
+} from './graph-types.ts';
 import { createReviewNode } from './graph-review.ts';
 import { usesCanonicalReviewerIngress } from '../foundation/reviewer.ts';
 import { handlePlanRejection } from './repair.ts';
 import { createEvaluationDiagnostic } from '../runtime/evaluation-diagnostics.ts';
 import { diagnosticForOutcome, stageForNode } from './graph-diagnostics.ts';
+import { boundReviewEnabled, restoreBoundReview } from './verification-review.ts';
 
 export { UC03StateAnnotation };
-export type { UC03GraphConfig, UC03GraphPorts, UC03GraphState, UC03WorkflowResult };
+export type { UC03ExecutionEvidence, UC03GraphConfig, UC03GraphPorts, UC03GraphState, UC03WorkflowResult };
 
 const WORKFLOW_NODES = ['Investigate', 'AwaitPlan', 'AwaitFeedback', 'Patch', 'Verify', 'Review', 'Repair', 'Deliver', 'Incomplete'] as const;
 
@@ -66,6 +73,10 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
       }
       if (authoritative.node === 'NeedsInfo') {
         return { state: authoritative, terminalOutcome: 'needs-info' as const, reasons: ['Task is paused for required information'] };
+      }
+      if (config && boundReviewEnabled(config) && (authoritative.node === 'Review' || authoritative.node === 'Deliver') && !state.verificationResults?.length) {
+        const restored = await restoreBoundReview(state.task, authoritative, ports, config);
+        return restored ?? { state: authoritative, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['EVIDENCE_UNACKNOWLEDGED: TaskState-only review recovery failed'] };
       }
       if (authoritative.node === 'Verify' && (!state.baseline || !state.patchAdmission || !state.patchReceipt)) {
         const trusted = trustedExpectedContext(config, state.task, authoritative);
@@ -115,6 +126,7 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
   workflow.addConditionalEdges('Patch', (state: UC03GraphState) => {
+    if (state.terminalOutcome === 'pending-approval') return END;
     if (state.terminalOutcome) return 'Incomplete';
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
@@ -128,6 +140,7 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
   workflow.addConditionalEdges('Repair', (state: UC03GraphState) => {
+    if (state.terminalOutcome === 'pending-approval') return END;
     if (state.terminalOutcome) return 'Incomplete';
     return routeFromPersistedNode(state.state?.node, 'Incomplete');
   });
@@ -188,6 +201,17 @@ export function createAwaitPlanNode(ports: UC03GraphPorts): UC03GraphNode {
   };
 }
 
+function classifyThrownError(error: unknown) {
+  const className = error instanceof Error ? (error.constructor?.name ?? '') : '';
+  const errorClass = /^[A-Z][A-Za-z0-9]{0,63}Error$/u.test(className) ? className : 'unknown';
+  const fields = typeof error === 'object' && error !== null ? Object.getOwnPropertyDescriptors(error) : {};
+  const code = ['reasonCode', 'code', 'outcome'].map(key => fields[key]?.value as unknown).find(value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value));
+  return {
+    approvalDeadline: error instanceof ApprovalServiceError && error.outcome === 'unavailable' && code === 'approval-operation-deadline-exceeded',
+    limitation: `Thrown error class: ${errorClass}${typeof code === 'string' ? `; code: ${code}` : ''}${error instanceof ApprovalServiceError && error.operationName !== undefined && error.deadlineMs !== undefined ? `; operation: ${error.operationName}; deadlineMs: ${error.deadlineMs}` : ''}`,
+  };
+}
+
 export async function runUC03Graph(task: BugTask, ports: UC03GraphPorts, config?: UC03GraphConfig, initialState?: TaskState): Promise<UC03WorkflowResult> {
   if (
     config?.mode === 'production' &&
@@ -212,18 +236,21 @@ export async function runUC03Graph(task: BugTask, ports: UC03GraphPorts, config?
 
   const app = buildUC03Graph(ports, config);
   try {
-    const output = await app.invoke({ task, state: initialState, reasons: [], milestones: [] });
+    const output = await app.invoke({ task, state: initialState, reasons: [], milestones: [] }, { recursionLimit: graphRecursionLimit(config?.recursionLimit) });
     const reportOutcome = output.finalReport?.outcome;
     const outcome = reportOutcome ?? output.terminalOutcome ?? output.state?.outcome ?? 'INCOMPLETE';
-    return {
-      outcome,
-      state: output.state ?? null,
-      finalReport: output.finalReport,
-      reasons: output.finalReport?.failureReasons ?? output.reasons ?? [],
-      milestones: output.milestones ?? [],
-      ...diagnosticForOutcome(output),
-    };
-  } catch {
+    return attachUC03ExecutionEvidence(
+      {
+        outcome,
+        state: output.state ?? null,
+        finalReport: output.finalReport,
+        reasons: output.finalReport?.failureReasons ?? output.reasons ?? [],
+        milestones: output.milestones ?? [],
+        ...diagnosticForOutcome(output),
+      },
+      output,
+    );
+  } catch (error) {
     let current: TaskState | null = null;
     try {
       current = await ports.statePort.loadTask(task.taskId);
@@ -231,130 +258,36 @@ export async function runUC03Graph(task: BugTask, ports: UC03GraphPorts, config?
       /* No authoritative state is available. */
     }
     const outcome = current?.changedPaths.length ? 'IMPLEMENTED_UNVERIFIED' : 'INCOMPLETE';
+    const exhausted = isGraphRecursionError(error);
+    const { approvalDeadline, limitation } = classifyThrownError(error);
     return {
       outcome,
       state: current?.outcome === 'COMPLETED' ? null : current,
-      reasons: ['UC-03 route stopped after an unconfirmed owner transition'],
+      reasons: [
+        exhausted
+          ? 'UC-03 route stopped at the project graph recursion limit'
+          : approvalDeadline
+            ? 'UC-03 route stopped at the approval operation deadline'
+            : 'UC-03 route stopped after an unconfirmed owner transition',
+      ],
       milestones: [],
       diagnostic: createEvaluationDiagnostic({
         stage: stageForNode(current?.node),
-        component: 'workflow',
+        component: approvalDeadline ? 'approval' : 'workflow',
         attribution: 'unknown',
-        attributionConfidence: 'unknown',
-        reasonCode: 'unconfirmed-owner-transition',
+        attributionConfidence: approvalDeadline ? 'observed' : 'unknown',
+        reasonCode: exhausted ? 'graph-recursion-exhausted' : approvalDeadline ? 'approval-operation-deadline-exceeded' : 'unconfirmed-owner-transition',
         evidenceRefs: current ? current.evidenceRefs : [],
         limitations: [
-          'Route stopped on a thrown failure; the failing component and its effects are unproven',
+          limitation,
+          exhausted
+            ? 'The finite project graph recursion allowance was exhausted; completion is withheld'
+            : approvalDeadline
+              ? 'The approval operation deadline elapsed; its effects and the cause of the delay are unproven'
+              : 'Route stopped on a thrown failure; the failing component and its effects are unproven',
           ...(current ? [] : ['No authoritative owner state could be reloaded after the failure']),
         ],
       }),
     };
   }
-}
-
-export function createDeliverNode(ports: UC03GraphPorts, config?: UC03GraphConfig): UC03GraphNode {
-  return async (state: UC03GraphState) => {
-    if (!state.task || !state.state || state.state.node !== 'Deliver' || state.state.outcome !== 'COMPLETED') {
-      return incompleteDelivery(state, ['Deliver requires a persisted COMPLETED candidate state']);
-    }
-    if (!state.baseline || !state.verificationResults?.length || !state.reviewResult || !state.reviewRequest || !state.patchAdmission || !state.patchReceipt) {
-      return incompleteDelivery(state, ['Restored Deliver is missing graph checkpoint evidence required for the completion predicate']);
-    }
-    if (!config) return incompleteDelivery(state, ['Deliver requires the configured trusted host and completion authorities']);
-    const current = await reloadAuthoritativeState(state.state, ports.statePort);
-    if (!current.ok) return incompleteDelivery(state, [current.reason]);
-    const trusted = trustedExpectedContext(config, state.task, current.state);
-    if (!trusted || !(await trustedOwnerStateMatches(trusted, current.state))) {
-      return incompleteDelivery(state, ['Deliver cannot verify the same authoritative task state across route and host ports']);
-    }
-    const diffInfo = await ports.repositoryPort.inspectDiff(state.task.initialRevisionDigest);
-    if (!validDiffInfo(diffInfo)) return incompleteDelivery(state, ['Current repository diff response is invalid']);
-    const completionInput = await loadCompletionPredicateInput({
-      task: state.task,
-      state: current.state,
-      baseline: state.baseline,
-      verificationResults: state.verificationResults,
-      reviewResult: state.reviewResult,
-      diffInfo,
-      reviewRequest: state.reviewRequest,
-      hostAuthority: ports.hostAuthority,
-      trustedExpectedContext: config.trustedExpectedContext,
-      trustedCompletion: config.trustedTransitionContext?.completion,
-      patchAdmission: state.patchAdmission,
-      patchReceipt: state.patchReceipt,
-    });
-    if (!completionInput.ok) return incompleteDelivery(state, completionInput.reasons, diffInfo);
-    const beforeReport = await reloadAuthoritativeState(current.state, ports.statePort);
-    if (!beforeReport.ok || !(await trustedOwnerStateMatches(trusted, current.state))) {
-      return incompleteDelivery(state, [beforeReport.ok ? 'Owner task state changed while completion evidence was loaded' : beforeReport.reason], diffInfo);
-    }
-    const completion = evaluateDeterministicCompletion(completionInput.input);
-    const report = reportForPredicate(state.task, current.state, state.baseline, state.verificationResults, state.reviewResult, diffInfo, completionInput.input, completion, state.milestones ?? []);
-    if (report.outcome !== completion.outcome || report.isComplete !== completion.isComplete) {
-      const honestReport = buildFinalReport({
-        task: state.task,
-        state: current.state,
-        baseline: state.baseline,
-        verificationResults: state.verificationResults,
-        reviewResult: state.reviewResult,
-        currentRepoDigest: current.state.repositoryRevisionDigest,
-        currentDiffDigest: diffInfo.diffDigest,
-        changedFiles: diffInfo.changedFiles,
-        patchContent: diffInfo.diff,
-        originalProtectedTestsDigest: completionInput.input.originalProtectedTestsDigest,
-        currentProtectedTestsDigest: completionInput.input.currentProtectedTestsDigest,
-        authorizedDiffDigest: completionInput.input.authorizedDiffDigest,
-        trustedReviewRecord: completionInput.input.trustedReviewRecord,
-        overrideOutcome: current.state.changedPaths.length > 0 ? 'IMPLEMENTED_UNVERIFIED' : 'INCOMPLETE',
-        failureReasons: ['Completion predicate and final report outcomes diverged'],
-        milestones: state.milestones,
-      });
-      return { state: undefined, finalReport: honestReport, terminalOutcome: honestReport.outcome, reasons: honestReport.failureReasons, milestones: state.milestones };
-    }
-    return {
-      state: completion.isComplete ? current.state : undefined,
-      finalReport: report,
-      terminalOutcome: report.outcome,
-      reasons: report.failureReasons,
-      milestones: addMilestone(
-        state.milestones ?? [],
-        current.state.taskId,
-        current.state.runId,
-        'Deliver',
-        'task_completed',
-        completion.isComplete ? 'Task completed with current evidence' : 'Task remains incomplete after current evidence checks',
-        completion.isComplete ? 'success' : 'failure',
-      ),
-    };
-  };
-}
-
-export function createIncompleteNode(_ports: UC03GraphPorts, config?: UC03GraphConfig): UC03GraphNode {
-  return async (state: UC03GraphState) => {
-    if (!state.task || !state.state) {
-      const outcome = state.terminalOutcome === 'IMPLEMENTED_UNVERIFIED' ? ('IMPLEMENTED_UNVERIFIED' as const) : ('INCOMPLETE' as const);
-      return { terminalOutcome: outcome, reasons: state.reasons ?? [] };
-    }
-    const outcome =
-      state.terminalOutcome === 'INCOMPLETE'
-        ? 'INCOMPLETE'
-        : state.terminalOutcome === 'IMPLEMENTED_UNVERIFIED' || state.state.outcome === 'IMPLEMENTED_UNVERIFIED' || state.state.changedPaths.length > 0
-          ? 'IMPLEMENTED_UNVERIFIED'
-          : 'INCOMPLETE';
-    const report = buildFinalReport({
-      task: state.task,
-      state: state.state,
-      baseline: state.baseline,
-      verificationResults: state.verificationResults,
-      reviewResult: state.reviewResult,
-      currentRepoDigest: state.state.repositoryRevisionDigest,
-      changedFiles: state.state.changedPaths,
-      patchContent: config?.patchContent,
-      overrideOutcome: outcome,
-      failureReasons: state.reasons ?? [],
-      milestones: state.milestones,
-    });
-    const milestones = addMilestone(state.milestones ?? [], state.state.taskId, state.state.runId, 'Incomplete', 'task_failed', 'Task terminated without verified completion', 'failure');
-    return { state: state.state, finalReport: report, terminalOutcome: report.outcome, reasons: report.failureReasons, milestones };
-  };
 }

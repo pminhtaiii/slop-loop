@@ -34,6 +34,10 @@ function hasExactKeys(value: RecordValue, keys: readonly string[]): boolean {
   return actual.length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
+function gradingKeys(keys: readonly string[], checkId: unknown): readonly string[] {
+  return checkId === undefined ? keys : [...keys, 'checkId'];
+}
+
 function isId(value: unknown): value is string {
   return typeof value === 'string' && ID.test(value);
 }
@@ -73,7 +77,8 @@ function isIsolationAuthority(value: unknown): value is EvaluationIsolationAutho
 function isBoundary(value: unknown): value is MockPrivateGradingBoundary {
   return (
     isRecord(value) &&
-    hasExactKeys(value, ['finalSnapshot', 'profile', 'graderPayload', 'isolationAuthority', 'executor']) &&
+    hasExactKeys(value, gradingKeys(['finalSnapshot', 'profile', 'graderPayload', 'isolationAuthority', 'executor'], value['checkId'])) &&
+    (value['checkId'] === undefined || isId(value['checkId'])) &&
     Object.hasOwn(value, 'graderPayload') &&
     isSnapshot(value['finalSnapshot']) &&
     isProfile(value['profile']) &&
@@ -94,16 +99,46 @@ function freezeProfile(value: EvaluationGradingProfile): EvaluationGradingProfil
   });
 }
 
-function isAdmission(value: unknown, request: EvaluationGradingAdmissionRequest): value is EvaluationGradingAdmission {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ['kind', 'admissionId', 'finalSnapshot', 'profile', 'executorId']) &&
-    value['kind'] === 'injected-mock-isolation-admission' &&
-    isId(value['admissionId']) &&
-    value['finalSnapshot'] === request.finalSnapshot &&
-    value['profile'] === request.profile &&
-    value['executorId'] === request.executorId
-  );
+const admissionExecutors = new WeakMap<object, object>();
+const hostAdmissions = new WeakMap<object, WeakSet<object>>();
+
+/** Registers an admission issued by a host isolation authority (module-private registry). */
+export function registerHostAdmission(authority: object, admission: object, executor?: EvaluationGraderExecutor): void {
+  let set = hostAdmissions.get(authority);
+  if (!set) {
+    set = new WeakSet<object>();
+    hostAdmissions.set(authority, set);
+  }
+  set.add(admission);
+  if (executor !== undefined) admissionExecutors.set(admission, executor);
+}
+
+/** Verifies that an admission was issued by this exact host authority (not forged, copied or from another authority). */
+export function isHostAdmission(authority: object, value: unknown, executor?: EvaluationGraderExecutor): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  return (hostAdmissions.get(authority)?.has(value) ?? false) && (executor === undefined || admissionExecutors.get(value) === executor);
+}
+
+function isAdmission(value: unknown, request: EvaluationGradingAdmissionRequest, authority: EvaluationIsolationAuthority, executor: EvaluationGraderExecutor): value is EvaluationGradingAdmission {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, gradingKeys(['kind', 'admissionId', 'finalSnapshot', 'profile', 'executorId'], request.checkId)) ||
+    value['checkId'] !== request.checkId ||
+    !isId(value['admissionId']) ||
+    value['finalSnapshot'] !== request.finalSnapshot ||
+    value['profile'] !== request.profile ||
+    value['executorId'] !== request.executorId
+  ) {
+    return false;
+  }
+  const kind = value['kind'];
+  if (kind === 'injected-mock-isolation-admission') {
+    return true;
+  }
+  if (kind === 'host-isolation-admission') {
+    return isHostAdmission(authority, value, executor);
+  }
+  return false;
 }
 
 function isOutcome(value: unknown): value is EvaluationOutcome {
@@ -111,12 +146,17 @@ function isOutcome(value: unknown): value is EvaluationOutcome {
 }
 
 function safeResult(value: unknown, request: EvaluationGraderExecutionRequest): SafeEvaluationGradingResult | undefined {
-  if (!isRecord(value) || !hasExactKeys(value, ['finalSnapshot', 'profile', 'executorId', 'status', 'actualOutcome', 'durationMs', 'cpuMs', 'outputBytes'])) return undefined;
+  if (!isRecord(value)) return undefined;
+  const isHost = request.admission.kind === 'host-isolation-admission';
+  const expectedKeys = gradingKeys(['finalSnapshot', 'profile', 'executorId', 'status', 'actualOutcome', 'durationMs', 'cpuMs', 'outputBytes'], request.checkId);
+  const allowedKeys = isHost ? [...expectedKeys, ...(Object.hasOwn(value, 'exitReason') ? ['exitReason'] : []), ...(Object.hasOwn(value, 'killReason') ? ['killReason'] : [])] : expectedKeys;
+  if (!hasExactKeys(value, allowedKeys)) return undefined;
   const durationMs = value['durationMs'];
   const cpuMs = value['cpuMs'];
   const outputBytes = value['outputBytes'];
   const bounds = request.profile.bounds;
   if (
+    value['checkId'] !== request.checkId ||
     value['finalSnapshot'] !== request.finalSnapshot ||
     value['profile'] !== request.profile ||
     value['executorId'] !== request.executorId ||
@@ -137,6 +177,7 @@ function safeResult(value: unknown, request: EvaluationGraderExecutionRequest): 
   )
     return undefined;
   return Object.freeze({
+    ...(request.checkId === undefined ? {} : { checkId: request.checkId }),
     finalSnapshot: request.finalSnapshot,
     profile: request.profile,
     executorId: request.executorId,
@@ -144,6 +185,14 @@ function safeResult(value: unknown, request: EvaluationGraderExecutionRequest): 
     actualOutcome: value['actualOutcome'],
     durationMs,
     outputBytes,
+    ...(isHost
+      ? {
+          ...(typeof value['exitReason'] === 'string' ? { exitReason: value['exitReason'] } : {}),
+          ...(typeof value['killReason'] === 'string' ? { killReason: value['killReason'] } : {}),
+          admissionKind: request.admission.kind,
+          admissionId: request.admission.admissionId,
+        }
+      : {}),
   });
 }
 
@@ -154,16 +203,19 @@ export async function executeMockPrivateGrading(data: unknown): Promise<SafeEval
     const profile = freezeProfile(data.profile);
     const executor = data.executor;
     const request: EvaluationGradingAdmissionRequest = Object.freeze({
+      ...(data.checkId === undefined ? {} : { checkId: data.checkId }),
       finalSnapshot,
       profile,
       executorId: executor.executorId,
     });
     const rawAdmission: unknown = await data.isolationAuthority.admit(request);
-    if (!isAdmission(rawAdmission, request)) return undefined;
+    if (!isAdmission(rawAdmission, request, data.isolationAuthority, executor)) return undefined;
+    const admission: EvaluationGradingAdmission =
+      rawAdmission.kind === 'host-isolation-admission' ? rawAdmission : Object.freeze({ ...request, kind: rawAdmission.kind, admissionId: rawAdmission.admissionId });
     const execution: EvaluationGraderExecutionRequest = Object.freeze({
       ...request,
       executor,
-      admission: rawAdmission,
+      admission,
       graderPayload: data.graderPayload,
     });
     const rawResult: unknown = await executor.execute(execution);

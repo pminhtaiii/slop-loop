@@ -74,10 +74,17 @@ class RecordingStatePortV02 implements StatePortV02 {
   readonly recordVerificationApproval?: NonNullable<StatePortV02['recordVerificationApproval']>;
   readonly resolvePlanDecisionInContext?: NonNullable<StatePortV02['resolvePlanDecisionInContext']>;
   readonly readSettledPatchAncestry?: NonNullable<StatePortV02['readSettledPatchAncestry']>;
+  readonly readOpenOutcome?: NonNullable<StatePortV02['readOpenOutcome']>;
+  readonly confirmDispatch?: NonNullable<StatePortV02['confirmDispatch']>;
 
   constructor(claimReceipt: ClaimReceiptV02, attemptReceipt: AttemptReceiptV02, forward?: StatePortV02) {
     this.claimReceipt = claimReceipt;
     this.attemptReceipt = attemptReceipt;
+    if (forward?.confirmDispatch) {
+      Object.defineProperty(this, 'confirmDispatch', {
+        value: forward.confirmDispatch.bind(forward),
+      });
+    }
     if (forward?.readVerificationAuthoritySnapshot) {
       Object.defineProperty(this, 'readVerificationAuthoritySnapshot', {
         value: forward.readVerificationAuthoritySnapshot.bind(forward),
@@ -96,6 +103,11 @@ class RecordingStatePortV02 implements StatePortV02 {
     if (forward?.readSettledPatchAncestry) {
       Object.defineProperty(this, 'readSettledPatchAncestry', {
         value: forward.readSettledPatchAncestry.bind(forward),
+      });
+    }
+    if (forward?.readOpenOutcome) {
+      Object.defineProperty(this, 'readOpenOutcome', {
+        value: forward.readOpenOutcome.bind(forward),
       });
     }
   }
@@ -1276,10 +1288,19 @@ test('RecordingStatePortV02 transparently forwards optional verification authori
   };
   assert.equal(await forwarded.readSettledPatchAncestry?.(ancestryRequest), null);
   assert.equal(await owner.readSettledPatchAncestry(ancestryRequest), null);
+  const confirmRequest = {
+    claimId: 'claim-missing',
+    attemptId: 'att-missing',
+    payloadDigest: computeCanonicalSha256('payload-missing'),
+    expectedControlVersion: 0,
+    expectedEpoch: 0,
+  };
+  assert.deepEqual(await forwarded.confirmDispatch?.(confirmRequest), await owner.confirmDispatch(confirmRequest));
   assert.equal(journal.statePort.readVerificationAuthoritySnapshot, undefined);
   assert.equal(journal.statePort.recordVerificationApproval, undefined);
   assert.equal(journal.statePort.resolvePlanDecisionInContext, undefined);
   assert.equal(journal.statePort.readSettledPatchAncestry, undefined);
+  assert.equal(journal.statePort.confirmDispatch, undefined);
 });
 
 test('ScriptedModelPortV02 refuses a changed request before consuming its scripted success', async () => {

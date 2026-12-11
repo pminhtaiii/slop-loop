@@ -20,6 +20,7 @@ import {
   type WorkflowSuiteAcceptance,
   type WorkflowWait,
 } from './types.ts';
+import type { WorkflowGradeDecision } from './workflow-evidence.ts';
 
 export type NotRunReason = 'not-selected' | 'no-driver' | 'real-refused' | 'private-grading' | 'mock-grading-exercised';
 
@@ -189,8 +190,25 @@ function isWait(outcome: WorkflowLifecycle): outcome is WorkflowWait {
   return outcome === 'waiting-approval' || outcome === 'waiting-info';
 }
 
-export function workflowCaseResult(spec: EvaluationCaseSpec, observation: WorkflowObservation, binding: WorkflowBinding): WorkflowCaseResult {
-  const verdict = judgeObservation(observation, spec);
+export function workflowCaseResult(spec: EvaluationCaseSpec, observation: WorkflowObservation, binding: WorkflowBinding, independentGrade?: WorkflowGradeDecision | undefined): WorkflowCaseResult {
+  const realWaitPending = independentGrade === undefined && binding.tier === 'real-integration' && observation.blocked === null && observation.workflowOutcome === 'waiting-approval';
+  const unansweredRealWait = realWaitPending && observation.approvalDisposition === 'unanswered';
+  const verdict = independentGrade
+    ? { grade: independentGrade.grade, reason: independentGrade.reason }
+    : binding.tier === 'real-integration'
+      ? { grade: 'not-run' as const, reason: observation.blocked ?? (realWaitPending ? ('unresolved-wait' as const) : ('private-grading' as const)) }
+      : judgeObservation(observation, spec);
+  const gradingLimitations =
+    independentGrade?.limitations ??
+    (observation.blocked !== null
+      ? []
+      : binding.tier === 'real-integration'
+        ? [
+            unansweredRealWait
+              ? 'Task remains paused awaiting explicit operator approval; no independent final-snapshot grade was produced.'
+              : 'No independently validated final-snapshot grade was produced; real workflow evidence remains unverified.',
+          ]
+        : ['Controlled lifecycle predicate only; no snapshot-bound independent grade was attached.']);
   return {
     caseId: spec.caseId,
     repositoryId: observation.repositoryId,
@@ -212,8 +230,8 @@ export function workflowCaseResult(spec: EvaluationCaseSpec, observation: Workfl
     effects: observation.effects,
     usage: observation.usage,
     diagnostic: observation.diagnostic,
-    artifacts: observation.artifacts,
-    limitations: observation.limitations,
+    artifacts: [...observation.artifacts, ...(independentGrade?.evidenceIds ?? [])].slice(0, 16),
+    limitations: [...observation.limitations, ...gradingLimitations].slice(0, 16),
   };
 }
 

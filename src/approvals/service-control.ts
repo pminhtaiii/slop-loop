@@ -3,7 +3,7 @@ import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { DecisionEvent, DeveloperDirection } from '../contracts/approvals/contracts.ts';
 import { validateDecisionEvent, validateDeveloperDirection, validateSafeResult } from '../contracts/approvals/contracts.ts';
 import { containsProtectedContent } from '../foundation/repository-tools.ts';
-import { ApprovalServiceError } from './service-data.ts';
+import { ApprovalServiceError, fenceApprovalActivity, withinApprovalActivity } from './service-data.ts';
 import type { ApprovalService, ServiceRuntime } from './service-data.ts';
 import { directionInput, plainContextData, dataRecord, exactFields, identifier, requireDirectionEvent } from './service-context.ts';
 import { readApprovalJournal } from './history.ts';
@@ -14,7 +14,7 @@ export function createServiceControl(
 ): ApprovalService['control'] {
   const { options, profile, store, control, task, callPort, loadPort, coordinator, now, admission, bounded } = runtime;
   return input =>
-    bounded(async assertActive => {
+    bounded('control', async assertActive => {
       if (!options.operator) throw new ApprovalServiceError('denied');
       if (!directionInput(input)) throw new ApprovalServiceError('invalid');
       task(input.taskId);
@@ -49,10 +49,12 @@ export function createServiceControl(
         const current = control();
         if (current.version !== input.taskVersion) throw new ApprovalServiceError('conflict');
         if ((admission.closed || coordinator.isClosed()) && input.direction !== 'end') throw new ApprovalServiceError('unavailable');
-        const outstanding = callPort(() => options.activity?.inspectOutstanding(options.taskId));
-        if (!plainContextData(outstanding) || !Array.isArray(outstanding) || outstanding.length > 128 || containsProtectedContent(JSON.stringify(outstanding)))
-          throw new ApprovalServiceError('unavailable');
-        if (input.direction !== 'end' && outstanding.length > 0) throw new ApprovalServiceError('uncertain');
+        if (input.direction !== 'end') {
+          const outstanding = await withinApprovalActivity(options, assertActive, () => callPort(() => options.activity?.inspectOutstanding(options.taskId)));
+          if (!plainContextData(outstanding) || !Array.isArray(outstanding) || outstanding.length > 128 || containsProtectedContent(JSON.stringify(outstanding)))
+            throw new ApprovalServiceError('unavailable');
+          if (outstanding.length > 0) throw new ApprovalServiceError('uncertain');
+        }
         const context = await loadPort(() => options.context.loadForTask?.(options.taskId) ?? Promise.reject());
         if (
           !plainContextData(context) ||
@@ -136,7 +138,7 @@ export function createServiceControl(
         )
           throw new ApprovalServiceError('unavailable');
         assertActive();
-        if (!prior && direction.direction === 'end') callPort(() => coordinator.fence(committed, true));
+        if (!prior && direction.direction === 'end') await fenceApprovalActivity(options, assertActive, coordinator, committed, true, callPort);
         admission.closed = wasClosed;
       } else if (['denied', 'conflict', 'invalid', 'stale'].includes(response.safe.outcome)) {
         admission.closed = wasClosed;

@@ -3,7 +3,7 @@
  * The overflow probe is the contract that keeps an oversized file from ever being loaded.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -43,6 +43,8 @@ test(
     assert.equal(await port.realpath(''), '', 'the workspace root resolves to the empty canonical path');
     assert.equal(await port.realpath('src/a.py'), 'src/a.py');
     assert.equal(await port.readTextFile('src/a.py'), 'x = 1\n');
+    assert.deepEqual(await port.readBytes('src/a.py', 6), Buffer.from('x = 1\n'));
+    await assert.rejects(port.readBytes('src', 6), /regular file/);
   }),
 );
 
@@ -128,5 +130,120 @@ test(
 
     await assert.rejects(() => port.getCurrentRevisionDigest(4096), /FILE_TOO_LARGE/, 'a file one byte over the bound must refuse the digest');
     assert.equal(await port.getCurrentRevisionDigest(4097), await port.getCurrentRevisionDigest(), 'a bound at or above the file must digest identically to the unbounded read');
+  }),
+);
+
+test(
+  'workspace filesystem port: bounded traversal uses canonical paths and preserves the tree digest',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    const control = { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 5_000 };
+    const entries = await port.readDirBounded('src', 1, control);
+    assert.deepEqual(
+      entries.map(entry => entry.name),
+      ['a.py'],
+    );
+    const limits = { maxEntries: 2, maxFiles: 1, maxBytes: 256 };
+    assert.equal(await port.getCurrentRevisionDigestBounded(limits, control), await port.getCurrentRevisionDigest());
+  }),
+);
+
+test(
+  'F-211-01: a parent link out of the workspace is refused with zero effects, and no directory is created',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    const outside = mkdtempSync(join(tmpdir(), 'uc03-fs-port-outside-'));
+    try {
+      symlinkSync(outside, join(root, 'parent'), process.platform === 'win32' ? 'junction' : 'dir');
+      await assert.rejects(() => port.writeFile('parent/created/file.py', 'x', 1024), /WORKSPACE_ESCAPE/);
+      assert.equal(existsSync(join(outside, 'created')), false, 'no directory may be created outside the workspace');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  }),
+);
+
+test(
+  'F-211-01: a final-component link is refused instead of followed to its target',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    const outside = join(mkdtempSync(join(tmpdir(), 'uc03-fs-port-target-')), 'outside.py');
+    writeFileSync(outside, 'old\n');
+    try {
+      // A file symlink may need elevation on Windows; only a created link is exercised.
+      try {
+        symlinkSync(outside, join(root, 'link.py'), 'file');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+        throw error;
+      }
+      await assert.rejects(() => port.writeFile('link.py', 'changed\n', 1024), /WORKSPACE_ESCAPE/);
+      assert.equal(readFileSync(outside, 'utf8'), 'old\n', 'the link target outside the workspace is never written');
+    } finally {
+      rmSync(join(outside, '..'), { recursive: true, force: true });
+    }
+  }),
+);
+
+test(
+  'F-211-01: a nested missing parent is created under the root, one contained level at a time',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    await port.writeFile('pkg/nested/new.py', 'value = 1\n', 1024);
+    assert.equal(readFileSync(join(root, 'pkg/nested/new.py'), 'utf8'), 'value = 1\n');
+    assert.equal(existsSync(join(root, 'pkg/nested')), true);
+  }),
+);
+
+test(
+  'F-211-02: removeFile undoes a created file and refuses a directory target',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    await port.writeFile('undo/created.py', 'x\n', 1024);
+    await port.removeFile('undo/created.py');
+    assert.equal(existsSync(join(root, 'undo/created.py')), false);
+    await assert.rejects(() => port.removeFile('src'), /WORKSPACE_ESCAPE/);
+  }),
+);
+
+test(
+  'CR-4653752228: writeFile preserves existing file mode on replace and keeps 0o600 for new files',
+  withWorkspace(async root => {
+    const port = new WorkspaceFilesystemPort({ root });
+    await port.writeFile('new.py', 'b = 2\n', 1024);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(root, 'new.py')).mode & 0o777, 0o600);
+    }
+
+    if (process.platform !== 'win32') {
+      chmodSync(join(root, 'src', 'a.py'), 0o755);
+    }
+    const expectedMode = statSync(join(root, 'src', 'a.py')).mode;
+    await port.writeFile('src/a.py', 'x = 2\n', 1024);
+    const updatedMode = statSync(join(root, 'src', 'a.py')).mode;
+    assert.equal(updatedMode, expectedMode, 'mode must be copied from existing file');
+    if (process.platform !== 'win32') {
+      assert.equal(updatedMode & 0o777, 0o755, 'execute bits must be preserved on POSIX');
+    }
+  }),
+);
+
+test(
+  'CR-4653752234: writeFile cleans up temporary file on failure and propagates original error',
+  withWorkspace(async root => {
+    class FailingCommitPort extends WorkspaceFilesystemPort {
+      protected override async beforeCommit(temporary: string): Promise<void> {
+        assert.equal(existsSync(temporary), true);
+        throw new Error('SIMULATED_WRITE_FAILURE');
+      }
+    }
+    const port = new FailingCommitPort({ root });
+    await assert.rejects(() => port.writeFile('src/a.py', 'updated', 1024), /SIMULATED_WRITE_FAILURE/);
+    const files = readdirSync(join(root, 'src'));
+    assert.equal(
+      files.some(f => f.includes('.tmp')),
+      false,
+      'staged temp file must be cleaned up on failure',
+    );
   }),
 );

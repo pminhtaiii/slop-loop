@@ -18,17 +18,25 @@
     "build": "tsc",
     "check:dependency-install": "node scripts/ci/check-dependency-install.mjs",
     "check:staged-size": "node scripts/ci/check-staged-file-size.mjs",
+    "check:skills": "node scripts/ci/skill-trees.mjs check",
+    "sync:skills": "node scripts/ci/skill-trees.mjs sync",
     "validate:runtime": "node scripts/ci/check-runtime.mjs",
     "test:contributors": "node scripts/ci/run-contributor-tests.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:runtime": "node scripts/ci/run-runtime-tests.mjs"
+    "test:runtime": "node scripts/ci/run-runtime-tests.mjs",
+    "ui": "node --experimental-strip-types src/cli/workspace-ui.ts --standalone --port 4173"
   },
   "dependencies": {
+    "@huggingface/transformers": "3.8.1",
     "@langchain/core": "1.2.17",
-    "@langchain/langgraph": "1.5.0"
+    "@langchain/langgraph": "1.5.0",
+    "@repomix/tree-sitter-wasms": "0.1.17",
+    "onnxruntime-node": "1.21.0",
+    "sqlite-vec": "0.1.9",
+    "web-tree-sitter": "0.25.10"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

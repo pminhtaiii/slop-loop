@@ -75,6 +75,7 @@ import { FakeRepositoryPort } from '../support/uc03/fake-repository.ts';
 import { ControlledRepositoryTools, type TrustedFilesystemPort } from '../../../src/foundation/repository-tools.ts';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace.ts';
 import { ScriptedApprovalPort } from '../support/uc03/scripted-approval.ts';
+import { isSafeStorageId } from '../../../src/persistence/store.ts';
 
 function asLegacyV01RepositoryPort(repositoryPort: FakeRepositoryPort): FakeRepositoryPort {
   Object.defineProperty(repositoryPort, 'executionGuardApiVersion', { value: undefined });
@@ -298,7 +299,7 @@ function forwardPublicStatePort(statePort: StatePort | StatePortV02): StatePort 
       beginAttempt: (claimId, executor) => v02Port.beginAttempt(claimId, executor),
       recordOutcome: receipt => v02Port.recordOutcome(receipt),
       reconcileObservedOutcome: receipt => v02Port.reconcileObservedOutcome(receipt),
-      reconcileUncertain: receipt => v02Port.reconcileUncertain(receipt),
+      reconcileUncertain: v02Port.reconcileUncertain.bind(v02Port),
       closeUnattemptedClaim: receipt => v02Port.closeUnattemptedClaim(receipt),
       checkpoint: state => v02Port.checkpoint(state),
       recover: taskId => v02Port.recover(taskId),
@@ -327,7 +328,7 @@ function forwardPublicStatePort(statePort: StatePort | StatePortV02): StatePort 
     reserve: (scope, kind, amount, actionId) => statePort.reserve(scope, kind, amount, actionId),
     reserveMany: (reservations, requestId, transactionRef) => statePort.reserveMany(reservations, requestId, transactionRef),
     settle: (actionId, usage) => statePort.settle(actionId, usage),
-    reconcileUncertain: (requestId, reconciliation) => statePort.reconcileUncertain(requestId, reconciliation),
+    reconcileUncertain: statePort.reconcileUncertain.bind(statePort),
     checkpoint: state => statePort.checkpoint(state),
     recover: taskId => statePort.recover(taskId),
   };
@@ -1759,6 +1760,8 @@ test('replan: plan rejection transitions state to AwaitFeedback and pauses witho
 
   assert.equal(res.outcome, 'AWAIT_FEEDBACK');
   assert.equal(res.state.node, 'AwaitFeedback');
+  assert.equal(res.state.activeDecisionId, state.plan?.decisionRef, 'Rejection retains the exact decision as a binding pointer');
+  assert.equal(res.state.plan?.decisionRef, state.plan?.decisionRef);
   assert.ok(res.reasons.some(r => r.includes('rejected') || r.includes('direction')));
 });
 
@@ -1892,7 +1895,7 @@ test('replan: rejection in AwaitFeedback requires explicit direction; feedback t
   );
   assert.equal(rejectionRes.outcome, 'AWAIT_FEEDBACK');
   assert.equal(rejectionRes.state.node, 'AwaitFeedback');
-  assert.equal(rejectionRes.state.activeDecisionId, undefined, 'Rejection must invalidate activeDecisionId');
+  assert.equal(rejectionRes.state.activeDecisionId, rejectionRes.state.plan?.decisionRef, 'The rejected decision remains a binding pointer, not approval');
 });
 
 test('replan: three sequential revisions persist through a public StatePort wrapper and the fourth stops', async () => {
@@ -2022,7 +2025,7 @@ test('replan: explicit bound revise direction prepares a new plan but never appr
   const { state: initial, task, plan } = createRepairStateFixture({ node: 'AwaitFeedback' });
   const rejectedDecisionId = plan.decisionRef;
   assert.ok(rejectedDecisionId);
-  const state: TaskState = { ...initial, stateVersion: initial.stateVersion + 1, activeDecisionId: undefined };
+  const state: TaskState = { ...initial, stateVersion: initial.stateVersion + 1, activeDecisionId: rejectedDecisionId };
   const proposalId = 'directed-replan';
   const trustedTransitionContext = createReplanTransitionContext(state, proposalId);
   const statePort = new MemoryStatePort({
@@ -2064,7 +2067,7 @@ test('replan: stale trusted direction cannot resume a newer paused plan', async 
   const { state: initial, task, plan } = createRepairStateFixture({ node: 'AwaitFeedback' });
   const rejectedDecisionId = plan.decisionRef;
   assert.ok(rejectedDecisionId);
-  const state: TaskState = { ...initial, stateVersion: initial.stateVersion + 1, activeDecisionId: undefined };
+  const state: TaskState = { ...initial, stateVersion: initial.stateVersion + 1, activeDecisionId: rejectedDecisionId };
   const proposalId = 'stale-directed-replan';
   const trustedTransitionContext = createReplanTransitionContext(state, proposalId);
   const memoryState = new MemoryStatePort({
@@ -2115,7 +2118,7 @@ test('replan: stale trusted direction cannot resume a newer paused plan', async 
 
 test('replan: malformed trusted direction cannot authorize a paused-plan transition', async () => {
   const { state: initial, task, plan } = createRepairStateFixture({ node: 'AwaitFeedback' });
-  const state: TaskState = { ...initial, activeDecisionId: undefined };
+  const state: TaskState = { ...initial, activeDecisionId: plan.decisionRef };
   const proposalId = 'malformed-direction-proposal';
   const trustedTransitionContext = createReplanTransitionContext(state, proposalId);
   const memoryState = new MemoryStatePort({
@@ -2662,17 +2665,8 @@ test('v0.2 repair admission: single-owner repair reservation and attempt account
   const patchContent = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,1 +1,3 @@\n+if b == 0: raise CalculationError("Cannot divide by zero")\n def divide(a, b): return a / b\n';
   const proposal = createRepairProposal(failureEvidence, patchContent, ['src/calculator.py']);
 
-  const actionId = `act-repair-${computeCanonicalSha256({
-    taskId: state.taskId,
-    runId: state.runId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    baselineRef: state.plan ? state.plan.baselineRef : '',
-    checkSetDigest: state.plan ? state.plan.checkSetDigest : '',
-    diffDigest: authorization.trustedRepairContext.diffDigest,
-    evidenceRefs: [failureEvidence.evidenceId],
-    actionRefs: [failureEvidence.actionId],
-    diagnosticRefs: failureEvidence.diagnosticRefs,
-  })}`;
+  const actionId = createRepairActionId(state, [failureEvidence]);
+  assert.ok(actionId);
 
   const patchAction: ApplyPatchAction = {
     actionId,
@@ -2902,17 +2896,8 @@ test('v0.2 repair admission: exact admitted patch identity and confirmed revisio
   const patchContent = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,1 +1,3 @@\n+if b == 0: raise CalculationError("Cannot divide by zero")\n def divide(a, b): return a / b\n';
   const proposal = createRepairProposal(failureEvidence, patchContent, ['src/calculator.py']);
 
-  const actionId = `act-repair-${computeCanonicalSha256({
-    taskId: state.taskId,
-    runId: state.runId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    baselineRef: state.plan ? state.plan.baselineRef : '',
-    checkSetDigest: state.plan ? state.plan.checkSetDigest : '',
-    diffDigest: authorization.trustedRepairContext.diffDigest,
-    evidenceRefs: [failureEvidence.evidenceId],
-    actionRefs: [failureEvidence.actionId],
-    diagnosticRefs: failureEvidence.diagnosticRefs,
-  })}`;
+  const actionId = createRepairActionId(state, [failureEvidence]);
+  assert.ok(actionId);
 
   const patchAction: ApplyPatchAction = {
     actionId,
@@ -2987,17 +2972,8 @@ test('v0.2 repair admission: guard and journal own state transition with no cons
   const patchContent = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,1 +1,3 @@\n+if b == 0: raise CalculationError("Cannot divide by zero")\n def divide(a, b): return a / b\n';
   const proposal = createRepairProposal(failureEvidence, patchContent, ['src/calculator.py']);
 
-  const actionId = `act-repair-${computeCanonicalSha256({
-    taskId: state.taskId,
-    runId: state.runId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    baselineRef: state.plan ? state.plan.baselineRef : '',
-    checkSetDigest: state.plan ? state.plan.checkSetDigest : '',
-    diffDigest: authorization.trustedRepairContext.diffDigest,
-    evidenceRefs: [failureEvidence.evidenceId],
-    actionRefs: [failureEvidence.actionId],
-    diagnosticRefs: failureEvidence.diagnosticRefs,
-  })}`;
+  const actionId = createRepairActionId(state, [failureEvidence]);
+  assert.ok(actionId);
 
   const patchAction: ApplyPatchAction = {
     actionId,
@@ -3075,17 +3051,8 @@ test('v0.2 repair admission: zero effects on open claim blocking second dispatch
   const patchContent = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,1 +1,3 @@\n+if b == 0: raise CalculationError("Cannot divide by zero")\n def divide(a, b): return a / b\n';
   const proposal = createRepairProposal(failureEvidence, patchContent, ['src/calculator.py']);
 
-  const actionId = `act-repair-${computeCanonicalSha256({
-    taskId: state.taskId,
-    runId: state.runId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    baselineRef: state.plan ? state.plan.baselineRef : '',
-    checkSetDigest: state.plan ? state.plan.checkSetDigest : '',
-    diffDigest: authorization.trustedRepairContext.diffDigest,
-    evidenceRefs: [failureEvidence.evidenceId],
-    actionRefs: [failureEvidence.actionId],
-    diagnosticRefs: failureEvidence.diagnosticRefs,
-  })}`;
+  const actionId = createRepairActionId(state, [failureEvidence]);
+  assert.ok(actionId);
 
   const patchAction: ApplyPatchAction = {
     actionId,
@@ -3195,18 +3162,10 @@ async function createRepairReceiverHarness(mode: 'failed' | 'partial' | 'observe
   const failureEvidence = createFailedPatchEvidence(task);
   const authorization = createAuthorizedRepairPorts(state, 'ALLOWED', failureEvidence);
   const proposal = createRepairProposal(failureEvidence, 'controlled repair diff', ['src/calculator.py']);
+  const actionId = createRepairActionId(state, [failureEvidence]);
+  assert.ok(actionId);
   const action: ApplyPatchAction = {
-    actionId: `act-repair-${computeCanonicalSha256({
-      taskId: state.taskId,
-      runId: state.runId,
-      repositoryRevisionDigest: state.repositoryRevisionDigest,
-      baselineRef: state.plan?.baselineRef,
-      checkSetDigest: state.plan?.checkSetDigest,
-      diffDigest: authorization.trustedRepairContext.diffDigest,
-      evidenceRefs: [failureEvidence.evidenceId],
-      actionRefs: [failureEvidence.actionId],
-      diagnosticRefs: failureEvidence.diagnosticRefs,
-    })}`,
+    actionId,
     kind: 'apply_patch',
     patchContent: proposal.diff,
     targetPaths: proposal.affectedPaths,
@@ -3456,3 +3415,13 @@ for (const stale of ['control', 'authority'] as const) {
     assert.equal(h.manager.hasActiveWriterLease(h.state.workspaceId), false);
   });
 }
+
+test('createRepairActionId emits an id a durable store accepts', () => {
+  const { state, task } = createRepairStateFixture();
+  const actionId = createRepairActionId(state, [createFailedPatchEvidence(task)]);
+  assert.ok(actionId);
+  // The durable adapter answers an unsafe id with a neutral receipt, not an error, so the assertion is the witness.
+  assert.ok(isSafeStorageId(actionId), `repair action id is not a safe storage id: ${actionId}`);
+  // Pins the prefix contract: slice(7) would silently eat hex if computeCanonicalSha256 ever changed its prefix.
+  assert.match(actionId, /^act-repair-[a-f0-9]{64}$/);
+});

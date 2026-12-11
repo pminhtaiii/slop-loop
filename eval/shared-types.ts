@@ -22,7 +22,16 @@ export type RegisteredEvaluation = Readonly<{
   provenance: 'mock' | 'real';
   cases: readonly SharedCase[];
 }>;
-export type SharedExecutionContext = Readonly<{ runId: string; attemptId: string; ucId: string; caseId: string; level: ExecutionLevel; provenance: 'mock'; isolationKey: string }>;
+export type SharedExecutionContext = Readonly<{
+  runId: string;
+  attemptId: string;
+  ucId: string;
+  caseId: string;
+  level: ExecutionLevel;
+  provenance: 'mock';
+  isolationKey: string;
+  signal?: AbortSignal | undefined;
+}>;
 export type SharedGrade = Readonly<{
   status: 'pass' | 'fail';
   classification: 'correct' | 'incorrect' | 'not-observed' | 'not-applicable';
@@ -32,6 +41,10 @@ export type SharedGrade = Readonly<{
 }>;
 export type EvaluationCallbacks = Readonly<{
   execute: (payload: Json, context: SharedExecutionContext) => Promise<unknown>;
+  grade: (caseId: string, observation: unknown) => Promise<unknown>;
+}>;
+export type EvaluationCallbacksV2 = Readonly<{
+  execute: (payload: Json, context: SharedExecutionContextV2) => Promise<unknown>;
   grade: (caseId: string, observation: unknown) => Promise<unknown>;
 }>;
 /** In-process capability issued only for an admitted profile and a recomputed binding; never caller-declared. */
@@ -94,6 +107,58 @@ export type SharedCaseResult = Readonly<{
 }>;
 export type SharedEvaluationReport = Readonly<{
   contractVersion: typeof SHARED_EVALUATION_VERSION;
+  scope: 'uc' | 'project';
+  mode: 'mock' | 'real';
+  results: readonly SharedCaseResult[];
+  acceptance: 'pass' | 'fail' | 'incomplete';
+  exitCode: 0 | 1;
+  groups: readonly Readonly<{
+    ucId: string;
+    level: ExecutionLevel;
+    hardGate: 'pass' | 'fail' | 'incomplete';
+    quality: Readonly<{ correct: number; total: number; accuracy: number | null; verdict: 'pass' | 'fail' | 'not-applicable' }>;
+    completeness: 'complete' | 'incomplete';
+    acceptance: 'pass' | 'fail' | 'incomplete';
+  }>[];
+}>;
+
+export const SHARED_EVALUATION_V2_VERSION = 'shared-evaluation-v2' as const;
+
+export type SharedExecutionContextV2 = Readonly<{
+  runId: string;
+  attemptId: string;
+  ucId: string;
+  caseId: string;
+  level: ExecutionLevel;
+  provenance: 'mock' | 'real';
+  isolationKey: string;
+  signal?: AbortSignal | undefined;
+  admission?: RealExecutionAdmission | undefined;
+}>;
+
+export type SharedSelectionV2 = SharedSelection &
+  Readonly<{
+    profileDigest?: string | undefined;
+    pricingDigest?: string | undefined;
+    adapterVersions?: readonly string[] | undefined;
+    requestedModel?: string | undefined;
+    realAdmission?: RealExecutionAdmission | undefined;
+  }>;
+
+export type SharedEvaluationOptionsV2 = Readonly<{
+  contractVersion: typeof SHARED_EVALUATION_V2_VERSION;
+  scope: 'uc' | 'project';
+  mode: 'mock' | 'real';
+  runId: string;
+  attemptId: string;
+  codeRevision: string;
+  perCaseTimeoutMs: number;
+  registrations: readonly RegisteredEvaluation[];
+  selections: readonly SharedSelectionV2[];
+}>;
+
+export type SharedEvaluationReportV2 = Readonly<{
+  contractVersion: typeof SHARED_EVALUATION_V2_VERSION;
   scope: 'uc' | 'project';
   mode: 'mock' | 'real';
   results: readonly SharedCaseResult[];

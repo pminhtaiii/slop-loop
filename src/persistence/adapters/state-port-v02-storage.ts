@@ -3,41 +3,65 @@
  * reads/writes, the per-task lock, and the per-record accessors.
  */
 import { readdir, readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fenceProofV02, journalClaimV02 } from '../../approvals/control-v02.ts';
+import { authorityRefV02, fenceProofV02, isDigestV02, journalClaimV02 } from '../../approvals/control-v02.ts';
+import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { validateAdmissionV02, validateAttemptReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type { AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02, TaskState } from '../../contracts/foundation/uc03.ts';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../store.ts';
+import { withStrictTaskLock } from './state-port-v02-task-lock.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES } from './state-port-v02-types.ts';
 import { isRepairPatch } from './state-port-v02-admission.ts';
 
-const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
-const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'settled', 'uncertain', 'observed-unsettled'];
+const CLAIM_STATUSES: readonly StoredClaimV02['status'][] = ['claimed', 'attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled', 'closed'];
+const ATTEMPT_STATUSES: readonly StoredAttemptV02['status'][] = ['attempting', 'dispatched', 'settled', 'uncertain', 'observed-unsettled'];
+
+/** A present record the canonical validators reject. Kept distinct from an I/O failure so a reader can treat it as absence where the contract says so. */
+export class CorruptRecordError extends Error {}
 
 function corrupt(kind: string, messages: readonly string[]): never {
-  throw new Error(`Corrupted UC-03 ${kind}: ${messages.join(', ')}`);
+  throw new CorruptRecordError(`Corrupted UC-03 ${kind}: ${messages.join(', ')}`);
+}
+
+/** True whenever persisted records prove dispatch launch confirmation occurred (private fact or active `'dispatched'` status). */
+export function isConfirmedDispatch(claim: StoredClaimV02, attempt?: StoredAttemptV02 | null): boolean {
+  return claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt?.dispatchConfirmed === true || attempt?.status === 'dispatched';
+}
+
+/** True whenever persisted records prove launch was confirmed or possibly attempted; throws CorruptRecordError if launch evidence is malformed. */
+export function hasLaunchProof(claim: StoredClaimV02, attempt?: StoredAttemptV02 | null, outcome?: AttemptOutcomeReceiptV02 | null): boolean {
+  const verdict = attempt && outcome ? inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, outcome) : 'absent';
+  if (verdict === 'malformed') corrupt('outcome record', ['malformed possible-launch evidence']);
+  const possible = claim.possibleLaunch === true || attempt?.possibleLaunch === true;
+  if (possible && outcome && verdict !== 'present-valid') corrupt('outcome record', ['missing or mismatched possible-launch evidence']);
+  return isConfirmedDispatch(claim, attempt) || possible || verdict === 'present-valid';
 }
 
 /** A present control head is authoritative: a bad shape must fail closed, not silently widen authority. */
-function validateControlRecord(value: unknown): ControlRecordV02 {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Corrupted UC-03 control record: expected an object');
+export function validateControlRecord(value: unknown): ControlRecordV02 {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new CorruptRecordError('Corrupted UC-03 control record: expected an object');
   const record = value as Record<string, unknown>;
-  if (!CONTROL_MODES.includes(record['mode'] as TaskControlModeV02)) throw new Error('Corrupted UC-03 control record: invalid mode');
+  if (!CONTROL_MODES.includes(record['mode'] as TaskControlModeV02)) throw new CorruptRecordError('Corrupted UC-03 control record: invalid mode');
   if (!Number.isSafeInteger(record['controlVersion']) || !Number.isSafeInteger(record['epoch'])) {
-    throw new Error('Corrupted UC-03 control record: controlVersion and epoch must be safe integers');
+    throw new CorruptRecordError('Corrupted UC-03 control record: controlVersion and epoch must be safe integers');
   }
-  if (record['holdRef'] !== null && typeof record['holdRef'] !== 'string') throw new Error('Corrupted UC-03 control record: holdRef must be a string or null');
-  if (record['mode'] === 'runnable' && record['holdRef'] !== null) throw new Error('Corrupted UC-03 control record: runnable mode cannot retain a hold');
-  if (record['activeClaimId'] !== null && !isSafeStorageId(record['activeClaimId'])) throw new Error('Corrupted UC-03 control record: activeClaimId must be a safe id or null');
+  if (record['holdRef'] !== null && typeof record['holdRef'] !== 'string') throw new CorruptRecordError('Corrupted UC-03 control record: holdRef must be a string or null');
+  if (record['mode'] === 'runnable' && record['holdRef'] !== null) throw new CorruptRecordError('Corrupted UC-03 control record: runnable mode cannot retain a hold');
+  if (record['activeClaimId'] !== null && !isSafeStorageId(record['activeClaimId'])) throw new CorruptRecordError('Corrupted UC-03 control record: activeClaimId must be a safe id or null');
+  if (record['holdEventDigest'] !== null && !isDigestV02(record['holdEventDigest'])) throw new CorruptRecordError('Corrupted UC-03 control record: holdEventDigest must be a digest or null');
+  if (record['activeAuthorityRef'] !== null && !authorityRefV02(record['activeAuthorityRef'])) throw new CorruptRecordError('Corrupted UC-03 control record: invalid activeAuthorityRef');
   return value as ControlRecordV02;
 }
 
 export class StatePortStore {
   readonly store: DurableStore;
+  readonly taskId?: string | undefined;
 
-  constructor(store: DurableStore) {
+  constructor(store: DurableStore, taskId?: string) {
     this.store = store;
+    this.taskId = taskId;
   }
 
   taskDir(taskId: string): string {
@@ -68,14 +92,35 @@ export class StatePortStore {
     await atomicWrite(path, JSON.stringify(value, null, 2));
   }
 
+  /** Forwards to the strict adapter-owned task lock; see `withStrictTaskLock` for its contract. */
   locked<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
-    return this.store.withLock(`uc03v02-${taskId}`, operation);
+    return withStrictTaskLock(this.store, taskId, operation);
   }
 
   async readControl(taskId: string, fallback: ControlRecordV02): Promise<ControlRecordV02> {
     // Only a missing file seeds the fallback; a present control head must validate or fail closed.
     const data = await this.readText(this.statePath(taskId, 'control.json'));
     return data === null ? fallback : validateControlRecord(JSON.parse(data) as unknown);
+  }
+
+  /**
+   * The current control head alone, for a synchronous pre-transport authority check. Reads one file and
+   * no historical records, so an unrelated corrupt outcome cannot refuse a dispatch. Anything missing,
+   * unreadable or malformed is `null`: the caller fails closed, never widening authority.
+   */
+  readControlHead(taskId: string): ControlRecordV02 | null {
+    if (!isSafeStorageId(taskId)) return null;
+    let data: string;
+    try {
+      data = readFileSync(this.statePath(taskId, 'control.json'), 'utf8');
+    } catch {
+      return null;
+    }
+    try {
+      return validateControlRecord(JSON.parse(data) as unknown);
+    } catch {
+      return null;
+    }
   }
 
   async readTask(taskId: string): Promise<TaskState | null> {
@@ -109,7 +154,33 @@ export class StatePortStore {
         admission.errors.map(error => error.message),
       );
     if (!CLAIM_STATUSES.includes(claim.status)) corrupt('claim record', ['invalid claim status']);
+    if (Object.prototype.hasOwnProperty.call(claim, 'patchClaimIncarnation')) {
+      const incarnation = (claim as unknown as Record<string, unknown>)['patchClaimIncarnation'];
+      if (typeof incarnation !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(incarnation)) {
+        corrupt('claim record', ['invalid patchClaimIncarnation']);
+      }
+    }
     if (claim.attemptId !== undefined && !isSafeStorageId(claim.attemptId)) corrupt('claim record', ['invalid attemptId']);
+    if (Object.prototype.hasOwnProperty.call(claim, 'dispatchConfirmed')) {
+      const marker = (claim as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || claim.status === 'claimed' || claim.status === 'attempting' || claim.status === 'closed' || claim.attemptId === undefined) {
+        corrupt('claim record', ['invalid dispatchConfirmed marker']);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(claim, 'possibleLaunch')) {
+      const marker = (claim as unknown as Record<string, unknown>)['possibleLaunch'];
+      if (
+        marker !== true ||
+        claim.context.subjectKind !== 'provider-request' ||
+        claim.status === 'claimed' ||
+        claim.status === 'attempting' ||
+        claim.status === 'dispatched' ||
+        claim.status === 'closed' ||
+        claim.attemptId === undefined
+      ) {
+        corrupt('claim record', ['invalid possibleLaunch marker']);
+      }
+    }
     if (claim.settlementResult !== undefined && (claim.settlementResult.outcome !== 'settled' || !isSafeStorageId(claim.settlementResult.receiptId))) {
       corrupt('claim record', ['invalid settlement result']);
     }
@@ -140,6 +211,18 @@ export class StatePortStore {
         validated.errors.map(error => error.message),
       );
     if (attempt.claimId !== receipt.claimId || !ATTEMPT_STATUSES.includes(attempt.status)) corrupt('attempt record', ['claim or status mismatch']);
+    if (Object.prototype.hasOwnProperty.call(attempt, 'dispatchConfirmed')) {
+      const marker = (attempt as unknown as Record<string, unknown>)['dispatchConfirmed'];
+      if (marker !== true || attempt.status === 'attempting') {
+        corrupt('attempt record', ['invalid dispatchConfirmed marker']);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(attempt, 'possibleLaunch')) {
+      const marker = (attempt as unknown as Record<string, unknown>)['possibleLaunch'];
+      if (marker !== true || claim.context.subjectKind !== 'provider-request' || attempt.status === 'attempting' || attempt.status === 'dispatched') {
+        corrupt('attempt record', ['invalid possibleLaunch marker']);
+      }
+    }
     if (attempt.outcomeReceiptId !== undefined && !isSafeStorageId(attempt.outcomeReceiptId)) corrupt('attempt record', ['invalid outcomeReceiptId']);
     return attempt;
   }
@@ -180,9 +263,25 @@ export class StatePortStore {
     await this.writeJson(this.statePath(taskId, 'task.json'), task);
   }
 
-  /** Resolves the owning task of a claim without a taskId argument (begin/record/reconcile). */
+  /**
+   * Resolves the owning task of a claim without a taskId argument (begin/record/reconcile).
+   *
+   * When bound to a taskId:
+   * - Reads only the bound task; refuses missing/invalid bound task without global fallback.
+   *
+   * When unbound:
+   * - Scans all tasks in the store; if exactly one task owns the claim, returns it (legacy unambiguous support).
+   * - If multiple tasks own the claim, fails closed (returns null) rather than selecting an arbitrary first directory.
+   */
   async findClaimTask(claimId: string): Promise<{ readonly taskId: string; readonly claim: StoredClaimV02 } | null> {
     if (!isSafeStorageId(claimId)) return null;
+
+    if (this.taskId !== undefined) {
+      if (!isSafeStorageId(this.taskId)) return null;
+      const claim = await this.readClaim(this.taskId, claimId);
+      return claim ? { taskId: this.taskId, claim } : null;
+    }
+
     let taskIds: string[];
     try {
       taskIds = await readdir(this.store.claimDir);
@@ -190,11 +289,15 @@ export class StatePortStore {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
+    let match: { readonly taskId: string; readonly claim: StoredClaimV02 } | null = null;
     for (const taskId of taskIds) {
       if (!isSafeStorageId(taskId)) continue;
       const claim = await this.readClaim(taskId, claimId);
-      if (claim) return { taskId, claim };
+      if (claim) {
+        if (match !== null) return null;
+        match = { taskId, claim };
+      }
     }
-    return null;
+    return match;
   }
 }

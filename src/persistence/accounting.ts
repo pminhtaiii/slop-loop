@@ -30,9 +30,25 @@ export class BudgetTracker {
   private owners = new Map<string, string>();
   private consumedByTask = new Map<string, Map<string, number>>();
   private restoredTasks = new Set<string>();
+  private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(ledgers: readonly BudgetLedger[]) {
     this.replaceLedgers(ledgers);
+  }
+
+  /** Serializes adapter mutations sharing this tracker, including persistence rollback. */
+  async withMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.mutationTail;
+    let release!: () => void;
+    this.mutationTail = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
   }
 
   replaceLedgers(ledgers: readonly BudgetLedger[]): void {
@@ -68,7 +84,27 @@ export class BudgetTracker {
 
   /** Merge one task's journal into the aggregate without losing other owners. */
   restoreTask(taskId: string, journal?: readonly BudgetLedger[]): void {
-    if (this.restoredTasks.has(taskId)) return;
+    if (journal) {
+      const keys = new Set(journal.map(l => `${l.scope}:${l.kind}`));
+      for (const key of this.ledgers.keys()) if (!keys.has(key)) throw new Error(`Persisted task journal is missing ledger ${key}`);
+    }
+    if (this.restoredTasks.has(taskId)) {
+      if (!journal) return;
+      const oldConsumed = this.consumedByTask.get(taskId);
+      for (const incoming of journal) {
+        const key = `${incoming.scope}:${incoming.kind}`;
+        const current = this.ledgers.get(key);
+        this.ledgers.set(key, {
+          ...structuredClone(incoming),
+          consumed: (current?.consumed ?? 0) - (oldConsumed?.get(key) ?? 0) + incoming.consumed,
+          reservations: [...(current?.reservations.filter(r => this.owners.get(r.keyedId) !== taskId) ?? []), ...structuredClone(incoming.reservations)],
+        });
+      }
+      for (const [request, owner] of this.owners) if (owner === taskId) this.owners.delete(request);
+      this.consumedByTask.set(taskId, new Map(journal.map(l => [`${l.scope}:${l.kind}`, l.consumed])));
+      for (const ledger of journal) for (const reservation of ledger.reservations) this.owners.set(reservation.keyedId, taskId);
+      return;
+    }
     const first = this.restoredTasks.size === 0;
     if (first && journal) {
       // The initial tracker may itself be a stale or already restored task snapshot.

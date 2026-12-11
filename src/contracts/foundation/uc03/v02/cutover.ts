@@ -74,7 +74,7 @@ function hasOpenClaim(options: VersionedAdmissionSelectionOptions): boolean {
     if (Array.isArray(s.outstandingClaimRefs) && s.outstandingClaimRefs.length > 0) return true;
     if (Array.isArray(s.openClaims) && s.openClaims.length > 0) return true;
     const status = s.status;
-    if (status === 'claimed' || status === 'attempting' || status === 'uncertain' || status === 'observed-unsettled') {
+    if (status === 'claimed' || status === 'attempting' || status === 'dispatched' || status === 'uncertain' || status === 'observed-unsettled') {
       return true;
     }
   }
@@ -93,7 +93,10 @@ function hasOpenClaim(options: VersionedAdmissionSelectionOptions): boolean {
         if (snap.activeClaimId != null) return true;
         if (snap.holdRef != null) return true;
         if (snap.mode && snap.mode !== 'runnable') return true;
-        if (Array.isArray(snap.claims) && snap.claims.some(c => c.status === 'claimed' || c.status === 'attempting' || c.status === 'uncertain' || c.status === 'observed-unsettled')) {
+        if (
+          Array.isArray(snap.claims) &&
+          snap.claims.some(c => c.status === 'claimed' || c.status === 'attempting' || c.status === 'dispatched' || c.status === 'uncertain' || c.status === 'observed-unsettled')
+        ) {
           return true;
         }
       }

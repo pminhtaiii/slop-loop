@@ -85,16 +85,12 @@ function bindProposal(task: BugTask, state: TaskState, evidence: readonly Source
   return proposal.targetPaths.every(path => plan.scopedChanges.includes(path)) ? null : 'PATCH_OUTSIDE_PLAN_SCOPE';
 }
 
-/** Replan/repair accounting shared by both turns; a safe refusal code or null. */
+/** Replan proposal accounting shared by both turns; a safe refusal code or null. */
 function accountProposal(counters: { replans: number; repairs: number }, budget: CoderBudget, state: TaskState, proposal: CoderProposal): string | null {
   if (proposal.kind === 'propose-plan' && state.plan !== undefined) {
     const used = Math.max(counters.replans, state.replanCount);
     if (used >= budget.maxReplans) return 'REPLAN_BUDGET_EXHAUSTED';
     counters.replans = used + 1;
-  }
-  if (proposal.kind === 'propose-patch' && state.node === 'Repair') {
-    if (counters.repairs >= budget.maxRepairs) return 'REPAIR_BUDGET_EXHAUSTED';
-    counters.repairs += 1;
   }
   return null;
 }
@@ -127,11 +123,14 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       const replanTurn = state.node === 'AwaitFeedback' && request.purpose === 'propose-replan';
       if (WAITING_NODES.has(state.node) && !replanTurn) return { outcome: 'waiting', reason: `HUMAN_WAIT:${state.node}`, counters: snapshot() };
       if (TERMINAL_NODES.has(state.node)) return invalid(`TERMINAL_NODE:${state.node}`);
+      if (state.node === 'Repair' && counters.repairs >= budget.maxRepairs) return invalid('REPAIR_BUDGET_EXHAUSTED');
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const started = now();
       let result: ModelPortResult;
+      // Inspection and failed proposals are repair attempts too; charge before dispatch.
+      if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
         result = await options.propose(state, evidence, request);
@@ -228,9 +227,10 @@ export function coderAdmissionRefusal(admission: UC03CoderAdmission | undefined,
   return null;
 }
 
-/** The exact action the owner must have admitted for this check, matching every other v0.2 consumer. */
-export function checkAction(check: CheckDefinition): RepositoryAdmissionContextV02['action'] {
-  return { actionId: check.checkId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? 'tests', purpose: check.purpose };
+/** Stable per admitted coder turn; hashing keeps owner claim and reservation identifiers storage-safe. */
+export function checkAction(check: CheckDefinition, request: Pick<ProviderRequest, 'taskId' | 'runId' | 'providerRequestId'>): RepositoryAdmissionContextV02['action'] {
+  const actionId = `coder-check-${computeCanonicalSha256({ taskId: request.taskId, runId: request.runId, providerRequestId: request.providerRequestId, checkId: check.checkId }).slice(7)}`;
+  return { actionId, kind: 'run_command', executable: check.executable, argv: [...check.argv], workingDirectory: check.workingDirectory ?? 'tests', purpose: check.purpose };
 }
 
 export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV02 {
@@ -257,14 +257,18 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       const replanTurn = state.node === 'AwaitFeedback' && input.purpose === 'propose-replan';
       if (WAITING_NODES.has(state.node) && !replanTurn) return { outcome: 'waiting', reason: `HUMAN_WAIT:${state.node}`, counters: snapshot() };
       if (TERMINAL_NODES.has(state.node)) return invalid(`TERMINAL_NODE:${state.node}`);
+      if (replanTurn && Math.max(counters.replans, state.replanCount) >= budget.maxReplans) return invalid('REPLAN_BUDGET_EXHAUSTED');
       const admissionRefusal = coderAdmissionRefusal(input.admission, input);
       if (admissionRefusal !== null) return invalid(admissionRefusal);
+      if (state.node === 'Repair' && counters.repairs >= budget.maxRepairs) return invalid('REPAIR_BUDGET_EXHAUSTED');
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const { admission } = input;
       const started = now();
       let result: Awaited<ReturnType<ModelPortV02['propose']>>;
+      // Inspection and failed proposals are repair attempts too; charge before dispatch.
+      if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
         // The model boundary alone claims, begins the attempt and records the outcome.
@@ -341,7 +345,7 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
   if (check === undefined) return { ok: false, reason: 'CHECK_NOT_CONFIGURED' };
   // No owner admission for this exact action means no dispatch at all: the repository is not touched.
-  const context = await options.admissionContextForCheck?.({ check, action: checkAction(check), currentState: input.state });
+  const context = await options.admissionContextForCheck?.({ check, action: checkAction(check, input.admission.request), currentState: input.state });
   if (context === undefined) return { ok: false, reason: 'CHECK_ADMISSION_REQUIRED' };
   const raw = await repository.runTests(check, context);
   // Repository adapters may return richer records; only the canonical check-result fields may leave.

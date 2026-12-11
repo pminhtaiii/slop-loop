@@ -219,6 +219,8 @@ export function createPendingApprovalRoute(
   decisionRef: string = ROUTE_PLAN_DETAILS.decisionRef,
   extraTransitionContexts: Readonly<Record<number, NonNullable<StateTransitionOptions['trusted']>>> = {},
   reproductionCheckId = 'check-pytest-reproduction',
+  hostTestFileContent?: string,
+  transitionContextFor?: (next: Readonly<TaskState>) => NonNullable<StateTransitionOptions['trusted']> | undefined,
 ): {
   readonly task: BugTask;
   readonly ports: UC03GraphPorts;
@@ -251,6 +253,7 @@ export function createPendingApprovalRoute(
   const autoApprovingPort = approvalPort;
   const statePort = new MemoryStatePortV02({
     transitionContexts: { ...transitionContexts, ...extraTransitionContexts },
+    transitionContextFor,
     initialAuthorityRef: authorityRef,
     verificationApprovalVerifier: autoApprovingPort,
   });
@@ -309,7 +312,7 @@ export function createPendingApprovalRoute(
       return context;
     },
   };
-  const hostAuthority = createMockHostAuthority();
+  const hostAuthority = createMockHostAuthority(hostTestFileContent);
   const ports: UC03GraphPorts = {
     statePort: statePort.getUnderlying(),
     approvalPort: autoApprovingPort,

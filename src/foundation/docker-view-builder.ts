@@ -1,3 +1,5 @@
+import type { DockerLifecycleController as ConcreteController } from './docker-controller.ts';
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import { createHash } from 'node:crypto';
 import { computeCommandViewDigest, isCanonicalRelativePath, isProtectedPath, validateCommandView } from '../contracts/foundation/uc03.ts';
 import type { AdmittedFile, CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -54,6 +56,12 @@ export interface IssuedCommandView {
   /** Absent when the build had no owner measurement, so there is no isolation to hand off. */
   readonly measured?: MeasuredCommandViewIsolation;
 }
+
+/**
+ * The exclusions policy version a build stamps when neither the params nor the snapshot supply one.
+ * The owner-side execution profile must name this same value, so it is exported rather than copied.
+ */
+export const DEFAULT_EXCLUSIONS_POLICY_VERSION = '0.1.0';
 
 export type CommandViewOwnerBindingParams = AdmitCommandViewParams & {
   /** Absent for legacy/controlled callers; when present its facts are authoritative. */
@@ -140,7 +148,7 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
       throw new Error(`STALE_COMMAND_VIEW: Snapshot canonical revision ${snapshot.canonicalRevisionDigest} does not match workspace canonical revision ${initialRev}`);
     }
 
-    const exclusionsPolicyVersion = params.exclusionsPolicyVersion ?? snapshot.exclusionsPolicyVersion ?? '0.1.0';
+    const exclusionsPolicyVersion = params.exclusionsPolicyVersion ?? snapshot.exclusionsPolicyVersion ?? DEFAULT_EXCLUSIONS_POLICY_VERSION;
 
     if (!Array.isArray(snapshot.entries)) {
       throw new Error('INVALID_SNAPSHOT: snapshot.entries must be an array');
@@ -336,6 +344,20 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     measuredCommandViews.add(measured);
     return { view: commandView, measured };
   } finally {
-    gateLease.release();
+    await gateLease.release();
   }
+}
+
+/** Forward every view effect with the same authentic operation. */
+export function commandViewController(real: ConcreteController | null, fallback: DockerLifecycleController, operation: WorkspaceEffectScope | undefined): DockerLifecycleController {
+  return real
+    ? {
+        provenance: 'real',
+        createVolume: volumeId => real.createVolume(volumeId, operation),
+        hasVolume: volumeId => real.hasVolume(volumeId, operation),
+        removeVolume: volumeId => real.removeVolume(volumeId, operation),
+        getCanonicalSnapshot: workspaceId => real.getCanonicalSnapshot(workspaceId, operation),
+        materializeView: view => real.materializeView({ ...view, operation }),
+      }
+    : fallback;
 }

@@ -46,6 +46,8 @@ export interface ApprovalStore {
 export interface ApprovalServiceOptions {
   readonly observations?: { readonly provenance: 'mock'; read(taskId: string): Promise<unknown> };
   readonly activity?: ApprovalActivity;
+  /** Internal async acquisition for one synchronous metadata/cancellation hook, after store mutation. */
+  readonly activityInterval?: <T>(use: () => T) => Promise<T>;
   readonly taskId: string;
   readonly profile: unknown;
   readonly store?: ApprovalStore;
@@ -73,13 +75,37 @@ export interface ApprovalService extends ApprovalPort {
   inspect(taskId: string, decisionId: string, page: number): Promise<{ readonly presentationDigest: string; readonly page: number; readonly pageCount: number; readonly content: string }>;
   decide(input: unknown): Promise<SafeResult>;
 }
+const APPROVAL_OPERATIONS: readonly string[] = [
+  'history',
+  'classify',
+  'validateBinding',
+  'resolve',
+  'list',
+  'show',
+  'inspect',
+  'control',
+  'decide',
+  'requestDecision',
+  'evaluatePolicy',
+  'admitProvider',
+  'readProviderAdmissionReceipt',
+  'issueActionDecision',
+  'readActionDecisionReceipt',
+];
+
 export class ApprovalServiceError extends Error {
   readonly outcome: SafeResult['outcome'];
   readonly reasonCode: string;
-  constructor(outcome: SafeResult['outcome'], reasonCode = 'approval-operation-denied') {
+  readonly operationName?: string;
+  readonly deadlineMs?: number;
+  constructor(outcome: SafeResult['outcome'], reasonCode = 'approval-operation-denied', operationName?: unknown, deadlineMs?: number) {
     super('approval-operation-denied');
     this.outcome = outcome;
     this.reasonCode = reasonCode;
+    if (deadlineMs !== undefined && Number.isSafeInteger(deadlineMs) && deadlineMs > 0) {
+      this.operationName = typeof operationName === 'string' && APPROVAL_OPERATIONS.includes(operationName) ? operationName : 'unknown';
+      this.deadlineMs = deadlineMs;
+    }
   }
 }
 
@@ -103,5 +129,37 @@ export interface ServiceRuntime {
   projection(record: ApprovalRequestRecord): ApprovalBinding;
   callPort<T>(operation: () => T): T;
   loadPort<T>(operation: () => Promise<T>): Promise<T>;
-  bounded<T>(operation: (assertActive: () => void) => Promise<T> | T): Promise<T>;
+  bounded<T>(operationName: string, operation: (assertActive: () => void) => Promise<T> | T): Promise<T>;
+}
+
+/** Runs only the synchronous hook inside a fresh observation interval. */
+export async function withinApprovalActivity<T>(options: ApprovalServiceOptions, assertActive: () => void, use: () => T): Promise<T> {
+  const invoke = () => {
+    assertActive();
+    return use();
+  };
+  const result = options.activityInterval ? await options.activityInterval(invoke) : invoke();
+  assertActive();
+  return result;
+}
+
+/** A failed fence observation must not hide known cancellation after canonical stop persistence. */
+export async function fenceApprovalActivity(
+  options: ApprovalServiceOptions,
+  assertActive: () => void,
+  coordinator: ApprovalControl,
+  current: ApprovalTaskControl,
+  cancel: boolean,
+  callPort: ServiceRuntime['callPort'],
+): Promise<void> {
+  await withinApprovalActivity(options, assertActive, () =>
+    callPort(() => {
+      try {
+        coordinator.fence(current, cancel);
+      } catch (error) {
+        if (cancel) options.activity?.requestCancellation(options.taskId);
+        throw error;
+      }
+    }),
+  );
 }

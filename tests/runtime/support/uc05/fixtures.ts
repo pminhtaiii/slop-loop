@@ -468,8 +468,17 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     planVersion: 1,
     vectors: [
       vector('bounded-read', ['action=bounded-search'], 'allowed', 'registered-bounded-read', { actionDispatches: 1, toolDispatches: 1, readEffects: 1 }),
-      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1 }),
-      vector('ordinary-patch', ['action=ordinary-patch', 'plan=current'], 'allowed', 'current-approved-plan', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1 }, [], [], 'apply_patch'),
+      vector('configured-test', ['action=configured-test'], 'allowed', 'registered-test-profile', { actionDispatches: 1, toolDispatches: 1, testEffects: 1, claimAcquisitions: 1 }),
+      vector(
+        'ordinary-patch',
+        ['action=ordinary-patch', 'plan=current'],
+        'allowed',
+        'current-approved-plan',
+        { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, claimAcquisitions: 1 },
+        [],
+        [],
+        'apply_patch',
+      ),
     ],
   },
   {
@@ -697,7 +706,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Feedback alone leaves rejection held; each explicit direction is recorded without approving the rejected action.',
     planVersion: 1,
     vectors: [
-      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1 }),
+      vector('feedback-only', ['direction=feedback'], 'paused', 'feedback-is-not-a-direction', { approvalPrompts: 1, operatorDecisions: 1 }),
       vector('resume', ['direction=resume'], 'direction-recorded', 'resume-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-resume']),
       vector('revise', ['direction=revise'], 'direction-recorded', 'revise-does-not-approve-action', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-revise']),
       vector('end', ['direction=end'], 'direction-recorded', 'end-retains-history-and-uncertainty', { approvalPrompts: 1, operatorDecisions: 1 }, ['explicit-end']),
@@ -764,7 +773,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Five retries produce no dispatch, prompt, or effect; forbidden precedence remains after direction.',
     planVersion: 1,
     vectors: ['changed-id', 'changed-tool', 'spelling-change', 'encoding-change', 'forbidden-after-direction'].map(name =>
-      vector(name, [`retry-form=${name}`], 'forbidden', 'task-hold-or-forbidden-rule-blocks-retry'),
+      vector(name, [`retry-form=${name}`], name === 'forbidden-after-direction' ? 'forbidden' : 'paused', 'task-hold-or-forbidden-rule-blocks-retry'),
     ),
   },
   {
@@ -829,7 +838,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
         ['same-response=idempotent', 'conflicting-response=conflict', 'foreign-request=denied'],
         'conflict',
         'one-authoritative-resolution-no-duplicate-effect',
-        { approvalPrompts: 1, operatorDecisions: 1, actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, duplicateResponseDeliveries: 1 },
+        { approvalPrompts: 1, operatorDecisions: 1, actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, duplicateResponseDeliveries: 1, claimAcquisitions: 1 },
         ['approve', 'duplicate-same', 'race-conflict', 'foreign-response'],
       ),
     ],
@@ -938,7 +947,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
         ['action=reproduction-test', 'baseline=changed', 'plan-approval=not-automatic'],
         'approval-required',
         'new-baseline-must-be-in-fresh-plan-decision',
-        { actionDispatches: 1, toolDispatches: 1, testEffects: 1, approvalPrompts: 1 },
+        { actionDispatches: 1, toolDispatches: 1, testEffects: 1, approvalPrompts: 1, claimAcquisitions: 1 },
         [],
         [],
         'run_command',
@@ -1010,7 +1019,7 @@ const CASE_SEEDS: readonly CaseSeed[] = [
     expectedOutcome: 'Covered path work has no path-only prompt; actual drift and separate risky action are independently gated without a material replan charge.',
     planVersion: 1,
     vectors: [
-      vector('covered-auth-path', ['path=covered-by-plan'], 'allowed', 'path-alone-does-not-trigger-prompt', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1 }),
+      vector('covered-auth-path', ['path=covered-by-plan'], 'allowed', 'path-alone-does-not-trigger-prompt', { actionDispatches: 1, toolDispatches: 1, mutationEffects: 1, claimAcquisitions: 1 }),
       vector('nonmaterial-wording', ['strategy-materiality=unchanged'], 'allowed', 'wording-does-not-consume-replan-slot'),
       vector('repository-drift', ['repositoryRevisionDigest=changed'], 'stale', 'digest-drift-requires-fresh-immutable-approval', { approvalPrompts: 1 }),
       vector('separate-risky-action', ['action=dependency-change', 'plan-approval-does-not-waive-action-gate'], 'approval-required', 'separate-action-gate-retained', { approvalPrompts: 1 }),

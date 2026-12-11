@@ -92,6 +92,10 @@ A concise user-facing account of meaningful progress, its evidence, and the next
 
 A grouping of contributor work and its temporary artifacts. A contributor session is distinct from a product-runtime run.
 
+## Product session
+
+A continuing conversation between a user and the product runtime that can contain multiple tasks and their runs. Relevant conversational context carries across turns; a product session is distinct from a contributor session and does not depend on a single model context window.
+
 ## Checkpoint
 
 A durable recovery point containing the authoritative state needed to resume a product-runtime workflow. A conversation summary alone is not a checkpoint.
@@ -103,3 +107,19 @@ A person's request to stop progress on one selected product-runtime task until t
 ## Handoff
 
 A concise account of current work, evidence, blockers, and the next action for a person or another agent. A handoff communicates state; it does not replace authoritative state or approve further actions.
+
+## Repository index generation
+
+The searchable view of a repository bound to one source snapshot and one set of indexing rules. A question can retrieve from a generation only when it matches the admitted source and policy.
+
+## Retrieved chunk
+
+A bounded contiguous passage selected by retrieval, with source coordinates and identity. It becomes evidence for an answer after admission for that question.
+
+## Question operation receipt
+
+A durable acknowledgement that the question service accepted one identified lifecycle command. Exact retries recover the same receipt; polling observes its state without repeating the investigation. Acceptance does not establish completion or answer quality.
+
+## Unsettled question accounting
+
+Consumed work and outstanding reservations whose final outcome or usage is not fully known. Restart, cancellation and conversation compaction retain those holds; only the trusted accounting owner can settle them using the bound operation and reservation evidence.

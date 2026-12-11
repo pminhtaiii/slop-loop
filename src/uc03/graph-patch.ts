@@ -13,10 +13,13 @@ export function createPatchNode(ports: UC03GraphPorts, config?: UC03GraphConfig)
     const loaded = await reloadAuthoritativeState(state.state, ports.statePort);
     if (!loaded.ok) return { state: state.state, terminalOutcome: 'INCOMPLETE' as const, reasons: [loaded.reason] };
     let current = loaded.state;
+    const retained = await config?.retainedPatch?.(state.task, current);
+    if (retained?.outcome === 'pending-approval') return { state: current, terminalOutcome: 'pending-approval' as const };
+    if (retained?.outcome === 'unavailable') return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [retained.reason] };
     const admissionSource = config?.admissionContext;
     const guard = resolveExecutionGuard(ports, config);
-    let patchContent = config?.patchContent;
-    let targetPaths = config?.targetPaths;
+    let patchContent = retained?.outcome === 'retained' ? retained.request.patchContent : config?.patchContent;
+    let targetPaths = retained?.outcome === 'retained' ? retained.request.targetPaths : config?.targetPaths;
     if (generates(config) && patchContent === undefined) {
       const generated = await generate(config, state.task, current, 'propose-patch', []);
       if (!generated.ok) return { state: current, terminalOutcome: generated.reason.startsWith('HUMAN_WAIT') ? ('needs-info' as const) : ('INCOMPLETE' as const), reasons: [generated.reason] };
@@ -31,8 +34,26 @@ export function createPatchNode(ports: UC03GraphPorts, config?: UC03GraphConfig)
     if (!admissionSource || !guard || !patchContent || !targetPaths?.length) {
       return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Patch requires explicit v0.2 admission, guarded workspace, patch bytes, and target paths'] };
     }
-    const admission = typeof admissionSource === 'function' ? await admissionSource({ task: state.task, state: current, patchContent, targetPaths }) : admissionSource;
-    if (!admission) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Owner did not issue a patch admission for the current task state'] };
+    let refusalCode: string | undefined;
+    const admission =
+      typeof admissionSource === 'function'
+        ? await admissionSource({
+            task: state.task,
+            state: current,
+            patchContent,
+            targetPaths,
+            reportRefusal: code => {
+              refusalCode = code;
+            },
+          })
+        : admissionSource;
+    if (!admission)
+      return {
+        state: current,
+        terminalOutcome: 'INCOMPLETE' as const,
+        reasons: ['Owner did not issue a patch admission for the current task state', ...(refusalCode === undefined ? [] : [`patch-refusal:${refusalCode}`])],
+      };
+    if ('outcome' in admission) return { state: current, terminalOutcome: 'pending-approval' as const };
     const beforePatch = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
     if (!beforePatch.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [beforePatch.reason] };
     const validated = validateRepositoryAdmissionV02(admission.context, admission.trustedContext);

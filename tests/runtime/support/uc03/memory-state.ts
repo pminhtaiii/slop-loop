@@ -26,6 +26,7 @@ import {
   type RecordVerificationApprovalResultV02,
   type SettledPatchAncestryRequestV02,
   type SettledPatchAncestryV02,
+  type OpenOutcomeLookupV02,
   type ProviderUsage,
   type ReservationBundle,
   type ReservationBundleItem,
@@ -47,15 +48,36 @@ import {
   validateAttemptReconciliationReceiptV02,
   validateClaimClosureReceiptV02,
   validateApprovalBinding,
+  validateOpenOutcomeLookupV02,
   validateRepositoryAdmissionV02,
   validateRepositoryExecutionReceiptV02,
   isVerificationApprovalContextV02,
   isVerificationApprovalResolutionV02,
   isRecordVerificationApprovalRequestV02,
   isVerificationAuthoritySnapshotV02,
+  type DispatchConfirmationRequestV02,
+  type DispatchConfirmationResultV02,
+  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
+  parseDispatchConfirmationRequestV02,
 } from '../../../../src/contracts/foundation/uc03.ts';
 import type { AdmissionTrustedContextV02, PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02, ClaimClosureValidationContextV02 } from '../../../../src/contracts/foundation/uc03/v02/attempt.ts';
+import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
+import {
+  baselineIdentityKey,
+  baselineSafeReference,
+  buildInvalidatedTaskState,
+  matchesSupersededBaselineRecord,
+  matchesSupersededReviewBinding,
+  mergeInvalidatedReferences,
+  reviewCandidateKey,
+  reviewSafeReference,
+  type BaselineEvidenceRefCandidate,
+  type SettlementInvalidationV02,
+} from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { inspectPossibleLaunchEvidence } from '../../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
+import { CorruptRecordError } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {
@@ -95,6 +117,8 @@ export class StateConflictError extends Error {
 
 export interface MemoryStatePortOptions {
   readonly transitionContexts?: Readonly<Record<number, NonNullable<StateTransitionOptions['trusted']>>> | undefined;
+  /** Controlled owner lookup for trusted transition context; this callback must be a synchronous map read. */
+  readonly transitionContextFor?: ((next: Readonly<TaskState>) => NonNullable<StateTransitionOptions['trusted']> | undefined) | undefined;
   readonly initialBundles?: Readonly<Record<string, ReservationBundle>> | undefined;
   readonly reconciliationUsage?: Readonly<Record<string, ProviderUsage>> | undefined;
   readonly initialTaskState?: TaskState | undefined;
@@ -117,6 +141,7 @@ export class MemoryStatePort implements StatePort {
   protected readonly storedRequests = new Map<string, ProviderRequest>();
 
   protected readonly transitionContexts: Readonly<Record<number, NonNullable<StateTransitionOptions['trusted']>>>;
+  private readonly transitionContextFor?: MemoryStatePortOptions['transitionContextFor'];
   protected readonly reconciliationUsage: Readonly<Record<string, ProviderUsage>>;
   protected readonly uncertain = new Set<string>();
   protected readonly terminal = new Map<string, ProviderUsage>();
@@ -129,6 +154,7 @@ export class MemoryStatePort implements StatePort {
       if (!Number.isSafeInteger(Number(key)) || Number(key) < 1 || String(Number(key)) !== key) throw new Error('Transition script requires exact positive safe-integer versions');
     }
     this.transitionContexts = structuredClone(options?.transitionContexts ?? {});
+    this.transitionContextFor = options?.transitionContextFor;
     this.reconciliationUsage = structuredClone(options?.reconciliationUsage ?? {});
     if (options?.initialTaskState) {
       const val = validateTaskState(options.initialTaskState);
@@ -314,7 +340,17 @@ export class MemoryStatePort implements StatePort {
         return { ...ledger, consumed, reservations };
       }),
     };
-    const transitionRes = validateStateTransition(currentPrior, state, { allowSameNode: false, trusted: this.transitionContexts[state.stateVersion] });
+    const isCompletionTransition = state.node === 'Deliver' && state.outcome === 'COMPLETED';
+    const dynamicTransitionContext = this.transitionContextFor?.(structuredClone(state));
+    const trusted =
+      isCompletionTransition && this.transitionContextFor !== undefined
+        ? dynamicTransitionContext === undefined
+          ? undefined
+          : structuredClone(dynamicTransitionContext)
+        : dynamicTransitionContext === undefined
+          ? this.transitionContexts[state.stateVersion]
+          : structuredClone(dynamicTransitionContext);
+    const transitionRes = validateStateTransition(currentPrior, state, { allowSameNode: false, trusted });
     if (!transitionRes.ok) {
       const isCas = transitionRes.errors.some(e => e.code === 'CAS_CONFLICT');
       if (isCas) {
@@ -724,6 +760,8 @@ interface StoredClaimRecordV02 {
   readonly trustedAdmissionContext: AdmissionTrustedContextV02;
   status: 'claimed' | 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
   attemptId?: string | undefined;
+  dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
 }
 
@@ -731,6 +769,8 @@ interface StoredAttemptRecordV02 {
   readonly receipt: AttemptReceiptV02;
   readonly claimId: string;
   status: 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled';
+  dispatchConfirmed?: true | undefined;
+  possibleLaunch?: true | undefined;
   outcomeReceiptId?: string | undefined;
 }
 
@@ -823,12 +863,20 @@ interface MemoryReservationSpecV02 {
 
 type VerificationApprovalReplayScopeV02 = Pick<RecordVerificationApprovalRequestV02, 'workspaceId' | 'repositoryId' | 'expectedPlanVersion'>;
 
+export interface MemoryReviewObservationInputV02 {
+  readonly observation: ReviewObservationV1;
+  readonly observationDigest?: string | undefined;
+  readonly idempotencyKey: string;
+}
+
 export interface MemoryStatePortV02Options extends MemoryStatePortOptions {
   readonly initialControlVersion?: number | undefined;
   readonly initialEpoch?: number | undefined;
   readonly initialMode?: MemoryTaskControlModeV02 | undefined;
   readonly initialAuthorityRef?: PolicyAuthorityRefV02 | undefined;
   readonly verificationApprovalVerifier?: ContextualApprovalVerifierV02 | undefined;
+  readonly initialBaselineEvidence?: readonly BaselineEvidenceCandidate[] | undefined;
+  readonly initialReviewObservations?: readonly MemoryReviewObservationInputV02[] | undefined;
 }
 
 export class MemoryStatePortV02 implements StatePortV02 {
@@ -869,6 +917,11 @@ export class MemoryStatePortV02 implements StatePortV02 {
   private readonly fenceAfterAttempt = new Map<string, boolean>();
   private readonly fencedActors = new Map<string, number>();
   private readonly fencedIncarnationKeys = new Set<string>();
+  private readonly baselineRecords = new Map<string, BaselineEvidenceRefCandidate>();
+  private readonly reviewRecords = new Map<string, { readonly observation: ReviewObservationV1; readonly observationDigest: string }>();
+  private readonly reviewDiscovery = new Map<string, { readonly binding: ReviewObservationV1['binding']; readonly observationDigest: string }>();
+  private readonly reviewIdempotencyKeys = new Map<string, string>();
+  private readonly settlementInvalidations = new Map<string, SettlementInvalidationV02>();
   private lockTail: Promise<void> = Promise.resolve();
 
   constructor(options?: MemoryStatePortV02Options) {
@@ -895,6 +948,58 @@ export class MemoryStatePortV02 implements StatePortV02 {
         ),
       );
     }
+    for (const candidate of options?.initialBaselineEvidence ?? []) this.seedBaselineEvidence(candidate);
+    for (const item of options?.initialReviewObservations ?? []) this.seedReviewObservation(item);
+  }
+
+  seedBaselineEvidence(content: BaselineEvidenceCandidate): SafeReferenceV02 {
+    const cloned = structuredClone(content);
+    const keyHash = baselineIdentityKey(cloned.taskId, cloned.workspaceId, cloned.repositoryId);
+    const evidenceId = `uc04-baseline://${keyHash}`;
+    const contentDigest = computeCanonicalSha256(cloned);
+    this.baselineRecords.set(keyHash, { evidenceId, contentDigest, content: cloned });
+    const ref = baselineSafeReference(evidenceId, contentDigest);
+    if (!ref) throw new Error('Invalid baseline evidence reference');
+    return ref;
+  }
+
+  seedReviewObservation(input: MemoryReviewObservationInputV02): SafeReferenceV02 {
+    const observation = structuredClone(input.observation);
+    const observationDigest = input.observationDigest ?? computeCanonicalSha256(observation);
+    const b = observation.binding;
+    const cKey = reviewCandidateKey(b.taskId, b.workspaceId, b.repositoryId, b.headRevisionDigest, b.diffDigest);
+    this.reviewRecords.set(observationDigest, { observation, observationDigest });
+    this.reviewDiscovery.set(cKey, { binding: structuredClone(b), observationDigest });
+    this.reviewIdempotencyKeys.set(input.idempotencyKey, observationDigest);
+    const ref = reviewSafeReference(observationDigest);
+    if (!ref) throw new Error('Invalid review observation reference');
+    return ref;
+  }
+
+  hasBaselineEvidence(taskId: string, workspaceId: string, repositoryId: string): boolean {
+    return this.baselineRecords.has(baselineIdentityKey(taskId, workspaceId, repositoryId));
+  }
+
+  hasReviewObservation(observationDigest: string): boolean {
+    return this.reviewRecords.has(observationDigest);
+  }
+
+  recoverReviewObservation(taskId: string, workspaceId: string, repositoryId: string, headRevisionDigest: string, diffDigest: string): string | null {
+    return this.reviewDiscovery.get(reviewCandidateKey(taskId, workspaceId, repositoryId, headRevisionDigest, diffDigest))?.observationDigest ?? null;
+  }
+
+  hasReviewIdempotencyKey(idempotencyKey: string): boolean {
+    return this.reviewIdempotencyKeys.has(idempotencyKey);
+  }
+
+  async readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> {
+    const record = this.settlementInvalidations.get(claimId);
+    return record ? structuredClone(record.invalidatedEvidence) : [];
+  }
+
+  async readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> {
+    const record = this.settlementInvalidations.get(claimId);
+    return record ? structuredClone(record) : null;
   }
 
   private async exclusive<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -1285,18 +1390,77 @@ export class MemoryStatePortV02 implements StatePortV02 {
     return this.equal(this.taskSemantic(task), this.taskSemantic(expected));
   }
 
-  private observedPatchTaskState(task: TaskState, invalidatedEvidence: readonly SafeReferenceV02[], revisionDigest: string, repairPatch: boolean): TaskState {
-    const invalidatedRefs = new Set(invalidatedEvidence.map(reference => reference.reference));
+  private stagePatchInvalidation(
+    task: TaskState,
+    claimId: string,
+    supersededRevisionDigest: string,
+    newRevisionDigest: string,
+    existingInvalidated: readonly SafeReferenceV02[],
+    repairPatch: boolean,
+  ): { readonly nextTask: TaskState; commit(): void } {
+    const derived: SafeReferenceV02[] = [];
+    const seenRefs = new Set<string>();
+    const rawRemovedIds = new Set<string>();
+    const baselineDeletes: string[] = [];
+    const reviewDeletes: string[] = [];
+    const discoveryDeletes: string[] = [];
+    const keyDeletes: string[] = [];
+
+    const addDerivedRef = (ref: SafeReferenceV02 | null): void => {
+      if (!ref || seenRefs.has(ref.reference)) return;
+      seenRefs.add(ref.reference);
+      derived.push(ref);
+    };
+
+    if (supersededRevisionDigest !== newRevisionDigest) {
+      const baseKey = baselineIdentityKey(task.taskId, task.workspaceId, task.repositoryId);
+      const baseCandidate = this.baselineRecords.get(baseKey);
+      if (baseCandidate && matchesSupersededBaselineRecord(baseCandidate, task, supersededRevisionDigest)) {
+        addDerivedRef(baselineSafeReference(baseCandidate.evidenceId, baseCandidate.contentDigest));
+        rawRemovedIds.add(baseCandidate.evidenceId);
+        baselineDeletes.push(baseKey);
+      }
+
+      const removedObsDigests = new Set<string>();
+      for (const [obsDigest, entry] of [...this.reviewRecords.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        if (matchesSupersededReviewBinding(entry.observation.binding, task, supersededRevisionDigest)) {
+          removedObsDigests.add(obsDigest);
+          reviewDeletes.push(obsDigest);
+          addDerivedRef(reviewSafeReference(obsDigest));
+        }
+      }
+      for (const [cKey, disc] of [...this.reviewDiscovery.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        if (matchesSupersededReviewBinding(disc.binding, task, supersededRevisionDigest) || removedObsDigests.has(disc.observationDigest)) {
+          discoveryDeletes.push(cKey);
+          removedObsDigests.add(disc.observationDigest);
+          addDerivedRef(reviewSafeReference(disc.observationDigest));
+        }
+      }
+      if (removedObsDigests.size > 0) {
+        for (const [idemKey, obsDigest] of this.reviewIdempotencyKeys.entries()) {
+          if (removedObsDigests.has(obsDigest)) keyDeletes.push(idemKey);
+        }
+      }
+    }
+
+    derived.sort((a, b) => a.reference.localeCompare(b.reference));
+    const combinedInvalidated = mergeInvalidatedReferences(existingInvalidated, derived);
+    const nextTask = buildInvalidatedTaskState(task, combinedInvalidated, rawRemovedIds, newRevisionDigest, repairPatch, this.underlying.getLedgers());
     return {
-      ...task,
-      ...(repairPatch ? { node: 'Verify' as TaskNode } : {}),
-      stateVersion: task.stateVersion + 1,
-      repositoryRevisionDigest: revisionDigest,
-      evidenceRefs: task.evidenceRefs.filter(reference => !invalidatedRefs.has(reference)),
-      activeDecisionId: undefined,
-      reviewRefs: [],
-      latestReviewRef: undefined,
-      budgetLedgers: [...this.underlying.getLedgers()],
+      nextTask,
+      commit: () => {
+        for (const key of baselineDeletes) this.baselineRecords.delete(key);
+        for (const obsDigest of reviewDeletes) this.reviewRecords.delete(obsDigest);
+        for (const cKey of discoveryDeletes) this.reviewDiscovery.delete(cKey);
+        for (const idemKey of keyDeletes) this.reviewIdempotencyKeys.delete(idemKey);
+        this.settlementInvalidations.set(claimId, {
+          claimId,
+          taskId: task.taskId,
+          supersededRevisionDigest,
+          newRevisionDigest,
+          invalidatedEvidence: structuredClone(derived),
+        });
+      },
     };
   }
 
@@ -1409,10 +1573,15 @@ export class MemoryStatePortV02 implements StatePortV02 {
               ? usage.costUsd
               : (usage.billableTokens ?? usage.inputTokens + usage.outputTokens)
           : 0;
-    if (increment === undefined || (operation === 'settle' && increment > spec.amount) || ledger.consumed + increment > ledger.limit) return null;
+    if (increment === undefined) return null;
+    // A settle records the provider's observed usage as observed, never above the ledger limit; an
+    // over-cap response therefore exhausts the ledger (refusing further reservations) rather than
+    // refusing the settle and leaving the attempt unaccounted. The journal receipt keeps the full usage.
+    const consumed = operation === 'settle' ? Math.min(ledger.consumed + increment, ledger.limit) : ledger.consumed + increment;
+    if (consumed > ledger.limit) return null;
     const candidate = {
       ...ledger,
-      consumed: ledger.consumed + increment,
+      consumed,
       reservations: ledger.reservations.filter(item => item.reservationId !== spec.reservationId),
       version: ledger.version + 1,
     };
@@ -1545,7 +1714,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       trustedAdmission: claim.context,
       trustedClaim: claim.receipt,
       trustedAttempt: attempt.receipt,
-      currentClaimStatus: 'attempting',
+      currentClaimStatus: claim.status === 'dispatched' ? 'dispatched' : 'attempting',
       currentTaskStateVersion: task.stateVersion,
       currentControlVersion: this.currentControlVersion,
       currentEpoch: this.currentEpoch,
@@ -1772,6 +1941,40 @@ export class MemoryStatePortV02 implements StatePortV02 {
       }
       return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
     });
+  }
+
+  async readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    if (this.neutral || typeof attemptId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(attemptId) || attemptId.includes('..')) {
+      return null;
+    }
+    const attempt = this.attempts.get(attemptId);
+    const claim = attempt ? this.claims.get(attempt.claimId) : undefined;
+    const outcome = attempt?.outcomeReceiptId ? this.outcomeReceipts.get(attempt.outcomeReceiptId) : undefined;
+    if (
+      !attempt ||
+      !claim ||
+      !outcome ||
+      (attempt.status !== 'observed-unsettled' && attempt.status !== 'uncertain') ||
+      claim.status !== attempt.status ||
+      claim.attemptId !== attemptId ||
+      attempt.outcomeReceiptId !== outcome.receiptId
+    ) {
+      return null;
+    }
+    const validated = validateOpenOutcomeLookupV02(
+      {
+        status: attempt.status,
+        admission: claim.context,
+        claim: claim.receipt,
+        attempt: attempt.receipt,
+        outcome,
+      },
+      {
+        expectedAttemptId: attemptId,
+        currentControlVersion: this.currentControlVersion,
+      },
+    );
+    return validated.ok ? (JSON.parse(JSON.stringify(validated.value)) as OpenOutcomeLookupV02) : null;
   }
 
   private async recordVerificationApprovalCore(request: RecordVerificationApprovalRequestV02): Promise<RecordVerificationApprovalResultV02> {
@@ -2140,6 +2343,73 @@ export class MemoryStatePortV02 implements StatePortV02 {
     });
   }
 
+  async confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
+    const snapshot = parseDispatchConfirmationRequestV02(request);
+    if (!snapshot) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+    return this.exclusive(async () => {
+      if (this.neutral) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      const claim = this.claims.get(snapshot.claimId);
+      const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
+      const task = claim ? await this.underlying.loadTask(claim.receipt.taskId) : null;
+      const fence = this.fenceProofs.get(snapshot.claimId);
+      if (
+        !claim ||
+        !attempt ||
+        !task ||
+        fence !== undefined ||
+        attempt.claimId !== snapshot.claimId ||
+        claim.attemptId !== snapshot.attemptId ||
+        attempt.receipt.attemptId !== snapshot.attemptId ||
+        attempt.outcomeReceiptId !== undefined ||
+        this.activeClaimId !== snapshot.claimId ||
+        this.currentEpoch !== snapshot.expectedEpoch ||
+        claim.receipt.epoch !== snapshot.expectedEpoch ||
+        attempt.receipt.epoch !== snapshot.expectedEpoch ||
+        !this.activeAuthorityRef ||
+        !this.equal(this.activeAuthorityRef, claim.authorityRef) ||
+        task.stateVersion !== attempt.receipt.postBeginTaskStateVersion ||
+        snapshot.payloadDigest !== attempt.receipt.executorIdentity.payloadDigest ||
+        snapshot.payloadDigest !== this.actorPayloadDigest(claim.context) ||
+        snapshot.expectedControlVersion !== attempt.receipt.postBeginControlVersion
+      ) {
+        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      }
+
+      const nextControlVersion = attempt.receipt.postBeginControlVersion + 1;
+      const alreadyCommittedControl = this.currentControlVersion > nextControlVersion || (this.currentControlVersion === nextControlVersion && this.mode === 'runnable' && this.holdRef === null);
+      if (claim.status === 'dispatched' && attempt.status === 'dispatched' && alreadyCommittedControl) {
+        return {
+          outcome: 'already-dispatched',
+          claimId: snapshot.claimId,
+          attemptId: snapshot.attemptId,
+          controlVersion: nextControlVersion,
+        };
+      }
+
+      if (
+        claim.status !== 'attempting' ||
+        attempt.status !== 'attempting' ||
+        this.mode !== 'runnable' ||
+        this.holdRef !== null ||
+        this.currentControlVersion !== attempt.receipt.postBeginControlVersion
+      ) {
+        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
+      }
+
+      attempt.dispatchConfirmed = true;
+      attempt.status = 'dispatched';
+      claim.dispatchConfirmed = true;
+      claim.status = 'dispatched';
+      this.currentControlVersion = nextControlVersion;
+      return {
+        outcome: 'dispatched',
+        claimId: snapshot.claimId,
+        attemptId: snapshot.attemptId,
+        controlVersion: nextControlVersion,
+      };
+    });
+  }
+
   async recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
     let snapshot: AttemptOutcomeReceiptV02;
     try {
@@ -2155,19 +2425,22 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (priorReceipt) return this.equal(priorReceipt, receipt) ? { outcome: 'already-recorded', receiptId: receipt.receiptId } : NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const attempt = this.attempts.get(receipt.attemptId);
       const claim = this.claims.get(receipt.claimId);
+      const validPending =
+        (claim?.status === 'attempting' && (attempt?.status === 'attempting' || attempt?.status === 'dispatched')) || (claim?.status === 'dispatched' && attempt?.status === 'dispatched');
       if (
         !attempt ||
         attempt.claimId !== receipt.claimId ||
         !claim ||
-        claim.status !== 'attempting' ||
         claim.attemptId !== attempt.receipt.attemptId ||
-        attempt.status !== 'attempting' ||
+        !validPending ||
         attempt.outcomeReceiptId !== undefined ||
         this.currentEpoch !== claim.receipt.epoch
       )
         return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const task = await this.underlying.loadTask(claim.receipt.taskId);
       if (!task || !validateAttemptOutcomeReceiptV02(receipt, this.outcomeContext(claim, attempt, task)).ok || receipt.outcome === 'proven-not-dispatched') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, receipt);
+      if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
 
       let stagedLedgers = new Map<string, BudgetLedger>();
       if (receipt.outcome === 'observed' && receipt.subjectKind === 'provider-request') {
@@ -2185,6 +2458,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       }
 
       let nextTask: TaskState | undefined;
+      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
       let isUnsettled = false;
       if (receipt.outcome === 'observed' && receipt.subjectKind === 'repository-action') {
         const transition = receipt.proposedEffects.taskTransition;
@@ -2200,13 +2474,23 @@ export class MemoryStatePortV02 implements StatePortV02 {
           isUnsettled = true;
         } else if (this.isRepositoryPatch(claim.context)) {
           if (!receipt.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-          nextTask = this.observedPatchTaskState(task, receipt.proposedEffects.invalidatedEvidence, receipt.observedResultRevisionDigest, repairPatch);
+          invalidationPlan = this.stagePatchInvalidation(task, receipt.claimId, expectedRevision, receipt.observedResultRevisionDigest, receipt.proposedEffects.invalidatedEvidence, repairPatch);
+          nextTask = invalidationPlan.nextTask;
           if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         }
       }
 
       this.commitLedgers(stagedLedgers);
+      if (invalidationPlan) invalidationPlan.commit();
       if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
+      if (claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt.dispatchConfirmed === true || attempt.status === 'dispatched') {
+        claim.dispatchConfirmed = true;
+        attempt.dispatchConfirmed = true;
+      }
+      if (launchVerdict === 'present-valid') {
+        claim.possibleLaunch = true;
+        attempt.possibleLaunch = true;
+      }
       this.outcomeReceipts.set(receipt.receiptId, structuredClone(receipt));
       attempt.outcomeReceiptId = receipt.receiptId;
       if (receipt.outcome === 'uncertain') {
@@ -2269,18 +2553,28 @@ export class MemoryStatePortV02 implements StatePortV02 {
       const repairPatch = this.isRepairPatch(claim.context);
       const diagnosticPatch = this.isDiagnosticPatch(claim.context);
       let nextTask: TaskState | undefined;
+      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
       if (repairPatch || diagnosticPatch) {
         if (claim.context.subjectKind !== 'repository-action' || predecessor.subjectKind !== 'repository-action') return { outcome: 'conflict', receiptId: receipt.reconciliationId };
         const transition = predecessor.proposedEffects.taskTransition;
         const resultRevision = predecessor.observedResultRevisionDigest;
         const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
         if (!resultRevision || !transitionMatches || !this.taskMatchesAttempt(claim, task, repairPatch, resultRevision)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        nextTask = this.observedPatchTaskState(task, predecessor.proposedEffects.invalidatedEvidence, resultRevision, repairPatch);
+        invalidationPlan = this.stagePatchInvalidation(
+          task,
+          claim.receipt.claimId,
+          claim.taskSnapshot.repositoryRevisionDigest,
+          resultRevision,
+          predecessor.proposedEffects.invalidatedEvidence,
+          repairPatch,
+        );
+        nextTask = invalidationPlan.nextTask;
         if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
         return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       }
 
+      if (invalidationPlan) invalidationPlan.commit();
       if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
       this.currentControlVersion++;
       claim.status = 'settled';
@@ -2291,7 +2585,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
     });
   }
 
-  async reconcileUncertain(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+  async reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
     let snapshot: AttemptReconciliationReceiptV02;
     try {
       snapshot = structuredClone(receipt);
@@ -2303,7 +2597,14 @@ export class MemoryStatePortV02 implements StatePortV02 {
       receipt = snapshot;
       if (this.neutral) return NEUTRAL_RECONCILIATION_RESULT_V02;
       const replay = this.reconciliationReplay(receipt);
-      if (replay) return replay;
+      if (replay) {
+        if (!includePatchRevision || replay.outcome !== 'settled' || receipt.reconciliationKind !== 'uncertain-attempt' || receipt.disposition !== 'observed-and-accounted') return replay;
+        const evidence = this.recoveryEvidence.get(receipt.predecessorReceiptId);
+        const claim = this.claims.get(receipt.claimId);
+        if (!claim || !evidence || !this.isValidRecoveryEvidence(evidence) || evidence.effectEvidenceRef.digest !== receipt.effectEvidenceRef.digest || !evidence.observedRevisionDigest)
+          return { outcome: 'conflict', receiptId: receipt.reconciliationId };
+        return { ...replay, observedRevisionDigest: evidence.observedRevisionDigest };
+      }
       const predecessor = this.outcomeReceipts.get(receipt.predecessorReceiptId);
       const claim = this.claims.get(receipt.claimId);
       const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
@@ -2323,6 +2624,16 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
       const data = receipt as unknown as Record<string, unknown>;
       const disposition = data['disposition'];
+      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, predecessor);
+      if (launchVerdict === 'malformed') throw new CorruptRecordError('Corrupted UC-03 outcome record: malformed possible-launch evidence');
+      const possible = claim.possibleLaunch === true || attempt.possibleLaunch === true;
+      if (possible && launchVerdict !== 'present-valid') throw new CorruptRecordError('Corrupted UC-03 outcome record: missing or mismatched possible-launch evidence');
+      if (
+        disposition === 'proven-not-dispatched' &&
+        (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched' || possible || launchVerdict === 'present-valid')
+      ) {
+        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
+      }
       const evidence = disposition === 'observed-and-accounted' ? this.recoveryEvidence.get(predecessor.receiptId) : undefined;
       const fence = this.fenceProofs.get(claim.receipt.claimId);
       if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
@@ -2333,6 +2644,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
 
       let staged = new Map<string, BudgetLedger>();
       let nextTask: TaskState | undefined;
+      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
       if (claim.context.subjectKind === 'provider-request') {
         if (disposition === 'observed-and-accounted') {
           if (!evidence?.observedUsage) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
@@ -2350,7 +2662,15 @@ export class MemoryStatePortV02 implements StatePortV02 {
           if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence || !this.taskMatchesAttempt(claim, task, repairPatch, claim.taskSnapshot.repositoryRevisionDigest)) {
             return { outcome: 'blocked', receiptId: receipt.reconciliationId };
           }
-          nextTask = this.observedPatchTaskState(task, evidence.invalidatedEvidence, evidence.observedRevisionDigest, repairPatch);
+          invalidationPlan = this.stagePatchInvalidation(
+            task,
+            claim.receipt.claimId,
+            claim.taskSnapshot.repositoryRevisionDigest,
+            evidence.observedRevisionDigest,
+            evidence.invalidatedEvidence,
+            repairPatch,
+          );
+          nextTask = invalidationPlan.nextTask;
           if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
         } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
           return { outcome: 'blocked', receiptId: receipt.reconciliationId };
@@ -2367,6 +2687,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       }
 
       this.commitLedgers(staged);
+      if (invalidationPlan) invalidationPlan.commit();
       if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
       if (fence) {
         this.fencedActors.set(fence.recipientIdentity.adapterIdentity, fence.fencingGeneration);
@@ -2377,7 +2698,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       attempt.status = 'settled';
       if (this.activeClaimId === receipt.claimId) this.activeClaimId = undefined;
       this.reconciliationReceipts.set(receipt.reconciliationId, structuredClone(receipt));
-      return { outcome: 'settled', receiptId: receipt.reconciliationId };
+      return { outcome: 'settled', receiptId: receipt.reconciliationId, ...(includePatchRevision && nextTask ? { observedRevisionDigest: nextTask.repositoryRevisionDigest } : {}) };
     });
   }
 

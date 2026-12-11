@@ -35,10 +35,15 @@ export function stageReservation(
             ? usage.costUsd
             : (usage.billableTokens ?? usage.inputTokens + usage.outputTokens)
         : 0;
-  if (increment === undefined || (operation === 'settle' && increment > spec.amount) || ledger.consumed + increment > ledger.limit) return null;
+  if (increment === undefined) return null;
+  // A settle records the provider's observed usage as observed, never above the ledger limit; an
+  // over-cap response therefore exhausts the ledger (refusing further reservations) rather than
+  // refusing the settle and leaving the attempt unaccounted. The journal receipt keeps the full usage.
+  const consumed = operation === 'settle' ? Math.min(ledger.consumed + increment, ledger.limit) : ledger.consumed + increment;
+  if (consumed > ledger.limit) return null;
   const candidate = {
     ...ledger,
-    consumed: ledger.consumed + increment,
+    consumed,
     reservations: ledger.reservations.filter(item => item.reservationId !== spec.reservationId),
     version: ledger.version + 1,
   };

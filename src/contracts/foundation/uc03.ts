@@ -17,3 +17,5 @@ export * from './uc03/v02/attempt.ts';
 export * from './uc03/v02/cutover.ts';
 export * from './uc03/v02/verification-authority.ts';
 export * from './uc03/v02/verification-authority-validation.ts';
+export * from './uc03/v02/open-outcome-lookup.ts';
+export * from './uc03/v02/dispatch-confirmation.ts';

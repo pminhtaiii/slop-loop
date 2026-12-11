@@ -93,6 +93,9 @@ export function createUC04AccountingProjection(adapter: UC01AccountingAdapter, b
           return { kind: 'reserved', reservationRef: result.reservationRef, requestId: context.requestId };
         }
         receipt.state = 'closed';
+        if (result.ok === false && plain(result, ['ok', 'accountingRef', 'reasonCode']) && result.accountingRef === context.accountingRef && result.reasonCode === 'deadline-exceeded') {
+          return failure('timeout', 'deadline-exceeded');
+        }
         if (result.ok === false && plain(result, ['ok', 'accountingRef', 'reasonCode']) && result.accountingRef === context.accountingRef && result.reasonCode === 'call-budget-exhausted') {
           return failure('exhausted', 'call-budget-exhausted');
         }

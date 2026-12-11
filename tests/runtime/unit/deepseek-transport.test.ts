@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ProviderRequest } from '../../../src/contracts/foundation/uc03.ts';
 import { buildTransportPayload, executeTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
 import { createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
+import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
 import { createFixtureProviderRequest, createFixtureSourceEvidence, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
 
 const ENDPOINT = 'https://api.deepseek.com/anthropic/v1/messages';
@@ -42,11 +43,11 @@ function messageResponse(overrides: Record<string, unknown> = {}): Response {
 }
 
 function request(overrides: Partial<ProviderRequest> = {}): ProviderRequest {
-  return createFixtureProviderRequest({ modelId: 'deepseek-flash', maxCostUsd: 0.1, ...overrides });
+  return createFixtureProviderRequest({ modelId: 'deepseek-flash', maxCostUsd: 0.1, maxInputTokens: 3000, maxBillableTokens: 5000, ...overrides });
 }
 
-function payloadFor(overrides: Partial<ProviderRequest> = {}): HostModelTransportPayload {
-  const state = createFixtureTaskState();
+function payloadFor(overrides: Partial<ProviderRequest> = {}, stateOverrides: Partial<ReturnType<typeof createFixtureTaskState>> = {}): HostModelTransportPayload {
+  const state = createFixtureTaskState(stateOverrides);
   return buildTransportPayload(state, [createFixtureSourceEvidence()], request(overrides));
 }
 
@@ -58,15 +59,43 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
-test('refuses every endpoint but the pinned DeepSeek Anthropic messages URL', () => {
+test('coder asks which conflicting expectation is authoritative before planning or editing', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = payloadFor();
+  const result = await transport(fetchImpl).execute(payload);
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.ok(call);
+  const body = requestBody(call.init);
+  const instruction = String(body['system']);
+  assert.match(instruction, /contrast the task's requested result/i);
+  assert.match(instruction, /identify the existing test and what it asserts for the same concrete input/i);
+  assert.match(instruction, /ask which expectation is authoritative/i);
+  assert.match(instruction, /pause plans, patches and test edits until clarified/i);
+  assert.match(instruction, /keep existing tests protected/i);
+  assert.equal(call.url, ENDPOINT);
+  assert.equal(body['max_tokens'], payload.request.maxOutputTokens);
+  assert.equal(body['stream'], false);
+  const message = (body['messages'] as { content: string }[])[0];
+  assert.ok(message);
+  const prompt = JSON.parse(message.content) as { request: unknown };
+  assert.deepEqual(prompt.request, {
+    providerRequestId: payload.request.providerRequestId,
+    role: payload.request.role,
+    purpose: payload.request.purpose,
+    contextDigest: payload.request.contextDigest,
+  });
+});
+
+test('refuses every endpoint but a pinned absolute messages URL', () => {
   const attempts = [
     'http://api.deepseek.com/anthropic/v1/messages',
-    'https://api.deepseek.com/v1/messages',
-    'https://evil.example/anthropic/v1/messages',
+    'https://api.deepseek.com/v1/chat',
     'https://user:pass@api.deepseek.com/anthropic/v1/messages',
-    'https://api.deepseek.com:8443/anthropic/v1/messages',
-    'https://api.deepseek.com/anthropic//v1/messages',
     'https://api.deepseek.com/anthropic/v1/messages?x=1',
+    'https://api.deepseek.com/anthropic/v1/messages#frag',
+    'file:///etc/passwd/messages',
     'relative/path',
   ];
   for (const endpoint of attempts) {
@@ -75,6 +104,35 @@ test('refuses every endpoint but the pinned DeepSeek Anthropic messages URL', ()
   assert.throws(() => createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: 'short', pricing: PRICING }), /INVALID_CREDENTIAL/);
   assert.throws(() => createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: { ...PRICING, denominator: 0 } }), /INVALID_PRICING/);
   assert.doesNotThrow(() => createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING }));
+  // Omitting the endpoint keeps the current pinned default.
+  assert.doesNotThrow(() => createDeepSeekTransport({ apiKey: KEY, pricing: PRICING }));
+});
+
+test('accepts an operator-pinned endpoint and calls exactly its normalized href', async () => {
+  // Three spellings of one endpoint: the frozen href is the only target any call uses.
+  for (const [endpoint, expected] of [
+    ['https://model.invalid:8443/v1/messages', 'https://model.invalid:8443/v1/messages'],
+    ['https://MODEL.invalid:443/v1/messages', 'https://model.invalid/v1/messages'],
+    ['https://model.invalid/v1/messages', 'https://model.invalid/v1/messages'],
+  ] as const) {
+    const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+    const result = await createDeepSeekTransport({ endpoint, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor());
+    assert.equal('proposal' in result, true);
+    assert.deepEqual(
+      calls.map(entry => entry.url),
+      [expected],
+    );
+    assert.equal(JSON.stringify(result).includes('model.invalid'), false);
+  }
+});
+
+test('accepts a plain http endpoint only with the explicit acknowledgement', async () => {
+  const pinned = 'http://192.0.2.10:8080/v1/messages';
+  assert.throws(() => createDeepSeekTransport({ endpoint: pinned, apiKey: KEY, pricing: PRICING, fetch: fakeFetch(() => messageResponse()).fetchImpl }), /INVALID_ENDPOINT/);
+  assert.throws(() => createDeepSeekTransport({ endpoint: pinned, allowInsecureHttp: false, apiKey: KEY, pricing: PRICING, fetch: fakeFetch(() => messageResponse()).fetchImpl }), /INVALID_ENDPOINT/);
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  await createDeepSeekTransport({ endpoint: pinned, allowInsecureHttp: true, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor());
+  assert.equal(calls[0]?.url, pinned);
 });
 
 test('dispatches one nonstreaming, thinking-disabled JSON request with host-only credentials', async () => {
@@ -123,6 +181,27 @@ test('dispatches one nonstreaming, thinking-disabled JSON request with host-only
   assert.equal(executed.outcome, 'observed');
 });
 
+test('returned model identity is bound to each task/run/request and inconsistent runs stay unknown', async () => {
+  let responseIndex = 0;
+  const { fetchImpl } = fakeFetch(() => messageResponse({ model: responseIndex++ === 0 ? 'deepseek-run-a' : 'deepseek-run-b' }));
+  const subject = transport(fetchImpl);
+  const runA = payloadFor({ providerRequestId: 'request-a' }, { taskId: 'task-a', runId: 'run-a' });
+  const runB = payloadFor({ providerRequestId: 'request-b' }, { taskId: 'task-b', runId: 'run-b' });
+
+  await subject.execute(runA);
+  await subject.execute(runB);
+
+  assert.deepEqual(subject.identityForRequest('task-a', 'run-a', 'request-a'), { requested: 'deepseek-flash', returned: 'deepseek-run-a' });
+  assert.deepEqual(subject.identityForRun('task-a', 'run-a'), { requested: 'deepseek-flash', returned: 'deepseek-run-a' });
+  assert.deepEqual(subject.identityForRun('task-b', 'run-b'), { requested: 'deepseek-flash', returned: 'deepseek-run-b' });
+  assert.equal(subject.identityForRequest('task-a', 'run-b', 'request-a'), undefined);
+  assert.equal(subject.identityForRun('task-a', 'run-b'), undefined);
+
+  const inconsistent = payloadFor({ providerRequestId: 'request-a-2' }, { taskId: 'task-a', runId: 'run-a' });
+  await subject.execute(inconsistent);
+  assert.equal(subject.identityForRun('task-a', 'run-a'), undefined);
+});
+
 test('denies admission before any fetch when bounds are unsupported or the request is malformed', async () => {
   const cases: readonly { payload: HostModelTransportPayload; reason: RegExp }[] = [
     { payload: payloadFor({ maxInputTokens: 50 }), reason: /^INPUT_TOKENS_UNBOUNDED/ },
@@ -158,7 +237,7 @@ test('counts the system prompt inside the pre-dispatch input bound', async () =>
 });
 
 test('refuses redirects without following or re-sending them', async () => {
-  const { fetchImpl, calls } = fakeFetch(() => new Response(null, { status: 307, headers: { location: 'https://evil.example/collect' } }));
+  const { fetchImpl, calls } = fakeFetch(() => new Response(null, { status: 307, headers: { location: 'https://collect.invalid/collect' } }));
   const result = await transport(fetchImpl).execute(payloadFor());
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.init.redirect, 'manual');
@@ -229,4 +308,208 @@ test('keeps validated usage on a refused content response', async () => {
   const result = (await transport(fetchImpl).execute(payloadFor())) as { observedUsage?: { inputTokens: number; outputTokens: number } };
   assert.equal(result.observedUsage?.inputTokens, 120);
   assert.equal(result.observedUsage?.outputTokens, 40);
+});
+
+const runLimits = (overrides: Partial<{ totalModelCalls: number; perRunInputTokens: number; perRunOutputTokens: number }> = {}) => ({
+  totalModelCalls: 24,
+  perRunInputTokens: 400000,
+  perRunOutputTokens: 80000,
+  ...overrides,
+});
+
+test('replaces the provisional charge with observed 2xx usage and reports an unverified estimate', async () => {
+  const limiter = createRunUsageLimiter(runLimits());
+  const { fetchImpl } = fakeFetch(() => messageResponse());
+  const subject = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl, runLimiter: limiter });
+  await subject.execute(payloadFor({ providerRequestId: 'req-a' }));
+  assert.deepEqual(limiter.countersFor('task-calc-001', 'run-001'), {
+    taskId: 'task-calc-001',
+    runId: 'run-001',
+    calls: 1,
+    inputTokensCharged: 120,
+    outputTokensCharged: 40,
+  });
+  assert.deepEqual(limiter.reportFor({ taskId: 'task-calc-001', runId: 'run-001', callId: 'req-a' }), {
+    callId: 'req-a',
+    inputTokens: 120,
+    outputTokens: 40,
+    costUsd: 0.00016,
+    costLabel: 'estimate-unverified',
+  });
+});
+
+test('keeps the full admitted maxima for every uncertain or usage-less outcome', async () => {
+  // The mutation this row kills: charging zero when usage is uncertain.
+  const cases: readonly { response: () => Promise<Response>; label: string }[] = [
+    { response: () => Promise.reject(new DOMException('aborted', 'TimeoutError')), label: 'timeout' },
+    { response: () => Promise.reject(new TypeError('fetch failed')), label: 'network' },
+    { response: () => Promise.reject(new DOMException('aborted', 'AbortError')), label: 'abort' },
+    { response: async () => new Response('{"error":"rate"}', { status: 429 }), label: '429' },
+    { response: async () => new Response('{"error":"boom"}', { status: 503 }), label: '5xx' },
+    { response: async () => new Response('not json', { status: 200 }), label: 'malformed body' },
+    { response: async () => messageResponse({ usage: undefined }), label: 'usage-less body' },
+  ];
+  for (const { response, label } of cases) {
+    const limiter = createRunUsageLimiter(runLimits());
+    const { fetchImpl, calls } = fakeFetch(response);
+    const subject = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl, runLimiter: limiter });
+    await subject.execute(payloadFor({ providerRequestId: 'req-a', timeoutMs: 5 }));
+    assert.equal(calls.length, 1, label);
+    assert.deepEqual(limiter.countersFor('task-calc-001', 'run-001'), { taskId: 'task-calc-001', runId: 'run-001', calls: 1, inputTokensCharged: 3000, outputTokensCharged: 1000 }, label);
+    // Unknown usage is never zero and never labelled as an observed cost.
+    assert.deepEqual(
+      limiter.reportFor({ taskId: 'task-calc-001', runId: 'run-001', callId: 'req-a' }),
+      { callId: 'req-a', inputTokens: 'unknown', outputTokens: 'unknown', costUsd: 'unknown', costLabel: 'unknown' },
+      label,
+    );
+  }
+});
+
+test('confirms launch only after synchronous fetch handoff and resolves observed outcome cleanly', async () => {
+  const order: string[] = [];
+  let releaseResponse!: (res: Response) => void;
+  const pendingResponse = new Promise<Response>(resolve => {
+    releaseResponse = resolve;
+  });
+  let confirmCount = 0;
+  const { fetchImpl, calls } = fakeFetch(() => {
+    order.push('fetch');
+    return pendingResponse;
+  });
+  const subject = transport(fetchImpl);
+
+  let confirmResolved!: () => void;
+  const confirmedWait = new Promise<void>(resolve => {
+    confirmResolved = resolve;
+  });
+  const inFlight = subject.execute(payloadFor({ providerRequestId: 'req-launch-order' }), {
+    confirmLaunch: async () => {
+      confirmCount += 1;
+      order.push('confirm');
+      confirmResolved();
+      return true;
+    },
+  });
+  await confirmedWait;
+
+  assert.deepEqual(order, ['fetch', 'confirm']);
+  assert.equal(calls.length, 1);
+  assert.equal(confirmCount, 1);
+
+  releaseResponse(messageResponse());
+  const result = await inFlight;
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  assert.equal(confirmCount, 1);
+});
+
+test('never invokes confirmLaunch on admission denial, limiter denial, or synchronous fetch failure', async () => {
+  let confirmCalls = 0;
+  const confirmLaunch = async () => {
+    confirmCalls += 1;
+    return true;
+  };
+
+  // Admission denial
+  const deniedFetch = fakeFetch(() => messageResponse());
+  const denied = await transport(deniedFetch.fetchImpl).execute(payloadFor({ maxInputTokens: 50 }), { confirmLaunch });
+  assert.equal((denied as { outcome?: string }).outcome, 'denied');
+  assert.equal(deniedFetch.calls.length, 0);
+  assert.equal(confirmCalls, 0);
+
+  // Run limiter denial (exhaust positive cap with one prior call)
+  const exhaustedLimiter = createRunUsageLimiter(runLimits({ totalModelCalls: 1 }));
+  const limitedFetch = fakeFetch(() => messageResponse());
+  const limitedTransport = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: limitedFetch.fetchImpl, runLimiter: exhaustedLimiter });
+  const firstCall = await limitedTransport.execute(payloadFor({ providerRequestId: 'req-fill-cap' }));
+  assert.equal('proposal' in firstCall, true);
+  assert.equal(limitedFetch.calls.length, 1);
+
+  const limited = await limitedTransport.execute(payloadFor({ providerRequestId: 'req-over-cap' }), {
+    confirmLaunch,
+  });
+  assert.equal((limited as { outcome?: string }).outcome, 'denied');
+  assert.equal(limitedFetch.calls.length, 1);
+  assert.equal(confirmCalls, 0);
+
+  // Synchronous fetch throw
+  const throwLimiter = createRunUsageLimiter(runLimits());
+  let syncCalls = 0;
+  const syncThrowSubject = createDeepSeekTransport({
+    endpoint: ENDPOINT,
+    apiKey: KEY,
+    pricing: PRICING,
+    runLimiter: throwLimiter,
+    fetch: () => {
+      syncCalls += 1;
+      throw new TypeError('sync network failure');
+    },
+  });
+  const thrownRes = await syncThrowSubject.execute(payloadFor({ providerRequestId: 'req-sync-throw' }), { confirmLaunch });
+  assert.equal((thrownRes as { outcome?: string }).outcome, 'uncertain');
+  assert.equal(syncCalls, 1);
+  assert.equal(confirmCalls, 0);
+  assert.equal(throwLimiter.countersFor('task-calc-001', 'run-001')?.calls, 1);
+});
+
+test('confirmLaunch failure returns uncertain without retries or limiter refund and consumes pending fetch rejections', async () => {
+  for (const mode of ['false', 'throws', 'non-boolean'] as const) {
+    const limiter = createRunUsageLimiter(runLimits());
+    const rejections: unknown[] = [];
+    const onUnhandled = (err: unknown) => rejections.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fetchImpl, calls } = fakeFetch(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            setTimeout(() => reject(new TypeError('delayed transport error')), 10);
+          }),
+      );
+      const subject = createDeepSeekTransport({ endpoint: ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl, runLimiter: limiter });
+      const result = await subject.execute(payloadFor({ providerRequestId: `req-confirm-${mode}` }), {
+        confirmLaunch:
+          mode === 'throws'
+            ? async () => {
+                throw new Error('confirm failed');
+              }
+            : mode === 'non-boolean'
+              ? async () => 'yes' as unknown as boolean
+              : async () => false,
+      });
+      assert.equal(calls.length, 1, `${mode}: no retry`);
+      assert.equal((result as { outcome?: string }).outcome, 'uncertain', `${mode}: conservative uncertain`);
+      assert.match((result as { reason: string }).reason, /^PROVIDER_DISPATCH_CONFIRMATION_FAILED/, mode);
+      assert.deepEqual(
+        limiter.countersFor('task-calc-001', 'run-001'),
+        { taskId: 'task-calc-001', runId: 'run-001', calls: 1, inputTokensCharged: 3000, outputTokensCharged: 1000 },
+        `${mode}: provisional charge kept without refund`,
+      );
+      await new Promise(resolve => setTimeout(resolve, 25));
+      assert.deepEqual(rejections, [], `${mode}: pending fetch rejection consumed cleanly`);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  }
+});
+
+test('confirmation refusal or rejection cancels a fulfilled response body without retry', async () => {
+  for (const throws of [false, true]) {
+    let cancelled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled++;
+      },
+    });
+    const { fetchImpl, calls } = fakeFetch(() => new Response(body));
+    const result = await transport(fetchImpl).execute(payloadFor(), {
+      confirmLaunch: async () => {
+        if (throws) throw new Error('confirmation lost');
+        return false;
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((result as { outcome?: string }).outcome, 'uncertain');
+    assert.equal(calls.length, 1);
+    assert.equal(cancelled, 1);
+  }
 });

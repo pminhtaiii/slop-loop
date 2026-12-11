@@ -18,10 +18,13 @@ import type {
   RunCommandAction,
   SourceEvidence,
   TaskState,
+  TrustedTransitionContext,
   ValidationError,
   AdmittedFile,
 } from '../v01/types.ts';
 import type { RepositoryActionOutcomeReceiptV02, AttemptOutcomeReceiptV02, AttemptReconciliationReceiptV02 } from './attempt-receipts.ts';
+import type { OpenOutcomeLookupV02 } from './open-outcome-lookup.ts';
+import type { DispatchConfirmationRequestV02, DispatchConfirmationResultV02 } from './dispatch-confirmation.ts';
 import type {
   RecordVerificationApprovalRequestV02,
   RecordVerificationApprovalResultV02,
@@ -393,6 +396,8 @@ export interface OutcomeRecordResultV02 {
 }
 
 export interface ReconciliationResultV02 {
+  /** Returned on request for a settled, observed-and-accounted patch only. */
+  readonly observedRevisionDigest?: string;
   readonly outcome: 'settled' | 'blocked' | 'conflict';
   readonly receiptId: string;
 }
@@ -413,7 +418,7 @@ export interface StatePortV02 extends PortIdentity {
   beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02>;
   recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02>;
   reconcileObservedOutcome(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02>;
-  reconcileUncertain(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02>;
+  reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02>;
   closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02>;
   checkpoint(state: TaskState): Promise<void>;
   recover(taskId: string): Promise<TaskState>;
@@ -422,10 +427,27 @@ export interface StatePortV02 extends PortIdentity {
   recordVerificationApproval?(request: RecordVerificationApprovalRequestV02): Promise<RecordVerificationApprovalResultV02>;
   resolvePlanDecisionInContext?(decisionId: string, context: VerificationApprovalContextV02): Promise<VerificationApprovalResolutionV02>;
   readSettledPatchAncestry?(request: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null>;
+  readOpenOutcome?(attemptId: string): Promise<OpenOutcomeLookupV02 | null>;
+  confirmDispatch?(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02>;
+  /**
+   * Stages owner completion facts for the delivery transition authorized by `trusted.completion`.
+   * Consumed only for the exact delivery candidate under the task lock; missing method blocks delivery.
+   */
+  stageCompletionReceipt?(
+    trusted: NonNullable<TrustedTransitionContext>,
+    binding?: {
+      readonly expectedReviewHead?: number;
+      readonly candidateDigest?: string;
+      readonly controlVersion?: number;
+      readonly decisionAuthorityGeneration?: number;
+    },
+  ): Promise<boolean>;
 }
 
 /** Public owner composition may expose this issuer capability independently. */
 export type { ContextualApprovalVerifierV02 } from './verification-authority.ts';
+export type { OpenOutcomeLookupV02, OpenOutcomeStatusV02 } from './open-outcome-lookup.ts';
+export type { DispatchConfirmationRequestV02, DispatchConfirmationResultV02 } from './dispatch-confirmation.ts';
 
 /** Exact receiver handoff, issued only after an observed outcome is settled. */
 export interface RepositoryExecutionReceiptV02 {
