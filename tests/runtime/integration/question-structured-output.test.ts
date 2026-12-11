@@ -6,7 +6,7 @@ import { createQuestionBudgetLedger } from '../../../src/questions/budget.ts';
 import { createQuestionModelPort } from '../../../src/questions/model.ts';
 import { createQuestionProvider } from '../../../src/runtime/question-provider.ts';
 import { validStructuredDecisions } from '../support/questions/structured-decisions.ts';
-import { getQuestionDecisionJsonSchema } from '../../../src/questions/decision-schema.ts';
+import { getGeminiQuestionDecisionSchema } from '../../../src/runtime/question-provider-gemini-schema.ts';
 
 const selected = selectQuestionProductProfile('large');
 assert.ok(selected.ok);
@@ -160,7 +160,7 @@ for (const protocol of ['gemini', 'anthropic'] as const) {
         assert.ok(wire.counted && wire.generated);
         assert.deepEqual(wire.counted, { model: `models/${DEFAULT_GEMINI_MODEL_ID}`, ...wire.generated });
         const generation = wire.generated['generationConfig'] as Record<string, unknown>;
-        assert.deepEqual(generation['responseJsonSchema'], getQuestionDecisionJsonSchema(true));
+        assert.deepEqual(generation['responseJsonSchema'], getGeminiQuestionDecisionSchema(true));
       } else {
         assert.equal(wire.generated?.['generationConfig'], undefined, 'Anthropic REST must not receive Gemini options');
         const messages = wire.generated?.['messages'] as { content: string }[];
@@ -178,6 +178,10 @@ for (const protocol of ['gemini', 'anthropic'] as const) {
     { kind: 'answer', claims: validStructuredDecisions[7].claims, limitations: [], extra: 'forbidden' },
     { kind: 'clarify', question: 'Which channel?', explanation: 'Missing channel.', unresolvedReferents: [] },
     { kind: 'read', path: 'src/notifications.py', startLine: 19, endLine: 17 },
+    { kind: 'answer', claims: Array.from({ length: 21 }, () => validStructuredDecisions[7].claims[0]), limitations: [] },
+    { kind: 'answer', claims: [{ ...validStructuredDecisions[7].claims[0], evidence: Array.from({ length: 21 }, () => validStructuredDecisions[7].claims[0].evidence[0]) }], limitations: [] },
+    { kind: 'answer', claims: validStructuredDecisions[7].claims, limitations: Array.from({ length: 11 }, () => 'The downstream source remains uninspected.') },
+    { kind: 'clarify', question: 'Which channels?', explanation: 'The requested channels are unspecified.', unresolvedReferents: Array.from({ length: 9 }, (_, index) => 'channel-' + index) },
   ].entries()) {
     test(`${protocol}: malformed structural/value variant ${index} fails once with settled known usage`, async () => {
       const f = controlledProvider(protocol, decision);

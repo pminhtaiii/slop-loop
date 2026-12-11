@@ -5,6 +5,7 @@ import type { QuestionBudgetExecutionContextV1, QuestionBudgetPricingV1 } from '
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
 import { getQuestionDecisionJsonSchema, QUESTION_DECISION_SCHEMA_VERSION, type QuestionDecisionJsonSchema } from '../questions/decision-schema.ts';
+import { getGeminiQuestionDecisionSchema, GEMINI_DECISION_GRAMMAR_VERSION } from './question-provider-gemini-schema.ts';
 import {
   emitGeminiDiagnostic,
   extractGeminiError,
@@ -100,7 +101,7 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
       temperature: 0 as const,
       maxOutputTokens: parsed['maxOutputTokens'],
       responseMimeType: 'application/json' as const,
-      responseJsonSchema: getQuestionDecisionJsonSchema(record(parsed['tools']) && Object.hasOwn(parsed['tools'], 'absence')),
+      responseJsonSchema: getGeminiQuestionDecisionSchema(record(parsed['tools']) && Object.hasOwn(parsed['tools'], 'absence')),
       thinkingConfig: thinkingConfigForGeminiModel(modelId),
     }),
   });
@@ -323,6 +324,8 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
     generation: { temperature: 0, responseMimeType: 'application/json', thinkingConfig: thinkingConfigForGeminiModel(modelId) },
     decisionSchemaVersion: QUESTION_DECISION_SCHEMA_VERSION,
     decisionSchemas: [getQuestionDecisionJsonSchema(), getQuestionDecisionJsonSchema(true)],
+    providerGrammarVersion: GEMINI_DECISION_GRAMMAR_VERSION,
+    providerGrammars: [getGeminiQuestionDecisionSchema(), getGeminiQuestionDecisionSchema(true)],
     endpointBase: baseUrl.href,
     providerId: GEMINI_PROVIDER_ID,
     modelId,
