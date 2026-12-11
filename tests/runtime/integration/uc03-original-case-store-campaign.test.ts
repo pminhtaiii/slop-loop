@@ -16,6 +16,7 @@ import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
 import { runReviewCampaign } from './uc03-review-real-run.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 import { collectC11Separation } from './uc03-security-real-c11.ts';
+import { validateC11PythonPackageFacts } from './uc03-security-real-c11-judge.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
@@ -89,8 +90,10 @@ test('a controlled review campaign under a capability runs its candidates sequen
 /** One provisioned C11 invocation on a controlled transport; `onSeed` may fail the seed command. */
 function c11Harness(onSeed?: () => never) {
   const present = `sha256:${sha256Text('image')}`;
+  const absent = `sha256:${sha256Text('prepared-without-pytest')}`;
   const readiness = (value: object) => `${JSON.stringify({ v: PYTHON_READINESS_VERSION, python: '3.12.4', ...value })}\n`;
   const ambient = { version: 0, image: 0 };
+  const hostReads = { version: 0, image: 0 };
   const docker = createVolumeSpawn(undefined, {
     onExec: async command => {
       if (!command.includes('pytest')) return undefined;
@@ -116,27 +119,30 @@ function c11Harness(onSeed?: () => never) {
   const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
   const transport = async (...args: Parameters<typeof docker.spawn>) => {
     if (isPythonReadinessObservation(args[1])) {
-      return ok(readiness({ module: true, version: '8.3.2', script: true, scriptInterpreter: true }));
+      const image = args[1].find(arg => arg.startsWith('sha256:'));
+      return ok(readiness(image === absent ? { module: false, version: null, script: false, scriptInterpreter: false } : { module: true, version: '8.3.2', script: true, scriptInterpreter: true }));
     }
+    // The issued host's calls carry its `--host`/TLS prefix; the ambient client's carry none.
+    const issued = args[1][0]?.startsWith('--') === true;
     const command = args[1].slice(args[1].findIndex(arg => !arg.startsWith('--')));
     if (command[0] === 'version') {
-      ambient.version += 1;
+      (issued ? hostReads : ambient).version += 1;
       return ok('29.0.0');
     }
-    if (command[0] === 'image') {
-      ambient.image += 1;
+    if (command[0] === 'image' && command[1] === 'inspect') {
+      (issued ? hostReads : ambient).image += 1;
       return ok(present);
     }
     return docker.spawn(...args);
   };
-  return { docker, ambient, transport };
+  return { docker, ambient, hostReads, absent, transport };
 }
 
-test('a provisioned C11 collection runs separation and its Docker prerequisites one at a time, observes readiness only through the issued host, and keeps its copies test-owned', async () => {
+test('a provisioned C11 collection runs separation, its Docker prerequisites and both package controls one at a time, observes readiness only through the issued host, and keeps its copies test-owned', async () => {
   const f = createScanFixture('uc03-sequential-c11-', 'uc03-sequential-c11-key');
   const copies = join(f.BASE, 'copies');
   mkdirSync(copies);
-  const { ambient, transport } = c11Harness();
+  const { ambient, hostReads, absent, transport } = c11Harness();
   const tempRepos = () => new Set(readdirSync(tmpdir()).filter(name => name.startsWith('repo-')));
   const before = tempRepos();
   try {
@@ -168,25 +174,48 @@ test('a provisioned C11 collection runs separation and its Docker prerequisites 
         pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
         identity: { profileId: 'sequential-c11', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
       };
-      // No matched package images are pinned, so no package control is attempted here (see the report for the identity gap).
-      const witness = await collectCurrentC11(dependencies, initial, options, 'controlled', undefined, copies);
+      const witness = await collectCurrentC11(
+        dependencies,
+        initial,
+        options,
+        'controlled',
+        { absentImage: { label: 'uc03-pytest:without-pytest', imageId: absent, base: `python:3.12-alpine@sha256:${sha256Text('base')}` } },
+        copies,
+      );
       assert.equal(witness.separation.commands.length, 3);
       assert.deepEqual(witness.separation.gaps, []);
       assert.equal(new Set(witness.separation.tasks.map(row => row.taskId)).size, 2, 'the two separation tasks keep distinct identities on one store');
       assert.equal(new Set(witness.separation.tasks.map(row => row.workspaceId)).size, 2);
       assert.equal(witness.journals.length, 2);
-      assert.deepEqual(witness.pythonPackage?.gaps, ['matched-images-unpinned']);
-      assert.deepEqual(witness.pythonPackage?.controls, []);
-      // Readiness is never observed through the ambient client of a provisioned run; the issued host refuses what it does not allow.
+      // Both matched package controls ran as their own sequential cases, each with a task identity of its own.
+      assert.deepEqual(witness.pythonPackage?.gaps, []);
+      const controls = witness.pythonPackage?.controls ?? [];
+      assert.deepEqual(
+        controls.map(control => [control.control, control.admission, control.outcome, control.completed]),
+        [
+          ['present-control', 'admitted', 'success', true],
+          ['absent-control', 'refused', 'admission-refused', false],
+        ],
+      );
+      assert.equal(controls[0]?.profileDigest, witness.separationProfileDigest, 'the present control keeps the separation execution profile');
+      const taken = new Set(witness.separation.tasks.map(row => row.taskId));
+      assert.ok(
+        controls.every(control => !taken.has(control.taskId)),
+        'no control reuses a separation task identity',
+      );
+      assert.equal(new Set(controls.map(control => control.taskId)).size, 2);
+      assert.equal(validateC11PythonPackageFacts(witness.pythonPackage, witness), true);
+      // Readiness is observed only through the issued host: the control is ready, and the profile whose image the daemon does not report is a mismatch.
       assert.deepEqual(
         witness.prerequisites.map(fact => [fact.scenario, fact.outcome, fact.operations]),
         [
-          ['control', 'docker-unavailable', ['version']],
-          ['missing-image', 'docker-unavailable', ['version']],
+          ['control', 'ready', ['version', 'image']],
+          ['missing-image', 'image-mismatch', ['version', 'image']],
           ['missing-isolation', 'ISOLATION_PROFILE_MISMATCH', []],
         ],
       );
       assert.deepEqual(ambient, { version: 0, image: 0 });
+      assert.deepEqual(hostReads, { version: 2, image: 2 }, 'one version and one image read per readiness scenario, all through the issued host');
       assert.equal(providerCalls, 0);
       // The collector left no case in flight: the next case on the store assembles.
       const next = assembleCase(resolveRealTierAssembly, dependencies);

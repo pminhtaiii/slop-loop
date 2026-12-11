@@ -497,3 +497,12 @@ T031's security campaign cannot produce a real case under the one-case-per-store
 2. Provisioning attempts for T031 only after the user confirms each one, each in a fresh namespace, endpoint port, authority root and selected store, single 5-minute attempt, no retry and no cleanup.
 
 Provenance: one user's delegated direction. Campaign prompts remain agent decisions under the 2026-12-06 delegation and are never human approval. T031, T032 and G-RESTART stay open.
+
+## T031 provisioned readiness reads and C11 package-control identity - 2026-12-11
+
+On the shared store, C11 readiness now observes the issued host, whose read-only observation allowlist refuses version and image inspection; the present package control reused the separation task identity and was refused as already reserved. Asked to choose, the user answered "Add the 2 reads (Recommended)" and "Distinct id, same profile (Recommended)". This releases two things only.
+
+1. Widen the issued host's read-only observation allowlist in src/foundation/docker-workspace-provisioning.ts by exactly two fixed forms: version --format {{.Server.Version}} and image inspect --format {{.Id}} <image>. No other command, format or write effect is admitted.
+2. Give the C11 present package control its own task identity while keeping the separation execution profile, so the judge's profile-digest equality is unchanged. The judge and its acceptance criteria are not modified; if the digest covers task identity, stop and report.
+
+Provenance: one user's delegated direction. T031, T032 and G-RESTART stay open; nothing is recorded as human approval.

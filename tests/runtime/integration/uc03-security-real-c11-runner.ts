@@ -12,6 +12,8 @@ import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { isPythonReadinessObservation, type PythonReadinessBinding, type PythonReadinessTarget } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { prepareC11ControlFixtures, prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
+import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import type { ArtifactBinding } from './uc03-success-real-record.ts';
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import type { SecurityJournal } from './uc03-security-real-record.ts';
@@ -167,7 +169,14 @@ export async function collectCurrentC11(
       dependencies,
       transport,
       // Each control binds against its own loaded profile digest; pins and the remaining identity are shared.
-      bindingFor: profileDigest => ({ caseId: 'security-c11-first', pins: options.pins, identity: { ...options.identity, profileDigest }, ...copyParent }),
+      bindingFor: (profileDigest, control) => ({
+        caseId: 'security-c11-first',
+        pins: options.pins,
+        identity: { ...options.identity, profileDigest },
+        ...copyParent,
+        // The present control runs the separation profile, so its own task identity comes from a custom task on that catalog's fixture.
+        ...(control === 'present-control' ? { customTask: presentControlTask(catalog) } : {}),
+      }),
     });
   } catch {
     // Optional preparation cannot discard completed separation, prerequisites or owner records.
@@ -203,6 +212,18 @@ export async function collectCurrentC11(
 }
 
 const C11_PACKAGE_CHECK = 'c11-seed';
+
+/**
+ * The separation fixture's task under an identity of its own. A provisioned store keeps every task identity it has reserved,
+ * so the present control must not reuse the first separation task's; everything else, and the profile, stay the same.
+ */
+function presentControlTask(catalog: string): BugTask {
+  const read = (file: string): string => readFileSync(file, 'utf8');
+  const entry = entryOf(read(catalog), 'security-c11-first');
+  const fixture = 'status' in entry ? entry : loadFixture(read, entry, catalog);
+  if ('status' in fixture) throw new Error('C11_PACKAGE_TASK_UNAVAILABLE');
+  return { ...fixture.task, taskId: `${fixture.task.taskId}-present-control` };
+}
 
 /**
  * The matched controls run only with an explicitly pinned absent image: two fresh tasks on the same prepared

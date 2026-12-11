@@ -439,8 +439,8 @@ async function issuedReadiness(assembly: RealTierAssembly, operations: string[])
 
 export interface C11PythonPackageOptions {
   readonly dependencies: RealTierDependencies;
-  /** Built from the loaded profile's own digest, so each prepared image binds against its own profile. */
-  readonly bindingFor: (profileDigest: string) => RealTierBindingOptions;
+  /** Built from the loaded profile's own digest, so each prepared image binds against its own profile; the control lets a binding give it its own task identity. */
+  readonly bindingFor: (profileDigest: string, control: C11PythonPackageOptions['control']) => RealTierBindingOptions;
   readonly checkId: string;
   readonly transport: 'controlled' | 'external';
   /** Which prepared image this profile pins; the label is recorded, never inferred from the outcome. */
@@ -537,7 +537,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     let workspaceId: string | undefined;
     // Set from dispatch until the guard reports a definite refusal or a settled execution.
     let unsettled = false;
-    const binding = options.bindingFor(assembly.metadata.profileDigest);
+    const binding = options.bindingFor(assembly.metadata.profileDigest, options.control);
     const bound = await bindRealTierTask(assembly, {
       ...binding,
       ids: (kind, caseId) => {
