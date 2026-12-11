@@ -13,6 +13,9 @@ import test from 'node:test';
 import { computeCanonicalSha256 as hash } from '../../../src/contracts/foundation/uc03.ts';
 import type { PersistReviewObservationRequestV1, ReviewAuthorityV1, ReviewObservationV1 } from '../../../src/contracts/review.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
+import { pauseTask } from '../../../src/persistence/task-control.ts';
 
 const TASK_ID = 'task-restart-001';
 const WORKSPACE_ID = 'workspace-restart-001';
@@ -76,6 +79,27 @@ if (process.env.RESTART_CHILD_MODE) {
   const store = createDurableReviewEvidenceStore(storeDir);
 
   if (mode === 'persist-and-crash') {
+    const durableStore = new DurableStore(storeDir);
+    await durableStore.init();
+    await durableStore.saveBudgetJournal({
+      schemaVersion: UC04_SCHEMA_VERSION,
+      taskId: TASK_ID,
+      runId: 'run-1',
+      ledgers: [
+        {
+          scope: 'task',
+          kind: 'tokens',
+          limit: 10000,
+          consumed: 500,
+          reservations: [{ reservationId: 'res-restart-001', keyedId: 'bound-review-8-1', amount: 300 }],
+          configurationId: 'cfg-uc06-restart',
+          version: 1,
+        },
+      ],
+      replanCount: 0,
+      updatedAt: new Date().toISOString(),
+    });
+    await pauseTask(durableStore, { taskId: TASK_ID, expectedRevision: 1, pauseKey: 'pause-uc06-restart', operatorRef: 'op-uc06' });
     const obsDigest = hash(OBSERVATION);
     const req: PersistReviewObservationRequestV1 = {
       observation: OBSERVATION,
@@ -90,6 +114,15 @@ if (process.env.RESTART_CHILD_MODE) {
       process.kill(process.pid, 'SIGKILL');
     });
   } else if (mode === 'recover-from-disk') {
+    const durableStore = new DurableStore(storeDir);
+    const journalBefore = await durableStore.loadBudgetJournal(TASK_ID);
+    const pauseBefore = await durableStore.loadPauseRecord(TASK_ID);
+    const settled = await durableStore.mutateBudgetJournal(TASK_ID, j => {
+      if (!j) throw new Error('Missing journal');
+      const l = j.ledgers[0];
+      if (!l) throw new Error('Missing ledger');
+      return { ...j, ledgers: [{ ...l, consumed: l.consumed + 300, reservations: [], version: l.version + 1 }], updatedAt: new Date().toISOString() };
+    });
     const obsDigest = hash(OBSERVATION);
     const replayReq: PersistReviewObservationRequestV1 = {
       observation: OBSERVATION,
@@ -111,7 +144,18 @@ if (process.env.RESTART_CHILD_MODE) {
         assert.equal(res.outcome, 'found');
         assert.equal(hash(res.observation), obsDigest);
         const replayAck = await store.persistObservation(replayReq);
-        console.log(JSON.stringify({ pid: process.pid, status: 'RECOVER_RESULT', res, replayAck }));
+        console.log(
+          JSON.stringify({
+            pid: process.pid,
+            status: 'RECOVER_RESULT',
+            res,
+            replayAck,
+            pausePreserved: pauseBefore?.active === true,
+            priorConsumed: journalBefore?.ledgers[0]?.consumed ?? 0,
+            settledConsumed: settled.ledgers[0]?.consumed ?? 0,
+            pendingAfterSettle: settled.ledgers[0]?.reservations.length ?? -1,
+          }),
+        );
         process.exit(0);
       });
   } else if (mode === 'recover-unpersisted') {
@@ -163,6 +207,10 @@ if (process.env.RESTART_CHILD_MODE) {
       assert.equal(p2Out.res.observation.evidenceTier, 'controlled');
       assert.equal(p2Out.replayAck.outcome, 'acknowledged');
       assert.equal(p2Out.replayAck.ack.receiptId, p2Out.res.ack.receiptId);
+      assert.equal(p2Out.pausePreserved, true);
+      assert.equal(p2Out.priorConsumed, 500);
+      assert.equal(p2Out.settledConsumed, 800);
+      assert.equal(p2Out.pendingAfterSettle, 0);
 
       // Process 3: Recovery of unpersisted candidate returns missing safely without fallback
       const p3 = spawnSync(process.execPath, [import.meta.filename], {
