@@ -15,6 +15,7 @@ import {
 } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { callPinnedHost } from '../../../src/foundation/docker-spawn.ts';
+import { observeIssuedDockerCalls } from '../../../src/foundation/docker-issued-call-observer.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, pinnedHostOf, type PinnedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
 
@@ -229,6 +230,64 @@ test('G1 readiness reads: exactly the version and image-id forms are observation
       assert.equal(await callPinnedHost(pinned, args, options), null, args.join(' '));
       assert.equal(f.calls.length, before, `no Docker call for: ${args.join(' ')}`);
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('G1 issued-call observer: it sees only the argv of calls actually issued and cannot widen, refuse or alter any decision', async () => {
+  const f = fixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const pinned = pinnedHostOf(await issueIsolatedDockerHost(undefined, { baseDir: f.config.selectedStore } as DurableStore, capability));
+    assert.ok(pinned);
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const image = `sha256:${'2'.repeat(64)}`;
+    const allowed = [
+      ['version', '--format', '{{.Server.Version}}'],
+      ['image', 'inspect', '--format', '{{.Id}}', image],
+    ];
+    // Without a scope an effect or a near variant of a read is refused; this must not change once observed.
+    const refused = [['container', 'create', 'anything'], ['volume', 'create', 'v'], ['version'], ['image', 'inspect', image], ['container', 'rm', '--force', ID]];
+    const decide = async () => [...allowed, ...refused].map(async args => (await callPinnedHost(pinned, args, options)) !== null);
+    const before = await Promise.all(await decide());
+    assert.deepEqual(before, [true, true, false, false, false, false, false]);
+    const seen: string[][] = [];
+    const frozen: boolean[] = [];
+    const appended: boolean[] = [];
+    const stop = observeIssuedDockerCalls(capability, args => {
+      seen.push([...args]);
+      frozen.push(Object.isFrozen(args));
+      // A hostile observer cannot append to the argv the transport receives, and a throwing one never fails the call.
+      appended.push(Reflect.set(args, args.length, '--privileged'));
+      throw new Error('OBSERVER_FAILED');
+    });
+    const callsBefore = f.calls.length;
+    const after = await Promise.all(await decide());
+    assert.deepEqual(after, before, 'the same calls are allowed and refused with an observer');
+    assert.deepEqual(
+      [frozen, appended],
+      [
+        [true, true],
+        [false, false],
+      ],
+    );
+    // Only issued calls are reported, as bare argv: no host, TLS or endpoint option, and nothing that was refused.
+    assert.deepEqual(seen, allowed);
+    assert.equal(
+      seen.flat().some(arg => arg.startsWith('--') && arg !== '--format'),
+      false,
+    );
+    for (const args of allowed) assert.ok(f.calls.slice(callsBefore).some(call => JSON.stringify(call.slice(-args.length)) === JSON.stringify(args) && !call.includes('--privileged')));
+    assert.equal(
+      f.calls.slice(callsBefore).some(call => ['container', 'volume'].includes(call.find(arg => !arg.startsWith('--')) ?? '') && call.includes('create')),
+      false,
+    );
+    stop();
+    seen.length = 0;
+    assert.notEqual(await callPinnedHost(pinned, allowed[0] ?? [], options), null);
+    assert.deepEqual(seen, [], 'a stopped observer sees nothing');
   } finally {
     f.cleanup();
   }
