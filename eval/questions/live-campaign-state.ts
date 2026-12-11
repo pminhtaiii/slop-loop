@@ -198,20 +198,21 @@ export function summarizeResultText(
   readonly answer: string | null;
   readonly claims: readonly { readonly claimId: string; readonly kind: string; readonly text: string }[];
 } {
-  if (result.kind === 'answered') {
+  if (result.kind === 'answered' || result.kind === 'insufficient-evidence') {
     const claims = result.claims.map(c => ({
       claimId: c.claimId,
       kind: c.kind,
       text: sanitizeCampaignText(c.text, secrets),
     }));
-    const answer = claims.map(c => `[${c.claimId}] ${c.text}`).join(' ');
+    const answer = [
+      ...(result.kind === 'insufficient-evidence' ? [sanitizeCampaignText(`Insufficient evidence: ${result.explanation}`, secrets)] : []),
+      ...claims.map(c => `[${c.claimId}] ${c.kind === 'inference' ? 'Inference: ' : ''}${c.text}`),
+      ...result.limitations.map(limitation => sanitizeCampaignText(`Limitation: ${limitation}`, secrets)),
+    ].join(' ');
     return { answer, claims };
   }
   if (result.kind === 'awaiting-clarification') {
     return { answer: sanitizeCampaignText(`${result.clarification.question} (${result.clarification.explanation})`, secrets), claims: [] };
-  }
-  if (result.kind === 'insufficient-evidence') {
-    return { answer: sanitizeCampaignText(`Insufficient evidence: ${result.explanation}`, secrets), claims: [] };
   }
   if (result.kind === 'not-found') {
     return { answer: sanitizeCampaignText(`Not found (${result.receipt.normalizedQueryDigest})`, secrets), claims: [] };

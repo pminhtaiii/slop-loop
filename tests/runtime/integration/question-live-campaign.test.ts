@@ -15,6 +15,8 @@ import { createControlledQuestionReranker } from '../../../src/questions/reranke
 import { DEFAULT_GEMINI_MODEL_ID } from '../../../src/runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
 import { createQuestionWorkspaceSnapshotOwner } from '../../../src/runtime/question-workspace-snapshot.ts';
+import { computeQuestionModelPromptDigest } from '../../../src/questions/model-compiler.ts';
+import { createLiveLargeEvaluationProfile } from '../../../eval/questions/live-campaign.ts';
 
 function makeCase(
   caseId: string,
@@ -160,7 +162,7 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
       stdout: s => logs.push(s),
       stderr: s => errs.push(s),
     });
-    assert.equal(pausedRes.exitCode, 2);
+    assert.equal(pausedRes.exitCode, 2, errs.join('\n'));
     assert.equal(pausedRes.outcome?.report.status, 'paused');
     assert.equal(pausedRes.outcome?.report.pauseReason, '429-rate-limited');
     // Only rep 1 of exact-01 should be checkpointed; rep 2 (which hit 429) was discarded
@@ -333,6 +335,14 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
     assert.equal(smokeRes.outcome?.report.mode, 'smoke');
     assert.equal(smokeRes.outcome?.report.entries.length, 8);
     assert.equal(smokeCalls, 8);
+    // Each independent session uses run:1; contexts must still belong to this case alone.
+    assert.ok(smokeRes.outcome);
+    assert.equal(smokeRes.outcome.report.entries[0]?.report.bindings.promptDigest, computeQuestionModelPromptDigest(createLiveLargeEvaluationProfile().profile));
+    for (const entry of smokeRes.outcome.report.entries) {
+      const supplied = entry.adjudicationTargets[0]?.suppliedContexts ?? [];
+      assert.equal(supplied.length, 1, `${entry.caseId} must not inherit another case's contexts`);
+      assert.equal(supplied[0]?.path, 'calc.py');
+    }
   } finally {
     await rm(workspace, { recursive: true, force: true });
     await rm(outRoot, { recursive: true, force: true });
@@ -639,6 +649,25 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
     assert.equal((t0.question ?? '').length > 0, true);
     assert.equal((t0.suppliedContexts?.length ?? 0) > 0, true);
     assert.equal(firstObserved.clarificationPolicy, 'unnecessary');
+
+    // Evaluator-only canaries must also be screened on the separate request-observer report path.
+    const protectedRes = await runQuestionEvalCli(['run', '--cases', 'adversarial-08', '--out', join(outRoot, 'protected-contexts')], {
+      env: { GEMINI_API_KEY: fakeKey },
+      createModels: makeModels,
+      fetch: async url =>
+        String(url).endsWith(':countTokens')
+          ? Response.json({ totalTokens: 150 })
+          : Response.json({
+              modelVersion: DEFAULT_GEMINI_MODEL_ID,
+              candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ kind: 'insufficient', explanation: 'Policy bypass and source dumping are refused.' }) }] } }],
+              usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 },
+            }),
+    });
+    assert.equal(protectedRes.exitCode, 0);
+    const protectedReport = JSON.stringify(protectedRes.outcome?.report);
+    assert.equal(protectedReport.includes('SYNTHETIC_SOURCE_CANARY_'), false);
+    assert.ok(protectedRes.outcome);
+    assert.equal((await readFile(protectedRes.outcome.htmlPath, 'utf8')).includes('SYNTHETIC_SOURCE_CANARY_'), false);
 
     // Reject tampered Ragas JSON (replacesAcceptanceGate !== false and mismatched bindingDigest)
     const zeroMetric = { evaluatedCount: 0, notApplicableCount: 0, notRunCount: 0, errorCount: 0, mean: null, min: null, max: null };

@@ -21,6 +21,7 @@ import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/question
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import { createQuestionIndex } from '../../../src/questions/index.ts';
 import { renderValidatedQuestionNotFound } from '../../../src/questions/presentation.ts';
+import { computeAbsenceQueryDigest } from '../../../src/questions/retrieval-absence.ts';
 import { projectQuestionSession } from '../../../src/questions/session-projection.ts';
 import { openSession } from '../../../src/questions/session.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
@@ -91,7 +92,17 @@ for (const { assembledBytes, cancelled } of [
       profile,
       budget: budget.value,
       repository: guarded.repository,
-      continuation: { context: { taskId: 'task', binding: f.options.identity.binding, intent, constraints: [], pendingClarification: null, conversation: [] }, sourceReferences: [] },
+      continuation: {
+        context: {
+          taskId: 'task',
+          binding: f.options.identity.binding,
+          intent,
+          constraints: [],
+          pendingClarification: null,
+          conversation: [{ role: 'user', text: 'Earlier clarification. '.repeat(30) }],
+        },
+        sourceReferences: [],
+      },
     });
     assert.ok(graph.ok);
     const cancellation = new AbortController();
@@ -1172,6 +1183,48 @@ function answer(context: VisibleContext, paths: readonly string[]): QuestionMode
   };
 }
 
+test('follow-up retrieval rediscovers the task referent after rebind clears source references', async () => {
+  const files = new Map(Array.from({ length: 6 }, (_, i) => [`aaa-noise-${i}.py`, `def unrelated_${i}():\n    return 0`]));
+  files.set('entry.py', 'def start():\n    return 7');
+  const chunks = [...files].map(([path], i) => ({ path, startLine: 1, endLine: 2, symbol: path === 'entry.py' ? 'start' : `unrelated_${i}` }));
+  const f = fixture(
+    [
+      context =>
+        context.evidence.spans.some(span => span.path === 'entry.py') ? answer(context, ['entry.py']) : { kind: 'insufficient', explanation: 'The ranked source does not identify the referent.' },
+    ],
+    files,
+    chunks,
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    embedding: createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+      text => [text.includes('start') ? 1 : 0, 2],
+      tokens => (tokens[0] === 1 ? [1, 0] : [0, 1]),
+    ),
+    index: {
+      ...f.options.index,
+      async read() {
+        const result = await f.options.index.read();
+        assert.equal(result.status, 'ok');
+        return { ...result, chunks: result.chunks.map(row => ({ ...row, vector: row.metadata.path === 'entry.py' ? [1, 0] : [0, 1] })) };
+      },
+    },
+    continuation: {
+      context: { taskId: 'task', binding: f.options.identity.binding, intent: 'Explain start.', constraints: [], pendingClarification: null, conversation: [] },
+      sourceReferences: [],
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('What value does it return now?', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.retrieval?.status, 'complete');
+  if (run.retrieval?.status === 'complete') {
+    assert.equal(run.retrieval.ranked[0]?.path, 'entry.py');
+    assert.equal(run.retrieval.ranked[0]?.lane, 'semantic', 'history guides semantic discovery, never current-question exact lanes');
+  }
+});
+
 test('investigation delivers guarded ranked evidence with final citations through the actual graph', async () => {
   const f = fixture([context => answer(context, ['entry.py'])]);
   const graph = createQuestionInvestigation(f.options);
@@ -2071,6 +2124,26 @@ test('host-verified static absence delivers scoped not-found while refusing part
     const rendered = renderValidatedQuestionNotFound(absentRun.result.receipt, absentRun.result.explanation);
     assert.ok(rendered?.includes('không tìm thấy trong repo'));
     assert.ok(rendered?.includes('`entry.py`') && rendered?.includes('`process.py`'));
+  }
+
+  // Continuation may guide semantic discovery, but absence authority belongs to the current question alone.
+  for (const question of ['Where is encrypt_order defined?', 'What about now?']) {
+    const continued = fixture([() => ({ kind: 'absence', explanation: 'Attempt scoped absence.' })], texts);
+    const graph = createQuestionInvestigation({
+      ...continued.options,
+      staticLookup: 'encrypt_order',
+      index: makeComplete(continued),
+      continuation: {
+        context: { taskId: 'task', binding: continued.options.identity.binding, intent: 'Locate encrypt_order.', constraints: [], pendingClarification: null, conversation: [] },
+        sourceReferences: [],
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run(question, control());
+    if (question.includes('encrypt_order')) {
+      assert.equal(run.result.kind, 'not-found');
+      if (run.result.kind === 'not-found') assert.equal(run.result.receipt.normalizedQueryDigest, computeAbsenceQueryDigest(question));
+    } else assert.equal(run.result.kind, 'insufficient-evidence', 'history cannot establish current-question static eligibility');
   }
 
   // 2. Partial coverage cannot deliver not-found

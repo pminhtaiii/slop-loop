@@ -24,6 +24,7 @@ import {
   type GeminiProviderDiagnosticV1,
 } from '../../../src/runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
+import { parseGeminiResponse } from '../../../src/runtime/question-provider-gemini-diag.ts';
 
 const DIGEST = 'sha256:' + createHash('sha256').update('gemini-test').digest('hex');
 const identity = {
@@ -37,6 +38,29 @@ const identity = {
 const selected = selectQuestionProductProfile(QUESTION_DEFAULT_PROFILE_ID);
 assert.ok(selected.ok);
 const largeProfile = selected.value.profile;
+
+test('Gemini invalid decisions expose only validator codes and paths, preserving settled usage', () => {
+  const issues: string[] = [];
+  const result = parseGeminiResponse(
+    {
+      modelVersion: DEFAULT_GEMINI_MODEL_ID,
+      candidates: [
+        {
+          finishReason: 'STOP',
+          content: { parts: [{ text: JSON.stringify({ kind: 'clarify', question: 'Which module?', explanation: 'Need referent.', unresolvedReferents: 'private provider payload' }) }] },
+        },
+      ],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 30 },
+    },
+    DEFAULT_GEMINI_MODEL_ID,
+    undefined,
+    (code, message) => issues.push(`${code}: ${message}`),
+  );
+  assert.equal(result.decision, null);
+  assert.deepEqual(result.usage, { status: 'complete', inputTokens: 10, outputTokens: 20 });
+  assert.match(issues.join('\n'), /invalid-decision@decision\.unresolvedReferents/);
+  assert.equal(issues.join('\n').includes('private provider payload'), false);
+});
 
 test('Gemini provider enforces 1x :countTokens inside ledger, zero transport retries, thoughtsTokenCount, and pacing outside maxElapsedMsTask', async () => {
   const urls: string[] = [];

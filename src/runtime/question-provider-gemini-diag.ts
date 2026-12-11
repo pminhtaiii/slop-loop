@@ -1,6 +1,6 @@
 /** HTTP transport, response parsing, thinkingConfig, and sanitized diagnostics for Gemini provider. */
-import type { QuestionUsageV1 } from '../contracts/questions/contracts.ts';
-import { validateQuestionDecision } from '../contracts/questions/validation.ts';
+import type { QuestionIdentityV1, QuestionUsageV1 } from '../contracts/questions/contracts.ts';
+import { validateQuestionDecision, validateQuestionIdentity } from '../contracts/questions/validation.ts';
 
 export type GeminiThinkingConfig = Readonly<{ thinkingLevel: 'MINIMAL' }> | Readonly<{ thinkingBudget: 0 }>;
 
@@ -13,6 +13,7 @@ export interface GeminiObservedContextV1 {
 }
 
 export interface GeminiObservedRequestV1 {
+  readonly identity: QuestionIdentityV1;
   readonly runId: string;
   readonly question: string;
   readonly contexts: readonly GeminiObservedContextV1[];
@@ -91,9 +92,11 @@ export function emitGeminiDiagnostic(callback: ((diagnostic: GeminiProviderDiagn
 export function extractObservedGeminiRequest(serialized: string): GeminiObservedRequestV1 | null {
   try {
     const parsed: unknown = JSON.parse(serialized);
-    if (!isRecord(parsed) || !isRecord(parsed['identity']) || typeof parsed['identity']['runId'] !== 'string' || typeof parsed['question'] !== 'string') {
+    if (!isRecord(parsed) || typeof parsed['question'] !== 'string') {
       return null;
     }
+    const identity = validateQuestionIdentity(parsed['identity']);
+    if (!identity.ok) return null;
     const rawEvidence = isRecord(parsed['evidence']) && Array.isArray(parsed['evidence']['spans']) ? parsed['evidence']['spans'] : [];
     const contexts: GeminiObservedContextV1[] = [];
     for (const item of rawEvidence) {
@@ -104,7 +107,8 @@ export function extractObservedGeminiRequest(serialized: string): GeminiObserved
       contexts.push(Object.freeze({ evidenceId: item['evidenceId'], path: item['path'], startLine, endLine, excerpt: item['excerpt'] }));
     }
     return Object.freeze({
-      runId: parsed['identity']['runId'],
+      identity: identity.value,
+      runId: identity.value.runId,
       question: parsed['question'],
       contexts: Object.freeze(contexts),
     });
@@ -299,7 +303,14 @@ export function parseGeminiResponse(
   }
   const checked = validateQuestionDecision(proposed);
   if (!checked.ok) {
-    onParseIssue?.('invalid-decision', 'Parsed JSON did not match QuestionModelDecisionV1 schema');
+    // Validator paths/codes are host-defined; never log raw model fields or response text.
+    onParseIssue?.(
+      'invalid-decision',
+      checked.errors
+        .slice(0, 3)
+        .map(error => `${error.code}@${error.path}`)
+        .join('; '),
+    );
   }
   return Object.freeze({ decision: checked.ok ? checked.value : null, usage: complete });
 }

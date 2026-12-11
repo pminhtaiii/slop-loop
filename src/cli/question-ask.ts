@@ -59,8 +59,9 @@ function formatTurnResponse(
     return lines;
   }
   lines.push(`Outcome: ${result.kind}`);
-  if (result.kind === 'answered') {
-    for (const claim of result.claims) lines.push(`  [${claim.claimId}] ${sanitizeCliText(claim.text, secrets)}`);
+  if (result.kind === 'answered' || result.kind === 'insufficient-evidence') {
+    if (result.kind === 'insufficient-evidence') lines.push(`Explanation: ${sanitizeCliText(result.explanation, secrets)}`);
+    for (const claim of result.claims) lines.push(`  [${claim.claimId}] ${claim.kind === 'inference' ? 'Inference: ' : ''}${sanitizeCliText(claim.text, secrets)}`);
     if (result.citations.length > 0) {
       lines.push('Citations:');
       for (const c of result.citations) lines.push(`  - ${c.path}:${c.range.startLine}-${c.range.endLine} (${c.evidenceId})`);
@@ -69,8 +70,6 @@ function formatTurnResponse(
   } else if (result.kind === 'awaiting-clarification') {
     lines.push(`Clarification (${result.clarification.clarificationId}): ${sanitizeCliText(result.clarification.question, secrets)}`);
     lines.push(`  Reason: ${sanitizeCliText(result.clarification.explanation, secrets)}`);
-  } else if (result.kind === 'insufficient-evidence') {
-    lines.push(`Explanation: ${sanitizeCliText(result.explanation, secrets)}`);
   } else if (result.kind === 'not-found') {
     lines.push(`Not Found Receipt: ${result.receipt.normalizedQueryDigest}`);
   } else {

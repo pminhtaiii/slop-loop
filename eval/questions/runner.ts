@@ -131,6 +131,8 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
             }
             validatedRetrieval = retrievalChecked.value;
           }
+          const telemetry = prepared.template.tier === 'live' ? extractLiveRunTelemetry(run) : undefined;
+          if (telemetry?.turnUsage || telemetry?.rateLimitWaitMs !== undefined) runTelemetry.set(request.identity.runId, telemetry);
           if (
             evaluationPayloadProtected(checked.value, prepared.canaries) ||
             evaluationPayloadProtected(references, prepared.canaries) ||
@@ -140,8 +142,6 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
             return { result: closedResult(request.identity, 'protected-content', checked.value.usage), retrieval: null };
           }
           sourceReferences.set(request.identity.runId, references);
-          const telemetry = prepared.template.tier === 'live' ? extractLiveRunTelemetry(run) : undefined;
-          if (telemetry?.turnUsage || telemetry?.rateLimitWaitMs !== undefined) runTelemetry.set(request.identity.runId, telemetry);
           return { result: checked.value, retrieval: validatedRetrieval, sourceReferences: references };
         } catch {
           invalidRuns.add(request.identity.runId);

@@ -57,7 +57,7 @@ test('question-ask CLI supports single-turn cited Q&A on uncommitted files witho
                   {
                     text: JSON.stringify({
                       kind: 'answer',
-                      claims: [{ claimId: 'c1', text: 'multiply returns the product a * b.', kind: 'observation', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
+                      claims: [{ claimId: 'c1', text: 'multiply returns the product a * b.', kind: 'inference', evidence: [{ evidenceId: evId, range: { startLine: 1, endLine: 2 } }] }],
                       limitations: [],
                     }),
                   },
@@ -75,6 +75,7 @@ test('question-ask CLI supports single-turn cited Q&A on uncommitted files witho
     assert.equal(res.exitCode, 0, stderr.join(';'));
     const joined = stdout.join('\n');
     assert.equal(joined.includes('Outcome: answered'), true, joined);
+    assert.match(joined, /Inference: multiply returns the product/);
     assert.equal(joined.includes('math.py:1-2'), true, joined);
     assert.equal(joined.includes('rateLimitWaitMs=60001'), true, joined);
     assert.equal(joined.includes('calls=1 inputTokens=210 outputTokens=25'), true, joined);

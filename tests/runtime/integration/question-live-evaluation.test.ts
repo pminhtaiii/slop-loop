@@ -407,6 +407,49 @@ test('live-large evaluation supports >256-byte held-out turn, multi-call turnUsa
       grades.push(passGrade.grade);
     }
 
+    // A protected answer is still a charged run. Refusal must not erase settled numeric telemetry.
+    const protectedCanary = 'controlled-private-output';
+    const protectedRun = await runQuestionEvaluation({
+      experimentId: 'live-exp',
+      publicCase: targetCase.publicCase,
+      profile,
+      bindings,
+      repetition: 1,
+      tier: 'live',
+      control: { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 900_000 },
+      maxPacingWaitMs: 600_000,
+      runtimeFactory: async () => {
+        const runtime = await runtimeFactory();
+        return {
+          ...runtime,
+          async run(request: QuestionSessionRunRequest, bounded: QuestionRepositoryOperationControl) {
+            const run = await runtime.run(request, bounded);
+            assert.equal(run.result.kind, 'answered');
+            if (run.result.kind !== 'answered') return run;
+            return { ...run, result: { ...run.result, claims: run.result.claims.map(claim => ({ ...claim, text: protectedCanary })) } };
+          },
+        };
+      },
+      evaluatorPorts: {
+        caseDefinition: targetCase,
+        artifactPolicy,
+        heldOutInputPort: heldOutPort,
+        heldOutIsolation: true,
+        canaries: [protectedCanary],
+        async retain(req: QuestionEvaluationArtifactRequest) {
+          assert.equal(JSON.stringify(req).includes(protectedCanary), false);
+          return { reference: `artifact-${req.artifactId}`, digest: req.digest, bytes: req.bytes, policyDigest: artifactPolicy.policyDigest };
+        },
+      },
+    });
+    assert.ok(protectedRun.ok);
+    const protectedObs = protectedRun.report.observations[0];
+    assert.equal(protectedObs?.outcome, 'failed');
+    assert.equal(protectedObs?.checks.provenance, 'fail');
+    assert.deepEqual(protectedObs?.turnUsage, { status: 'complete', calls: 2, inputTokens: 650, outputTokens: 60 });
+    assert.ok((protectedObs?.rateLimitWaitMs ?? 0) > 0);
+    assert.equal(JSON.stringify(protectedRun).includes(protectedCanary), false);
+
     // Tampered turnUsage fails usage grading closed even when observationDigest is recomputed
     const firstReport = reports[0];
     const firstObs = firstReport?.observations[0];

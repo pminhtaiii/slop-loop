@@ -17,6 +17,7 @@ import type { QuestionRepositoryBindingPort, QuestionRepositoryOperationControl,
 import type { QuestionEmbeddingPort } from '../questions/embedding.ts';
 import type { QuestionRerankerPort } from '../questions/reranker.ts';
 import type { QuestionSessionRunRequest } from '../questions/session-types.ts';
+import { computeQuestionModelPromptDigest } from '../questions/model-compiler.ts';
 import { createQuestionHost } from '../runtime/question-host.ts';
 import { createGeminiQuestionProvider, DEFAULT_GEMINI_MODEL_ID, formatGeminiDiagnosticLine, thinkingConfigForGeminiModel } from '../runtime/question-provider-gemini.ts';
 import { createQuestionRateLimiter, type QuestionRateLimiter } from '../runtime/question-rate-limiter.ts';
@@ -139,13 +140,14 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
     rateLimiter,
     fetch: deps.fetch ?? globalThis.fetch,
     onRequestObserved: evt => {
-      const existing = suppliedContextsByRun.get(evt.runId) ?? new Map<string, LiveCampaignCitedSnippet>();
+      const key = questionEvaluationDigest(evt.identity);
+      const existing = suppliedContextsByRun.get(key) ?? new Map<string, LiveCampaignCitedSnippet>();
       for (const ctx of evt.contexts) {
         if (!existing.has(ctx.evidenceId)) {
           existing.set(ctx.evidenceId, ctx);
         }
       }
-      suppliedContextsByRun.set(evt.runId, existing);
+      suppliedContextsByRun.set(key, existing);
     },
     onDiagnostic: diag => {
       const line = formatGeminiDiagnosticLine('provider diagnostic:', diag, secrets);
@@ -206,7 +208,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
 
   const bindings = {
     runtimeDigest: questionEvaluationDigest('live-cli-runtime/1'),
-    promptDigest: questionEvaluationDigest('live-cli-prompt/1'),
+    promptDigest: computeQuestionModelPromptDigest(profile.profile),
     configDigest,
     modelDigest: questionEvaluationDigest(modelId),
     modelId,
@@ -240,6 +242,7 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
       secrets,
       onProgress: out,
       async prepareCase(caseDef) {
+        suppliedContextsByRun.clear();
         lastDiagnostic = null;
         let preparedWs: string;
         let preparedFs: WorkspaceFilesystemPort;
@@ -291,8 +294,8 @@ export async function runQuestionEvalCli(argv: readonly string[], deps: Question
         await mkdir(caseIdxRoot, { recursive: true });
         return {
           canaries,
-          readSuppliedContexts: runId => {
-            const found = suppliedContextsByRun.get(runId);
+          readSuppliedContexts: identity => {
+            const found = suppliedContextsByRun.get(questionEvaluationDigest(identity));
             return found ? Array.from(found.values()) : [];
           },
           readLastDiagnostic: () => {

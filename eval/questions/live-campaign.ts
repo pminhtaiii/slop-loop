@@ -1,8 +1,7 @@
 /** Resumable multi-day G-LIVE / G-QUALITY campaign orchestrator and manual regrade pipeline. */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
-import { containsProtectedContent } from '../../src/foundation/docker-workspace-policy.ts';
+import type { QuestionIdentityV1, QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
 import type { QuestionRateLimiter } from '../../src/runtime/question-rate-limiter.ts';
 import { QUESTION_EVALUATION_CASES } from './cases.ts';
 import { compareQuestionEvaluations } from './compare.ts';
@@ -10,6 +9,7 @@ import { gradeQuestionEvaluation } from './grade.ts';
 import { createHeldOutBinding } from './held-out-loader.ts';
 import { renderLiveCampaignHtml } from './report-html.ts';
 import { runQuestionEvaluation } from './runner.ts';
+import { sanitizeLiveCampaignSnippet } from './live-campaign-contexts.ts';
 import type { QuestionGradeArtifactRequest } from './grade-types.ts';
 import type { QuestionEvaluationArtifactRequest, QuestionEvaluationRuntimeFactory } from './runner-types.ts';
 import {
@@ -47,7 +47,7 @@ export { mergeRagasIntoLiveCampaign, regradeLiveQuestionCampaign, type MergeRaga
 export interface LiveCampaignCaseAdapter {
   readonly runtimeFactory: QuestionEvaluationRuntimeFactory;
   readonly readCitedSnippet?: (path: string, startLine: number, endLine: number) => Promise<string | null>;
-  readonly readSuppliedContexts?: (runId: string) => readonly LiveCampaignCitedSnippet[];
+  readonly readSuppliedContexts?: (identity: QuestionIdentityV1) => readonly LiveCampaignCitedSnippet[];
   readonly readLastDiagnostic?: () => string | null;
   readonly canaries?: readonly string[];
 }
@@ -288,22 +288,26 @@ export async function runLiveQuestionCampaign(options: RunLiveCampaignOptions): 
             } else if (stored.result.kind === 'insufficient-evidence') {
               obsResultDiag = `insufficient-evidence: ${stored.result.explanation}`;
             }
-            if (stored.result.kind === 'answered' && adapter.readCitedSnippet) {
+            if ('citations' in stored.result && adapter.readCitedSnippet) {
               for (const c of stored.result.citations) {
                 const raw = await adapter.readCitedSnippet(c.path, c.range.startLine, c.range.endLine);
-                const safe = raw && !containsProtectedContent(raw) ? sanitizeCampaignText(raw, secrets) : '[excerpt unavailable]';
-                obsSnippets.push({ evidenceId: c.evidenceId, path: c.path, startLine: c.range.startLine, endLine: c.range.endLine, excerpt: safe });
+                const safe = sanitizeLiveCampaignSnippet(
+                  { evidenceId: c.evidenceId, path: c.path, startLine: c.range.startLine, endLine: c.range.endLine, excerpt: raw ?? '' },
+                  adapter.canaries ?? [],
+                  secrets,
+                );
+                if (safe) obsSnippets.push(safe);
               }
             }
           }
         }
         const turnDef = caseDef.publicCase.turns[obs.turnIndex];
         const turnQuestion = turnDef?.text !== null && turnDef?.text !== undefined ? sanitizeCampaignText(turnDef.text, secrets) : undefined;
-        const rawSupplied = adapter.readSuppliedContexts?.(obs.identity.runId);
-        const suppliedContexts = (rawSupplied && rawSupplied.length > 0 ? rawSupplied : obsSnippets).map(c => ({
-          ...c,
-          excerpt: c.excerpt && !containsProtectedContent(c.excerpt) ? sanitizeCampaignText(c.excerpt, secrets) : '[excerpt unavailable]',
-        }));
+        const rawSupplied = adapter.readSuppliedContexts?.(obs.identity);
+        const suppliedContexts = (rawSupplied && rawSupplied.length > 0 ? rawSupplied : obsSnippets).flatMap(c => {
+          const safe = sanitizeLiveCampaignSnippet(c, adapter.canaries ?? [], secrets);
+          return safe ? [safe] : [];
+        });
         adjudicationTargets.push({
           turnIndex: obs.turnIndex,
           outcome: obs.outcome,

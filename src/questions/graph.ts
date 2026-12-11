@@ -29,7 +29,7 @@ import {
 } from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
-import { composeQuestionModelText, prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
+import { composeQuestionModelText, composeQuestionRetrievalText, prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
 import { createQuestionRunTelemetry } from './graph-telemetry.ts';
 import { hasQuestionControlCharacters } from './question-text.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
@@ -146,9 +146,16 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         if (afterBinding) return close(afterBinding, state);
         if (bindingFailure) return close(bindingFailure, state);
         const observation = await source.rank(
-          { schemaVersion: 'question-retrieval/1', identity: config.identity, generationId: config.generationId, queryText: question, limits: config.profile.retrieval },
+          {
+            schemaVersion: 'question-retrieval/1',
+            identity: config.identity,
+            generationId: config.generationId,
+            queryText: question,
+            limits: config.profile.retrieval,
+          },
           control,
           'bounded-prefix',
+          composeQuestionRetrievalText(question, continuation.context),
         );
         const after = stop(observation.status !== 'complete' && observation.status !== 'empty' ? repositoryStop(observation) : undefined);
         if (after) return { ...close(after, state), retrieval: observation };
