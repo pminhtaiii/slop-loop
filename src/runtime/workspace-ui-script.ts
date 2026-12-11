@@ -94,6 +94,9 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     uc02PendingOpId: null,
     uc02Loading: false,
     uc02Result: null,
+    uc01Seq: 0,
+    uc01Loading: false,
+    uc01Result: null,
     error: null,
     pollTimer: null
   };
