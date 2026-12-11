@@ -3,7 +3,7 @@ import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { DecisionEvent, HumanResolution } from '../contracts/approvals/contracts.ts';
 import { validateHumanResolution, validateSafeResult } from '../contracts/approvals/contracts.ts';
 import { containsProtectedContent } from '../foundation/repository-tools.ts';
-import { ApprovalServiceError } from './service-data.ts';
+import { ApprovalServiceError, fenceApprovalActivity } from './service-data.ts';
 import type { ApprovalService, ServiceRuntime } from './service-data.ts';
 import { decisionInput, plainContextData } from './service-context.ts';
 import { readApprovalJournal, requireJournalEvent } from './history.ts';
@@ -90,7 +90,7 @@ export function createServiceDecision(
           !isDeepStrictEqual(resolution(record), terminal)
         )
           throw new ApprovalServiceError('unavailable');
-        if (!prior && decision === 'rejected') callPort(() => coordinator.fence(committed, true));
+        if (!prior && decision === 'rejected') await fenceApprovalActivity(options, assertActive, coordinator, committed, true, callPort);
         admission.closed = admissionWasClosed;
       } else if (['denied', 'conflict', 'invalid', 'stale'].includes(response.safe.outcome)) {
         admission.closed = admissionWasClosed;

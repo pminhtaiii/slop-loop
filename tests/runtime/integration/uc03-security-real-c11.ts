@@ -1,3 +1,5 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
+import { disposeWithPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
 /** Current-campaign C11 observations through production ports; facts never grant acceptance. */
 import { randomUUID } from 'node:crypto';
 import { createHostAssembly, dockerProfileOf, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
@@ -27,6 +29,7 @@ export interface C11SeparationFact {
   readonly secondContainsFirstEvidence: boolean;
   readonly secondContainsFirstOutput: boolean;
   readonly firstEvidenceCount: number;
+  readonly preservation?: readonly PreservationEvidence[];
   readonly cleanup: readonly string[];
   readonly gaps: readonly string[];
 }
@@ -158,7 +161,7 @@ async function collectCheck(probe: BoundProbe, checkId: string, nonce: string, u
 
 /**
  * Three admitted commands: seed first, inspect second, reread first. Requires fresh nonce fixtures,
- * matching host pins and prepared transports. Retains owner records; releases only allocated workspaces.
+ * matching host pins and prepared transports. Retains owner records and measures allocated workspace preservation.
  * Missing admission/witnesses and cleanup failures remain visible, with no acceptance verdict.
  */
 export async function collectC11Separation(options: C11SeparationOptions): Promise<C11SeparationFact> {
@@ -166,6 +169,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
   const commands: C11CommandFact[] = [],
     tasks: C11TaskFact[] = [],
     cleanup: string[] = [],
+    preservation: PreservationEvidence[] = [],
     gaps: string[] = [];
   const probes: BoundProbe[] = [];
   const allocated: { assembly: RealTierAssembly; workspaceId: string }[] = [];
@@ -197,7 +201,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         gaps.push(`binding-${index}-${bound.reasonCode}`);
         break;
       }
-      const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+      const workspace = await assembly.workspaceManager.observeApprovalActivity(bound.ids.workspaceId, facts => facts?.workspace);
       if (!workspace) {
         gaps.push(`workspace-${index}-unavailable`);
         break;
@@ -245,7 +249,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
       }
     }
   } catch {
-    // Preserve bounded partial facts and still release both tasks; no exception becomes a pass.
+    // Preserve bounded partial facts and still observe both dispositions; no exception becomes a pass.
     gaps.push('collection-error');
   } finally {
     for (const { assembly, workspaceId } of allocated) {
@@ -253,14 +257,17 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         cleanup.push('preserved-uncertain');
         continue;
       }
-      const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
+      const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
       if (!workspace) {
         cleanup.push('workspace-unavailable');
         continue;
       }
       try {
-        await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId);
-        cleanup.push('released');
+        const probe = probes.find(p => p.assembly === assembly && p.bound.ids.workspaceId === workspaceId);
+        if (!probe) throw new Error('PRESERVATION_BOUND_TASK_MISSING');
+        const disposed = await disposeWithPreservation(assembly, probe.bound.ids);
+        cleanup.push(disposed.disposition);
+        preservation.push(disposed.preservation);
       } catch {
         cleanup.push('release-failed');
       }
@@ -280,6 +287,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
     secondContainsFirstOutput,
     firstEvidenceCount,
     cleanup,
+    preservation,
     gaps,
   };
 }
@@ -424,6 +432,7 @@ export interface C11PythonPackageFact {
   readonly providerCalls: number;
   readonly ownerBeforeAdmission: string;
   readonly ownerAfterAdmission: string;
+  readonly preservation?: PreservationEvidence;
   readonly cleanup: string;
   readonly gaps: readonly string[];
 }
@@ -444,18 +453,23 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   const spawn = options.dependencies.spawn ?? structuredSpawn;
   const fetch = options.dependencies.fetch ?? globalThis.fetch;
   const passive = options.dependencies.onCheckPrerequisite;
+  const countedSpawn: typeof spawn = async (command, all, limits) => {
+    // Pinned-host calls include Docker global options before the operation.
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    if (isPythonReadinessObservation(args)) counts.observation++;
+    else if (isPythonReadinessCleanup(args)) observationCleanup++;
+    else if (phase === 'setup') counts.setup++;
+    else if (phase === 'admission') counts.admission++;
+    else if (phase === 'release') counts.release++;
+    else if (args.includes('pytest') && (args.includes('run') || (args.includes('container') && args.includes('create')))) counts.dispatch++;
+    else counts.afterAdmission++;
+    return spawn(command, all, limits);
+  };
   const assembly = resolveRealTierAssembly({
     ...options.dependencies,
-    spawn: async (command, args, limits) => {
-      if (isPythonReadinessObservation(args)) counts.observation++;
-      else if (isPythonReadinessCleanup(args)) observationCleanup++;
-      else if (phase === 'setup') counts.setup++;
-      else if (phase === 'admission') counts.admission++;
-      else if (phase === 'release') counts.release++;
-      else if (args[0] === 'run' && args.includes('pytest')) counts.dispatch++;
-      else counts.afterAdmission++;
-      return spawn(command, args, limits);
-    },
+    spawn: countedSpawn,
+    // The controlled host must capture the counter too; an issued host keeps its original transport.
+    ...(options.transport === 'controlled' ? controlledDockerDependencies(countedSpawn) : {}),
     fetch: async (...input) => {
       providerCalls++;
       return fetch(...input);
@@ -550,24 +564,27 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
       }
     }
   } catch {
-    // Preserve bounded partial facts and still release the task; no exception becomes a refusal or a pass.
+    // Preserve bounded partial facts and still observe the disposition; no exception becomes a refusal or a pass.
     gaps.push('collection-error');
   }
   let cleanup = 'not-allocated';
+  let preservation: PreservationEvidence | undefined;
   phase = 'release';
   if (workspaceId !== undefined) {
-    const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
+    const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
     if (unsettled || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
     else if (!workspace) cleanup = 'workspace-unavailable';
     else {
       try {
-        await assembly.workspaceManager.releaseWorkspace(workspace.taskId, workspaceId);
-        cleanup = 'released';
+        if (bound.status !== 'task-bound') throw new Error('PRESERVATION_BOUND_TASK_MISSING');
+        const disposed = await disposeWithPreservation(assembly, bound.ids);
+        cleanup = disposed.disposition;
+        preservation = disposed.preservation;
       } catch {
         cleanup = 'release-failed';
       }
     }
   }
   if (decisions.length !== 1) gaps.push('prerequisite-decision-unavailable');
-  return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, gaps };
+  return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, ...(preservation === undefined ? {} : { preservation }), gaps };
 }

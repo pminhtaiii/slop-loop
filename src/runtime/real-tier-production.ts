@@ -1,3 +1,4 @@
+import { unallocatedCopyCleanup } from './real-tier-workspace-cleanup.ts';
 /**
  * Real-tier production route for `evaluate run --host <host.json> --mode real`
  * (Feature 007 T011, ticket #257).
@@ -162,6 +163,7 @@ function buildObservation(
     usage: finalReport?.usage !== undefined ? 'observed' : finalState !== null ? 'uncertain' : 'unavailable',
     diagnostic: diagnostic === null ? null : safeLine(diagnostic, 512),
     artifacts: [
+      ...(execution.workspaceDisposition ? [`workspace-disposition:${execution.workspaceDisposition.disposition}`] : []),
       ...coreArtifacts(assembly, candidateSha, ownerRev, returnedModel ?? 'unknown'),
       safeLine(`evidence:diff=${evidence?.diffDigest || 'none'};report=${evidence?.reportDigest || 'none'}`, 256),
       safeLine(`evidence-cmd:${commandAdmission?.commandAdmissionRef ?? 'none'};view=${commandAdmission?.commandViewDigest ?? 'none'}`, 256),
@@ -192,7 +194,15 @@ export function createRealTierProductionRoute(
     const identity = ready.identity;
     const runNonce = randomUUID().slice(0, 12);
     let attemptSeq = 0;
-    const lifecycle = createRealTierCaseLifecycle<PausedCaseContext>(routeOptions?.removeCopy);
+    // The explicit remover is a controlled deletion-test seam; ordinary real runs preserve W1 evidence.
+    const unallocatedCopies = new Map<string, () => void>();
+    const lifecycle = createRealTierCaseLifecycle<PausedCaseContext>(
+      routeOptions?.removeCopy ??
+        (root => {
+          unallocatedCopies.get(root)?.();
+          unallocatedCopies.delete(root);
+        }),
+    );
 
     const driver: WorkflowDriver = {
       async executeCase(spec: EvaluationCaseSpec, caseContext: WorkflowCaseContext): Promise<WorkflowObservation> {
@@ -258,6 +268,7 @@ export function createRealTierProductionRoute(
           const graderRes = paused?.graderRes ?? grader;
           const graderDigest = paused?.graderDigest ?? grader.graderDigest;
           const workingCopyRoot = paused?.workingCopyRoot ?? mkdtempSync(join(tmpdir(), `uc03-real-prod-copy-${process.pid}-`));
+          if (!paused && routeOptions?.removeCopy === undefined) unallocatedCopies.set(workingCopyRoot, unallocatedCopyCleanup(workingCopyRoot));
           let routeOwnedIo: OperatorIo | undefined;
           let caseDecide: ((caseId: string, target: DecisionTarget) => Promise<'approve' | 'reject' | undefined>) | undefined;
           let rejectedOp = false;

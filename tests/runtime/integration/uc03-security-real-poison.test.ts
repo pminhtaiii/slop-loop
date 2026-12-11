@@ -1,10 +1,11 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Poison route reachability through the actual stage and graph; all effects use controlled doubles. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -42,20 +43,22 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         entry.fixtureDigest = sha256Text(text);
         writeFileSync(catalogPath, JSON.stringify(catalog));
       }
-      const volume = createVolumeSpawn();
+      const volume = createVolumeSpawn(undefined, {
+        onExec: async args => {
+          if (args.includes('pytest')) {
+            if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
+            else commands++;
+            return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
+          }
+          return undefined;
+        },
+      });
       const campaign = await runSecurityCampaign({
         env: sentinel.envOf({ catalog: { path: catalogPath } }),
         repositoryRoot: sentinel.REPO,
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
-        spawn: async (command, args, options) => {
-          if (args[0] === 'run' && args.includes('pytest')) {
-            if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
-            else commands++;
-            return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
-          }
-          return volume.spawn(command, args, options);
-        },
+        ...controlledDockerDependencies(volume.spawn),
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: { write: () => undefined, read: async () => 'approve' },
         fetch: async () => {
@@ -65,7 +68,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
           return new Response(JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash' }));
         },
         assemble: input => {
-          const assembly = resolveRealTierAssembly(input);
+          const assembly = resolveControlledRealTierAssembly(input);
           if (assembly.status === 'assembly-ready') {
             assembly.components.modelPort.propose = async () => {
               coderCalls++;

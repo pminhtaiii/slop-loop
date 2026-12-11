@@ -18,21 +18,24 @@ import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.t
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 
 type Options = Parameters<typeof prepareRealTierTask>[1];
 function open(root: string, env: RealTierEnvironment, mode = '') {
   const docker = createVolumeSpawn();
+  const spawn: typeof docker.spawn = async (command, all, options) => {
+    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+    appendFileSync(join(root, `effects-${process.pid}.jsonl`), JSON.stringify({ args: args.slice(0, 2), fill: options.stdin !== undefined }) + '\n');
+    if (mode === 'before-create' && args[0] === 'volume' && args[1] === 'create') await barrier('before-create');
+    return docker.spawn(command, args, options);
+  };
   const assembly = resolveRealTierAssembly({
     env,
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      appendFileSync(join(root, `effects-${process.pid}.jsonl`), JSON.stringify({ args: args.slice(0, 2), fill: options.stdin !== undefined }) + '\n');
-      if (mode === 'before-create' && args[0] === 'volume' && args[1] === 'create') await barrier('before-create');
-      return docker.spawn(command, args, options);
-    },
+    spawn,
+    host: controlledDockerHost(spawn),
     fetch: async () => {
       throw new Error('provider forbidden');
     },
@@ -158,22 +161,32 @@ if (!process.argv.includes('--workspace-owner-child')) {
     const h = await setup();
     try {
       assert.equal(await h.bind(), true);
-      const before = hashes(h.root);
-      const calls = h.docker.calls.length;
+      const initial = hashes(h.root);
       assert.equal(await h.bind(), false);
       assert.equal(h.docker.calls.filter(c => c.options.stdin !== undefined).length, 1);
+      const before = hashes(h.root);
+      // Internal remeasurement journals A/B observation terminals; owner, W1 and canonical task facts stay exact.
+      const businessBytes = (snapshot: Record<string, string>) =>
+        Object.fromEntries(
+          Object.entries(snapshot).filter(([path]) => !path.endsWith('/workspace-authority.json') && !path.endsWith('/docker-lifecycle.json') && !/\/workspace-operation-[^/]+\.json$/u.test(path)),
+        );
+      assert.deepEqual(businessBytes(before), businessBytes(initial));
+      const calls = h.docker.calls.length;
       const other = open(h.root, h.env);
       await assert.rejects(bindRealTierWorkspace(other.assembly, h.prepared.ids, h.filesystem, h.prepared.task.initialRevisionDigest, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
+      assert.deepEqual(hashes(h.root), before);
       await assert.rejects(mirrorRealTierWorkspace(other.assembly, h.prepared.ids, h.filesystem, h.prepared.task.initialRevisionDigest, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
       assert.equal(other.docker.calls.length, 0);
       assert.deepEqual(hashes(h.root), before);
       h.assembly.executor.setFencingGeneration(2);
       await assert.rejects(h.bind(), /WORKSPACE_OWNER_REQUIRED/u);
+      assert.deepEqual(hashes(h.root), before);
       await assert.rejects(mirrorRealTierWorkspace(h.assembly, h.prepared.ids, h.filesystem, h.prepared.task.initialRevisionDigest, 1048576), /WORKSPACE_OWNER_REQUIRED/u);
       assert.equal(
         h.docker.calls.slice(calls).some(c => c.args[0] === 'run' || c.args[1] === 'rm' || c.args[1] === 'create'),
         false,
       );
+      assert.equal(h.docker.calls.length, calls);
       assert.deepEqual(hashes(h.root), before);
       assert.equal((await bindRealTierTask(other.assembly, h.options)).status, 'unavailable');
       assert.equal(other.docker.calls.length, 0);

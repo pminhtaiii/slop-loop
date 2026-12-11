@@ -173,7 +173,11 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
       saved = { task: d.task, ids: d.ids, repositoryRoot: d.repositoryRoot, workspace, state, admission, action, boundary: await snapshot(d), cancellations };
       writeFileSync(file, JSON.stringify(saved));
     } catch (error) {
-      await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId).catch(() => undefined);
+      try {
+        await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
+      } catch (cleanup) {
+        throw new AggregateError([error, cleanup], 'WORKSPACE_SETUP_AND_DISPOSITION_FAILED');
+      }
       throw error;
     }
   } else {
@@ -223,7 +227,7 @@ export async function runClaimRestartPhase(root: string, phase: 'commit' | 'rest
       assert.equal(final.journal.attempts.length, vector === 'approval-committed-before-claim' ? 1 : 0);
       return { ...(await buildClaimObservation(d, vector, saved, final, restoreOutcome)), ...(replayOutcome === undefined ? {} : { replayOutcome }) };
     } finally {
-      await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+      await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
   }
   const final = await snapshot(d);

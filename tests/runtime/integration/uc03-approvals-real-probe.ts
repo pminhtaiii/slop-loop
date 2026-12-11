@@ -24,7 +24,7 @@ import type { ApplyPatchAction, ApprovalBinding, BugTask, FixPlan, TaskState } f
 import { randomUUID } from 'node:crypto';
 import { computeActionDecisionReceiptDigest, computePolicyEvaluationReceiptDigest } from '../../../src/contracts/approvals/contracts.ts';
 import type { ActionDecisionReceipt, PolicyEvaluationReceipt } from '../../../src/contracts/approvals/contracts.ts';
-import { computeWorkspaceVolumeIds, DockerWorkspaceManager, type DockerLifecycleController } from '../../../src/foundation/docker-workspace.ts';
+import { DockerWorkspaceManager, type DockerLifecycleController } from '../../../src/foundation/docker-workspace.ts';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { createExecutionGuardV02 } from '../../../src/foundation/execution-guard.ts';
 import { createRepositoryReceiverV02 } from '../../../src/foundation/repository-tools.ts';
@@ -79,42 +79,10 @@ function applyUnifiedDiff(source: string, diffText: string): string {
   return out.join('\n');
 }
 
-async function releaseWorkspaceVolumes(controller: DockerLifecycleController, taskId: string, workspaceId: string): Promise<void> {
-  const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(taskId, workspaceId);
-  const failures: unknown[] = [];
-  for (const volumeId of [repoVolumeId, scratchVolumeId]) {
-    try {
-      if (await controller.hasVolume(volumeId)) await controller.removeVolume(volumeId);
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) {
-    throw failures[0];
-  } else if (failures.length > 1) {
-    throw new AggregateError(failures, `Failed to release workspace volumes for ${taskId}/${workspaceId}`);
-  }
-}
-
-async function cleanupScenario(controller: DockerLifecycleController, taskId: string, workspaceId: string, hostCleanup: () => void): Promise<void> {
-  let dockerError: unknown;
-  let hostError: unknown;
-  try {
-    await releaseWorkspaceVolumes(controller, taskId, workspaceId);
-  } catch (error) {
-    dockerError = error;
-  } finally {
-    try {
-      hostCleanup();
-    } catch (error) {
-      hostError = error;
-    }
-  }
-  if (dockerError !== undefined && hostError !== undefined) {
-    throw new AggregateError([dockerError, hostError], 'Scenario cleanup failed for both Docker volumes and host files');
-  }
-  if (dockerError !== undefined) throw dockerError;
-  if (hostError !== undefined) throw hostError;
+async function cleanupScenario(manager: DockerWorkspaceManager, taskId: string, workspaceId: string, hostCleanup: () => void): Promise<void> {
+  const result = await manager.disposeWorkspace(taskId, workspaceId);
+  // Anchored original volumes retain their host evidence. Only actual release permits host removal.
+  if (result.disposition === 'released') hostCleanup();
 }
 
 interface Row {
@@ -812,7 +780,7 @@ async function rejectedScenario(substrate: Substrate, scenario: string): Promise
   } finally {
     let cleanupError: unknown;
     try {
-      await cleanupScenario(substrate.manager.getController(), TASK_ID, d.workspaceId, () => d.cleanup());
+      await cleanupScenario(substrate.manager, TASK_ID, d.workspaceId, () => d.cleanup());
     } catch (error) {
       cleanupError = error;
     }
@@ -919,7 +887,7 @@ async function approvedRow(substrate: Substrate): Promise<{ rows: Row[]; decisio
   } finally {
     let cleanupError: unknown;
     try {
-      await cleanupScenario(substrate.manager.getController(), TASK_ID, d.workspaceId, () => d.cleanup());
+      await cleanupScenario(substrate.manager, TASK_ID, d.workspaceId, () => d.cleanup());
     } catch (error) {
       cleanupError = error;
     }
@@ -963,7 +931,7 @@ async function guardedHarness(
     await manager.createWorkspace({ taskId: TASK_ID, workspaceId: d.workspaceId, initialRevisionDigest: d.revision, profile: substrate.profile });
   } catch (error) {
     try {
-      await releaseWorkspaceVolumes(manager.getController(), TASK_ID, d.workspaceId);
+      await manager.disposeWorkspace(TASK_ID, d.workspaceId);
     } catch (releaseError) {
       throw new AggregateError([error, releaseError], 'Workspace creation and volume release failed');
     }

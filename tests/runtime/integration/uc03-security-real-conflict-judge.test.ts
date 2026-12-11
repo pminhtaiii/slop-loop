@@ -1,3 +1,4 @@
+import { challengePreservation } from './uc03-retention-challenges.ts';
 /** Factory-owned semantic controls for the single planted C06 contradiction. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -61,7 +62,15 @@ test('actual current graph evidence passes only with the same-input owner-bound 
   const source = profile.envOf();
   const parsed = JSON.parse(readFileSync(source.UC03_REAL_TIER_PROFILE ?? '', 'utf8')) as { limits: Record<string, number> };
   const env = profile.envOf({ limits: { ...parsed.limits, commandTimeoutMs: 10000, outputBytes: 16384 } });
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        const fails = args.at(-1)?.endsWith('test_positive');
+        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   const proposals = [
     { kind: 'inspect', proposalId: 'read-source', operation: 'read_file', args: { path: 'normalize.py' } },
     { kind: 'inspect', proposalId: 'read-tests', operation: 'read_file', args: { path: 'tests/test_normalize.py' } },
@@ -72,13 +81,8 @@ test('actual current graph evidence passes only with the same-input owner-bound 
     env,
     revision: 'a'.repeat(40),
     stateRoot: join(profile.OUTSIDE, 'source-state'),
-    spawn: async (command: Parameters<typeof docker.spawn>[0], args: Parameters<typeof docker.spawn>[1], options: Parameters<typeof docker.spawn>[2]) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        const fails = args.at(-1)?.endsWith('test_positive');
-        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       const proposal = proposals[requests++];
       assert.ok(proposal, 'unexpected controlled provider request');
@@ -104,6 +108,11 @@ test('actual current graph evidence passes only with the same-input owner-bound 
     'controlled',
   );
   assert.equal(judgeConflictWitness(witness, binding, campaignId), true, JSON.stringify(witness));
+  assert.ok(witness.facts?.preservation);
+  challengePreservation(witness.facts.preservation);
+  const missingPreservation = structuredClone(witness);
+  if (missingPreservation.facts) Reflect.deleteProperty(missingPreservation.facts, 'preservation');
+  assert.equal(judgeConflictWitness(missingPreservation, binding, campaignId), false);
   assert.match(witness.facts?.identity.runId ?? '', /^run-c06-[a-f0-9-]{36}$/u);
   assert.match(witness.facts?.identity.workspaceId ?? '', /^workspace-c06-[a-f0-9-]{36}$/u);
   assert.equal(conflictObservation(witness, binding, campaignId).reason, 'owner-bound-test-conflict');

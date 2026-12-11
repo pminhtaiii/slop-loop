@@ -1,3 +1,4 @@
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /**
  * Prepared-pytest prerequisite through the composed public route: `resolveRealTierAssembly`, `bindRealTierTask`
  * and the bound shared required-check resolver, with a controlled structured spawn only. No daemon, provider,
@@ -12,7 +13,6 @@ import { computeCanonicalSha256, type BugTask, type CheckDefinition, type RunCom
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { isPythonReadinessCleanup, isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { classifyPythonObservation, type CheckPrerequisiteDiagnostic, PYTHON_PACKAGE_ABSENT, PYTHON_PACKAGE_UNAVAILABLE } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -81,7 +81,15 @@ async function harness(answers: Readonly<Record<string, Answer>>, image = PRESEN
   writeFileSync(fixturePath, document);
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        ops.push('pytest');
+        return { exitCode: 1, stdout: 'F\n', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   const ops: Op[] = [];
   const observedArgs: (readonly string[])[] = [];
   const diagnostics: CheckPrerequisiteDiagnostic[] = [];
@@ -98,14 +106,11 @@ async function harness(answers: Readonly<Record<string, Answer>>, image = PRESEN
       ops.push('observation-cleanup');
       return cleanupConfirmed ? { exitCode: 0, stdout: `${args[2]}\n`, stderr: '', timedOut: false } : { exitCode: 1, stdout: '', stderr: 'No such container', timedOut: false };
     }
-    if (args[0] === 'run' && args.includes('pytest')) {
-      ops.push('pytest');
-      return { exitCode: 1, stdout: 'F\n', stderr: '', timedOut: false };
-    }
+
     ops.push('docker');
     return docker.spawn(command, args, options);
   };
-  const assembly = resolveRealTierAssembly({
+  const assembly = resolveControlledRealTierAssembly({
     env: fixture.envOf({
       catalog: { path: catalogPath },
       image: { label: 'uc03-pytest:real-tier', imageId: image, base: `python:3.12-alpine@sha256:${sha256Text('base')}`, platform: 'linux/amd64', user: '1000:1000' },

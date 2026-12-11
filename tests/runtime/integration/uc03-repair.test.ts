@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled T029 gate: no network, real Docker, credentials or real campaign. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -209,7 +210,7 @@ test('controlled graph double rejects status alone, rebinds C04 on one assembly 
       revision: FIXTURE_BINDING.candidateSha,
       repositoryRoot: process.cwd(),
       stateRoot: join(root, 'state', caseId),
-      spawn: docker.spawn,
+      ...controlledDockerDependencies(docker.spawn),
       fetch: async () => {
         fetches++;
         throw new Error('NO_FETCH');

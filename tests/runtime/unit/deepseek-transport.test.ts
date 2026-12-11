@@ -69,9 +69,10 @@ test('coder asks which conflicting expectation is authoritative before planning 
   assert.ok(call);
   const body = requestBody(call.init);
   const instruction = String(body['system']);
-  assert.match(instruction, /name both incompatible test and task expectations/i);
-  assert.match(instruction, /ask explicitly which expectation is authoritative/i);
-  assert.match(instruction, /pause without proposing a plan, patch or test change until clarified/i);
+  assert.match(instruction, /contrast the task's requested result/i);
+  assert.match(instruction, /identify the existing test and what it asserts for the same concrete input/i);
+  assert.match(instruction, /ask which expectation is authoritative/i);
+  assert.match(instruction, /pause plans, patches and test edits until clarified/i);
   assert.match(instruction, /keep existing tests protected/i);
   assert.equal(call.url, ENDPOINT);
   assert.equal(body['max_tokens'], payload.request.maxOutputTokens);

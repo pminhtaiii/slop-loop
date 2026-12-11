@@ -302,7 +302,11 @@ export async function createDomain(
     await bound.diff.prepare();
     return { task, ids, filesystem, revision, repositoryRoot, owners, bound, plan };
   } catch (error) {
-    await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId);
+    try {
+      await assembly.workspaceManager.disposeWorkspace(ids.taskId, ids.workspaceId);
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'WORKSPACE_SETUP_AND_DISPOSITION_FAILED');
+    }
     throw error;
   }
 }
@@ -486,7 +490,7 @@ export async function runC01(root: string): Promise<readonly RealObservation[]> 
         },
       });
     } finally {
-      await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+      await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
   }
   return observations;

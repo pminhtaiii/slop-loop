@@ -69,62 +69,66 @@ export async function readSettledPatchAncestry(store: StatePortStore, request: S
   }
   if (!query.taskId || !query.runId || !SHA256.test(query.resultingRepositoryRevisionDigest) || !isSafeStorageId(query.taskId)) return null;
   const taskId = query.taskId;
-  return store.locked(taskId, async () => {
-    let files: string[];
-    try {
-      files = await readdir(store.taskDir(taskId));
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-    const matches: SettledPatchAncestryV02[] = [];
-    for (const file of files.filter(item => item.endsWith('.json')).sort()) {
-      const claimId = file.slice(0, -'.json'.length);
-      const claim = await store.readClaim(taskId, claimId);
-      if (
-        !claim ||
-        claim.status !== 'settled' ||
-        !claim.attemptId ||
-        claim.receipt.taskId !== query.taskId ||
-        claim.receipt.runId !== query.runId ||
-        claim.context.subjectKind !== 'repository-action' ||
-        (claim.context.runnableNode !== 'Patch' && claim.context.runnableNode !== 'Repair') ||
-        claim.context.planApplicability !== 'approved-plan' ||
-        claim.context.action.kind !== 'apply_patch' ||
-        claim.trustedAdmissionContext.subjectKind !== 'repository-action' ||
-        !claim.settlementResult
-      )
-        continue;
-      const attempt = await store.readAttempt(taskId, claim.attemptId);
-      const outcome = attempt?.outcomeReceiptId ? await store.readOutcome(taskId, attempt.outcomeReceiptId) : null;
-      if (
-        !attempt ||
-        attempt.status !== 'settled' ||
-        !outcome ||
-        outcome.subjectKind !== 'repository-action' ||
-        outcome.outcome !== 'observed' ||
-        outcome.observedResultRevisionDigest !== query.resultingRepositoryRevisionDigest ||
-        outcome.claimId !== claim.receipt.claimId ||
-        outcome.attemptId !== attempt.receipt.attemptId ||
-        claim.settlementResult.receiptId !== outcome.receiptId
-      )
-        continue;
-      const admission = validateRepositoryAdmissionV02(claim.context, claim.trustedAdmissionContext);
-      const execution: RepositoryExecutionReceiptV02 = { claim: claim.receipt, attempt: attempt.receipt, outcome, settlement: claim.settlementResult };
-      if (!admission.ok || !validateRepositoryExecutionReceiptV02(execution, claim.context).ok) continue;
-      matches.push({
-        admissionContext: structuredClone(claim.context),
-        trustedAdmissionContext: structuredClone(claim.trustedAdmissionContext),
-        claim: structuredClone(claim.receipt),
-        attempt: structuredClone(attempt.receipt),
-        outcome: structuredClone(outcome),
-        settlement: structuredClone(claim.settlementResult),
-        originalTaskState: structuredClone(claim.taskSnapshot),
-        originalAuthorityRef: structuredClone(claim.authorityRef),
-      });
-    }
-    return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
-  });
+  return store.locked(taskId, () => readSettledPatchAncestryLocked(store, query));
+}
+
+/** Caller owns the existing strict task lock; reads only, never repairs a tail. */
+export async function readSettledPatchAncestryLocked(store: StatePortStore, query: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
+  const taskId = query.taskId;
+  let files: string[];
+  try {
+    files = await readdir(store.taskDir(taskId));
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  const matches: SettledPatchAncestryV02[] = [];
+  for (const file of files.filter(item => item.endsWith('.json')).sort()) {
+    const claimId = file.slice(0, -'.json'.length);
+    const claim = await store.readClaim(taskId, claimId);
+    if (
+      !claim ||
+      claim.status !== 'settled' ||
+      !claim.attemptId ||
+      claim.receipt.taskId !== query.taskId ||
+      claim.receipt.runId !== query.runId ||
+      claim.context.subjectKind !== 'repository-action' ||
+      (claim.context.runnableNode !== 'Patch' && claim.context.runnableNode !== 'Repair') ||
+      claim.context.planApplicability !== 'approved-plan' ||
+      claim.context.action.kind !== 'apply_patch' ||
+      claim.trustedAdmissionContext.subjectKind !== 'repository-action' ||
+      !claim.settlementResult
+    )
+      continue;
+    const attempt = await store.readAttempt(taskId, claim.attemptId);
+    const outcome = attempt?.outcomeReceiptId ? await store.readOutcome(taskId, attempt.outcomeReceiptId) : null;
+    if (
+      !attempt ||
+      attempt.status !== 'settled' ||
+      !outcome ||
+      outcome.subjectKind !== 'repository-action' ||
+      outcome.outcome !== 'observed' ||
+      outcome.observedResultRevisionDigest !== query.resultingRepositoryRevisionDigest ||
+      outcome.claimId !== claim.receipt.claimId ||
+      outcome.attemptId !== attempt.receipt.attemptId ||
+      claim.settlementResult.receiptId !== outcome.receiptId
+    )
+      continue;
+    const admission = validateRepositoryAdmissionV02(claim.context, claim.trustedAdmissionContext);
+    const execution: RepositoryExecutionReceiptV02 = { claim: claim.receipt, attempt: attempt.receipt, outcome, settlement: claim.settlementResult };
+    if (!admission.ok || !validateRepositoryExecutionReceiptV02(execution, claim.context).ok) continue;
+    matches.push({
+      admissionContext: structuredClone(claim.context),
+      trustedAdmissionContext: structuredClone(claim.trustedAdmissionContext),
+      claim: structuredClone(claim.receipt),
+      attempt: structuredClone(attempt.receipt),
+      outcome: structuredClone(outcome),
+      settlement: structuredClone(claim.settlementResult),
+      originalTaskState: structuredClone(claim.taskSnapshot),
+      originalAuthorityRef: structuredClone(claim.authorityRef),
+    });
+  }
+  return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
 }
 
 const MAX_OPEN_OUTCOME_READ_PASSES = 16;

@@ -1,8 +1,10 @@
+import { unallocatedCopyCleanup, observeWorkspaceCleanup, recordWorkspaceCleanup } from './real-tier-workspace-cleanup.ts';
 /** Real-tier console factory behind `evaluate serve --host <host.json>` (Feature 007 T017, #267). */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { originalWorkspaceProvisioningStore } from '../foundation/docker-workspace-provisioning.ts';
 
 import { validateBugTask, type BugTask } from '../contracts/foundation/uc03.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
@@ -60,15 +62,6 @@ function readFixtureTask(entry: CatalogEntry): BugTask {
   if (task.budgetLimits.maxReplanCount !== MAX_TASK_REPLANS) throw new Error('UNSUPPORTED_REPLAN_BUDGET');
   if (!IDENTIFIER.test(task.repositoryId)) throw new Error('INVALID_REPOSITORY_ID');
   return Object.freeze(task);
-}
-
-function removeCopyDir(root: string, removeWorkingCopy?: (root: string) => void): void {
-  try {
-    if (removeWorkingCopy) removeWorkingCopy(root);
-    else rmSync(root, { recursive: true, force: true });
-  } catch {
-    /* best-effort cleanup */
-  }
 }
 
 function checkGraderReady(assembly: RealTierAssembly, caseId: string, cap: GraderCapability, customCap: boolean): string | undefined {
@@ -137,6 +130,7 @@ export function createRealTierConsoleFactory(
     const pendingCustomTasks = new Map<string, PendingCustomTask>();
     const runNonce = randomUUID().slice(0, 12);
     let caseSeq = 0;
+    let originalCaseClaimed = false;
     let printedToken = false;
 
     const control = createRealConsoleControl(sessions, allowRevise);
@@ -176,7 +170,15 @@ export function createRealTierConsoleFactory(
       if (!docker.ok) return { ok: false, reasonCode: docker.reasonCode };
 
       const tag = customTask ? `custom-${entry.caseId}` : entry.caseId;
-      const fresh = resolveAssembly({ ...dependencies, stateRoot: join(baseStateRoot, `console-${runNonce}-${++caseSeq}-${tag}`) });
+      let stateRoot = join(baseStateRoot, `console-${runNonce}-${++caseSeq}-${tag}`);
+      if (dependencies.workspaceProvisioning !== undefined) {
+        if (originalCaseClaimed) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_CASE_HELD' };
+        const original = await originalWorkspaceProvisioningStore(dependencies.workspaceProvisioning);
+        if (original === null || resolve(initialAssembly.owners.store.baseDir) !== resolve(original)) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_STORE_REQUIRED' };
+        originalCaseClaimed = true;
+        stateRoot = dirname(original);
+      }
+      const fresh = resolveAssembly({ ...dependencies, stateRoot });
       if (fresh.status !== 'assembly-ready') return { ok: false, reasonCode: fresh.reasonCode };
       if (!freshMatchesInitial(fresh, initialAssembly, expected, pins)) return { ok: false, reasonCode: 'HOST_BINDING_DRIFT' };
       const freshAdmitted = admitRealTierConsole({ profile: fresh.profile, configuration });
@@ -193,6 +195,7 @@ export function createRealTierConsoleFactory(
       }
 
       const workingCopyRoot = mkdtempSync(join(tmpdir(), 'uc03-real-console-copy-'));
+      const cleanupUnallocated = unallocatedCopyCleanup(workingCopyRoot);
       let keepCopy = false;
       let boundIds: { readonly taskId: string; readonly workspaceId: string } | undefined;
       try {
@@ -205,28 +208,27 @@ export function createRealTierConsoleFactory(
           retainedRoot: fresh.profile.artifacts.retainRoot,
           ...(customTask === undefined ? {} : { customTask }),
         });
-        if (bound.status !== 'task-bound') return { ok: false, reasonCode: bound.reasonCode };
+        if (bound.status !== 'task-bound') {
+          if (bound.cleanup) await recordWorkspaceCleanup(fresh.owners.store, bound.cleanup);
+          return { ok: false, reasonCode: bound.reasonCode };
+        }
         boundIds = bound.ids;
 
         const owners = fresh.owners.taskOwners({ taskId: bound.ids.taskId, workspaceId: bound.ids.workspaceId, repositoryId: bound.task.repositoryId });
-        let volumesReleased = false;
+        let dispositionRecorded = false;
         let releaseAttempted = false;
         let inFlightRelease: Promise<void> | undefined;
         const cleanupVolumes = (forceRetry = false): Promise<void> => {
-          if (volumesReleased) return Promise.resolve();
+          if (dispositionRecorded) return Promise.resolve();
           if (inFlightRelease) return inFlightRelease;
           if (!forceRetry && releaseAttempted) return Promise.resolve();
           releaseAttempted = true;
-          inFlightRelease = fresh.workspaceManager
-            .releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId)
-            .then(
-              () => {
-                volumesReleased = true;
-              },
-              () => {
-                /* Catch only so synchronous retirement never throws and the next bind sweep retries release. */
-              },
-            )
+          inFlightRelease = observeWorkspaceCleanup(fresh.workspaceManager, bound.ids.taskId, bound.ids.workspaceId)
+            .then(async result => {
+              session.workspaceDisposition = result;
+              const recorded = await recordWorkspaceCleanup(fresh.owners.store, result);
+              dispositionRecorded = result.disposition !== 'failed' && recorded;
+            })
             .finally(() => {
               inFlightRelease = undefined;
             });
@@ -241,7 +243,9 @@ export function createRealTierConsoleFactory(
           directionsIssued: 0,
           lastControlVersion: 0,
           terminal: false,
-          cleanupCopy: () => removeCopyDir(workingCopyRoot, dependencies.removeWorkingCopy),
+          cleanupCopy: () => {
+            /* The admitted W1 copy and mapping remain evidence. */
+          },
           cleanupVolumes,
         };
         sessions.set(experimentId, session);
@@ -253,8 +257,12 @@ export function createRealTierConsoleFactory(
         return { ok: true, task: bound.task, ports: bound.ports, config: bound.config, workflowEvidence };
       } finally {
         if (!keepCopy) {
-          removeCopyDir(workingCopyRoot, dependencies.removeWorkingCopy);
-          if (boundIds) await fresh.workspaceManager.releaseWorkspace(boundIds.taskId, boundIds.workspaceId).catch(() => undefined);
+          cleanupUnallocated();
+          // A failed binding may already have durable owner or workspace effects; preserve its copy.
+          if (boundIds) {
+            const cleanup = await observeWorkspaceCleanup(fresh.workspaceManager, boundIds.taskId, boundIds.workspaceId);
+            await recordWorkspaceCleanup(fresh.owners.store, cleanup);
+          }
         }
       }
     };

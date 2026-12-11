@@ -46,6 +46,7 @@ import { createJournalOperationLookup } from '../persistence/adapters/state-port
 import { createStateReadFence } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import { DurableStore } from '../persistence/store.ts';
+import { createWorkspaceRecoveryReader, type WorkspaceRecoveryReader, type WorkspaceAuthorityBinding, type WorkspaceRecoveryInput } from '../persistence/adapters/workspace-operation-authority.ts';
 
 /** The pinned owner-delivery contract these adapters declare: the host template's own contract. */
 export const REAL_TIER_DELIVERY_CONTRACT = 'uc03-host-composition/2';
@@ -117,6 +118,8 @@ export interface RealTierOwners {
   readonly productionJournal: boolean;
   /** Per-task owner instances for T061; registers them so the delegating ports above can resolve. */
   taskOwners(binding: RealTierTaskBinding): RealTierBoundOwners;
+  /** Fixed selected-store approval expectations from this host composition; never task-selected paths. */
+  workspaceRecoveryReader(binding: WorkspaceAuthorityBinding, owner: WorkspaceRecoveryInput['owner'], policy: PolicyIdentity, seedAuthority: PolicyAuthorityRefV02): WorkspaceRecoveryReader;
   /** Claims the one task a per-process assembly may carry (`classify`/`resolve` refuse with two); false for any other task. */
   readonly claimTask: (taskId: string) => boolean;
 }
@@ -219,6 +222,8 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
             created,
           );
     const inFlightTracker = binding.inFlightTracker ?? options.inFlightTracker;
+    const activity =
+      options.workspaceManager === undefined ? undefined : createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker);
     const approvalService = createApprovalService({
       taskId: binding.taskId,
       profile,
@@ -229,11 +234,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
         loadForTask: id =>
           id === binding.taskId ? loadRejectedApprovalTask(id, taskStatePort, approvalStore, operator, profile.policyIdentity) : Promise.reject(new ApprovalServiceError('unavailable')),
       },
-      ...(options.workspaceManager === undefined
-        ? {}
-        : {
-            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker),
-          }),
+      ...(activity === undefined ? {} : { activity, activityInterval: activity.within }),
       operator: { identity: operator },
     });
     const owners: RealTierBoundOwners = {
@@ -259,6 +260,14 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
     recoveryGate,
     productionJournal: isProductionJournal(statePort),
     taskOwners,
+    workspaceRecoveryReader: (binding, owner, policy, seedAuthority) =>
+      createWorkspaceRecoveryReader(store, binding, {
+        owner,
+        approvalStorageDir: join(stateRoot, 'approvals'),
+        operator,
+        profile: realTierApprovalProfile(options.approvalProfileVersion, policy),
+        seedAuthority,
+      }),
     claimTask: taskId => (claimed ??= taskId) === taskId,
   };
 }

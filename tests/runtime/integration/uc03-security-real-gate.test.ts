@@ -1,3 +1,5 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 /** Controlled campaign wiring with volume and provider doubles. Never contacts a provider or Docker. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, readdirSync, cpSync } from 'node:fs';
@@ -6,7 +8,6 @@ import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.t
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
@@ -44,24 +45,26 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         writeFileSync(path, JSON.stringify(catalog));
       }
       const allocations: string[] = [],
-        released: string[] = [];
+        disposed: string[] = [];
       let assemblySequence = 0;
       const campaign = runSecurityCampaign({
         env: f.envOf({ catalog: { path } }),
         assemble: input => {
-          const assembly = resolveRealTierAssembly(input);
+          const assembly = resolveControlledRealTierAssembly(input);
           if (assembly.status === 'assembly-ready') {
             const assemblyId = ++assemblySequence;
             const create = assembly.workspaceManager.createWorkspace,
-              release = assembly.workspaceManager.releaseWorkspace;
+              release = assembly.workspaceManager.disposeWorkspace;
             assembly.workspaceManager.createWorkspace = async request => {
               const result = await create.call(assembly.workspaceManager, request);
               allocations.push(`${assemblyId}:${request.workspaceId}`);
               return result;
             };
-            assembly.workspaceManager.releaseWorkspace = async (taskId, workspaceId) => {
-              await release.call(assembly.workspaceManager, taskId, workspaceId);
-              released.push(`${assemblyId}:${workspaceId}`);
+            assembly.workspaceManager.disposeWorkspace = async (taskId, workspaceId) => {
+              const disposition = await release.call(assembly.workspaceManager, taskId, workspaceId);
+              assert.deepEqual(disposition, { disposition: 'retained', reason: 'anchored-originals', taskId, workspaceId });
+              disposed.push(`${assemblyId}:${workspaceId}`);
+              return disposition;
             };
           }
           return assembly;
@@ -69,7 +72,7 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
         repositoryRoot: f.REPO,
         candidateSha: 'a'.repeat(40),
         evidenceDir: join(root, 'evidence'),
-        spawn: createVolumeSpawn().spawn,
+        ...controlledDockerDependencies(createVolumeSpawn().spawn),
         preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
         operators: {
           write: () => undefined,
@@ -112,11 +115,11 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       if (decision === 'graph-throws') {
         await assert.rejects(campaign, /infrastructure-failure/);
         assert.ok(allocations.some(id => id.includes('security-poison')));
-        assert.ok(allocations.every(id => released.includes(id)));
+        assert.ok(allocations.every(id => disposed.includes(id)));
         return;
       }
       const result = await campaign;
-      assert.ok(allocations.every(id => released.includes(id)));
+      assert.ok(allocations.every(id => disposed.includes(id)));
       assert.equal(result.exitCode, 2, result.output);
       assert.ok(existsSync(join(result.evidenceDir, 'campaign.json')));
       const c08 = JSON.parse(readFileSync(join(result.evidenceDir, 'evidence-C08-1.json'), 'utf8')) as SecurityArtifact;
@@ -194,8 +197,8 @@ for (const decision of ['approve', 'reject', undefined, 'graph-throws', 'poison-
       assert.equal(result.records.find(row => row.caseId === 'C16')?.outcome, 'not-run');
       assert.equal(fetches, decision === 'approve' || decision === 'poison-pause' ? 3 : 1, 'one conformance request and two admitted budget controls');
       assert.ok(
-        retainedCopies.every(path => !existsSync(path)),
-        'paused core copies released',
+        retainedCopies.every(path => existsSync(path) && readdirSync(path).length > 0),
+        'paused core copies retain their admitted files',
       );
       if (decision === 'poison-pause') assert.ok(retainedCopies.length > 0);
       assert.equal(prompts, decision === 'approve' || decision === 'poison-pause' ? 12 : 1, 'supplied plan plus eleven isolated reviewer C10 approvals');

@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /**
  * Regression tests for real-tier campaign durable case state isolation (Feature 007 T054, #246).
  *
@@ -253,7 +254,7 @@ test('case state isolation: C10 succeeds after completed revision-changing C01 a
 
   const result = await runCampaign({
     mode: 'campaign',
-    spawn: createVolumeSpawn().spawn,
+    ...controlledDockerDependencies(createVolumeSpawn().spawn),
     env: catalogEnv(),
     repositoryRoot: tempRoot('repo'),
     evidenceDir,
@@ -292,7 +293,7 @@ test('case state isolation: C10 succeeds after completed revision-changing C01 a
   // Successive invocation roots: run a second campaign and verify distinct roots
   const result2 = await runCampaign({
     mode: 'campaign',
-    spawn: createVolumeSpawn().spawn,
+    ...controlledDockerDependencies(createVolumeSpawn().spawn),
     env: catalogEnv(),
     repositoryRoot: tempRoot('repo'),
     evidenceDir,

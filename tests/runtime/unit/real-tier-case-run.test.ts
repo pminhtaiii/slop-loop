@@ -13,6 +13,7 @@ import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem
 import { resolveRealTierAssembly, type RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { createOperatorDecisionSource, createOperatorFeedbackSource, type DecisionTarget, type OperatorIo } from '../../../src/runtime/real-tier-case-operator.ts';
 import { abandonRealTierWorkingCopy, executeRealTierCase, findSettledCommandAdmission } from '../../../src/runtime/real-tier-case-run.ts';
+import { unallocatedCopyCleanup } from '../../../src/runtime/real-tier-workspace-cleanup.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
@@ -201,7 +202,7 @@ async function createWorkingCopyFixture(tag: string) {
   const stateRoot = mkdtempSync(join(tmpdir(), `rtc-state-${tag}-`));
   const spawn = createVolumeSpawn();
   const rev = 'b'.repeat(40);
-  const resolved = resolveRealTierAssembly({ env: fixture.envOf({ catalog: { path: catalogPath } }), spawn: spawn.spawn, stateRoot, revision: rev });
+  const resolved = resolveRealTierAssembly({ env: fixture.envOf({ catalog: { path: catalogPath } }), spawn: spawn.spawn, host: spawn.host, stateRoot, revision: rev });
   assert.equal(resolved.status, 'assembly-ready');
   const pins = { contractVersion: REAL_TIER_DELIVERY_CONTRACT, revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, rev])) };
   const identity = { profileId: 'profile-copy', profileDigest: resolved.metadata.profileDigest, configDigest: `sha256:${sha256Text('cfg')}`, pricingDigest: `sha256:${sha256Text('prc')}` };
@@ -257,7 +258,7 @@ function assertPaused(paused: Awaited<ReturnType<typeof executeRealTierCase>>, e
   return paused.repositoryRoot;
 }
 
-test('AC7: core-owned working copy stays alive across approvalRequired pause, resumes cleanly, and is deleted on terminal return', () =>
+test('AC7: core-owned working copy stays alive across approvalRequired pause, resumes cleanly, and remains inspectable on terminal return', () =>
   withFixture('resume', async ctx => {
     let phase: 'pause' | 'complete' = 'pause';
     const fakeRunGraph = makePhaseGraph(() => phase);
@@ -272,18 +273,18 @@ test('AC7: core-owned working copy stays alive across approvalRequired pause, re
     assert.equal(resumed.status, 'task-bound', `resume should not fail with ${resumed.reasonCode}`);
     assert.equal(resumed.repositoryRoot, pausedRoot);
     assert.equal(resumed.result?.outcome, 'COMPLETED');
-    assert.equal(existsSync(pausedRoot), false, 'core-owned copy must be removed on terminal completion');
-    assert.equal(existsSync(coreCopyParent), false);
+    assert.equal(existsSync(pausedRoot), true, 'terminal W1 copy remains inspectable');
+    assert.equal(existsSync(coreCopyParent), true);
   }));
 
-test('AC7: abandonRealTierWorkingCopy releases a paused core-owned working copy exactly once', () =>
+test('AC7: abandonRealTierWorkingCopy retires a paused core-owned pointer exactly once', () =>
   withFixture('abandon', async ctx => {
     const paused = await runCase(ctx, { decideApproval: async () => undefined, runGraph: makeRunGraph([pend('dec-plan')]) });
     const pausedRoot = assertPaused(paused, 'dec-plan');
     assert.equal(existsSync(pausedRoot), true);
     assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), true);
-    assert.equal(existsSync(pausedRoot), false);
-    assert.equal(existsSync(dirname(pausedRoot)), false);
+    assert.equal(existsSync(pausedRoot), true);
+    assert.equal(existsSync(dirname(pausedRoot)), true);
     assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), false);
   }));
 
@@ -319,7 +320,7 @@ test('finding 4690270271: exhausting maxApprovalPauses retains core copy until a
     assert.equal(assertPaused(paused2, 'dec-verify'), root1, 'resumed call must reuse retained copy');
     assert.equal(existsSync(root1), true);
     assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), true);
-    assert.equal(existsSync(root1), false);
+    assert.equal(existsSync(root1), true);
     assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), false);
   });
 
@@ -329,7 +330,7 @@ test('finding 4690270271: exhausting maxApprovalPauses retains core copy until a
     const done = await runCase(ctx, { decideApproval: async () => 'approve', runGraph: makeRunGraph([pend('dec-verify'), { outcome: 'COMPLETED' }]) });
     assert.equal(done.repositoryRoot, root2);
     assert.equal(done.result?.outcome, 'COMPLETED');
-    assert.equal(existsSync(root2), false, 'terminal outcome must release retained core copy');
+    assert.equal(existsSync(root2), true, 'terminal outcome retains issued W1 bytes');
   });
 });
 
@@ -348,7 +349,7 @@ test('finding 4690270271: clarificationHold while pending-approval pauses withou
     const root = assertPaused(paused, 'dec-plan');
     assert.equal(existsSync(root), true);
     assert.equal(abandonRealTierWorkingCopy(ctx.assembly, 'C01'), true);
-    assert.equal(existsSync(root), false);
+    assert.equal(existsSync(root), true);
   }));
 
 for (const approveFirst of [false, true]) {
@@ -481,5 +482,24 @@ test('C12: operator feedback accepts only revise or terminate and leaves other i
     const result = await source('C12', { taskId: 'task-1' });
     assert.equal(result, answer === 'revise' || answer === 'terminate' ? answer : undefined);
     assert.ok(written.includes('Type "revise" or "terminate" (anything else leaves the task paused):'));
+  }
+});
+
+test('AC7: cleanup removes only an unallocated empty parent and preserves issued children', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rtc-unallocated-'));
+  try {
+    const empty = join(root, 'empty');
+    mkdirSync(empty);
+    unallocatedCopyCleanup(empty)();
+    assert.equal(existsSync(empty), false);
+    const issued = join(root, 'issued');
+    mkdirSync(issued);
+    const cleanup = unallocatedCopyCleanup(issued);
+    mkdirSync(join(issued, 'repo-committed'));
+    writeFileSync(join(issued, 'repo-committed', 'file.py'), 'retained');
+    cleanup();
+    assert.equal(existsSync(join(issued, 'repo-committed', 'file.py')), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
