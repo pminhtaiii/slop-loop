@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
+import { assembleCase, originalCaseReason, readyOrThrow } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
 import { runReviewStage } from './uc03-review-real-stage.ts';
@@ -40,12 +41,11 @@ export async function runReviewCampaign(options: Omit<CampaignOptions, 'mode' | 
       const base = dependencies;
       try {
         return await runReviewStage(name => {
-          const result = assemble({ ...base, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
-          if (result.status !== 'assembly-ready') throw new Error('REVIEW_ASSEMBLY_UNAVAILABLE');
-          return result;
+          return readyOrThrow(assembleCase(assemble, { ...base, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }), 'REVIEW_ASSEMBLY_UNAVAILABLE');
         }, stage);
-      } catch {
-        return ['C14', 'C16', 'C10'].map(caseId => ({ record: { stage: 'case' as const, caseId, outcome: 'not-run' as const, reasonCode: 'review-stage-incomplete' } }));
+      } catch (error) {
+        const reasonCode = originalCaseReason(error) ?? 'review-stage-incomplete';
+        return ['C14', 'C16', 'C10'].map(caseId => ({ record: { stage: 'case' as const, caseId, outcome: 'not-run' as const, reasonCode } }));
       }
     },
   });
