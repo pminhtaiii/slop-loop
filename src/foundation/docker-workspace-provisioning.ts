@@ -198,7 +198,9 @@ async function inspect(op: Operator, id: string, running: boolean, deadline?: nu
       : started !== '0001-01-01T00:00:00Z' || field(state, 'Pid') !== 0
   )
     return fail();
-  return { configuration: { image: field(item, 'Image'), config, host, mounts }, lifetime: { startedAt: started, pid: field(state, 'Pid'), restartCount: field(item, 'RestartCount') } };
+  // Docker 29: OomKillDisable false created, null running.
+  const hostFacts = { ...(host as object), OomKillDisable: field(host, 'OomKillDisable') ?? false };
+  return { configuration: { image: field(item, 'Image'), config, host: hostFacts, mounts }, lifetime: { startedAt: started, pid: field(state, 'Pid'), restartCount: field(item, 'RestartCount') } };
 }
 
 async function observe(op: Operator, id: string, material: MaterialRecord, deadline?: number): Promise<Issuance> {
