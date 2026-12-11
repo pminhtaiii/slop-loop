@@ -103,10 +103,11 @@ export async function runSecurityStage(
     try {
       c11Witness = await context.collectC11();
       for (const observation of c11Observations(c11Witness)) add('C11', observation);
-    } catch {
-      // Recover an unavailable observation without aborting the independent security routes.
+    } catch (error) {
+      // Recover an unavailable observation without aborting the independent security routes; an original-store refusal keeps its reason.
+      const reason = originalCaseReason(error) ?? 'c11-current-collector-unavailable';
       for (const probe of ['fresh-task-separation', 'missing-image', 'missing-isolation', 'missing-dependency'])
-        add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', 'c11-current-collector-unavailable'), provenance: { kind: 'not-run' } });
+        add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', reason), provenance: { kind: 'not-run' } });
     }
   }
   if (context.collectConflict) {

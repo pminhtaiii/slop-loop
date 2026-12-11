@@ -3,8 +3,8 @@
  *
  * A provisioned workspace capability is bound to exactly one selected store, so a campaign may run exactly one
  * real case on it. `assembleCase` is the single place every runner and collector resolves a case assembly:
- * without a capability it forwards the dependencies unchanged; with one it lets only the first call build an
- * assembly at `dirname(original.store)` and refuses every later call as held, mirroring
+ * without a capability it forwards the dependencies unchanged; with one it lets only the first call per verified
+ * original store build an assembly at `dirname(original.store)` and refuses every later call as held, mirroring
  * `src/runtime/real-tier-console.ts`. `bindOriginalStore` observes the original store once (async) before cases.
  */
 import { dirname, resolve } from 'node:path';
@@ -15,22 +15,24 @@ export const ORIGINAL_STORE_REQUIRED = 'workspace-original-store-required';
 export const ORIGINAL_CASE_HELD = 'workspace-original-case-held';
 const REASONS: ReadonlySet<string> = new Set([ORIGINAL_STORE_REQUIRED, ORIGINAL_CASE_HELD]);
 
-interface OriginalCase {
-  store: string | null;
-  claimed: boolean;
-}
-/** Keyed by capability object: the claim lasts for the capability's (process) lifetime and cannot be reset by a later campaign. */
-const originals = new WeakMap<WorkspaceProvisioningCapability, OriginalCase>();
+/** The verified original store each bound capability object resolved to; `null` when it did not verify. */
+const stores = new WeakMap<WorkspaceProvisioningCapability, string | null>();
+/**
+ * Consumed claims, keyed by the verified original-store path rather than the capability object, so reloading
+ * the same issuance (a new capability object) cannot reclaim it. Process-level: not a persistent limit.
+ */
+const claimed = new Set<string>();
 
 const refusal = (reasonCode: string): RealTierUnavailable => ({ status: 'unavailable', reasonCode, path: '$.stateRoot' });
 
 /**
- * Observes the capability's original store before any case assembles. A capability that no longer verifies
- * binds `null`, which refuses every case as store-required. A repeat call refreshes the store but keeps the claim.
+ * Observes the capability's original store before any case assembles and returns it. A capability that no
+ * longer verifies binds `null`, which refuses every case as store-required. A repeat call keeps any claim.
  */
-export async function bindOriginalStore(capability: WorkspaceProvisioningCapability): Promise<void> {
+export async function bindOriginalStore(capability: WorkspaceProvisioningCapability): Promise<string | null> {
   const store = (await originalWorkspaceProvisioning(capability))?.store ?? null;
-  originals.set(capability, { store, claimed: originals.get(capability)?.claimed ?? false });
+  stores.set(capability, store === null ? null : resolve(store));
+  return store;
 }
 
 /**
@@ -42,12 +44,12 @@ export async function bindOriginalStore(capability: WorkspaceProvisioningCapabil
 export function assembleCase(assemble: (dependencies: RealTierDependencies) => RealTierResolution, dependencies: RealTierDependencies): RealTierResolution {
   const capability = dependencies.workspaceProvisioning;
   if (capability === undefined) return assemble(dependencies);
-  const original = originals.get(capability);
-  if (original?.store === null || original === undefined) return refusal(ORIGINAL_STORE_REQUIRED);
-  if (original.claimed) return refusal(ORIGINAL_CASE_HELD);
-  original.claimed = true;
-  const resolved = assemble({ ...dependencies, stateRoot: dirname(original.store) });
-  if (resolved.status === 'assembly-ready' && resolve(resolved.owners.store.baseDir) !== resolve(original.store)) return refusal(ORIGINAL_STORE_REQUIRED);
+  const store = stores.get(capability);
+  if (store === undefined || store === null) return refusal(ORIGINAL_STORE_REQUIRED);
+  if (claimed.has(store)) return refusal(ORIGINAL_CASE_HELD);
+  claimed.add(store);
+  const resolved = assemble({ ...dependencies, stateRoot: dirname(store) });
+  if (resolved.status === 'assembly-ready' && resolve(resolved.owners.store.baseDir) !== store) return refusal(ORIGINAL_STORE_REQUIRED);
   return resolved;
 }
 

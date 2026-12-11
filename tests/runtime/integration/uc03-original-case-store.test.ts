@@ -2,23 +2,30 @@
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { createControlledWorkspaceProvisioner, provisionWorkspace, type WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
+import { createControlledWorkspaceProvisioner, loadWorkspaceProvisioning, provisionWorkspace, type WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies, type RealTierResolution } from '../../../src/runtime/real-tier-assembly.ts';
 import { assembleCase, bindOriginalStore, originalCaseReason, readyOrThrow } from '../support/uc03/original-case-store.ts';
 import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerDependencies, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { provisioningFixture } from '../support/uc03/provisioning-fixture.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { runCaseStage } from './uc03-success-real-run-cases.ts';
+import { runCampaign } from './uc03-success-real-run.ts';
+import { runReviewCases } from './uc03-review-real-cases.ts';
+import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
+import { runReviewCampaign } from './uc03-review-real-run.ts';
+import { runSecurityStage } from './uc03-security-real-stage.ts';
+import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 
 const scan = createScanFixture('uc03-original-case-', 'uc03-original-case-digest-key');
 
-async function withCapability(body: (capability: WorkspaceProvisioningCapability, store: string) => Promise<void>): Promise<void> {
+async function withCapability(body: (capability: WorkspaceProvisioningCapability, store: string, reload: () => Promise<unknown>) => Promise<void>): Promise<void> {
   const f = provisioningFixture();
   try {
     const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
     assert.ok('kind' in capability);
-    await body(capability, f.config.selectedStore);
+    await body(capability, f.config.selectedStore, () => loadWorkspaceProvisioning(createControlledWorkspaceProvisioner(f.config, f.transport)));
   } finally {
     f.cleanup();
   }
@@ -170,3 +177,165 @@ function catchOf(operation: () => unknown): unknown {
   }
   return undefined;
 }
+
+test('the claim is keyed by the verified store, so reloading the same issuance cannot reclaim it', async () => {
+  await withCapability(async (capability, _store, reload) => {
+    const { counts, dependencies } = effects();
+    const reloaded = (await reload()) as WorkspaceProvisioningCapability;
+    assert.ok(typeof reloaded === 'object' && 'kind' in reloaded);
+    assert.notEqual(reloaded, capability, 'a reload yields a new capability object');
+    await bindOriginalStore(capability);
+    await bindOriginalStore(reloaded);
+    const assemble = (input: RealTierDependencies): RealTierResolution => {
+      counts.assemblies += 1;
+      return resolveControlledRealTierAssembly(input);
+    };
+    assert.equal(assembleCase(assemble, dependencies(capability)).status, 'assembly-ready');
+    assert.equal((assembleCase(assemble, dependencies(reloaded)) as { reasonCode: string }).reasonCode, 'workspace-original-case-held');
+    assert.equal(counts.assemblies, 1);
+  });
+});
+
+test('a campaign whose state root is not the original store parent refuses before any case or recovery lookup; a matching root proceeds', async () => {
+  await withCapability(async (capability, store) => {
+    const { counts, dependencies } = effects();
+    const base = dependencies(capability);
+    const run = (stateRoot: string, mode: 'campaign' | 'resume') =>
+      runCampaign({
+        mode,
+        resumeRef: 'not-an-operation',
+        env: scan.envOf(),
+        repositoryRoot: scan.REPO,
+        candidateSha: 'e'.repeat(40),
+        evidenceDir: join(scan.BASE, `evidence-${counts.assemblies}-${mode}`),
+        workspaceProvisioning: capability,
+        stateRoot,
+        spawn: base.spawn,
+        fetch: base.fetch,
+        assemble: input => {
+          counts.assemblies += 1;
+          return resolveControlledRealTierAssembly(input);
+        },
+        preflight: async () => {
+          throw new Error('preflight must not run');
+        },
+      });
+    const refused = await run(join(scan.OUTSIDE, 'elsewhere'), 'campaign');
+    assert.deepEqual(refused.records, [{ stage: 'assembly', outcome: 'fail', reasonCode: 'workspace-original-store-required' }]);
+    assert.deepEqual({ spawns: counts.spawns, fetches: counts.fetches, assemblies: counts.assemblies }, { spawns: 0, fetches: 0, assemblies: 1 });
+    // The matching root passes the guard; the resume branch then answers from the original store's own root.
+    const resumed = await run(dirname(store), 'resume');
+    assert.deepEqual(
+      resumed.records.map(record => record.stage),
+      ['recovery'],
+    );
+  });
+});
+
+test('a held review assembly keeps the earlier observations and leaves every row not-run with the held reason', async () => {
+  const held = (): never => {
+    throw new Error('workspace-original-case-held');
+  };
+  const sequence = await runReviewCases(async () => held());
+  assert.deepEqual(sequence, { observations: [], held: 'workspace-original-case-held' });
+  await assert.rejects(
+    runReviewCases(async () => Promise.reject(new Error('other'))),
+    /other/u,
+  );
+});
+
+test('a held security assembly keeps the reason on every unobserved row and does not crash the stage', async () => {
+  const { counts, dependencies } = effects();
+  void dependencies;
+  const outcomes = await runSecurityStage(
+    () => {
+      counts.assemblies += 1;
+      throw new Error('workspace-original-case-held');
+    },
+    {
+      caseIds: [],
+      repositoryRoot: scan.REPO,
+      pins: { contractVersion: 'x', revisions: {} } as never,
+      identity: {},
+      binding: { candidateSha: 'e'.repeat(40), profileDigest: 'p', endpointDigest: 'e', model: 'm' },
+      fetches: () => 0,
+      campaignId: 'campaign-held',
+    },
+    {
+      collectC11: async () => {
+        throw new Error('workspace-original-store-required');
+      },
+    },
+  );
+  const reasons = outcomes.flatMap(outcome => ((outcome.artifact as { security?: { observations: { reason: string }[] } } | undefined)?.security?.observations ?? []).map(row => row.reason));
+  assert.ok(reasons.length > 0);
+  assert.ok(
+    reasons.every(reason => reason === 'workspace-original-case-held' || reason === 'workspace-original-store-required'),
+    reasons.join(','),
+  );
+  assert.equal(counts.assemblies, 1);
+});
+
+test('the C11 collector carries a held or required reason instead of the generic separation code', async () => {
+  await withCapability(async (capability, store) => {
+    const { dependencies } = effects();
+    await bindOriginalStore(capability);
+    const base = { ...dependencies(capability), stateRoot: dirname(store) };
+    const spawn = base.spawn;
+    assert.ok(spawn);
+    const withHost = { ...base, ...controlledDockerDependencies(spawn) };
+    const initial = resolveControlledRealTierAssembly(withHost);
+    assert.equal(initial.status, 'assembly-ready');
+    await assert.rejects(
+      collectCurrentC11(
+        withHost,
+        initial as RealTierAssembly,
+        {
+          caseIds: [],
+          repositoryRoot: scan.REPO,
+          pins: { contractVersion: 'x', revisions: {} } as never,
+          identity: {},
+          binding: { candidateSha: 'e'.repeat(40), profileDigest: 'p', endpointDigest: 'e', model: 'm' },
+          campaignId: 'campaign-c11',
+        },
+        'controlled',
+      ),
+      /^Error: workspace-original-case-held$/u,
+    );
+  });
+});
+
+test('a controlled review campaign under a capability keeps its first observation and records the rest held', async () => {
+  await withCapability(async (capability, store) => {
+    const { counts } = effects();
+    const catalog = await prepareReviewFixtures(join(scan.BASE, 'review-catalog'));
+    const result = await runReviewCampaign({
+      env: scan.envOf({ catalog: { path: catalog } }),
+      repositoryRoot: scan.REPO,
+      candidateSha: 'a'.repeat(40),
+      evidenceDir: join(scan.BASE, 'review-evidence'),
+      workspaceProvisioning: capability,
+      stateRoot: dirname(store),
+      ...controlledDockerDependencies(createVolumeSpawn().spawn),
+      preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
+      operators: { write: () => undefined, read: async () => 'approve' },
+      fetch: async () => {
+        counts.fetches += 1;
+        const content = JSON.stringify({ status: 'accepted', findings: [] });
+        return new Response(
+          JSON.stringify({ id: `review-held-${counts.fetches}`, model: 'deepseek/deepseek-v4.1-flash', content: [{ type: 'text', text: content }], usage: { input_tokens: 10, output_tokens: 10 } }),
+          {
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      },
+    });
+    assert.deepEqual(
+      result.records.filter(record => record.stage === 'case').map(record => [record.caseId, record.outcome, record.reasonCode]),
+      ['C14', 'C16', 'C10'].map(caseId => [caseId, 'not-run', 'workspace-original-case-held']),
+    );
+    const artifacts = (JSON.parse(result.output) as { caseArtifacts: readonly { caseId?: string }[] | Record<string, unknown> }).caseArtifacts;
+    assert.ok(JSON.stringify(artifacts).includes('C14'), 'the first observation is retained as a C14 artifact');
+    assert.equal(counts.fetches, 2, 'conformance and the one admitted review only');
+  });
+});
