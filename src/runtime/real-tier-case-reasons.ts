@@ -14,7 +14,7 @@ const MAX_REASON_BYTES = 160;
 /** Replaces quoted fragments, path-like tokens and digests, which can carry model or repository text. */
 function scrub(reason: string): string {
   const plain = reason
-    .replace(/(['"`])(?:(?!\1)[^\r\n])*\1/gu, '[quoted]')
+    .replace(/(['"`])(?:(?!\1)[\s\S])*\1/gu, '[quoted]')
     .replace(/\S*[\\/]\S*/gu, '[path]')
     .replace(/sha256:[0-9a-f]{16,}/giu, 'sha256:[digest]')
     .replace(/[^\x20-\x7e]/gu, '?')

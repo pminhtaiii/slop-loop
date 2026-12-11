@@ -171,3 +171,8 @@ test('completed and pausing results retain no reasons', () => {
   assert.equal(boundedCaseReasons({ outcome: 'INCOMPLETE', reasons: [] }), undefined);
   assert.equal(boundedCaseReasons(undefined), undefined);
 });
+
+test('quoted fragments spanning line breaks are redacted', () => {
+  const text = boundedCaseReasons({ outcome: 'INCOMPLETE', reasons: ["Required regression check 'INTERNAL\nDETAIL' did not pass"] });
+  assert.equal(text, 'Required regression check [quoted] did not pass');
+});
