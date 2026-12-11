@@ -23,15 +23,19 @@ test('UC-04: Standalone Benchmark & Evaluation Runner', async t => {
             tokensSaved: number;
           };
         };
-        scenarios: unknown[];
+        scenarios: { workerPid: number; killSignal: string }[];
       }>;
     };
 
     const report = await runBenchmark();
 
-    assert.equal(report.evidenceTier, 'local-controlled-simulation');
-    assert.equal(report.processTerminationExercised, false);
-    assert.equal(report.runtimeAcceptance, 'not-established');
+    assert.equal(report.evidenceTier, 'real-subprocess-crash');
+    assert.equal(report.processTerminationExercised, true);
+    assert.equal(report.runtimeAcceptance, 'foundation-subprocess-verified');
+    for (const s of report.scenarios) {
+      assert.notEqual(s.workerPid, process.pid);
+      assert.equal(s.killSignal, 'SIGKILL');
+    }
 
     assert.equal(report.metrics.totalScenarios, 20);
     assert.equal(report.metrics.successfulRecoveries, 20);
