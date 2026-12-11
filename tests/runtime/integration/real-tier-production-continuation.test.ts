@@ -108,7 +108,7 @@ function repoCopyInside(workingCopyRoot: string): string {
   return join(workingCopyRoot, children[0] ?? '');
 }
 
-test('same-driver continuation pauses after patch and resumes with identical identity, zero duplicated effects, and terminal cleanup', async () => {
+test('same-driver continuation pauses after patch and resumes with identical identity, zero duplicated effects, and terminal retention', async () => {
   const beforeNames = new Set(readdirSync(tmpdir()).filter(name => name.startsWith(COPY_PREFIX)));
   const copyBefore = beforeNames.size;
   const s = await setupProductionScenario({ tag: 'cont-verify', fetchMode: 'repair', decisions: [] });
@@ -142,7 +142,7 @@ test('same-driver continuation pauses after patch and resumes with identical ide
     assert.equal(s.fetchSpy.requests.filter(r => r.purpose === 'propose-plan').length, 2);
     assert.equal(s.fetchSpy.requests.filter(r => r.purpose === 'propose-patch').length, 1);
     assert.equal(s.fetchSpy.requests.filter(r => r.role === 'reviewer').length, 0);
-    const workspaceVolumes = () => s.spawnSpy.spawnCalls.filter(c => c.args[0] === 'volume' && c.args[1] === 'create' && (c.args[2] ?? '').startsWith('vol-')).length;
+    const workspaceVolumes = () => s.spawnSpy.spawnCalls.filter(c => c.args[0] === 'volume' && c.args[1] === 'create' && (c.args.at(-1) ?? '').startsWith('vol-')).length;
     assert.equal(workspaceVolumes(), 2);
 
     // Continue the exact same driver after explicit operator approval at verification.
@@ -245,7 +245,7 @@ test('continuation refuses context, spec, profile, grader, and missing-copy drif
   }
 });
 
-test('rejection during continuation releases copy, avoids auto-approval or replay, and yields exit 3', async () => {
+test('rejection during continuation retires resumable bookkeeping, avoids auto-approval or replay, and yields exit 3', async () => {
   const beforeNames = new Set(readdirSync(tmpdir()).filter(name => name.startsWith(COPY_PREFIX)));
   const copyBefore = beforeNames.size;
   const s = await setupProductionScenario({ tag: 'cont-reject', fetchMode: 'repair', decisions: [] });
@@ -273,7 +273,7 @@ test('rejection during continuation releases copy, avoids auto-approval or repla
     assert.equal(c01.gradeReason, 'unresolved-wait');
     assert.ok(c01.diagnostic?.includes('Operator rejected approval'));
     assert.equal(s.spawnSpy.hiddenChecks.length, 0);
-    assert.equal(prodCopyTempCount(), copyBefore, 'rejection during continuation must release retained copy');
+    assert.equal(prodCopyTempCount(), copyBefore + 1, 'rejection retains issued W1 evidence');
     assert.equal(abandonRealTierProductionCase(setup.driver, 'C01'), false);
   } finally {
     cleanupNewCopies(beforeNames);
@@ -300,8 +300,9 @@ test('real tier yields exact exit 3 for unresolved waiting-approval while requir
       assert.equal(report.cases[0]?.gradeReason, 'unresolved-wait', tag);
       assert.equal(report.cases[0]?.workflowOutcome, 'waiting-approval', tag);
     } finally {
+      assert.equal(prodCopyTempCount(), copyBefore + 1, 'one-shot exit retains issued evidence');
       cleanupNewCopies(beforeNames);
-      assert.equal(prodCopyTempCount(), copyBefore + 1);
+      assert.equal(prodCopyTempCount(), copyBefore);
       s.cleanup();
     }
   }

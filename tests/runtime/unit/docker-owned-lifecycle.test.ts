@@ -261,14 +261,14 @@ lifecycleTest('T032B authority: copied, serialized, stale and foreign scopes ref
   await w.lifecycle.withOperation('command', async op => {
     stale = op;
     const copies = [{ ...op }, JSON.parse(JSON.stringify(op)) as WorkspaceEffectScope, Object.freeze({ kind: 'workspace-effect-scope' as const, operationId: op.operationId })];
-    for (const copy of copies) await assert.rejects(w.lifecycle.run(copy, 'helper', helper(), OPTS), /WORKSPACE_AUTHORITY_REQUIRED/u);
+    for (const copy of copies) await assert.rejects(async () => w.lifecycle.run(copy, 'helper', helper(), OPTS), /WORKSPACE_AUTHORITY_REQUIRED/u);
     assert.equal(w.docker.effects(), effects);
     const result = await w.lifecycle.run(op, 'helper', helper(), OPTS);
     assert.equal(result.exitCode, 0);
   });
   assert.equal(w.docker.calls.filter(a => a[1] === 'start').length, 1);
   const after = w.docker.effects();
-  await assert.rejects(w.lifecycle.run(stale as WorkspaceEffectScope, 'helper', helper(), OPTS), /STALE_WORKSPACE_OPERATION/u);
+  await assert.rejects(async () => w.lifecycle.run(stale as WorkspaceEffectScope, 'helper', helper(), OPTS), /STALE_WORKSPACE_OPERATION/u);
   await assert.rejects(w.controller.createVolume('view-ws-authority-x', stale), /STALE_WORKSPACE_OPERATION/u);
   assert.equal(w.docker.effects(), after);
 });
@@ -278,7 +278,7 @@ lifecycleTest('T032B authority: a scope of another selected store governs nothin
   try {
     await other.lifecycle.withOperation('command', async foreign => {
       await assert.rejects(w.controller.createVolume(REPO, foreign), /FOREIGN_WORKSPACE_OPERATION/u);
-      await assert.rejects(w.lifecycle.createVolume(foreign, REPO), /FOREIGN_WORKSPACE_OPERATION/u);
+      await assert.rejects(async () => w.lifecycle.createVolume(foreign, REPO), /FOREIGN_WORKSPACE_OPERATION/u);
     });
   } finally {
     removeFixture(other.root);
@@ -645,7 +645,7 @@ test('T032B host-config: loopback TLS endpoints pass verified client material as
 // ---------------------------------------------------------------- B07 compatibility
 
 test('T032B compatibility: the controller stays below 20,000 LF bytes and the legacy run builder is unchanged', () => {
-  const source = readFileSync(new URL('../../../src/foundation/docker-controller.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const source = readFileSync(new URL('../../../src/foundation/docker-controller.ts', import.meta.url.replace('/dist/tests/', '/tests/')), 'utf8').replaceAll('\r\n', '\n');
   assert.ok(Buffer.byteLength(source, 'utf8') < 20_000);
   const args = runArguments({ user: 'u', memoryBytes: 1, cpus: 1, pids: 1, name: 'n', mounts: [], tail: ['true'] }, 'linux/amd64', '', IMAGE_DIGEST);
   assert.deepEqual(args.slice(0, 2), ['run', '--rm']);

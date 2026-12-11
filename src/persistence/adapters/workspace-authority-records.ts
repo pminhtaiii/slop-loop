@@ -242,7 +242,12 @@ type Origin = Readonly<{ digest: string; image: WorkspaceEffectRecipientIdentity
 /** Exact immutable owner image/profile binding; no caller-selected identity facts. */
 function readOrigin(store: DurableStore, b: Binding): Origin {
   const path = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(b.taskId).slice(7) + '.json');
-  const c = readOwnerContent(path);
+  let c: unknown;
+  try {
+    c = readOwnerContent(path);
+  } catch {
+    return refuse('corrupt');
+  }
   if (!isObject(c)) return refuse('absent');
   const ids = Object.fromEntries(ID_KEYS.map(k => [k, b[k]]));
   if (

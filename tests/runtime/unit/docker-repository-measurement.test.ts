@@ -3,7 +3,7 @@ import { runArguments, assertVolumeName } from '../../../src/foundation/docker-c
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
 import { createControlledDockerHost } from '../../../src/foundation/docker-spawn.ts';
 import { initializeWorkspaceAuthority } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
-import { BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { FIXTURE_IMAGE, BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -253,6 +253,7 @@ test('inspect and helper exceptions are sanitized at the measurement boundary', 
 test('PR438 scoped snapshot retains the legacy read-only mount and refuses an unscoped call', { timeout: 10000 }, async () => {
   const root = await seedFixture();
   try {
+    const profile = { ...PROFILE, profileId: FIXTURE_IMAGE.label, image: FIXTURE_IMAGE.base, imageDigest: FIXTURE_IMAGE.imageId };
     const store = openStore(root),
       substrate = createVolumeSpawn();
     const binding = { ...BINDING, daemon: { endpoint: 'unix:///run/uc03-controlled-runtime.sock', identity: 'controlled-runtime-daemon-01' } };
@@ -260,10 +261,10 @@ test('PR438 scoped snapshot retains the legacy read-only mount and refuses an un
     assert.equal(initialized.status, 'committed');
     if (initialized.status !== 'committed') throw Error('fixture');
     const host = createControlledDockerHost({ endpoint: binding.daemon.endpoint, daemonIdentity: binding.daemon.identity, namespace: 'measurement', spawn: substrate.spawn });
-    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile: PROFILE });
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: initialized.handle, host, profile });
     assert.ok(isDockerOwnedLifecycle(lifecycle));
     const controller = new DockerLifecycleController({
-      profile: PROFILE,
+      profile,
       platform: binding.platform,
       spawn: substrate.spawn,
       resolveWorkspace: () => ({ repoVolumeId: binding.resources.repoVolumeId as string, canonicalRevisionDigest: TREE }),

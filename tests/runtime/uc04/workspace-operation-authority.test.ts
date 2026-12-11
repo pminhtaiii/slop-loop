@@ -213,8 +213,13 @@ fixtureTest('workspace-exact-operation: malformed, torn, orphaned and origin-les
   const origin = readFileSync(originPath(root));
   rmSync(originPath(root));
   await refusesUnchanged(root, [[() => readWorkspaceAuthority(store, BINDING), 'absent']]);
-  writeFileSync(originPath(root), origin.toString('utf8').replace('"digest":"sha256:', '"digest":"sha256:0'));
-  await refusesUnchanged(root, [[() => endWorkspaceOperation(begun, TERMINAL), 'corrupt']]);
+  for (const bytes of ['{', 'null', '{}', origin.toString('utf8').replace('"digest":"sha256:', '"digest":"sha256:0')]) {
+    writeFileSync(originPath(root), bytes);
+    await refusesUnchanged(root, [
+      [() => readWorkspaceAuthority(store, BINDING), 'corrupt'],
+      [() => endWorkspaceOperation(begun, TERMINAL), 'corrupt'],
+    ]);
+  }
   writeFileSync(originPath(root), origin);
   // A malformed record where the next transition belongs is a torn tail that fails closed, not an idle head.
   writeFileSync(workspaceRecordPath(root, 'workspace-transition-2.json'), '{}');

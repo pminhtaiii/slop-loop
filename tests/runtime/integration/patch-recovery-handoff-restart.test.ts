@@ -1,6 +1,7 @@
+/** Durable UC-04 recovery components with controlled read owners, workspace gates and patch effects; not real workspace attachment. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -50,7 +51,7 @@ function makeWorkspaceManager(workspaceId: string, initialRevision: string, gene
   } as unknown as WorkspaceManager;
 }
 
-function makeReadGuard(ctx: RepositoryAdmissionContextV02, expectedRevisionDigest: string) {
+function makeReadGuard(ctx: RepositoryAdmissionContextV02, expectedRevisionDigest: string, provenance: 'mock' | 'real' = 'mock', onAccess: () => void = () => undefined) {
   const policyDigest = computeCanonicalSha256({ policy: 'v1' });
   return createGuardedReadCapability({
     capabilityId: `read-${ctx.taskId}`,
@@ -60,30 +61,36 @@ function makeReadGuard(ctx: RepositoryAdmissionContextV02, expectedRevisionDiges
     expectedRevisionDigest,
     policyDigest,
     bounds: { maxPathLength: 256, maxQueryLength: 256 },
-    provenance: 'real',
+    provenance,
     owner: {
-      observeReadControl: async () => ({
-        taskId: ctx.taskId,
-        workspaceId: ctx.workspaceId,
-        repositoryId: ctx.repositoryId,
-        revisionDigest: expectedRevisionDigest,
-        controlVersion: ctx.expectedControlVersion,
-        mode: 'runnable' as const,
-        holdRef: null,
-        fencingGeneration: 1,
-        policyDigest,
-        readAllowed: true,
-      }),
-      fenceReadControl: async obs => ({
-        receiptId: `fence-read-${obs.taskId}`,
-        taskId: obs.taskId,
-        workspaceId: obs.workspaceId,
-        repositoryId: obs.repositoryId,
-        revisionDigest: obs.revisionDigest,
-        controlVersion: obs.controlVersion,
-        fencingGeneration: obs.fencingGeneration,
-        policyDigest: obs.policyDigest,
-      }),
+      observeReadControl: async () => (
+        onAccess(),
+        {
+          taskId: ctx.taskId,
+          workspaceId: ctx.workspaceId,
+          repositoryId: ctx.repositoryId,
+          revisionDigest: expectedRevisionDigest,
+          controlVersion: ctx.expectedControlVersion,
+          mode: 'runnable' as const,
+          holdRef: null,
+          fencingGeneration: 1,
+          policyDigest,
+          readAllowed: true,
+        }
+      ),
+      fenceReadControl: async obs => (
+        onAccess(),
+        {
+          receiptId: `fence-read-${obs.taskId}`,
+          taskId: obs.taskId,
+          workspaceId: obs.workspaceId,
+          repositoryId: obs.repositoryId,
+          revisionDigest: obs.revisionDigest,
+          controlVersion: obs.controlVersion,
+          fencingGeneration: obs.fencingGeneration,
+          policyDigest: obs.policyDigest,
+        }
+      ),
     },
   });
 }
@@ -150,7 +157,7 @@ function runKilledPatchPhase(opts: {
       expectedRevisionDigest: currentRev,
       policyDigest,
       bounds: { maxPathLength: 256, maxQueryLength: 256 },
-      provenance: 'real',
+      provenance: 'mock',
       owner: {
         observeReadControl: async () => ({
           taskId: context.taskId,
@@ -190,7 +197,7 @@ function runKilledPatchPhase(opts: {
       fsPort,
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       expectedRevisionDigest: () => currentRev,
-      provenance: 'real',
+      provenance: 'mock',
       workspaceRoot: payload.repoDir,
       statePort: port,
       taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(context.taskId) },
@@ -285,6 +292,66 @@ function runKilledPatchPhase(opts: {
   return { attemptId: parsed.attemptId, patchedRevision: parsed.patchedRevision };
 }
 
+test('C19 real workspace authority refuses the controlled structural manager before owner, file or patch callbacks', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc04-c19-real-refusal-'));
+  try {
+    const repoDir = join(root, 'repo');
+    mkdirSync(join(repoDir, 'src'), { recursive: true });
+    writeFileSync(join(repoDir, 'src/app.py'), 'def fix():\n    return 1\n');
+    const fsPort = new WorkspaceFilesystemPort({ root: repoDir, provenance: 'real' });
+    const initialRevision = await fsPort.getCurrentRevisionDigest();
+    const context = createTestRepositoryAdmissionContextV02({ canonicalRevision: initialRevision });
+    const store = new DurableStore(join(root, 'store'));
+    await store.init();
+    const statePort = new DurableStatePortV02({
+      store,
+      taskId: context.taskId,
+      initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
+    });
+    await statePort.transition(createTestAdmissionTaskStateV02(context), 0);
+    let ownerCalls = 0;
+    let fileCalls = 0;
+    let patchCalls = 0;
+    const readRevision = fsPort.getCurrentRevisionDigest.bind(fsPort);
+    fsPort.getCurrentRevisionDigest = async () => {
+      fileCalls++;
+      return readRevision();
+    };
+    const receiver = new ControlledRepositoryToolsV02({
+      guardCapability: makeReadGuard(context, initialRevision, 'real', () => {
+        ownerCalls++;
+      }),
+      fsPort,
+      limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
+      expectedRevisionDigest: initialRevision,
+      provenance: 'real',
+      workspaceRoot: repoDir,
+      statePort,
+      taskControl: { getJournalSnapshot: () => statePort.getJournalSnapshot(context.taskId) },
+      workspaceManager: makeWorkspaceManager(context.workspaceId, initialRevision, 1),
+      patchReceiver: async () => {
+        patchCalls++;
+        throw new Error('PATCH_MUST_NOT_RUN_WITHOUT_AUTHORITY');
+      },
+    });
+    const inventory = () =>
+      readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile())
+        .map(entry => {
+          const path = join(entry.parentPath, entry.name);
+          return [path, readFileSync(path).toString('hex')];
+        })
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const before = inventory();
+    assert.ok(context.action.kind === 'apply_patch');
+    await assert.rejects(receiver.applyPatch(context.action, context), /WORKSPACE_AUTHORITY_REQUIRED/);
+    assert.deepEqual(inventory(), before);
+    assert.deepEqual({ ownerCalls, fileCalls, patchCalls }, { ownerCalls: 0, fileCalls: 0, patchCalls: 0 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('X04-X05-RESTART C19: reconciles old attempt once when durable evidence is sufficient and never re-runs patch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'uc04-c19-reconcile-'));
   const storeDir = join(root, 'store');
@@ -315,7 +382,7 @@ test('X04-X05-RESTART C19: reconciles old attempt once when durable evidence is 
       fsPort,
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? killed.patchedRevision,
-      provenance: 'real',
+      provenance: 'mock',
       workspaceRoot: repoDir,
       statePort: restartedPort,
       taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },
@@ -379,7 +446,7 @@ test('X04-X05-RESTART C19: missing recovery evidence retains uncertain status an
       fsPort,
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? killed.patchedRevision,
-      provenance: 'real',
+      provenance: 'mock',
       workspaceRoot: repoDir,
       statePort: restartedPort,
       taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },
@@ -450,7 +517,7 @@ test('C19 kill-before-outcome: complete post-image settles once and rejects repl
         fsPort,
         limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
         expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? killed.patchedRevision,
-        provenance: 'real',
+        provenance: 'mock',
         workspaceRoot: repoDir,
         statePort: restartedPort,
         taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },
@@ -514,7 +581,7 @@ test('C19 unchanged post-image after death before effect retains uncertainty and
       fsPort,
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       expectedRevisionDigest: () => initialRev,
-      provenance: 'real',
+      provenance: 'mock',
       workspaceRoot: repoDir,
       statePort: port,
       taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(context.taskId) },
@@ -604,7 +671,7 @@ test('C19 drift during recovery awaits and cached receipt retries is refused bef
         fsPort,
         limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
         expectedRevisionDigest: () => killed.patchedRevision,
-        provenance: 'real',
+        provenance: 'mock',
         workspaceRoot: repoDir,
         statePort: port,
         taskControl: { getJournalSnapshot: () => port.getJournalSnapshot(context.taskId) },
@@ -709,7 +776,7 @@ test('C19 task-bound intent isolation and post-evidence workspace drift fail clo
       fsPort,
       limits: { maxExcerptBytes: 4096, maxResultCount: 16 },
       expectedRevisionDigest: () => manager.getCanonicalRevision(baseCtx.workspaceId) ?? driftedRev,
-      provenance: 'real',
+      provenance: 'mock',
       workspaceRoot: repoDir,
       statePort: restartedPort,
       taskControl: { getJournalSnapshot: () => restartedPort.getJournalSnapshot(baseCtx.taskId) },

@@ -9,11 +9,11 @@
  * zero patch effects, and a rejected plan ends on its own hold with no patch attempt.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
-import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { createRuntimeReviewer } from '../../../src/foundation/reviewer.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -143,12 +143,13 @@ async function setup(overrides: SetupOverrides = {}) {
   });
   assert.equal(assembly.status, 'assembly-ready', JSON.stringify(assembly));
   if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
-  const bound = await bindRealTierTask(assembly, {
+  const bindingOptions = {
     caseId: 'C01',
     pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },
     identity: { profileId: 'patch-profile', profileDigest: assembly.metadata.profileDigest, configDigest: revision, pricingDigest: revision },
     retainedRoot: join(root, 'retained'),
-  });
+  };
+  const bound = await bindRealTierTask(assembly, bindingOptions);
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
   workingRepositoryRoot = bound.repositoryRoot;
@@ -173,6 +174,7 @@ async function setup(overrides: SetupOverrides = {}) {
     originalRepositoryRoot: repositoryRoot,
     assembly,
     bound,
+    bindingOptions,
     config,
     owners,
     docker,
@@ -218,7 +220,10 @@ test('a bound C01 applies one admitted patch, verifies it and reaches Review', a
   const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, patched.state ?? undefined);
   assert.equal(result.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify(result.reasons));
   assert.equal(result.state?.node, 'Review', JSON.stringify(result.reasons));
-  assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(h.bound.ids.workspaceId), false);
+  assert.equal(
+    await h.assembly.workspaceManager.within(h.bound.ids.workspaceId, 'test-metadata', undefined, async () => h.assembly.workspaceManager.hasActiveWriterLease(h.bound.ids.workspaceId)),
+    false,
+  );
   assert.equal(h.counts().baselineCalls >= 1, true);
 });
 
@@ -867,4 +872,46 @@ test('Verify check admission accepts node-ID selector check (tests/test_x.py::te
   const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, patched.state ?? undefined);
   assert.equal(result.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify(result.reasons));
   assert.equal(result.state?.node, 'Review', JSON.stringify(result.reasons));
+});
+
+test('same issuer re-enters a genuine approval pause with existing guarded ports and no workspace effects', async () => {
+  const h = await setup();
+  const paused = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config);
+  assert.equal(paused.outcome, 'pending-approval');
+  const control = await h.owners.statePort.readVerificationAuthoritySnapshot(h.bound.ids.taskId);
+  assert.equal(control?.controlMode, 'paused', 'real UC05 owner control is paused');
+  const files = (root: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+        const path = join(root, entry.name);
+        return entry.isDirectory() ? Object.entries(files(path)) : [[path, computeCanonicalSha256(readFileSync(path).toString('base64'))]];
+      }),
+    );
+  const durable = files(h.assembly.owners.store.baseDir);
+  const journal = () => h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+  const before = structuredClone(journal());
+  const calls = h.docker.calls.length;
+  const counts = h.counts();
+  const rebound = await bindRealTierTask(h.assembly, h.bindingOptions);
+  assert.equal(rebound.status, 'task-bound', JSON.stringify(rebound));
+  if (rebound.status !== 'task-bound') return;
+  assert.deepEqual(rebound.ids, h.bound.ids);
+  assert.deepEqual(journal(), before);
+  assert.deepEqual(files(h.assembly.owners.store.baseDir), durable);
+  assert.equal(h.docker.calls.length, calls);
+  assert.deepEqual(h.counts(), counts);
+  const denied = await runUC03GraphV02(rebound.task, rebound.ports, h.config, paused.state ?? undefined);
+  assert.equal(denied.outcome, 'pending-approval');
+  assert.deepEqual(h.counts(), counts, 'pending approval still forbids model and command effects');
+  for (const change of [{ maxFileBytes: 4096 }, { actionTtlMs: 1 }, { maxQueryLength: 1 }]) {
+    const changed = await bindRealTierTask(h.assembly, { ...h.bindingOptions, ...change });
+    assert.equal(changed.status, 'unavailable');
+    assert.deepEqual(journal(), before);
+    assert.equal(h.docker.calls.length, calls);
+  }
+  h.assembly.executor.setFencingGeneration(2);
+  const stale = await bindRealTierTask(h.assembly, h.bindingOptions);
+  assert.equal(stale.status, 'unavailable');
+  assert.deepEqual(journal(), before);
+  assert.equal(h.docker.calls.length, calls);
 });

@@ -22,6 +22,7 @@ import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
+import { checksum, digest, isObject, opFile, validHead, validOperation, type Head, type Operation, type Stored } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 
 function open(root: string, env: RealTierEnvironment) {
   const docker = createVolumeSpawn();
@@ -124,6 +125,64 @@ function stateBytes(root: string): Record<string, string> {
   visit(join(root, 'state'));
   return files;
 }
+
+function pendingTerminalRecord(root: string): { path: string; record: Stored<Operation> } {
+  const files = Object.keys(stateBytes(root));
+  const heads = files.filter(path => path.endsWith('/workspace-authority.json'));
+  assert.equal(heads.length, 1, 'one exact workspace authority head');
+  const headPath = join(root, 'state', heads[0]?.slice(1) ?? '');
+  const rawHead: unknown = JSON.parse(readFileSync(headPath, 'utf8'));
+  assert.ok(isObject(rawHead) && rawHead['protocol'] === 'selected-workspace-recovery/1' && digest(rawHead['binding']) && validHead(rawHead['content']));
+  assert.equal(rawHead['checksum'], checksum(rawHead['binding'], rawHead['content']));
+  // The envelope and head shape above establish the trusted fixture observation.
+  const head = rawHead as Stored<Head>;
+  assert.ok(head.content.pending, 'terminal challenge requires a pending operation');
+  const path = join(dirname(headPath), opFile(head.content.pending.operationId));
+  const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  assert.ok(isObject(raw) && raw['protocol'] === head.protocol && raw['binding'] === head.binding && validOperation(raw['content']));
+  assert.equal(raw['checksum'], checksum(raw['binding'], raw['content']));
+  // Full operation and envelope checks bind this fixture record to the pending head.
+  const record = raw as Stored<Operation>;
+  assert.deepEqual(record.content.operation, head.content.pending);
+  assert.equal(record.content.operation.generation, head.content.generation);
+  return { path, record };
+}
+
+test('runtime-attachment-fixture: terminal corruption targets only the exact pending operation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'uc03-terminal-challenge-'));
+  const state = join(root, 'state', 'task');
+  mkdirSync(state, { recursive: true });
+  const binding = computeCanonicalSha256('terminal-fixture-binding');
+  const operation = { operationId: 'op-z-pending', generation: 1, kind: 'repository-read', payloadDigest: computeCanonicalSha256('read'), resources: ['repo-volume'] };
+  const head: Head = { generation: 1, revision: 4, mode: 'active', recipient: 'recipient-initial', pending: operation, lastTransition: null };
+  const content: Operation = { operation, terminal: { status: 'succeeded', evidenceDigest: computeCanonicalSha256('matching-b-closure') } };
+  const envelope = (content: unknown, bound = binding) => ({ protocol: 'selected-workspace-recovery/1', binding: bound, content, checksum: checksum(bound, content) });
+  const headPath = join(state, 'workspace-authority.json');
+  const terminalPath = join(state, opFile(operation.operationId));
+  try {
+    writeFileSync(headPath, JSON.stringify(envelope(head)));
+    writeFileSync(join(state, opFile('op-a-old')), JSON.stringify(envelope({ ...content, operation: { ...operation, operationId: 'op-a-old', kind: 'workspace-bind' } })));
+    writeFileSync(terminalPath, JSON.stringify(envelope(content)));
+    const before = stateBytes(root);
+    assert.equal(pendingTerminalRecord(root).path, terminalPath, 'older settled history cannot absorb a pending-tail challenge');
+    assert.deepEqual(stateBytes(root), before);
+    for (const record of [
+      envelope(content, computeCanonicalSha256('foreign-binding')),
+      envelope({ ...content, operation: { ...operation, generation: 2 } }),
+      { ...envelope(content), checksum: computeCanonicalSha256('torn-terminal') },
+    ]) {
+      writeFileSync(terminalPath, JSON.stringify(record));
+      const beforeRefusal = stateBytes(root);
+      assert.throws(() => pendingTerminalRecord(root));
+      assert.deepEqual(stateBytes(root), beforeRefusal);
+    }
+    rmSync(terminalPath);
+    assert.throws(() => pendingTerminalRecord(root), /ENOENT/u, 'missing pending terminal never falls back to old history');
+  } finally {
+    assert.equal(dirname(root), realpathSync(tmpdir()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 function idsOf(value: Record<string, unknown>): SeededTaskIds {
   const ids = value['ids'];
   assert.ok(ids && typeof ids === 'object' && 'taskId' in ids && 'runId' in ids && 'workspaceId' in ids);
@@ -305,7 +364,7 @@ if (!process.argv.includes('--recovery-child')) {
       assert.ok(observations.every(observation => observation['status'] === 'refused'));
       assert.deepEqual(stateBytes(h.root), before);
       assert.equal(h.assembly.executor.getFencingGeneration(), 1);
-      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 1);
+      assert.throws(() => h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), /WORKSPACE_AUTHORITY_REQUIRED/u);
       assert.equal(h.docker.calls.length, 0);
     } finally {
       await h.cleanup();
@@ -445,14 +504,15 @@ if (!process.argv.includes('--recovery-child'))
       const lifecycle = await createDockerOwnedLifecycle({ store: h.assembly.owners.store, binding, recipient: initialized.handle, host, profile });
       assert.ok(isDockerOwnedLifecycle(lifecycle));
       h.assembly.controller.installWorkspaceLifecycle(lifecycle);
+      const managerGeneration = () => h.assembly.workspaceManager.within(ids.workspaceId, 'repository-read', undefined, async () => h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId));
       assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
       assert.equal(h.assembly.executor.getFencingGeneration(), 2);
-      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 2);
+      assert.equal(await managerGeneration(), 2);
       const recoveryPath = join(h.assembly.owners.store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
       const recovered = readFileSync(recoveryPath);
       assert.equal(await recoverRealTierWorkspaceOwner(h.assembly, ids), 2);
       assert.equal(h.assembly.executor.getFencingGeneration(), 2);
-      assert.equal(h.assembly.workspaceManager.getFencingGeneration(ids.workspaceId), 2);
+      assert.equal(await managerGeneration(), 2);
       assert.deepEqual(readFileSync(ownerPath), initialBytes);
       assert.deepEqual(readFileSync(recoveryPath), recovered);
       assert.equal(
@@ -571,15 +631,12 @@ if (!process.argv.includes('--recovery-child')) {
           writeFileSync(substratePath, JSON.stringify(substrate));
         }
         if (challenge === 'terminal-digest' || challenge === 'terminal-foreign') {
-          const files = stateBytes(h.root);
-          const path = Object.keys(files).find(path => /workspace-operation-.*\.json$/u.test(path));
-          assert.ok(path);
-          const full = join(h.root, 'state', path.slice(1));
-          const record = JSON.parse(readFileSync(full, 'utf8')) as { binding: string; content: { operation: { kind: string }; terminal: { evidenceDigest: string } }; checksum: string };
-          if (challenge === 'terminal-digest') record.content.terminal.evidenceDigest = computeCanonicalSha256('foreign digest');
-          else record.content.operation.kind = 'foreign-operation';
-          record.checksum = computeCanonicalSha256({ binding: record.binding, content: record.content });
-          writeFileSync(full, JSON.stringify(record, null, 2));
+          const { path, record } = pendingTerminalRecord(h.root);
+          const content =
+            challenge === 'terminal-digest'
+              ? { ...record.content, terminal: { ...record.content.terminal, evidenceDigest: computeCanonicalSha256('foreign digest') } }
+              : { ...record.content, operation: { ...record.content.operation, kind: 'foreign-operation' } };
+          writeFileSync(path, JSON.stringify({ ...record, content, checksum: checksum(record.binding, content) }, null, 2));
         }
         const before = stateBytes(h.root);
         const substrate = readFileSync(substratePath, 'utf8');

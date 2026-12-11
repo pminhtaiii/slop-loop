@@ -861,10 +861,7 @@ test('serve --host real assembly: C01 fresh per-case approval journey, rejection
     assert.equal(ended.experiment.workflowReport?.cases[0]?.workflowOutcome, 'INCOMPLETE');
     assert.equal(ended.experiment.workflowReport?.cases[0]?.grade, 'not-run');
 
-    const copiesAfter = countConsoleCopies();
-    for (const dir of copiesAfter) {
-      assert.equal(copiesBefore.has(dir), true, `temporary console working copy ${dir} should have been cleaned up`);
-    }
+    assertConsoleCopiesRetained(copiesBefore);
   } finally {
     await cliResult?.close?.();
     sc.cleanup();
@@ -965,10 +962,7 @@ test('serve --host real assembly: C02 clarification journey (pause -> answers ->
     assert.equal(completed.experiment.workflowReport?.cases[0]?.graderDigest, sc.c02GraderDigest);
     assertNoLeaks(JSON.stringify(completed.experiment), sc.secrets(envToken), 'c02 completed report');
 
-    const copiesAfter = countConsoleCopies();
-    for (const dir of copiesAfter) {
-      assert.equal(copiesBefore.has(dir), true, `C02 temporary copy ${dir} should have been cleaned up`);
-    }
+    assertConsoleCopiesRetained(copiesBefore);
   } finally {
     await cliResult?.close?.();
     sc.cleanup();
@@ -1509,7 +1503,7 @@ test('real console factory: removes workingCopyRoot and rethrows when bindRealTi
     const source = { kind: 'catalog' as const, status: 'bound' as const, bindings: [entry] };
     const task = await route.resolveTask({ experimentId: 'exp-bind-throw', source, priorState: null, answers: [] });
     await assert.rejects(async () => await bindCase({ experimentId: 'exp-bind-throw', source, task, priorState: null, answers: [] }), /SIMULATED_BIND_THROW/u);
-    assertConsoleCopiesRetained(copiesBefore);
+    assert.deepEqual(countConsoleCopies(), copiesBefore, 'unallocated empty parent is removed');
   } finally {
     sc.cleanup();
   }

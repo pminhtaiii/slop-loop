@@ -200,7 +200,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         gaps.push(`binding-${index}-${bound.reasonCode}`);
         break;
       }
-      const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+      const workspace = await assembly.workspaceManager.observeApprovalActivity(bound.ids.workspaceId, facts => facts?.workspace);
       if (!workspace) {
         gaps.push(`workspace-${index}-unavailable`);
         break;
@@ -256,7 +256,7 @@ export async function collectC11Separation(options: C11SeparationOptions): Promi
         cleanup.push('preserved-uncertain');
         continue;
       }
-      const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
+      const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
       if (!workspace) {
         cleanup.push('workspace-unavailable');
         continue;
@@ -460,7 +460,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
       else if (phase === 'setup') counts.setup++;
       else if (phase === 'admission') counts.admission++;
       else if (phase === 'release') counts.release++;
-      else if (args[0] === 'run' && args.includes('pytest')) counts.dispatch++;
+      else if (args.includes('pytest') && (args.includes('run') || (args.includes('container') && args.includes('create')))) counts.dispatch++;
       else counts.afterAdmission++;
       return spawn(command, args, limits);
     },
@@ -565,7 +565,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   let preservation: PreservationEvidence | undefined;
   phase = 'release';
   if (workspaceId !== undefined) {
-    const workspace = assembly.workspaceManager.getWorkspace(workspaceId);
+    const workspace = await assembly.workspaceManager.observeApprovalActivity(workspaceId, facts => facts?.workspace);
     if (unsettled || assembly.controller.getUncertainWorkspaces().includes(workspaceId)) cleanup = 'preserved-uncertain';
     else if (!workspace) cleanup = 'workspace-unavailable';
     else {

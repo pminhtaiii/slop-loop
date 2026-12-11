@@ -1,4 +1,4 @@
-import { observeWorkspaceCleanup, recordWorkspaceCleanup } from './real-tier-workspace-cleanup.ts';
+import { unallocatedCopyCleanup, observeWorkspaceCleanup, recordWorkspaceCleanup } from './real-tier-workspace-cleanup.ts';
 /** Real-tier console factory behind `evaluate serve --host <host.json>` (Feature 007 T017, #267). */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
@@ -195,6 +195,7 @@ export function createRealTierConsoleFactory(
       }
 
       const workingCopyRoot = mkdtempSync(join(tmpdir(), 'uc03-real-console-copy-'));
+      const cleanupUnallocated = unallocatedCopyCleanup(workingCopyRoot);
       let keepCopy = false;
       let boundIds: { readonly taskId: string; readonly workspaceId: string } | undefined;
       try {
@@ -256,6 +257,7 @@ export function createRealTierConsoleFactory(
         return { ok: true, task: bound.task, ports: bound.ports, config: bound.config, workflowEvidence };
       } finally {
         if (!keepCopy) {
+          cleanupUnallocated();
           // A failed binding may already have durable owner or workspace effects; preserve its copy.
           if (boundIds) {
             const cleanup = await observeWorkspaceCleanup(fresh.workspaceManager, boundIds.taskId, boundIds.workspaceId);

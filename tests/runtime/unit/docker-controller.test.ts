@@ -220,10 +220,10 @@ test('T032B ingress: every retained-volume controller entry refuses before spawn
     ['createAnchor', () => controller.createAnchor('ws-1', undefined as unknown as WorkspaceEffectScope)],
     ['operate', () => controller.operate('ws-1', 'command', undefined, async () => 'never')],
   ];
-  for (const [label, call] of refusals) await assert.rejects(call(), /WORKSPACE_AUTHORITY_REQUIRED/u, label);
+  for (const [label, call] of refusals) await assert.rejects(async () => call(), /WORKSPACE_AUTHORITY_REQUIRED/u, label);
   await controller.cleanup();
-  assert.equal(await controller.hasJournalledAnchor('ws-1'), false);
-  assert.deepEqual(controller.getWorkspaceViewVolumes('ws-1'), []);
+  await assert.rejects(async () => controller.hasJournalledAnchor('ws-1'), /WORKSPACE_AUTHORITY_REQUIRED/u);
+  assert.throws(() => controller.getWorkspaceViewVolumes('ws-1'), /WORKSPACE_AUTHORITY_REQUIRED/u);
   assert.equal(calls.length, 0);
 });
 

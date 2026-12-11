@@ -73,7 +73,7 @@ export class ControlledRepositoryTools implements RepositoryPort, ExecutionGuard
     if (options.workspaceRoot !== undefined && (typeof options.workspaceRoot !== 'string' || !options.workspaceRoot.trim())) {
       throw new Error('INVALID_OPTIONS: workspaceRoot must be a non-empty string if provided');
     }
-    const provenance = options.provenance ?? options.fsPort.provenance;
+    const provenance = options.guardCapability.provenance === 'real' ? 'real' : (options.provenance ?? options.guardCapability.provenance);
     if (provenance !== 'real' && provenance !== 'mock') throw new Error('INVALID_PROVENANCE: Provenance must be real or mock');
 
     this.provenance = provenance;
@@ -111,7 +111,7 @@ export class ControlledRepositoryTools implements RepositoryPort, ExecutionGuard
   }
 
   private within<T>(kind: string, execute: () => Promise<T>): Promise<T> {
-    return withinRepositoryWorkspace({ workspaceManager: this.workspaceManager, fsPort: this.fsPort, provenance: this.provenance }, this.workspaceId, kind, execute);
+    return withinRepositoryWorkspace({ workspaceManager: this.workspaceManager, guardCapability: this.guardCapability, provenance: this.provenance }, this.workspaceId, kind, execute);
   }
 
   listDir(dirPath: string): Promise<readonly string[]> {

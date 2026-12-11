@@ -1,7 +1,9 @@
+import { challengePreservation } from './uc03-retention-challenges.ts';
 import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -166,7 +168,9 @@ async function observeNormalGraph(t: test.TestContext) {
   const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8'));
   assert.equal(fixture.task.limits.maxMemoryBytes, 1073741824);
   assert.equal(fixture.task.requiredChecks[0].timeoutMs, 10000);
-  assert.equal(existsSync(join(run, 'copies')), false);
+  assert.equal(existsSync(join(run, 'copies')), true);
+  assert.ok(facts.preservation);
+  challengePreservation(facts.preservation);
   assert.ok(existsSync(join(run, 'fixtures', 'repository', 'tests', 'test_normalize.py')));
   const publicText = JSON.stringify(witness);
   for (const secret of [h.profile.KEY, h.profile.HREF, h.profile.DIGEST_KEY]) assert.equal(publicText.includes(secret), false);
@@ -183,6 +187,12 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       const spawn = h.dependencies.spawn;
       assert.ok(fetch && spawn);
       let displaced: string | undefined;
+      let failedTaskId: string | undefined;
+      const dispose = DockerWorkspaceManager.prototype.disposeWorkspace;
+      t.mock.method(DockerWorkspaceManager.prototype, 'disposeWorkspace', async function (this: DockerWorkspaceManager, taskId: string, workspaceId: string) {
+        if (taskId === failedTaskId) throw new Error('controlled disposition failure');
+        return dispose.call(this, taskId, workspaceId);
+      });
       const witness = await collectCurrentConflict(
         {
           ...h.dependencies,
@@ -192,15 +202,12 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
               const parent = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
               const run = join(parent, readdirSync(parent)[0] ?? '');
               displaced = join(run, 'copies');
-              renameSync(displaced, join(run, 'retained-copies'));
-              writeFileSync(displaced, 'foreign replacement');
+              const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8')) as { task: { taskId: string } };
+              failedTaskId = fixture.task.taskId;
             }
             return response;
           },
-          ...controlledDockerDependencies(async (command, args, options) => {
-            if (h.counts().fetches === 3 && args[0] === 'volume' && args[1] === 'rm') throw new Error('controlled release failure');
-            return spawn(command, args, options);
-          }),
+          ...controlledDockerDependencies(spawn),
         },
         h.initial,
         h.options,
@@ -214,8 +221,8 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.facts.turns.length, 3);
       assert.equal(witness.facts.cleanup, 'failed');
       assert.ok(witness.facts.gaps.includes('workspace-cleanup-failed'));
-      assert.equal(witness.workingCopyCleanup, 'failed');
-      assert.ok(displaced && existsSync(displaced), 'unexpected replacement must survive cleanup');
+      assert.equal(witness.workingCopyCleanup, 'retained');
+      assert.ok(displaced && existsSync(displaced), 'the failed disposition must preserve the prepared copy');
       assert.equal('pass' in witness.facts, false);
     }),
     t.test('missing or invalid profile and transport prerequisites refuse before IO', async t => {
@@ -244,7 +251,8 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
         {
           ...h.dependencies,
           ...controlledDockerDependencies(async (command, args, options) => {
-            if (args[0] === 'volume' && args[1] === 'create') throw new Error('controlled creation failure');
+            const operation = args.slice(args.findIndex(arg => !arg.startsWith('--')));
+            if (operation[0] === 'volume' && operation[1] === 'create') throw new Error('controlled creation failure');
             return spawn(command, args, options);
           }),
         },
@@ -261,12 +269,12 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.workingCopyCleanup, 'retained');
       assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
     }),
-    t.test('binding refusal retains typed reason and removes only admitted-copy parent', async t => {
+    t.test('binding refusal retains typed reason and allocated fixture evidence', async t => {
       const h = setup(t);
       const witness = await collectCurrentConflict(h.dependencies, h.initial, { ...h.options, pins: { ...h.options.pins, revisions: {} } }, 'controlled');
       assert.equal(witness.refusal?.reasonCode, 'host-stale-revision');
       assert.equal(witness.facts, null);
-      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.equal(witness.workingCopyCleanup, 'retained');
       assert.equal(h.spawns(), 0);
       assert.equal(h.counts().fetches, 0);
     }),

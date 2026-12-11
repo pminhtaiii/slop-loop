@@ -248,7 +248,8 @@ function createCombinedSpawn(dockerMode: 'ok' | 'down' | 'mismatch' = 'ok') {
   const hiddenChecks: { readonly args: readonly string[] }[] = [];
   const spawnCalls: { readonly command: string; readonly args: readonly string[] }[] = [];
 
-  const spawn: StructuredSpawn = async (command, args, options) => {
+  const spawn: StructuredSpawn = async (command, rawArgs, options) => {
+    const args = rawArgs[0]?.startsWith('--host=') ? rawArgs.slice(1) : rawArgs;
     spawnCalls.push({ command, args: [...args] });
     if (command !== 'docker') return { exitCode: 1, stdout: '', stderr: 'unexpected command', timedOut: false };
 

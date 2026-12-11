@@ -338,7 +338,7 @@ test('initial request lookup rejects receipt accessors without invoking them and
   }
 });
 
-test('activity exceptions cannot expose adapter-selected outcomes or clear task control', async () => {
+test('activity observation exceptions cannot expose adapter-selected outcomes or clear task control before resume', async () => {
   const scenario = setup();
   const original = scenario.store.loadTaskControl('task-1');
   const service = createApprovalService({
@@ -358,11 +358,60 @@ test('activity exceptions cannot expose adapter-selected outcomes or clear task 
     },
   });
   await assert.rejects(
-    service.control({ taskId: 'task-1', taskVersion: 1, direction: 'end', responseKey: 'failed-end' }),
+    service.control({ taskId: 'task-1', taskVersion: 1, direction: 'resume', responseKey: 'failed-resume' }),
     error => error instanceof ApprovalServiceError && error.outcome === 'unavailable' && error.reasonCode === 'approval-operation-denied',
   );
   assert.deepEqual(scenario.store.loadTaskControl('task-1'), original);
   assert.equal(scenario.store.readHistory('task-1').value?.directions.length, 0);
+});
+
+test('end activity failures stay sanitized after durable stop and cannot reopen task control', async t => {
+  for (const hook of ['fenceTask', 'requestCancellation'] as const) {
+    await t.test(hook, async () => {
+      const scenario = setup();
+      let cancellationCalled = false;
+      const activity = createMockActivityControl(profile);
+      const service = createApprovalService({
+        taskId: 'task-1',
+        profile,
+        store: scenario.store,
+        operator: scenario.operator,
+        context: {
+          ...scenario.context,
+          loadForTask: async () => ({ taskId: 'task-1', repositoryId: 'repository-1', workspaceId: 'workspace-1', runId: 'run-1', safeScopeRef: 'scope-1', policyIdentity: identity }),
+        },
+        activity: {
+          ...activity,
+          inspectOutstanding: () => assert.fail('end must publish its durable stop before activity observation'),
+          fenceTask: value => {
+            assert.equal(scenario.store.loadTaskControl('task-1').value?.mode, 'ended');
+            if (hook === 'fenceTask') throw new ApprovalServiceError('stale', 'MARKER_SECRET_DO_NOT_DISCLOSE');
+            return activity.fenceTask(value);
+          },
+          requestCancellation: taskId => {
+            cancellationCalled = true;
+            assert.equal(scenario.store.loadTaskControl('task-1').value?.mode, 'ended');
+            if (hook === 'requestCancellation') throw new ApprovalServiceError('stale', 'MARKER_SECRET_DO_NOT_DISCLOSE');
+            return activity.requestCancellation(taskId);
+          },
+        },
+      });
+      await assert.rejects(
+        service.control({ taskId: 'task-1', taskVersion: 1, direction: 'end', responseKey: 'failed-end' }),
+        error => error instanceof ApprovalServiceError && error.outcome === 'unavailable' && error.reasonCode === 'approval-operation-denied',
+      );
+      assert.equal(cancellationCalled, true);
+      const ended = scenario.store.loadTaskControl('task-1');
+      assert.equal(ended.value?.mode, 'ended');
+      assert.equal(scenario.store.readHistory('task-1').value?.directions.length, 1);
+      await assert.rejects(
+        service.control({ taskId: 'task-1', taskVersion: ended.value?.version, direction: 'resume', responseKey: 'blocked-resume' }),
+        error => error instanceof ApprovalServiceError && error.outcome === 'unavailable',
+      );
+      assert.deepEqual(scenario.store.loadTaskControl('task-1'), ended);
+      assert.equal(scenario.store.readHistory('task-1').value?.directions.length, 1);
+    });
+  }
 });
 
 test('clock failure is safe and cannot create a request or retire its predecessor', async () => {

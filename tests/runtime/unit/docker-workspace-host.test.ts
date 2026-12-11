@@ -21,7 +21,7 @@ import {
 import type { DockerProfile } from '../../../src/foundation/docker-workspace-types.ts';
 import { initializeWorkspaceAuthority, type WorkspaceAuthorityBinding, type WorkspaceRecipientHandle } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
-import { BINDING, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { FIXTURE_IMAGE, BINDING, openStore, removeFixture, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 
 const OUTER = 'unix:///run/uc03-outer/docker.sock';
 const CONTAINER = 'c'.repeat(64);
@@ -31,9 +31,9 @@ const ENDPOINT = 'tcp://127.0.0.1:23760';
 const TLS = { caCert: '/synthetic/uc03/ca.pem', clientCert: '/synthetic/uc03/cert.pem', clientKey: '/synthetic/uc03/key.pem' };
 const REFERENCE = provisioningReferenceOf({ endpoint: OUTER, containerId: CONTAINER, startedAt: STARTED });
 const PROFILE: DockerProfile = {
-  profileId: 'profile-c01',
-  image: 'fixture/runtime',
-  imageDigest: `sha256:${'0123456789abcdef'.repeat(4)}`,
+  profileId: FIXTURE_IMAGE.label,
+  image: FIXTURE_IMAGE.base,
+  imageDigest: FIXTURE_IMAGE.imageId,
   user: '1000:1000',
   readOnlyRootFilesystem: true,
   network: 'none',

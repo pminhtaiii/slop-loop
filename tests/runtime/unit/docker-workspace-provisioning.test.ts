@@ -305,8 +305,8 @@ test('G1 fresh-process: protected original issuance is loadable without a prior 
   const f = fixture();
   try {
     assert.ok('kind' in (await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport))));
-    const module = new URL('../../../src/foundation/docker-workspace-provisioning.ts', import.meta.url).href;
-    const hostModule = new URL('../../../src/foundation/docker-workspace-host.ts', import.meta.url).href;
+    const module = new URL('../../../src/foundation/docker-workspace-provisioning.' + (import.meta.url.endsWith('.ts') ? 'ts' : 'js'), import.meta.url).href;
+    const hostModule = new URL('../../../src/foundation/docker-workspace-host.' + (import.meta.url.endsWith('.ts') ? 'ts' : 'js'), import.meta.url).href;
     const child = `
       import {readFileSync} from 'node:fs';
       import {join} from 'node:path';

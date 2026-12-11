@@ -48,11 +48,13 @@ interface JournalActivitySlice {
 export interface RealTierInFlightTracker {
   registerCancellable(spec: InFlightOperationSpec): () => void;
   listOutstanding(taskId: string): readonly InFlightOperationSpec[];
+  /** Reports this invocation's observed work; retained cancellation history is available through recordsFor. */
   requestCancellation(
     taskId: string,
     journal: JournalActivitySlice | null,
     hasActiveLease: boolean | null,
   ): { readonly outcome: 'ok' | 'unavailable'; readonly value: readonly InFlightCancellationRecord[] };
+  /** Latest observations first, followed by earlier confirmed local cancellations not superseded by them. */
   recordsFor(taskId: string): readonly InFlightCancellationRecord[];
 }
 
@@ -112,10 +114,10 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
         activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
         (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId));
 
-      // A later coverage check cannot erase an already confirmed local cancellation.
-      const byAttempt = new Map<string, InFlightCancellationRecord>(
+      const priorCancellations = new Map<string, InFlightCancellationRecord>(
         (recordsByTask.get(taskId) ?? []).filter(record => record.state === 'cancelled').map(record => [record.attemptId ?? record.operationId ?? record.claimId, record]),
       );
+      const byAttempt = new Map<string, InFlightCancellationRecord>();
       const pushRecord = (record: InFlightCancellationRecord): boolean => {
         const operationId = record.attemptId ?? record.operationId;
         if (!operationId || !ACTIVITY_ID_RE.test(operationId) || !ACTIVITY_ID_RE.test(record.claimId)) return false;
@@ -134,7 +136,11 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       for (const claim of journal.claims) {
         if (claim.status === 'uncertain') {
           const attemptId = claim.attemptId ?? claim.claimId;
-          if (!byAttempt.has(attemptId) && !pushRecord({ attemptId, claimId: claim.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })) {
+          if (
+            !byAttempt.has(attemptId) &&
+            !priorCancellations.has(attemptId) &&
+            !pushRecord({ attemptId, claimId: claim.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })
+          ) {
             return { outcome: 'unavailable', value: [] };
           }
         }
@@ -159,8 +165,11 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       }
 
       const records = Object.freeze([...byAttempt.values()]);
-      if (records.length > 128) return { outcome: 'unavailable', value: [] };
-      recordsByTask.set(taskId, records);
+      // Coverage-only retries retain confirmed local facts without reporting an old abort as new work.
+      for (const [id, record] of priorCancellations) if (!byAttempt.has(id)) byAttempt.set(id, record);
+      const retained = Object.freeze([...byAttempt.values()]);
+      if (retained.length > 128) return { outcome: 'unavailable', value: [] };
+      recordsByTask.set(taskId, retained);
       return { outcome: incomplete ? 'unavailable' : 'ok', value: records };
     },
     recordsFor(taskId) {

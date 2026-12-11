@@ -133,7 +133,7 @@ for (const sharedStateRoot of [false, true])
         assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
         if (bound.status !== 'task-bound') return;
         releases.push({ assembly, ...bound.ids });
-        const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+        const workspace = await assembly.workspaceManager.observeApprovalActivity(bound.ids.workspaceId, facts => facts?.workspace);
         assert.ok(workspace);
         const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
         const state = await owner.loadTask(bound.ids.taskId);
@@ -153,14 +153,16 @@ for (const sharedStateRoot of [false, true])
           assert.notEqual(bound.ids.workspaceId, first.workspaceId);
           assert.notEqual(workspace.scratchVolumeId, first.scratch);
           assert.notEqual(workspace.repoVolumeId, first.repo);
-          assert.equal(assembly.workspaceManager.getWorkspace(first.workspaceId), undefined);
+          assert.equal(await assembly.workspaceManager.observeApprovalActivity(first.workspaceId, facts => facts?.workspace), undefined);
           const ownRecords = JSON.stringify({ state, journal: owner.getJournalSnapshot(bound.ids.taskId) });
           for (const marker of [first.taskId, first.workspaceId, 'first-scratch', 'first-output', computeCanonicalSha256('first-output')]) assert.ok(!ownRecords.includes(marker), marker);
           assert.notEqual(state.nextAction, 'first-output');
           assert.ok(!state.evidenceRefs.includes(computeCanonicalSha256('first-output')));
           assert.equal(docker.volumes.get(workspace.scratchVolumeId)?.size, 0);
           assert.equal(docker.volumes.get(first.scratch)?.get('first-scratch')?.toString(), 'first-output');
-          const snapshot = await assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId);
+          const snapshot = await assembly.workspaceManager.within(bound.ids.workspaceId, 'c11-snapshot', undefined, async operation =>
+            assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId, operation),
+          );
           assert.ok(snapshot.entries.length > 0);
           assert.ok(snapshot.entries.every(entry => entry.path !== 'first-scratch'));
         }

@@ -2038,7 +2038,7 @@ test('Section 10 Case 9: Crash or lost response rereads journal state; replaying
     context: lostBegin.context,
     statePort: lostBegin.journal,
   });
-  assert.throws(
+  await assert.rejects(
     () => restartedReceiver.tools.recoverAttemptStart(lostBeginRecoveryId),
     /ATTEMPT_START_RECOVERY_NOT_FOUND/,
     'The retained StatePort does not restore the first receiver incarnation’s pending recovery identity',

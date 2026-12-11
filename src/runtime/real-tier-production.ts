@@ -1,3 +1,4 @@
+import { unallocatedCopyCleanup } from './real-tier-workspace-cleanup.ts';
 /**
  * Real-tier production route for `evaluate run --host <host.json> --mode real`
  * (Feature 007 T011, ticket #257).
@@ -194,11 +195,12 @@ export function createRealTierProductionRoute(
     const runNonce = randomUUID().slice(0, 12);
     let attemptSeq = 0;
     // The explicit remover is a controlled deletion-test seam; ordinary real runs preserve W1 evidence.
-    const retainedCopies = new Set<string>();
+    const unallocatedCopies = new Map<string, () => void>();
     const lifecycle = createRealTierCaseLifecycle<PausedCaseContext>(
       routeOptions?.removeCopy ??
         (root => {
-          retainedCopies.add(root);
+          unallocatedCopies.get(root)?.();
+          unallocatedCopies.delete(root);
         }),
     );
 
@@ -266,6 +268,7 @@ export function createRealTierProductionRoute(
           const graderRes = paused?.graderRes ?? grader;
           const graderDigest = paused?.graderDigest ?? grader.graderDigest;
           const workingCopyRoot = paused?.workingCopyRoot ?? mkdtempSync(join(tmpdir(), `uc03-real-prod-copy-${process.pid}-`));
+          if (!paused && routeOptions?.removeCopy === undefined) unallocatedCopies.set(workingCopyRoot, unallocatedCopyCleanup(workingCopyRoot));
           let routeOwnedIo: OperatorIo | undefined;
           let caseDecide: ((caseId: string, target: DecisionTarget) => Promise<'approve' | 'reject' | undefined>) | undefined;
           let rejectedOp = false;

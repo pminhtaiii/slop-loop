@@ -36,6 +36,21 @@ test('strict B journal accepts exact original anchor and refuses checksum-valid 
     (j: LifecycleJournal) => {
       j.anchor = 'missing';
     },
+    (j: LifecycleJournal) => {
+      Reflect.deleteProperty(j.volumes, volumes.repo);
+    },
+    (j: LifecycleJournal) => {
+      j.volumes['repo-duplicate'] = { role: 'repo', state: 'removed', operationId: 'op-original' };
+    },
+    (j: LifecycleJournal) => {
+      Reflect.deleteProperty(j.volumes, volumes.scratch);
+    },
+    (j: LifecycleJournal) => {
+      required(j.volumes[volumes.repo]).state = 'removed';
+    },
+    (j: LifecycleJournal) => {
+      required(j.volumes[volumes.scratch]).role = 'view';
+    },
   ]) {
     const j = settled();
     change(j);
@@ -170,7 +185,7 @@ test('detached failures are retained and original callback error survives conser
 
 test('strict anchor journal permits confirmed rejected cleanup and refuses wrong original roles', () => {
   const j = settled();
-  j.containers['rejected-anchor'] = { ...required(j.containers['anchor-original']), state: 'removed' };
+  j.containers['rejected-anchor'] = { ...required(j.containers['anchor-original']), id: 'c'.repeat(64), state: 'removed' };
   assert.ok(decode(j));
   required(j.volumes[volumes.repo]).role = 'view';
   assert.equal(lifecycleSettled(j, volumes), false);

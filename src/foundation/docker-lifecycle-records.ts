@@ -50,6 +50,9 @@ export function validLifecycleJournal(v: unknown): v is LifecycleJournal {
     entry.kind === 'anchor' &&
     entry.state === 'created' &&
     fullId(entry.id) &&
+    Object.values(v['volumes']).filter(e => volume(e) && e.role === 'repo').length === 1 &&
+    Object.values(v['volumes']).filter(e => volume(e) && e.role === 'scratch').length === 1 &&
+    Object.values(v['volumes']).every(e => volume(e) && (e.role === 'view' || e.state === 'created')) &&
     Object.values(v['containers']).filter(c => object(c) && c['kind'] === 'anchor' && c['state'] === 'created').length === 1
   );
 }

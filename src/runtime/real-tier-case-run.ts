@@ -1,4 +1,4 @@
-import { observeWorkspaceCleanup, type WorkspaceCleanupObservation } from './real-tier-workspace-cleanup.ts';
+import { unallocatedCopyCleanup, observeWorkspaceCleanup, type WorkspaceCleanupObservation } from './real-tier-workspace-cleanup.ts';
 /**
  * The real-tier case execution core (real-tier contract §(f) T028; Feature 007 T011, ticket #255).
  *
@@ -204,6 +204,7 @@ export async function executeRealTierCase(options: ExecuteRealTierCaseOptions): 
     byCase.set(caseId, workingCopyRoot);
   }
 
+  const cleanupUnallocated = !callerOwned && retainedRoot === undefined ? unallocatedCopyCleanup(workingCopyRoot) : undefined;
   let keepCoreCopy = false;
   try {
     const binding = await bindRealTierTask(assembly, { caseId, pins, identity, workingCopyRoot });
@@ -219,6 +220,7 @@ export async function executeRealTierCase(options: ExecuteRealTierCaseOptions): 
     if (!callerOwned && !keepCoreCopy) {
       coreOwnedCopies.get(assembly)?.delete(caseId);
       // Terminal and failed bindings retain their issued W1 files and immutable mapping.
+      cleanupUnallocated?.();
     }
   }
 }

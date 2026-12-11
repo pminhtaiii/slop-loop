@@ -3826,7 +3826,7 @@ test('DockerWorkspaceManager: Section 10 Case 20 patch workspace gate lifetime b
   assert.equal(competingWriteCompleted, false, 'Competing writer lease must remain blocked while writer lease is active');
 
   // Release the writer lease
-  writeLease.release();
+  await writeLease.release();
   assert.equal(manager.hasActiveWriterLease(ws.workspaceId), false);
 
   // Both should now unblock
@@ -3836,7 +3836,7 @@ test('DockerWorkspaceManager: Section 10 Case 20 patch workspace gate lifetime b
   assert.equal(viewBuildCompleted, true);
   assert.equal(competingWriteCompleted, true);
 
-  competingLease.release();
+  await competingLease.release();
 });
 
 test('StructuredCommandExecutor: rejects future and NaN fencing generations before controller dispatch', async () => {

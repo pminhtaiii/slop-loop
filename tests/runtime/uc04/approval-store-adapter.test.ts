@@ -1028,7 +1028,17 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
         const pending = await service.requestDecision(bindingOf());
         const view = await service.show(interopTaskId, pending.decisionId);
         activeClaimId = 'claim-pre-attempt-1';
-        tracker.registerCancellable({ taskId: interopTaskId, claimId: activeClaimId, operationId: activeClaimId, releasesWorkspaceLease: true, cancel: () => cancellationState });
+        const cancellations: string[] = [];
+        tracker.registerCancellable({
+          taskId: interopTaskId,
+          claimId: activeClaimId,
+          operationId: activeClaimId,
+          releasesWorkspaceLease: true,
+          cancel: () => {
+            cancellations.push('claim-pre-attempt-1');
+            return cancellationState;
+          },
+        });
 
         const rejected = await service.decide({
           taskId: interopTaskId,
@@ -1045,13 +1055,28 @@ test('UC-04 / UC-05: DurableApprovalStore Adapter', async t => {
         assert.equal(tracker.recordsFor(interopTaskId)[0]?.state, cancellationState);
 
         activeClaimId = 'claim-pre-attempt-2';
-        tracker.registerCancellable({ taskId: interopTaskId, claimId: activeClaimId, operationId: activeClaimId, releasesWorkspaceLease: true, cancel: () => cancellationState });
+        tracker.registerCancellable({
+          taskId: interopTaskId,
+          claimId: activeClaimId,
+          operationId: activeClaimId,
+          releasesWorkspaceLease: true,
+          cancel: () => {
+            cancellations.push('claim-pre-attempt-2');
+            return cancellationState;
+          },
+        });
         const afterReject = (await service.list(interopTaskId)).control;
         const ended = await service.control({ taskId: interopTaskId, taskVersion: afterReject.version, direction: 'end', responseKey: 'end-claim-only' });
         assert.ok(ended.outcome === 'ok' || ended.outcome === 'paused');
         assert.equal((await service.list(interopTaskId)).control.mode, 'ended');
         assert.equal(tracker.recordsFor(interopTaskId)[0]?.operationId, 'claim-pre-attempt-2');
         assert.equal(tracker.recordsFor(interopTaskId)[0]?.state, cancellationState);
+        if (cancellationState === 'cancelled') assert.equal(tracker.recordsFor(interopTaskId).find(record => record.operationId === 'claim-pre-attempt-1')?.state, 'cancelled');
+        assert.deepEqual(cancellations, ['claim-pre-attempt-1', 'claim-pre-attempt-2']);
+        const endedControl = (await service.list(interopTaskId)).control;
+        assert.equal((await service.control({ taskId: interopTaskId, taskVersion: afterReject.version, direction: 'end', responseKey: 'end-claim-only' })).outcome, 'conflict');
+        assert.deepEqual((await service.list(interopTaskId)).control, endedControl);
+        assert.deepEqual(cancellations, ['claim-pre-attempt-1', 'claim-pre-attempt-2']);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

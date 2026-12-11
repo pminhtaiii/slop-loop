@@ -1,3 +1,5 @@
+import { readdirSync, rmdirSync } from 'node:fs';
+import { workingCopyRoot } from './real-tier-working-copy.ts';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
@@ -31,4 +33,16 @@ export async function recordWorkspaceCleanup(store: DurableStore, observation: W
     process.stderr.write(JSON.stringify({ event: 'workspace_disposition_evidence_failed', taskId: observation.taskId, workspaceId: observation.workspaceId }) + '\n');
     return false;
   }
+}
+
+/** Only an unchanged empty temporary parent is unallocated; W1/lost-reply children are retained. */
+export function unallocatedCopyCleanup(root: string): () => void {
+  const original = computeCanonicalSha256(workingCopyRoot(root));
+  return () => {
+    try {
+      if (computeCanonicalSha256(workingCopyRoot(root)) === original && readdirSync(root).length === 0) rmdirSync(root);
+    } catch {
+      // Substitution, concurrent allocation and unknown filesystem failures retain evidence.
+    }
+  };
 }

@@ -1106,5 +1106,8 @@ test('(m2) a rebind refusal preserves pre-existing workspace volumes', async () 
   assert.equal(second.reasonCode, 'binding-unavailable');
   assert.equal(docker.calls.filter(c => c.args[0] === 'volume' && c.args[1] === 'rm').length, 0, 'rebind refusal must not remove pre-existing workspace volumes');
   assert.equal(docker.volumes.size, 2, 'pre-existing workspace volumes must remain intact');
-  assert.ok(assembly.workspaceManager.getWorkspace(first.ids.workspaceId), 'pre-existing workspace manager entry must remain intact');
+  assert.ok(
+    await assembly.workspaceManager.within(first.ids.workspaceId, 'test-metadata', undefined, async () => assembly.workspaceManager.getWorkspace(first.ids.workspaceId)),
+    'pre-existing workspace manager entry must remain intact',
+  );
 });

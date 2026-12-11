@@ -62,7 +62,7 @@ export class RepositoryPatchReceiver {
     const admitted = bindPatchToAdmission(patch, snapshotRepositoryAdmission(context, 'apply_patch'));
     const manager = this.options.workspaceManager;
     if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for patch execution');
-    return manager.within(context.workspaceId, 'repository-patch', undefined, operation => this.applyWithin(admitted.patch, admitted.context, operation));
+    return withinRepositoryWorkspace(this.options, context.workspaceId, 'repository-patch', operation => this.applyWithin(admitted.patch, admitted.context, operation));
   }
 
   private async applyWithin(patch: ApplyPatchAction, context: RepositoryAdmissionContextV02, operation?: WorkspaceEffectScope): Promise<RepositoryPatchResultV02> {

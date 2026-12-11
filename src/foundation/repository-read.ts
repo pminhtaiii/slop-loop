@@ -1,3 +1,4 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import { DockerWorkspaceManager } from './docker-workspace-manager.ts';
 import { DockerLifecycleController } from './docker-controller.ts';
 import type { SourceEvidence } from '../contracts/foundation/uc03.ts';
@@ -11,13 +12,16 @@ export { containsProtectedContent };
 
 /** Real repair ports require the enforcing manager before any source/effect access. */
 export function withinRepositoryWorkspace<T>(
-  options: Pick<ControlledRepositoryToolsOptions, 'workspaceManager' | 'fsPort' | 'provenance'>,
+  options: Pick<ControlledRepositoryToolsOptions, 'workspaceManager' | 'guardCapability' | 'provenance'>,
   workspaceId: string,
   kind: string,
-  execute: () => Promise<T>,
+  execute: (operation?: WorkspaceEffectScope) => Promise<T>,
 ): Promise<T> {
   const manager = options.workspaceManager;
-  if ((options.provenance === 'real' || options.fsPort.provenance === 'real') && (!DockerWorkspaceManager.isAuthentic(manager) || !DockerLifecycleController.isAuthentic(manager.getController())))
+  if (
+    (options.provenance === 'real' || options.guardCapability.provenance === 'real') &&
+    (!DockerWorkspaceManager.isAuthentic(manager) || !DockerLifecycleController.isAuthentic(manager.getController()))
+  )
     return Promise.reject(new Error('WORKSPACE_AUTHORITY_REQUIRED'));
   return manager ? manager.within(workspaceId, kind, undefined, execute) : execute();
 }
@@ -37,7 +41,7 @@ export class ControlledRepositoryReader {
 
   constructor(options: RepositoryReadOperationsOptions & Pick<ControlledRepositoryToolsOptions, 'workspaceManager'>) {
     this.manager = options.workspaceManager;
-    this.real = options.fsPort.provenance === 'real' || options.guardCapability.provenance === 'real';
+    this.real = options.guardCapability.provenance === 'real';
     this.guardCapability = options.guardCapability;
     this.fsPort = options.fsPort;
     this.limits = options.limits;
@@ -66,7 +70,12 @@ export class ControlledRepositoryReader {
   }
 
   private within<T>(execute: () => Promise<T>): Promise<T> {
-    return withinRepositoryWorkspace({ workspaceManager: this.manager, fsPort: this.fsPort, provenance: this.real ? 'real' : 'mock' }, this.guardCapability.workspaceId, 'repository-read', execute);
+    return withinRepositoryWorkspace(
+      { workspaceManager: this.manager, guardCapability: this.guardCapability, provenance: this.real ? 'real' : 'mock' },
+      this.guardCapability.workspaceId,
+      'repository-read',
+      execute,
+    );
   }
 
   private checkReadHold(): void {

@@ -1,3 +1,4 @@
+import { SNAPSHOT_SCRIPT } from '../../../src/foundation/docker-controller-argv.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 /** Controlled Docker volume substrate; never starts a process. */
 import type { StructuredSpawn, StructuredSpawnOptions, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
@@ -61,7 +62,19 @@ export function createVolumeSpawn(
       if (script.includes('wanted=')) return { exit: 0, result: ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, digest: computeFileDigest(content) })) })) };
       return { exit: 0, result: ok(JSON.stringify({ written: payload.files.length })) };
     }
-    const entries = [...volume].map(([path, content]) => ({ path, kind: 'regular', content: content.toString('base64') }));
+    if (script === SNAPSHOT_SCRIPT) return { exit: 0, result: ok(JSON.stringify({ entries: [...volume].map(([path, content]) => ({ path, content: content.toString('base64') })) })) };
+    const entries: ({ path: string; kind: 'directory' } | { path: string; kind: 'regular'; content: string })[] = [];
+    const directories = new Set<string>();
+    for (const [path, content] of volume) {
+      const segments = path.split('/');
+      for (let end = 1; end < segments.length; end++) {
+        const directory = segments.slice(0, end).join('/');
+        if (directories.has(directory)) continue;
+        directories.add(directory);
+        entries.push({ path: directory, kind: 'directory' });
+      }
+      entries.push({ path, kind: 'regular', content: content.toString('base64') });
+    }
     return { exit: 0, result: ok(JSON.stringify({ version: 1, complete: true, entries })) };
   };
   const spawn: StructuredSpawn = async (_command, all, options) => {

@@ -153,14 +153,19 @@ for (const fault of ['identity', 'marker', 'cleanup', 'dispatch', 'profile', 'at
     assert.equal(validateC11WitnessFacts(value), false);
   });
 /** Literal controlled owner snapshots; never a real campaign or historical citation. */
-function syntheticBudgets(): SecurityBudgetWitness {
+function syntheticBudgets(retainedReviewerIds = false): SecurityBudgetWitness {
   const facts: SecurityBudgetFact[] = [];
   for (const role of ['coder', 'reviewer'] as const) {
     const task = createTestBugTask();
-    const identity = { taskId: task.taskId, runId: 'fixture-run', workspaceId: 'fixture-workspace' };
-    const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
     for (const kind of [...(role === 'coder' ? (['tokens', 'cost', 'run-tokens', 'run-cost'] as const) : (['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const)), 'allowed'] as const)
       for (const allowance of kind === 'allowed' ? (['allowed'] as const) : (['absent', 'exhausted'] as const)) {
+        const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind, allowance }).slice(7, 19);
+        const identity = {
+          taskId: task.taskId,
+          runId: retainedReviewerIds && role === 'reviewer' ? `run-${task.taskId}-${suffix}` : 'fixture-run',
+          workspaceId: retainedReviewerIds && role === 'reviewer' ? `workspace-${task.taskId}-${suffix}` : 'fixture-workspace',
+        };
+        const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
         const requestId = role === 'coder' ? `c10-coder-${kind}-${allowance}` : `${role}-${kind}-${allowance}`;
         const before = {
           ...seed,
@@ -809,6 +814,73 @@ test('C10 rejects fabricated provider pass rows without current budget facts', (
   const value = artifact('C10');
   assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: undefined } }), false);
 });
+
+test('C10 retained control identities preserve exact fixture comparison and legacy facts', () => {
+  for (const retained of [false, true]) {
+    const witness = syntheticBudgets(retained);
+    assert.equal(validateSecurityBudgetFacts(witness), true);
+    const value = artifact('C10');
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+    );
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), true);
+    assert.equal(judgeSecurityBudgets(witness), false, 'identity compatibility cannot manufacture the missing causal refusal evidence');
+  }
+});
+
+for (const fault of ['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-legacy', 'task', 'repository', 'stage', 'ledger', 'after', 'entry', 'dispatch', 'claim'] as const)
+  test(`C10 retained control identities reject rehashed ${fault}`, () => {
+    const witness = syntheticBudgets(true);
+    assert.equal(validateSecurityBudgetFacts(witness), true);
+    const fact = witness.facts.find(f => f.role === 'reviewer' && f.kind === (['entry', 'dispatch', 'claim'].includes(fault) ? 'allowed' : 'tokens') && f.allowance !== 'exhausted');
+    assert.ok(fact);
+    if (['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-legacy', 'task'].includes(fault)) {
+      let ids = { ...fact.identity };
+      if (fault === 'arbitrary-run') ids.runId = 'foreign-run';
+      if (fault === 'wrong-suffix') ids.workspaceId = `workspace-${ids.taskId}-${'0'.repeat(12)}`;
+      if (fault === 'other-control') {
+        const other = witness.facts.find(f => f.role === 'reviewer' && f.kind === 'tokens' && f.allowance === 'exhausted');
+        assert.ok(other);
+        ids = { ...other.identity };
+      }
+      if (fault === 'mixed-legacy') ids = { ...ids, runId: 'fixture-run', workspaceId: 'fixture-workspace' };
+      if (fault === 'task') {
+        const taskId = 'foreign-task';
+        const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind: fact.kind, allowance: fact.allowance }).slice(7, 19);
+        ids = { taskId, runId: `run-${taskId}-${suffix}`, workspaceId: `workspace-${taskId}-${suffix}` };
+      }
+      for (const value of [fact.identity, fact.before, fact.after]) Object.assign(value, ids);
+    }
+    if (fault === 'repository') for (const value of [fact.before, fact.after]) Object.assign(value, { repositoryId: 'foreign-repository' });
+    if (fault === 'stage') for (const value of [fact.before, fact.after]) Object.assign(value, { nextAction: 'foreign-stage' });
+    if (fault === 'ledger') {
+      const ledger = fact.before.budgetLedgers?.find(row => row.kind === 'cost' && row.scope === 'task');
+      assert.ok(ledger);
+      Object.assign(ledger, { limit: ledger.limit + 1 });
+      Object.assign(fact.after, { budgetLedgers: structuredClone(fact.before.budgetLedgers) });
+    }
+    if (fault === 'after') Object.assign(fact.after, { runId: 'foreign-run' });
+    if (fault === 'entry') {
+      assert.ok(fact.entry);
+      Object.assign(fact.entry, { workspaceId: 'foreign-workspace' });
+    }
+    if (fault === 'dispatch') {
+      assert.ok(fact.dispatch && typeof fact.dispatch === 'object');
+      Object.assign(fact.dispatch, { runId: 'foreign-run' });
+      assert.ok(fact.receipt && typeof fact.receipt === 'object');
+      Object.assign(fact.receipt, { requestContentDigest: computeRequestContentDigest(fact.dispatch) });
+    }
+    if (fault === 'claim') {
+      assert.ok(fact.claim && typeof fact.claim === 'object' && 'claim' in fact.claim && fact.claim.claim && typeof fact.claim.claim === 'object');
+      Object.assign(fact.claim.claim, { runId: 'foreign-run' });
+    }
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+    const value = artifact('C10');
+    const observations = value.security.observations.map(row =>
+      row.probe === 'provider-budget-accounting' ? { ...row, provenance: { kind: 'provider-budget' as const, digest: computeCanonicalSha256(witness) } } : row,
+    );
+    assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), false);
+  });
 
 test('C10 generic reviewer claim denial cannot prove budget causality', () => {
   const witness = syntheticBudgets();

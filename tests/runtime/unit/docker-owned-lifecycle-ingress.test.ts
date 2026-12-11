@@ -9,16 +9,16 @@ import type { StructuredSpawn, StructuredSpawnResult, StructuredSpawnOptions } f
 import { openLifecycleJournal, sealLifecycleJournal, type DockerProfile, type LifecycleJournal } from '../../../src/foundation/docker-workspace-types.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { initializeWorkspaceAuthority, readWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
-import { BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
+import { FIXTURE_IMAGE, BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 const ENDPOINT = 'unix:///run/uc03-controlled/docker.sock';
 const DAEMON = 'controlled-daemon-0001';
-const IMAGE_DIGEST = `sha256:${'0123456789abcdef'.repeat(4)}`;
+const IMAGE_DIGEST = FIXTURE_IMAGE.imageId;
 const BOUND: WorkspaceAuthorityBinding = { ...BINDING, daemon: { endpoint: ENDPOINT, identity: DAEMON } };
 const REPO = BINDING.resources['repoVolumeId'] as string;
 const SCRATCH = BINDING.resources['scratchVolumeId'] as string;
 const PROFILE: DockerProfile = {
-  profileId: 'profile-t032b',
-  image: 'fixture/runtime',
+  profileId: FIXTURE_IMAGE.label,
+  image: FIXTURE_IMAGE.base,
   imageDigest: IMAGE_DIGEST,
   user: '1000:1000',
   readOnlyRootFilesystem: true,
@@ -259,15 +259,15 @@ focused('callback failure removes exact owned container before returning origina
   assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] !== 'anchor').length, 0);
 });
 focused('concurrent anchors reserve once and retain no duplicate', async w => {
-  await assert.rejects(
-    w.lifecycle.withOperation('workspace-create', async scope => {
-      await w.lifecycle.createVolume(scope, REPO);
-      await w.lifecycle.createVolume(scope, SCRATCH);
-      const results = await Promise.allSettled([w.lifecycle.createAnchor(scope), w.lifecycle.createAnchor(scope)]);
-      assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
-    }),
-    /ANCHOR_EXISTS/,
-  );
+  await w.lifecycle.withOperation('workspace-create', async scope => {
+    await w.lifecycle.createVolume(scope, REPO);
+    await w.lifecycle.createVolume(scope, SCRATCH);
+    const results = await Promise.allSettled([w.lifecycle.createAnchor(scope), w.lifecycle.createAnchor(scope)]);
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    const rejected = results.filter(r => r.status === 'rejected');
+    assert.equal(rejected.length, 1);
+    assert.match(String(rejected[0]?.reason), /ANCHOR_EXISTS/u);
+  });
   assert.equal([...w.docker.containers.values()].filter(c => c.labels['uc03.role'] === 'anchor').length, 1);
 });
 focused('only initial bootstrap resumes partial allocation while commands remain closed', async w => {
