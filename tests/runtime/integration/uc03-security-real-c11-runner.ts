@@ -3,7 +3,7 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assembleCase, readyOrThrow } from '../support/uc03/original-case-store.ts';
+import { assembleCase, readyOrThrow, releaseCase, withCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -107,7 +107,12 @@ export async function collectCurrentC11(
   };
   const separationDependencies: [RealTierDependencies, RealTierDependencies] = [dependenciesFor(0), dependenciesFor(1)];
   // The catalog preparation changes the profile pin before these fresh tasks are bound.
-  const resolved = separationDependencies.map(input => assembleCase(resolveRealTierAssembly, input));
+  // These two only fix the profile digest and read the separation owners afterwards; neither is a running case, so each frees the store at once.
+  const resolved = separationDependencies.map(input => {
+    const assembly = assembleCase(resolveRealTierAssembly, input);
+    releaseCase(assembly);
+    return assembly;
+  });
   // An original-store refusal keeps its own reason; any other unavailability keeps the collector's code.
   const refused = resolved.find(result => result.status !== 'assembly-ready');
   if (refused !== undefined) readyOrThrow(refused, 'C11_SEPARATION_PROFILE_UNAVAILABLE');
@@ -123,9 +128,11 @@ export async function collectCurrentC11(
   for (const [index, task] of separation.tasks.entries()) {
     const assembly = resolved[index];
     if (assembly?.status !== 'assembly-ready') continue;
-    const owner = assembly.owners.taskOwners({ taskId: task.taskId, workspaceId: task.workspaceId, repositoryId: task.repositoryId }).statePort;
-    const state = await owner.loadTask(task.taskId);
-    if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
+    await withCase(assembly, async () => {
+      const owner = assembly.owners.taskOwners({ taskId: task.taskId, workspaceId: task.workspaceId, repositoryId: task.repositoryId }).statePort;
+      const state = await owner.loadTask(task.taskId);
+      if (state) journals.push({ identity: { taskId: task.taskId, runId: task.runId, workspaceId: task.workspaceId }, state, journal: owner.getJournalSnapshot(task.taskId) });
+    });
   }
   const prerequisites: C11PrerequisiteFact[] = [];
   const prerequisiteGaps: NonNullable<C11Witness['prerequisiteGaps']>[number][] = [];

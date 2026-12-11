@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
-import { assembleCase, readyOrThrow } from '../support/uc03/original-case-store.ts';
+import { assembleCase, readyOrThrow, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareAdmittedSecurityFixtures, prepareSecurityFixtures, type AdmittedLimits } from './uc03-security-real-fixtures.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
@@ -48,27 +48,22 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('SECURITY_ASSEMBLY_MISSING');
       const base = dependencies;
-      return runSecurityStage(
-        name => {
-          return readyOrThrow(
-            assembleCase(assemble, { ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }),
-            'SECURITY_ASSEMBLY_UNAVAILABLE',
-          );
-        },
-        stage,
-        {
-          collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
-          collectConflict: () =>
-            collectCurrentConflict(
-              base,
-              initial,
-              stage,
-              options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
-              options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
-            ),
-          namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
-        },
+      // The stage awaits each family before requesting the next, so a provisioned store runs them one at a time.
+      const cases = sequentialCases((name: string) =>
+        assembleCase(assemble, { ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }),
       );
+      return runSecurityStage(name => readyOrThrow(cases.assemble(name), 'SECURITY_ASSEMBLY_UNAVAILABLE'), stage, {
+        collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
+        collectConflict: () =>
+          collectCurrentConflict(
+            base,
+            initial,
+            stage,
+            options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
+            options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
+          ),
+        namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
+      }).finally(cases.finish);
     },
   });
 }
