@@ -276,6 +276,13 @@ This section implements [integration contract](integration.md) §1's typed bug s
 - A load that never settles still times out at the real deadline.
 - The real serve suite passes under the same parallel load that reproduced the defect.
 
+**Amendment (2026-12-11): the deadline covers the fence's workspace observation.** In the success campaign's real C01 run, a plan request recorded its pending decision and paused the task, then fenced the pause inside one workspace `approval-activity` operation. That operation verifies the isolated daemon and anchor before it lends its metadata read, and it ended about 36 s after the request. The 15,000 ms deadline had already expired, so `requestDecision` threw `approval-operation-deadline-exceeded`, approval admission closed, and the run ended `INCOMPLETE` at `AwaitPlan` while the owner held a valid pending request and the operator was never asked.
+- The real-tier constant is now **60,000 ms**; the shared validator cap rises to the same value and every other cap is unchanged. Fixture profiles keep 2,000 ms.
+- The plan-request failure reason now carries the owner's fixed refusal code, so a deadline reads `approval-operation-denied; code: approval-operation-deadline-exceeded`.
+- A campaign case row records the graph's reasons for any result that neither completed nor paused, as the fact `reasons`: at most four, each at most 160 bytes, with quoted fragments, path-like tokens and digests replaced.
+- Controlled verification: with the deadline at 15,000 ms a daemon that answers the first post-plan call after 16 s leaves C01 `INCOMPLETE` at `AwaitPlan`; at 60,000 ms the same run reaches the operator decision.
+- No owner, approval, custody or binding check changed; only the time bound did. The 36 s figure is one observation on one host.
+
 ## (l) Terminal release and the operator-ended clarification (#311, #314) — 2026-11-29
 
 **Defects.**

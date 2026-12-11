@@ -12,6 +12,7 @@ import type { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import type { UC03HostInputs } from '../../../src/runtime/uc03-host-bootstrap.ts';
 import type { TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { executeRealTierCase, findSettledCommandAdmission, type RealTierCaseEvidence } from '../../../src/runtime/real-tier-case-run.ts';
+import { boundedCaseReasons } from '../../../src/runtime/real-tier-case-reasons.ts';
 import { PINS, type CaseGradeRequest, type GradeOutcome } from '../../../src/runtime/real-tier-case-grade.ts';
 import type { DecisionTarget } from '../../../src/runtime/real-tier-case-operator.ts';
 
@@ -153,6 +154,7 @@ async function runCaseAttempt(assembly: RealTierAssembly, caseId: string, attemp
 
   const evidence: CaseEvidence = buildCaseEvidence(caseId, execution.evidence, judgedReport);
 
+  const reasons = boundedCaseReasons(execution.result);
   const facts: Record<string, string | number | boolean | null> = {
     attempt,
     workflow: execution.result?.outcome ?? 'none',
@@ -160,6 +162,7 @@ async function runCaseAttempt(assembly: RealTierAssembly, caseId: string, attemp
     claims: accounting.claims,
     attempts: accounting.attempts,
     outcomes: accounting.outcomes,
+    ...(reasons === undefined ? {} : { reasons }),
     ...(execution.approval ? { approval: execution.approval.decided, decision: execution.approval.decisionId } : {}),
     ...(grade ? { grade: grade.grade, 'grade-reason': grade.reason, 'grader-digest': grade.criteriaDigest } : {}),
     ...(commandAdmission.commandViewDigest ? { 'command-view-digest': commandAdmission.commandViewDigest } : {}),
