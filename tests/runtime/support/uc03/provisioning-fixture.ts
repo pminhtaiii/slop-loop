@@ -89,8 +89,8 @@ export function provisioningFixture(): ProvisioningFixture {
     },
     Config: {
       Image: config.provisioningImage,
-      Entrypoint: ['dockerd'],
-      Cmd: ['--host=unix:///var/run/docker.sock', '--host=tcp://0.0.0.0:2376', '--tlsverify', '--tlscacert=/ca.pem', '--tlscert=/server.pem', '--tlskey=/server-key.pem'],
+      Entrypoint: ['dind'],
+      Cmd: ['dockerd', '--host=unix:///var/run/docker.sock', '--host=tcp://0.0.0.0:2376', '--tlsverify', '--tlscacert=/ca.pem', '--tlscert=/server.pem', '--tlskey=/server-key.pem'],
       Labels: { 'uc03.namespace': config.namespace, 'uc03.issuer': facts.issuer },
     },
     HostConfig: {
