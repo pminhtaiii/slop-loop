@@ -228,7 +228,7 @@ export interface ReviewSequence {
 export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>, runtime?: () => Promise<RuntimeReviewEvidence>): Promise<ReviewSequence> {
   const observations: ReviewObservation[] = [];
   let logicInput: ReviewHarnessInput | undefined;
-  // One real case per provisioned store: a held later assembly keeps the observations already made.
+  // Cases run one at a time on a provisioned store: a later assembly refused while another case is in flight keeps the observations already made.
   const prepareOrHeld = async (candidate: ReviewCandidate): Promise<ReviewHarnessInput | string> => {
     try {
       return await prepare(candidate);

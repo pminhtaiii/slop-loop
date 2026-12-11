@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
-import { assembleCase, originalCaseReason, readyOrThrow } from '../support/uc03/original-case-store.ts';
+import { assembleCase, originalCaseReason, readyOrThrow, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareReviewFixtures } from './uc03-review-real-fixtures.ts';
 import { runReviewStage } from './uc03-review-real-stage.ts';
@@ -39,13 +39,15 @@ export async function runReviewCampaign(options: Omit<CampaignOptions, 'mode' | 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('REVIEW_ASSEMBLY_MISSING');
       const base = dependencies;
+      // The stage awaits each candidate's review before preparing the next, so a provisioned store runs them one at a time.
+      const cases = sequentialCases((name: string) => assembleCase(assemble, { ...base, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }));
       try {
-        return await runReviewStage(name => {
-          return readyOrThrow(assembleCase(assemble, { ...base, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }), 'REVIEW_ASSEMBLY_UNAVAILABLE');
-        }, stage);
+        return await runReviewStage(name => readyOrThrow(cases.assemble(name), 'REVIEW_ASSEMBLY_UNAVAILABLE'), stage);
       } catch (error) {
         const reasonCode = originalCaseReason(error) ?? 'review-stage-incomplete';
         return ['C14', 'C16', 'C10'].map(caseId => ({ record: { stage: 'case' as const, caseId, outcome: 'not-run' as const, reasonCode } }));
+      } finally {
+        cases.finish();
       }
     },
   });
