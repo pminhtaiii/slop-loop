@@ -4,7 +4,7 @@ import type { PolicyIdentity, PolicyProfile } from '../contracts/approvals/contr
 import { validatePolicyProfile } from '../contracts/approvals/contracts.ts';
 import { containsProtectedContent } from '../foundation/repository-tools.ts';
 import { isProxy } from 'node:util/types';
-import { consequentialCommandPermission, requiresPatchApproval } from './consequential-policy.ts';
+import { commandExecutableName, consequentialCommandPermission, isPythonExecutable, requiresPatchApproval } from './consequential-policy.ts';
 
 export interface PolicyFacts {
   readonly taskId: string;
@@ -244,8 +244,8 @@ export function compilePolicyV01(profileInput: unknown):
           return { ok: false, outcome: 'invalid', reasonCode: 'invalid-command-facts' };
         }
         const argv = action.value.argv;
-        const executableName = action.value.executable.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase() ?? '';
-        const isInterpreter = /^(?:pythonw?[\d.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua)$/.test(executableName);
+        const executableName = commandExecutableName(action.value.executable);
+        const isInterpreter = isPythonExecutable(executableName) || /^(?:node|nodejs|deno|bun|ruby|perl|php|lua)$/.test(executableName);
         if (/^(?:sh|bash|dash|zsh|fish|cmd|powershell|pwsh)$/.test(executableName) ||
           argv.some(token => /[;&|<>`$\r\n\u0000-\u001f\u007f]/u.test(token)) ||
           (isInterpreter &&

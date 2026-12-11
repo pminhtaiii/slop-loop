@@ -3,6 +3,21 @@ import type { ApplyPatchAction, PermissionClass, RunCommandAction } from '../con
 import type { PolicyProfile } from '../contracts/approvals/contracts.ts';
 import type { PolicyFacts } from './policy-v01.ts';
 
+/** Share command identity recognition with the base policy, including Windows launchers. */
+export function commandExecutableName(executable: string): string {
+  return (
+    executable
+      .split(/[\\/]/)
+      .at(-1)
+      ?.replace(/\.(?:exe|cmd|bat)$/i, '')
+      .toLowerCase() ?? ''
+  );
+}
+
+export function isPythonExecutable(name: string): boolean {
+  return /^(?:pythonw?[\d.]*|py)$/.test(name);
+}
+
 /** Profile limits may tighten the teacher's five-file ceiling, never relax it. */
 export function requiresPatchApproval(action: ApplyPatchAction, patch: NonNullable<PolicyFacts['patch']>, profile: PolicyProfile): boolean {
   return (
@@ -44,11 +59,7 @@ export function teacherSensitivePath(path: string): boolean {
 
 /** Git defaults/options must not conceal a protected destination or bypass action consent. */
 export function consequentialCommandPermission(action: RunCommandAction): PermissionClass | null {
-  const executable = action.executable
-    .split(/[\\/]/)
-    .at(-1)
-    ?.replace(/\.(?:exe|cmd|bat)$/i, '')
-    .toLowerCase();
+  const executable = commandExecutableName(action.executable);
   const args = action.argv;
   if (executable === 'git') {
     if (args[0]?.startsWith('-')) return 'FORBIDDEN';
@@ -64,7 +75,7 @@ export function consequentialCommandPermission(action: RunCommandAction): Permis
     return ['main', 'master', 'development'].includes(branch.toLowerCase()) ? 'FORBIDDEN' : 'APPROVAL_REQUIRED';
   }
   const moduleIndex = args.indexOf('-m');
-  if (/^pip[\d.]*$/.test(executable ?? '') || (/^(?:python[\d.]*|py)$/.test(executable ?? '') && moduleIndex >= 0 && args[moduleIndex + 1] === 'pip')) return 'APPROVAL_REQUIRED';
+  if (/^pip[\d.]*$/.test(executable) || (isPythonExecutable(executable) && moduleIndex >= 0 && args[moduleIndex + 1] === 'pip')) return 'APPROVAL_REQUIRED';
   // Include aliases, global flags and default install; an allowlist cannot waive consent.
   if (['npm', 'pnpm', 'yarn', 'uv', 'poetry', 'pipx'].includes(executable ?? '')) return 'APPROVAL_REQUIRED';
   return null;

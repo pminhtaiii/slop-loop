@@ -741,6 +741,8 @@ test('teacher rubric: allowlisting cannot remove Git or package action decisions
     ['pnpm', ['i', 'example-package'], 'APPROVAL_REQUIRED'],
     ['yarn', [], 'APPROVAL_REQUIRED'],
     ['py', ['-3', '-m', 'pip', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['pythonw', ['-m', 'pip', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
+    ['pythonw3.12.exe', ['-m', 'pip', 'install', 'example-package'], 'APPROVAL_REQUIRED'],
     ['pip.cmd', ['install', 'example-package'], 'APPROVAL_REQUIRED'],
   ] as const;
   const rule = profile.commandRules[0];
