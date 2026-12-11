@@ -119,4 +119,194 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     }
     hero.appendChild(recCard);
   }
+
+  async function pollUc02Operation(opId, reqSeq) {
+    state.uc02PendingOpId = opId;
+    var op = null;
+    for (var i = 0; i < 30; i++) {
+      op = await api("GET", "/api/uc02/operations/" + encodeURIComponent(opId));
+      if (reqSeq !== state.uc02Seq) return;
+      if (op.status !== "queued" && op.status !== "running") break;
+      await new Promise(function (resolve) { setTimeout(resolve, 250); });
+    }
+    if (typeof op.sessionVersion === "number") state.uc02SessionVersion = op.sessionVersion;
+    if (op.turnId) state.uc02TurnId = op.turnId;
+    state.uc02Result = op;
+    if (op.status === "queued" || op.status === "running") {
+      setStatus("Pending", "warn");
+    } else {
+      state.uc02PendingOpId = null;
+      setStatus(op.status === "completed" ? "Answered" : "Done", op.status === "completed" ? "ok" : "warn");
+    }
+  }
+
+  async function refreshUc02Pending() {
+    if (!state.uc02PendingOpId || state.uc02Loading) return;
+    var reqSeq = ++state.uc02Seq;
+    state.uc02Loading = true;
+    state.error = null;
+    renderAll();
+    try {
+      await pollUc02Operation(state.uc02PendingOpId, reqSeq);
+    } catch (err) {
+      if (reqSeq === state.uc02Seq) {
+        state.error = err.message;
+        setStatus("Error", "err");
+      }
+    } finally {
+      if (reqSeq === state.uc02Seq) {
+        state.uc02Loading = false;
+        renderAll();
+      }
+    }
+  }
+
+  async function askCodebase(question) {
+    var trimmed = (question || "").trim();
+    if (!trimmed || state.uc02Loading) return;
+    var reqSeq = ++state.uc02Seq;
+    state.error = null;
+    state.previewMsg = null;
+    state.uc02Loading = true;
+    state.uc02Result = null;
+    renderAll();
+    try {
+      var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
+      if (state.uc02Repo !== targetRepo) {
+        state.uc02TaskId = null;
+        state.uc02TurnId = null;
+        state.uc02PendingOpId = null;
+        state.uc02Repo = targetRepo;
+      }
+      if (!state.uc02SessionId) {
+        var sess = await api("POST", "/api/uc02/sessions", {}, { "Idempotency-Key": "ui-sess-" + Date.now() + "-" + reqSeq });
+        if (reqSeq !== state.uc02Seq) return;
+        state.uc02SessionId = sess.sessionId;
+        state.uc02SessionVersion = typeof sess.version === "number" ? sess.version : 1;
+      }
+      var opReceipt =
+        state.uc02TaskId && state.uc02TurnId
+          ? await api(
+              "POST",
+              "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId) + "/tasks/" + encodeURIComponent(state.uc02TaskId) + "/turns",
+              { expectedSessionVersion: state.uc02SessionVersion, expectedTurnId: state.uc02TurnId, question: trimmed },
+              { "Idempotency-Key": "ui-turn-" + Date.now() + "-" + reqSeq },
+            )
+          : await api(
+              "POST",
+              "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId) + "/tasks",
+              { expectedSessionVersion: state.uc02SessionVersion, repositoryId: targetRepo, question: trimmed },
+              { "Idempotency-Key": "ui-ask-" + Date.now() + "-" + reqSeq },
+            );
+      if (reqSeq !== state.uc02Seq) return;
+      if (opReceipt.taskId) state.uc02TaskId = opReceipt.taskId;
+      if (opReceipt.operationId) {
+        await pollUc02Operation(opReceipt.operationId, reqSeq);
+      } else {
+        state.uc02Result = opReceipt;
+        setStatus("Pending", "warn");
+      }
+    } catch (err) {
+      if (reqSeq !== state.uc02Seq) return;
+      if (state.uc02SessionId) {
+        api("GET", "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId))
+          .then(function (s) { if (typeof s.version === "number") state.uc02SessionVersion = s.version; })
+          .catch(function () {});
+      }
+      state.error = err.message;
+      setStatus("Error", "err");
+    } finally {
+      if (reqSeq === state.uc02Seq) {
+        state.uc02Loading = false;
+        renderAll();
+      }
+    }
+  }
+
+  function renderUc02Section(hero) {
+    if (state.workflow !== "rag" || (!state.uc02Loading && !state.uc02Result && !state.uc02PendingOpId)) return;
+    var card = el("div", "msg");
+    card.style.textAlign = "left";
+    var head = el("div", "msg-head");
+    head.appendChild(el("span", null, "Ask Codebase (UC-02)" + (state.uc02SessionId ? " • " + String(state.uc02SessionId).slice(0, 14) : "")));
+    if (state.uc02Loading) {
+      card.appendChild(head);
+      card.appendChild(el("div", "msg-title", "Querying codebase via /api/uc02..."));
+      hero.appendChild(card);
+      return;
+    }
+    var res = state.uc02Result || {};
+    var pending = res.status === "queued" || res.status === "running" || Boolean(state.uc02PendingOpId);
+    head.appendChild(el("span", "pill " + (res.status === "completed" ? "ok" : "warn"), res.status || "pending"));
+    if (pending && state.uc02PendingOpId) {
+      var refBtn = el("button", "btn sm", "Refresh Answer");
+      refBtn.type = "button";
+      refBtn.addEventListener("click", refreshUc02Pending);
+      head.appendChild(refBtn);
+    }
+    card.appendChild(head);
+    if (res.answer) {
+      card.appendChild(el("div", "msg-title", "Answer"));
+      card.appendChild(el("pre", "codebox", String(res.answer)));
+    } else {
+      card.appendChild(el("pre", "codebox", JSON.stringify(res, null, 2)));
+    }
+    hero.appendChild(card);
+  }
+
+  async function triageIssue(issueText) {
+    var trimmed = (issueText || "").trim();
+    if (!trimmed || state.uc01Loading) return;
+    var reqSeq = ++state.uc01Seq;
+    state.error = null;
+    state.previewMsg = null;
+    state.uc01Loading = true;
+    state.uc01Result = null;
+    renderAll();
+    try {
+      var active = activeRepoName();
+      var targetRepo = state.repositoryIds.indexOf(active) !== -1 ? active : state.repositoryIds[0];
+      var lines = trimmed.split("\n");
+      var payload = {
+        idempotencyKey: "ui-triage-" + Date.now() + "-" + reqSeq,
+        issue: {
+          title: lines[0].slice(0, 120),
+          body: trimmed,
+        },
+      };
+      if (targetRepo) payload.repositoryId = targetRepo;
+      var res = await api("POST", "/api/uc01/triage", payload);
+      if (reqSeq !== state.uc01Seq) return;
+      state.uc01Result = res;
+      setStatus("Triaged", "ok");
+    } catch (err) {
+      if (reqSeq !== state.uc01Seq) return;
+      state.error = err.message;
+      setStatus("Error", "err");
+    } finally {
+      if (reqSeq === state.uc01Seq) {
+        state.uc01Loading = false;
+        renderAll();
+      }
+    }
+  }
+
+  function renderUc01Section(hero) {
+    if (state.workflow !== "triage" || (!state.uc01Loading && !state.uc01Result)) return;
+    var card = el("div", "msg");
+    card.style.textAlign = "left";
+    var head = el("div", "msg-head");
+    head.appendChild(el("span", null, "Issue Triage (UC-01)"));
+    if (state.uc01Loading) {
+      card.appendChild(head);
+      card.appendChild(el("div", "msg-title", "Assessing issue via /api/uc01/triage..."));
+      hero.appendChild(card);
+      return;
+    }
+    var res = state.uc01Result || {};
+    head.appendChild(el("span", "pill " + (res.status === "completed" ? "ok" : "warn"), res.status || "assessed"));
+    card.appendChild(head);
+    card.appendChild(el("pre", "codebox", JSON.stringify(res, null, 2)));
+    hero.appendChild(card);
+  }
 `;

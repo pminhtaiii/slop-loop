@@ -136,3 +136,12 @@ Ubuntu bedf6c63 runtime CI executed the actual POSIX FIFOHTTP regression success
 ## 2026-12-11 final audited correction and conditional pair merge
 
 The user explicitly authorizes integrating current development, correcting the audited verification commands, owner-clock wording, historical supersession direction and unsupported schema-size guarantee, followed by current-candidate source/emitted tests, independent merger/reviews, current receipt publication and paired synchronization. Merge of existing public PR436 and its retained submission partner is authorized only after the current-head required checks, compatible source trees and merge gates pass. This changes no runtime contract, acceptance oracle or owner authority. UC04 T012–T014/T018 and UC06 T011–T013/G-QUALITY remain open. Candidate-bound evidence is retained in `.agent-work/2026-12-11/uc04-final-findings/`.
+
+## 2026-12-11 console review route, UC-01/UC-02 UI wiring, and submission-deadline authorization
+
+Under explicit user authorization on 2026-12-11 acting across the shared console/UI integration boundary:
+- Added `src/runtime/uc06-http.ts` (`ConsoleUc06Port`, `dispatchConsoleUc06Route`), wired optional `uc06` port into `console-server.ts` and `evaluation-console-host.ts`, and updated `workspace-ui.ts` to proxy `POST /api/uc06/review` to the upstream console when `--target` or `--host` is configured (retaining `503 REVIEW_ROUTE_UNCONFIGURED` in `--standalone`).
+- Wired Workspace UI `Ask Codebase` (`/api/uc02/*`) and `Triage Issue` (`/api/uc01/triage`) workflows.
+- Upgraded `tests/runtime/uc04/integration.test.ts` (T013) and `tests/runtime/integration/uc06-review-restart.test.ts` (T013) with real OS subprocess `SIGKILL` recovery over `DurableStatePortV02` and `DurableStore` budget journals/pauses.
+- Added `evals/issues/` (`FEAT-01`..`FEAT-03`, `setup-issues.mjs`, `grade-issues.mjs`) for UC-04 hidden-test evaluation.
+- Live OpenRouter model execution (`uc06-review-real.test.ts` / `uc06-review-quality.test.ts`) remains gated on `OPENROUTER_API_KEY` and `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` at runtime.
