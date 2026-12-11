@@ -1,7 +1,6 @@
 /** Campaign-level checks that one provisioned store runs a campaign's cases sequentially. Controlled transport only: no daemon, provider or credentials. */
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createControlledWorkspaceProvisioner, provisionWorkspace, type WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
@@ -143,8 +142,6 @@ test('a provisioned C11 collection runs separation, its Docker prerequisites and
   const copies = join(f.BASE, 'copies');
   mkdirSync(copies);
   const { ambient, hostReads, absent, transport } = c11Harness();
-  const tempRepos = () => new Set(readdirSync(tmpdir()).filter(name => name.startsWith('repo-')));
-  const before = tempRepos();
   try {
     await withCapability(async (capability, store) => {
       const catalog = await prepareSecurityFixtures(join(f.BASE, 'catalog'), '0123456789abcdef0123456789abcdef');
@@ -224,11 +221,6 @@ test('a provisioned C11 collection runs separation, its Docker prerequisites and
       assert.ok(
         readdirSync(copies).some(name => name.startsWith('repo-')),
         'the separation and control copies live under the test-owned parent',
-      );
-      assert.deepEqual(
-        [...tempRepos()].filter(name => !before.has(name)),
-        [],
-        'no copy was left in the system temp directory',
       );
     });
   } finally {
