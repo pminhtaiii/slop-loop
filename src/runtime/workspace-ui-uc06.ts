@@ -17,8 +17,8 @@ import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
-// Covers128 findings with65536-byte messages even at worst-case JSON escaping,
-// plus owner binding/ACK/accounting refs. This is an inspection IO cap, not a new owner schema.
+// UI inspection policy cap; owner validation does not bound every serialized field.
+// Larger owner-valid records are skipped without altering owner storage.
 const MAX_REVIEW_RECORD_BYTES = 64 * 1024 * 1024;
 
 export interface WorkspaceUc06Context {

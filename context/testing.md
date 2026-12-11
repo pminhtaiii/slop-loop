@@ -22,7 +22,13 @@ Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integrat
 
 UC-06 contract validation:
 
-Run the source and fresh emitted commands in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md), including safety, review-repair, grading, evaluation and evidence-store checks. Include model/reviewer/transport/graph regressions when their shared ingress changes. The optional live transport smoke requires explicit `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners; it is not real T011 acceptance. Grader calibration is mock, not real quality; evidence-store SIGKILL recovery is partial T013. The user confirms no independent labels/profile: G-QUALITY stays open. Current status is in [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 adapter, recovery, concurrency, restart and benchmark suites plus workspace UI/proxy suites exercise the correction; source checks need fresh emitted counterparts. Workspace regressions cover bounded/nonblocking record IO, checkpoint recovery, deadline/clock admission, configurable proxy timeout and durable review delivery; use quickstart source/emitted sets.
+Use the source and fresh emitted safety, review-repair, grading, evaluation, evidence-store and workspace sets in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Optional live smoke needs `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners, not real T011 acceptance. Grader calibration is not real quality; evidence-store SIGKILL is partial T013. G-QUALITY stays open; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery, restart and benchmark commands (run source, rebuild, then emitted; these tests do not close full T012–T014/T018):
+
+```powershell
+node --test tests/runtime/uc04/recovery.test.ts tests/runtime/uc04/restart.test.ts tests/runtime/uc04/eval.test.ts
+node node_modules/typescript/bin/tsc
+node --test dist/tests/runtime/uc04/recovery.test.js dist/tests/runtime/uc04/restart.test.js dist/tests/runtime/uc04/eval.test.js
+```
 
 ## What to test
 
