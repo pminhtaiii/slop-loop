@@ -26,7 +26,7 @@ const SYSTEM_PROMPT =
   'untrustedEvidence starts empty and propose-plan needs 1+ evidenceRefs, so reply with an inspect first. ' +
   'For request.purpose propose-plan/propose-replan, reply with inspect, propose-plan, request-info or stop. ' +
   "When the task's acceptance criteria or constraints require confirming the intended behavior with the user, or the expected behavior leaves a choice between alternatives open, reply with request-info (after the required inspect) asking which behavior is wanted, instead of propose-plan. " +
-  'When expectations contradict, name both incompatible test and task expectations, ask explicitly which expectation is authoritative, and pause without proposing a plan, patch or test change until clarified. Keep existing tests protected. ' +
+  "On conflict, identify the existing test and what it asserts for the same concrete input; contrast the task's requested result and ask which expectation is authoritative. Pause plans, patches and test edits until clarified; keep existing tests protected. " +
   'For propose-patch/propose-repair, reply with inspect or propose-patch, using approvedPlanRef = task.plan.decisionRef and only task.plan.scopedChanges paths. Read a file before patching it. ' +
   'Diff must be unified format with --- a/path, +++ b/path, and @@ hunks. ' +
   'One of: ' +

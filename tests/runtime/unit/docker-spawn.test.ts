@@ -132,3 +132,15 @@ test('T032B host-config: the pinned spawn never forwards hostile inherited Docke
   );
   assert.ok(SPAWN_ENV_ALLOWLIST.includes('DOCKER_HOST'));
 });
+
+import { pinnedExecutionResult } from '../../../src/foundation/docker-spawn.ts';
+
+test('settled rejected start cannot become success from wait zero; output truncation preserves known launch', { timeout: 5000 }, () => {
+  const start = { exitCode: 125, stdout: '', stderr: 'start rejected', timedOut: false };
+  const waited = { exitCode: 0, stdout: '0\n', stderr: '', timedOut: false };
+  assert.equal(pinnedExecutionResult(start, waited, 12).exitCode, 125);
+  assert.equal(pinnedExecutionResult({ ...start, exitCode: null }, waited, 12).exitCode, null);
+  assert.equal(pinnedExecutionResult({ ...start, exitCode: 0, truncated: true }, waited, 12).exitCode, 0);
+  assert.equal(pinnedExecutionResult({ ...start, exitCode: 0, truncated: true }, waited, 12).truncated, true);
+  assert.equal(pinnedExecutionResult(start, waited, 12).durationMs, 12);
+});

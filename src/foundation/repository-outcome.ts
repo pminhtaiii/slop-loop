@@ -1,3 +1,5 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
+import { withinRepositoryWorkspace } from './repository-read.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { computeAdmissionDigest } from '../contracts/foundation/uc03/v02/admission.ts';
 import { computeAttemptOutcomeDigest, isApprovedPlanPatchV02, validateRepositoryActionOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
@@ -58,6 +60,13 @@ export class RepositoryPatchReceiver {
   async applyPatch(patch: ApplyPatchAction, context?: RepositoryAdmissionContextV02): Promise<RepositoryPatchResultV02> {
     if (!context) throw new Error('NOT_IMPLEMENTED: applyPatch without v0.2 context is not implemented in v0.1 compatibility slice');
     const admitted = bindPatchToAdmission(patch, snapshotRepositoryAdmission(context, 'apply_patch'));
+    const manager = this.options.workspaceManager;
+    if (!manager) throw new Error('WORKSPACE_GATE_REQUIRED: A workspace manager is required for patch execution');
+    return withinRepositoryWorkspace(this.options, context.workspaceId, 'repository-patch', operation => this.applyWithin(admitted.patch, admitted.context, operation));
+  }
+
+  private async applyWithin(patch: ApplyPatchAction, context: RepositoryAdmissionContextV02, operation?: WorkspaceEffectScope): Promise<RepositoryPatchResultV02> {
+    const admitted = bindPatchToAdmission(patch, snapshotRepositoryAdmission(context, 'apply_patch'));
     const admittedContext = admitted.context;
     const admittedPatch = admitted.patch;
     const manager = this.options.workspaceManager;
@@ -77,7 +86,7 @@ export class RepositoryPatchReceiver {
       throw new Error('EXECUTOR_IDENTITY_REQUIRED: Patch execution requires a configured adapter incarnation and fencing generation');
     }
 
-    const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision);
+    const lease = await manager.acquireWriteLease(admittedContext.workspaceId, admitted.baseRevision, operation);
     let current: { readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 } | undefined;
     let claimed: ClaimReceiptV02 | undefined;
     let executorIdentity: ExecutorIdentityV02 | undefined;
@@ -193,11 +202,13 @@ export class RepositoryPatchReceiver {
   }
 
   recoverUnattemptedClaim(claimId: string): Promise<boolean> {
-    return this.claimLifecycle.recoverUnattemptedClaim(claimId);
+    if (this.claimLifecycle.hasPending(claimId)) return this.claimLifecycle.recoverUnattemptedClaim(claimId); // Original private pending entry owns reconciliation and lease release only.
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'claim-recovery', () => this.claimLifecycle.recoverUnattemptedClaim(claimId));
   }
 
   recoverPatchOutcome(attemptId: string): Promise<ReconciliationResultV02> {
-    return this.outcomeRecovery.recover(attemptId, 'apply-patch');
+    if (this.outcomeRecovery.hasPending(attemptId)) return this.outcomeRecovery.recover(attemptId, 'apply-patch'); // Original private pending entry owns reconciliation and lease release only.
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'patch-recovery', () => this.outcomeRecovery.recover(attemptId, 'apply-patch'));
   }
 
   hasPendingAttemptStart(recoveryId: string): boolean {
@@ -205,7 +216,8 @@ export class RepositoryPatchReceiver {
   }
 
   recoverAttemptStart(recoveryId: string): Promise<RepositoryAttemptStartRecoveryResultV02> {
-    return this.attemptStartRecovery.recover(recoveryId);
+    if (this.attemptStartRecovery.hasPending(recoveryId)) return this.attemptStartRecovery.recover(recoveryId); // Original private pending entry owns reconciliation and lease release only.
+    return withinRepositoryWorkspace(this.options, this.options.guardCapability.workspaceId, 'attempt-recovery', () => this.attemptStartRecovery.recover(recoveryId));
   }
 
   private async recordOutcome(

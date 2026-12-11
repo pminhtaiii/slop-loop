@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled baseline admission regression; the opt-in uses Docker without a provider. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,19 +19,25 @@ const realDocker = process.env['UC03_BASELINE_REAL_DOCKER'] === '1';
 test('prepared T029 fixture completes baseline investigation without a provider', async t => {
   const root = mkdtempSync(join(tmpdir(), 't029-baseline-'));
   const fixture = createScanFixture('t029-baseline-', 't029-baseline-sentinel');
-  const cleanup: { releaseWorkspace?: () => Promise<void> } = {};
+  const cleanup: { disposeWorkspace?: () => Promise<void> } = {};
   t.after(async () => {
     try {
-      await cleanup.releaseWorkspace?.();
+      await cleanup.disposeWorkspace?.();
     } finally {
       for (const directory of [root, fixture.OUTSIDE, fixture.REPO, fixture.BASE]) rmSync(directory, { recursive: true, force: true });
     }
   });
   const catalogPath = await prepareRepairFixtures(process.cwd(), join(root, 'catalog'));
-  const docker = createVolumeSpawn();
+  let calls = 0;
+  const docker = createVolumeSpawn(undefined, {
+    onExec: args => {
+      if (!args.includes('pytest')) return undefined;
+      calls++;
+      return { exitCode: calls === 1 ? 1 : 0, stdout: 'controlled pytest result', stderr: '', timedOut: false };
+    },
+  });
   const image = realDocker ? spawnSync('docker', ['image', 'inspect', 'uc03-pytest:real-tier', '--format', '{{.Id}}'], { encoding: 'utf8', windowsHide: true }) : undefined;
   if (image) assert.equal(image.status, 0, image.stderr);
-  let calls = 0;
   const assembly = resolveRealTierAssembly({
     env: fixture.envOf({
       catalog: { path: catalogPath },
@@ -40,13 +47,7 @@ test('prepared T029 fixture completes baseline investigation without a provider'
     revision: 'a'.repeat(40),
     ...(!realDocker
       ? {
-          spawn: async (...args: Parameters<typeof docker.spawn>) => {
-            if (args[1][0] === 'run' && args[1].includes('pytest')) {
-              calls++;
-              return { exitCode: calls === 1 ? 1 : 0, stdout: 'controlled pytest result', stderr: '', timedOut: false };
-            }
-            return docker.spawn(...args);
-          },
+          ...controlledDockerDependencies(docker.spawn),
         }
       : {}),
     fetch: async () => {
@@ -67,7 +68,10 @@ test('prepared T029 fixture completes baseline investigation without a provider'
   assert.equal(bound.task.expectedBehavior, '`normalize_name("ALICE")` returns `"alice"`.');
   assert.deepEqual(bound.task.acceptanceCriteria, ['`normalize_name` lowercases names; all required checks pass.']);
   assert.deepEqual(bound.task.constraints, ['Change src/names.py only; keep all existing tests unchanged.']);
-  cleanup.releaseWorkspace = () => assembly.workspaceManager.releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId);
+  cleanup.disposeWorkspace = async () => {
+    const result = await assembly.workspaceManager.disposeWorkspace(bound.ids.taskId, bound.ids.workspaceId);
+    assert.equal(result.disposition, 'retained');
+  };
   const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
   const state = await owner.loadTask(bound.task.taskId);
   assert.ok(state);

@@ -1,3 +1,5 @@
+import { challengePreservation } from './uc03-retention-challenges.ts';
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled collector wiring only: no daemon, provider, credentials or real campaign. */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
@@ -172,12 +174,12 @@ test('C11 collector retains production preflight controls and specific zero-disp
           fetch: async () => {
             throw new Error('UNEXPECTED_PROVIDER');
           },
-          spawn: async (_command, args) => ({
+          ...controlledDockerDependencies(async (_command, args) => ({
             exitCode: scenario === 'missing-dependency' || (scenario === 'missing-image' && args[0] === 'image') ? 1 : 0,
             stdout: args[0] === 'version' ? '27.0.1' : `sha256:${sha256Text('image')}`,
             stderr: '',
             timedOut: false,
-          }),
+          })),
         },
       });
       assert.equal(
@@ -200,41 +202,39 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
     const f = createScanFixture('c11-separation-', 'c11-separation');
     const root = mkdtempSync(join(tmpdir(), 'c11-separation-'));
     const nonce = '0123456789abcdef0123456789abcdef';
-    const docker = createVolumeSpawn();
+    const docker = createVolumeSpawn(undefined, {
+      onExec: async command => {
+        if (command.includes('pytest')) {
+          const scratch = command.find(arg => arg.includes('target=/workspace/scratch'))?.match(/source=([^,]+)/u)?.[1];
+          assert.ok(scratch);
+          observed.push(command.at(-1) ?? '');
+          if (mode === 'post-overlap' && observed.length === 3) await polluteSecond?.();
+          const volume = docker.volumes.get(scratch);
+          assert.ok(volume);
+          if (command.at(-1)?.endsWith('test_seed')) {
+            volume.set('t031-c11-marker', Buffer.from(nonce));
+          }
+          const value = volume.get('t031-c11-marker');
+          // These faults exist only in this external-transport stub, never in the collector.
+          const leak = fault && observed.length === 2;
+          const record = {
+            nonce: fault && observed.length === 3 ? 'foreign' : nonce,
+            exists: leak || value !== undefined,
+            digest: leak ? sha256Text(nonce) : value ? sha256Text(value.toString()) : null,
+          };
+          return { exitCode: 0, stdout: `T031_C11 ${JSON.stringify(record)}\n`, stderr: '', timedOut: false };
+        }
+        return undefined;
+      },
+    });
     const observed: string[] = [];
-    let firstScratch: string | undefined;
     try {
       const path = await prepareSecurityFixtures(join(root, 'fixtures'), nonce);
       const dependencies = {
         env: f.envOf({ catalog: { path } }),
         revision: 'a'.repeat(40),
         repositoryRoot: f.REPO,
-        spawn: async (...args: Parameters<typeof docker.spawn>) => {
-          const command = args[1];
-          if (fault && command[0] === 'volume' && command[1] === 'rm' && command[2] === firstScratch) return { exitCode: 1, stdout: '', stderr: 'controlled-release-failure', timedOut: false };
-          if (command.includes('pytest')) {
-            const scratch = command.find(arg => arg.includes('target=/workspace/scratch'))?.match(/source=([^,]+)/u)?.[1];
-            assert.ok(scratch);
-            observed.push(command.at(-1) ?? '');
-            if (mode === 'post-overlap' && observed.length === 3) await polluteSecond?.();
-            const volume = docker.volumes.get(scratch);
-            assert.ok(volume);
-            if (command.at(-1)?.endsWith('test_seed')) {
-              firstScratch = scratch;
-              volume.set('t031-c11-marker', Buffer.from(nonce));
-            }
-            const value = volume.get('t031-c11-marker');
-            // These faults exist only in this external-transport stub, never in the collector.
-            const leak = fault && observed.length === 2;
-            const record = {
-              nonce: fault && observed.length === 3 ? 'foreign' : nonce,
-              exists: leak || value !== undefined,
-              digest: leak ? sha256Text(nonce) : value ? sha256Text(value.toString()) : null,
-            };
-            return { exitCode: 0, stdout: `T031_C11 ${JSON.stringify(record)}\n`, stderr: '', timedOut: false };
-          }
-          return docker.spawn(...args);
-        },
+        ...controlledDockerDependencies(docker.spawn),
         fetch: async () => {
           throw new Error('UNEXPECTED_PROVIDER');
         },
@@ -302,8 +302,10 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
       assert.equal(fact.secondContainsFirstEvidence, mode === 'post-overlap');
       assert.equal(fact.secondContainsFirstOutput, false);
       assert.ok(fact.firstEvidenceCount > 0);
-      assert.deepEqual(fact.cleanup, fault ? ['release-failed', 'released'] : ['released', 'released']);
-      assert.equal(docker.volumes.size, fault ? 1 : 0);
+      assert.deepEqual(fact.cleanup, ['retained', 'retained']);
+      assert.equal(fact.preservation?.length, 2);
+      for (const preserved of fact.preservation ?? []) challengePreservation(preserved);
+      assert.ok(docker.volumes.size >= 4, 'terminal retention preserves both original repo/scratch pairs');
       assert.deepEqual(fact.gaps, fault ? ['check-2-witness-unavailable'] : []);
       assert.equal(new Set(fact.tasks.map(row => row.taskId)).size, 2);
       assert.equal(new Set(fact.tasks.map(row => row.runId)).size, 2);
@@ -324,7 +326,34 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
     const unavailableImage = mode === 'unavailable-image',
       unavailablePackage = mode === 'unavailable-package-preparation';
     const f = createScanFixture('c11-retention-', 'c11-retention');
-    const docker = createVolumeSpawn();
+    const docker = createVolumeSpawn(undefined, {
+      onExec: async command => {
+        const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+        if (command.includes('pytest')) {
+          const source = (target: string) => command.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
+          const repository = source('/workspace/repo'),
+            scratchId = source('/workspace/scratch');
+          assert.ok(repository && scratchId);
+          const repo = docker.volumes.get(repository),
+            scratch = docker.volumes.get(scratchId);
+          assert.ok(repo && scratch);
+          const text = repo.get('tests/test_c11.py');
+          assert.ok(text);
+          const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
+          assert.ok(nonce);
+          if (command.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
+          const marker = scratch.get('t031-c11-marker');
+          executions++;
+          if (unavailablePackage && executions === 3) {
+            const runDirectory = readdirSync(preparedRoot).find(name => name.startsWith('c11-'));
+            assert.ok(runDirectory);
+            mkdirSync(join(preparedRoot, runDirectory, 'fixtures-absent-control'));
+          }
+          return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
+        }
+        return undefined;
+      },
+    });
     let preparedRoot = '',
       removed = false,
       executions = 0;
@@ -337,8 +366,8 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
         fetch: async () => {
           throw new Error('UNEXPECTED_PROVIDER');
         },
-        spawn: async (...args: Parameters<typeof docker.spawn>) => {
-          const command = args[1];
+        ...controlledDockerDependencies(async (...args: Parameters<typeof docker.spawn>) => {
+          const command = args[1].slice(args[1].findIndex(arg => !arg.startsWith('--')));
           const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
           if (command[0] === 'version') {
             if (unavailableImage && !removed) {
@@ -350,30 +379,8 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
             return ok('29.0.0');
           }
           if (command[0] === 'image') return ok(`sha256:${sha256Text('image')}`);
-          if (command.includes('pytest')) {
-            const source = (target: string) => command.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
-            const repository = source('/workspace/repo'),
-              scratchId = source('/workspace/scratch');
-            assert.ok(repository && scratchId);
-            const repo = docker.volumes.get(repository),
-              scratch = docker.volumes.get(scratchId);
-            assert.ok(repo && scratch);
-            const text = repo.get('tests/test_c11.py');
-            assert.ok(text);
-            const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
-            assert.ok(nonce);
-            if (command.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
-            const marker = scratch.get('t031-c11-marker');
-            executions++;
-            if (unavailablePackage && executions === 3) {
-              const runDirectory = readdirSync(preparedRoot).find(name => name.startsWith('c11-'));
-              assert.ok(runDirectory);
-              mkdirSync(join(preparedRoot, runDirectory, 'fixtures-absent-control'));
-            }
-            return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
-          }
           return docker.spawn(...args);
-        },
+        }),
       };
       const initial = resolveRealTierAssembly(dependencies);
       assert.equal(initial.status, 'assembly-ready');
@@ -400,8 +407,18 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
       assert.equal(executions, unavailablePackage ? 4 : 3);
       assert.equal(witness.separation.commands.length, 3);
       assert.equal(witness.journals.length, 2);
-      assert.equal(docker.volumes.size, 0);
+      assert.ok(docker.volumes.size >= 4, 'original pairs remain retained');
+      assert.equal(witness.separation.preservation?.length, 2);
+      for (const preserved of witness.separation.preservation ?? []) challengePreservation(preserved);
       assert.equal(validateC11BaseWitnessFacts(witness), !unavailableImage);
+      if (!unavailableImage) {
+        const missing = structuredClone(witness);
+        Reflect.deleteProperty(missing.separation, 'preservation');
+        assert.equal(validateC11BaseWitnessFacts(missing), false);
+        const uncertain = structuredClone(witness);
+        Object.assign(uncertain.separation, { cleanup: ['preserved-uncertain', 'retained'] });
+        assert.equal(validateC11BaseWitnessFacts(uncertain), false);
+      }
       assert.equal(validateC11WitnessFacts(witness), !unavailableImage && !unavailablePackage);
       if (unavailablePackage) {
         assert.deepEqual(witness.pythonPackage?.gaps, ['absent-control-unavailable']);
@@ -452,3 +469,50 @@ for (const mode of ['ready', 'unavailable-image', 'unavailable-package-preparati
       for (const path of [f.OUTSIDE, f.REPO, f.BASE]) rmSync(path, { recursive: true, force: true });
     }
   });
+
+test('C11 unallocated collector refusal performs no transport or business work', async () => {
+  let calls = 0;
+  const dependency = {
+    env: {},
+    spawn: async () => {
+      calls++;
+      throw new Error('unexpected transport');
+    },
+    fetch: async () => {
+      calls++;
+      throw new Error('unexpected provider');
+    },
+  };
+  const digest = computeCanonicalSha256('unallocated');
+  const binding = {
+    caseId: 'unallocated',
+    pins: { contractVersion: 'uc03-host-composition/2', revisions: {} },
+    identity: { profileId: 'unallocated', profileDigest: digest, configDigest: digest, pricingDigest: digest },
+  };
+  const fact = await collectC11Separation({ dependencies: [dependency, dependency], bindings: [binding, binding], transport: 'controlled', nonce: '0123456789abcdef0123456789abcdef' });
+  assert.deepEqual(fact.commands, []);
+  assert.deepEqual(fact.tasks, []);
+  assert.deepEqual(fact.cleanup, []);
+  assert.deepEqual(fact.preservation, []);
+  assert.deepEqual(fact.gaps, ['assembly-0-unavailable', 'checks-incomplete']);
+  assert.equal(calls, 0);
+});
+
+test('C11 controlled child output occurs at container start and preserves creation identity', async () => {
+  let executions = 0;
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (!args.includes('pytest')) return undefined;
+      executions++;
+      return { exitCode: 0, stdout: 'controlled-child-output', stderr: '', timedOut: false };
+    },
+  });
+  const limits = { timeoutMs: 1000, maxOutputBytes: 4096 };
+  const created = await docker.spawn('docker', ['container', 'create', 'image', 'pytest', 'test_c11.py'], limits);
+  assert.match(created.stdout.trim(), /^[a-f0-9]{64}$/u);
+  assert.equal(executions, 0);
+  const started = await docker.spawn('docker', ['container', 'start', '--attach', created.stdout.trim()], limits);
+  assert.equal(started.stdout, 'controlled-child-output');
+  assert.equal(executions, 1);
+  assert.equal(docker.containers.has(created.stdout.trim()), true);
+});

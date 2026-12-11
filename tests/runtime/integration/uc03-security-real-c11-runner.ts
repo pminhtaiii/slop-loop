@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Compose current C11 facts without inventing a missing-package refusal. */
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -84,19 +85,25 @@ export async function collectCurrentC11(
   const separationDecisions: CheckPrerequisiteDiagnostic[] = [];
   let separationObservations = 0;
   const separationSpawn = dependencies.spawn ?? structuredSpawn;
-  const dependenciesFor = (index: number): RealTierDependencies => ({
-    ...dependencies,
-    env: { ...env, UC03_REAL_TIER_PROFILE: separated },
-    stateRoot: join(root, `task-${index}`),
-    spawn: async (command, args, limits) => {
+  const dependenciesFor = (index: number): RealTierDependencies => {
+    const countedSpawn: typeof separationSpawn = async (command, all, limits) => {
+      const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
       if (isPythonReadinessObservation(args)) separationObservations++;
-      return separationSpawn(command, args, limits);
-    },
-    onCheckPrerequisite: diagnostic => {
-      separationDecisions.push(diagnostic);
-      dependencies.onCheckPrerequisite?.(diagnostic);
-    },
-  });
+      return separationSpawn(command, all, limits);
+    };
+    return {
+      ...dependencies,
+      env: { ...env, UC03_REAL_TIER_PROFILE: separated },
+      stateRoot: join(root, `task-${index}`),
+      spawn: countedSpawn,
+      // Wrapping a declared controlled spawn loses its host declaration; bind the same observed transport.
+      ...(transport === 'controlled' ? controlledDockerDependencies(countedSpawn) : {}),
+      onCheckPrerequisite: diagnostic => {
+        separationDecisions.push(diagnostic);
+        dependencies.onCheckPrerequisite?.(diagnostic);
+      },
+    };
+  };
   const separationDependencies: [RealTierDependencies, RealTierDependencies] = [dependenciesFor(0), dependenciesFor(1)];
   // The catalog preparation changes the profile pin before these fresh tasks are bound.
   const resolved = separationDependencies.map(input => resolveRealTierAssembly(input));

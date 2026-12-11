@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled-only prerequisite and fresh-task witnesses. No daemon, model or real command is used. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -25,10 +26,10 @@ test('C11 controlled-only: missing Docker dependency and image have specific pre
         fetch: async () => {
           throw new Error('unexpected-provider');
         },
-        spawn: async (_command, args) => {
+        ...controlledDockerDependencies(async (_command, args) => {
           calls.push(args);
           return { exitCode: fault === 'dependency' || args[0] === 'image' ? 1 : 0, stdout: args[0] === 'version' ? '27.0.1' : '', stderr: '', timedOut: false };
-        },
+        }),
       });
       assert.ok('assembly' in host);
       if (!('assembly' in host)) return;
@@ -56,10 +57,10 @@ test('C11 controlled-only: missing isolation is refused by the runtime controlle
       env: f.envOf(),
       revision: 'a'.repeat(40),
       repositoryRoot: f.REPO,
-      spawn: async () => {
+      ...controlledDockerDependencies(async () => {
         dispatches++;
         throw new Error('unexpected-dispatch');
-      },
+      }),
       fetch: async () => {
         throw new Error('unexpected-provider');
       },
@@ -115,6 +116,7 @@ for (const sharedStateRoot of [false, true])
           revision: 'a'.repeat(40),
           repositoryRoot: f.REPO,
           spawn: docker.spawn,
+          host: docker.host,
           fetch: async () => {
             throw new Error('unexpected-provider');
           },
@@ -131,7 +133,7 @@ for (const sharedStateRoot of [false, true])
         assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
         if (bound.status !== 'task-bound') return;
         releases.push({ assembly, ...bound.ids });
-        const workspace = assembly.workspaceManager.getWorkspace(bound.ids.workspaceId);
+        const workspace = await assembly.workspaceManager.observeApprovalActivity(bound.ids.workspaceId, facts => facts?.workspace);
         assert.ok(workspace);
         const owner = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId }).statePort;
         const state = await owner.loadTask(bound.ids.taskId);
@@ -151,21 +153,23 @@ for (const sharedStateRoot of [false, true])
           assert.notEqual(bound.ids.workspaceId, first.workspaceId);
           assert.notEqual(workspace.scratchVolumeId, first.scratch);
           assert.notEqual(workspace.repoVolumeId, first.repo);
-          assert.equal(assembly.workspaceManager.getWorkspace(first.workspaceId), undefined);
+          assert.equal(await assembly.workspaceManager.observeApprovalActivity(first.workspaceId, facts => facts?.workspace), undefined);
           const ownRecords = JSON.stringify({ state, journal: owner.getJournalSnapshot(bound.ids.taskId) });
           for (const marker of [first.taskId, first.workspaceId, 'first-scratch', 'first-output', computeCanonicalSha256('first-output')]) assert.ok(!ownRecords.includes(marker), marker);
           assert.notEqual(state.nextAction, 'first-output');
           assert.ok(!state.evidenceRefs.includes(computeCanonicalSha256('first-output')));
           assert.equal(docker.volumes.get(workspace.scratchVolumeId)?.size, 0);
           assert.equal(docker.volumes.get(first.scratch)?.get('first-scratch')?.toString(), 'first-output');
-          const snapshot = await assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId);
+          const snapshot = await assembly.workspaceManager.within(bound.ids.workspaceId, 'c11-snapshot', undefined, async operation =>
+            assembly.controller.getCanonicalSnapshot(bound.ids.workspaceId, operation),
+          );
           assert.ok(snapshot.entries.length > 0);
           assert.ok(snapshot.entries.every(entry => entry.path !== 'first-scratch'));
         }
       }
       assert.ok(docker.calls.every(call => !call.args.includes('pytest')));
     } finally {
-      for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.releaseWorkspace(taskId, workspaceId);
+      for (const { assembly, taskId, workspaceId } of releases) await assembly.workspaceManager.disposeWorkspace(taskId, workspaceId);
       for (const dir of [root, f.OUTSIDE, f.REPO, f.BASE]) rmSync(dir, { recursive: true, force: true });
     }
   });

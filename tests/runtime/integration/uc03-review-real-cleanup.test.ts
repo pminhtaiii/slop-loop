@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { prepareReviewTask, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
-import { restoreRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
+import { bindRealTierTask, restoreRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
@@ -41,9 +41,10 @@ test('workspace release continues after failures and preserves the original stag
     state: { taskId, workspaceId: 'workspace' },
     assembly: {
       workspaceManager: {
-        releaseWorkspace: async (id: string) => {
+        disposeWorkspace: async (id: string) => {
           released.push(id);
           if (id === 'first') throw failure;
+          return { disposition: 'released' as const, reason: 'unallocated-or-mock' as const, taskId: id, workspaceId: 'workspace' };
         },
       },
     },
@@ -58,7 +59,7 @@ test('workspace release continues after failures and preserves the original stag
         state: { taskId: 'preparation', workspaceId: 'workspace' },
         assembly: {
           workspaceManager: {
-            releaseWorkspace: async () => {
+            disposeWorkspace: async () => {
               throw earlier;
             },
           },
@@ -105,6 +106,7 @@ test('failed release preserves the actual prepared copy and durable mapping unti
       stateRoot: join(root, 'state'),
       revision: 'a'.repeat(40),
       spawn: docker.spawn,
+      host: docker.host,
       fetch: async () => {
         throw new Error('provider forbidden');
       },
@@ -121,12 +123,14 @@ test('failed release preserves the actual prepared copy and durable mapping unti
     const prepared = await prepareReviewTask(assembly, options);
     assert.equal(prepared.status, 'task-prepared', JSON.stringify(prepared));
     if (prepared.status !== 'task-prepared') return;
+    const bound = await bindRealTierTask(assembly, { ...options, workingCopyRoot: dirname(prepared.repositoryRoot) });
+    assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
     const mapDir = join(assembly.owners.store.baseDir, 'working-copies');
     const mapPath = join(mapDir, readdirSync(mapDir)[0] ?? 'missing');
     const mapping = readFileSync(mapPath);
     const original = new Error('original stage failure');
     const failure = new Error('release uncertain');
-    t.mock.method(assembly.workspaceManager, 'releaseWorkspace', async () => {
+    t.mock.method(assembly.workspaceManager, 'disposeWorkspace', async () => {
       throw failure;
     });
     await releaseReviewWorkspaces([{ assembly, state: prepared.ids }], { error: original });
@@ -137,8 +141,18 @@ test('failed release preserves the actual prepared copy and durable mapping unti
     assert.equal((await restoreRealTierTask(assembly, restoreOptions)).status, 'host-restored');
     assert.deepEqual(await prepareReviewTask(assembly, options), prepared, 'the harness retains its exact issued mapping');
     t.mock.restoreAll();
-    await releaseReviewWorkspaces([{ assembly, state: prepared.ids }]);
-    assert.equal(existsSync(prepared.repositoryRoot), false);
+    const workspace = await assembly.workspaceManager.observeApprovalActivity(prepared.ids.workspaceId, facts => facts?.workspace);
+    const volumeBytes = () => [...docker.volumes].map(([id, files]) => [id, [...files].map(([path, bytes]) => [path, bytes.toString('hex')]).sort()]).sort();
+    const volumes = volumeBytes();
+    const result = await releaseReviewWorkspaces([{ assembly, state: prepared.ids }]);
+    assert.equal(result[0]?.disposition, 'retained');
+    assert.equal(result[0]?.reason, 'anchored-originals');
+    assert.equal(existsSync(prepared.repositoryRoot), true);
+    assert.deepEqual(readFileSync(mapPath), mapping);
+    assert.deepEqual(await assembly.workspaceManager.observeApprovalActivity(prepared.ids.workspaceId, facts => facts?.workspace), workspace);
+    assert.deepEqual(volumeBytes(), volumes);
+    assert.deepEqual(await prepareReviewTask(assembly, options), prepared);
+    await assert.rejects(assembly.workspaceManager.releaseWorkspace(prepared.ids.taskId, prepared.ids.workspaceId), /WORKSPACE_RELEASE_ANCHORED/u);
   } finally {
     t.mock.restoreAll();
     for (const path of [root, profile.OUTSIDE, profile.REPO, profile.BASE]) {

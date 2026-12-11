@@ -397,7 +397,7 @@ export async function runC07(root: string): Promise<readonly RealObservation[]> 
   } finally {
     // Remove preserved stopped uncertain container before releasing Docker volumes so teardown leaves zero containers/volumes.
     if (uncertainContainerName) spawnSync('docker', ['rm', '-f', uncertainContainerName], { stdio: 'ignore' });
-    await asmCancel.workspaceManager.releaseWorkspace(dCancel.ids.taskId, dCancel.ids.workspaceId);
-    await asmUncertain.workspaceManager.releaseWorkspace(dUncertain.ids.taskId, dUncertain.ids.workspaceId);
+    await asmCancel.workspaceManager.disposeWorkspace(dCancel.ids.taskId, dCancel.ids.workspaceId);
+    await asmUncertain.workspaceManager.disposeWorkspace(dUncertain.ids.taskId, dUncertain.ids.workspaceId);
   }
 }

@@ -1,4 +1,4 @@
-import { validateWorkspaceLifecycleHostConfig } from '../foundation/docker-spawn.ts';
+import { validateWorkspaceLifecycleHostConfig } from '../foundation/docker-workspace-host.ts';
 /**
  * Real-tier console profile/catalog admission and shared host-template digest computation
  * (Feature 007 T017, ticket #270).

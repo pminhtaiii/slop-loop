@@ -308,7 +308,8 @@ if (!process.argv.includes('--working-copy-child')) {
         assert.notEqual(facts.admittedTree.sourceRevision, facts.admittedTree.admittedRevision);
         assert.deepEqual(restoredState, state);
         assert.deepEqual(restored.second, restored.result);
-        assert.deepEqual(restored.bind, { status: 'unavailable', reasonCode: window === 'effect-before-outcome' ? 'working-copy-recovery-required' : 'workspace-reattachment-required', path: '$' });
+        // W1 reports unresolved effects above; public bind still requires original workspace attachment.
+        assert.deepEqual(restored.bind, { status: 'unavailable', reasonCode: 'workspace-reattachment-required', path: '$' });
         if (window === 'effect-before-outcome') {
           assert.equal(readFileSync(join(facts.repositoryRoot, 'calc.py'), 'utf8'), 'value = 2\n');
           assert.equal(readFileSync(join(h.options.retainedRoot, 'repository', facts.ids.taskId, 'calc.py'), 'utf8'), 'value = 1\n');

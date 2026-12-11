@@ -231,7 +231,7 @@ export async function runPlanRestartPhase(root: string, phase: 'commit' | 'resto
   } finally {
     if (domainToRelease && releaseOnExit) {
       try {
-        await assembly.workspaceManager.releaseWorkspace(domainToRelease.taskId, domainToRelease.workspaceId);
+        await assembly.workspaceManager.disposeWorkspace(domainToRelease.taskId, domainToRelease.workspaceId);
       } catch (cleanupError) {
         if (!failed) throw cleanupError;
         console.error('UC05_RESTART_CLEANUP_FAILED', JSON.stringify(domainToRelease));

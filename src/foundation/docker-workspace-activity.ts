@@ -1,89 +1,412 @@
-/** Operation-local admission and drain; no handles, effects or authority are issued here. */
-import { closeLifecycleOperation, type LifecycleJournal } from './docker-workspace-types.ts';
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import { endWorkspaceOperation, type WorkspaceOperationHandle } from '../persistence/adapters/workspace-operation-authority.ts';
-import { anchorMounts, assertVolumeName, type RunArgumentSpec } from './docker-controller-argv.ts';
-import type { DockerProfile, LifecycleVolumeRole } from './docker-workspace-types.ts';
-export function workspaceVolumeRole(volumeId: string, volumes: Readonly<{ repo: string; scratch: string }>, workspaceId: string): LifecycleVolumeRole {
-  assertVolumeName(volumeId);
-  if (volumeId === volumes.repo) return 'repo';
-  if (volumeId === volumes.scratch) return 'scratch';
-  if (volumeId.startsWith('view-' + workspaceId + '-')) return 'view';
-  throw new Error('FOREIGN_VOLUME: volume is not owned by workspace');
+import type { WorkspacePendingOperation, WorkspaceTerminalFacts } from '../persistence/adapters/workspace-operation-authority.ts';
+import type { WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
+import type { LifecycleScopeState, WorkspaceEffectScope, WorkspaceLease, CreateLifecycleOptions } from './docker-workspace-types.ts';
+/** Metadata-only observation: never installs an effect scope in the observing async context. */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { TaskWorkspace } from '../contracts/foundation/uc03.ts';
+
+export interface WorkspaceActivityObservation {
+  readonly workspace: TaskWorkspace;
+  readonly reader: boolean;
+  readonly writer: boolean;
 }
-export function anchorSpec(profile: DockerProfile, volumes: Readonly<{ repo: string; scratch: string }>): Omit<RunArgumentSpec, 'name'> {
-  const { user, limits } = profile;
-  return { user, memoryBytes: limits.maxMemoryBytes, cpus: limits.maxCpuCores, pids: limits.maxPids, mounts: anchorMounts(volumes.repo, volumes.scratch), tail: ['true'] };
-}
-export interface EffectAdmission {
-  accepting: boolean;
-  effects: Promise<{ error: unknown } | null>[];
-}
-export function admitEffect<T>(state: EffectAdmission, use: () => Promise<T>): Promise<T> {
-  if (!state.accepting) return Promise.reject(new Error('STALE_WORKSPACE_OPERATION: effect admission has closed'));
-  const result = Promise.resolve().then(use);
-  state.effects.push(
-    result.then(
-      () => null,
-      error => ({ error }),
-    ),
-  );
-  return result;
-}
-export async function drainEffects(state: EffectAdmission): Promise<{ error: unknown } | undefined> {
-  state.accepting = false;
-  return (await Promise.all(state.effects)).find(value => value !== null);
-}
-interface Closure {
-  evidence: string;
-  before: string;
-  after: LifecycleJournal;
-}
-export function prepareClosure(journal: LifecycleJournal, bound: string, operationId: string): Closure | null {
-  const after = structuredClone(journal);
-  const evidence = closeLifecycleOperation(after, bound, operationId);
-  return evidence === null ? null : { evidence, before: computeCanonicalSha256(journal), after };
-}
-/** Canonical A terminal commits before destructive journal pruning; failed persistence retains the history. */
-export async function settleOperation<T>(
-  admission: EffectAdmission,
-  operation: WorkspaceOperationHandle,
-  result: { value: T } | { error: unknown },
-  close: () => void,
-  prepare: () => Promise<Closure | null>,
-  prune: (prepared: Closure) => Promise<void>,
-  hold: (reason: string) => void,
-): Promise<T> {
-  const effectError = await drainEffects(admission);
-  if (effectError && !('error' in result)) result = effectError;
-  close();
-  const prepared = await prepare().catch(() => null);
-  const ended = prepared && (await endWorkspaceOperation(operation, { status: 'error' in result ? 'failed' : 'succeeded', evidenceDigest: prepared.evidence }));
-  if (!prepared || !ended || !['committed', 'replayed'].includes(ended.status)) {
-    hold(prepared ? 'end-not-recorded' : 'unresolved-effects');
-    throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending', 'error' in result ? { cause: result.error } : undefined);
-  }
+
+/** Acquisition failures are unknown; errors in the consumer are never retried. */
+export async function observeWorkspaceActivity<T>(source: {
+  readonly status: () => 'open' | 'idle' | 'unavailable';
+  readonly read: () => T;
+  readonly interval: (read: () => T) => Promise<T>;
+}): Promise<T | null> {
   try {
-    await prune(prepared);
-  } catch (error) {
-    hold('terminal-prune-unknown');
-    throw error;
+    const status = source.status();
+    if (status === 'unavailable') return null;
+    return status === 'open' ? source.read() : await source.interval(source.read);
+  } catch {
+    // An unavailable interval must still reach the caller's cancellation callback.
+    return null;
   }
+}
+
+/** Fresh synchronous slots expire on return, including in async descendants created by a hook. */
+export function createActivityObservationContext<T>(): {
+  readonly current: () => T | null;
+  readonly within: <R>(facts: T | null, use: () => R) => R;
+} {
+  const local = new AsyncLocalStorage<{ open: boolean; facts: T | null }>();
+  return {
+    current: () => {
+      const slot = local.getStore();
+      return slot?.open ? slot.facts : null;
+    },
+    within: (facts, use) => {
+      const slot = { open: true, facts };
+      return local.run(slot, () => {
+        try {
+          return use();
+        } finally {
+          slot.open = false;
+        }
+      });
+    },
+  };
+}
+
+/** Serial local acquisition without waiting behind the live operation being observed. */
+export class WorkspaceActivityCustody {
+  #busy = false;
+  readonly #live: () => boolean | null;
+  constructor(live: () => boolean | null) {
+    this.#live = live;
+  }
+  async run<T>(use: () => Promise<T>): Promise<T> {
+    if (this.#busy) throw new Error('WORKSPACE_OPERATION_PENDING');
+    this.#busy = true;
+    try {
+      return await use();
+    } finally {
+      this.#busy = false;
+    }
+  }
+  observe<T>(read: () => T, interval: (read: () => T) => Promise<T>): Promise<T | null> {
+    return observeWorkspaceActivity({
+      status: () => {
+        const live = this.#live();
+        return live === true ? 'open' : live === false || this.#busy ? 'unavailable' : 'idle';
+      },
+      read,
+      interval,
+    });
+  }
+}
+
+/** Manager-owned maps are read synchronously; only detached metadata reaches the consumer. */
+export async function observeManagerActivity<T>(
+  workspaceId: string,
+  maps: { readonly workspaces: ReadonlyMap<string, TaskWorkspace>; readonly readers: ReadonlyMap<string, ReadonlySet<unknown>>; readonly writers: ReadonlyMap<string, unknown> },
+  controller: { observeApprovalActivity<R>(workspaceId: string, read: () => R): Promise<R | null> } | null,
+  use: (facts: WorkspaceActivityObservation | null) => T,
+): Promise<T> {
+  const read = (): WorkspaceActivityObservation | null => {
+    const workspace = maps.workspaces.get(workspaceId);
+    return workspace ? { workspace: structuredClone(workspace), reader: (maps.readers.get(workspaceId)?.size ?? 0) > 0, writer: maps.writers.has(workspaceId) } : null;
+  };
+  let result: { value: T } | { error: unknown } | undefined;
+  const invoke = () => {
+    try {
+      result = { value: use(read()) };
+    } catch (error) {
+      result = { error };
+    }
+    return true;
+  };
+  if (!controller) invoke();
+  else {
+    const observed = await controller.observeApprovalActivity(workspaceId, invoke);
+    if (observed === null && result) throw new Error('WORKSPACE_ACTIVITY_UNAVAILABLE: observation closure failed');
+  }
+  if (!result) return use(null);
   if ('error' in result) throw result.error;
   return result.value;
 }
-export async function verifyAnchor(
-  journal: LifecycleJournal,
-  volumes: Readonly<{ repo: string; scratch: string }>,
-  initial: boolean,
-  inspect: (id: string, name: string, operationId: string) => Promise<boolean>,
-): Promise<void> {
-  if (journal.anchor === null) {
-    const allocated = journal.volumes[volumes.repo]?.state === 'created' || journal.volumes[volumes.scratch]?.state === 'created';
-    if (allocated && !(initial && !Object.values(journal.containers).some(c => c.kind === 'anchor'))) throw new Error('ANCHOR_MISSING: allocated original volumes have no journalled anchor');
-    return;
+
+/** The original lease alone owns release; stale callbacks cannot remove successor metadata. */
+export function createActivityLease(
+  metadata: Omit<WorkspaceLease, 'leaseId' | 'release'>,
+  validate: () => void,
+  retain: () => (() => Promise<void> | void) | undefined,
+  onRelease: (lease: WorkspaceLease) => void,
+): WorkspaceLease {
+  const releaseOperation = retain();
+  let released = false;
+  let releasing: Promise<void> | undefined;
+  const lease: WorkspaceLease = {
+    ...metadata,
+    leaseId: `lease-${metadata.kind[0]}-${metadata.workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    release: () => {
+      if (released) return;
+      if (releasing) return releasing;
+      validate();
+      releasing = Promise.resolve(releaseOperation?.())
+        .then(() => {
+          released = true;
+          onRelease(lease);
+        })
+        .finally(() => {
+          releasing = undefined;
+        });
+      return releasing;
+    },
+  };
+  return lease;
+}
+
+/** Preserve the callback failure while closing with the original operation, never a replacement. */
+export async function finishWorkspaceActivity<T>(use: () => Promise<T>, close: (failed: boolean) => Promise<boolean>): Promise<T> {
+  let result: { value: T } | { error: unknown };
+  try {
+    result = { value: await use() };
+  } catch (error) {
+    result = { error };
   }
-  const entry = journal.containers[journal.anchor];
-  if (entry?.kind !== 'anchor' || entry.state !== 'created' || entry.id === null || !(await inspect(entry.id, journal.anchor, entry.operationId)))
-    throw new Error('ANCHOR_INVALID: the original-volume anchor is missing, replaced or was started');
+  let closed: boolean;
+  try {
+    closed = await close('error' in result);
+  } catch (error) {
+    if ('error' in result) throw result.error;
+    throw error;
+  }
+  if ('error' in result) throw result.error;
+  if (!closed) throw new Error('WORKSPACE_EFFECT_UNRESOLVED: the workspace operation remains pending');
+  if ('error' in result) throw result.error;
+  return result.value;
+}
+
+/** Only the original, open scope in its own lifecycle generation can lend metadata. */
+export function liveActivityScope(
+  authentic: boolean,
+  held: string | null,
+  active: WorkspaceEffectScope | null,
+  state: LifecycleScopeState | undefined,
+  owner: LifecycleScopeState['lifecycle'],
+  generation: number,
+): boolean | null {
+  if (!authentic || held) return false;
+  if (!active) return null;
+  return !!state?.open && state.lifecycle === owner && state.operation.generation === generation && owner.transportScopeOpen(active);
+}
+
+/** Only lease release can wake waiters, and a retained writer keeps them asleep. */
+export function wakeWorkspaceLeaseWaiters(workspaceId: string, writers: ReadonlyMap<string, unknown>, waitersByWorkspace: Map<string, (() => void)[]>): void {
+  if (writers.has(workspaceId)) return;
+  const waiters = waitersByWorkspace.get(workspaceId);
+  if (!waiters) return;
+  waitersByWorkspace.delete(workspaceId);
+  for (const wake of waiters) wake();
+}
+
+export function assertWorkspaceActivity(authentic: boolean, held: string | null, active: WorkspaceEffectScope | null): void {
+  if (!authentic) throw new Error('UNAUTHENTIC_LIFECYCLE');
+  if (held) throw new Error(`WORKSPACE_LIFECYCLE_HELD: ${held}`);
+  if (active) throw new Error('WORKSPACE_OPERATION_PENDING: one workspace operation at a time');
+}
+
+/** Original retention only: no ordinary scope is reopened during outcome reconciliation. */
+export function retainOriginalActivityLease(
+  state: LifecycleScopeState,
+  validate: () => void,
+  read: () => Promise<{ status: string; view?: { generation: number; pending: { operationId: string } | null } }>,
+  close: () => Promise<void> | undefined,
+): () => Promise<void> {
+  state.retained++;
+  let counted = true;
+  let released = false;
+  let releasing: Promise<void> | undefined;
+  return () => {
+    if (released) return Promise.resolve();
+    if (releasing) return releasing;
+    releasing = (async () => {
+      validate();
+      if (counted) {
+        const observed = await read();
+        if (observed.status !== 'observed' || observed.view?.pending?.operationId !== state.operation.operationId || observed.view.generation !== state.operation.generation)
+          throw new Error('STALE_WORKSPACE_LEASE');
+        counted = false;
+        state.retained--;
+      }
+      if (!state.open && state.retained === 0) await close();
+      released = true;
+    })().finally(() => {
+      releasing = undefined;
+    });
+    return releasing;
+  };
+}
+
+/** Tracks admitted work until callback completion closes admission. */
+export class WorkspaceEffectAdmission {
+  #open = true;
+  readonly #effects: Promise<void>[] = [];
+  #failure: { error: unknown } | undefined;
+  run<T>(use: () => Promise<T>): Promise<T> {
+    if (!this.#open) return Promise.reject(new Error('STALE_WORKSPACE_OPERATION'));
+    const effect = Promise.resolve().then(use);
+    this.#effects.push(
+      effect.then(
+        () => undefined,
+        error => {
+          this.#failure ??= { error };
+        },
+      ),
+    );
+    return effect;
+  }
+  async close(): Promise<void> {
+    this.#open = false;
+    await Promise.all(this.#effects);
+    if (this.#failure) throw this.#failure.error;
+  }
+}
+
+/** Close admission before awaiting detached effects, preserving the callback's original failure. */
+export async function finishAdmittedWorkspaceActivity<T>(admission: WorkspaceEffectAdmission, use: () => Promise<T>, close: (failed: boolean) => Promise<boolean>): Promise<T> {
+  let effectFailed = false;
+  return finishWorkspaceActivity(
+    async () => {
+      let outcome: { value: T } | { error: unknown };
+      try {
+        outcome = { value: await use() };
+      } catch (error) {
+        outcome = { error };
+      }
+      try {
+        await admission.close();
+      } catch {
+        effectFailed = true; /* The caller owns its effect result; A still records failure. */
+      }
+      if ('error' in outcome) throw outcome.error;
+      return outcome.value;
+    },
+    failed => close(failed || effectFailed),
+  );
+}
+
+/** Terminal A settlement and exact original lease retries share the same closure. */
+export async function closeWorkspaceActivity(
+  state: LifecycleScopeState,
+  control: {
+    deactivate(): void;
+    held(): boolean;
+    hold(reason: string | null): void;
+    close(): Promise<string | null>;
+    end(evidence: string): Promise<{ status: string }>;
+    prune(): Promise<void>;
+    retain(close: () => Promise<void>): void;
+    release(): void;
+  },
+): Promise<boolean> {
+  const prune = async () => {
+    try {
+      await control.prune();
+    } catch (error) {
+      control.hold('lifecycle-prune-unknown');
+      throw error;
+    }
+  };
+  state.open = false;
+  control.deactivate();
+  if (!control.held() && state.retained > 0) {
+    control.hold('retained-lease');
+    control.retain(async () => {
+      const evidence = await control.close();
+      const ended = evidence && (await control.end(evidence).catch(() => ({ status: 'uncertain' })));
+      if (!ended || !['committed', 'replayed'].includes(ended.status)) {
+        control.hold('original-operation-closure-unknown');
+        throw new Error('WORKSPACE_EFFECT_UNRESOLVED: original-operation-closure-unknown');
+      }
+      await prune();
+      control.hold(null);
+      control.release();
+    });
+    return false;
+  }
+  const evidence = control.held() ? null : await control.close().catch(() => null);
+  const ended = evidence && (await control.end(evidence).catch(() => ({ status: 'uncertain' })));
+  if (!ended || !['committed', 'replayed'].includes(ended.status)) {
+    control.hold(evidence ? 'end-not-recorded' : 'unresolved-effects');
+    return false;
+  }
+  await prune();
+  return true;
+}
+
+/** Reject a stale writer lease at the patch invocation boundary. */
+export function assertCurrentPatchFence(lease: WorkspaceLease, workspaceId: string, currentGeneration: number, receiverGeneration: number): void {
+  if (
+    lease.kind !== 'write' ||
+    lease.workspaceId !== workspaceId ||
+    !Number.isSafeInteger(currentGeneration) ||
+    currentGeneration <= 0 ||
+    lease.fencingGeneration !== currentGeneration ||
+    receiverGeneration !== currentGeneration
+  ) {
+    throw new Error('FENCED_EXECUTOR: Patch receiver is stale at the invocation boundary');
+  }
+}
+
+/** Durable acknowledgement only: no scope, recipient, transport, activation or snapshot is issued.
+ * Exact terminal identity and retained evidence must match before A acknowledgement and B pruning.
+ */
+export async function replayDockerLifecycleTerminal(
+  options: Pick<CreateLifecycleOptions, 'store' | 'binding' | 'host'> & {
+    readonly operation: Pick<WorkspacePendingOperation, 'operationId' | 'kind' | 'generation'>;
+  },
+): Promise<
+  | Readonly<{
+      status: 'replayed';
+      pruned: boolean;
+      operation: WorkspacePendingOperation;
+      terminal: WorkspaceTerminalFacts;
+    }>
+  | WorkspaceLifecycleRefusal
+> {
+  const { pinnedHostOf } = await import('./docker-workspace-host.ts');
+  const { realpath } = await import('node:fs/promises');
+  const { computeCanonicalSha256: hash } = await import('../contracts/foundation/uc03.ts');
+  const { StatePortStore } = await import('../persistence/adapters/state-port-v02-storage.ts');
+  const { replayWorkspaceOperationTerminal, readWorkspaceOperationTerminal, readWorkspaceAuthority } = await import('../persistence/adapters/workspace-operation-authority.ts');
+  const { LIFECYCLE_PROTOCOL, openLifecycleJournal, prepareLifecycleClosure, commitLifecycleClosure } = await import('./docker-lifecycle-records.ts');
+  const refused = (reason: string) => ({ status: 'refused' as const, reason });
+  const host = pinnedHostOf(options?.host);
+  if (!host) return refused('unauthentic-host');
+  const { store } = options;
+  const binding = structuredClone(options.binding);
+  const expected = structuredClone(options.operation);
+  const selected = await realpath(store.baseDir);
+  if ((host.store !== null && host.store !== selected) || binding.daemon.endpoint !== host.endpoint || binding.daemon.identity !== host.daemonIdentity) return refused('foreign-binding');
+  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
+  const bound = hash({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
+  const storage = new StatePortStore(store, binding.taskId);
+  const read = async () => {
+    const raw = await storage.readText(storage.statePath(binding.taskId, 'docker-lifecycle.json'));
+    return raw === null ? null : openLifecycleJournal(raw, bound, tier);
+  };
+  const journal = await read();
+  if (!journal) return refused('lifecycle-journal-unavailable');
+  const prepared = prepareLifecycleClosure(journal, bound, expected.operationId);
+  if (!prepared) return refused('lifecycle-effects-unresolved');
+  const replay = await readWorkspaceOperationTerminal(store, binding, expected.operationId);
+  if (replay.status !== 'observed') return refused(`terminal-${replay.reason}`);
+  const { operation, terminal } = replay;
+  if (
+    operation.operationId !== expected.operationId ||
+    operation.kind !== expected.kind ||
+    operation.generation !== expected.generation ||
+    hash([...operation.resources].sort()) !== hash(Object.values(binding.resources).sort())
+  )
+    return refused('terminal-operation-mismatch');
+  // Original volumes and the lifetime anchor retain provenance after operation history is pruned.
+  const retained =
+    Object.values(journal.containers).some(c => c.operationId === operation.operationId && c.kind !== 'anchor') ||
+    Object.values(journal.volumes).some(v => v.operationId === operation.operationId && v.state === 'removed');
+  const current = await readWorkspaceAuthority(store, binding);
+  if (current.status !== 'observed') return refused(`terminal-authority-${current.reason}`);
+  // A pending metadata terminal still binds B's closure even when it created no B entries.
+  if ((retained || current.view.pending?.operationId === operation.operationId) && terminal.evidenceDigest !== prepared.evidenceDigest) return refused('terminal-evidence-mismatch');
+  const acknowledged = await replayWorkspaceOperationTerminal(store, binding, expected.operationId);
+  if (acknowledged.status !== 'replayed') return refused(`terminal-${acknowledged.reason}`);
+  if (retained) {
+    await commitLifecycleClosure(
+      storage,
+      binding.taskId,
+      async () => {
+        const current = await read();
+        if (!current) throw new Error('LIFECYCLE_JOURNAL_UNAVAILABLE');
+        return current;
+      },
+      prepared,
+      bound,
+      tier,
+    );
+  }
+  return { status: 'replayed', pruned: retained, operation, terminal };
 }

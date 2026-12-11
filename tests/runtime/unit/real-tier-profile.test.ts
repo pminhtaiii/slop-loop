@@ -403,7 +403,11 @@ test('T032B host-config: a pinned workspaceLifecycle section is validated, diges
   assert.deepEqual(pinned.workspaceLifecycle, lifecycleConfig({ tls }));
   assert.notEqual(pinned.profileDigest, legacy.profileDigest);
   const { profileDigest, ...fields } = pinned;
-  assert.equal(profileDigest, sha256Text(JSON.stringify(fields)));
+  assert.equal(profileDigest, sha256Text(JSON.stringify({ ...fields, workspaceLifecycle: pinned.workspaceLifecycle })));
+  const serialized = JSON.stringify(pinned);
+  for (const privateValue of [pinned.workspaceLifecycle?.endpoint, ...Object.values(tls)]) {
+    assert.ok(privateValue && !serialized.includes(privateValue));
+  }
 });
 
 test('T032B host-config: invalid, drifted or boolean-asserted workspaceLifecycle sections refuse', () => {

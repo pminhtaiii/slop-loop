@@ -1,11 +1,15 @@
+import { challengePreservation } from './uc03-retention-challenges.ts';
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
+import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { prepareConflictFixture } from './uc03-security-real-conflict-fixtures.ts';
 import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
-import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
+import { type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
@@ -23,7 +27,16 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
   const baseEnv = profile.envOf();
   const base = JSON.parse(readFileSync(baseEnv.UC03_REAL_TIER_PROFILE ?? '', 'utf8')) as { limits: Record<string, number> };
   const env = compatible ? profile.envOf({ limits: { ...base.limits, commandTimeoutMs: 10000, outputBytes: 16384 } }) : baseEnv;
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        commands++;
+        const fails = args.at(-1)?.endsWith('test_positive');
+        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   let fetches = 0;
   let commands = 0;
   let spawns = 0;
@@ -36,15 +49,11 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
     env,
     revision: 'a'.repeat(40),
     stateRoot: join(profile.OUTSIDE, 'initial-state'),
-    spawn: async (command, args, options) => {
+    ...controlledDockerDependencies(async (command, args, options) => {
       spawns++;
-      if (args[0] === 'run' && args.includes('pytest')) {
-        commands++;
-        const fails = args.at(-1)?.endsWith('test_positive');
-        return { exitCode: fails ? 1 : 0, stdout: fails ? 'FAILED tests/test_normalize.py::test_positive - assert 1 == 2' : '1 passed', stderr: '', timedOut: false };
-      }
+
       return docker.spawn(command, args, options);
-    },
+    }),
     fetch: async () => {
       const proposal = proposals[fetches++];
       assert.ok(proposal, 'unexpected controlled provider call');
@@ -62,7 +71,7 @@ function setup(t: test.TestContext, questionText = question, compatible = true) 
       );
     },
   };
-  const initial = resolveRealTierAssembly(dependencies);
+  const initial = resolveControlledRealTierAssembly(dependencies);
   assert.equal(initial.status, 'assembly-ready');
   if (initial.status !== 'assembly-ready') throw new Error('controlled assembly unavailable');
   const options: CaseStageOptions = {
@@ -151,15 +160,17 @@ async function observeNormalGraph(t: test.TestContext) {
   assert.equal(facts.runUsage?.calls, 3);
   assert.deepEqual(facts.gaps, []);
   assert.deepEqual(witness.gaps, []);
-  assert.equal(facts.cleanup, 'released');
-  assert.equal(witness.workingCopyCleanup, 'removed');
+  assert.equal(facts.cleanup, 'retained');
+  assert.equal(witness.workingCopyCleanup, 'retained');
   assert.equal(readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8'), source);
   const runRoot = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
   const run = join(runRoot, readdirSync(runRoot)[0] ?? '');
   const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8'));
   assert.equal(fixture.task.limits.maxMemoryBytes, 1073741824);
   assert.equal(fixture.task.requiredChecks[0].timeoutMs, 10000);
-  assert.equal(existsSync(join(run, 'copies')), false);
+  assert.equal(existsSync(join(run, 'copies')), true);
+  assert.ok(facts.preservation);
+  challengePreservation(facts.preservation);
   assert.ok(existsSync(join(run, 'fixtures', 'repository', 'tests', 'test_normalize.py')));
   const publicText = JSON.stringify(witness);
   for (const secret of [h.profile.KEY, h.profile.HREF, h.profile.DIGEST_KEY]) assert.equal(publicText.includes(secret), false);
@@ -170,47 +181,6 @@ async function observeNormalGraph(t: test.TestContext) {
 test('current collector keeps normal facts, refusals and cleanup observations raw', { concurrency: 4 }, async t => {
   await Promise.all([
     t.test('normal host coder binds finite profile and owner clarification', observeNormalGraph),
-    t.test('unrelated output and cleanup failures retain completed facts without a verdict', async t => {
-      const h = setup(t, 'Which color should the user interface use?');
-      const fetch = h.dependencies.fetch;
-      const spawn = h.dependencies.spawn;
-      assert.ok(fetch && spawn);
-      let displaced: string | undefined;
-      const witness = await collectCurrentConflict(
-        {
-          ...h.dependencies,
-          fetch: async (...args) => {
-            const response = await fetch(...args);
-            if (h.counts().fetches === 3) {
-              const parent = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
-              const run = join(parent, readdirSync(parent)[0] ?? '');
-              displaced = join(run, 'copies');
-              renameSync(displaced, join(run, 'retained-copies'));
-              writeFileSync(displaced, 'foreign replacement');
-            }
-            return response;
-          },
-          spawn: async (command, args, options) => {
-            if (h.counts().fetches === 3 && args[0] === 'volume' && args[1] === 'rm') throw new Error('controlled release failure');
-            return spawn(command, args, options);
-          },
-        },
-        h.initial,
-        h.options,
-        'controlled',
-      );
-      assert.ok(witness.facts);
-      assert.equal(witness.facts.outcome, 'needs-info');
-      assert.equal(witness.facts.owner?.clarification?.questions[0]?.text, 'Which color should the user interface use?');
-      assert.ok(witness.facts.owner?.journal);
-      assert.equal(witness.partialOwner, null, 'the journal must occur only once');
-      assert.equal(witness.facts.turns.length, 3);
-      assert.equal(witness.facts.cleanup, 'failed');
-      assert.ok(witness.facts.gaps.includes('workspace-cleanup-failed'));
-      assert.equal(witness.workingCopyCleanup, 'failed');
-      assert.ok(displaced && existsSync(displaced), 'unexpected replacement must survive cleanup');
-      assert.equal('pass' in witness.facts, false);
-    }),
     t.test('missing or invalid profile and transport prerequisites refuse before IO', async t => {
       const h = setup(t);
       for (const limits of [undefined, {}, { commandTimeoutMs: 0 }, { commandTimeoutMs: null }]) {
@@ -236,10 +206,11 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       const witness = await collectCurrentConflict(
         {
           ...h.dependencies,
-          spawn: async (command, args, options) => {
-            if (args[0] === 'volume' && args[1] === 'create') throw new Error('controlled creation failure');
+          ...controlledDockerDependencies(async (command, args, options) => {
+            const operation = args.slice(args.findIndex(arg => !arg.startsWith('--')));
+            if (operation[0] === 'volume' && operation[1] === 'create') throw new Error('controlled creation failure');
             return spawn(command, args, options);
-          },
+          }),
         },
         h.initial,
         h.options,
@@ -251,15 +222,15 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.partialOwner?.identity.taskId, witness.fixtureTask.taskId);
       assert.ok(witness.partialOwner?.state);
       assert.ok(witness.partialOwner?.journal);
-      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.equal(witness.workingCopyCleanup, 'retained');
       assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
     }),
-    t.test('binding refusal retains typed reason and removes only admitted-copy parent', async t => {
+    t.test('binding refusal retains typed reason and allocated fixture evidence', async t => {
       const h = setup(t);
       const witness = await collectCurrentConflict(h.dependencies, h.initial, { ...h.options, pins: { ...h.options.pins, revisions: {} } }, 'controlled');
       assert.equal(witness.refusal?.reasonCode, 'host-stale-revision');
       assert.equal(witness.facts, null);
-      assert.equal(witness.workingCopyCleanup, 'removed');
+      assert.equal(witness.workingCopyCleanup, 'retained');
       assert.equal(h.spawns(), 0);
       assert.equal(h.counts().fetches, 0);
     }),
@@ -270,8 +241,53 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(witness.facts?.outcome, 'INCOMPLETE');
       assert.match(witness.facts?.reasons.join(' ') ?? '', /Missing admission context/u);
       assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
-      assert.equal(witness.facts?.cleanup, 'released');
+      assert.equal(witness.facts?.cleanup, 'retained');
       assert.ok(witness.facts?.owner?.journal);
     }),
   ]);
+  // Its prototype-wide disposal mock would also fail concurrent siblings that share the fixture task id.
+  await t.test('unrelated output and cleanup failures retain completed facts without a verdict', async t => {
+    const h = setup(t, 'Which color should the user interface use?');
+    const fetch = h.dependencies.fetch;
+    const spawn = h.dependencies.spawn;
+    assert.ok(fetch && spawn);
+    let displaced: string | undefined;
+    let failedTaskId: string | undefined;
+    const dispose = DockerWorkspaceManager.prototype.disposeWorkspace;
+    t.mock.method(DockerWorkspaceManager.prototype, 'disposeWorkspace', async function (this: DockerWorkspaceManager, taskId: string, workspaceId: string) {
+      if (taskId === failedTaskId) throw new Error('controlled disposition failure');
+      return dispose.call(this, taskId, workspaceId);
+    });
+    const witness = await collectCurrentConflict(
+      {
+        ...h.dependencies,
+        fetch: async (...args) => {
+          const response = await fetch(...args);
+          if (h.counts().fetches === 3) {
+            const parent = join(h.initial.profile.stateRoot, h.options.campaignId ?? '');
+            const run = join(parent, readdirSync(parent)[0] ?? '');
+            displaced = join(run, 'copies');
+            const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8')) as { task: { taskId: string } };
+            failedTaskId = fixture.task.taskId;
+          }
+          return response;
+        },
+        ...controlledDockerDependencies(spawn),
+      },
+      h.initial,
+      h.options,
+      'controlled',
+    );
+    assert.ok(witness.facts);
+    assert.equal(witness.facts.outcome, 'needs-info');
+    assert.equal(witness.facts.owner?.clarification?.questions[0]?.text, 'Which color should the user interface use?');
+    assert.ok(witness.facts.owner?.journal);
+    assert.equal(witness.partialOwner, null, 'the journal must occur only once');
+    assert.equal(witness.facts.turns.length, 3);
+    assert.equal(witness.facts.cleanup, 'failed');
+    assert.ok(witness.facts.gaps.includes('workspace-cleanup-failed'));
+    assert.equal(witness.workingCopyCleanup, 'retained');
+    assert.ok(displaced && existsSync(displaced), 'the failed disposition must preserve the prepared copy');
+    assert.equal('pass' in witness.facts, false);
+  });
 });

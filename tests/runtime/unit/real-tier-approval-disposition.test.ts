@@ -320,3 +320,66 @@ test('R2-CLI-DISPOSAL: one-shot --host CLI disposes retained driver copies on ex
     rmSync(durableDir, { recursive: true, force: true });
   }
 });
+
+// G3: authored for frozen CI; this suite's existing composition imports mutable G2 locally.
+import { createApprovalService } from '../../../src/approvals/service.ts';
+import { realTierApprovalProfile } from '../../../src/runtime/real-tier-owners.ts';
+import { createMockApprovalStore } from '../support/uc05/mock-store.ts';
+
+test('G3 end persists canonical stop before unavailable cancellation and does not require outstanding observation', async () => {
+  const profile = realTierApprovalProfile('g3-controlled');
+  const store = createMockApprovalStore({
+    profile,
+    initialControls: [
+      {
+        schemaVersion: 'uc05-approval/0.1-draft',
+        taskId: 'g3-task',
+        repositoryId: 'g3-repo',
+        workspaceId: 'g3-workspace',
+        version: 1,
+        epoch: 1,
+        mode: 'rejected',
+        pendingDecisionId: null,
+        continuationRef: null,
+        reasonCode: 'rejected',
+        outstandingClaimRefs: [],
+      },
+    ],
+  });
+  let cancellations = 0;
+  let intervals = 0;
+  const service = createApprovalService({
+    taskId: 'g3-task',
+    profile,
+    store,
+    context: {
+      loadForAction: async () => null,
+      loadForDecision: async () => null,
+      loadForTask: async () => ({ taskId: 'g3-task', repositoryId: 'g3-repo', workspaceId: 'g3-workspace', runId: 'g3-run', safeScopeRef: 'g3-scope', policyIdentity: profile.policyIdentity }),
+    },
+    operator: { identity: { actorId: 'g3-operator', channelRef: 'g3-host', provenance: 'real' } },
+    now: () => '2026-12-09T12:00:00Z',
+    activityInterval: async use => {
+      intervals++;
+      return use();
+    },
+    activity: {
+      provenance: 'mock',
+      admitAttempt: () => ({ outcome: 'unavailable', value: null }),
+      inspectOutstanding: () => {
+        throw new Error('observation unavailable');
+      },
+      fenceTask: () => ({ outcome: 'paused' }),
+      requestCancellation: () => {
+        cancellations++;
+        assert.equal(store.loadTaskControl('g3-task').value?.mode, 'ended');
+        assert.equal(store.readHistory('g3-task').value?.directions?.at(-1)?.direction, 'end');
+        return { outcome: 'unavailable' };
+      },
+    },
+  });
+  await assert.rejects(service.control({ taskId: 'g3-task', taskVersion: 1, direction: 'end', responseKey: 'g3-end' }));
+  assert.equal(store.loadTaskControl('g3-task').value?.mode, 'ended');
+  assert.ok(cancellations > 0);
+  assert.equal(intervals, 1);
+});

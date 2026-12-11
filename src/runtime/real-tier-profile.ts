@@ -18,7 +18,7 @@ import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isModelId } from '../contracts/approvals/v01/validation.ts';
-import { validateWorkspaceLifecycleHostConfig, type WorkspaceLifecycleHostConfig } from '../foundation/docker-spawn.ts';
+import { validateWorkspaceLifecycleHostConfig, type WorkspaceLifecycleHostConfig } from '../foundation/docker-workspace-host.ts';
 import { sha256Text, type Validation } from '../uc01/contracts.ts';
 import { collect, deny, IMAGE_DIGEST, keysOf, limitsOf, positiveInteger, pricingOf, text } from './evaluation-profile-primitives.ts';
 import type { EvaluationLimits, EvaluationPricing } from './evaluation-profile-types.ts';
@@ -264,6 +264,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
   };
   const profile = Object.defineProperty({ profileDigest: sha256Text(JSON.stringify(fields)), ...fields }, 'credential', { value: env.ANTHROPIC_API_KEY ?? '', enumerable: false });
   const keyed = Object.defineProperty(profile, 'endpointDigestKey', { value: digestKey ?? '', enumerable: false });
+  if (lifecycle !== undefined) Object.defineProperty(keyed, 'workspaceLifecycle', { value: lifecycle, enumerable: false });
   // The private endpoints are host-bearing like `href`: non-enumerable, so they stay out of JSON and the digest.
   const privacy = Object.freeze({ additionalPrivateEndpoints: privateEndpointsOf(record.privacy) });
   return Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;

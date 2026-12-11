@@ -4,6 +4,7 @@
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { createRealTierGraderCapability } from '../../../src/runtime/real-tier-grader.ts';
 import { stdioOperator } from './uc03-success-real-operator.ts';
 import { SAFE_ID } from './uc03-success-real-record.ts';
@@ -66,6 +67,7 @@ export async function runOperatorEntry(args: readonly string[]): Promise<number>
   const result = await runCampaign({
     ...parsed,
     env: process.env,
+    ...(await operatorProvisioningFor(process.env)),
     repositoryRoot: root,
     operators: stdioOperator(),
     graderCapability: createRealTierGraderCapability(),

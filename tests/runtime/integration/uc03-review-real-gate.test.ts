@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 /** The real campaign composition with transport/Docker doubles; no provider or network is used. */
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ test('production campaign records C14, derived C16 and reviewer C10 through expl
       repositoryRoot: f.REPO,
       candidateSha: 'a'.repeat(40),
       evidenceDir: join(root, 'evidence'),
-      spawn: createVolumeSpawn().spawn,
+      ...controlledDockerDependencies(createVolumeSpawn().spawn),
       preflight: async () => ({ ok: true, dockerServerVersion: '27.0.1', imageId: computeCanonicalSha256('image') }),
       operators: {
         write: () => undefined,

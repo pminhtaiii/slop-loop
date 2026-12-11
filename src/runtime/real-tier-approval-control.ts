@@ -1,5 +1,6 @@
+import { createActivityObservationContext, type WorkspaceActivityObservation } from '../foundation/docker-workspace-activity.ts';
 /** Quiescent real-owner approval control by default; supports opt-in in-flight cancellation tracking without releasing uncertain claims. */
-import { ApprovalServiceError } from '../approvals/service.ts';
+import { ApprovalServiceError } from '../approvals/service-data.ts';
 import type { ApprovalActivity } from '../approvals/control.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import { validateApprovalRequestRecord, validateDeveloperDirection, validateHumanResolution, type PolicyIdentity, type TrustedOperatorIdentity } from '../contracts/approvals/contracts.ts';
@@ -9,7 +10,8 @@ import type { DurableApprovalStore } from '../persistence/adapters/approval-stor
 import type { TaskState } from '../contracts/foundation/uc03.ts';
 import type { TrustedReplanDirection } from '../uc03/repair-types.ts';
 
-export type ApprovalWorkspaceActivity = Pick<DockerWorkspaceManager, 'getWorkspace' | 'hasActiveReaderLease' | 'hasActiveWriterLease'>;
+export type ApprovalWorkspaceActivity = Pick<DockerWorkspaceManager, 'getWorkspace' | 'hasActiveReaderLease' | 'hasActiveWriterLease'> &
+  Partial<Pick<DockerWorkspaceManager, 'observeApprovalActivity'>>;
 
 const ACTIVITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,126}$/u;
 
@@ -46,7 +48,13 @@ interface JournalActivitySlice {
 export interface RealTierInFlightTracker {
   registerCancellable(spec: InFlightOperationSpec): () => void;
   listOutstanding(taskId: string): readonly InFlightOperationSpec[];
-  requestCancellation(taskId: string, journal: JournalActivitySlice, hasActiveLease: boolean): { readonly outcome: 'ok' | 'unavailable'; readonly value: readonly InFlightCancellationRecord[] };
+  /** Reports this invocation's observed work; retained cancellation history is available through recordsFor. */
+  requestCancellation(
+    taskId: string,
+    journal: JournalActivitySlice | null,
+    hasActiveLease: boolean | null,
+  ): { readonly outcome: 'ok' | 'unavailable'; readonly value: readonly InFlightCancellationRecord[] };
+  /** Latest observations first, followed by earlier confirmed local cancellations not superseded by them. */
   recordsFor(taskId: string): readonly InFlightCancellationRecord[];
 }
 
@@ -77,10 +85,20 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       return [...outstanding.values()].filter(item => item.taskId === taskId);
     },
     requestCancellation(taskId, journal, hasActiveLease) {
-      if (!ACTIVITY_ID_RE.test(taskId) || !Number.isSafeInteger(journal.epoch) || journal.epoch <= 0) {
-        return { outcome: 'unavailable', value: [] };
-      }
+      if (!ACTIVITY_ID_RE.test(taskId)) return { outcome: 'unavailable', value: [] };
       const activeEntries = [...outstanding.entries()].filter(([, item]) => item.taskId === taskId);
+      const cancelled = new Map<string, InFlightCancelOutcome>();
+      let cancellationFailed = false;
+      for (const [key, item] of activeEntries) {
+        try {
+          cancelled.set(key, item.cancel());
+        } catch {
+          // One failed abort cannot prevent requests to the remaining known operations.
+          cancellationFailed = true;
+          cancelled.set(key, 'uncertain');
+        }
+      }
+      if (!journal || !Number.isSafeInteger(journal.epoch) || journal.epoch <= 0) return { outcome: 'unavailable', value: [] };
       const coveredClaims = new Set(activeEntries.map(([, item]) => item.claimId));
       const coveredAttempts = new Set(activeEntries.map(([, item]) => item.attemptId));
       const uncertainClaimIds = new Set(journal.claims.filter(c => c.status === 'uncertain').map(c => c.claimId));
@@ -88,15 +106,17 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       const activeAttempts = journal.attempts.filter(a => a.status !== 'settled' && a.status !== 'closed' && a.status !== 'uncertain');
       const leaseHeldByUncertainClaim = activeEntries.length === 0 && journal.activeClaimId !== null && uncertainClaimIds.has(journal.activeClaimId);
 
-      if (
+      const incomplete =
+        cancellationFailed ||
+        hasActiveLease === null ||
         (hasActiveLease && !leaseHeldByUncertainClaim && !activeEntries.some(([, item]) => item.releasesWorkspaceLease === true)) ||
         activeClaims.some(c => !coveredClaims.has(c.claimId)) ||
         activeAttempts.some(a => !coveredAttempts.has(a.attemptId)) ||
-        (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId))
-      ) {
-        return { outcome: 'unavailable', value: [] };
-      }
+        (journal.activeClaimId !== null && !uncertainClaimIds.has(journal.activeClaimId) && !coveredClaims.has(journal.activeClaimId));
 
+      const priorCancellations = new Map<string, InFlightCancellationRecord>(
+        (recordsByTask.get(taskId) ?? []).filter(record => record.state === 'cancelled').map(record => [record.attemptId ?? record.operationId ?? record.claimId, record]),
+      );
       const byAttempt = new Map<string, InFlightCancellationRecord>();
       const pushRecord = (record: InFlightCancellationRecord): boolean => {
         const operationId = record.attemptId ?? record.operationId;
@@ -116,15 +136,19 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       for (const claim of journal.claims) {
         if (claim.status === 'uncertain') {
           const attemptId = claim.attemptId ?? claim.claimId;
-          if (!byAttempt.has(attemptId) && !pushRecord({ attemptId, claimId: claim.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })) {
+          if (
+            !byAttempt.has(attemptId) &&
+            !priorCancellations.has(attemptId) &&
+            !pushRecord({ attemptId, claimId: claim.claimId, taskId, epoch: journal.epoch, cancellationRequested: true, state: 'uncertain' })
+          ) {
             return { outcome: 'unavailable', value: [] };
           }
         }
       }
 
       for (const [key, item] of activeEntries) {
-        const state = item.cancel();
-        outstanding.delete(key);
+        const state = cancelled.get(key) ?? 'uncertain';
+        if (state !== 'uncertain' && outstanding.get(key) === item) outstanding.delete(key);
         if (
           !pushRecord({
             attemptId: item.attemptId ?? null,
@@ -141,9 +165,12 @@ export function createRealTierInFlightTracker(): RealTierInFlightTracker {
       }
 
       const records = Object.freeze([...byAttempt.values()]);
-      if (records.length > 128) return { outcome: 'unavailable', value: [] };
-      recordsByTask.set(taskId, records);
-      return { outcome: 'ok', value: records };
+      // Coverage-only retries retain confirmed local facts without reporting an old abort as new work.
+      for (const [id, record] of priorCancellations) if (!byAttempt.has(id)) byAttempt.set(id, record);
+      const retained = Object.freeze([...byAttempt.values()]);
+      if (retained.length > 128) return { outcome: 'unavailable', value: [] };
+      recordsByTask.set(taskId, retained);
+      return { outcome: incomplete ? 'unavailable' : 'ok', value: records };
     },
     recordsFor(taskId) {
       return recordsByTask.get(taskId) ?? [];
@@ -158,36 +185,44 @@ export function createQuiescentApprovalActivity(
   state: Pick<DurableStatePortV02, 'getJournalSnapshot'>,
   workspace: ApprovalWorkspaceActivity,
   tracker?: RealTierInFlightTracker,
-): ApprovalActivity {
-  const snapshot = () => {
+): ApprovalActivity & { within<T>(use: () => T): Promise<T> } {
+  const observation = createActivityObservationContext<WorkspaceActivityObservation>();
+  const facts = () => {
+    if (workspace.observeApprovalActivity) return observation.current();
     const bound = workspace.getWorkspace(workspaceId);
-    const current = journalSnapshotV02(state.getJournalSnapshot(taskId));
-    if (!bound || bound.taskId !== taskId || bound.workspaceId !== workspaceId || !current) throw new ApprovalServiceError('unavailable');
-    return current;
+    return bound ? { workspace: bound, reader: workspace.hasActiveReaderLease(workspaceId), writer: workspace.hasActiveWriterLease(workspaceId) } : null;
+  };
+  const journal = () => journalSnapshotV02(state.getJournalSnapshot(taskId));
+  const snapshot = () => {
+    const observed = facts();
+    const current = journal();
+    if (!observed || observed.workspace.taskId !== taskId || observed.workspace.workspaceId !== workspaceId || !current) throw new ApprovalServiceError('unavailable');
+    return { current, observed };
   };
   const inspectOutstanding = (task: string): readonly unknown[] => {
     if (task !== taskId) throw new ApprovalServiceError('unavailable');
-    const current = snapshot();
+    const { current, observed } = snapshot();
     const claims = current.claims.filter(claim => claim.status !== 'settled' && claim.status !== 'closed');
     const attempts = current.attempts.filter(attempt => attempt.status !== 'settled' && attempt.status !== 'closed');
     const tracked = tracker?.listOutstanding(task) ?? [];
     const outstanding: unknown[] = [...claims, ...attempts, ...tracked.map(item => ({ claimId: item.claimId, attemptId: item.attemptId ?? null }))];
     if (current.activeClaimId !== null) outstanding.push({ activeClaimId: current.activeClaimId });
-    if (workspace.hasActiveReaderLease(workspaceId)) outstanding.push({ kind: 'workspace-reader' });
-    if (workspace.hasActiveWriterLease(workspaceId)) outstanding.push({ kind: 'workspace-writer' });
+    if (observed.reader) outstanding.push({ kind: 'workspace-reader' });
+    if (observed.writer) outstanding.push({ kind: 'workspace-writer' });
     if (outstanding.length > 128) throw new ApprovalServiceError('unavailable');
     return outstanding;
   };
   return {
     provenance: 'real',
+    within: use => (workspace.observeApprovalActivity ? workspace.observeApprovalActivity(workspaceId, value => observation.within(value, use)) : Promise.resolve(use())),
     // The v0.2 executor owns dispatch claims; the legacy synchronous hook is unsupported here.
     admitAttempt: () => ({ outcome: 'unavailable', value: null }),
     inspectOutstanding,
     fenceTask: input => {
-      const current = snapshot();
+      const current = journal();
       // Preserve the existing activity receipt vocabulary; the observed fence is the durable owner fence.
       return {
-        outcome: input.taskId === taskId && input.epoch === current.epoch && current.mode !== 'runnable' ? 'paused' : 'unavailable',
+        outcome: input.taskId === taskId && current !== null && input.epoch === current.epoch && current.mode !== 'runnable' ? 'paused' : 'unavailable',
         safeReasonCode: 'task-epoch-fenced-in-memory',
         value: null,
       };
@@ -197,8 +232,16 @@ export function createQuiescentApprovalActivity(
         return { outcome: inspectOutstanding(task).length === 0 ? 'ok' : 'unavailable', safeReasonCode: 'cancellation-requested-without-claim-release', value: [] };
       }
       if (task !== taskId) throw new ApprovalServiceError('unavailable');
-      const current = snapshot();
-      const result = tracker.requestCancellation(task, current, workspace.hasActiveReaderLease(workspaceId) || workspace.hasActiveWriterLease(workspaceId));
+      let current: ReturnType<typeof journal> = null;
+      let observed: WorkspaceActivityObservation | null = null;
+      try {
+        current = journal();
+        observed = facts();
+      } catch {
+        // Unknown coverage still requests every known local cancellation below.
+      }
+      const bound = observed?.workspace.taskId === taskId && observed.workspace.workspaceId === workspaceId;
+      const result = tracker.requestCancellation(task, current, bound && observed ? observed.reader || observed.writer : null);
       return { outcome: result.outcome, safeReasonCode: 'cancellation-requested-without-claim-release', value: result.value };
     },
   };
@@ -241,7 +284,7 @@ const DEFAULT_HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 
 
 /** Reads the current durable revise direction and the rejection it releases. */
 function currentRevisionAuthority(state: TaskState, store: DurableApprovalStore, operator: TrustedOperatorIdentity = DEFAULT_HOST_OPERATOR) {
-  const control = store.loadTaskControl(state.taskId);
+  const control = store.readTaskControl(state.taskId);
   const history = store.readHistory(state.taskId);
   const direction = history.value?.directions.at(-1);
   const resolution = history.value?.resolutions.at(-1);
