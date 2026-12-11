@@ -274,17 +274,19 @@ Post-publication T008–T009 correction (`3816056`, PR #75): user-authorized rev
 
 ## Teacher rubric correction (2026-12-11)
 
-- [ ] T029 [US1] Enforce teacher risk rules in src/approvals/policy-v01.ts and tests/runtime/approvals/policy.test.ts.
+- [x] T029 [US1] Enforce teacher risk rules in src/approvals/policy-v01.ts and tests/runtime/approvals/policy.test.ts.
   - **Owner**: coordinator.
   - **Dependencies**: T022.
   - **Owned Paths**: src/approvals/policy-v01.ts; src/approvals/consequential-policy.ts; tests/runtime/approvals/policy.test.ts; tests/runtime/approvals/plan-context.test.ts; tests/runtime/approvals/acceptance.test.ts.
   - **Acceptance Checks**: Public API RED/GREEN: five ordinary files allowed, six requires approval despite permissive profile; stricter host policy retained; dependency, CI and security paths require action approval despite covered plan; commit/install/push cannot bypass approval through allowlisting; explicit feature-branch push requires approval, protected or ambiguous destination refuses without prompt. Shell/protected-data boundaries win. Canonical signatures unchanged. Preserve old C01-C24 results as historical only: the original C16 zero-prompt covered-auth-path expectation is superseded and cannot establish acceptance under the teacher policy.
 
-- [ ] T030 [US1] Cover the six teacher cases through actual approval service in tests/runtime/approvals/teacher-rubric.test.ts.
+- [x] T030 [US1] Cover the six teacher cases through actual approval service in tests/runtime/approvals/teacher-rubric.test.ts.
   - **Owner**: coordinator.
   - **Dependencies**: T029.
   - **Owned Paths**: tests/runtime/approvals/teacher-rubric.test.ts.
   - **Acceptance Checks**: Package install, delete, nonallowlisted supported command and commit wait before effects; secret access refuses without request; rejection and alternate intent cannot reopen task; approve/revise uses exact request and immutable timestamp/operator/decision audit; consequences explicitly state the risk level. Reuse public service seam; label controlled storage; never claim Git/package execution from mocks.
+
+  - **Current Evidence**: T029-T030 independently accepted at clean `db4c543` by `/root/teacher_policy_merger`; public source/emitted 53/53 each, Python identity challenges 147/147 each, alias/Git probes 10/10 each, boundary probes 12/12. Standards and Spec pass on the same candidate. Broad approval regressions 397/397 source/emitted belong to parent `3bd5c9e`; current focused receipts are separate. No actual Git/package effect or teacher full acceptance is claimed.
 
 - [ ] T031 [US1] Deliver actual bounded consequential command execution in src/runtime/consequential-command.ts and tests/runtime/approvals/consequential-command.test.ts.
   - **Owner**: coordinator / shared execution integration.
