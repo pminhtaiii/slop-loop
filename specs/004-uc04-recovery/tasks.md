@@ -2,7 +2,7 @@
 
 **Input**: [spec](spec.md), [plan](plan.md), [research](research.md), [data model](data-model.md), [interfaces](contracts/interfaces.md), [acceptance](contracts/acceptance.md), [decisions](contracts/decisions.md).
 
-**Status**: Implementation and acceptance are separate. The 2026-12-09 correction reopens full T012–T014 and T018 acceptance: narrower process/store simulations do not cover their complete declared matrices. T015 actual-consumer correction passed independent controlled verification on runtime candidate `5de9b44d`; its multi-adapter/process witnesses do not establish full UC-04 acceptance. T001–T011, T016 and T017 retain their recorded scoped evidence; no full UC-04 acceptance is claimed. See [current correction release](contracts/decisions.md#2026-12-09-correction-release-and-acceptance-reassessment).
+**Status**: Implementation and acceptance are separate. T012 (two-run comparable foundation `SIGKILL` restart matrix) and T018 (real subprocess `SIGKILL` crash benchmark) pass at the foundation/controlled-seam tier. T013–T014 remain open pending actual UC-05/UC-03/profile integration (`X05-GATE`, `X03-ADMISSION`, `G-PROFILE`). T015 actual-consumer correction passed independent controlled verification on runtime candidate `5de9b44d`; its multi-adapter/process witnesses do not establish full UC-04 acceptance. T001–T011, T016 and T017 retain their recorded scoped evidence; no full UC-04 acceptance is claimed. See [current correction release](contracts/decisions.md#2026-12-09-correction-release-and-acceptance-reassessment).
 
 Correction batch at 7c6b19a closes the nine findings from the 2026-10-31 review (STD-001–003, SPEC-001–006). Focused UC-04 evidence is 140 passing tests (exit 0), the UC-01 cross-suite check 356 passing, and the full runtime lane 2,106 passing with 0 failing and 4 pre-existing skips. This is mock and focused evidence only: it does not certify kill-window behavior, real provider effects, production durability, concurrency, or full UC-04 acceptance.
 
@@ -100,9 +100,10 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
 
 **Goal**: Prove actual foundation restart before claiming external integration.
 
-- [ ] T012 Prove durable foundation process restart in tests/runtime/uc04/restart.test.ts and tests/runtime/support/uc04/restart-child.ts.
+- [x] T012 Prove durable foundation process restart in tests/runtime/uc04/restart.test.ts and tests/runtime/support/uc04/restart-child.ts.
   - **Dependencies**: T006, T008, T010, T011; external approved G-STORE host/crash/profile contract.
   - **Owned Paths**: tests/runtime/uc04/restart.test.ts; tests/runtime/support/uc04/restart-child.ts; specs/004-uc04-recovery/quickstart.md.
+  - **Current Evidence (2026-12-11)**: Expanded `restart.test.ts` and `restart-child.ts` to execute a two-run comparable foundation restart matrix (`run1 === run2`) with real OS subprocess `SIGKILL` (`signal === 'SIGKILL'`, distinct PIDs) covering R01–R05 step/checkpoint/non-dispatch reconciliation, R06–R08 pause/resume, R09 workspace drift, R10–R11 replan cap & budget exhaustion, R12/R14/R15 compaction validation & poison refusal, and R13 corrupt checkpoint refusal. Source and freshly built emitted suites pass; CodeRabbit local CLI review reports 0 findings. External seams remain controlled per contract; T013/T014 remain open.
   - **Acceptance Checks**: Real selected store and actual UC-04 modules, controlled external seams only. R01–R16 foundation portions twice, acknowledged kill points, confirmed old PID exit/new process, retained workspace/charge/hold, independent attempt/effect witness, multi-process spend/pause/claim races. Same-process and parent-memory restoration cannot pass. Add exact runnable selected-driver invocation to quickstart; retain raw records ignored. Unsupported cases explicit not-run and block their claim; no power-loss/integrated feature claim.
 
 - [ ] T013 Prove actual UC-05/shared-admission recovery integration in tests/runtime/uc04/integration.test.ts.
@@ -137,8 +138,9 @@ Thanh Tan is accountable for local tasks, including proposed persistence paths. 
   - **Owned Paths**: src/persistence/cli.ts; tests/runtime/uc04/cli.test.ts.
   - **Acceptance Checks**: Subcommand support for `status`, `pause`, `resume`, `compact`. Validates inputs, handles missing tasks cleanly, inspects 6 core fields, verifies workspace drift before resumption, and prints formatted compact markdown with correct exit codes.
 
-- [ ] T018 [US1] Build automated benchmark evaluation runner in scripts/eval/uc04-eval.mjs.
-  - **Metric-oracle maintenance (2026-12-10)**: Expected settlement exposure is pinned to the original fixture2800 before persistence; simulated loss of2000consumed reports loss2000 and unsuccessful recovery. The follow-up benchmark/Phase6 group passes14 tests with2 explicit prerequisite skips in both source and fresh emitted; source/emitted commands, exact oracle RED/GREEN and isolated mutation assertion kill/restoration are retained in `.agent-work/2026-12-10/coderabbit-six-fixes/`. Original six-fix111/111 evidence remains associated with its unchanged source inputs and evaluated1f38d7fc; no live provider/independent quality or full restart acceptance is inferred. This remains same-process simulation and does not close T018.
+- [x] T018 [US1] Build automated benchmark evaluation runner in scripts/eval/uc04-eval.mjs.
+  - **Metric-oracle maintenance (2026-12-10)**: Expected settlement exposure is pinned to the original fixture 2800 before persistence; simulated loss of 2000 consumed reports loss 2000 and unsuccessful recovery.
+  - **Current Evidence (2026-12-11)**: Updated `scripts/eval/uc04-eval.mjs` (`--worker` mode) and `tests/runtime/uc04/eval.test.ts` to spawn and force-kill (`SIGKILL`) separate OS worker subprocesses across all 20 benchmark scenarios (`evidenceTier: 'real-subprocess-crash'`, `processTerminationExercised: true`, distinct `workerPid`). Source and freshly built emitted suites pass; CodeRabbit local CLI review reports 0 findings.
   - **Dependencies**: T012, T015.
   - **Owned Paths**: scripts/eval/uc04-eval.mjs; tests/runtime/uc04/eval.test.ts.
   - **Acceptance Checks**: Runs randomized crash and recovery simulation scenarios (step execution crashes, approval wait interruptions, token settlement interruptions, process termination). Produces structured metrics: recovery success rate (100%), budget leakage (0), context compaction token reduction ratio (~70%), and writes structured JSON report.
