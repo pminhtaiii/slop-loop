@@ -372,9 +372,9 @@ export function pinnedCallCurrent(host: PinnedDockerHost, args: readonly string[
   return observation(args) || scopeVerifier?.(scope, host) === true || recoveryVerifier?.recoveryCallCurrent(scope, host, args) === true;
 }
 
-/** Trusted bootstrap observes the original store identity without granting enrollment or changing it. */
-export async function originalWorkspaceProvisioningStore(value: unknown): Promise<string | null> {
+/** Trusted bootstrap observes verified original store and container facts without granting enrollment or changing them. */
+export async function originalWorkspaceProvisioning(value: unknown): Promise<Readonly<{ store: string; containerId: string }> | null> {
   const retained = authentic(value) ? capabilities.get(value) : undefined;
   if (!retained || (await retained.verify()) !== null || !retained.current()) return null;
-  return retained.reservation.store.path;
+  return { store: retained.reservation.store.path, containerId: retained.issuance.id };
 }

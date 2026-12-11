@@ -98,3 +98,32 @@ node --test tests/runtime/uc01/*.test.ts tests/runtime/unit/uc03-success.test.ts
 ~~~
 
 The last command also passed with emitted counterparts. Local ignored evidence is retained in `.agent-work/2026-10-28/uc03-triage-receiver/`: neutral snapshot/RED logs, GREEN logs, mechanical acceptance/hashes and independent review reports. Tracked tests plus the published revision are reproducible; ignored files are not CI prerequisites. Intake grants neither baseline evidence nor action/plan approval. Real providers/adapters, UC-04/UC-05, actual containment/restart, automatic repair/dispatch and broader UC-03 acceptance remain outside this slice.
+
+## Trusted operator host bootstrap (operator-only)
+
+The real-tier workspace host needs a genuine private provisioning capability, which only the trusted operator bootstrap creates. This section describes the flow; it changes no T031/T032 status and does not release a real run.
+
+1. Write an operator-only config JSON outside the repository, with exactly these fields (a `WorkspaceProvisionerConfig`; all paths absolute and normalized, `authorityRoot` a new directory whose parent is private and not inside a repository):
+
+~~~json
+{
+  "authorityRoot": "<new private directory for original custody>",
+  "selectedStore": "<the campaign state root>/store",
+  "namespace": "<3-32 chars, [a-z][a-z0-9-]>",
+  "outerEndpoint": "unix:///<outer docker socket> or npipe:////./pipe/<name>",
+  "endpoint": "tcp://127.0.0.1:<port>",
+  "provisioningImage": "<repo>@sha256:<64 hex>",
+  "preparedImage": "sha256:<64 hex>",
+  "preparedArchive": "<prepared task image tar>",
+  "opensslExecutable": "<absolute openssl path>",
+  "limits": { "memoryBytes": 0, "cpus": 0, "pids": 0 }
+}
+~~~
+
+2. `node --experimental-strip-types src/cli/real-tier-host-bootstrap.ts provision <config>` makes the single authorized provisioning attempt. It prints only `{"workspaceLifecycle": {...}}` (endpoint, daemonIdentity, namespace, selectedStore, provisioningReference, tls file paths, provisioning endpoint and container id), never key material. Any refusal prints `HOST_BOOTSTRAP_REFUSED <code>` and exits 2; a repeat `provision` over an existing `authorityRoot` is refused (`already-attempted`) before any call, and an unknown result is never retried or cleaned up. `status <config>` loads the existing issuance in a fresh process and prints the same section, or refuses; it never initializes records or adopts a daemon.
+3. Put the printed section into the campaign profile as `workspaceLifecycle`. Its `selectedStore` must equal `<profile stateRoot>/store`, and it grants nothing without the capability.
+4. Run the real campaign entry with `UC03_REAL_TIER_HOST_OPERATOR=<config path>` in the operator environment. The trusted entry loads the capability once (`loadWorkspaceProvisioning`) and passes it as `workspaceProvisioning` to every assembly. A profile cannot carry or name this path; if the variable is absent or the config or load refuses, the entry prints `HOST_OPERATOR_REFUSED <code>` and the assembly keeps its existing refusal (`host-unconfigured` or `trusted-provisioning-required`) with no Docker effect.
+
+Controlled tests (`tests/runtime/integration/real-tier-host-bootstrap.test.ts`) establish only this local flow with a synthetic transport.
+
+Known gap (2026-12-11): the capability binds exactly one `selectedStore`, but the real campaigns assemble each case and collector on its own durable store (`<state>/<campaignId>/<caseId>`, `task-N`, `c11-<run>`). Those assemblies still refuse with `trusted-provisioning-required`, so this bootstrap alone does not enable a real T031 campaign. Resolving the store model needs a separate decision; no provisioning attempt has been made.

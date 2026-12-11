@@ -250,6 +250,7 @@ export function issueControlledIsolatedHost(config: unknown, store: DurableStore
 export function workspaceHostProvider(spawn: StructuredSpawn | undefined, config: WorkspaceLifecycleHostConfig | undefined, authority?: WorkspaceProvisioningCapability): WorkspaceHostProvider {
   const controlled = spawn === undefined ? undefined : controlledSpawns.get(spawn);
   if (controlled && spawn) return async () => createControlledDockerHost({ ...controlled, spawn });
-  if (spawn !== undefined && !realSpawn(spawn)) return async () => refusal('refused', 'undeclared-controlled-spawn');
+  // A genuine provisioning capability carries its own private transport; a campaign's observing spawn wrapper never reaches it.
+  if (spawn !== undefined && !realSpawn(spawn) && authority === undefined) return async () => refusal('refused', 'undeclared-controlled-spawn');
   return async store => (config || authority ? issueIsolatedDockerHost(config, store, authority) : refusal('unavailable', 'host-unconfigured'));
 }
