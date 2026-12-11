@@ -22,6 +22,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { fileURLToPath } from 'node:url';
+import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
@@ -115,7 +116,7 @@ export async function securityEntry(args: readonly string[]): Promise<number> {
   if (args.length !== 3 || args[0] !== '--campaign' || args[1] !== '--evidence' || !args[2]) return 2;
   const operators = stdioOperator();
   try {
-    const result = await runSecurityCampaign({ env: process.env, repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
+    const result = await runSecurityCampaign({ env: process.env, ...(await operatorProvisioningFor(process.env)), repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
     process.stdout.write(`${result.output}\n`);
     return result.exitCode;
   } finally {

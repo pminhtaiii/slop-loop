@@ -20,6 +20,7 @@
  */
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { createOperatorFeedbackSource, stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import type { TrustedReplanDirection } from '../../../src/uc03/repair-types.ts';
@@ -76,7 +77,7 @@ export async function repairEntry(args: readonly string[]): Promise<number> {
   }
   const operators = stdioOperator();
   try {
-    const result = await runRepairCampaign({ env: process.env, repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
+    const result = await runRepairCampaign({ env: process.env, ...(await operatorProvisioningFor(process.env)), repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
     process.stdout.write(`${result.output}\n`);
     return result.exitCode;
   } finally {

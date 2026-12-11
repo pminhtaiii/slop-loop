@@ -23,6 +23,7 @@ import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { observeDockerReadiness, type DockerReadiness } from '../../../src/foundation/docker-readiness.ts';
 import { gitHead } from '../../../src/runtime/git-head.ts';
+import type { WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import { REAL_TIER_DELIVERY_CONTRACT, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -78,6 +79,8 @@ export interface CampaignOptions {
   readonly evidenceDir: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
+  /** Trusted-entry capability from the operator bootstrap; never read from the profile or catalog. */
+  readonly workspaceProvisioning?: WorkspaceProvisioningCapability | undefined;
   /** Injected clock: receipt ordering is a fact the gate must control. */
   readonly clock?: (() => number) | undefined;
   readonly preflight?: (() => Promise<DockerReadiness>) | undefined;
@@ -145,6 +148,7 @@ function dependenciesOf(options: CampaignOptions, candidateSha: string, fetchFn:
     ...(options.stateRoot === undefined ? {} : { stateRoot: options.stateRoot }),
     fetch: fetchFn,
     ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+    ...(options.workspaceProvisioning === undefined ? {} : { workspaceProvisioning: options.workspaceProvisioning }),
     ...(candidateSha === '' ? {} : { revision: candidateSha }),
   };
 }

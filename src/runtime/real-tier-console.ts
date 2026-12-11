@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { originalWorkspaceProvisioningStore } from '../foundation/docker-workspace-provisioning.ts';
+import { originalWorkspaceProvisioning } from '../foundation/docker-workspace-provisioning.ts';
 
 import { validateBugTask, type BugTask } from '../contracts/foundation/uc03.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
@@ -173,7 +173,7 @@ export function createRealTierConsoleFactory(
       let stateRoot = join(baseStateRoot, `console-${runNonce}-${++caseSeq}-${tag}`);
       if (dependencies.workspaceProvisioning !== undefined) {
         if (originalCaseClaimed) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_CASE_HELD' };
-        const original = await originalWorkspaceProvisioningStore(dependencies.workspaceProvisioning);
+        const original = (await originalWorkspaceProvisioning(dependencies.workspaceProvisioning))?.store ?? null;
         if (original === null || resolve(initialAssembly.owners.store.baseDir) !== resolve(original)) return { ok: false, reasonCode: 'WORKSPACE_ORIGINAL_STORE_REQUIRED' };
         originalCaseClaimed = true;
         stateRoot = dirname(original);
