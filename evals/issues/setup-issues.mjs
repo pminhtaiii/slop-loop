@@ -58,5 +58,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(1);
   }
   const result = await setupFeatureWorkspace({ feature: values.feature, targetDir: values['target-dir'] });
-  console.log(JSON.stringify({ ok: true, workspaceDir: result.workspaceDir, features: result.features }, null, 2));
+  console.log(JSON.stringify({ ok: true, workspaceDir: result.workspaceDir, features: result.features, prompts: result.prompts }, null, 2));
 }

@@ -18,7 +18,9 @@ async function listFeatureIds() {
     .sort();
 }
 
-export async function gradeFeatures({ feature = 'all', workspaceDir }) {
+const DEFAULT_FEATURE_TIMEOUT_MS = 30_000;
+
+export async function gradeFeatures({ feature = 'all', workspaceDir, timeoutMs = DEFAULT_FEATURE_TIMEOUT_MS }) {
   const workspace = resolve(workspaceDir);
   if (!existsSync(workspace)) throw new Error(`Workspace does not exist: ${workspace}`);
 
@@ -40,12 +42,16 @@ export async function gradeFeatures({ feature = 'all', workspaceDir }) {
         cwd: workspace,
         env: { ...process.env, UC04_WORKSPACE_ROOT: workspace },
         encoding: 'utf8',
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
       });
+      const timedOut = (run.error && 'code' in run.error && run.error.code === 'ETIMEDOUT') || run.signal === 'SIGKILL';
       results.push({
         featureId: id,
-        passed: run.status === 0,
+        passed: !timedOut && run.status === 0,
+        timedOut,
         exitCode: run.status ?? 1,
-        output: (run.stdout || '') + (run.stderr || ''),
+        output: (run.stdout || '') + (run.stderr || '') + (timedOut ? `\nTimed out after ${timeoutMs}ms` : ''),
       });
     }
   } finally {
