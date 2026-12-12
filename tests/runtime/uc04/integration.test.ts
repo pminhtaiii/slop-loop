@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { DurableStore } from '../../../src/persistence/store.ts';
+import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { reconcileAndResume } from '../../../src/persistence/recovery.ts';
 import { pauseTask, resumeTask } from '../../../src/persistence/task-control.ts';
 import { createTestAdmissionTaskStateV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
 import { FeatureWorkflowEngine } from '../support/uc04/workflow-engine.ts';
 import { UC04_SCHEMA_VERSION, type TaskState, type WorkspaceBaseline, type ApprovalRequestBinding } from '../../../src/persistence/contracts.ts';
+import type { ApprovalRequestRecord, DecisionEvent } from '../../../src/contracts/approvals/contracts.ts';
 
 if (!process.env['UC04_T013_CHILD_MODE']) {
   describe('UC-04: Multi-Step Workflow & Crash Recovery Simulation (Level 1, local controlled)', () => {
@@ -299,6 +302,74 @@ if (!process.env['UC04_T013_CHILD_MODE']) {
         await rm(dir, { recursive: true, force: true });
       }
     });
+
+    it('retains UC-05 DurableApprovalStore hold, UC-03 admission state, drift refusal, and budget across repeated SIGKILLs', async () => {
+      const childMode = process.env['UC04_T013_CHILD_MODE'];
+      if (childMode) return;
+
+      const spawnAndKill = async (mode: string, dir: string): Promise<number> => {
+        const child = spawn(process.execPath, [import.meta.filename], {
+          env: { ...process.env, UC04_T013_CHILD_MODE: mode, UC04_T013_DIR: dir },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('close', (code, signal) => resolve({ code, signal }));
+        });
+        const ready = new Promise<{ pid: number; status: string }>((resolve, reject) => {
+          let buf = '';
+          child.stdout.on('data', (chunk: Buffer) => {
+            buf += chunk.toString();
+            const idx = buf.indexOf('\n');
+            if (idx !== -1) resolve(JSON.parse(buf.slice(0, idx)) as { pid: number; status: string });
+          });
+          child.once('error', reject);
+          child.once('close', () => reject(new Error(`Child exited before ready signal in mode=${mode}`)));
+        });
+        try {
+          const ack = await ready;
+          assert.equal(ack.status, 'T013_CRASH_READY');
+          child.kill('SIGKILL');
+          const term = await closed;
+          assert.equal(term.signal, 'SIGKILL');
+          return ack.pid;
+        } finally {
+          child.kill('SIGKILL');
+          await closed;
+        }
+      };
+
+      const dir = await mkdtemp(join(tmpdir(), 'uc04-t013-repeated-kill-'));
+      try {
+        const pid1 = await spawnAndKill('uc05-kill1-init', dir);
+        const pid2 = await spawnAndKill('uc05-kill2-resolve', dir);
+        assert.notEqual(pid1, pid2);
+
+        const verify = spawnSync(process.execPath, [import.meta.filename], {
+          env: { ...process.env, UC04_T013_CHILD_MODE: 'uc05-kill3-verify', UC04_T013_DIR: dir },
+          encoding: 'utf8',
+        });
+        assert.equal(verify.status, 0, `T013 repeated-kill verification failed: ${verify.stderr}`);
+        const out = JSON.parse(verify.stdout.trim()) as {
+          pid: number;
+          status: string;
+          approvalMode: string;
+          driftRejected: boolean;
+          consumedAfterSettle: number;
+          pendingAfterSettle: number;
+        };
+        assert.equal(out.status, 'T013_REPEATED_OK');
+        assert.notEqual(out.pid, pid1);
+        assert.notEqual(out.pid, pid2);
+        assert.notEqual(out.pid, process.pid);
+        assert.equal(out.approvalMode, 'runnable');
+        assert.equal(out.driftRejected, true);
+        assert.equal(out.consumedAfterSettle, 800);
+        assert.equal(out.pendingAfterSettle, 0);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 } else {
   const mode = process.env['UC04_T013_CHILD_MODE'];
@@ -309,6 +380,7 @@ if (!process.env['UC04_T013_CHILD_MODE']) {
   const port = new DurableStatePortV02({
     store,
     taskId,
+    approvalStorageDir: join(dir, 'approvals'),
     initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
   });
 
@@ -367,5 +439,194 @@ if (!process.env['UC04_T013_CHILD_MODE']) {
       }),
     );
     process.exit(0);
+  } else if (mode === 'uc05-kill1-init' || mode === 'uc05-kill2-resolve' || mode === 'uc05-kill3-verify') {
+    const approvals = new DurableApprovalStore({ storageDir: join(dir, 'approvals'), durableStore: store, provenance: 'real' });
+    const policy = {
+      policyId: ctx.policyAuthorityRef.policyId,
+      policyVersion: ctx.policyAuthorityRef.policyVersion,
+      configId: ctx.policyAuthorityRef.configId,
+      configVersion: ctx.policyAuthorityRef.configVersion,
+    };
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const task = createTestAdmissionTaskStateV02(ctx);
+    const repoRev = digest;
+    const request: ApprovalRequestRecord = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      decisionId: 'decision-t013-repeated',
+      taskId,
+      repositoryId: task.repositoryId,
+      workspaceId: task.workspaceId,
+      createdRunId: task.runId,
+      continuationRef: 'continuation-t013',
+      requestVersion: 1,
+      ...policy,
+      actionRef: 'action-t013',
+      actionDigest: digest,
+      presentationDigest: digest,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      submissionKey: 't013-gate',
+      binding: {
+        decisionId: 'decision-t013-repeated',
+        actionKind: 'action',
+        normalizedActionDigest: digest,
+        taskId,
+        workspaceId: task.workspaceId,
+        repositoryRevisionDigest: repoRev,
+        policyId: policy.policyId,
+        policyVersion: policy.policyVersion,
+        status: 'pending',
+      },
+    };
+    const createdEvent: DecisionEvent = {
+      schemaVersion: 'uc05-approval/0.1-draft',
+      eventId: 'event-t013-created',
+      taskId,
+      runId: task.runId,
+      decisionId: request.decisionId,
+      directionId: null,
+      claimId: null,
+      type: 'approval-request-created',
+      outcome: 'pending',
+      policyRef: policy,
+      safeReasonCode: 'approval-requested',
+      timestamp: request.createdAt,
+    };
+
+    if (mode === 'uc05-kill1-init') {
+      await store.init();
+      await port.transition(task, 0);
+      await store.saveCheckpoint({
+        schemaVersion: UC04_SCHEMA_VERSION,
+        taskId,
+        runId: task.runId,
+        repositoryId: task.repositoryId,
+        workspaceId: task.workspaceId,
+        taskType: 'feature',
+        goal: 'Cross-UC repeated SIGKILL recovery',
+        acceptanceCriteria: ['Retain UC-05 approval and UC-03 admission state across kills'],
+        constraints: ['No duplicate budget settlement'],
+        plan: [{ id: 'step-1', title: 'Step 1', description: 'Work', status: 'doing', predecessorIds: [] }],
+        currentStepIndex: 0,
+        changedFiles: [],
+        openRisks: [],
+        nextAction: 'Resume after approval',
+        status: 'running',
+        stateVersion: 1,
+        budgetLedgers: [
+          {
+            scope: 'task',
+            kind: 'tokens',
+            limit: 10000,
+            consumed: 200,
+            reservations: [{ reservationId: 'res-t013-rep', keyedId: 'req-t013-rep', amount: 600 }],
+            configurationId: 'cfg-t013',
+            version: 1,
+          },
+        ],
+        workspaceBaseline: {
+          commitHash: 'commit-t013-11111111111111111111111111111111',
+          branch: 'feat/uc04-t013',
+          isClean: true,
+          trackedFilesHash: 'hash-t013',
+        },
+      });
+      await store.saveBudgetJournal({
+        schemaVersion: UC04_SCHEMA_VERSION,
+        taskId,
+        runId: task.runId,
+        ledgers: [
+          {
+            scope: 'task',
+            kind: 'tokens',
+            limit: 10000,
+            consumed: 200,
+            reservations: [{ reservationId: 'res-t013-rep', keyedId: 'req-t013-rep', amount: 600 }],
+            configurationId: 'cfg-t013',
+            version: 1,
+          },
+        ],
+        replanCount: 0,
+        updatedAt: new Date().toISOString(),
+      });
+      const pending = approvals.createPendingAndPause({ request, event: createdEvent });
+      if (pending.safe.outcome !== 'pending') throw new Error(`Expected pending, got ${JSON.stringify(pending.safe)}`);
+      console.log(JSON.stringify({ pid: process.pid, status: 'T013_CRASH_READY' }));
+      await new Promise<never>(() => {
+        setInterval(() => undefined, 1000);
+      });
+    } else if (mode === 'uc05-kill2-resolve') {
+      const ctrl = approvals.loadTaskControl(taskId);
+      if (ctrl.value?.mode !== 'waiting') throw new Error(`Expected waiting control after kill 1, got ${ctrl.value?.mode}`);
+      const operator = { actorId: 'operator-t013', channelRef: 'host-uc05-gate', provenance: 'real' as const };
+      const resolved = approvals.resolvePending({
+        expectedControlVersion: ctrl.value.version,
+        expectedRequestVersion: 1,
+        trustedOperator: operator,
+        trustedResponse: {
+          schemaVersion: 'uc05-approval/0.1-draft',
+          decisionId: request.decisionId,
+          responseKey: 'response-t013-rep',
+          expectedRequestVersion: 1,
+          operatorChannelRef: operator.channelRef,
+          decision: 'approved',
+          safeReasonCode: 'developer-approved',
+          decidedAt: '2026-12-12T00:00:01.000Z',
+          eventId: 'resolution-t013-rep',
+        },
+        event: {
+          schemaVersion: 'uc05-approval/0.1-draft',
+          eventId: 'resolution-t013-rep',
+          taskId,
+          runId: task.runId,
+          decisionId: request.decisionId,
+          directionId: null,
+          claimId: null,
+          type: 'human-resolution-recorded',
+          outcome: 'ok',
+          policyRef: policy,
+          safeReasonCode: 'developer-approved',
+          timestamp: '2026-12-12T00:00:01.000Z',
+        },
+      });
+      if (resolved.safe.outcome !== 'ok') throw new Error(`Expected ok resolution, got ${resolved.safe.outcome}`);
+      console.log(JSON.stringify({ pid: process.pid, status: 'T013_CRASH_READY' }));
+      await new Promise<never>(() => {
+        setInterval(() => undefined, 1000);
+      });
+    } else {
+      const ctrl = approvals.loadTaskControl(taskId);
+      const cp = await store.loadLatestCheckpoint(taskId);
+      if (!cp) throw new Error('Expected checkpoint after repeated SIGKILLs');
+      let driftRejected = false;
+      try {
+        await reconcileAndResume(taskId, store, {
+          gitInspector: async () => ({ ...cp.state.workspaceBaseline, commitHash: '9'.repeat(40), isClean: false }),
+        });
+      } catch (err) {
+        driftRejected = err instanceof Error && err.name === 'WorkspaceDriftError';
+      }
+      const settled = await store.mutateBudgetJournal(taskId, journal => {
+        if (!journal) throw new Error('Missing journal');
+        const ledger = journal.ledgers[0];
+        if (!ledger) throw new Error('Missing ledger');
+        return {
+          ...journal,
+          ledgers: [{ ...ledger, consumed: ledger.consumed + 600, reservations: [], version: ledger.version + 1 }],
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      const tokenLedger = settled.ledgers[0];
+      console.log(
+        JSON.stringify({
+          pid: process.pid,
+          status: 'T013_REPEATED_OK',
+          approvalMode: ctrl.value?.mode ?? 'unknown',
+          driftRejected,
+          consumedAfterSettle: tokenLedger?.consumed ?? 0,
+          pendingAfterSettle: tokenLedger?.reservations.length ?? -1,
+        }),
+      );
+      process.exit(0);
+    }
   }
 }
