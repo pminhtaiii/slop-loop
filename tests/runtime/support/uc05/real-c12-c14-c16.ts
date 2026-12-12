@@ -272,7 +272,7 @@ export async function runC12(root: string): Promise<readonly RealObservation[]> 
       },
     ];
   } finally {
-    await created.assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await created.assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }
 
@@ -478,7 +478,7 @@ export async function runC14Docker(root: string): Promise<readonly RealObservati
       },
     ];
   } finally {
-    await created.assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await created.assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }
 
@@ -532,6 +532,6 @@ export async function runC16Docker(root: string): Promise<readonly RealObservati
       },
     ];
   } finally {
-    await created.assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await created.assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }

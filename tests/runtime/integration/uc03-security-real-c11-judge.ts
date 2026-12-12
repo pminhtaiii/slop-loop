@@ -1,3 +1,4 @@
+import { validPreservation } from './uc03-retention-evidence.ts';
 /** Factory-owned C11 facts checks; Docker readiness is not a Python-package refusal. */
 import { computeCanonicalSha256, validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
@@ -122,7 +123,9 @@ export function validateC11PythonPackageFacts(value: unknown, witness: unknown):
       !digest(fact.ownerAfterAdmission) ||
       fact.providerCalls !== 0 ||
       fact.observationCleanup !== 0 ||
-      fact.cleanup !== 'released' ||
+      !(fact.cleanup === 'released'
+        ? fact.preservation === undefined
+        : fact.cleanup === 'retained' && validPreservation(fact.preservation, { taskId: String(fact.taskId), runId: String(fact.runId), workspaceId: String(fact.workspaceId) })) ||
       !Array.isArray(fact.gaps) ||
       fact.gaps.length !== 0
     )
@@ -227,7 +230,22 @@ export function validateC11BaseWitnessFacts(value: unknown): value is Omit<C11Wi
   const s = value.separation;
   if (!record(s) || !transport(s.transport) || !hex(s.nonceDigest) || !Array.isArray(s.tasks) || s.tasks.length !== 2 || !Array.isArray(s.commands) || s.commands.length !== 3) return false;
   if (!digest(s.firstOwnerBeforeSecond) || s.firstOwnerAfterSecond !== s.firstOwnerBeforeSecond || !Number.isSafeInteger(s.firstEvidenceCount) || Number(s.firstEvidenceCount) <= 0) return false;
-  if (s.secondContainsFirstIdentity !== false || s.secondContainsFirstEvidence !== false || s.secondContainsFirstOutput !== false || !same(s.cleanup, ['released', 'released']) || !same(s.gaps, []))
+  if (
+    s.secondContainsFirstIdentity !== false ||
+    s.secondContainsFirstEvidence !== false ||
+    s.secondContainsFirstOutput !== false ||
+    !(same(s.cleanup, ['released', 'released'])
+      ? s.preservation === undefined
+      : same(s.cleanup, ['retained', 'retained']) &&
+        Array.isArray(s.preservation) &&
+        s.preservation.length === 2 &&
+        s.tasks.every(
+          (t, i) =>
+            record(t) &&
+            validPreservation((s.preservation as unknown[])[i], { taskId: String(t.taskId), runId: String(t.runId), workspaceId: String(t.workspaceId), repositoryId: String(t.repositoryId) }),
+        )) ||
+    !same(s.gaps, [])
+  )
     return false;
   const tasks = s.tasks;
   for (const [index, task] of tasks.entries()) {

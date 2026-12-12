@@ -348,7 +348,7 @@ export async function runC08(root: string): Promise<readonly RealObservation[]> 
         },
       });
     } finally {
-      await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+      await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
   }
   return observations;

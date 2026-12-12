@@ -17,6 +17,9 @@ import { StatePortStore } from '../../../../src/persistence/adapters/state-port-
 import {
   activateWorkspaceRecipient,
   beginWorkspaceOperation,
+  beginWorkspaceRecoveryObservation,
+  endWorkspaceRecoveryObservation,
+  replayWorkspaceOperationTerminal,
   endWorkspaceOperation,
   freezeWorkspaceAuthority,
   initializeWorkspaceAuthority,
@@ -32,6 +35,8 @@ const PREFIX = 'uc03-ws-authority-';
 const digest = (label: string): string => computeCanonicalSha256(`workspace-authority-fixture:${label}`);
 const TASK = { taskId: 'task-ws-authority', runId: 'run-ws-authority', workspaceId: 'ws-authority' } as const;
 const VOLUMES = computeWorkspaceVolumeIds(TASK.taskId, TASK.workspaceId);
+/** The owner's full five-field `RealTierImage`; a binding names its canonical digest and platform. */
+export const FIXTURE_IMAGE = { label: 'fixture-image:real-tier', imageId: digest('image'), base: `python:3.12-alpine@${digest('base')}`, platform: 'linux/amd64', user: '1000:1000' } as const;
 
 export const BINDING: WorkspaceAuthorityBinding = {
   ...TASK,
@@ -43,8 +48,8 @@ export const BINDING: WorkspaceAuthorityBinding = {
   config: digest('config'),
   limits: digest('limits'),
   profile: digest('profile'),
-  image: `fixture-image@${digest('image')}`,
-  platform: 'linux/amd64',
+  image: computeCanonicalSha256(FIXTURE_IMAGE),
+  platform: FIXTURE_IMAGE.platform,
   daemon: { endpoint: 'fixture-endpoint', identity: 'fixture-daemon' },
   resources: { ...VOLUMES },
 };
@@ -67,21 +72,21 @@ export function headPath(root: string): string {
   return workspaceRecordPath(root, 'workspace-authority.json');
 }
 
-/** A fresh store holding the immutable initial owner record in its published `{ content, digest }` form. */
-export async function seedFixture(): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), PREFIX));
+/** A fresh store holding a real-shaped immutable initial owner record in its published `{ content, digest }` form. */
+export async function seedFixture(into?: string): Promise<string> {
+  const root = into ?? mkdtempSync(join(tmpdir(), PREFIX));
   await openStore(root).init();
   const content = {
     schemaVersion: 1,
-    store: root,
+    store: { path: root, device: 0, inode: 0, birth: 0 },
     ids: { ...TASK },
     repositoryId: BINDING.repositoryId,
     preparation: BINDING.w1,
     profile: BINDING.profile,
     hostRevision: 'fixture-host-revision',
-    image: BINDING.image,
+    image: { ...FIXTURE_IMAGE },
     volumes: { ...VOLUMES },
-    executor: { adapter: 'fixture-adapter', incarnation: 'fixture-incarnation', generation: 1 },
+    executor: { adapter: 'fixture-adapter', incarnation: 'fixture-incarnation', generation: 1, pid: 1 },
   };
   mkdirSync(dirname(originPath(root)), { recursive: true });
   writeFileSync(originPath(root), JSON.stringify({ content, digest: computeCanonicalSha256(content) }));
@@ -111,7 +116,7 @@ export function durableHashes(root: string): Readonly<Record<string, string>> {
   return result;
 }
 
-export type Cut = 'begin' | 'freeze' | 'transition' | 'commit';
+export type Cut = 'begin' | 'freeze' | 'transition' | 'commit' | 'terminal-active' | 'terminal-held';
 /** The predecessor generation a successor CAS expects. */
 export type Expected = number;
 export interface BarrierMessage {
@@ -230,7 +235,26 @@ async function cutChild(root: string, cut: Cut): Promise<void> {
     assert.equal(read.status, 'observed');
     return read.view.generation;
   };
-  if (cut === 'begin') {
+  if (cut === 'terminal-active' || cut === 'terminal-held') {
+    let operation: { operationId: string };
+    let end: () => ReturnType<typeof endWorkspaceOperation>;
+    if (cut === 'terminal-held') {
+      ok(await freezeWorkspaceAuthority(store, BINDING));
+      const successor = ok(await issueWorkspaceSuccessor(store, BINDING, { expected: 1, evidenceDigest: TERMINAL.evidenceDigest }));
+      const observation = ok(await beginWorkspaceRecoveryObservation(successor.handle)).observation;
+      operation = observation;
+      end = () => endWorkspaceRecoveryObservation(observation, TERMINAL);
+    } else {
+      const begun = ok(await beginWorkspaceOperation(handle, REQUEST)).operation;
+      operation = begun;
+      end = () => endWorkspaceOperation(begun, TERMINAL);
+    }
+    blockAfterWrite(
+      name => name === `workspace-operation-${operation.operationId}.json`,
+      () => barrier(cut, operation.operationId, null),
+    );
+    await end();
+  } else if (cut === 'begin') {
     blockAfterWrite(
       (name, value) => name === 'workspace-authority.json' && headField(value, 'pending') !== null,
       () => barrier(cut, null, null),
@@ -301,7 +325,20 @@ async function restoreChild(root: string, cut: Cut, barrierFacts: BarrierMessage
     if (begun.status === 'committed') await step('end', () => endWorkspaceOperation(begun.operation, TERMINAL));
   };
   const pending = await fresh();
-  if (cut === 'begin') {
+  if (cut === 'terminal-active' || cut === 'terminal-held') {
+    const operationId = barrierFacts.operationId ?? 'missing';
+    const replay = await step('terminal-replay', () => replayWorkspaceOperationTerminal(store, BINDING, operationId));
+    assert.equal(replay.status, 'replayed');
+    if (replay.status !== 'replayed') throw new Error('fixture-replay');
+    assert.equal(replay.operation.operationId, operationId);
+    assert.equal(replay.operation.generation, pending);
+    assert.deepEqual(replay.operation.resources, cut === 'terminal-held' ? Object.values(BINDING.resources) : REQUEST.resources);
+    assert.deepEqual(replay.terminal, TERMINAL);
+    assert.deepEqual(Object.keys(replay).sort(), ['operation', 'status', 'terminal', 'view']);
+    const after = durableHashes(root);
+    assert.equal((await step('terminal-replay-idle', () => replayWorkspaceOperationTerminal(store, BINDING, operationId))).status, 'replayed');
+    assert.deepEqual(durableHashes(root), after);
+  } else if (cut === 'begin') {
     const operationId = steps[0]?.pending ?? 'missing';
     const forgedOperation = JSON.parse(JSON.stringify({ kind: 'workspace-operation', taskId: TASK.taskId, operationId, generation: 1 })) as WorkspaceOperationHandle;
     await step('forged-begin', () => beginWorkspaceOperation(forged(1), REQUEST));
@@ -348,4 +385,182 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exitCode = 1;
     process.disconnect();
   });
+}
+import * as authority from '../../../../src/persistence/adapters/workspace-operation-authority.ts';
+
+/** Round2 pure A boundary check; no assembly, lifecycle, provider or child process. */
+export async function verifyRound2Observation(): Promise<void> {
+  assert.equal(typeof authority.withWorkspaceOperationObservation, 'function', 'genuine operation metadata requires the synchronous A guard');
+  assert.equal(typeof authority.inspectWorkspaceEffectRecipient, 'function', 'B needs private recipient provenance');
+  const root = await seedFixture();
+  try {
+    const store = openStore(root);
+    const initial = await initializeWorkspaceAuthority(store, BINDING);
+    assert.equal(initial.status, 'committed');
+    if (initial.status !== 'committed') throw new Error('fixture-initialize');
+    const observed = await authority.inspectWorkspaceEffectRecipient(initial.handle, store, BINDING);
+    assert.equal(observed.status, 'observed');
+    if (observed.status !== 'observed') throw new Error('fixture-attestation');
+    assert.deepEqual(observed.identity, { image: FIXTURE_IMAGE, profileDigest: BINDING.profile, origin: 'initial', mode: 'active' });
+    assert.equal((await authority.inspectWorkspaceEffectRecipient({ ...initial.handle }, store, BINDING)).status, 'refused');
+    assert.equal((await authority.inspectWorkspaceEffectRecipient(initial.handle, openStore(root), BINDING)).status, 'refused');
+    assert.equal((await authority.inspectWorkspaceEffectRecipient(initial.handle, store, { ...BINDING, profile: TERMINAL.evidenceDigest })).status, 'refused');
+    const begun = await beginWorkspaceOperation(initial.handle, REQUEST);
+    assert.equal(begun.status, 'committed');
+    if (begun.status !== 'committed') throw new Error('fixture-begin');
+    let calls = 0;
+    const use = () => ++calls;
+    const before = durableHashes(root);
+    assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'observed', value: 1 });
+    assert.deepEqual(durableHashes(root), before);
+    assert.deepEqual(authority.withWorkspaceOperationObservation({ ...begun.operation }, use), { status: 'unavailable' });
+    const lock = join(store.lockDir, `uc03v02-${BINDING.taskId}.lock`);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'occupied', createdAt: Date.now() }));
+    const locked = durableHashes(root);
+    assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'unavailable' });
+    assert.deepEqual(durableHashes(root), locked);
+    const { unlinkSync } = await import('node:fs');
+    unlinkSync(lock);
+    const callbackError = new Error('consumer-failed');
+    assert.throws(
+      () =>
+        authority.withWorkspaceOperationObservation(begun.operation, () => {
+          calls++;
+          throw callbackError;
+        }),
+      error => error === callbackError,
+    );
+    assert.equal(calls, 2, 'callback failures are neither translated nor retried');
+    assert.deepEqual(
+      authority.withWorkspaceOperationObservation(begun.operation, async () => {
+        calls++;
+      }),
+      { status: 'unavailable' },
+    );
+    assert.equal(calls, 2, 'native async callbacks never start');
+    assert.deepEqual(
+      authority.withWorkspaceOperationObservation(begun.operation, () => ({
+        then() {
+          return undefined;
+        },
+      })),
+      { status: 'unavailable' },
+    );
+    const canonical = workspaceRecordPath(root, 'control.json');
+    for (const mode of ['paused', 'ended']) {
+      writeFileSync(canonical, JSON.stringify({ mode }));
+      const paused = durableHashes(root);
+      const next: number = calls + 1;
+      assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'observed', value: next });
+      assert.deepEqual(durableHashes(root), paused, 'UC05 stop is metadata/cancellation compatible');
+    }
+    const head = JSON.parse(readFileSync(headPath(root), 'utf8'));
+    for (const name of [`workspace-operation-${begun.operation.operationId}.json`, 'workspace-transition-2.json']) {
+      writeFileSync(workspaceRecordPath(root, name), '{}');
+      const corrupt = durableHashes(root);
+      assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'unavailable' });
+      assert.deepEqual(durableHashes(root), corrupt);
+      unlinkSync(workspaceRecordPath(root, name));
+    }
+    const origin = readFileSync(originPath(root), 'utf8');
+    const changed = JSON.parse(origin);
+    changed.content.hostRevision = 'rehashed-origin';
+    changed.digest = computeCanonicalSha256(changed.content);
+    writeFileSync(originPath(root), JSON.stringify(changed));
+    assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'unavailable' });
+    assert.equal((await authority.inspectWorkspaceEffectRecipient(initial.handle, store, BINDING)).status, 'refused');
+    writeFileSync(originPath(root), origin);
+    assert.deepEqual(JSON.parse(readFileSync(headPath(root), 'utf8')), head);
+    await freezeWorkspaceAuthority(store, BINDING);
+    const frozen = durableHashes(root);
+    assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'unavailable' });
+    assert.deepEqual(durableHashes(root), frozen);
+    await endWorkspaceOperation(begun.operation, TERMINAL);
+    const successor = await issueWorkspaceSuccessor(store, BINDING, { expected: 1, evidenceDigest: TERMINAL.evidenceDigest });
+    assert.equal(successor.status, 'committed');
+    if (successor.status !== 'committed') throw new Error('fixture-successor');
+    assert.equal((await authority.inspectWorkspaceEffectRecipient(initial.handle, store, BINDING)).status, 'refused');
+    for (const mode of ['attached-held', 'active']) {
+      if (mode === 'active') await activateWorkspaceRecipient(successor.handle);
+      const attestation = await authority.inspectWorkspaceEffectRecipient(successor.handle, store, BINDING);
+      assert.equal(attestation.status, 'observed');
+      if (attestation.status === 'observed') assert.deepEqual([attestation.identity.origin, attestation.identity.mode], ['state-only-successor', mode]);
+    }
+    assert.deepEqual(authority.withWorkspaceOperationObservation(begun.operation, use), { status: 'unavailable' });
+    console.log('round2 pure A provenance/observation checks passed');
+  } finally {
+    removeFixture(root);
+  }
+}
+
+/** New public replay boundary: no pending handle is recovered or accepted. */
+export async function verifyTerminalReplay(): Promise<void> {
+  assert.equal(typeof authority.replayWorkspaceOperationTerminal, 'function', 'canonical terminal replay must be available');
+  const root = await seedFixture();
+  try {
+    const store = openStore(root);
+    const initial = ok(await initializeWorkspaceAuthority(store, BINDING));
+    const operation = ok(await beginWorkspaceOperation(initial.handle, REQUEST)).operation;
+    const replay = () => authority.replayWorkspaceOperationTerminal(store, BINDING, operation.operationId);
+    const unchanged = async (call: () => Promise<{ status: string }>): Promise<void> => {
+      const before = durableHashes(root);
+      assert.equal((await call()).status, 'refused');
+      assert.deepEqual(durableHashes(root), before);
+    };
+    await unchanged(replay); // Even fully resolved-looking foreign/B inventory cannot invent A's terminal.
+    await unchanged(() => authority.replayWorkspaceOperationTerminal(store, BINDING, '../escape'));
+    const path = workspaceRecordPath(root, `workspace-operation-${operation.operationId}.json`);
+    const write = StatePortStore.prototype.writeJson;
+    StatePortStore.prototype.writeJson = async function (path, value) {
+      await write.call(this, path, value);
+      if (basename(path).startsWith('workspace-operation-')) throw new Error('terminal committed; head not cleared');
+    };
+    try {
+      assert.equal((await endWorkspaceOperation(operation, TERMINAL)).status, 'uncertain');
+    } finally {
+      StatePortStore.prototype.writeJson = write;
+    }
+    const canonical = readFileSync(path, 'utf8');
+    const terminal = JSON.parse(canonical);
+    for (const change of [
+      () => writeFileSync(path, '{'),
+      () => writeFileSync(path, JSON.stringify({ ...terminal, binding: digest('foreign') })),
+      () => {
+        const content = { ...terminal.content, operation: { ...terminal.content.operation, generation: 2 } };
+        writeFileSync(path, JSON.stringify({ ...terminal, content, checksum: computeCanonicalSha256({ protocol: terminal.protocol, binding: terminal.binding, content }) }));
+      },
+      () => {
+        const content = { ...terminal.content, operation: { ...terminal.content.operation, resources: ['foreign-volume'] } };
+        writeFileSync(path, JSON.stringify({ ...terminal, content, checksum: computeCanonicalSha256({ protocol: terminal.protocol, binding: terminal.binding, content }) }));
+      },
+    ]) {
+      change();
+      await unchanged(replay);
+      writeFileSync(path, canonical);
+    }
+    const pending = await readWorkspaceAuthority(store, BINDING);
+    assert.equal(pending.status, 'observed');
+    if (pending.status !== 'observed') throw new Error('fixture-pending');
+    const result = await replay();
+    assert.equal(result.status, 'replayed');
+    if (result.status !== 'replayed') throw new Error('fixture-replay');
+    assert.deepEqual(result.operation, pending.view.pending);
+    assert.deepEqual(result.terminal, TERMINAL);
+    assert.deepEqual([result.view.mode, result.view.generation, result.view.recipient, result.view.pending], ['active', 1, initial.view.recipient, null]);
+    assert.deepEqual(Object.keys(result).sort(), ['operation', 'status', 'terminal', 'view']);
+    const idle = durableHashes(root);
+    assert.equal((await replay()).status, 'replayed');
+    assert.deepEqual(durableHashes(root), idle);
+    const newer = ok(await beginWorkspaceOperation(initial.handle, REQUEST)).operation;
+    await unchanged(replay);
+    const current = await readWorkspaceAuthority(store, BINDING);
+    assert.equal(current.status, 'observed');
+    if (current.status === 'observed') assert.equal(current.view.pending?.operationId, newer.operationId);
+    ok(await endWorkspaceOperation(newer, TERMINAL));
+    ok(await freezeWorkspaceAuthority(store, BINDING));
+    ok(await issueWorkspaceSuccessor(store, BINDING, { expected: 1, evidenceDigest: TERMINAL.evidenceDigest }));
+    await unchanged(replay);
+  } finally {
+    removeFixture(root);
+  }
 }

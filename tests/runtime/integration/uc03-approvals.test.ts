@@ -2,8 +2,9 @@
  * T052 — the UC-03 T025 approval-gating proof, CI-safe half (real-tier contract §(f) T025 row; UC-03
  * T025).
  *
- * Everything here is production: the UC-04 durable store (a temp root), the UC-05 approval service
- * over it, the host observed-action registry, the v0.2 execution guard and receiver, and the real
+ * Production approval and receiver code runs over the UC-04 durable store (a temp root), the UC-05
+ * approval service and host observed-action registry, with a controlled Docker controller and patch
+ * writer. The v0.2 execution guard and receiver enforce admission, alongside the real
  * `AwaitPlan` barrier of the graph. No Docker, no provider, and no `ScriptedApprovalPort`: every
  * decision below is supplied explicitly by this test driver and every refusal is production code's.
  *
@@ -657,7 +658,8 @@ async function gate(d: Domain): Promise<Gate> {
     fsPort: filesystem,
     limits: { maxExcerptBytes: 65_536, maxResultCount: 32 },
     expectedRevisionDigest: d.revision,
-    provenance: 'real',
+    // The injected controller and patch writer are controlled fixtures, not production authority.
+    provenance: 'mock',
     workspaceRoot: d.repositoryRoot,
     statePort: d.statePort,
     workspaceManager: manager,

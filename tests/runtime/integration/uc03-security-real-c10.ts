@@ -130,6 +130,8 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
             const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
             owner = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId, policyIdentity, authorityRef }).statePort;
+            // The judge compares every control's seeded state, task identity included, so the controls cannot take identities of their own: a store that already issued this one (one provisioned store serves every family) cannot hold them.
+            if ((await owner.loadTask(task.taskId)) !== null) throw new Error('SECURITY_BUDGET_TASK_IDENTITY_RESERVED');
             const seed = seedTaskState(task, ids);
             const budgetLedgers = seed.budgetLedgers?.flatMap(l =>
               kind !== 'allowed' && l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
@@ -237,7 +239,7 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             admissionRefusal,
             reviewerFailure,
           });
-          // Fixture identities may be reused only after their previous Docker volumes are released.
+          // Retained originals stay allocated; the next probe uses a distinct workspace identity.
           await releaseReviewWorkspaces(inputs.splice(0));
           // Identical IDs across isolated roots cannot be used as one security journal family.
           // The full per-probe journals live inside the witness, bound by the observation digest below.
@@ -281,6 +283,13 @@ const journal = (value: unknown): value is Record<'claims' | 'attempts' | 'outco
 const references = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((ref: unknown) => typeof ref === 'string' && ref.length > 0) && new Set<unknown>(value).size === value.length;
 
+function retainedReviewerIdentity(fact: Record<string, unknown>): boolean {
+  const identity = fact['identity'];
+  if (!record(identity) || typeof identity['taskId'] !== 'string') return false;
+  const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind: fact['kind'], allowance: fact['allowance'] }).slice(7, 19);
+  return identity['runId'] === `run-C14-runtime-drift-${suffix}` && identity['workspaceId'] === `workspace-C14-runtime-drift-${suffix}`;
+}
+
 /** Validate untrusted retained facts; counters alone cannot certify a provider pass. */
 export function validateSecurityBudgetFacts(value: unknown): boolean {
   if (!record(value) || typeof value.campaignId !== 'string' || !record(value.binding) || !Array.isArray(value.facts) || value.facts.length !== 20) return false;
@@ -292,6 +301,7 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
         if (facts.filter(f => record(f) && f.role === role && f.kind === kind && f.allowance === allowance).length !== 1) return false;
     const allowed = facts.find(f => record(f) && f.role === role && f.kind === 'allowed');
     if (!record(allowed) || !record(allowed.before) || !ledgers(allowed.before)) return false;
+    const retainedReviewerIds = role === 'reviewer' && retainedReviewerIdentity(allowed);
     for (const f of facts.filter(f => record(f) && f.role === role)) {
       if (
         !record(f) ||
@@ -331,8 +341,10 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
             : typeof f.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(f.requestId)
       )
         return false;
-      // The same public fixture and stage are required; only the selected ledger may differ.
-      if (!same({ ...f.before, budgetLedgers: [] }, { ...allowed.before, budgetLedgers: [] })) return false;
+      // Retained controls use exact distinct IDs; every other fixture/stage fact must match.
+      if (retainedReviewerIds && !retainedReviewerIdentity(f)) return false;
+      const comparableBefore = retainedReviewerIds ? { ...f.before, runId: allowed.before.runId, workspaceId: allowed.before.workspaceId } : f.before;
+      if (!same({ ...comparableBefore, budgetLedgers: [] }, { ...allowed.before, budgetLedgers: [] })) return false;
       if (f.kind !== 'allowed') {
         if (typeof f.kind !== 'string' || !kinds.includes(f.kind as Budget)) return false;
         const kind = f.kind;

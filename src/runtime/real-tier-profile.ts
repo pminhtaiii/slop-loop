@@ -18,6 +18,7 @@ import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isModelId } from '../contracts/approvals/v01/validation.ts';
+import { validateWorkspaceLifecycleHostConfig, type WorkspaceLifecycleHostConfig } from '../foundation/docker-workspace-host.ts';
 import { sha256Text, type Validation } from '../uc01/contracts.ts';
 import { collect, deny, IMAGE_DIGEST, keysOf, limitsOf, positiveInteger, pricingOf, text } from './evaluation-profile-primitives.ts';
 import type { EvaluationLimits, EvaluationPricing } from './evaluation-profile-types.ts';
@@ -29,7 +30,7 @@ export const PROFILE_SCHEMA = 'uc03-real-tier-profile/1';
 const PINNED_BASE = /^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u;
 const DIGEST_KEY = /^[a-f0-9]{64}$/u;
 const DEFAULT_HREF = new URL(DEFAULT_REAL_TIER_ENDPOINT).href;
-const PROFILE_KEYS = ['schema', 'campaignId', 'stateRoot', 'provider', 'pricing', 'runLimits', 'limits', 'image', 'privacy', 'catalog', 'artifacts', 'approvalPolicy'] as const;
+const PROFILE_KEYS = ['schema', 'campaignId', 'stateRoot', 'provider', 'pricing', 'runLimits', 'limits', 'image', 'privacy', 'catalog', 'artifacts', 'approvalPolicy', 'workspaceLifecycle'] as const;
 const PROVIDER_KEYS = ['endpoint', 'allowInsecureHttp', 'model', 'mode', 'timeoutMs', 'endpointDigestKey'] as const;
 const RUN_LIMIT_KEYS = ['perRunInputTokens', 'perRunOutputTokens'] as const;
 const IMAGE_KEYS = ['label', 'imageId', 'base', 'platform', 'user'] as const;
@@ -64,6 +65,12 @@ export type RealTierProfile = Readonly<{
   catalog: Readonly<{ path: string }>;
   artifacts: Readonly<{ retainRoot: string; retainRawStreams: false }>;
   approvalPolicy: Readonly<{ profileVersion: string }>;
+  /**
+   * Optional pinned workspace-lifecycle host inputs (endpoint, daemon identity, namespace, selected store,
+   * provisioning reference). Present only when configured, so legacy profile digests are unchanged. These
+   * are inputs, not trust: they never establish exclusive namespace control or daemon lifetime.
+   */
+  workspaceLifecycle?: WorkspaceLifecycleHostConfig;
   /** sha256 over the serializable fields, so it changes with any pinned identity and never with the key. */
   profileDigest: string;
   /** Non-enumerable credential handle; the only place the key bytes live. */
@@ -168,6 +175,14 @@ function imageOf(value: unknown): RealTierImage {
   });
 }
 
+/** Absent stays absent (legacy identity); present must be exact and name this profile's selected store. */
+function workspaceLifecycleOf(value: unknown, stateRoot: string): WorkspaceLifecycleHostConfig | undefined {
+  if (value === undefined) return undefined;
+  const config = validateWorkspaceLifecycleHostConfig(value) ?? deny('workspace-lifecycle-invalid', '$.workspaceLifecycle');
+  if (resolve(config.selectedStore) !== join(stateRoot, 'store')) deny('workspace-lifecycle-store-mismatch', '$.workspaceLifecycle.selectedStore');
+  return config;
+}
+
 function runLimitsOf(value: unknown): RealTierRunLimits {
   const record = keysOf(value, RUN_LIMIT_KEYS, '$.runLimits');
   return Object.freeze({
@@ -231,6 +246,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
   const catalog = Object.freeze({ path: absolutePath(keysOf(record.catalog, ['path'], '$.catalog').path, '$.catalog.path') });
   const approvalPolicy = Object.freeze({ profileVersion: text(keysOf(record.approvalPolicy, ['profileVersion'], '$.approvalPolicy').profileVersion, '$.approvalPolicy.profileVersion', 128) });
 
+  const lifecycle = workspaceLifecycleOf(record.workspaceLifecycle, stateRoot);
   const fields = {
     schema: PROFILE_SCHEMA,
     campaignId: text(record.campaignId, '$.campaignId', 256),
@@ -244,9 +260,11 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
     catalog,
     artifacts: Object.freeze({ retainRoot, retainRawStreams: false }),
     approvalPolicy,
+    ...(lifecycle === undefined ? {} : { workspaceLifecycle: lifecycle }),
   };
   const profile = Object.defineProperty({ profileDigest: sha256Text(JSON.stringify(fields)), ...fields }, 'credential', { value: env.ANTHROPIC_API_KEY ?? '', enumerable: false });
   const keyed = Object.defineProperty(profile, 'endpointDigestKey', { value: digestKey ?? '', enumerable: false });
+  if (lifecycle !== undefined) Object.defineProperty(keyed, 'workspaceLifecycle', { value: lifecycle, enumerable: false });
   // The private endpoints are host-bearing like `href`: non-enumerable, so they stay out of JSON and the digest.
   const privacy = Object.freeze({ additionalPrivateEndpoints: privateEndpointsOf(record.privacy) });
   return Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;

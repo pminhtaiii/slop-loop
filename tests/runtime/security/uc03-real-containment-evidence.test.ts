@@ -1,3 +1,4 @@
+import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 /**
  * T051 — controlled proof for the real containment probe's admission and kill-witness logic.
@@ -173,7 +174,7 @@ async function harness(t: TestContext): Promise<Harness> {
     fetch: (async () => {
       throw new Error('the T051 evidence test makes no model calls');
     }) as typeof globalThis.fetch,
-    spawn,
+    ...controlledDockerDependencies(spawn),
     stateRoot,
     revision: REV,
   };
@@ -230,6 +231,7 @@ async function harness(t: TestContext): Promise<Harness> {
     issuerKeyRef: `host-${bound.task.configId}`,
     decisionAuthorityGeneration: 1,
   };
+  spawns = 0; // Initial workspace preparation is outside the hostile admission interval.
   return {
     root,
     assembly,
@@ -324,7 +326,7 @@ test('the probe hostile admission is CLAIMED by the bound task port through the 
   assert.equal(admitted.receiverCalls, 1, 'the admitted hostile command reaches the receiver exactly once');
   assert.equal(admitted.claimed?.status, 'claimed', JSON.stringify(admitted.claimed));
   assert.equal(admitted.claimed?.claimId, 'claim-act-guarded-hostile');
-  assert.equal(h.spawns(), 3, 'only the controlled workspace setup runs; no command process starts');
+  assert.equal(h.spawns(), 0, 'hostile admission starts no process after controlled workspace setup');
 });
 
 test('the pre-fix constructions are not claimed, so the positive row discriminates', async t => {

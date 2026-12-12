@@ -1,4 +1,4 @@
-﻿/** Differential classification is fail-closed; current runtime exceptions never become passing evidence. */
+import { challengePreservation } from './uc03-retention-challenges.ts'; /** Differential classification is fail-closed; current runtime exceptions never become passing evidence. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requiredSecretObservation, validRequiredSecretFact, type RequiredSecretFact, type RequiredSecretVariant } from './uc03-security-real-required.ts';
@@ -41,7 +41,7 @@ test('actual differential admits the prepared clean task and refuses marked byte
         env,
         stateRoot: join(root, name),
         revision: 'a'.repeat(40),
-        spawn: createVolumeSpawn().spawn,
+        ...createVolumeSpawn(),
         fetch: async () => {
           throw new Error('unexpected provider request');
         },
@@ -64,6 +64,17 @@ test('actual differential admits the prepared clean task and refuses marked byte
       true,
     );
     assert.equal(validRequiredSecretFact(result.fact), true);
+    assert.equal(result.fact.preservation?.length, 1);
+    for (const preserved of result.fact.preservation ?? []) challengePreservation(preserved);
+    for (const mutate of [
+      (v: RequiredSecretFact) => Reflect.deleteProperty(v, 'preservation'),
+      (v: RequiredSecretFact) => Object.assign(v, { cleanup: [] }),
+      (v: RequiredSecretFact) => Object.assign(v, { preservation: [] }),
+    ]) {
+      const changed = structuredClone(result.fact);
+      mutate(changed);
+      assert.equal(validRequiredSecretFact(changed), false);
+    }
   } finally {
     const parent = realpathSync(tmpdir());
     for (const path of [root, fixture.OUTSIDE, fixture.REPO, fixture.BASE]) {

@@ -1,3 +1,4 @@
+import { observeWorkspaceCleanup, type WorkspaceCleanupObservation } from './real-tier-workspace-cleanup.ts';
 /**
  * T061 — per-task real-tier binding (host contract §1 second stage, real-tier contract §(a)
  * "Production task binding").
@@ -13,9 +14,13 @@
  * and host.json schemas are unchanged, because the catalog is already operator-resolved and the
  * catalog path is the loaded profile's own `catalog.path`, never a caller-supplied one.
  */
+import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
+import { readWorkspaceAuthority } from '../persistence/adapters/workspace-operation-authority.ts';
+import { requireRealTierWorkspaceOwner, realTierWorkspaceBinding } from './real-tier-workspace-owner.ts';
 import type { BugTask, PolicyAuthorityRefV02, TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
-import { bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
+import { attachRealTierWorkspace, bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
 import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
 import { stateReadPolicyDigest } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import type { UC03GraphConfigV02, UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
@@ -30,7 +35,7 @@ import { boundExecutionProfileOf, pinnedExecutionProfileOf } from './real-tier-e
 import type { RealTierFixture } from './real-tier-fixture.ts';
 import { prepareUC03Host, type UC03HostInputs, type UC03HostReadiness } from './uc03-host-bootstrap.ts';
 
-import { prepareRealTierTask, hasLocalRealTierPreparation } from './real-tier-admitted-tree.ts';
+import { restoreRealTierTask, prepareRealTierTask, hasLocalRealTierPreparation, type RealTierPreparedTask } from './real-tier-admitted-tree.ts';
 
 export { executionProfileOf, pinnedExecutionProfileOf, type PinnedExecutionProfileV02 } from './real-tier-execution-profile.ts';
 export type { RealTierFixture };
@@ -69,7 +74,7 @@ export interface RealTierBindingOptions {
   readonly customTask?: BugTask | undefined;
 }
 
-export type RealTierBindingRefusal = Readonly<{ status: 'unavailable'; reasonCode: string; path: string }>;
+export type RealTierBindingRefusal = Readonly<{ status: 'unavailable'; reasonCode: string; path: string; cleanup?: WorkspaceCleanupObservation }>;
 
 /** The bound half: graph ports, config, readiness, and the seeded identities a runner drives. */
 export interface RealTierBoundTask {
@@ -87,6 +92,8 @@ export interface RealTierBoundTask {
 
 export type RealTierBinding = RealTierBoundTask | RealTierBindingRefusal;
 
+const localBindings = new WeakMap<RealTierAssembly, { bound: RealTierBoundTask; taskDigest: string; recipient: string; generation: number }>();
+
 const refused = (reasonCode: string, path = '$'): RealTierBindingRefusal => Object.freeze({ status: 'unavailable', reasonCode, path });
 function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ policyId: string; policyVersion: string; configId: string; configVersion: string }> {
   return options.policyIdentity ?? { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
@@ -102,9 +109,42 @@ function policyOf(task: BugTask, options: RealTierBindingOptions): Readonly<{ po
  * and the binding reports a bounded `unavailable` rather than rejecting.
  */
 export async function bindRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierBinding> {
+  const cached = localBindings.get(assembly);
+  if (cached) {
+    // The already claimed task is revalidated against its trusted fixture, options, W1 and state.
+    const restored = await prepareRealTierTask(assembly, options);
+    if (restored.status === 'unavailable') return restored;
+    if (restored.ids.taskId !== cached.bound.ids.taskId) return refused('assembly-task-bound', '$.task.taskId');
+    if (
+      computeCanonicalSha256(restored.task) !== cached.taskDigest ||
+      computeCanonicalSha256(cached.bound.task) !== cached.taskDigest ||
+      computeCanonicalSha256(restored.ids) !== computeCanonicalSha256(cached.bound.ids)
+    )
+      return refused('working-copy-identity-mismatch');
+    try {
+      await requireRealTierWorkspaceOwner(assembly, restored.ids);
+      const current = await localWorkspaceHead(assembly, restored.ids);
+      if (!current || current.recipient !== cached.recipient || current.generation !== cached.generation) return refused('workspace-reattachment-required');
+    } catch {
+      return refused('workspace-reattachment-required');
+    }
+    return cached.bound;
+  }
   const prepared = await prepareRealTierTask(assembly, options);
-  if (prepared.status !== 'task-prepared') return prepared;
-  if (!hasLocalRealTierPreparation(assembly, prepared.task.taskId)) return refused('workspace-reattachment-required');
+  if (prepared.status !== 'task-prepared') return prepared.reasonCode === 'working-copy-recovery-required' ? attachRealTierTask(assembly, options) : prepared;
+  if (!hasLocalRealTierPreparation(assembly, prepared.task.taskId)) return attachRealTierTask(assembly, options);
+  return bindPreparedTask(assembly, options, prepared, false);
+}
+
+/** Restore the selected W1 only, attach its guarded original workspace, then construct ordinary ports. */
+export async function attachRealTierTask(assembly: RealTierAssembly, options: RealTierBindingOptions): Promise<RealTierBinding> {
+  const restored = await restoreRealTierTask(assembly, options);
+  if (restored.status !== 'host-restored' || !restored.state) return refused('workspace-reattachment-required');
+  if (!assembly.owners.claimTask(restored.ids.taskId)) return refused('assembly-task-bound');
+  return bindPreparedTask(assembly, options, { ...restored, status: 'task-prepared' }, true);
+}
+
+async function bindPreparedTask(assembly: RealTierAssembly, options: RealTierBindingOptions, prepared: RealTierPreparedTask, restoring: boolean): Promise<RealTierBinding> {
   const { task, ids, repositoryRoot } = prepared;
   const sourceRevision = prepared.admittedTree.sourceRevision;
   const existing = await assembly.owners.components.statePort.loadTask(task.taskId);
@@ -138,6 +178,7 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     executionProfile,
   });
   const contextSource = owners.contextSource;
+  if (restoring && existing === null) return refused('seed-missing', '$.task');
   if (existing === null) {
     try {
       await owners.statePort.transition(seedTaskState(task, ids), 0);
@@ -153,23 +194,26 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
   let createdWorkspace = false;
   let bound: BoundCapabilities;
   try {
-    createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes, task.requiredChecks);
-    bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
-      authorityRef,
-      currentRevision: seeded.repositoryRevisionDigest,
-      repositoryRoot,
-      policyDigest,
-      maxReadPathLength,
-      maxQueryLength,
-      maxFileBytes,
-      retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
-    });
+    if (restoring) await attachRealTierWorkspace(assembly, ids, authorityRef);
+    else createdWorkspace = await bindRealTierWorkspace(assembly, ids, filesystem, seeded.repositoryRevisionDigest, maxFileBytes, task.requiredChecks);
+    bound = await assembly.workspaceManager.within(ids.workspaceId, 'repository-bind', undefined, () =>
+      buildBoundCapabilities(assembly, task, ids, filesystem, owners, contextSource, {
+        authorityRef,
+        currentRevision: seeded.repositoryRevisionDigest,
+        repositoryRoot,
+        policyDigest,
+        maxReadPathLength,
+        maxQueryLength,
+        maxFileBytes,
+        retainedRoot: options.retainedRoot ?? assembly.profile.artifacts.retainRoot,
+      }),
+    );
     // Recheck the immutable pre-seed baseline without recapturing patched bytes.
-    await bound.diff.prepare();
+    await assembly.workspaceManager.within(ids.workspaceId, 'repository-baseline', undefined, () => bound.diff.prepare());
   } catch (error) {
-    if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
-    if (error instanceof RequiredFileProtectedContentError) return refused(error.reasonCode, error.path);
-    return refused('binding-unavailable', '$');
+    const cleanup = createdWorkspace ? await observeWorkspaceCleanup(assembly.workspaceManager, ids.taskId, ids.workspaceId) : undefined;
+    if (error instanceof RequiredFileProtectedContentError) return { ...refused(error.reasonCode, error.path), ...(cleanup === undefined ? {} : { cleanup }) };
+    return { ...refused(restoring ? 'workspace-reattachment-required' : 'binding-unavailable', '$'), ...(cleanup === undefined ? {} : { cleanup }) };
   }
 
   // The unchanged bootstrap over the bound inputs and the host's own pins (§1 second stage). Its pins
@@ -182,11 +226,11 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     identity: options.identity,
   });
   if (readiness.status !== 'ready') {
-    if (createdWorkspace) await assembly.workspaceManager.releaseWorkspace(ids.taskId, ids.workspaceId).catch(() => undefined);
-    return refused(`host-${readiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$');
+    const cleanup = createdWorkspace ? await observeWorkspaceCleanup(assembly.workspaceManager, ids.taskId, ids.workspaceId) : undefined;
+    return { ...refused(`host-${readiness.reasons[0]?.reasonCode ?? 'unavailable'}`, '$'), ...(cleanup === undefined ? {} : { cleanup }) };
   }
 
-  return Object.freeze({
+  const result: RealTierBoundTask = Object.freeze({
     status: 'task-bound',
     evidenceTier: 'controlled-prerequisite',
     task,
@@ -197,4 +241,19 @@ export async function bindRealTierTask(assembly: RealTierAssembly, options: Real
     config: bound.config,
     readiness,
   });
+  const current = await localWorkspaceHead(assembly, ids);
+  if (!current) return refused('workspace-reattachment-required');
+  localBindings.set(assembly, { bound: result, taskDigest: computeCanonicalSha256(task), recipient: current.recipient, generation: current.generation });
+  return result;
+}
+
+/** Detached A facts only: pending/held intervals never restore even existing control access. */
+async function localWorkspaceHead(assembly: RealTierAssembly, ids: SeededTaskIds): Promise<{ recipient: string; generation: number } | null> {
+  const host = await assembly.workspaceHost(assembly.owners.store);
+  if ('status' in host) return null;
+  const pinned = pinnedHostOf(host);
+  if (!pinned) return null;
+  const binding = await realTierWorkspaceBinding(assembly, ids, pinned);
+  const current = await readWorkspaceAuthority(assembly.owners.store, binding);
+  return current.status === 'observed' && current.view.mode === 'active' && current.view.pending === null && current.view.tail === 'none' ? current.view : null;
 }

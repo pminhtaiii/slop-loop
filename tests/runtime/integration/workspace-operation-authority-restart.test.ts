@@ -4,13 +4,17 @@
  * through validated reads and newly issued handles. State semantics only: no Docker or physical takeover.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
+import { join } from 'node:path';
 import {
+  verifyTerminalReplay,
   durableHashes,
   headPath,
+  workspaceRecordPath,
   killLiveChild,
   launchChild,
+  originPath,
   removeFixture,
   seedFixture,
   stopChild,
@@ -30,6 +34,18 @@ interface Proof {
 /** Kill at the cut, prove the old PID is gone, then restore in a distinct fresh process. */
 async function crashAndRestore(cut: Cut): Promise<Proof> {
   const root = await seedFixture();
+  const origin = readFileSync(originPath(root));
+  if (cut === 'terminal-active' || cut === 'terminal-held') {
+    // Preservation sentinels, not a claim of full canonical approval/accounting validity.
+    writeFileSync(
+      workspaceRecordPath(root, 'task.json'),
+      JSON.stringify({ budgetLedgers: [{ scope: 'task', kind: 'replan', consumed: 1, reservations: [{ reservationId: 'held', keyedId: 'proposal', amount: 1 }] }] }),
+    );
+    writeFileSync(workspaceRecordPath(root, 'control.json'), JSON.stringify({ mode: 'paused', controlVersion: 7, epoch: 4 }));
+    const approvals = join(root, 'approval-preservation');
+    mkdirSync(approvals);
+    writeFileSync(join(approvals, 'history.json'), JSON.stringify({ decisionId: 'retained', decision: 'rejected' }));
+  }
   const children: OwnedChild[] = [];
   try {
     const first = launchChild(['cut', root, cut]);
@@ -49,6 +65,11 @@ async function crashAndRestore(cut: Cut): Promise<Proof> {
     assert.notEqual(restored.pid, barrier.pid, 'restoration ran in a distinct fresh process');
     assert.deepEqual(await second.closed, { code: 0, signal: null }, second.output());
     assert.ok(Object.keys(before).length > 0);
+    if (cut === 'terminal-active' || cut === 'terminal-held') {
+      const withoutHead = (hashes: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(hashes).filter(([name]) => !name.endsWith('workspace-authority.json')));
+      assert.deepEqual(withoutHead(durableHashes(root)), withoutHead(before), 'canonical terminal, owner, accounting, control and approval bytes survive replay');
+    }
+    assert.deepEqual(readFileSync(originPath(root)), origin, 'the immutable owner record bytes survive cut and restore');
     console.log(`PROCESS-PROOF ${JSON.stringify({ cut, killedPid: barrier.pid, death, freshPid: restored.pid })}`);
     return { barrier, raw, restored };
   } finally {
@@ -138,3 +159,20 @@ test('workspace-process-proof: killed after the committed successor reply was lo
   ]);
   refusalsUnchanged(restored.steps);
 });
+
+test('workspace-terminal-replay: source', { timeout: 15000 }, verifyTerminalReplay);
+for (const cut of ['terminal-active', 'terminal-held'] as const) {
+  test(`workspace-terminal-replay: process ${cut}`, { timeout: 25000 }, async () => {
+    const { barrier, raw, restored } = await crashAndRestore(cut);
+    const mode = cut === 'terminal-held' ? 'attached-held' : 'active';
+    const generation = cut === 'terminal-held' ? 2 : 1;
+    assert.deepEqual(raw, { generation, mode, pending: barrier.operationId });
+    assert.deepEqual(summary(restored.steps), [
+      `read:observed@${generation}/${mode}/operation-terminal`,
+      `terminal-replay:replayed@${generation}/${mode}/none`,
+      `terminal-replay-idle:replayed@${generation}/${mode}/none`,
+    ]);
+    assert.equal(restored.steps[1]?.unchanged, false, 'the committed tail clears only the pending head');
+    assert.equal(restored.steps[2]?.unchanged, true, 'idle replay is byte-stable');
+  });
+}

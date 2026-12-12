@@ -3,12 +3,26 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { DurableStore } from '../../src/persistence/store.ts';
 import { reconcileAndResume } from '../../src/persistence/recovery.ts';
 import { pauseTask, resumeTask } from '../../src/persistence/task-control.ts';
 import { compactContext, formatCompactSummaryMarkdown } from '../../src/persistence/inspection.ts';
 import { UC04_SCHEMA_VERSION } from '../../src/persistence/contracts.ts';
 import { randomUUID } from 'node:crypto';
+
+const EVAL_SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+function tokenExposure(ledgers) {
+  return ledgers
+    .filter(ledger => ledger.kind === 'tokens' || ledger.kind === 'token')
+    .reduce((total, ledger) => total + ledger.consumed + ledger.reservations.reduce((pending, reservation) => pending + reservation.amount, 0), 0);
+}
+
+function observedBudget(expectedTokenExposure, ledgers) {
+  const observedTokenExposure = tokenExposure(ledgers);
+  return { expectedTokenExposure, observedTokenExposure, budgetLoss: Math.abs(expectedTokenExposure - observedTokenExposure) };
+}
 
 function createMockTask(taskId, numSteps = 3) {
   const plan = Array.from({ length: numSteps }, (_, i) => ({
@@ -57,17 +71,14 @@ function createMockTask(taskId, numSteps = 3) {
   };
 }
 
-async function runScenario(scenarioId, type, tempBase) {
-  const store = new DurableStore(join(tempBase, `store-${scenarioId}`));
+async function executeCrashWorker(type, storeDir, taskId) {
+  const store = new DurableStore(storeDir);
   await store.init();
-  const taskId = `task-scenario-${scenarioId}`;
   const initialTask = createMockTask(taskId, 4);
   await store.saveTask(initialTask);
   await store.saveCheckpoint(initialTask);
 
   if (type === 'crash-mid-step') {
-    // Simulate active execution then sudden simulated crash
-    // Save intermediate checkpoint
     const updatedTask = {
       ...initialTask,
       currentStepIndex: 2,
@@ -75,31 +86,7 @@ async function runScenario(scenarioId, type, tempBase) {
       plan: initialTask.plan.map((s, idx) => (idx <= 1 ? { ...s, status: 'done', evidenceRefs: [`ev-${idx + 1}`], requiredEvidenceRefs: [`ev-${idx + 1}`] } : s)),
     };
     await store.saveCheckpoint(updatedTask);
-
-    // Simulate process termination and fresh store restart
-    const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
-    await freshStore.init();
-
-    // Reconcile and resume
-    const reconcileOpts = {
-      gitInspector: async () => initialTask.workspaceBaseline,
-      unresolvedReservationAction: 'charge_as_consumed',
-    };
-    const resumed = await reconcileAndResume(taskId, freshStore, reconcileOpts);
-    const progressPreserved = resumed.currentStepIndex === updatedTask.currentStepIndex && resumed.plan[1]?.status === 'done';
-    const success = resumed.status === 'running' && progressPreserved;
-    return {
-      scenarioId,
-      type,
-      success,
-      reconciledStepIndex: resumed.currentStepIndex,
-      budgetLoss: 0,
-      details: 'Restored from intermediate checkpoint without state loss',
-    };
-  }
-
-  if (type === 'crash-during-approval') {
-    // Operator or gate pauses the task
+  } else if (type === 'crash-during-approval') {
     await pauseTask(store, {
       taskId,
       expectedRevision: 1,
@@ -111,16 +98,106 @@ async function runScenario(scenarioId, type, tempBase) {
       status: 'paused',
       stateVersion: 2,
     });
+  } else if (type === 'crash-during-settlement') {
+    const pendingJournal = {
+      schemaVersion: UC04_SCHEMA_VERSION,
+      taskId,
+      runId: initialTask.runId,
+      ledgers: [
+        {
+          scope: 'task',
+          kind: 'tokens',
+          limit: 50000,
+          consumed: 2000,
+          reservations: [
+            {
+              reservationId: `res-pending-${taskId}`,
+              keyedId: `key-pending-${taskId}`,
+              amount: 800,
+            },
+          ],
+          version: 1,
+          configurationId: 'cfg-benchmark',
+        },
+      ],
+      replanCount: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    await store.saveBudgetJournal(pendingJournal);
+  } else {
+    throw new Error(`Unknown worker scenario type: ${type}`);
+  }
 
-    // Simulate process termination
-    const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
-    await freshStore.init();
+  console.log(JSON.stringify({ pid: process.pid, status: 'CRASH_READY' }));
+  await new Promise(() => {
+    setInterval(() => undefined, 1000);
+  });
+}
 
+async function spawnAndKillCrashWorker(type, storeDir, taskId) {
+  const child = spawn(process.execPath, [EVAL_SCRIPT_PATH, '--worker', type, storeDir, taskId], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  const ready = new Promise((resolve, reject) => {
+    let buf = '';
+    child.stdout.on('data', chunk => {
+      buf += chunk.toString();
+      const idx = buf.indexOf('\n');
+      if (idx !== -1) resolve(JSON.parse(buf.slice(0, idx)));
+    });
+    child.once('error', reject);
+    child.once('close', () => reject(new Error(`Worker exited before CRASH_READY for ${type}`)));
+  });
+  try {
+    const ack = await ready;
+    child.kill('SIGKILL');
+    const term = await closed;
+    if (term.signal !== 'SIGKILL') {
+      throw new Error(`Expected SIGKILL for ${type}, got signal=${term.signal}, code=${term.code}`);
+    }
+    return { workerPid: ack.pid, killSignal: term.signal };
+  } finally {
+    child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function runScenario(scenarioId, type, tempBase) {
+  const storeDir = join(tempBase, `store-${scenarioId}`);
+  const taskId = `task-scenario-${scenarioId}`;
+  const baselineTask = createMockTask(taskId, 4);
+  const { workerPid, killSignal } = await spawnAndKillCrashWorker(type, storeDir, taskId);
+
+  const freshStore = new DurableStore(storeDir);
+  await freshStore.init();
+
+  if (type === 'crash-mid-step') {
+    const reconcileOpts = {
+      gitInspector: async () => baselineTask.workspaceBaseline,
+      unresolvedReservationAction: 'charge_as_consumed',
+    };
+    const resumed = await reconcileAndResume(taskId, freshStore, reconcileOpts);
+    const progressPreserved = resumed.currentStepIndex === 2 && resumed.plan[1]?.status === 'done';
+    const success = resumed.status === 'running' && progressPreserved;
+    return {
+      scenarioId,
+      type,
+      workerPid,
+      killSignal,
+      success,
+      reconciledStepIndex: resumed.currentStepIndex,
+      ...observedBudget(tokenExposure(baselineTask.budgetLedgers), resumed.budgetLedgers),
+      details: 'Real subprocess SIGKILL preserved intermediate checkpoint progress across restart',
+    };
+  }
+
+  if (type === 'crash-during-approval') {
     const loaded = await freshStore.loadTask(taskId);
     const pauseRec = await freshStore.loadPauseRecord(taskId);
     const isSafelyPaused = loaded?.status === 'paused' && pauseRec?.active === true;
 
-    // Simulate operator resuming after review using resumeTask
     await resumeTask(freshStore, {
       taskId,
       expectedRevision: pauseRec ? pauseRec.revision : 1,
@@ -134,7 +211,7 @@ async function runScenario(scenarioId, type, tempBase) {
       stateVersion: 3,
     });
     const reconcileOpts = {
-      gitInspector: async () => initialTask.workspaceBaseline,
+      gitInspector: async () => baselineTask.workspaceBaseline,
       unresolvedReservationAction: 'charge_as_consumed',
     };
     const finalResumed = await reconcileAndResume(taskId, freshStore, reconcileOpts);
@@ -143,47 +220,19 @@ async function runScenario(scenarioId, type, tempBase) {
     return {
       scenarioId,
       type,
+      workerPid,
+      killSignal,
       success,
-      budgetLoss: 0,
-      details: 'Preserved deliberate pause state across crash; operator successfully resumed',
+      ...observedBudget(tokenExposure(baselineTask.budgetLedgers), finalResumed.budgetLedgers),
+      details: 'Real subprocess SIGKILL preserved deliberate pause until scripted resume',
     };
   }
 
   if (type === 'crash-during-settlement') {
-    // Save budget journal with pending reservation
-    await store.saveBudgetJournal({
-      schemaVersion: UC04_SCHEMA_VERSION,
-      taskId,
-      runId: initialTask.runId,
-      ledgers: [
-        {
-          scope: 'task',
-          kind: 'tokens',
-          limit: 50000,
-          consumed: 2000,
-          reservations: [
-            {
-              reservationId: `res-pending-${scenarioId}`,
-              keyedId: `key-pending-${scenarioId}`,
-              amount: 800,
-            },
-          ],
-          version: 1,
-          configurationId: 'cfg-benchmark',
-        },
-      ],
-      replanCount: 0,
-      updatedAt: new Date().toISOString(),
-    });
-
-    // Simulate crash before settlement and fresh store restart
-    const freshStore = new DurableStore(join(tempBase, `store-${scenarioId}`));
-    await freshStore.init();
-
+    const expectedTokenExposure = 2800;
     const journal = await freshStore.loadBudgetJournal(taskId);
-    const beforeConsumed = journal?.ledgers[0]?.consumed ?? 0;
+    if (!journal) throw new Error('Expected persisted pending reservation');
 
-    // Mutate and settle within lock retry
     await freshStore.mutateBudgetJournal(taskId, current => {
       const base = current.ledgers[0];
       return {
@@ -201,17 +250,18 @@ async function runScenario(scenarioId, type, tempBase) {
     });
 
     const settled = await freshStore.loadBudgetJournal(taskId);
+    if (!settled) throw new Error('Expected persisted settlement');
     const afterConsumed = settled?.ledgers[0]?.consumed ?? 0;
-    const expectedConsumed = beforeConsumed + 800;
-    const budgetLoss = Math.abs(expectedConsumed - afterConsumed);
-    const success = afterConsumed === expectedConsumed && settled?.ledgers[0]?.reservations.length === 0;
+    const success = afterConsumed === expectedTokenExposure && settled?.ledgers[0]?.reservations.length === 0;
 
     return {
       scenarioId,
       type,
+      workerPid,
+      killSignal,
       success,
-      budgetLoss,
-      details: 'Zero budget leakage; pending reservation converted to consumed via CAS lock',
+      ...observedBudget(expectedTokenExposure, settled.ledgers),
+      details: 'Real subprocess SIGKILL preserved pending reservation for locked settlement',
     };
   }
 
@@ -306,17 +356,21 @@ export async function runBenchmark() {
   const total = results.length;
   const successRate = ((successful / total) * 100).toFixed(1);
   const totalBudgetLoss = results.reduce((acc, r) => acc + r.budgetLoss, 0);
-  const totalReservations = results.reduce((acc, r) => acc + (r.reservationsCount ?? 1), 0);
-  const leakageRate = ((totalBudgetLoss / (totalReservations * 500)) * 100).toFixed(2);
+  const totalExpectedTokenExposure = results.reduce((acc, r) => acc + r.expectedTokenExposure, 0);
+  const leakageRate = ((totalBudgetLoss / totalExpectedTokenExposure) * 100).toFixed(2);
 
   const evaluationReport = {
     timestamp: new Date().toISOString(),
-    benchmarkName: 'UC-04 Durable Execution & Recovery Evaluation',
+    benchmarkName: 'UC-04 Subprocess Crash & Recovery Benchmark',
+    evidenceTier: 'real-subprocess-crash',
+    processTerminationExercised: true,
+    runtimeAcceptance: 'foundation-subprocess-verified',
     metrics: {
       totalScenarios: total,
       successfulRecoveries: successful,
       recoverySuccessRate: `${successRate}%`,
       totalBudgetLoss: totalBudgetLoss,
+      totalExpectedTokenExposure,
       budgetLeakageRate: `${leakageRate}%`,
       contextCompaction: {
         rawContextTokens: compactionMetrics.fullTokens,
@@ -337,21 +391,30 @@ export async function runBenchmark() {
 }
 
 if (process.argv[1] && process.argv[1].includes('uc04-eval.mjs')) {
-  console.log('Running UC-04 Durable Recovery Evaluation Benchmark (20 Scenarios)...');
-  runBenchmark()
-    .then(report => {
-      console.log('====================================================');
-      console.log('UC-04 BENCHMARK EVALUATION RESULTS:');
-      console.log(`Total Scenarios:           ${report.metrics.totalScenarios}`);
-      console.log(`Recovery Success Rate:     ${report.metrics.recoverySuccessRate} (Target: 100%)`);
-      console.log(`Budget Leakage:            ${report.metrics.totalBudgetLoss} tokens (Target: 0)`);
-      console.log(`Context Compaction Saving: ${report.metrics.contextCompaction.tokenReductionPercent} token reduction`);
-      console.log('Detailed report written to: docs/verification/uc04-benchmark-results.json');
-      console.log('====================================================');
-      process.exit(0);
-    })
-    .catch(err => {
-      console.error('Benchmark failed:', err);
+  const workerIdx = process.argv.indexOf('--worker');
+  if (workerIdx !== -1) {
+    const [, type, storeDir, taskId] = process.argv.slice(workerIdx);
+    executeCrashWorker(type, storeDir, taskId).catch(err => {
+      console.error(err);
       process.exit(1);
     });
+  } else {
+    console.log('Running UC-04 real subprocess crash & recovery benchmark (20 SIGKILL scenarios)...');
+    runBenchmark()
+      .then(report => {
+        console.log('====================================================');
+        console.log('UC-04 BENCHMARK EVALUATION RESULTS:');
+        console.log(`Total Scenarios:           ${report.metrics.totalScenarios}`);
+        console.log(`Simulation Success Rate:   ${report.metrics.recoverySuccessRate}`);
+        console.log(`Budget Leakage:            ${report.metrics.totalBudgetLoss} tokens (Target: 0)`);
+        console.log(`Context Compaction Saving: ${report.metrics.contextCompaction.tokenReductionPercent} token reduction`);
+        console.log('Detailed report written to: docs/verification/uc04-benchmark-results.json');
+        console.log('====================================================');
+        process.exit(0);
+      })
+      .catch(err => {
+        console.error('Benchmark failed:', err);
+        process.exit(1);
+      });
+  }
 }

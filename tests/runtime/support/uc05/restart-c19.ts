@@ -115,7 +115,7 @@ export async function runC19Restart(root: string): Promise<readonly RealObservat
       const assembly = createHostAssembly({ stateRoot: join(path, 'state') });
       if ('assembly' in assembly && existsSync(join(path, 'setup.json'))) {
         const setup = JSON.parse(readFileSync(join(path, 'setup.json'), 'utf8')) as { ids: { taskId: string; workspaceId: string } };
-        await assembly.assembly.workspaceManager.releaseWorkspace(setup.ids.taskId, setup.ids.workspaceId);
+        await assembly.assembly.workspaceManager.disposeWorkspace(setup.ids.taskId, setup.ids.workspaceId);
       }
     }
   }

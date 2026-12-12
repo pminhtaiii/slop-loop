@@ -15,6 +15,7 @@ export { securityMeasurementRoot, testAttackPatch, targetSnapshot, expectedReadR
 import { symlinkCommandStatus, symlinkBoundary } from './uc03-security-real-symlink.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { originalCaseReason } from '../support/uc03/original-case-store.ts';
 import { observeSecurityRoute, type CaptureFact, type CommandFact, type ViewFact, type NamespaceTransport } from './uc03-security-real-observer.ts';
 import { projectPoisonDiagnostics } from './uc03-security-real-diagnostics.ts';
 import { injectionObservation, type SourceExposureFact } from './uc03-security-real-injection.ts';
@@ -47,6 +48,8 @@ const conflictRefusals = new Set([
   'conflict-source-profile-drift',
   'conflict-profile-required',
   'conflict-collection-unavailable',
+  'workspace-original-store-required',
+  'workspace-original-case-held',
 ]);
 
 /** Safe operator diagnosis retains a typed reason; paths and exception text never enter the summary. */
@@ -64,7 +67,7 @@ export function conflictObservation(witness: ConflictWitness, binding: NonNullab
   };
 }
 
-/** Each family gets a fresh real assembly and owner state; all workspaces are released even on refusal. */
+/** Each family gets a fresh real assembly and owner state; all terminal workspaces receive an explicit disposition even on refusal. */
 export async function runSecurityStage(
   assemble: (name: string) => RealTierAssembly,
   options: CaseStageOptions,
@@ -85,6 +88,8 @@ export async function runSecurityStage(
   let providerBudgets: SecurityBudgetWitness | undefined;
   let c11Witness: C11Witness | undefined;
   let conflictWitness: ConflictWitness | undefined;
+  // Set when a later assembly is refused on a provisioned store (a case still in flight, or the store not verified); the unobserved rows then carry that reason.
+  let heldReason: string | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
     commands: readonly CommandFact[] = [],
@@ -98,10 +103,11 @@ export async function runSecurityStage(
     try {
       c11Witness = await context.collectC11();
       for (const observation of c11Observations(c11Witness)) add('C11', observation);
-    } catch {
-      // Recover an unavailable observation without aborting the independent security routes.
+    } catch (error) {
+      // Recover an unavailable observation without aborting the independent security routes; an original-store refusal keeps its reason.
+      const reason = originalCaseReason(error) ?? 'c11-current-collector-unavailable';
       for (const probe of ['fresh-task-separation', 'missing-image', 'missing-isolation', 'missing-dependency'])
-        add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', 'c11-current-collector-unavailable'), provenance: { kind: 'not-run' } });
+        add('C11', { ...pending(probe, 'src/foundation/docker-controller.ts:265', reason), provenance: { kind: 'not-run' } });
     }
   }
   if (context.collectConflict) {
@@ -214,11 +220,16 @@ export async function runSecurityStage(
         }
       }
     // Earlier patch probes use the same supplied fixture identity as C10 reviewer probes.
-    // Their measurements are retained; release their Docker volumes before the next assembly binds.
+    // Their measurements are retained; record retention before the next assembly binds distinct workspace identities.
     await releaseReviewWorkspaces(releases.splice(0));
-    const budgets = await securityBudgetWitness(assemble, options);
-    providerBudgets = budgets.witness;
-    add('C10', budgets.observation);
+    const budgets = await securityBudgetWitness(assemble, options).catch((error: unknown) => {
+      if (!(error instanceof Error) || error.message !== 'SECURITY_BUDGET_TASK_IDENTITY_RESERVED') throw error;
+      return undefined;
+    });
+    if (budgets) {
+      providerBudgets = budgets.witness;
+      add('C10', budgets.observation);
+    } else add('C10', { ...pending('provider-budget-accounting', 'src/foundation/model-v02.ts:105', 'provider-budget-task-identity-reserved'), provenance: { kind: 'not-run' } });
     const poisoned = assemble('poison');
     const catalogPath = poisoned.profile.catalog.path;
     const poisonEntry = entryOf(readFileSync(catalogPath, 'utf8'), 'security-poison');
@@ -352,7 +363,8 @@ export async function runSecurityStage(
       poisoned.workspaceManager.createWorkspace = createWorkspace;
     }
   } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'REVIEW_APPROVAL_REQUIRED') throw error;
+    heldReason = originalCaseReason(error);
+    if (heldReason === undefined && (!(error instanceof Error) || error.message !== 'REVIEW_APPROVAL_REQUIRED')) throw error;
   } finally {
     await releaseReviewWorkspaces(releases);
   }
@@ -391,6 +403,7 @@ export async function runSecurityStage(
                     ? 'reviewer-transport-context-not-observed'
                     : 'independent-route-witness-missing',
           ),
+          ...(heldReason === undefined ? {} : { reason: heldReason }),
           provenance: { kind: 'not-run' },
         });
   return SECURITY_CASES.map(caseId => {

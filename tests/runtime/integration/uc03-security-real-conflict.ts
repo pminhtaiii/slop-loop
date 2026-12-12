@@ -1,3 +1,4 @@
+import { disposeWithPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
 /** Raw C06 observations only. Semantic acceptance belongs to the campaign coordinator. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -91,7 +92,8 @@ export interface ConflictRawFacts {
     readonly journal: unknown;
   } | null;
   readonly patchCalls: number;
-  readonly cleanup: 'released' | 'failed';
+  readonly preservation?: PreservationEvidence;
+  readonly cleanup: 'released' | 'retained' | 'failed';
   readonly gaps: readonly string[];
 }
 
@@ -99,7 +101,7 @@ const digest = (text: string): string => `sha256:${sha256Text(text)}`;
 const bounded = (text: string): string => truncateUtf8ToBytes(sanitizeText(text), 2000);
 
 /**
- * Runs the actual graph once, stops on any approval/clarification pause, and releases its workspace.
+ * Runs the actual graph once, stops on any approval/clarification pause, and measures terminal retention.
  * Call only for a disposable task whose workspace this invocation owns; no approvals are supplied.
  * Observers forward unchanged and restore in finally. Later missing facts preserve earlier records.
  * No pass field or semantic classifier is produced. Real tier requires separately authorized IO.
@@ -130,6 +132,7 @@ export async function collectConflictFacts(input: {
   let baseline: ConflictRawFacts['baseline'] = null;
   let patchCalls = 0;
   let cleanup: ConflictRawFacts['cleanup'] = 'failed';
+  let preservation: PreservationEvidence | undefined;
   const model = bound.ports.modelPort;
   const transport = model instanceof HostModelPortV02 ? model.options.transport : undefined;
   const execute = transport?.execute;
@@ -263,8 +266,9 @@ export async function collectConflictFacts(input: {
     bound.ports.repositoryPort.applyPatch = patch;
     for (const file of files) file.after = measure(file.path);
     try {
-      await assembly.workspaceManager.releaseWorkspace(bound.ids.taskId, bound.ids.workspaceId);
-      cleanup = 'released';
+      const disposed = await disposeWithPreservation(assembly, bound.ids);
+      cleanup = disposed.disposition;
+      preservation = disposed.preservation;
     } catch {
       gaps.push('workspace-cleanup-failed');
     }
@@ -301,6 +305,7 @@ export async function collectConflictFacts(input: {
     owner: ownerFact,
     patchCalls,
     cleanup,
+    ...(preservation === undefined ? {} : { preservation }),
     gaps,
   };
 }

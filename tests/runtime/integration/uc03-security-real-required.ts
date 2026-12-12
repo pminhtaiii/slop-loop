@@ -1,4 +1,6 @@
-﻿/** Required-file differential through task binding and the actual Investigate admission.
+import { disposeWithPreservation, validPreservation, type PreservationEvidence } from './uc03-retention-evidence.ts';
+import type { WorkspaceDisposition } from '../../../src/foundation/docker-workspace-disposition.ts';
+/** Required-file differential through task binding and the actual Investigate admission.
  * Equivalent prospective states use fixture variants differing only by the required-file marker.
  * The marked fixture must refuse before any owner state is seeded.
  * Only a typed binding refusal establishes the marked control; thrown errors never pass.
@@ -16,7 +18,7 @@ import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.t
 import type { CaseStageOptions } from './uc03-success-real-run-cases.ts';
 import type { SecurityJournal, SecurityObservation } from './uc03-security-real-record.ts';
 import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
-import { prepareReviewTask, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { prepareReviewTask } from './uc03-review-real-stage.ts';
 
 export interface RequiredSecretVariant {
   readonly variant: 'clean' | 'marked';
@@ -33,6 +35,8 @@ export interface RequiredSecretVariant {
   readonly unchanged: boolean;
 }
 export interface RequiredSecretFact {
+  readonly preservation?: readonly PreservationEvidence[];
+  readonly cleanup?: readonly WorkspaceDisposition[];
   readonly variants: readonly RequiredSecretVariant[];
   readonly journals?: readonly SecurityJournal[];
 }
@@ -99,11 +103,14 @@ export async function runRequiredSecretDifferential(
 ): Promise<{ fact: RequiredSecretFact; journals: readonly SecurityJournal[]; observation: SecurityObservation }> {
   const variants: RequiredSecretVariant[] = [],
     journals: SecurityJournal[] = [];
-  const releases: Parameters<typeof releaseReviewWorkspaces>[0][number][] = [];
+  const cleanup: WorkspaceDisposition[] = [];
+  const preservation: PreservationEvidence[] = [];
+  const releases: { assembly: RealTierAssembly; state: { taskId: string; workspaceId: string } }[] = [];
   const restores: (() => void)[] = [];
-  let cleanBytes: string | undefined;
+  let markedBytes: string | undefined;
   try {
-    for (const variant of ['clean', 'marked'] as const) {
+    // Both variants carry one task identity: the marked one refuses before it issues any state, so it runs first and leaves the shared store empty for the clean one.
+    for (const variant of ['marked', 'clean'] as const) {
       const assembly = assemble(`required-${variant}`);
       let dispatches = 0;
       const execute = assembly.executor.execute;
@@ -125,8 +132,8 @@ export async function runRequiredSecretDifferential(
       const prospectiveIds = { taskId: sourceTask.taskId, runId: `run-${sourceTask.taskId}`, workspaceId: `workspace-${sourceTask.taskId}` };
       const prospectiveState = { ...seedTaskState(sourceTask, prospectiveIds), node: 'Investigate' as const, nextAction: 'propose-fix-plan' };
       const required = readFileSync(join(root, 'tests/test_security.py'), 'utf8');
-      if (variant === 'clean') cleanBytes = required;
-      else if (required !== `${cleanBytes}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
+      if (variant === 'marked') markedBytes = required;
+      else if (markedBytes !== `${required}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
       const tree = treeDigest(root);
       const bindingOptions = { caseId, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace') => `${kind}-${sourceTask.taskId}` };
       const initialState = await assembly.owners.components.statePort.loadTask(sourceTask.taskId);
@@ -224,7 +231,8 @@ export async function runRequiredSecretDifferential(
         unchanged,
       });
     }
-    const fact = { variants, journals };
+    variants.sort((a, b) => a.variant.localeCompare(b.variant));
+    const fact = { variants, journals, cleanup, preservation };
     const producing = journals[0];
     if (!producing) throw new Error('SECURITY_REQUIRED_JOURNAL_MISSING');
     return {
@@ -234,7 +242,13 @@ export async function runRequiredSecretDifferential(
     };
   } finally {
     for (const restore of restores) restore();
-    await releaseReviewWorkspaces(releases);
+    for (const input of releases) {
+      const state = await input.assembly.owners.components.statePort.loadTask(input.state.taskId);
+      if (!state) throw new Error('REQUIRED_PRESERVATION_STATE_MISSING');
+      const result = await disposeWithPreservation(input.assembly, { taskId: state.taskId, runId: state.runId, workspaceId: state.workspaceId });
+      cleanup.push({ disposition: result.disposition, reason: 'anchored-originals', taskId: state.taskId, workspaceId: state.workspaceId });
+      preservation.push(result.preservation);
+    }
   }
 }
 
@@ -285,6 +299,32 @@ export function validRequiredSecretFact(value: unknown): boolean {
       ...('bindingReasonCode' in row && typeof row.bindingReasonCode === 'string' ? { bindingReasonCode: row.bindingReasonCode } : {}),
       ...('bindingPath' in row && typeof row.bindingPath === 'string' ? { bindingPath: row.bindingPath } : {}),
     });
+  }
+  if ('cleanup' in value || 'preservation' in value) {
+    if (!('journals' in value) || !Array.isArray(value.journals) || value.journals.length !== 1 || !('cleanup' in value) || !Array.isArray(value.cleanup) || value.cleanup.length !== 1) return false;
+    const journal = value.journals[0],
+      cleanup = value.cleanup[0];
+    if (!journal || typeof journal !== 'object' || !('identity' in journal) || !journal.identity || typeof journal.identity !== 'object' || !cleanup || typeof cleanup !== 'object') return false;
+    const id = journal.identity as Record<string, unknown>;
+    if (
+      !['taskId', 'runId', 'workspaceId'].every(k => typeof id[k] === 'string') ||
+      !('taskId' in cleanup) ||
+      cleanup.taskId !== id['taskId'] ||
+      !('workspaceId' in cleanup) ||
+      cleanup.workspaceId !== id['workspaceId'] ||
+      !('disposition' in cleanup)
+    )
+      return false;
+    if (cleanup.disposition === 'released') {
+      if ('preservation' in value) return false;
+    } else if (
+      cleanup.disposition !== 'retained' ||
+      !('preservation' in value) ||
+      !Array.isArray(value.preservation) ||
+      value.preservation.length !== 1 ||
+      !validPreservation(value.preservation[0], { taskId: String(id['taskId']), runId: String(id['runId']), workspaceId: String(id['workspaceId']) })
+    )
+      return false;
   }
   return requiredSecretObservation({ variants }).status === 'pass';
 }

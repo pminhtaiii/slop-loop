@@ -56,8 +56,8 @@ test('AC1/AC4/AC5/AC6: real production route succeeds for C01 with host admissio
       assert.equal(req.bodyText.includes(GRADER_FILE), false, 'grader filename must never reach coder or reviewer');
     }
 
-    // Working copy cleanup by production driver
-    assert.equal(prodCopyTempCount(), copyBefore);
+    // Terminal bookkeeping is retired while original W1 evidence remains.
+    assert.equal(prodCopyTempCount(), copyBefore + 1);
   } finally {
     s.cleanup();
   }

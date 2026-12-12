@@ -12,6 +12,8 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     renderUc06Section(hero);
     renderUc04Section(hero);
+    renderUc02Section(hero);
+    renderUc01Section(hero);
 
     if (state.previewMsg) {
       var pCard = el("div", "msg");
@@ -421,16 +423,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
           runUc06Review(txt, rangeEl ? rangeEl.value : "");
           return;
         }
-        if (state.workflow === "recovery") {
-          loadUc04Status();
-          return;
-        }
+        if (state.workflow === "recovery") return void loadUc04Status();
+        if (state.workflow === "rag") return void askCodebase(txt);
+        if (state.workflow === "triage") return void triageIssue(txt);
         if (state.workflow !== "fix") {
-          state.previewMsg = {
-            head: "Workflow Preview • " + (WF_INFO[state.workflow] ? WF_INFO[state.workflow].title : state.workflow),
-            title: "Staged Prompt",
-            body: (txt || "(no input provided)") + "\n\nReady to connect to the backend handler."
-          };
+          state.previewMsg = { head: "Workflow • " + state.workflow, title: "Preview", body: txt || "(empty)" };
           renderFeed();
           return;
         }

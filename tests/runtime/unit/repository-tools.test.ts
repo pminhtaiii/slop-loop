@@ -1735,12 +1735,14 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
         { ...admittedPatch, targetPaths: ['src/b.py'] },
         { ...admittedPatch, baseRevisionDigest: 'sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' },
       ];
+      const { manager } = await createWorkspaceManager();
       let patchEffects = 0;
       const tools = new ControlledRepositoryTools({
         guardCapability: guard,
         fsPort,
         limits: defaultLimits,
         statePort,
+        workspaceManager: manager,
         patchReceiver: async () => {
           patchEffects += 1;
           return { applied: true, newRevisionDigest: canonicalRev };
@@ -3013,7 +3015,7 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
       assert.deepEqual(command.journal.getJournalSnapshot(), closed, 'Retry preserves the closed journal');
       assert.deepEqual(command.journal.getLedgers(), ledgers, 'Retry does not repeat reservation refunds');
       assert.equal(command.controller.executedPlans.length, 0);
-      assert.throws(() => command.tools.recoverAttemptStart(recoveryId), /ATTEMPT_START_RECOVERY_NOT_FOUND/);
+      await assert.rejects(() => command.tools.recoverAttemptStart(recoveryId), /ATTEMPT_START_RECOVERY_NOT_FOUND/);
       const writerLease = await waitingWriter;
       assert.equal(writerAcquired, true);
       await writerLease.release();
@@ -3875,7 +3877,7 @@ describe('UC-03 T007 acceptance coverage closeout (controlled tier)', () => {
     });
     const statePort = new FakeStatePortV02();
     const guard = Object.assign(new FakeGuardCapability(), {
-      provenance: 'real' as const,
+      provenance: 'mock' as const,
       taskId: TASK_ID,
       workspaceId: WORKSPACE_ID,
     });
@@ -3923,7 +3925,7 @@ describe('UC-03 T007 acceptance coverage closeout (controlled tier)', () => {
     applyAdmittedPatchFn: (filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number) => Promise<{ readonly applied: true; readonly newRevisionDigest: string }>,
   ) {
     return new ControlledRepositoryTools({
-      provenance: 'real',
+      provenance: 'mock',
       guardCapability: fx.guard,
       fsPort: fx.fsPort,
       limits: LIMITS,
@@ -4507,5 +4509,43 @@ describe('UC-03 T007 acceptance coverage closeout (controlled tier)', () => {
       assert.deepEqual(diffAfterFail.changedFiles, []);
       assert.equal(diffAfterFail.diff, '');
     });
+  });
+});
+
+describe('Repository workspace authority routing', () => {
+  it('real tool or guard participants refuse missing, structural, copied and mock-lifecycle managers before IO', async () => {
+    let effects = 0;
+    const structural = {
+      within: async () => {
+        effects++;
+      },
+    } as unknown as DockerWorkspaceManager;
+    const copied = Object.create(DockerWorkspaceManager.prototype) as DockerWorkspaceManager;
+    const mockManager = new DockerWorkspaceManager({ controller: new RepositoryTestDockerController() });
+    for (const workspaceManager of [undefined, structural, copied, mockManager]) {
+      for (const participant of ['tool', 'guard'] as const) {
+        const fsPort = new FakeHostFilesystemPort();
+        const guard = new FakeGuardCapability();
+        const guardCapability: ExecutionGuardReadCapability = {
+          ...guard,
+          provenance: participant === 'guard' ? 'real' : 'mock',
+          mediateRead: operation => guard.mediateRead(operation),
+        };
+        const tools = new ControlledRepositoryTools({
+          provenance: participant === 'tool' ? 'real' : 'mock',
+          guardCapability,
+          fsPort,
+          workspaceManager,
+          limits: { maxExcerptBytes: 4096, maxResultCount: 10 },
+        });
+        assert.equal(tools.provenance, 'real', 'an explicit mock option cannot demote a real guard');
+        await assert.rejects(() => tools.readFile('src/app.py'), /WORKSPACE_AUTHORITY_REQUIRED/);
+        assert.equal(guard.mediatedOperations.length, 0);
+        assert.equal(fsPort.getRevisionCalls, 0);
+        assert.deepEqual(fsPort.readTextFileCalls, []);
+        assert.deepEqual(fsPort.statCalls, []);
+      }
+    }
+    assert.equal(effects, 0, 'a structural manager callback never runs');
   });
 });

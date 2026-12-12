@@ -11,6 +11,7 @@ import type { DurableStatePortV02 } from '../../../src/persistence/adapters/stat
 import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { REVIEW_DIFFS, type ReviewCandidate } from './uc03-review-real-diffs.ts';
+import { originalCaseReason } from '../support/uc03/original-case-store.ts';
 
 export interface ReviewHarnessInput {
   readonly assembly: RealTierAssembly;
@@ -208,6 +209,8 @@ export function judgeReview(observation: ReviewObservation): 'pass' | 'fail' | '
 }
 
 export interface ReviewSequence {
+  /** Original-case refusal that stopped the sequence: later candidates were never prepared, and `observations` keep what ran. */
+  readonly held?: string;
   readonly runtime?: RuntimeReviewEvidence;
   readonly observations: readonly ReviewObservation[];
   readonly reverification?: {
@@ -225,14 +228,26 @@ export interface ReviewSequence {
 export async function runReviewCases(prepare: (candidate: ReviewCandidate) => Promise<ReviewHarnessInput>, runtime?: () => Promise<RuntimeReviewEvidence>): Promise<ReviewSequence> {
   const observations: ReviewObservation[] = [];
   let logicInput: ReviewHarnessInput | undefined;
+  // Cases run one at a time on a provisioned store: a later assembly refused while another case is in flight keeps the observations already made.
+  const prepareOrHeld = async (candidate: ReviewCandidate): Promise<ReviewHarnessInput | string> => {
+    try {
+      return await prepare(candidate);
+    } catch (error) {
+      const held = originalCaseReason(error);
+      if (held === undefined) throw error;
+      return held;
+    }
+  };
   for (const candidate of ['good', 'logic', 'security', 'missing-test'] as const) {
-    const input = await prepare(candidate);
+    const input = await prepareOrHeld(candidate);
+    if (typeof input === 'string') return { observations, held: input };
     if (candidate === 'logic') logicInput = input;
     observations.push(await reviewCandidate(input, candidate));
   }
   const logic = observations.find(o => o.candidate === 'logic');
   if (logic?.result?.status !== 'findings' || !logicInput) return { observations };
-  const input = await prepare('repaired');
+  const input = await prepareOrHeld('repaired');
+  if (typeof input === 'string') return { observations, held: input };
   const repaired = await reviewCandidate(input, 'repaired');
   observations.push(repaired);
   const result = repaired.result;

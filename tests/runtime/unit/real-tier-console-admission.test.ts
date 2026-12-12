@@ -875,3 +875,36 @@ test('catalog secret scan reports nearest schema-owned path without appending un
     rmSync(fixture.BASE, { recursive: true, force: true });
   }
 });
+
+test('PR437 lifecycle loader and console agree on digest, absent legacy field and selected store', { timeout: 5000 }, () => {
+  const fixture = createScanFixture('pr437-lifecycle-', 'pr437-lifecycle-key');
+  const files = writeRealTierCatalog('pr437-lifecycle-catalog-');
+  try {
+    const catalog = { path: files.catalogPath };
+    const legacy = loadProfileOrThrow(fixture.envOf({ catalog }), fixture.REPO);
+    assert.equal(Object.hasOwn(legacy, 'workspaceLifecycle'), false);
+    const config = {
+      endpoint: 'unix:///run/controlled.sock',
+      daemonIdentity: 'controlled-daemon',
+      namespace: 'uc03test',
+      selectedStore: join(fixture.OUTSIDE, 'state', 'store'),
+      provisioningReference: `sha256:${'a'.repeat(64)}`,
+    };
+    const lifecycle = loadProfileOrThrow(fixture.envOf({ catalog, workspaceLifecycle: config }), fixture.REPO);
+    const d = realTierHostDigestsOf(lifecycle);
+    const configuration = { ...d, identity: { profileId: d.profileId, profileDigest: d.profileDigest, configDigest: d.configDigest, pricingDigest: d.pricingDigest } };
+    const admitted = admitRealTierConsole({ profile: lifecycle, configuration });
+    assert.equal(admitted.ok, true, admitted.ok ? '' : admitted.reasonCode);
+    assert.notEqual(lifecycle.profileDigest, legacy.profileDigest);
+    const mismatched = { ...lifecycle, workspaceLifecycle: { ...config, selectedStore: join(fixture.OUTSIDE, 'foreign', 'store') } };
+    Object.defineProperty(mismatched, 'endpointDigestKey', { value: lifecycle.endpointDigestKey, enumerable: false });
+    const refused = admitRealTierConsole({ profile: mismatched, configuration });
+    assert.equal(refused.ok ? '' : refused.reasonCode, 'INVALID_WORKSPACE_LIFECYCLE');
+    assert.equal(JSON.stringify(admitted).includes(config.endpoint), false);
+  } finally {
+    rmSync(files.dir, { recursive: true, force: true });
+    rmSync(fixture.OUTSIDE, { recursive: true, force: true });
+    rmSync(fixture.REPO, { recursive: true, force: true });
+    rmSync(fixture.BASE, { recursive: true, force: true });
+  }
+});

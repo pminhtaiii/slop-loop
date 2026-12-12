@@ -1,3 +1,5 @@
+import type { DockerLifecycleController as ConcreteController } from './docker-controller.ts';
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
 import { createHash } from 'node:crypto';
 import { computeCommandViewDigest, isCanonicalRelativePath, isProtectedPath, validateCommandView } from '../contracts/foundation/uc03.ts';
 import type { AdmittedFile, CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
@@ -342,6 +344,20 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     measuredCommandViews.add(measured);
     return { view: commandView, measured };
   } finally {
-    gateLease.release();
+    await gateLease.release();
   }
+}
+
+/** Forward every view effect with the same authentic operation. */
+export function commandViewController(real: ConcreteController | null, fallback: DockerLifecycleController, operation: WorkspaceEffectScope | undefined): DockerLifecycleController {
+  return real
+    ? {
+        provenance: 'real',
+        createVolume: volumeId => real.createVolume(volumeId, operation),
+        hasVolume: volumeId => real.hasVolume(volumeId, operation),
+        removeVolume: volumeId => real.removeVolume(volumeId, operation),
+        getCanonicalSnapshot: workspaceId => real.getCanonicalSnapshot(workspaceId, operation),
+        materializeView: view => real.materializeView({ ...view, operation }),
+      }
+    : fallback;
 }

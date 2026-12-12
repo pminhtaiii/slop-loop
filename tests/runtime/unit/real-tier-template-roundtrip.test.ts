@@ -152,7 +152,7 @@ test('generated template traverses CLI preflight, controlled production driver, 
     assert.equal(s01.getOperatorReads(), 2);
     assert.ok(probe.requested.length >= 4 && probe.requested.every(m => m === tpl.requestedModel));
     assert.equal(probe.leaked(), false);
-    assert.equal(prodCopyTempCount(), copyBefore);
+    assert.equal(prodCopyTempCount(), copyBefore + 1, 'terminal evidence copy remains inspectable');
   } finally {
     s01.cleanup();
   }

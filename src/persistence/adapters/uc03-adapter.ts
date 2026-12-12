@@ -2,6 +2,7 @@ import type { BudgetTracker, BudgetTrackerSnapshot } from '../accounting.ts';
 import type { DurableStore } from '../store.ts';
 import type { BudgetJournalRecord, BudgetLedger } from '../contracts.ts';
 import { UC04_SCHEMA_VERSION } from '../contracts.ts';
+import { getJournalLockId } from '../lock.ts';
 
 export interface UC03ReservationResult {
   readonly reservationId: string;
@@ -31,7 +32,7 @@ export class UC03AccountingAdapter {
   readonly durableStore?: DurableStore | undefined;
   private replanCountsByTask = new Map<string, number>();
   private runIdsByTask = new Map<string, string>();
-  private restoredTasks = new Set<string>();
+  private persistedTasks = new Set<string>();
   private totalReplans = 0;
 
   /** Initializes UC03AccountingAdapter with BudgetTracker and optional DurableStore. */
@@ -51,19 +52,20 @@ export class UC03AccountingAdapter {
   }
 
   private async restore(taskId: string, callerCount: number): Promise<number> {
-    if (!this.restoredTasks.has(taskId)) {
-      const journal = await this.durableStore?.loadBudgetJournal(taskId);
-      this.budgetTracker.restoreTask(taskId, journal?.ledgers);
-      this.restoredTasks.add(taskId);
-      if (journal) {
-        this.runIdsByTask.set(taskId, journal.runId);
-        this.replanCountsByTask.set(taskId, journal.replanCount);
-        this.totalReplans = Math.max(this.totalReplans, journal.replanCount);
-      }
+    const journal = await this.durableStore?.loadBudgetJournal(taskId);
+    if (this.durableStore && !journal && this.persistedTasks.has(taskId)) throw new Error('Acknowledged budget journal is missing');
+    this.budgetTracker.restoreTask(taskId, journal?.ledgers);
+    if (journal) {
+      this.runIdsByTask.set(taskId, journal.runId);
+      this.totalReplans = Math.max(this.totalReplans, journal.replanCount);
     }
-    const count = Math.max(this.replanCountsByTask.get(taskId) ?? 0, callerCount);
+    const count = Math.max(this.replanCountsByTask.get(taskId) ?? 0, journal?.replanCount ?? 0, callerCount);
     this.replanCountsByTask.set(taskId, count);
     return count;
+  }
+
+  private mutate<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
+    return this.budgetTracker.withMutation(() => (this.durableStore ? this.durableStore.withLockRetry(getJournalLockId(taskId), operation) : operation()));
   }
 
   private ownedLedgers(taskId: string): BudgetLedger[] {
@@ -83,6 +85,7 @@ export class UC03AccountingAdapter {
     };
     try {
       await this.durableStore.saveBudgetJournal(record);
+      this.persistedTasks.add(taskId);
     } catch (err) {
       this.budgetTracker.restoreSnapshot(before);
       throw err;
@@ -91,6 +94,10 @@ export class UC03AccountingAdapter {
 
   /** Reserves tokens and cost allowance for an investigation phase. */
   async reserveInvestigation(taskId: string, runId: string, estimatedTokens: number, estimatedCost = 1): Promise<UC03ReservationResult> {
+    return this.mutate(taskId, () => this.reserveInvestigationLocked(taskId, runId, estimatedTokens, estimatedCost));
+  }
+
+  private async reserveInvestigationLocked(taskId: string, runId: string, estimatedTokens: number, estimatedCost: number): Promise<UC03ReservationResult> {
     const requestId = `inv-${taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const replans = await this.restore(taskId, 0);
     const before = this.budgetTracker.snapshot();
@@ -114,6 +121,10 @@ export class UC03AccountingAdapter {
 
   /** Reserves tokens, cost, and a repair attempt allowance for a code repair attempt. */
   async reserveRepairAttempt(taskId: string, runId: string, estimatedTokens: number, estimatedCost = 1): Promise<UC03ReservationResult> {
+    return this.mutate(taskId, () => this.reserveRepairAttemptLocked(taskId, runId, estimatedTokens, estimatedCost));
+  }
+
+  private async reserveRepairAttemptLocked(taskId: string, runId: string, estimatedTokens: number, estimatedCost: number): Promise<UC03ReservationResult> {
     const requestId = `repair-${taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const replans = await this.restore(taskId, 0);
     const before = this.budgetTracker.snapshot();
@@ -138,6 +149,10 @@ export class UC03AccountingAdapter {
 
   /** Reserves a replan allowance, enforcing maximum 3 replans boundary. */
   async reserveReplan(taskId: string, runId: string, estimatedTokens: number, currentReplanCount: number): Promise<UC03ReservationResult> {
+    return this.mutate(taskId, () => this.reserveReplanLocked(taskId, runId, estimatedTokens, currentReplanCount));
+  }
+
+  private async reserveReplanLocked(taskId: string, runId: string, estimatedTokens: number, currentReplanCount: number): Promise<UC03ReservationResult> {
     if (!Number.isSafeInteger(currentReplanCount) || currentReplanCount < 0) {
       throw new RangeError(`currentReplanCount must be a non-negative safe integer; received ${currentReplanCount}`);
     }
@@ -170,6 +185,12 @@ export class UC03AccountingAdapter {
 
   /** Settles an attempt against actual provider usage, falling back to reservation ceilings. */
   async settleAttempt(reservationId: string, observedUsage: { readonly tokens?: number; readonly cost?: number }): Promise<UC03SettleResult> {
+    const taskId = this.parseTaskId(reservationId);
+    if (taskId === null) throw new Error('Invalid reservation identity');
+    return this.mutate(taskId, () => this.settleAttemptLocked(reservationId, observedUsage));
+  }
+
+  private async settleAttemptLocked(reservationId: string, observedUsage: { readonly tokens?: number; readonly cost?: number }): Promise<UC03SettleResult> {
     const task = this.parseTaskId(reservationId);
     const replans = task === null ? this.totalReplans : await this.restore(task, 0);
     const before = this.budgetTracker.snapshot();
@@ -206,6 +227,10 @@ export class UC03AccountingAdapter {
 
   /** Handles interrupted or timed-out call by retaining allowance to prevent blind retry. */
   async handleInterruptedCall(taskId: string, runId: string, reservationId: string): Promise<void> {
+    return this.mutate(taskId, () => this.handleInterruptedCallLocked(taskId, runId, reservationId));
+  }
+
+  private async handleInterruptedCallLocked(taskId: string, runId: string, reservationId: string): Promise<void> {
     const replans = await this.restore(taskId, 0);
     const before = this.budgetTracker.snapshot();
     let settled = false;
@@ -221,6 +246,19 @@ export class UC03AccountingAdapter {
 
   /** Reconciles all pending reservations for a given task owner. */
   async reconcileTaskBudgets(
+    taskId: string,
+    runId: string,
+  ): Promise<{
+    readonly taskId: string;
+    readonly runId: string;
+    readonly totalTokensConsumed: number;
+    readonly totalCostConsumed: number;
+    readonly totalRepairConsumed: number;
+  }> {
+    return this.mutate(taskId, () => this.reconcileTaskBudgetsLocked(taskId, runId));
+  }
+
+  private async reconcileTaskBudgetsLocked(
     taskId: string,
     runId: string,
   ): Promise<{

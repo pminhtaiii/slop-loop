@@ -5,9 +5,8 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { runCli } from '../persistence/cli.ts';
-import { DurableStore } from '../persistence/store.ts';
+import { DurableStore, isSafeStorageId } from '../persistence/store.ts';
 
-const SAFE_TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const TASK_ACTION_RE = /^\/api\/uc04\/tasks\/([^/]+)\/(pause|resume|compact)$/u;
 
 export interface WorkspaceUc04TaskContext {
@@ -44,20 +43,25 @@ export async function tryHandleWorkspaceUc04TaskApi(req: IncomingMessage, res: S
     return true;
   }
 
-  if (!SAFE_TASK_ID.test(taskId)) {
+  if (!isSafeStorageId(taskId)) {
     sendJson(res, 400, { ok: false, error: { code: 'INVALID_TASK_ID', message: 'Invalid taskId format.' } });
     return true;
   }
 
   const action = match[2] as 'pause' | 'resume' | 'compact';
   const store = new DurableStore(ctx.storeRoot);
+  const task = await store.loadTaskState(taskId);
+  const hasCheckpointOnly = !task && action === 'resume' && (await store.loadLatestCheckpoint(taskId)) !== null;
+  if (!task && !hasCheckpointOnly) {
+    sendJson(res, 404, { ok: false, error: { code: 'TASK_NOT_FOUND', message: 'Task not found in local storage.' } });
+    return true;
+  }
   const cliRes = await runCli([action, taskId], store, { repoRoot: ctx.repoRoot });
   if (cliRes.exitCode !== 0) {
-    const status = cliRes.output.includes('not found in storage') ? 404 : 409;
-    sendJson(res, status, { ok: false, error: { code: 'UC04_TASK_ACTION_FAILED', message: cliRes.output } });
+    sendJson(res, 409, { ok: false, error: { code: 'UC04_TASK_ACTION_FAILED', message: cliRes.output } });
     return true;
   }
 
-  sendJson(res, 200, { ok: true, result: { taskId, action, output: cliRes.output } });
+  sendJson(res, 200, { ok: true, result: { taskId, action, output: cliRes.output, controlScope: 'workspace-local' } });
   return true;
 }

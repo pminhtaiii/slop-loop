@@ -166,6 +166,6 @@ export async function runC10(root: string): Promise<readonly RealObservation[]> 
     }
     return observations;
   } finally {
-    await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }

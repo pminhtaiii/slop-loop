@@ -19,7 +19,7 @@ import type { OperatorIo } from '../../../src/runtime/real-tier-case-operator.ts
 import { REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
 const SOURCE = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
@@ -118,6 +118,7 @@ function hostImageUser(): string {
 }
 
 interface HarnessState {
+  readonly host: ReturnType<typeof controlledDockerHost>;
   readonly env: Record<string, string | undefined>;
   readonly fetch: typeof globalThis.fetch;
   readonly spawn: StructuredSpawn;
@@ -234,11 +235,21 @@ function createFetchDouble(mode: 'repair' | 'clarify'): { readonly fetch: typeof
 }
 
 function createCombinedSpawn(dockerMode: 'ok' | 'down' | 'mismatch' = 'ok') {
-  const volumeSub = createVolumeSpawn();
+  const volumeSub = createVolumeSpawn(undefined, {
+    onExec: (args, options, volumes) => {
+      if (options.stdin !== undefined || args.some(a => a.includes('json.load')) || !args.some(a => a.includes('target=/workspace/scratch'))) return undefined;
+      const repoMount = args.find(a => a.includes('target=/workspace/repo'));
+      const source = repoMount?.match(/source=([^,]+)/u)?.[1];
+      const vol = source ? volumes.get(source) : undefined;
+      const calcText = vol?.get('src/calculator.py')?.toString('utf8') ?? '';
+      return calcText.includes('raise CalculationError') ? { exitCode: 0, stdout: '1 passed\n', stderr: '', timedOut: false } : { exitCode: 1, stdout: '1 failed\n', stderr: '', timedOut: false };
+    },
+  });
   const hiddenChecks: { readonly args: readonly string[] }[] = [];
   const spawnCalls: { readonly command: string; readonly args: readonly string[] }[] = [];
 
-  const spawn: StructuredSpawn = async (command, args, options) => {
+  const spawn: StructuredSpawn = async (command, rawArgs, options) => {
+    const args = rawArgs[0]?.startsWith('--host=') ? rawArgs.slice(1) : rawArgs;
     spawnCalls.push({ command, args: [...args] });
     if (command !== 'docker') return { exitCode: 1, stdout: '', stderr: 'unexpected command', timedOut: false };
 
@@ -275,7 +286,7 @@ function createCombinedSpawn(dockerMode: 'ok' | 'down' | 'mismatch' = 'ok') {
     return volumeSub.spawn(command, args, options);
   };
 
-  return { spawn, hiddenChecks, spawnCalls };
+  return { spawn, host: controlledDockerHost(spawn), hiddenChecks, spawnCalls };
 }
 
 function writeAssemblyWrapper(root: string): string {
@@ -286,7 +297,7 @@ function writeAssemblyWrapper(root: string): string {
     `import { createHostAssembly as realCreate } from ${JSON.stringify(assemblyUrl)};
 export function createHostAssembly() {
   const h = globalThis.__t011Harness;
-  return realCreate({ env: h.env, fetch: h.fetch, spawn: h.spawn, stateRoot: h.stateRoot, revision: h.revision, operatorIo: h.operatorIo });
+  return realCreate({ env: h.env, fetch: h.fetch, spawn: h.spawn, host: h.host, stateRoot: h.stateRoot, revision: h.revision, operatorIo: h.operatorIo });
 }
 `,
     'utf8',
@@ -389,6 +400,7 @@ export async function setupProductionScenario(opts: ProductionScenarioOptions): 
     env,
     fetch: fetchSpy.fetch,
     spawn: spawnSpy.spawn,
+    host: spawnSpy.host,
     stateRoot,
     revision: REV,
     operatorIo,
@@ -396,7 +408,7 @@ export async function setupProductionScenario(opts: ProductionScenarioOptions): 
 
   const wrapperPath = writeAssemblyWrapper(root);
   const { resolveRealTierAssembly } = await import(`../../../src/runtime/real-tier-assembly${SOURCE}`);
-  const probed = resolveRealTierAssembly({ env: baseEnv, stateRoot, revision: REV, spawn: spawnSpy.spawn });
+  const probed = resolveRealTierAssembly({ env: baseEnv, stateRoot, revision: REV, spawn: spawnSpy.spawn, host: spawnSpy.host });
   assert.equal(probed.status, 'assembly-ready');
 
   const binding = {

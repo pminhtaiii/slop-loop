@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { assembleCase, releaseCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
@@ -28,7 +29,7 @@ export interface ConflictWitness {
   /** Only populated when collection failed before raw facts were available. */
   readonly partialOwner: SecurityJournal | null;
   readonly refusal: { readonly reasonCode: string; readonly path: string } | null;
-  readonly workingCopyCleanup: 'not-created' | 'removed' | 'failed';
+  readonly workingCopyCleanup: 'not-created' | 'removed' | 'retained' | 'failed';
   readonly gaps: readonly string[];
 }
 
@@ -103,7 +104,7 @@ export async function collectCurrentConflict(
     taskId = fixture.task.taskId;
     const derived = join(root, 'profile.json');
     writeFileSync(derived, JSON.stringify({ ...raw, catalog: { path: fixture.catalogPath } }), { flag: 'wx', mode: 0o600 });
-    const resolved = resolveRealTierAssembly({ ...dependencies, revision: initial.revision, env: { ...env, UC03_REAL_TIER_PROFILE: derived }, stateRoot: join(root, 'state') });
+    const resolved = assembleCase(resolveRealTierAssembly, { ...dependencies, revision: initial.revision, env: { ...env, UC03_REAL_TIER_PROFILE: derived }, stateRoot: join(root, 'state') });
     if (resolved.status !== 'assembly-ready') return refuse(resolved.reasonCode, resolved.path);
     assembly = resolved;
     witness = { ...witness, derivedProfileDigest: assembly.metadata.profileDigest };
@@ -149,14 +150,17 @@ export async function collectCurrentConflict(
           try {
             witness = { ...witness, partialOwner: { ...partialOwner, journal: owner.getJournalSnapshot(taskId) } };
           } finally {
-            await assembly.workspaceManager.releaseWorkspace(taskId, state.workspaceId);
+            await assembly.workspaceManager.disposeWorkspace(taskId, state.workspaceId);
           }
         }
       } catch {
         witness = { ...witness, gaps: [...witness.gaps, 'partial-owner-or-workspace-cleanup-unavailable'] };
       }
     }
-    if (copies && root) {
+    // The conflict case is over once its owner and workspace are observed or disposed: the store admits the next case.
+    releaseCase(assembly);
+    if (copies && taskId) witness = { ...witness, workingCopyCleanup: 'retained' };
+    if (copies && root && !taskId) {
       try {
         // Both absolute real paths must still identify this invocation's dedicated copy parent.
         const stat = lstatSync(copies);

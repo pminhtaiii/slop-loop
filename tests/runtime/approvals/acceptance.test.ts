@@ -41,7 +41,7 @@ test('two-run comparison refuses changed or missing identity instead of promotin
  */
 type WitnessSuite = 'contracts' | 'policy' | 'service' | 'control' | 'plan-context' | 'restart-admission' | 'audit' | 'cli' | 'acceptance';
 const witnesses: Readonly<Record<Uc05CaseId, readonly [WitnessSuite, ...string[]]>> = {
-  C01: ['policy', 'an exact configured bounded command is allowed without a prompt', 'ordinary authentication source edits need an exact approved plan, then add no path-only prompt'],
+  C01: ['policy', 'an exact configured bounded command is allowed without a prompt', 'ordinary non-sensitive source edits need an exact approved plan'],
   C02: ['policy', 'dependency, deletion, structural, configuration and configured breadth gates survive plan approval'],
   C03: [
     'policy',
@@ -80,7 +80,7 @@ const witnesses: Readonly<Record<Uc05CaseId, readonly [WitnessSuite, ...string[]
     'a new regression baseline and nonmaterial repository refresh require exact fresh decisions without replans',
   ],
   C15: ['plan-context', 'three material replans retain real mock reservations and a fourth cannot be authorized by consent or a new run'],
-  C16: ['plan-context', 'covered authentication edits need no path-only prompt while separate risky-action gates survive plan approval'],
+  C16: ['plan-context', 'teacher security edits require separate action approval while retaining the approved plan'],
   C17: ['restart-admission', 'waiting and rejected task holds survive new service and continuation instances'],
   C18: [
     'restart-admission',
@@ -186,8 +186,8 @@ const sourceRoot = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? '../.
 const suiteNames = ['contracts', 'mock-ports', 'policy', 'service', 'control', 'plan-binding', 'plan-context', 'restart-admission', 'audit', 'cli'];
 const extension = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
 const suitePaths = suiteNames.map(name => fileURLToPath(new URL(`${name}.test.${extension}`, import.meta.url)));
-// Includes the 20 namespaced-model admission/receipt rows and the bounded approval-deadline check.
-const expectedCheckCount = 304;
+// Includes the 20 namespaced-model rows, bounded approval deadline and sanitized durable-end failure check.
+const expectedCheckCount = 309;
 
 function hash(value: string | Buffer): string {
   return `sha256:${createHash('sha256').update(value).digest('hex')}`;

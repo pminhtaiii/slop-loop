@@ -31,7 +31,7 @@ function fixture() {
     { scope: 'task', kind: 'tokens', limit: 1000, consumed: 0, reservations: [], configurationId: 'config', version: 1 },
     { scope: 'task', kind: 'cost', limit: 20, consumed: 0, reservations: [], configurationId: 'config', version: 1 },
   ]);
-  return { tracker, projection: createUC04AccountingProjection(new UC01AccountingAdapter(tracker), context, () => 100) };
+  return { tracker, projection: createUC04AccountingProjection(new UC01AccountingAdapter(tracker, undefined, undefined, () => 100), context, () => 100) };
 }
 
 test('delivered UC04 accounting reserve and settle project to exact consumer-v1 envelopes', async () => {
@@ -132,7 +132,7 @@ test('UC04 reservation exhaustion stays exhausted and unavailable settlement sta
     { scope: 'task', kind: 'tokens', limit: 1000, consumed: 0, reservations: [], configurationId: 'config', version: 1 },
     { scope: 'task', kind: 'cost', limit: 20, consumed: 0, reservations: [], configurationId: 'config', version: 1 },
   ]);
-  const interrupted = createUC04AccountingProjection(new InterruptedAdapter(tracker), context, () => 100);
+  const interrupted = createUC04AccountingProjection(new InterruptedAdapter(tracker, undefined, undefined, () => 100), context, () => 100);
   await interrupted.reserve(context, admission, ceiling);
   assert.deepEqual(await interrupted.settle(context, 'request', { inputTokens: 20, outputTokens: 10, totalTokens: 30, costUnits: 1, state: 'settled', reservationRef: 'request' }), {
     kind: 'failure',

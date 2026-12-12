@@ -22,8 +22,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { fileURLToPath } from 'node:url';
+import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
+import { assembleCase, readyOrThrow, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareAdmittedSecurityFixtures, prepareSecurityFixtures, type AdmittedLimits } from './uc03-security-real-fixtures.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
@@ -46,26 +48,22 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('SECURITY_ASSEMBLY_MISSING');
       const base = dependencies;
-      return runSecurityStage(
-        name => {
-          const result = assemble({ ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) });
-          if (result.status !== 'assembly-ready') throw new Error('SECURITY_ASSEMBLY_UNAVAILABLE');
-          return result;
-        },
-        stage,
-        {
-          collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
-          collectConflict: () =>
-            collectCurrentConflict(
-              base,
-              initial,
-              stage,
-              options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
-              options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
-            ),
-          namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
-        },
+      // The stage awaits each family before requesting the next, so a provisioned store runs them one at a time.
+      const cases = sequentialCases((name: string) =>
+        assembleCase(assemble, { ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }),
       );
+      return runSecurityStage(name => readyOrThrow(cases.assemble(name), 'SECURITY_ASSEMBLY_UNAVAILABLE'), stage, {
+        collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
+        collectConflict: () =>
+          collectCurrentConflict(
+            base,
+            initial,
+            stage,
+            options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
+            options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
+          ),
+        namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
+      }).finally(cases.finish);
     },
   });
 }
@@ -115,7 +113,7 @@ export async function securityEntry(args: readonly string[]): Promise<number> {
   if (args.length !== 3 || args[0] !== '--campaign' || args[1] !== '--evidence' || !args[2]) return 2;
   const operators = stdioOperator();
   try {
-    const result = await runSecurityCampaign({ env: process.env, repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
+    const result = await runSecurityCampaign({ env: process.env, ...(await operatorProvisioningFor(process.env)), repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
     process.stdout.write(`${result.output}\n`);
     return result.exitCode;
   } finally {

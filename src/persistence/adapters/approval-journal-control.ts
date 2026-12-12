@@ -1,6 +1,8 @@
-/** Synchronous approval mutations share the production journal's cross-process task lock. */
+/** Approval mutations and metadata observations share the strict selected task lock; intent indexes expose incomplete publication. */
+import { isAsyncFunction } from 'node:util/types';
+import { readWorkspaceObservation, same, type Issued } from './workspace-authority-records.ts';
 import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { StoreResponse } from '../../approvals/service-data.ts';
 import { plainContextData } from '../../approvals/service-context.ts';
@@ -10,7 +12,7 @@ import { computeCanonicalSha256, validateTaskState } from '../../contracts/found
 import type { DurableStore } from '../store.ts';
 import { isSafeStorageId } from '../store.ts';
 import { readEvents } from './approval-events.ts';
-import { decisionDir, makeFailure, writeJsonAtomic } from './approval-types.ts';
+import { decisionDir, taskDir, isSafeId, initialControl, initialControlMapping, readStoredTaskControl, makeFailure, writeJsonAtomic } from './approval-types.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 
@@ -127,44 +129,176 @@ export function withApprovalJournal<T>(
   storageDir: string,
   profile: PolicyProfile,
   operation: (journal?: ApprovalJournalControl) => StoreResponse<T>,
+  journalRequired = true,
 ): StoreResponse<T> {
   if (!real) return operation();
   if (!taskId || !isSafeStorageId(taskId)) return makeFailure('unknown', 1, 'invalid', 'invalid-mutation-identity');
   if (!store) return operation();
+  try {
+    const result = withSynchronousTaskLock(store, taskId, state =>
+      operation(journalRequired && state.hasCanonicalState ? new ApprovalJournalControl(state.storage, taskId, storageDir, profile) : undefined),
+    );
+    return result.status === 'acquired' ? result.value : makeFailure(taskId, 1, 'unavailable', 'shared-control-busy-or-unavailable');
+  } catch {
+    return makeFailure(taskId, 1, 'unavailable', 'shared-control-unavailable');
+  }
+}
+
+/** One nonblocking selected task lock; consumer exceptions propagate after token/inode guarded release. */
+export function withSynchronousTaskLock<T>(
+  store: DurableStore,
+  taskId: string,
+  use: (state: Readonly<{ storage: StatePortStore; hasCanonicalState: boolean }>) => T,
+): Readonly<{ status: 'acquired'; value: T } | { status: 'unavailable' }> {
+  if (!isSafeStorageId(taskId)) return { status: 'unavailable' };
   const state = new StatePortStore(store);
   const path = join(store.lockDir, `uc03v02-${taskId}.lock`);
   let fd: number;
+  let hasCanonicalState = false;
   try {
     const task = lstatSync(state.statePath(taskId, 'task.json'), { throwIfNoEntry: false });
     const head = lstatSync(state.statePath(taskId, 'control.json'), { throwIfNoEntry: false });
-    if (!task && !head) return operation();
+    hasCanonicalState = !!(task || head);
     if (task?.isSymbolicLink() || head?.isSymbolicLink()) throw new Error('shared-control-unavailable');
     const base = realpathSync(store.baseDir);
     const requireContained = (directory: string): void => {
       const selected = relative(base, realpathSync(directory));
       if (selected.startsWith('..') || isAbsolute(selected)) throw new Error('shared-control-path-refused');
     };
-    requireContained(dirname(state.statePath(taskId, 'task.json')));
+    if (hasCanonicalState) requireContained(dirname(state.statePath(taskId, 'task.json')));
     mkdirSync(store.lockDir, { recursive: true });
     requireContained(store.lockDir);
     fd = openSync(path, 'wx', 0o600);
   } catch {
-    return makeFailure(taskId, 1, 'unavailable', 'shared-control-busy-or-unavailable');
+    return { status: 'unavailable' };
   }
   const token = randomUUID();
   const identity = fstatSync(fd);
-  try {
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
-    fsyncSync(fd);
-    return operation(new ApprovalJournalControl(state, taskId, storageDir, profile));
-  } catch {
-    return makeFailure(taskId, 1, 'unavailable', 'shared-control-unavailable');
-  } finally {
-    closeSync(fd);
+  const release = (): void => {
     const current = lstatSync(path, { throwIfNoEntry: false });
     if (current && current.ino === identity.ino && current.dev === identity.dev) {
       const payload: unknown = JSON.parse(readFileSync(path, 'utf8'));
       if (dataString(payload, 'token') === token) unlinkSync(path);
     }
+  };
+  try {
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
+    fsyncSync(fd);
+    const task = lstatSync(state.statePath(taskId, 'task.json'), { throwIfNoEntry: false });
+    const head = lstatSync(state.statePath(taskId, 'control.json'), { throwIfNoEntry: false });
+    if (task?.isSymbolicLink() || head?.isSymbolicLink()) throw new Error('shared-control-unavailable');
+    hasCanonicalState = !!(task || head);
+  } catch {
+    closeSync(fd);
+    release();
+    return { status: 'unavailable' };
   }
+  try {
+    return { status: 'acquired', value: use({ storage: state, hasCanonicalState }) };
+  } finally {
+    closeSync(fd);
+    release();
+  }
+}
+
+const REQUEST_NAMESPACE = 'selected-task-request-intents/1';
+const namespacePath = (dir: string) => join(dir, 'request-namespace.json');
+const requestIndexPath = (dir: string, taskId: string) => join(taskDir(dir, taskId), 'request-intents.json');
+type RequestIntent = Readonly<{ decisionId: string; requestDigest: string }>;
+
+function boundedJson(path: string): unknown {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) throw new Error('approval-index-unavailable');
+  return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+}
+
+/** A new empty store may establish completeness. Existing legacy decisions are never reindexed. */
+function ensureRequestIndex(dir: string, taskId: string): boolean {
+  let marker = boundedJson(namespacePath(dir));
+  if (marker === null) {
+    const decisions = join(dir, 'decisions');
+    if (lstatSync(decisions, { throwIfNoEntry: false }) && readdirSync(decisions).length) return false;
+    marker = { protocol: REQUEST_NAMESPACE };
+    writeJsonAtomic(namespacePath(dir), marker);
+  }
+  if (computeCanonicalSha256(marker) !== computeCanonicalSha256({ protocol: REQUEST_NAMESPACE })) throw new Error('approval-index-unavailable');
+  if (boundedJson(requestIndexPath(dir, taskId)) === null) {
+    // Never reconstruct completeness in a task namespace that already existed.
+    if (lstatSync(taskDir(dir, taskId), { throwIfNoEntry: false })) return false;
+    writeJsonAtomic(requestIndexPath(dir, taskId), { protocol: REQUEST_NAMESPACE, taskId, intents: [] });
+  }
+  return true;
+}
+
+/** Complete selected-task intent namespace; absence/legacy/corruption never means an empty index. */
+export function readApprovalRequestIntents(dir: string, taskId: string): readonly RequestIntent[] | null {
+  const marker = boundedJson(namespacePath(dir));
+  if (computeCanonicalSha256(marker) !== computeCanonicalSha256({ protocol: REQUEST_NAMESPACE })) return null;
+  const raw = boundedJson(requestIndexPath(dir, taskId));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (Object.keys(record).sort().join(',') !== 'intents,protocol,taskId' || record['protocol'] !== REQUEST_NAMESPACE || record['taskId'] !== taskId || !Array.isArray(record['intents'])) return null;
+  const ids = new Set<string>();
+  const intents: RequestIntent[] = [];
+  for (const value of record['intents'] as unknown[]) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const row = value as Record<string, unknown>;
+    if (
+      Object.keys(row).sort().join(',') !== 'decisionId,requestDigest' ||
+      typeof row['decisionId'] !== 'string' ||
+      !isSafeId(row['decisionId']) ||
+      ids.has(row['decisionId']) ||
+      typeof row['requestDigest'] !== 'string' ||
+      !/^sha256:[a-f0-9]{64}$/u.test(row['requestDigest'])
+    )
+      return null;
+    ids.add(row['decisionId']);
+    intents.push({ decisionId: row['decisionId'], requestDigest: row['requestDigest'] });
+  }
+  return intents;
+}
+
+/** Caller holds the task lock. The intent precedes any global decision-directory publication. */
+export function recordApprovalRequestIntent(dir: string, request: ApprovalRequestRecord): void {
+  if (!ensureRequestIndex(dir, request.taskId)) return; // Legacy writes remain compatible; recovery remains unavailable.
+  const intents = readApprovalRequestIntents(dir, request.taskId);
+  if (!intents) throw new Error('approval-index-unavailable');
+  const intent = { decisionId: request.decisionId, requestDigest: computeCanonicalSha256(request) };
+  const prior = intents.find(row => row.decisionId === request.decisionId);
+  if (prior && computeCanonicalSha256(prior) !== computeCanonicalSha256(intent)) throw new Error('approval-index-conflict');
+  if (!prior) writeJsonAtomic(requestIndexPath(dir, request.taskId), { protocol: REQUEST_NAMESPACE, taskId: request.taskId, intents: [...intents, intent] });
+}
+
+/** Private initialization body for the already-held selected task lock. */
+export function loadApprovalTaskControlLocked(dir: string, store: DurableStore | undefined, taskId: string): StoreResponse<ApprovalTaskControl> {
+  const res = readStoredTaskControl(dir, taskId);
+  if (res.safe.safeReasonCode !== 'control-not-found') return res;
+  const initial = initialControl(taskId, initialControlMapping(store, taskId, undefined));
+  if (initial.value !== null) {
+    ensureRequestIndex(dir, taskId);
+    writeJsonAtomic(join(taskDir(dir, taskId), 'control.json'), initial.value);
+  }
+  return initial;
+}
+
+/** Metadata-only A observer: acquisition/validation failures never invoke the consumer. */
+export function observeWorkspaceOperation<T>(facts: Issued | undefined, use: () => T): Readonly<{ status: 'observed'; value: T } | { status: 'unavailable' }> {
+  const unavailable = { status: 'unavailable' } as const;
+  if (!facts?.operation || facts.observation || typeof use !== 'function' || isAsyncFunction(use)) return unavailable;
+  const result = withSynchronousTaskLock(facts.store, facts.binding.taskId, ({ storage }) => {
+    try {
+      const current = readWorkspaceObservation(facts.store, facts.binding, storage);
+      const h = current.head;
+      if (current.bound !== facts.bound || h.mode !== 'active' || h.recipient !== facts.recipient || h.generation !== facts.generation || !same(h.pending, facts.operation)) return unavailable;
+    } catch {
+      return unavailable;
+    }
+    const value = use();
+    if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+      if ('then' in value) return unavailable;
+    }
+    return { status: 'observed' as const, value };
+  });
+  return result.status === 'acquired' ? result.value : unavailable;
 }

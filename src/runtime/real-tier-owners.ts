@@ -46,6 +46,7 @@ import { createJournalOperationLookup } from '../persistence/adapters/state-port
 import { createStateReadFence } from '../persistence/adapters/state-port-v02-read-fence.ts';
 import { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import { DurableStore } from '../persistence/store.ts';
+import { createWorkspaceRecoveryReader, type WorkspaceRecoveryReader, type WorkspaceAuthorityBinding, type WorkspaceRecoveryInput } from '../persistence/adapters/workspace-operation-authority.ts';
 
 /** The pinned owner-delivery contract these adapters declare: the host template's own contract. */
 export const REAL_TIER_DELIVERY_CONTRACT = 'uc03-host-composition/2';
@@ -117,6 +118,8 @@ export interface RealTierOwners {
   readonly productionJournal: boolean;
   /** Per-task owner instances for T061; registers them so the delegating ports above can resolve. */
   taskOwners(binding: RealTierTaskBinding): RealTierBoundOwners;
+  /** Fixed selected-store approval expectations from this host composition; never task-selected paths. */
+  workspaceRecoveryReader(binding: WorkspaceAuthorityBinding, owner: WorkspaceRecoveryInput['owner'], policy: PolicyIdentity, seedAuthority: PolicyAuthorityRefV02): WorkspaceRecoveryReader;
   /** Claims the one task a per-process assembly may carry (`classify`/`resolve` refuse with two); false for any other task. */
   readonly claimTask: (taskId: string) => boolean;
 }
@@ -128,10 +131,15 @@ const unbound = (): never => {
 /** The host console's operator identity; a decision is only ever recorded when an operator submits one. */
 const HOST_OPERATOR: TrustedOperatorIdentity = Object.freeze({ actorId: 'host-operator', channelRef: 'host-console', provenance: 'real' });
 
-/** Bounded real-tier UC-05 approval host operation deadline (real-tier contract §(k)). */
-export const REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS = 15_000;
+/**
+ * Bounded real-tier UC-05 approval host operation deadline (real-tier contract §(k)). A plan request
+ * fences the paused task inside one workspace approval-activity operation, which verifies the isolated
+ * daemon and anchor before it lends the observation; that operation took about 36 s on the 2026-12-11
+ * isolated daemon, so the deadline must outlast it.
+ */
+export const REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS = 60_000;
 
-/** Builds the real-tier UC-05 policy profile: keeps fixture bounds except the 15 s operation deadline. */
+/** Builds the real-tier UC-05 policy profile: keeps fixture bounds except the 60 s operation deadline. */
 export function realTierApprovalProfile(profileVersion: string, policyIdentity?: PolicyIdentity): PolicyProfile {
   return Object.freeze({
     ...DEFAULT_POLICY_PROFILE,
@@ -219,6 +227,8 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
             created,
           );
     const inFlightTracker = binding.inFlightTracker ?? options.inFlightTracker;
+    const activity =
+      options.workspaceManager === undefined ? undefined : createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker);
     const approvalService = createApprovalService({
       taskId: binding.taskId,
       profile,
@@ -229,11 +239,7 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
         loadForTask: id =>
           id === binding.taskId ? loadRejectedApprovalTask(id, taskStatePort, approvalStore, operator, profile.policyIdentity) : Promise.reject(new ApprovalServiceError('unavailable')),
       },
-      ...(options.workspaceManager === undefined
-        ? {}
-        : {
-            activity: createQuiescentApprovalActivity(binding.taskId, binding.workspaceId, taskStatePort, options.workspaceManager, inFlightTracker),
-          }),
+      ...(activity === undefined ? {} : { activity, activityInterval: activity.within }),
       operator: { identity: operator },
     });
     const owners: RealTierBoundOwners = {
@@ -259,6 +265,14 @@ export function createRealTierOwners(options: RealTierOwnersOptions): RealTierOw
     recoveryGate,
     productionJournal: isProductionJournal(statePort),
     taskOwners,
+    workspaceRecoveryReader: (binding, owner, policy, seedAuthority) =>
+      createWorkspaceRecoveryReader(store, binding, {
+        owner,
+        approvalStorageDir: join(stateRoot, 'approvals'),
+        operator,
+        profile: realTierApprovalProfile(options.approvalProfileVersion, policy),
+        seedAuthority,
+      }),
     claimTask: taskId => (claimed ??= taskId) === taskId,
   };
 }

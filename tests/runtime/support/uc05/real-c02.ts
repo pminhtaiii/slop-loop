@@ -200,7 +200,7 @@ export async function runC02(root: string): Promise<{ readonly observations: rea
         catalogCountersChanged: false,
       });
     } finally {
-      await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+      await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
     }
   }
   return { observations: [...observations, await runSupportedNonAllowlistedCommand(root, supplemental)], supplemental };
@@ -292,6 +292,6 @@ async function runSupportedNonAllowlistedCommand(root: string, supplemental: Rea
       proof: { setup, decisionId: cmd.actionId, presentationDigest: view.presentation.presentationDigest, journalPending },
     };
   } finally {
-    await assembly.workspaceManager.releaseWorkspace(d.ids.taskId, d.ids.workspaceId);
+    await assembly.workspaceManager.disposeWorkspace(d.ids.taskId, d.ids.workspaceId);
   }
 }

@@ -359,7 +359,7 @@ test('4690270287: one-shot CLI releases paused working copies on exit 3 while di
       assert.equal(c01.gradeReason, 'unresolved-wait', label);
       assert.equal(c01.workflowOutcome, 'waiting-approval', label);
       assert.deepEqual(report.selectionResult.pendingWaits, ['C01'], label);
-      assert.equal(prodCopyTempCount(), copyBefore, `${label}: one-shot CLI must clean up route working copies on exit`);
+      assert.equal(prodCopyTempCount(), copyBefore + 1, `${label}: one-shot CLI retains issued W1 evidence`);
       const stateRoot = (globalThis as unknown as { __t011Harness?: { stateRoot: string } }).__t011Harness?.stateRoot ?? '';
       assert.ok(stateRoot !== '' && readdirSync(stateRoot).length > 0, `${label}: durable stateRoot artifacts must remain`);
       if (expectUnansweredPause) {

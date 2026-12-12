@@ -66,7 +66,15 @@ async function setupClarificationHarness(options: { testPrefix?: string } = {}) 
   writeFileSync(fixturePath, document);
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C02', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
-  const docker = createVolumeSpawn();
+  const docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      if (args.includes('pytest')) {
+        baselineCalls++;
+        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py::test_divide_zero - ZeroDivisionError', stderr: '', timedOut: false };
+      }
+      return undefined;
+    },
+  });
   let baselineCalls = 0;
   let fetches = 0;
   let admissions = 0;
@@ -78,13 +86,8 @@ async function setupClarificationHarness(options: { testPrefix?: string } = {}) 
     env: fixture.envOf({ catalog: { path: catalogPath }, runLimits: { perRunInputTokens: 32768, perRunOutputTokens: 8192 } }),
     stateRoot: join(root, 'state'),
     revision: 'b'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        baselineCalls++;
-        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py::test_divide_zero - ZeroDivisionError', stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: docker.host,
     fetch: async () => {
       assert.equal(admissions, fetches + 1);
       const response = responses[fetches++];

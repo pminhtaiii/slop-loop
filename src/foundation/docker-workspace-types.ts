@@ -1,5 +1,35 @@
-import type { CommandView, ExecutionLimits, RunCommandAction, TaskWorkspace } from '../contracts/foundation/uc03.ts';
+import type { WorkspaceEffectAdmission } from './docker-workspace-activity.ts';
+import type { ConsequentialCapability } from './consequential-command-registry.ts';
+import type { DockerOwnedLifecycle } from './docker-owned-lifecycle.ts';
+import type { PinnedDockerHost, TrustedDockerHost } from './docker-workspace-host.ts';
+import type { DurableStore } from '../persistence/store.ts';
+import type { WorkspaceAuthorityBinding, WorkspaceOperationHandle, WorkspaceRecipientHandle } from '../persistence/adapters/workspace-operation-authority.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { type CommandView, type ExecutionLimits, type RunCommandAction, type TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, RepositoryAdmissionContextV02 } from '../contracts/foundation/uc03/v02/ports.ts';
+
+/** Structured process spawn: argv array plus options, never a shell string. */
+export interface StructuredSpawnOptions {
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+  readonly stdin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface StructuredSpawnResult {
+  /** Attached command duration only, when supplied by the lifecycle transport. */
+  readonly durationMs?: number;
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  /** True when stopped by an explicit caller AbortSignal. */
+  readonly cancelled?: boolean | undefined;
+  /** True when the captured output hit maxOutputBytes. */
+  readonly truncated?: boolean | undefined;
+}
+
+export type StructuredSpawn = (command: string, args: readonly string[], options: StructuredSpawnOptions) => Promise<StructuredSpawnResult>;
 
 export interface DockerResourceLimits {
   readonly maxMemoryBytes: number;
@@ -45,9 +75,62 @@ export interface CanonicalRepositorySnapshot {
   readonly exclusionsPolicyVersion?: string;
 }
 
+/**
+ * Opaque process-local workspace operation scope, minted only after a committed selected-store
+ * `beginWorkspaceOperation`. Copies, serialized forms and closed scopes carry no authority.
+ */
+export interface WorkspaceEffectScope {
+  readonly kind: 'workspace-effect-scope';
+  readonly operationId: string;
+}
+
+export type LifecycleContainerKind = 'helper' | 'execution' | 'anchor';
+export type LifecycleVolumeRole = 'repo' | 'scratch' | 'view';
+/** One journalled volume effect in `docker-owned-lifecycle/1`. */
+export interface LifecycleVolumeEntry {
+  role: LifecycleVolumeRole;
+  state: 'create-intent' | 'created' | 'remove-intent' | 'removed';
+  operationId: string;
+}
+/** One journalled container launch: its intent digest, validated full ID and resolution state. */
+export interface LifecycleContainerEntry {
+  kind: LifecycleContainerKind;
+  operationId: string;
+  intent: string;
+  id: string | null;
+  state: 'create-intent' | 'rejected' | 'created' | 'start-intent' | 'remove-intent' | 'removed';
+  exitCode: number | null;
+}
+/** The selected-store lifecycle journal content: unresolved or retained effects plus the anchor pointer. */
+export interface LifecycleJournal {
+  volumes: Record<string, LifecycleVolumeEntry>;
+  containers: Record<string, LifecycleContainerEntry>;
+  anchor: string | null;
+}
+
+export { LIFECYCLE_PROTOCOL, sealLifecycleJournal, openLifecycleJournal, closeLifecycleOperation, lifecycleSettled } from './docker-lifecycle-records.ts';
+
+const ambient = new AsyncLocalStorage<WorkspaceEffectScope>();
+/** Runs `fn` with `scope` as the ambient workspace operation, so nested ingress reuses one A interval. */
+export function withWorkspaceOperation<T>(scope: WorkspaceEffectScope, fn: () => Promise<T>): Promise<T> {
+  return ambient.run(scope, fn);
+}
+/** The current async context's operation; once it has ended every use still refuses as stale. */
+export function ambientWorkspaceOperation(): WorkspaceEffectScope | undefined {
+  return ambient.getStore();
+}
+
+/** The volume of an exact `docker volume inspect <volume>` call; anything else throws before a spawn. */
+export function inspectOnlyVolume(command: string, args: readonly string[]): string {
+  const [verb, action, volumeId, ...rest] = args;
+  if (command !== 'docker' || verb !== 'volume' || action !== 'inspect' || volumeId === undefined || rest.length) throw new Error('LIFECYCLE_INSPECT_ONLY');
+  return volumeId;
+}
+
 export interface MaterializeViewParams {
   readonly view: CommandView;
   readonly files: Readonly<Record<string, string | Uint8Array>>;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface DockerContainerPlan {
@@ -87,6 +170,11 @@ export interface StructuredExecutionResult {
 
 export type WorkspaceLeaseKind = 'read' | 'write';
 
+/** Opaque manager-owned borrowing token. It carries no release authority. */
+export interface BorrowedExclusiveLease {
+  readonly kind: 'borrowed-exclusive-lease';
+}
+
 export interface WorkspaceLease {
   readonly leaseId: string;
   readonly workspaceId: string;
@@ -97,6 +185,8 @@ export interface WorkspaceLease {
 }
 
 export interface ExecuteCommandParams {
+  readonly consequentialCapability?: ConsequentialCapability | undefined;
+  readonly borrowedExclusiveLease?: BorrowedExclusiveLease | undefined;
   readonly workspaceId: string;
   readonly action?: RunCommandAction | undefined;
   readonly executable?: string | undefined;
@@ -110,28 +200,34 @@ export interface ExecuteCommandParams {
   readonly attempt?: AttemptReceiptV02 | undefined;
   readonly preInvokeBarrier?: (() => Promise<void> | void) | undefined;
   readonly signal?: AbortSignal | undefined;
+  /** Diagnostic generated container name, reported before create; never launch evidence. */
   readonly onExecutionStarted?: ((containerName: string) => void) | undefined;
+  /** Enclosing workspace operation; real controllers otherwise open one for the whole execution. */
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface ContainerExecutionOptions {
   readonly signal?: AbortSignal | undefined;
+  /** Diagnostic generated container name, reported before create; never launch evidence. */
   readonly onStarted?: ((containerName: string) => void) | undefined;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
+/** Trailing `operation` arguments are required by real controllers and ignored by controlled mocks. */
 export interface DockerLifecycleController {
   readonly provenance: 'mock' | 'real';
-  createVolume(volumeId: string): Promise<void>;
-  hasVolume(volumeId: string): Promise<boolean>;
+  createVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void>;
+  hasVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean>;
   /** Strictly distinguishes confirmed absence from inspect failures for terminal release retryability. */
-  hasVolumeStrict?(volumeId: string): Promise<boolean>;
-  removeVolume(volumeId: string): Promise<void>;
+  hasVolumeStrict?(volumeId: string, operation?: WorkspaceEffectScope): Promise<boolean>;
+  removeVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void>;
   /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
   getWorkspaceViewVolumes?(workspaceId: string): readonly string[];
-  getCanonicalSnapshot?(workspaceId: string): Promise<CanonicalRepositorySnapshot>;
+  getCanonicalSnapshot?(workspaceId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot>;
   materializeView?(params: MaterializeViewParams): Promise<void>;
   executeContainer?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
   executePlan?(plan: DockerContainerPlan, options?: ContainerExecutionOptions): Promise<ContainerExecutionOutput>;
-  cleanup?(): Promise<void> | void;
+  cleanup?(operation?: WorkspaceEffectScope): Promise<void> | void;
 }
 
 export interface CreateWorkspaceParams {
@@ -139,12 +235,14 @@ export interface CreateWorkspaceParams {
   readonly workspaceId: string;
   readonly initialRevisionDigest: string;
   readonly profile: DockerProfile;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface ResumeWorkspaceParams {
   readonly workspace: TaskWorkspace;
   readonly profile: DockerProfile;
   readonly expectedRevisionDigest?: string;
+  readonly operation?: WorkspaceEffectScope | undefined;
 }
 
 export interface AdmitCommandViewParams {
@@ -158,3 +256,58 @@ export interface AdmitCommandViewParams {
 export interface DockerEnvironmentPolicy {
   readonly allowedKeys?: readonly string[] | ReadonlySet<string> | undefined;
 }
+
+export type CommandExecutorEnvironmentPolicy =
+  | DockerEnvironmentPolicy
+  | readonly string[]
+  | ReadonlySet<string>
+  | {
+      readonly environmentPolicy?: DockerEnvironmentPolicy | undefined;
+      readonly allowedEnvKeys?: readonly string[] | ReadonlySet<string> | undefined;
+    };
+
+export function resolveCommandEnvironmentPolicy(environmentPolicy: CommandExecutorEnvironmentPolicy | undefined): {
+  environmentPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  allowedEnvKeys: readonly string[] | ReadonlySet<string> | undefined;
+} {
+  let resolvedPolicy: DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string> | undefined;
+  let resolvedAllowedKeys: readonly string[] | ReadonlySet<string> | undefined;
+
+  if (environmentPolicy !== undefined) {
+    if (
+      typeof environmentPolicy === 'object' &&
+      environmentPolicy !== null &&
+      !(environmentPolicy instanceof Set) &&
+      !Array.isArray(environmentPolicy) &&
+      ('environmentPolicy' in environmentPolicy || 'allowedEnvKeys' in environmentPolicy)
+    ) {
+      resolvedPolicy = environmentPolicy.environmentPolicy;
+      resolvedAllowedKeys = environmentPolicy.allowedEnvKeys;
+    } else {
+      resolvedPolicy = environmentPolicy as DockerEnvironmentPolicy | readonly string[] | ReadonlySet<string>;
+    }
+  }
+
+  return { environmentPolicy: resolvedPolicy, allowedEnvKeys: resolvedAllowedKeys };
+}
+export interface DockerControllerOptions {
+  readonly profile: DockerProfile;
+  readonly platform: string;
+  readonly spawn: StructuredSpawn;
+  /**
+   * Trusted host binding from workspace to its canonical repository volume and revision digest.
+   * The lifecycle port keys snapshots by workspaceId only, so this association cannot be derived here.
+   */
+  readonly resolveWorkspace: (workspaceId: string) => { readonly repoVolumeId: string; readonly canonicalRevisionDigest: string } | undefined;
+}
+
+export interface LifecycleScopeState {
+  lifecycle: DockerOwnedLifecycle;
+  host: PinnedDockerHost;
+  operation: WorkspaceOperationHandle;
+  open: boolean;
+  retained: number;
+  admission: WorkspaceEffectAdmission;
+}
+
+export type CreateLifecycleOptions = Readonly<{ store: DurableStore; binding: WorkspaceAuthorityBinding; recipient: WorkspaceRecipientHandle; host: TrustedDockerHost; profile: DockerProfile }>;

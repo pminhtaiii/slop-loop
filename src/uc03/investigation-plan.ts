@@ -1,3 +1,4 @@
+import { ApprovalServiceError } from '../approvals/service-data.ts';
 import {
   computeCanonicalSha256,
   isCanonicalRelativePath,
@@ -12,6 +13,11 @@ import { baselineEvidenceAcknowledgementMatches } from './investigation-snapshot
 import { validateBaselineEvidenceCandidate } from './investigation-baseline-evidence.ts';
 import { finishPlanApproval } from './investigation-plan-resume.ts';
 import type { BaselineEvidenceCandidate, BaselineEvidenceWriteRequest, InvestigationPorts, PlanPreparationResult } from './investigation-types.ts';
+
+/** The owner's fixed refusal code (for example the operation deadline), never free-form text. */
+function approvalReasonCode(err: unknown): string {
+  return err instanceof ApprovalServiceError && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(err.reasonCode) ? `; code: ${err.reasonCode}` : '';
+}
 
 export async function prepareFixPlanAndApproval(state: TaskState, baseline: BaselineEvidenceCandidate, ports: InvestigationPorts, planDetails?: Partial<FixPlan>): Promise<PlanPreparationResult> {
   const stateValidation = validateTaskState(state);
@@ -308,7 +314,7 @@ export async function prepareFixPlanAndApproval(state: TaskState, baseline: Base
       outcome: 'rejected',
       plan: fixPlan,
       state: persistedAwaitPlanState,
-      reason: `Approval request failed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `Approval request failed: ${err instanceof Error ? err.message : String(err)}${approvalReasonCode(err)}`,
     };
   }
 

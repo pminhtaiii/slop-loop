@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PolicyProfile } from '../../../../src/contracts/approvals/contracts.ts';
@@ -40,7 +39,11 @@ export async function racePendingTransactions(
     }
     const results = children.map(message);
     for (const child of children) child.send({ go: true });
-    const returned = await Promise.all(results);
+    // Let both nonblocking attempts finish before retrying a busy loser against the committed winner.
+    await Promise.all(results);
+    const settled = children.map(message);
+    for (const child of children) child.send({ settle: true });
+    const returned = await Promise.all(settled);
     for (const close of closed) {
       const [code, signal] = await close;
       assert.equal(code, 0);
@@ -71,12 +74,12 @@ if (process.argv[2] === 'race') {
   process.send({ ready: true, pid: process.pid });
   await go;
   let result = store.createPendingAndPause(input);
-  for (let retry = 0; result.safe.outcome === 'unavailable' && retry < 10; retry++) {
-    await delay(20);
-    result = store.createPendingAndPause(input);
-  }
+  const settle = once(process, 'message');
+  process.send({ outcome: result.safe.outcome, pid: process.pid });
+  await settle;
+  if (result.safe.outcome === 'unavailable') result = store.createPendingAndPause(input);
   process.send(
-    { outcome: result.safe.outcome, pid: process.pid, safe: result.safe, control: store.loadTaskControl(Reflect.get(Reflect.get(input as object, 'request') as object, 'taskId') as string) },
+    { outcome: result.safe.outcome, pid: process.pid, safe: result.safe, control: store.readTaskControl(Reflect.get(Reflect.get(input as object, 'request') as object, 'taskId') as string) },
     error => {
       if (error) throw error;
       process.disconnect?.();

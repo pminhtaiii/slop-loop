@@ -1,9 +1,8 @@
-/**
- * Real-tier assembly (contract §(a), §(i); host contract §1 first stage; T050 + T061 + Feature 007 T011).
- *
- * `createHostAssembly()` is synchronous and effect-free: it loads the profile, pins the endpoint
- * and model, builds real adapters, and returns `{ host, metadata, preflight, production, assembly }`.
- */
+import { dockerProfileOf } from './real-tier-docker-profile.ts';
+import { boundConsequentialCommands, type ConsequentialConfiguration, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
+import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
+import type { WorkspaceProvisioningCapability } from '../foundation/docker-workspace-provisioning.ts';
+/** Effect-free real-tier construction; binding lazily installs workspace authority. */
 import { randomUUID } from 'node:crypto';
 import type { HostProduction } from '../cli/evaluate-host.ts';
 import { DEEPSEEK_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
@@ -16,9 +15,7 @@ import type { StructuredCommandExecutor } from '../foundation/docker-command-exe
 import { DockerLifecycleController, type StructuredSpawn } from '../foundation/docker-controller.ts';
 import { DockerWorkspaceManager } from '../foundation/docker-workspace-manager.ts';
 import { observeDockerReadiness } from '../foundation/docker-readiness.ts';
-import { structuredSpawn } from '../foundation/docker-spawn.ts';
-import { validateDockerProfile } from '../foundation/docker-workspace-policy.ts';
-import type { DockerProfile } from '../foundation/docker-workspace-types.ts';
+import { pinnedHostOf, structuredSpawn, type PinnedDockerHost, type TrustedDockerHost } from '../foundation/docker-spawn.ts';
 import { gitHead } from './git-head.ts';
 import { loadRealTierProfile, type RealTierEnvironment, type RealTierProfile } from './real-tier-profile.ts';
 import { createRealTierOwners, type RealTierOwners, type RealTierOwnersOptions } from './real-tier-owners.ts';
@@ -41,9 +38,13 @@ export type { RealTierHostPorts } from './real-tier-task-producers.ts';
 const REVIEW_PROMPT = Object.freeze({ ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16_384, maxResponseBytes: 131_072 });
 
 export interface RealTierDependencies {
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly env?: RealTierEnvironment | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
+  readonly host?: TrustedDockerHost | undefined;
+  /** Opaque original operator issuance, never loaded from the task/profile. Missing authority stays closed. */
+  readonly workspaceProvisioning?: WorkspaceProvisioningCapability | undefined;
   /** Overrides the profile's `stateRoot`; tests point it at a temp directory. */
   readonly stateRoot?: string | undefined;
   /** Pinned revision every delivery declares; host.json supplies it (T060). */
@@ -60,7 +61,7 @@ export interface RealTierDependencies {
   readonly onCheckPrerequisite?: ((diagnostic: CheckPrerequisiteDiagnostic) => void) | undefined;
 }
 
-/** Safe, allowlisted projection of the pinned identity (contract §(i)); validated by the CLI in T060. */
+/** Safe, allowlisted projection of the pinned identity (contract Ã‚Â§(i)); validated by the CLI in T060. */
 export interface RealTierMetadata {
   readonly profileDigest: string;
   readonly endpointDigest: string;
@@ -99,6 +100,8 @@ function mockSwap(candidate: Partial<RealTierComponents>): RealTierUnavailable |
 
 /** The built half. Everything below `owners` is task-independent. */
 export interface RealTierAssembly {
+  readonly consequentialForTask: (taskId: string) => ConsequentialCommands | undefined;
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly runUsageCountersFor: RunUsageLimiter['countersFor'];
   readonly providerIdentity: Readonly<{ providerId: string; modelId: string }>;
   readonly status: 'assembly-ready';
@@ -107,6 +110,7 @@ export interface RealTierAssembly {
   readonly owners: RealTierOwners;
   readonly components: RealTierComponents;
   readonly controller: DockerLifecycleController;
+  readonly workspaceHost: WorkspaceHostProvider;
   readonly workspaceManager: DockerWorkspaceManager;
   readonly executor: StructuredCommandExecutor;
   /** Host-built prepared-pytest prerequisite the shared check resolver requires; effect-free until used. */
@@ -118,7 +122,7 @@ export interface RealTierAssembly {
   readonly revision: string;
   /** The three per-task host ports, unbound until a task is seeded. */
   readonly hostPorts: RealTierHostPorts;
-  /** Task-less wiring: `trustedExpectedContext()` refuses a context that names no task (§1). */
+  /** Task-less wiring: `trustedExpectedContext()` refuses a context that names no task (Ã‚Â§1). */
   readonly config: UC03GraphConfigV02;
   /** Not G-OWNERS, not an owner delivery, not real execution: a prerequisite only. */
   readonly evidenceTier: 'controlled-prerequisite';
@@ -127,18 +131,16 @@ export interface RealTierAssembly {
 export type RealTierResolution = RealTierAssembly | RealTierUnavailable;
 
 const unavailable = (reasonCode: string, path = '$'): RealTierUnavailable => Object.freeze({ status: 'unavailable', reasonCode, path });
+const assemblyHosts = new WeakMap<RealTierAssembly, Readonly<{ trusted: TrustedDockerHost; pinned: PinnedDockerHost }>>();
 
-/**
- * The four owner components this host never takes from an owner: `baselineEvidence` is a host producer
- * (host contract §3), and the other three are T061's task-bound producers. Listing one twice denies all.
- */
+export function pinnedRealTierHost(assembly: RealTierAssembly): Readonly<{ trusted: TrustedDockerHost; pinned: PinnedDockerHost }> | undefined {
+  return assemblyHosts.get(assembly);
+}
+
+/** Owner-supplied producer components stripped before host delivery composition. */
 const PRODUCER_COMPONENTS = ['guardedRead', 'baselineEvidence', 'hostAuthority', 'contextSource'] as const;
 
-/**
- * The owner delivery list the host bootstrap composes: the T050 owner deliveries, plus a host delivery
- * for every other non-producer component, pinned by `revisionOf`. Producers are excluded because they
- * arrive through `producers`, and the owner's own `baselineEvidence` (a producer, §3) is dropped too.
- */
+/** Composes T050 owner and host non-producer deliveries pinned by `revisionOf`. */
 export function hostDeliveries(owner: RealTierOwners['deliveries'], components: RealTierComponents, ports: RealTierHostPorts, revisionOf: (component: string) => string): readonly OwnerDelivery[] {
   const adapters: Record<string, unknown> = { ...components, ...ports };
   const covered = new Set(owner.map(delivery => delivery.component));
@@ -156,31 +158,7 @@ export function hostDeliveries(owner: RealTierOwners['deliveries'], components: 
   return Object.freeze([...owner.filter(delivery => !(PRODUCER_COMPONENTS as readonly string[]).includes(delivery.component)), ...built]);
 }
 
-/** The profile's image as the pinned Docker profile the controller and executor both validate. */
-export function dockerProfileOf(profile: RealTierProfile): DockerProfile | RealTierUnavailable {
-  const candidate: DockerProfile = {
-    profileId: profile.image.label,
-    image: profile.image.base,
-    imageDigest: profile.image.imageId,
-    user: profile.image.user,
-    readOnlyRootFilesystem: true,
-    network: 'none',
-    limits: {
-      timeoutMs: profile.limits.commandTimeoutMs,
-      maxMemoryBytes: profile.limits.memoryBytes,
-      maxCpuCores: profile.limits.cpus,
-      maxPids: profile.limits.processes,
-      maxOutputBytes: profile.limits.outputBytes,
-    },
-    // shortcut: the trusted profile carries no mounts, because volume ids are per (task, workspace)
-    // and only T061 knows them. The plan's own two mounts are still validated per execution; add the
-    // bound mounts here if a caller ever passes `profile` into the executor.
-    mounts: [],
-  };
-  const validated = validateDockerProfile(candidate);
-  return validated.ok ? validated.value : unavailable('profile-image-invalid', '$.image');
-}
-
+export { dockerProfileOf } from './real-tier-docker-profile.ts';
 function metadataOf(profile: RealTierProfile): RealTierMetadata {
   return Object.freeze({
     profileDigest: `sha256:${profile.profileDigest}`,
@@ -192,14 +170,12 @@ function metadataOf(profile: RealTierProfile): RealTierMetadata {
   });
 }
 
-/**
- * The assembly itself. A `catch` here is deliberate: a transport, limiter or Docker profile that
- * refuses construction (invalid run limits, an invalid pinned image) is exactly the `unavailable`
- * outcome the contract asks for, and its message is translated to a bounded code, never echoed.
- */
+/** Builds task-independent adapters; invalid profiles return bounded unavailability. */
 function build(profile: RealTierProfile, dependencies: RealTierDependencies, stateRoot: string): RealTierResolution {
   const dockerProfile = dockerProfileOf(profile);
   if ('status' in dockerProfile) return dockerProfile;
+  const pinnedHost = dependencies.host === undefined ? undefined : pinnedHostOf(dependencies.host);
+  if (dependencies.host !== undefined && !pinnedHost) return unavailable('docker-host-invalid', '$.host');
   const spawn = dependencies.spawn ?? structuredSpawn;
   // The controller builds before the manager that resolves its per-workspace binding, so the
   // binding closure reads the manager once it exists; before that it has nothing to resolve.
@@ -258,13 +234,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   // shortcut: one incarnation per process, generation 1 (the seeded head's epoch); raise on re-fence.
   const incarnation = `real-tier-${randomUUID()}`;
   const actorOf = (adapterIdentity: string) => ({ adapterIdentity, processIncarnation: incarnation, fencingGeneration: 1 });
-  /**
-   * Last pre-transport check (SPEC-W5-001): the durable control head must still match the attempt's begin
-   * facts, so a pause after `beginAttempt` (epoch unchanged) is refused. Missing/drifted head is `false`.
-   *
-   * shortcut: a pause ordered between this synchronous read and transport start still escapes; closing
-   * that window needs the owner lock to serialize transport start too.
-   */
+
   const ownerState = owners.components.statePort as { readonly readControlHead?: (taskId: string) => unknown };
   const currentDispatchAuthority = (facts: DispatchAuthorityFacts): boolean => {
     const control = ownerState.readControlHead?.(facts.taskId) as Partial<Record<'mode' | 'controlVersion' | 'epoch' | 'activeAuthorityRef' | 'activeClaimId', unknown>> | undefined;
@@ -295,8 +265,13 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   const refused = mockSwap(merged);
   if (refused !== undefined) return refused;
 
-  return Object.freeze({
+  const assembly: RealTierAssembly = Object.freeze({
+    consequentialForTask: taskId => boundConsequentialCommands(assembly, taskId),
+    ...(dependencies.consequentialCommands
+      ? { consequentialCommands: { policy: structuredClone(dependencies.consequentialCommands.policy), onStage: dependencies.consequentialCommands.onStage } }
+      : {}),
     status: 'assembly-ready',
+    workspaceHost: dependencies.host ? async () => dependencies.host as TrustedDockerHost : workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
     providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
     profile,
@@ -314,6 +289,8 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     config: UNBOUND_CONFIG,
     evidenceTier: 'controlled-prerequisite',
   });
+  if (dependencies.host !== undefined && pinnedHost !== undefined) assemblyHosts.set(assembly, { trusted: dependencies.host, pinned: pinnedHost });
+  return assembly;
 }
 
 /**

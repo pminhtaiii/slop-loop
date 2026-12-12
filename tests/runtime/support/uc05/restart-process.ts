@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// store-timeout waits out the real-tier approval deadline before the child reports.
+import { REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS } from '../../../../src/runtime/real-tier-owners.ts';
 const childPath = fileURLToPath(new URL(import.meta.url.endsWith('.js') ? './restart-child.js' : './restart-child.ts', import.meta.url));
 const terminalDriver = `
 import os
@@ -96,7 +98,10 @@ export async function runRestartScenario(root: string, scenario: RestartScenario
       errorText = (errorText + chunk).slice(-4096);
     });
     const closed = once(child, 'close');
-    const timeout = setTimeout(() => child.kill('SIGKILL'), scenario.mode === 'plans' || scenario.mode === 'claims' ? 120_000 : vector === 'store-timeout' ? 30_000 : 18_000);
+    const timeout = setTimeout(
+      () => child.kill('SIGKILL'),
+      scenario.mode === 'plans' || scenario.mode === 'claims' ? 120_000 : vector === 'store-timeout' ? REAL_TIER_APPROVAL_OPERATION_DEADLINE_MS + 15_000 : 18_000,
+    );
     try {
       const message: unknown = await Promise.race([once(child, 'message').then(([value]) => value as unknown), closed.then(() => null)]);
       assert.ok(

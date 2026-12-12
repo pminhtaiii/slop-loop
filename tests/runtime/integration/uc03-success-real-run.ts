@@ -16,13 +16,14 @@
  * case id with no predicate this runner can judge is recorded `not-run`, never a pass.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { observeDockerReadiness, type DockerReadiness } from '../../../src/foundation/docker-readiness.ts';
 import { gitHead } from '../../../src/runtime/git-head.ts';
+import type { WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import { REAL_TIER_DELIVERY_CONTRACT, resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -41,6 +42,7 @@ import {
   type PendingArtifact,
   type StageRecord,
 } from './uc03-success-real-record.ts';
+import { assembleCase, bindOriginalStore, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { createOperatorDecisionSource, type OperatorIo } from './uc03-success-real-operator.ts';
 import { pinnedGraderOf, type GraderCapability } from './uc03-success-real-grader.ts';
 import { PINNED_MODEL, PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
@@ -78,6 +80,8 @@ export interface CampaignOptions {
   readonly evidenceDir: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
+  /** Trusted-entry capability from the operator bootstrap; never read from the profile or catalog. */
+  readonly workspaceProvisioning?: WorkspaceProvisioningCapability | undefined;
   /** Injected clock: receipt ordering is a fact the gate must control. */
   readonly clock?: (() => number) | undefined;
   readonly preflight?: (() => Promise<DockerReadiness>) | undefined;
@@ -145,6 +149,7 @@ function dependenciesOf(options: CampaignOptions, candidateSha: string, fetchFn:
     ...(options.stateRoot === undefined ? {} : { stateRoot: options.stateRoot }),
     fetch: fetchFn,
     ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+    ...(options.workspaceProvisioning === undefined ? {} : { workspaceProvisioning: options.workspaceProvisioning }),
     ...(candidateSha === '' ? {} : { revision: candidateSha }),
   };
 }
@@ -278,6 +283,14 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRes
     scheme: resolved.metadata.endpointScheme,
   };
 
+  // One store, cases run sequentially. Execution and recovery share one effective root: the campaign's own state
+  // root must be the original store's parent, so the case store and the recovery scan agree. Refused before any case, recovery or IO.
+  if (options.workspaceProvisioning !== undefined) {
+    const original = await bindOriginalStore(options.workspaceProvisioning);
+    const base = options.stateRoot ?? resolved.profile.stateRoot;
+    if (original === null || resolve(base) !== resolve(dirname(original))) return done([stage('assembly', 'fail', 'workspace-original-store-required')], false);
+  }
+
   // A resume is a read-only admission query over the owner record (§(h)): `resume` permits a later
   // continuation and exits 0; `fresh-attempt` is not replay authority and `blocked` stays nonzero.
   // Neither branch performs any effect.
@@ -347,14 +360,18 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRes
     ...(options.mode === 'campaign' ? { clarificationHold: (id: string) => id === 'C02' } : {}),
   };
   const baseStateRoot = options.stateRoot ?? resolved.profile?.stateRoot;
+  // The stage awaits each case before requesting the next, so a provisioned store runs them one at a time.
   const runCases =
     options.runCases ??
-    ((_: RealTierAssembly, stageOpts: CaseStageOptions) =>
-      defaultCaseStage(
-        (caseId?: string) =>
-          assemble(dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch)),
-        stageOpts,
-      ));
+    ((_: RealTierAssembly, stageOpts: CaseStageOptions) => {
+      const cases = sequentialCases((caseId?: string) =>
+        assembleCase(
+          assemble,
+          dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch),
+        ),
+      );
+      return defaultCaseStage(cases.assemble, stageOpts).finally(cases.finish);
+    });
   const cases = await runCases(resolved, stageOptions);
   const records = cases.map(entry => entry.record);
   const artifacts = artifactsOf(cases);

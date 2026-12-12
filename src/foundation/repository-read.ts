@@ -1,11 +1,30 @@
+import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
+import { DockerWorkspaceManager } from './docker-workspace-manager.ts';
+import { DockerLifecycleController } from './docker-controller.ts';
 import type { SourceEvidence } from '../contracts/foundation/uc03.ts';
 import { isCanonicalRelativePath, isProtectedPath, validateSourceEvidence } from '../contracts/foundation/uc03.ts';
 import { journalSnapshotV02 } from '../approvals/control-v02.ts';
 import { containsProtectedContent } from './docker-workspace-policy.ts';
 import { QuestionRepositoryReader } from './question-repository-read.ts';
 import { RepositoryPathGuard } from './repository-path-guard.ts';
-import type { RepositoryReadOperationsOptions, TrustedFilesystemEntry } from './repository-types.ts';
+import type { ControlledRepositoryToolsOptions, RepositoryReadOperationsOptions, TrustedFilesystemEntry } from './repository-types.ts';
 export { containsProtectedContent };
+
+/** Real repair ports require the enforcing manager before any source/effect access. */
+export function withinRepositoryWorkspace<T>(
+  options: Pick<ControlledRepositoryToolsOptions, 'workspaceManager' | 'guardCapability' | 'provenance'>,
+  workspaceId: string,
+  kind: string,
+  execute: (operation?: WorkspaceEffectScope) => Promise<T>,
+): Promise<T> {
+  const manager = options.workspaceManager;
+  if (
+    (options.provenance === 'real' || options.guardCapability.provenance === 'real') &&
+    (!DockerWorkspaceManager.isAuthentic(manager) || !DockerLifecycleController.isAuthentic(manager.getController()))
+  )
+    return Promise.reject(new Error('WORKSPACE_AUTHORITY_REQUIRED'));
+  return manager ? manager.within(workspaceId, kind, undefined, execute) : execute();
+}
 
 export class ControlledRepositoryReader {
   private readonly guardCapability: RepositoryReadOperationsOptions['guardCapability'];
@@ -17,8 +36,12 @@ export class ControlledRepositoryReader {
   private readonly statePort: RepositoryReadOperationsOptions['statePort'];
   private readonly taskControl: RepositoryReadOperationsOptions['taskControl'];
   private readonly questionReader: QuestionRepositoryReader;
+  private readonly manager: ControlledRepositoryToolsOptions['workspaceManager'];
+  private readonly real: boolean;
 
-  constructor(options: RepositoryReadOperationsOptions) {
+  constructor(options: RepositoryReadOperationsOptions & Pick<ControlledRepositoryToolsOptions, 'workspaceManager'>) {
+    this.manager = options.workspaceManager;
+    this.real = options.guardCapability.provenance === 'real';
     this.guardCapability = options.guardCapability;
     this.fsPort = options.fsPort;
     this.limits = options.limits;
@@ -44,6 +67,15 @@ export class ControlledRepositoryReader {
       checkReadHold: () => this.checkReadHold(),
       checkPathContainment: (path, control) => this.checkPathContainment(path, control),
     });
+  }
+
+  private within<T>(execute: () => Promise<T>): Promise<T> {
+    return withinRepositoryWorkspace(
+      { workspaceManager: this.manager, guardCapability: this.guardCapability, provenance: this.real ? 'real' : 'mock' },
+      this.guardCapability.workspaceId,
+      'repository-read',
+      execute,
+    );
   }
 
   private checkReadHold(): void {
@@ -114,52 +146,54 @@ export class ControlledRepositoryReader {
       if (isProtectedPath(normalized)) throw new Error(`PROTECTED_PATH_FORBIDDEN: Path '${dirPath}' is protected and cannot be listed`);
     }
 
-    return await this.guardCapability.mediateRead({
-      kind: 'list',
-      targetPath: normalized,
-      execute: async () => {
-        const initialRevision = await this.recheckRevision();
-        const preCheck = await this.checkPathContainment(normalized);
+    return this.within(() =>
+      this.guardCapability.mediateRead({
+        kind: 'list',
+        targetPath: normalized,
+        execute: async () => {
+          const initialRevision = await this.recheckRevision();
+          const preCheck = await this.checkPathContainment(normalized);
 
-        const preListRevision = await this.recheckRevision();
-        if (preListRevision !== initialRevision) {
-          throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preListRevision} before listDir`);
-        }
-        const immediateCheck = await this.checkPathContainment(normalized);
-        if (immediateCheck.resolvedPath !== preCheck.resolvedPath) {
-          throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${dirPath}' resolution changed from '${preCheck.resolvedPath}' to '${immediateCheck.resolvedPath}' before listDir`);
-        }
-
-        this.checkReadHold();
-        const entries = await this.fsPort.readDir(normalized);
-
-        const postListRevision = await this.recheckRevision();
-        if (postListRevision !== initialRevision) {
-          throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postListRevision} during listDir`);
-        }
-        const postCheck = await this.checkPathContainment(normalized);
-        if (postCheck.resolvedPath !== immediateCheck.resolvedPath) {
-          throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${dirPath}' resolution changed from '${immediateCheck.resolvedPath}' to '${postCheck.resolvedPath}' after listDir`);
-        }
-
-        const filtered: string[] = [];
-        for (const entry of entries) {
-          const child = normalized.length > 0 ? `${normalized}/${entry.name}` : entry.name;
-          if (isProtectedPath(child)) continue;
-
-          try {
-            await this.checkPathContainment(child);
-          } catch {
-            continue;
+          const preListRevision = await this.recheckRevision();
+          if (preListRevision !== initialRevision) {
+            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preListRevision} before listDir`);
+          }
+          const immediateCheck = await this.checkPathContainment(normalized);
+          if (immediateCheck.resolvedPath !== preCheck.resolvedPath) {
+            throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${dirPath}' resolution changed from '${preCheck.resolvedPath}' to '${immediateCheck.resolvedPath}' before listDir`);
           }
 
-          filtered.push(entry.name);
-          if (filtered.length >= this.limits.maxResultCount) break;
-        }
-        filtered.sort();
-        return filtered;
-      },
-    });
+          this.checkReadHold();
+          const entries = await this.fsPort.readDir(normalized);
+
+          const postListRevision = await this.recheckRevision();
+          if (postListRevision !== initialRevision) {
+            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postListRevision} during listDir`);
+          }
+          const postCheck = await this.checkPathContainment(normalized);
+          if (postCheck.resolvedPath !== immediateCheck.resolvedPath) {
+            throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${dirPath}' resolution changed from '${immediateCheck.resolvedPath}' to '${postCheck.resolvedPath}' after listDir`);
+          }
+
+          const filtered: string[] = [];
+          for (const entry of entries) {
+            const child = normalized.length > 0 ? `${normalized}/${entry.name}` : entry.name;
+            if (isProtectedPath(child)) continue;
+
+            try {
+              await this.checkPathContainment(child);
+            } catch {
+              continue;
+            }
+
+            filtered.push(entry.name);
+            if (filtered.length >= this.limits.maxResultCount) break;
+          }
+          filtered.sort();
+          return filtered;
+        },
+      }),
+    );
   }
 
   async readFile(filePath: string): Promise<SourceEvidence> {
@@ -167,150 +201,154 @@ export class ControlledRepositoryReader {
     if (!isCanonicalRelativePath(filePath)) throw new Error(`WORKSPACE_ESCAPE: Path '${filePath}' must be a canonical relative path`);
     if (isProtectedPath(filePath)) throw new Error(`PROTECTED_PATH_FORBIDDEN: Path '${filePath}' is protected and cannot be read`);
 
-    return await this.guardCapability.mediateRead({
-      kind: 'read',
-      targetPath: filePath,
-      execute: async () => {
-        const initialRevision = await this.recheckRevision();
-        const preCheck = await this.checkPathContainment(filePath);
+    return this.within(() =>
+      this.guardCapability.mediateRead({
+        kind: 'read',
+        targetPath: filePath,
+        execute: async () => {
+          const initialRevision = await this.recheckRevision();
+          const preCheck = await this.checkPathContainment(filePath);
 
-        this.checkReadHold();
-        const stat = await this.fsPort.stat(filePath);
-        if (stat.isDirectory) throw new Error(`INVALID_FILE: Path '${filePath}' is a directory, not a file`);
-        if (this.limits.maxFileSizeBytes !== undefined && stat.size > this.limits.maxFileSizeBytes) {
-          throw new Error(`FILE_TOO_LARGE: File '${filePath}' exceeds maxFileSizeBytes limit`);
-        }
+          this.checkReadHold();
+          const stat = await this.fsPort.stat(filePath);
+          if (stat.isDirectory) throw new Error(`INVALID_FILE: Path '${filePath}' is a directory, not a file`);
+          if (this.limits.maxFileSizeBytes !== undefined && stat.size > this.limits.maxFileSizeBytes) {
+            throw new Error(`FILE_TOO_LARGE: File '${filePath}' exceeds maxFileSizeBytes limit`);
+          }
 
-        const preReadRevision = await this.recheckRevision();
-        if (preReadRevision !== initialRevision) {
-          throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preReadRevision} before read`);
-        }
-        const immediateCheck = await this.checkPathContainment(filePath);
-        if (immediateCheck.resolvedPath !== preCheck.resolvedPath) {
-          throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${filePath}' resolution changed from '${preCheck.resolvedPath}' to '${immediateCheck.resolvedPath}' before read`);
-        }
+          const preReadRevision = await this.recheckRevision();
+          if (preReadRevision !== initialRevision) {
+            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preReadRevision} before read`);
+          }
+          const immediateCheck = await this.checkPathContainment(filePath);
+          if (immediateCheck.resolvedPath !== preCheck.resolvedPath) {
+            throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${filePath}' resolution changed from '${preCheck.resolvedPath}' to '${immediateCheck.resolvedPath}' before read`);
+          }
 
-        this.checkReadHold();
-        const content = await this.fsPort.readTextFile(filePath, this.limits.maxFileSizeBytes);
+          this.checkReadHold();
+          const content = await this.fsPort.readTextFile(filePath, this.limits.maxFileSizeBytes);
 
-        const postReadRevision = await this.recheckRevision();
-        if (postReadRevision !== initialRevision) {
-          throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postReadRevision} during read`);
-        }
-        const postCheck = await this.checkPathContainment(filePath);
-        if (postCheck.resolvedPath !== immediateCheck.resolvedPath) {
-          throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${filePath}' resolution changed from '${immediateCheck.resolvedPath}' to '${postCheck.resolvedPath}' after read`);
-        }
+          const postReadRevision = await this.recheckRevision();
+          if (postReadRevision !== initialRevision) {
+            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postReadRevision} during read`);
+          }
+          const postCheck = await this.checkPathContainment(filePath);
+          if (postCheck.resolvedPath !== immediateCheck.resolvedPath) {
+            throw new Error(`TOCTOU_RESOLUTION_SWAP: Path '${filePath}' resolution changed from '${immediateCheck.resolvedPath}' to '${postCheck.resolvedPath}' after read`);
+          }
 
-        if (containsProtectedContent(content)) {
-          throw new Error(`PROTECTED_CONTENT_FORBIDDEN: File '${filePath}' contains protected content and cannot be admitted into evidence`);
-        }
-        return this.createValidatedEvidence(filePath, content, postReadRevision);
-      },
-    });
+          if (containsProtectedContent(content)) {
+            throw new Error(`PROTECTED_CONTENT_FORBIDDEN: File '${filePath}' contains protected content and cannot be admitted into evidence`);
+          }
+          return this.createValidatedEvidence(filePath, content, postReadRevision);
+        },
+      }),
+    );
   }
 
   async searchCode(query: string): Promise<readonly SourceEvidence[]> {
     this.checkReadHold();
     if (typeof query !== 'string' || query.length === 0) throw new Error('INVALID_QUERY: Search query must be a non-empty string');
 
-    return await this.guardCapability.mediateRead({
-      kind: 'search',
-      query,
-      execute: async () => {
-        const initialRevision = await this.recheckRevision();
-        await this.checkPathContainment('');
-        const results: SourceEvidence[] = [];
-        const queue: string[] = [''];
+    return this.within(() =>
+      this.guardCapability.mediateRead({
+        kind: 'search',
+        query,
+        execute: async () => {
+          const initialRevision = await this.recheckRevision();
+          await this.checkPathContainment('');
+          const results: SourceEvidence[] = [];
+          const queue: string[] = [''];
 
-        while (queue.length > 0 && results.length < this.limits.maxResultCount) {
-          const currentDir = queue.shift();
-          if (currentDir === undefined) break;
+          while (queue.length > 0 && results.length < this.limits.maxResultCount) {
+            const currentDir = queue.shift();
+            if (currentDir === undefined) break;
 
-          try {
-            await this.checkPathContainment(currentDir);
-          } catch {
-            continue;
-          }
+            try {
+              await this.checkPathContainment(currentDir);
+            } catch {
+              continue;
+            }
 
-          const preDirRevision = await this.recheckRevision();
-          if (preDirRevision !== initialRevision) {
-            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preDirRevision} before readDir in searchCode`);
-          }
+            const preDirRevision = await this.recheckRevision();
+            if (preDirRevision !== initialRevision) {
+              throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preDirRevision} before readDir in searchCode`);
+            }
 
-          let entries: readonly TrustedFilesystemEntry[];
-          try {
-            this.checkReadHold();
-            entries = await this.fsPort.readDir(currentDir);
-          } catch {
-            continue;
-          }
+            let entries: readonly TrustedFilesystemEntry[];
+            try {
+              this.checkReadHold();
+              entries = await this.fsPort.readDir(currentDir);
+            } catch {
+              continue;
+            }
 
-          const postDirRevision = await this.recheckRevision();
-          if (postDirRevision !== initialRevision) {
-            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postDirRevision} after readDir in searchCode`);
-          }
-          try {
-            await this.checkPathContainment(currentDir);
-          } catch {
-            continue;
-          }
+            const postDirRevision = await this.recheckRevision();
+            if (postDirRevision !== initialRevision) {
+              throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postDirRevision} after readDir in searchCode`);
+            }
+            try {
+              await this.checkPathContainment(currentDir);
+            } catch {
+              continue;
+            }
 
-          for (const entry of entries) {
-            const child = currentDir.length > 0 ? `${currentDir}/${entry.name}` : entry.name;
-            if (isProtectedPath(child)) continue;
+            for (const entry of entries) {
+              const child = currentDir.length > 0 ? `${currentDir}/${entry.name}` : entry.name;
+              if (isProtectedPath(child)) continue;
 
-            if (entry.isDirectory) {
-              try {
-                await this.checkPathContainment(child);
-                queue.push(child);
-              } catch {
-                continue;
-              }
-            } else if (entry.isFile || entry.isSymbolicLink) {
-              try {
-                const preCheck = await this.checkPathContainment(child);
-                this.checkReadHold();
-                const stat = await this.fsPort.stat(child);
-                if (stat.isDirectory || (this.limits.maxFileSizeBytes !== undefined && stat.size > this.limits.maxFileSizeBytes)) continue;
-                const preReadRev = await this.recheckRevision();
-                if (preReadRev !== initialRevision) {
-                  throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preReadRev} before read in searchCode`);
-                }
-
-                this.checkReadHold();
-                const content = await this.fsPort.readTextFile(child, this.limits.maxFileSizeBytes);
-
-                const postReadRev = await this.recheckRevision();
-                if (postReadRev !== initialRevision) {
-                  throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postReadRev} after read in searchCode`);
-                }
-                const postCheck = await this.checkPathContainment(child);
-                if (postCheck.resolvedPath !== preCheck.resolvedPath) {
+              if (entry.isDirectory) {
+                try {
+                  await this.checkPathContainment(child);
+                  queue.push(child);
+                } catch {
                   continue;
                 }
+              } else if (entry.isFile || entry.isSymbolicLink) {
+                try {
+                  const preCheck = await this.checkPathContainment(child);
+                  this.checkReadHold();
+                  const stat = await this.fsPort.stat(child);
+                  if (stat.isDirectory || (this.limits.maxFileSizeBytes !== undefined && stat.size > this.limits.maxFileSizeBytes)) continue;
+                  const preReadRev = await this.recheckRevision();
+                  if (preReadRev !== initialRevision) {
+                    throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${preReadRev} before read in searchCode`);
+                  }
 
-                if (containsProtectedContent(content) || !content.includes(query)) continue;
-                results.push(this.createValidatedEvidence(child, content, postReadRev));
-                if (results.length >= this.limits.maxResultCount) break;
-              } catch (err: unknown) {
-                if (err instanceof Error && (err.message.includes('REVISION_DRIFT') || err.message.includes('STALE_REVISION'))) {
-                  throw err;
+                  this.checkReadHold();
+                  const content = await this.fsPort.readTextFile(child, this.limits.maxFileSizeBytes);
+
+                  const postReadRev = await this.recheckRevision();
+                  if (postReadRev !== initialRevision) {
+                    throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${postReadRev} after read in searchCode`);
+                  }
+                  const postCheck = await this.checkPathContainment(child);
+                  if (postCheck.resolvedPath !== preCheck.resolvedPath) {
+                    continue;
+                  }
+
+                  if (containsProtectedContent(content) || !content.includes(query)) continue;
+                  results.push(this.createValidatedEvidence(child, content, postReadRev));
+                  if (results.length >= this.limits.maxResultCount) break;
+                } catch (err: unknown) {
+                  if (err instanceof Error && (err.message.includes('REVISION_DRIFT') || err.message.includes('STALE_REVISION'))) {
+                    throw err;
+                  }
+                  continue;
                 }
-                continue;
               }
             }
           }
-        }
 
-        const finalRevision = await this.recheckRevision();
-        if (finalRevision !== initialRevision) {
-          throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${finalRevision} at end of searchCode`);
-        }
+          const finalRevision = await this.recheckRevision();
+          if (finalRevision !== initialRevision) {
+            throw new Error(`REVISION_DRIFT: Revision changed from ${initialRevision} to ${finalRevision} at end of searchCode`);
+          }
 
-        return results;
-      },
-    });
+          return results;
+        },
+      }),
+    );
   }
 
   listDirectory(

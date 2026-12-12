@@ -31,11 +31,18 @@ import {
   WORKSPACE_ID,
   createFixture,
   iterationLedgersWith,
-  makeAssembly,
+  makeAssembly as makeBaseAssembly,
   makeBinding,
   makeTaskState,
   tokenLedgersWith,
 } from '../support/uc03/real-tier-admission-fixture.ts';
+
+// The assembly's controller and manager are controlled ports in these admission checks.
+function makeAssembly(overrides?: Parameters<typeof makeBaseAssembly>[0]): ReturnType<typeof makeBaseAssembly> {
+  const assembly = makeBaseAssembly(overrides);
+  assembly.workspaceManager.within = <T>(_id: string, _kind: string, _op: unknown, execute: () => Promise<T>): Promise<T> => execute();
+  return assembly;
+}
 
 // ---------------------------------------------------------------------------
 // 1. (4653752270) Coder admission: token fitting to remaining room
@@ -465,6 +472,7 @@ test('C02 supported-nonallowlisted-command: constrained command pauses before ex
     revision: rev,
     approvalProfileVersion: '1',
     workspaceManager: {
+      within: <T>(_id: string, _kind: string, _op: unknown, execute: () => Promise<T>): Promise<T> => execute(),
       getWorkspace: (id: string) => (id === WORKSPACE_ID ? ({ workspaceId: WORKSPACE_ID, taskId: cmdTask.taskId } as never) : undefined),
       hasActiveReaderLease: () => false,
       hasActiveWriterLease: () => false,

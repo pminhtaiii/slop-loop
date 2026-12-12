@@ -20,9 +20,11 @@
  */
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
 import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { createOperatorFeedbackSource, stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import type { TrustedReplanDirection } from '../../../src/uc03/repair-types.ts';
+import { assembleCase, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { runRepairStage, verifyRepairDirection } from './uc03-repair-real-cases.ts';
 import { prepareRepairFixtures } from './uc03-repair-real-fixtures.ts';
@@ -43,18 +45,20 @@ export async function runRepairCampaign(options: Omit<CampaignOptions, 'mode' | 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('REPAIR_ASSEMBLY_MISSING');
       const base = dependencies;
+      // The stage awaits each case before requesting the next, so a provisioned store runs them one at a time.
+      const cases = sequentialCases((caseId: string) =>
+        assembleCase(assemble, {
+          ...base,
+          stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', caseId),
+          verifyDirection: (state, direction) => verifyRepairDirection(directions, state, direction),
+        }),
+      );
       try {
-        return await runRepairStage(
-          caseId =>
-            assemble({
-              ...base,
-              stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', caseId),
-              verifyDirection: (state, direction) => verifyRepairDirection(directions, state, direction),
-            }),
-          { ...stage, directions, decideFeedback: options.operators === undefined ? undefined : createOperatorFeedbackSource(options.operators) },
-        );
+        return await runRepairStage(cases.assemble, { ...stage, directions, decideFeedback: options.operators === undefined ? undefined : createOperatorFeedbackSource(options.operators) });
       } catch {
         return [{ record: { stage: 'case', outcome: 'fail', reasonCode: 'repair-stage-failed' } }];
+      } finally {
+        cases.finish();
       }
     },
   });
@@ -76,7 +80,7 @@ export async function repairEntry(args: readonly string[]): Promise<number> {
   }
   const operators = stdioOperator();
   try {
-    const result = await runRepairCampaign({ env: process.env, repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
+    const result = await runRepairCampaign({ env: process.env, ...(await operatorProvisioningFor(process.env)), repositoryRoot: process.cwd(), evidenceDir: args[2], operators });
     process.stdout.write(`${result.output}\n`);
     return result.exitCode;
   } finally {

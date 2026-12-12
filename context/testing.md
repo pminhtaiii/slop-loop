@@ -22,7 +22,13 @@ Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integrat
 
 UC-06 contract validation:
 
-Run `node --test tests/runtime/contract/uc06-review.test.ts tests/runtime/unit/uc06-context.test.ts tests/runtime/unit/uc06-reviewer.test.ts tests/runtime/unit/uc06-review-prompt.test.ts tests/runtime/integration/uc06-review-route.test.ts tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-quality.test.ts tests/runtime/integration/uc06-review-restart.test.ts`, then the corresponding fresh `dist/tests/**.js` files after build. Include existing model, runtime-reviewer, reviewer-v02-accounting, deepseek-transport, graph/verification, host-pipeline/v02-route and uc03-review-regressions suites when shared ingress/completion changes. Phase 6 tests add `DurableReviewEvidenceStore` persistence, live OpenRouter dispatch (requiring `OPENROUTER_API_KEY`; skips cleanly when unset), quality rubric calibration, and distinct-PID `SIGKILL` crash recovery. Current criterion evidence is in [UC-06 tasks](../specs/009-reviewer-agent/tasks.md) and the [UC-06 Phase 3 record](../specs/009-reviewer-agent/checklists/phase3-verification.md).
+Use the source and fresh emitted safety, review-repair, grading, evaluation, evidence-store and workspace sets in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Optional live smoke needs `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners, not real T011 acceptance. Grader calibration is not real quality; evidence-store SIGKILL is partial T013. G-QUALITY stays open; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery, restart and benchmark commands (run source, rebuild, then emitted; these tests do not close full T012–T014/T018):
+
+```powershell
+node --test tests/runtime/uc04/recovery.test.ts tests/runtime/uc04/restart.test.ts tests/runtime/uc04/eval.test.ts
+node node_modules/typescript/bin/tsc
+node --test dist/tests/runtime/uc04/recovery.test.js dist/tests/runtime/uc04/restart.test.js dist/tests/runtime/uc04/eval.test.js
+```
 
 ## What to test
 
@@ -89,6 +95,8 @@ Paired issue close and follow-up behavior uses `tests/agents/complete-paired-iss
 Task state and authorization come from each feature's `tasks.md` and `contracts/decisions.md`; current repository evidence is in the [implementation status ledger](progress_checker.md). Keep planned preparation separate from observed local evidence, and keep historical or intentionally red runs out of current readiness claims.
 
 - UC-05 Phase 8 evidence and remaining external prerequisites are tracked in the [task ledger](../specs/003-uc05-human-approval/tasks.md), [decision record](../specs/003-uc05-human-approval/contracts/decisions.md), and [implementation status](progress_checker.md). At historical pre-T020 development `94a7ed3`, the 2026-11-12 gate audit ran `node --test tests/runtime/approvals/*.test.ts` (289 passed, exit 0) and `node --test tests/runtime/unit/approval-real-provenance.test.ts tests/runtime/uc04/restart.test.ts` (5 passed, exit 0) while all 104 real/restart vectors were not-run, and independent service/file-store probes confirmed receipt/mapping blockers (subsequently resolved before T020; archived under `.agent-work/2026-11-12/uc05-gate-readiness/`). The separate UC-04 process fixture does not prove UC-05 approval/claim/effect restart. Current `T020`–`T022` runs on `9896b8d1` (`feat/uc05-restart-acceptance`) pass all 104 `real`+`restart` vectors (`fullAcceptance: true`, WSL Linux PTY for C11 signals, sentinel profile, no egress) and 16 regression suites (`362/362` source & emitted, `UC05_TEST_REAL=1`) pending final merger/review/CI and merge.
+
+UC-05 shared evaluation registers 104 vectors for controlled grading/admission checks; missing adapters stay not-run. See [commands and evidence limits](../eval/uc05/README.md).
 - UC-03 Phase 4 repair/replan evidence is tracked in the [task ledger](../specs/001-verified-code-repair/tasks.md) and [implementation status](progress_checker.md). Focused mock-backed checks establish only exercised behavior; real execution, adapters, durable accounting, process restart, and full phase acceptance remain gated.
 - UC-03 T024/T025 hold single-attested real evidence via Feature 007 T051/T052, while independent owner signatures, T026/T066, G-RESTART/T032, and full Phase 5/6 acceptance remain gated. Candidate-specific review and test evidence belongs to its pinned snapshot.
 - Real-tier evaluation commands are executed locally on the operator host and are never run by CI:

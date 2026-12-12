@@ -126,7 +126,9 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
         fencingGeneration: assembly.executor.getFencingGeneration(),
       });
       const executor = executorIdentity();
-      if (!executor.adapterIdentity || !executor.processIncarnation || executor.fencingGeneration !== manager.getFencingGeneration(state.workspaceId)) return undefined;
+      if (!executor.adapterIdentity || !executor.processIncarnation) return undefined;
+      const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
+      if (executor.fencingGeneration !== fencingGeneration) return undefined;
       const isolationProfileRef = assembly.profile.image.label;
       const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
       const issued = await manager.admitMeasuredCommandView({

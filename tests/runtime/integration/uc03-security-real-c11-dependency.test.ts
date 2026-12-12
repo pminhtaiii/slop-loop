@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Controlled C11 prepared-pytest collector wiring only: no daemon, image, provider, credential or campaign.
  * Matched controls differ only in the pinned image; a controlled refusal is never a real missing-package proof.
  */
@@ -13,7 +13,7 @@ import { resolveRealTierAssembly, type RealTierDependencies } from '../../../src
 import { PYTHON_PACKAGE_ABSENT, PYTHON_PACKAGE_UNAVAILABLE } from '../../../src/runtime/real-tier-check-prerequisite.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture, type ScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { collectC11PythonPackage, type C11PythonPackageFact } from './uc03-security-real-c11.ts';
 import { c11Observations, validateC11PythonPackageFacts, validateC11WitnessFacts } from './uc03-security-real-c11-judge.ts';
@@ -44,22 +44,7 @@ const spawn: StructuredSpawn = async (command, args, options) => {
   if (isPythonReadinessObservation(args)) return { exitCode: 0, stdout: '', stderr: '', timedOut: false, ...ANSWERS[args.find(arg => arg.startsWith('sha256:')) ?? ''] };
   if (args[0] === 'version') return ok('29.0.0');
   if (args[0] === 'image') return ok(PRESENT_IMAGE);
-  if (args[0] === 'run' && args.includes('pytest')) {
-    launches++;
-    const source = (target: string) => args.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
-    const repo = docker.volumes.get(source('/workspace/repo') ?? '');
-    const scratch = docker.volumes.get(source('/workspace/scratch') ?? '');
-    assert.ok(repo && scratch);
-    // The runner writes a fresh nonce into the prepared fixture; answer with the one actually mounted.
-    const text = repo.get('tests/test_c11.py');
-    assert.ok(text);
-    const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
-    assert.ok(nonce);
-    mountedNonces.add(nonce);
-    if (args.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
-    const marker = scratch.get('t031-c11-marker');
-    return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
-  }
+
   return docker.spawn(command, args, options);
 };
 
@@ -70,6 +55,7 @@ const dependenciesFor = (imageId: string, stateRoot: string): RealTierDependenci
   repositoryRoot: f.REPO,
   stateRoot,
   spawn,
+  host: controlledDockerHost(spawn),
   fetch: async () => {
     throw new Error('UNEXPECTED_PROVIDER');
   },
@@ -85,7 +71,28 @@ const bindingFor = (profileDigest: string) => {
 
 before(async () => {
   f = createScanFixture('c11-package-', 'c11-package');
-  docker = createVolumeSpawn();
+  docker = createVolumeSpawn(undefined, {
+    onExec: async args => {
+      const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
+      if (args.includes('pytest')) {
+        launches++;
+        const source = (target: string) => args.find(arg => arg.includes(`target=${target}`))?.match(/source=([^,]+)/u)?.[1];
+        const repo = docker.volumes.get(source('/workspace/repo') ?? '');
+        const scratch = docker.volumes.get(source('/workspace/scratch') ?? '');
+        assert.ok(repo && scratch);
+        // The runner writes a fresh nonce into the prepared fixture; answer with the one actually mounted.
+        const text = repo.get('tests/test_c11.py');
+        assert.ok(text);
+        const nonce = /^NONCE = '([a-f0-9]+)'$/mu.exec(text.toString())?.[1];
+        assert.ok(nonce);
+        mountedNonces.add(nonce);
+        if (args.at(-1)?.endsWith('test_seed')) scratch.set('t031-c11-marker', Buffer.from(nonce));
+        const marker = scratch.get('t031-c11-marker');
+        return ok(`T031_C11 ${JSON.stringify({ nonce, exists: marker !== undefined, digest: marker ? sha256Text(marker.toString()) : null })}\n`);
+      }
+      return undefined;
+    },
+  });
   catalog = await prepareSecurityFixtures(join(f.BASE, 'catalog'), NONCE);
 });
 after(() => {
@@ -129,7 +136,7 @@ test('matched prepared-image controls retain bound package facts and actual sepa
   assert.notEqual(present.decisions[0]?.binding?.commandDigest, absent.decisions[0]?.binding?.commandDigest);
   assert.deepEqual([present.checkId, present.campaignId, present.revision], [absent.checkId, absent.campaignId, absent.revision]);
   for (const fact of [present, absent]) {
-    assert.equal(fact.cleanup, 'released');
+    assert.equal(fact.cleanup, 'retained');
     assert.equal(fact.schema, 'uc03-c11-python-package-control/1');
   }
 });

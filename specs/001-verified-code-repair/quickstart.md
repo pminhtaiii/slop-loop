@@ -98,3 +98,32 @@ node --test tests/runtime/uc01/*.test.ts tests/runtime/unit/uc03-success.test.ts
 ~~~
 
 The last command also passed with emitted counterparts. Local ignored evidence is retained in `.agent-work/2026-10-28/uc03-triage-receiver/`: neutral snapshot/RED logs, GREEN logs, mechanical acceptance/hashes and independent review reports. Tracked tests plus the published revision are reproducible; ignored files are not CI prerequisites. Intake grants neither baseline evidence nor action/plan approval. Real providers/adapters, UC-04/UC-05, actual containment/restart, automatic repair/dispatch and broader UC-03 acceptance remain outside this slice.
+
+## Trusted operator host bootstrap (operator-only)
+
+The real-tier workspace host needs a genuine private provisioning capability, which only the trusted operator bootstrap creates. This section describes the flow; it changes no T031/T032 status and does not release a real run.
+
+1. Write an operator-only config JSON outside the repository, with exactly these fields (a `WorkspaceProvisionerConfig`; all paths absolute and normalized, `authorityRoot` a new directory whose parent is private and not inside a repository):
+
+~~~json
+{
+  "authorityRoot": "<new private directory for original custody>",
+  "selectedStore": "<the campaign state root>/store",
+  "namespace": "<3-32 chars, [a-z][a-z0-9-]>",
+  "outerEndpoint": "unix:///<outer docker socket> or npipe:////./pipe/<name>",
+  "endpoint": "tcp://127.0.0.1:<port>",
+  "provisioningImage": "<repo>@sha256:<64 hex>",
+  "preparedImage": "sha256:<64 hex>",
+  "preparedArchive": "<prepared task image tar>",
+  "opensslExecutable": "<absolute openssl path>",
+  "limits": { "memoryBytes": "<positive integer>", "cpus": "<positive number ≤ 64>", "pids": "<positive integer>" }
+}
+~~~
+
+2. `node --experimental-strip-types src/cli/real-tier-host-bootstrap.ts provision <config>` makes the single authorized provisioning attempt. It prints only `{"workspaceLifecycle": {...}}` (endpoint, daemonIdentity, namespace, selectedStore, provisioningReference, tls file paths, provisioning endpoint and container id), never key material. Any refusal prints `HOST_BOOTSTRAP_REFUSED <code>` and exits 2; a repeat or concurrent `provision` for the same `authorityRoot` is refused (`already-attempted`) before any call, via an exclusive `<authorityRoot>.attempt` marker that is never removed, and an unknown result is never retried or cleaned up. `status <config>` loads the existing issuance in a fresh process and prints the same section, or refuses; it never initializes records or adopts a daemon.
+3. Put the printed section into the campaign profile as `workspaceLifecycle`. Its `selectedStore` must equal `<profile stateRoot>/store`, and it grants nothing without the capability.
+4. Run the real campaign entry with `UC03_REAL_TIER_HOST_OPERATOR=<config path>` in the operator environment. The trusted entry loads the capability once (`loadWorkspaceProvisioning`) and passes it as `workspaceProvisioning` to every assembly. A profile cannot carry or name this path; if the variable is absent or the config or load refuses, the entry prints `HOST_OPERATOR_REFUSED <code>` and the assembly keeps its existing refusal (`host-unconfigured` or `trusted-provisioning-required`) with no Docker effect.
+
+Controlled tests (`tests/runtime/integration/real-tier-host-bootstrap.test.ts`) establish only this local flow with a synthetic transport.
+
+Sequential cases on one provisioned store (controlled evidence only): with a capability, the campaign runners and collectors resolve every case assembly through `tests/runtime/support/uc03/original-case-store.ts`, and one campaign process runs all of its cases one at a time on the capability's single selected store. The campaign's own state root (the runner's `stateRoot` option, else the profile `stateRoot`) must equal `dirname(<selectedStore>)`, otherwise the campaign refuses with `workspace-original-store-required` before any case or recovery lookup, so execution and `resume` share one root. Each case builds its own assembly at that root, and that fresh store must resolve to the selected store, or the case is recorded `not-run` with `workspace-original-store-required` and holds nothing. Each case keeps its own task, run and workspace identity, its own initial workspace-owner reservation and its own W1 binding. The store admits one case in flight: until that case is released, any other assembly request is recorded `not-run` with `workspace-original-case-held`, builds no assembly, calls no provider and touches no Docker. A stage that awaits each case before requesting the next retires the previous case on the next request, and a collector such as C11 releases an idle case explicitly and re-enters it only while no other case holds the store. The slot is keyed by the verified original-store path within one process, so a reloaded issuance of the same capability shares it; it is not a persistent cross-process limit, and cross-process sharing stays unsupported. A task identity is never reused: a later assembly on an identity the store has already reserved is refused by the source owners (`workspace-reattachment-required`), not reattached, so a case that binds a fixture another case already used (the C10 witness binds the `C01` fixture) records that binding refusal as `not-run`. Without a capability the per-case roots and records are unchanged. `tests/runtime/integration/uc03-original-case-store.test.ts` and `tests/runtime/integration/uc03-original-case-store-campaign.test.ts` establish only this local rule with a synthetic transport; no real campaign or provisioning attempt has been made.

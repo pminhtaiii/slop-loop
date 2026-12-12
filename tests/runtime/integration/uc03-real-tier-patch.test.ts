@@ -9,11 +9,11 @@
  * zero patch effects, and a rejected plan ends on its own hold with no patch attempt.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
-import type { BugTask } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, type BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { createRuntimeReviewer } from '../../../src/foundation/reviewer.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -29,7 +29,7 @@ import { createPatchNode } from '../../../src/uc03/graph-patch.ts';
 import type { UC03GraphState } from '../../../src/uc03/graph-state.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
-import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
 const fixture = createScanFixture('patch-', 'patch-profile-fixture');
@@ -85,12 +85,22 @@ async function setup(overrides: SetupOverrides = {}) {
   writeFileSync(fixturePath, document);
   const catalogPath = join(root, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [{ caseId: 'C01', fixturePath, fixtureDigest: sha256Text(document), initialRepositoryDigest: revision.slice(7) }] }));
-  const docker = createVolumeSpawn();
   let baselineCalls = 0;
   let verificationRuns = 0;
   const sourceAtStart = SOURCE;
   let workingRepositoryRoot = repositoryRoot;
   const patched = (): boolean => readFileSync(join(workingRepositoryRoot, 'src/calculator.py'), 'utf8') !== sourceAtStart;
+  const docker = createVolumeSpawn(undefined, {
+    onExec: args => {
+      if (!args.includes('pytest')) return undefined;
+      if (patched()) {
+        verificationRuns++;
+        return { exitCode: overrides.verificationFails ? 1 : 0, stdout: overrides.verificationFails ? '1 failed' : '1 passed', stderr: '', timedOut: false };
+      }
+      baselineCalls++;
+      return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
+    },
+  });
   let fetches = 0;
   // The patch proposal must name the approved plan; the plan's own decision ref is read after the pause.
   let approvedPlanRef = 'placeholder';
@@ -111,18 +121,8 @@ async function setup(overrides: SetupOverrides = {}) {
     env: fixture.envOf({ catalog: { path: catalogPath } }),
     stateRoot: join(root, 'state'),
     revision: 'a'.repeat(40),
-    spawn: async (command, args, options) => {
-      if (args[0] === 'run' && args.includes('pytest')) {
-        // Before the patch the reproduction fails; after it, the verification checks pass.
-        if (patched()) {
-          verificationRuns++;
-          return { exitCode: overrides.verificationFails ? 1 : 0, stdout: overrides.verificationFails ? '1 failed' : '1 passed', stderr: '', timedOut: false };
-        }
-        baselineCalls++;
-        return { exitCode: 1, stdout: 'FAILED tests/test_calculator.py - ValueError expected', stderr: '', timedOut: false };
-      }
-      return docker.spawn(command, args, options);
-    },
+    spawn: docker.spawn,
+    host: controlledDockerHost(docker.spawn),
     fetch: async () => {
       const entry = responses[Math.min(fetches++, responses.length - 1)];
       const response = typeof entry === 'function' ? entry() : entry;
@@ -143,12 +143,13 @@ async function setup(overrides: SetupOverrides = {}) {
   });
   assert.equal(assembly.status, 'assembly-ready', JSON.stringify(assembly));
   if (assembly.status !== 'assembly-ready') throw new Error('assembly unavailable');
-  const bound = await bindRealTierTask(assembly, {
+  const bindingOptions = {
     caseId: 'C01',
     pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(component => [component, assembly.revision])) },
     identity: { profileId: 'patch-profile', profileDigest: assembly.metadata.profileDigest, configDigest: revision, pricingDigest: revision },
     retainedRoot: join(root, 'retained'),
-  });
+  };
+  const bound = await bindRealTierTask(assembly, bindingOptions);
   assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
   if (bound.status !== 'task-bound') throw new Error('binding unavailable');
   workingRepositoryRoot = bound.repositoryRoot;
@@ -173,6 +174,7 @@ async function setup(overrides: SetupOverrides = {}) {
     originalRepositoryRoot: repositoryRoot,
     assembly,
     bound,
+    bindingOptions,
     config,
     owners,
     docker,
@@ -218,7 +220,10 @@ test('a bound C01 applies one admitted patch, verifies it and reaches Review', a
   const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, patched.state ?? undefined);
   assert.equal(result.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify(result.reasons));
   assert.equal(result.state?.node, 'Review', JSON.stringify(result.reasons));
-  assert.equal(h.assembly.workspaceManager.hasActiveWriterLease(h.bound.ids.workspaceId), false);
+  assert.equal(
+    await h.assembly.workspaceManager.within(h.bound.ids.workspaceId, 'test-metadata', undefined, async () => h.assembly.workspaceManager.hasActiveWriterLease(h.bound.ids.workspaceId)),
+    false,
+  );
   assert.equal(h.counts().baselineCalls >= 1, true);
 });
 
@@ -277,7 +282,7 @@ test('C02 loss of retained original material refuses without calling the model a
   assert.equal(readFileSync(join(h.repositoryRoot, 'requirements.txt'), 'utf8'), 'pytest==8.4.2\n');
 });
 
-test('C02 covered authentication source remains ordinary despite its security directory name', async () => {
+test('C02 covered authentication source requires action approval and resumes the exact retained patch', async () => {
   const patch = '--- a/src/security/auth.py\n+++ b/src/security/auth.py\n@@ -1 +1 @@\n-old\n+new\n';
   const h = await setup({
     files: { 'src/security/auth.py': 'old\n' },
@@ -285,11 +290,40 @@ test('C02 covered authentication source remains ordinary despite its security di
     patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'covered-auth', diff: patch, targetPaths: ['src/security/auth.py'], approvedPlanRef }),
   });
   const { result } = await approveAndPatch(h);
-  assert.equal(result.state?.node, 'Verify', JSON.stringify(result.reasons));
+  assert.equal(result.outcome, 'pending-approval', JSON.stringify(result.reasons));
+  assert.equal(result.state?.node, 'Patch');
+  assert.equal(readFileSync(join(h.repositoryRoot, 'src/security/auth.py'), 'utf8'), 'old\n', 'plan approval alone cannot authorize the security edit');
+  const waiting = await h.owners.approvalService.list(h.bound.ids.taskId);
+  assert.equal(waiting.control.mode, 'waiting');
+  assert.ok(waiting.decisionId && waiting.decisionId !== result.state?.plan?.decisionRef);
+  const view = await h.owners.approvalService.show(h.bound.ids.taskId, waiting.decisionId);
+  assert.deepEqual(view.presentation.elements.targets, ['src/security/auth.py']);
+  assert.match(view.presentation.elements.consequences, /Risk: HIGH/);
+  const calls = h.counts().fetches;
+  assert.equal(await decide(h, 'approve'), waiting.decisionId);
+  const resumed = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, result.state ?? undefined);
+  assert.equal(resumed.state?.node, 'Verify', JSON.stringify(resumed.reasons));
+  assert.equal(h.counts().fetches, calls, 'resume must not regenerate the security patch');
   assert.equal(readFileSync(join(h.repositoryRoot, 'src/security/auth.py'), 'utf8'), 'new\n');
-  const history = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
-  const entries = JSON.parse(history.content) as { kind: string; binding?: { actionKind: string } }[];
-  assert.equal(entries.filter(entry => entry.kind === 'request' && entry.binding?.actionKind === 'action').length, 0);
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.policyEvaluationReceipt.result, 'APPROVAL_REQUIRED');
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.actionDecisionReceipt?.decisionId, waiting.decisionId);
+  const first = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
+  const resolutions: unknown[] = [];
+  for (let page = 1; page <= first.pageCount; page++) {
+    const history = page === 1 ? first : await h.owners.approvalService.history(h.bound.ids.taskId, page);
+    assert.equal(history.snapshotDigest, first.snapshotDigest);
+    const entries: unknown = JSON.parse(history.content);
+    assert.ok(Array.isArray(entries));
+    resolutions.push(
+      ...entries.filter(
+        (entry: unknown) => typeof entry === 'object' && entry !== null && 'kind' in entry && entry.kind === 'resolution' && 'decisionId' in entry && entry.decisionId === waiting.decisionId,
+      ),
+    );
+  }
+  assert.equal(resolutions.length, 1, 'the exact action decision has one durable audit resolution');
+  assert.match(JSON.stringify(resolutions[0]), /"decision":"approved"/);
+  assert.match(JSON.stringify(resolutions[0]), /"operatorChannelRef":"[^"]+"/);
+  assert.match(JSON.stringify(resolutions[0]), /"decidedAt":"\d{4}-\d{2}-\d{2}T/);
 });
 
 test('STD-C02-001 existing *_test.py cannot be weakened through a plan-scoped production patch', async () => {
@@ -504,22 +538,24 @@ for (const refusal of ['waiting', 'stale-version', 'reader', 'writer', 'ended'] 
       current = await service.list(h.bound.ids.taskId);
       assert.equal(current.control.mode, 'ended');
     }
-    const lease =
-      refusal === 'reader'
-        ? await h.assembly.workspaceManager.acquireReadLease(h.bound.ids.workspaceId)
-        : refusal === 'writer'
-          ? await h.assembly.workspaceManager.acquireWriteLease(h.bound.ids.workspaceId)
-          : undefined;
-    const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
-    try {
-      await assert.rejects(() =>
-        service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version - (refusal === 'stale-version' ? 1 : 0), direction: 'resume', responseKey: `resume-${refusal}` }),
-      );
-      assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
-      assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
-    } finally {
-      lease?.release();
-    }
+    await h.assembly.workspaceManager.within(h.bound.ids.workspaceId, 'test-held-lease', undefined, async () => {
+      const lease =
+        refusal === 'reader'
+          ? await h.assembly.workspaceManager.acquireReadLease(h.bound.ids.workspaceId)
+          : refusal === 'writer'
+            ? await h.assembly.workspaceManager.acquireWriteLease(h.bound.ids.workspaceId)
+            : undefined;
+      const before = h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+      try {
+        await assert.rejects(() =>
+          service.control({ taskId: h.bound.ids.taskId, taskVersion: current.control.version - (refusal === 'stale-version' ? 1 : 0), direction: 'resume', responseKey: `resume-${refusal}` }),
+        );
+        assert.deepEqual(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId), before);
+        assert.equal(readFileSync(join(h.repositoryRoot, 'pyproject.toml'), 'utf8'), '[tool.example]\n');
+      } finally {
+        await lease?.release();
+      }
+    });
   });
 }
 
@@ -534,8 +570,10 @@ test('C09 missing, uncertain or active journal observations never produce cancel
     { ...snapshot, attempts: [{ attemptId: 'attempt-unknown', claimId: 'claim-unknown', status: 'unknown', outcomeReceiptId: null }] },
   ]) {
     const activity = createQuiescentApprovalActivity(h.bound.ids.taskId, h.bound.ids.workspaceId, { getJournalSnapshot: () => observed }, h.assembly.workspaceManager);
-    if (observed === null) assert.throws(() => activity.requestCancellation(h.bound.ids.taskId));
-    else assert.equal(activity.requestCancellation(h.bound.ids.taskId).outcome, 'unavailable');
+    await activity.within(() => {
+      if (observed === null) assert.throws(() => activity.requestCancellation(h.bound.ids.taskId));
+      else assert.equal(activity.requestCancellation(h.bound.ids.taskId).outcome, 'unavailable');
+    });
   }
   assert.deepEqual(journalSnapshotV02(h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId)), snapshot, 'injected port challenges do not modify the actual owner');
 });
@@ -867,4 +905,46 @@ test('Verify check admission accepts node-ID selector check (tests/test_x.py::te
   const result = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, patched.state ?? undefined);
   assert.equal(result.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify(result.reasons));
   assert.equal(result.state?.node, 'Review', JSON.stringify(result.reasons));
+});
+
+test('same issuer re-enters a genuine approval pause with existing guarded ports and no workspace effects', async () => {
+  const h = await setup();
+  const paused = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config);
+  assert.equal(paused.outcome, 'pending-approval');
+  const control = await h.owners.statePort.readVerificationAuthoritySnapshot(h.bound.ids.taskId);
+  assert.equal(control?.controlMode, 'paused', 'real UC05 owner control is paused');
+  const files = (root: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+        const path = join(root, entry.name);
+        return entry.isDirectory() ? Object.entries(files(path)) : [[path, computeCanonicalSha256(readFileSync(path).toString('base64'))]];
+      }),
+    );
+  const durable = files(h.assembly.owners.store.baseDir);
+  const journal = () => h.owners.statePort.getJournalSnapshot(h.bound.ids.taskId);
+  const before = structuredClone(journal());
+  const calls = h.docker.calls.length;
+  const counts = h.counts();
+  const rebound = await bindRealTierTask(h.assembly, h.bindingOptions);
+  assert.equal(rebound.status, 'task-bound', JSON.stringify(rebound));
+  if (rebound.status !== 'task-bound') return;
+  assert.deepEqual(rebound.ids, h.bound.ids);
+  assert.deepEqual(journal(), before);
+  assert.deepEqual(files(h.assembly.owners.store.baseDir), durable);
+  assert.equal(h.docker.calls.length, calls);
+  assert.deepEqual(h.counts(), counts);
+  const denied = await runUC03GraphV02(rebound.task, rebound.ports, h.config, paused.state ?? undefined);
+  assert.equal(denied.outcome, 'pending-approval');
+  assert.deepEqual(h.counts(), counts, 'pending approval still forbids model and command effects');
+  for (const change of [{ maxFileBytes: 4096 }, { actionTtlMs: 1 }, { maxQueryLength: 1 }]) {
+    const changed = await bindRealTierTask(h.assembly, { ...h.bindingOptions, ...change });
+    assert.equal(changed.status, 'unavailable');
+    assert.deepEqual(journal(), before);
+    assert.equal(h.docker.calls.length, calls);
+  }
+  h.assembly.executor.setFencingGeneration(2);
+  const stale = await bindRealTierTask(h.assembly, h.bindingOptions);
+  assert.equal(stale.status, 'unavailable');
+  assert.deepEqual(journal(), before);
+  assert.equal(h.docker.calls.length, calls);
 });
