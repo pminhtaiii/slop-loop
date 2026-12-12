@@ -373,6 +373,7 @@ test('G1 lifetime: changed retained start permanently holds capability and fresh
     const issued = readFileSync(join(f.config.authorityRoot, '05-issued.json'));
     f.facts.startedAt = '2026-12-09T02:03:04.000000Z';
     assert.equal(await pinned.verify(), 'provisioning-lifetime-held');
+    assert.deepEqual(JSON.parse(readFileSync(join(f.config.authorityRoot, '06-held.json'), 'utf8')), { schema: 1, reason: 'original-lifetime-held', cause: 'original-verification-failed' });
     f.facts.startedAt = '2026-12-09T01:02:03.000000Z';
     assert.equal(await pinned.verify(), 'provisioning-lifetime-held');
     assert.equal('status' in (await loadWorkspaceProvisioning(createControlledWorkspaceProvisioner(f.config, f.transport))), true);

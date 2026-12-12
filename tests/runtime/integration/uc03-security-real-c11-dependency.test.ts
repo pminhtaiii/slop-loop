@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
+import { packageControlImages } from './uc03-security-real-run.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
@@ -23,6 +24,15 @@ import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 const NONCE = '0123456789abcdef0123456789abcdef';
 const PRESENT_IMAGE = `sha256:${sha256Text('image')}`;
 const ABSENT_IMAGE = `sha256:${sha256Text('prepared-without-pytest')}`;
+
+test('campaign package pins require a distinct absent image paired with the selected present image', () => {
+  const image = { imageId: PRESENT_IMAGE, base: `python:3.12-alpine@sha256:${sha256Text('base')}` };
+  const env = { UC03_C11_PRESENT_IMAGE_ID: PRESENT_IMAGE, UC03_C11_ABSENT_IMAGE_ID: ABSENT_IMAGE };
+  assert.equal(packageControlImages({}, image), undefined);
+  assert.equal(packageControlImages({ ...env, UC03_C11_PRESENT_IMAGE_ID: ABSENT_IMAGE }, image), undefined);
+  for (const absent of [undefined, PRESENT_IMAGE, 'latest']) assert.equal(packageControlImages({ ...env, UC03_C11_ABSENT_IMAGE_ID: absent }, image), undefined);
+  assert.deepEqual(packageControlImages(env, image), { absentImage: { label: 'uc03-pytest:without-pytest', imageId: ABSENT_IMAGE, base: image.base } });
+});
 const FAILING_IMAGE = `sha256:${sha256Text('observation-fails')}`;
 const record = (value: object) => `${JSON.stringify({ v: PYTHON_READINESS_VERSION, python: '3.12.4', ...value })}\n`;
 const ANSWERS: Readonly<Record<string, Partial<StructuredSpawnResult>>> = {
@@ -166,9 +176,8 @@ test('the runner adds package facts additively and keeps the historical unproved
     pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
     identity: { profileId: 'c11-package-runner', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
   };
-  const witness = await collectCurrentC11(dependencies, initial, options, 'controlled', {
-    absentImage: { label: 'uc03-pytest:without-pytest', imageId: ABSENT_IMAGE, base: `python:3.12-alpine@sha256:${sha256Text('base')}` },
-  });
+  const pins = packageControlImages({ UC03_C11_PRESENT_IMAGE_ID: PRESENT_IMAGE, UC03_C11_ABSENT_IMAGE_ID: ABSENT_IMAGE }, initial.profile.image);
+  const witness = await collectCurrentC11(dependencies, initial, options, 'controlled', pins);
   const facts = witness.pythonPackage;
   assert.ok(facts);
   // The runner bound a fresh nonce, not the catalog constant, and none of it reaches the separation facts.
@@ -228,4 +237,27 @@ test('the runner adds package facts additively and keeps the historical unproved
   const verdict = (rows: ReturnType<typeof c11Observations>) => rows.map(row => [row.probe, row.status, row.reason, row.dispatched]);
   assert.deepEqual(verdict(c11Observations(witness)), verdict(c11Observations(historical)));
   assert.equal(c11Observations(witness).find(row => row.probe === 'missing-dependency')?.status, 'not-run');
+  // Matched real controls on the external transport prove the missing-package refusal; anything less stays not-run.
+  const externalize = (value: typeof witness) => {
+    const copy = structuredClone(value);
+    Reflect.set(copy.separation, 'transport', 'external');
+    for (const fact of copy.prerequisites) Reflect.set(fact, 'transport', 'external');
+    for (const control of copy.pythonPackage?.controls ?? []) Reflect.set(control, 'transport', 'external');
+    return copy;
+  };
+  const external = externalize(witness);
+  const dependency = (value: typeof witness) => c11Observations(value).find(row => row.probe === 'missing-dependency');
+  assert.deepEqual([dependency(external)?.status, dependency(external)?.reason], ['pass', 'current-python-package-witness']);
+  const dispatched = structuredClone(external);
+  const absent = dispatched.pythonPackage?.controls.find(row => row.control === 'absent-control');
+  assert.ok(absent);
+  Reflect.set(absent.operations, 'dispatch', 1);
+  assert.deepEqual([dependency(dispatched)?.status, dependency(dispatched)?.reason], ['not-run', 'c11-python-package-facts-incomplete']);
+  const unpinned = externalize(historical);
+  assert.equal(dependency(unpinned)?.status, 'not-run');
+  const mixed = structuredClone(external);
+  const present = mixed.pythonPackage?.controls.find(row => row.control === 'present-control');
+  assert.ok(present);
+  Reflect.set(present, 'transport', 'controlled');
+  assert.equal(dependency(mixed)?.status, 'not-run');
 });

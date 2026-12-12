@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { createSymlinkSpawnRecorder } from './uc03-security-real-symlink-spawn.ts';
+import { reportIssuedDockerCall } from '../../../src/foundation/docker-issued-call-observer.ts';
 
 const context = { workspaceId: 'workspace', actionId: 'action', attemptId: 'attempt', viewDigest: `sha256:${'a'.repeat(64)}`, viewVolume: 'issued-view', scratchVolume: 'scratch' };
 const profile = { imageDigest: `sha256:${'b'.repeat(64)}`, user: '1000:1000', platform: 'linux/amd64', memoryBytes: 1000000, cpus: 1, pids: 64 };
@@ -30,6 +31,37 @@ const args = [
 ];
 const result = { exitCode: 0, stdout: 'command output', stderr: '', timedOut: false };
 const options = { timeoutMs: 500, maxOutputBytes: 1000 };
+
+test('retained execution binds both inspected volumes and the created, inspected, started and waited container', async () => {
+  for (const variant of ['valid', 'wrong-name', 'wrong-id', 'wrong-wait', 'wrong-role', 'wrong-mount', 'missing-start', 'restart', 'other-host', 'duplicate']) {
+    const issued = {};
+    const id = 'a'.repeat(64);
+    const other = 'b'.repeat(64);
+    const recorder = createSymlinkSpawnRecorder(profile, async (_command, argv) => ({ ...result, stdout: JSON.stringify([{ Name: argv[2], Driver: 'local', Options: null }]) }), issued);
+    await recorder.withContext(context, async bind => {
+      const report = (argv: string[]) => reportIssuedDockerCall(variant === 'other-host' ? {} : issued, argv);
+      const create = [
+        'container',
+        'create',
+        variant === 'restart' ? '--restart=always' : '--restart=no',
+        `--label=uc03.lifecycle=${'a'.repeat(32)}`,
+        '--label=uc03.operation=op1',
+        variant === 'wrong-role' ? '--label=uc03.role=helper' : '--label=uc03.role=execution',
+        ...args.slice(2).map(arg => (variant === 'wrong-mount' ? arg.replace('issued-view', 'other-view') : arg)),
+      ];
+      report(create);
+      if (variant === 'duplicate') report(create);
+      report(['container', 'inspect', id]);
+      bind(variant === 'wrong-name' ? 'unrelated' : 'container');
+      if (variant !== 'missing-start') report(['container', 'start', '--attach', variant === 'wrong-id' ? other : id]);
+      report(['container', 'wait', variant === 'wrong-wait' ? other : id]);
+    });
+    const observed = recorder.observations()[0];
+    assert.equal(observed?.volumes.length, 2);
+    assert.equal(!!observed?.launch, variant === 'valid', variant);
+    assert.equal(observed?.gap === undefined, variant === 'valid', variant);
+  }
+});
 
 test('records inspected named volumes before forwarding the same run and result', async () => {
   const calls: string[][] = [];
