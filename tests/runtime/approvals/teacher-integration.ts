@@ -24,7 +24,7 @@ export interface TeacherSetup {
 export async function teacherAssembly(setup: TeacherSetup, onStage?: (stage: ConsequentialStage) => Promise<void>): Promise<RealTierAssembly> {
   const config = JSON.parse(readFileSync(setup.operatorConfig, 'utf8'));
   const env = JSON.parse(readFileSync(setup.environmentFile, 'utf8'));
-  assert.equal(env.ANTHROPIC_API_KEY, 'sentinel-key-0123456789abcdef');
+  assert.ok(env.ANTHROPIC_API_KEY === 'sentinel-key-0123456789abcdef', 'explicit sentinel credential required');
   const provisioning = await loadWorkspaceProvisioning(createWorkspaceProvisioner(config));
   assert.ok('kind' in provisioning, `authentic original provisioning must load: ${JSON.stringify(provisioning)}`);
   const created = createHostAssembly({
