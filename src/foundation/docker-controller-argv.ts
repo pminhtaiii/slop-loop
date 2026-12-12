@@ -1,4 +1,5 @@
 import type { StructuredSpawnOptions } from './docker-workspace-types.ts';
+import { isConsequentialPlan } from './consequential-command-registry.ts';
 import { isCanonicalRelativePath, validateExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import {
@@ -127,7 +128,7 @@ export function assertPlan(plan: DockerContainerPlan, trustedProfile: DockerProf
     }
   }
 
-  if (!ALLOWED_EXECUTABLES.has(plan.executable)) throw new Error(`DISALLOWED_EXECUTABLE: '${plan.executable}' is not in the allowed executable set`);
+  if (!ALLOWED_EXECUTABLES.has(plan.executable) && !isConsequentialPlan(plan)) throw new Error(`DISALLOWED_EXECUTABLE: '${plan.executable}' is not in the allowed executable set`);
   for (const arg of plan.argv) {
     if (typeof arg !== 'string' || SHELL_METACHARS_RE.test(arg)) throw new Error('FORBIDDEN_SHELL_CHARACTERS: an argument carries shell metacharacters or is not a string');
   }

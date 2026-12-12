@@ -87,7 +87,7 @@ export async function admitPatchDecision(
     action: 'Apply the exact inspected patch',
     necessity: request.state.plan?.strategy ?? 'Implement the approved repair plan',
     targets: [...action.targetPaths],
-    consequences: 'Changes the listed repository files; dependency or configuration behavior may change',
+    consequences: 'Risk: HIGH. Changes the listed repository files; dependency or configuration behavior may change',
     verificationStatus: 'Patch has not executed; existing plan baseline is retained and post-patch verification is pending',
   };
   await source.register({ action, facts, elements });

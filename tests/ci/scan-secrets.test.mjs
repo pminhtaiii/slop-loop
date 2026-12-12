@@ -459,6 +459,9 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'tests/runtime/support/uc05/real-c13-c16.ts', 552, ''],
     ['generic-api-key', 'tests/runtime/support/uc05/real-c13-c16.ts', 398, '83eab7150f3db8e997aeaf1cf40797260ed47815'],
     ['generic-api-key', 'tests/runtime/unit/settlement-invalidation-replay.test.ts', 700, 'b9922f0509d3415bc2a2a068e30b964c287c4ab4'],
+    ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 27, ''],
+    ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 27, 'aa5b9110f659cdb477755a8d84455fb088c96cfc'],
+    ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 24, '3ab4242c4d4c3b6e62d00a31f41634580a6633c4'],
   ];
   const findings = reviewed.map(([ruleId, path, line, commit]) => ({ ruleId, path, line, commit }));
   // applyExemptions validates every entry (exact path, reason, commit) and rejects duplicates.

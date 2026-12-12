@@ -1,6 +1,9 @@
 import { PLATFORM_RE, VOLUME_OP_OPTIONS, MAX_VIEW_PAYLOAD_BYTES, failureDetail } from './docker-controller-argv.ts';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
+import type { CommandView } from '../contracts/foundation/uc03.ts';
+import { runConsequentialHelper, type ConsequentialHelperData } from './consequential-command-scripts.ts';
+import { assertConsequentialHelper, type ConsequentialCapability } from './consequential-command-registry.ts';
 import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8 } from './docker-workspace-policy.ts';
 import { assertPlan, assertVolumeName, snapshotDockerProfile, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
 import { isDockerOwnedLifecycle, openScopeLifecycle, type DockerOwnedLifecycle, type LifecycleRunSpec } from './docker-owned-lifecycle.ts';
@@ -41,7 +44,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
   private readonly currentViewVolume = new Map<string, string>();
   private readonly volumeOwners = new Map<string, string>();
 
-  /** Branded instances only; a structural `provenance: 'real'` object never enforces. */
   static isAuthentic(value: unknown): value is DockerLifecycleController {
     return typeof value === 'object' && value !== null && #brand in value;
   }
@@ -65,7 +67,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return this.platform;
   }
 
-  /** Installs one authentic lifecycle per workspace; nothing else grants this controller workspace effects. */
   installWorkspaceLifecycle(lifecycle: DockerOwnedLifecycle): void {
     if (!isDockerOwnedLifecycle(lifecycle)) throw new Error('UNAUTHENTIC_LIFECYCLE: only a lifecycle minted from selected authority can be installed');
     if (!lifecycle.matchesProfile(this.trustedProfile)) throw new Error('LIFECYCLE_PROFILE_MISMATCH');
@@ -79,7 +80,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return this.#lifecycles.has(workspaceId);
   }
 
-  /** Runs `fn` in `outer` or the ambient operation (which must govern this workspace), else in one new ambient operation. */
   async operate<T>(workspaceId: string, kind: string, outer: WorkspaceEffectScope | undefined, fn: (scope: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     const scope = outer ?? ambientWorkspaceOperation();
     if (scope !== undefined) {
@@ -91,7 +91,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return lifecycle.withOperation(kind, opened => withWorkspaceOperation(opened, () => fn(opened)));
   }
 
-  /** Checks the installed open scope before metadata mutation. */
   assertScope(workspaceId: string, operation: WorkspaceEffectScope | undefined): void {
     const scope = operation ?? ambientWorkspaceOperation();
     const lifecycle = openScopeLifecycle(scope);
@@ -99,7 +98,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     if (this.#lifecycles.get(workspaceId) !== lifecycle) throw new Error(`FOREIGN_WORKSPACE_OPERATION: the operation does not govern '${workspaceId}'`);
   }
 
-  /** No ambient scope is lent: the callback can read manager-owned metadata only. */
   observeApprovalActivity<T>(workspaceId: string, read: () => T): Promise<T | null> {
     return this.#lifecycles.get(workspaceId)?.observeActivity(read) ?? Promise.resolve(null);
   }
@@ -109,13 +107,11 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return this.#lifecycles.get(workspaceId)?.hasAnchor() ?? Promise.resolve(false);
   }
 
-  /** Creates the never-started original-volume anchor inside the allocation operation. */
   async createAnchor(workspaceId: string, operation: WorkspaceEffectScope): Promise<void> {
     this.assertScope(workspaceId, operation);
     return this.#lifecycle(operation).createAnchor(operation);
   }
 
-  /** Observes bytes only; durable exclusion/incarnation proof is still required before restart admission. */
   async measureRepositoryVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<CanonicalRepositorySnapshot> {
     operation ??= ambientWorkspaceOperation();
     assertVolumeName(volumeId);
@@ -125,7 +121,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     );
   }
 
-  /** Mirrors trusted host files into a canonical volume and returns its measured tree revision. */
   async mirrorRepository(volumeId: string, files: Readonly<Record<string, Uint8Array>>, operation?: WorkspaceEffectScope): Promise<string> {
     assertVolumeName(volumeId);
     this.#lifecycle(operation);
@@ -145,12 +140,10 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return observeContainer(id, this.spawnProcess, VOLUME_OP_OPTIONS);
   }
 
-  /** Workspaces whose last execution ended with unknown effects. */
   getUncertainWorkspaces(): readonly string[] {
     return [...this.uncertainWorkspaces].sort();
   }
 
-  /** Idempotent for journalled volumes; an unexplained pre-existing volume refuses. */
   async createVolume(volumeId: string, operation?: WorkspaceEffectScope): Promise<void> {
     operation ??= ambientWorkspaceOperation();
     return this.#lifecycle(operation).createVolume(operation as WorkspaceEffectScope, volumeId);
@@ -165,7 +158,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return this.hasVolume(volumeId, operation);
   }
 
-  /** Returns tracked view volume IDs (current and any remaining superseded) owned by the workspace. */
   getWorkspaceViewVolumes(workspaceId: string): readonly string[] {
     this.assertScope(workspaceId, undefined);
     const out: string[] = [];
@@ -303,7 +295,18 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return { exitCode: result.exitCode, stdout: stdout.text, stderr: stderr.text, durationMs, timedOut: result.timedOut };
   }
 
-  /** Removes the operation workspace's superseded journalled views; never anchors or original volumes. Unscoped calls do nothing. */
+  consequentialHelper(
+    view: CommandView,
+    verb: 'prepare' | 'measure' | 'verify' | 'consume' | 'refs',
+    data: ConsequentialHelperData,
+    operation?: WorkspaceEffectScope,
+    capability?: ConsequentialCapability,
+  ): Promise<unknown> {
+    this.assertScope(view.workspaceId, operation);
+    if (verb === 'verify') assertConsequentialHelper(capability, this, view, data, operation);
+    return runConsequentialHelper(this.trustedProfile, view, verb, data, (spec, options) => this.#run(operation, 'helper', spec, options));
+  }
+
   async cleanup(operation?: WorkspaceEffectScope): Promise<void> {
     if (operation === undefined) return;
     const lifecycle = this.#lifecycle(operation);
@@ -314,7 +317,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     }
   }
 
-  /** The installed lifecycle governing an open scope; refuses before any spawn otherwise. */
   #lifecycle(operation: WorkspaceEffectScope | undefined): DockerOwnedLifecycle {
     operation ??= ambientWorkspaceOperation();
     const lifecycle = openScopeLifecycle(operation);
@@ -332,7 +334,6 @@ export class DockerLifecycleController implements DockerLifecycleControllerPort 
     return { user: this.trustedProfile.user, memoryBytes: limits.maxMemoryBytes, cpus: limits.maxCpuCores, pids: limits.maxPids, mounts, tail };
   }
 
-  /** Validates a plan against the pinned trusted profile and limits before anything is spawned. */
   private assertPlan(plan: DockerContainerPlan): ExecutionLimits {
     return assertPlan(plan, this.trustedProfile);
   }

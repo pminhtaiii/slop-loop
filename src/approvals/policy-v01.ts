@@ -4,6 +4,7 @@ import type { PolicyIdentity, PolicyProfile } from '../contracts/approvals/contr
 import { validatePolicyProfile } from '../contracts/approvals/contracts.ts';
 import { containsProtectedContent } from '../foundation/repository-tools.ts';
 import { isProxy } from 'node:util/types';
+import { commandExecutableName, consequentialCommandPermission, isPythonExecutable, requiresPatchApproval } from './consequential-policy.ts';
 
 export interface PolicyFacts {
   readonly taskId: string;
@@ -229,9 +230,7 @@ export function compilePolicyV01(profileInput: unknown):
           if (plan.materialChange && (plan.replanSlot === null || plan.replanSlot > 3)) return { ok: false, outcome: 'prerequisite-denied', reasonCode: 'material-replan-allowance' };
         }
         const patch = factsInput.patch;
-        if (patch.dependencyChange || patch.deletion || patch.structuralChange || patch.sensitiveConfiguration ||
-          patch.fileCount > profile.patchBreadth.maxFiles || patch.addedDeletedLines > profile.patchBreadth.maxAddedDeletedLines ||
-          action.value.targetPaths.some(path => profile.sensitivePaths.some(sensitive => path === sensitive || path.startsWith(`${sensitive}/`)))) {
+        if (requiresPatchApproval(action.value, patch, profile)) {
           return { ok: true, permission: 'APPROVAL_REQUIRED', reasonCode: 'risky-patch', actionDigest: computeActionDigest(action.value) };
         }
         return { ok: true, permission: 'ALLOWED', reasonCode: 'ordinary-patch', actionDigest: computeActionDigest(action.value) };
@@ -245,8 +244,8 @@ export function compilePolicyV01(profileInput: unknown):
           return { ok: false, outcome: 'invalid', reasonCode: 'invalid-command-facts' };
         }
         const argv = action.value.argv;
-        const executableName = action.value.executable.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase() ?? '';
-        const isInterpreter = /^(?:pythonw?[\d.]*|py|node|nodejs|deno|bun|ruby|perl|php|lua)$/.test(executableName);
+        const executableName = commandExecutableName(action.value.executable);
+        const isInterpreter = isPythonExecutable(executableName) || /^(?:node|nodejs|deno|bun|ruby|perl|php|lua)$/.test(executableName);
         if (/^(?:sh|bash|dash|zsh|fish|cmd|powershell|pwsh)$/.test(executableName) ||
           argv.some(token => /[;&|<>`$\r\n\u0000-\u001f\u007f]/u.test(token)) ||
           (isInterpreter &&
@@ -257,6 +256,8 @@ export function compilePolicyV01(profileInput: unknown):
           (/^(?:node|nodejs)$/.test(executableName) && argv.some(token => /^--input-type(?:=|$)/u.test(token)))) {
           return { ok: true, permission: 'FORBIDDEN', reasonCode: 'unsafe-command', actionDigest: computeActionDigest(action.value) };
         }
+        const consequence = consequentialCommandPermission(action.value);
+        if (consequence) return { ok: true, permission: consequence, reasonCode: 'consequential-command', actionDigest: computeActionDigest(action.value) };
         if (profile.commandRules.some(rule => rule.executableRef === command.executableRef &&
           rule.workingDirectoryRef === command.workingDirectoryRef && rule.argvPrefix.length === argv.length &&
           rule.argvPrefix.every((token, index) => token === argv[index]))) {

@@ -18,10 +18,12 @@ Apply rows in order; a later approval cannot override an earlier denial.
 | New material strategy proposal | Require trusted materiality and UC-04 allowance; fresh fix-plan approval before edits; cap three |
 | Valid approve_fix_plan action | APPROVAL_REQUIRED; explicit trusted human response, never autoapproval |
 | Dependency declaration/install, file deletion, structural move/rename, sensitive configuration (CI/security/workflow/requirements/pyproject), or patch exceeds configured breadth | APPROVAL_REQUIRED within all hard boundaries; missing thresholds deny rather than assume ordinary scope |
+| Git push to main/master/development, or missing/ambiguous explicit destination | FORBIDDEN; no approval prompt or effect |
+| Dependency install/upgrade or Git commit/push to an explicit permitted feature destination | APPROVAL_REQUIRED even if allowlisted; execution capability remains a separate prerequisite |
 | Admitted command matches configured executable + structured argv rule | ALLOWED, subject to task control, bounds, sandbox and applicable plan prerequisites |
 | Command outside allowlist but within an explicitly supported constrained executor capability | APPROVAL_REQUIRED, still bounded/isolated; approval does not extend executor capabilities |
 | Command cannot be classified/safely supported, uses shell chaining/evaluation or unconfigured interpreter execution | Deny (FORBIDDEN for known banned form, otherwise typed unsupported); never execute to discover risk |
-| Ordinary bounded source patch within configured breadth and valid plan | ALLOWED; covered auth/authorization path alone adds no prompt |
+| Ordinary bounded source patch within configured breadth and valid plan | ALLOWED only for non-sensitive paths and at most five files (or a stricter configured limit) |
 | Other input | Typed unsupported denial; zero effects |
 
 Source reads/list/search use the same trusted hard boundaries and task control in Tai's existing read guard. Tests are structured configured commands; read-only command views prevent subprocess source/test writes. Network is disabled for task containers; dependency approval cannot override the prepared-image/no-download runtime requirement.
@@ -36,7 +38,7 @@ Policies identify a resolved executable and structured argument grammar/exact pe
 - Execution bindings include repositoryId via trusted workspace metadata, working-tree/revision digest, policy identity/version and complete fix-plan fields when relevant. Git HEAD alone is insufficient.
 - A separate transport submissionKey deduplicates identical pending creation; reuse with changed identity conflicts. Response keys and request versions prevent decision races.
 - Persistent task rejection blocks every alternate action/tool/ID until an explicit direction; forbidden rules still apply after it. No claim that equal hashes capture all equivalent commands.
-- Ordinary security-path edits covered by a valid plan do not request another patch approval solely for their path. Repository drift, changed strategy, dependency/deletion/breadth/config rules are concrete separate reasons.
+- Under the teacher correction, security-path edits require separate action approval even under a valid plan. Repository drift, changed strategy, dependency/deletion/breadth/config rules are concrete separate reasons.
 
 ## Finite profile contract
 

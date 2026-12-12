@@ -1,12 +1,5 @@
-/**
- * T061 — the unbound static producers and the retained-source diff wiring (host contract §1, §7).
- *
- * The unbound set is what lets `prepareUC03Host` be ready before a task exists: the full callable
- * surface and `provenance: 'real'`, with `TASK_UNBOUND` on every call. The diff source measures a
- * retained copy of the catalog's repository, taken once when a task is bound, so a later edit is
- * measurable against the initial bytes rather than against themselves.
- */
 import { randomUUID } from 'node:crypto';
+import { createConsequentialCommands, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
 import { createRealTierAdmissions } from './real-tier-admissions.ts';
 import { realTierPlanApproval } from './real-tier-plan-approval.ts';
 import { cpSync, existsSync, renameSync, rmSync } from 'node:fs';
@@ -141,12 +134,6 @@ export interface RetainedDiff {
   prepare(): Promise<void>;
 }
 
-/**
- * The §7 diff source for one bound task. The retained tree is captured once, before any execution;
- * a bind that finds it already retained measures the retained bytes unchanged.
- * shortcut: retention is a full copy under the artifact root, taken at first bind; move it behind an
- * operator-prepared immutable root when a repository is too large to copy once per task.
- */
 export function retainedDiffSource(options: RetainedDiffSourceOptions): RetainedDiff {
   const { retainedRoot, repositoryRoot } = options;
   let baseline: RepositoryBaselineSource | undefined;
@@ -200,6 +187,7 @@ export function retainedDiffSource(options: RetainedDiffSourceOptions): Retained
 }
 
 export interface BoundCapabilities {
+  readonly consequentialCommands?: ConsequentialCommands | undefined;
   readonly ports: UC03GraphPortsV02;
   readonly config: UC03GraphConfigV02;
   readonly hostPorts: { repositoryPort: UC03GraphPortsV02['repositoryPort']; executionGuard: UC03GraphPortsV02['executionGuard']; configPort: UC03GraphPortsV02['configPort'] };
@@ -345,6 +333,7 @@ export async function buildBoundCapabilities(
   };
   return {
     ports,
+    ...(assembly.consequentialCommands ? { consequentialCommands: createConsequentialCommands(assembly, task, owners, executionGuard, assembly.consequentialCommands) } : {}),
     config: {
       trustedExpectedContext,
       coderAdmission: admissions.coderAdmission,

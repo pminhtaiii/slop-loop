@@ -1,4 +1,5 @@
 import { computeActionDigest } from '../contracts/foundation/uc03.ts';
+import { validateConsequentialInvocation } from './consequential-command-registry.ts';
 import { createDockerCommandPlan } from './docker-command-plan.ts';
 import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
 import { FORBIDDEN_ENV_KEYS, isImmutableEnvKey, isLoaderHook, isValidFencingGeneration, normalizeDockerExecutionOutput, validateDockerProfile } from './docker-workspace-policy.ts';
@@ -321,7 +322,22 @@ export class StructuredCommandExecutor {
     let executionLease: WorkspaceLease | undefined;
     try {
       if (attemptId !== undefined && assertAttemptIdentity !== undefined) {
-        executionLease = await this.manager.acquireReadLease(params.workspaceId, activeView.canonicalRevisionDigest, operation);
+        if (params.borrowedExclusiveLease) {
+          if (!params.consequentialCapability) throw new Error('CONSEQUENTIAL_CAPABILITY_REQUIRED');
+          const entry = validateConsequentialInvocation(params.consequentialCapability, action, operation, attemptId);
+          if (entry.manager !== this.manager || entry.borrower !== params.borrowedExclusiveLease) throw new Error('CONSEQUENTIAL_BORROWER_MISMATCH');
+          executionLease = this.manager.validateBorrowedExclusiveLease(
+            params.borrowedExclusiveLease,
+            params.workspaceId,
+            activeView.canonicalRevisionDigest,
+            computeActionDigest(action),
+            operation,
+            attemptId,
+          );
+        } else {
+          if (params.consequentialCapability) throw new Error('BORROWED_LEASE_REQUIRED');
+          executionLease = await this.manager.acquireReadLease(params.workspaceId, activeView.canonicalRevisionDigest, operation);
+        }
         assertAttemptIdentity(executionLease);
         if (params.preInvokeBarrier) {
           await params.preInvokeBarrier();
@@ -347,7 +363,7 @@ export class StructuredCommandExecutor {
         if (commandFailure) throw new AggregateError([commandFailure.error, cleanupError], 'COMMAND_CLEANUP_UNRESOLVED: command and cleanup failed', { cause: commandFailure.error });
         throw cleanupError;
       } finally {
-        if (executionLease !== undefined) {
+        if (executionLease !== undefined && params.borrowedExclusiveLease === undefined) {
           await executionLease.release();
         }
       }

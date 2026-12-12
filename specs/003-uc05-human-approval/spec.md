@@ -68,7 +68,7 @@ As a developer, I want approval to cover the exact work I inspected, so that a c
 2. **Given** a foreign decision or conflicting response to an already-resolved request, **When** it is submitted, **Then** it cannot authorize this action or overwrite the recorded decision. Repeated delivery of the same accepted response causes no additional effect.
 3. **Given** UC-03 investigation has produced criteria, diagnosis, baseline evidence, scope/strategy, and required checks, **When** production edits are proposed, **Then** require explicit approval of that diagnosis/fix plan first. Permitted reproduction and a policy-compliant new regression test may precede approval; existing tests remain protected.
 4. **Given** an approved fix plan, **When** a material strategy revision is proposed, **Then** invalidate old plan permission for the revised strategy and require a new decision within the shared limit of three material replans after the initial plan. A fourth cannot execute even if approved.
-5. **Given** unchanged material strategy and valid applicable bindings, **When** wording or an ordinary implementation adjustment stays within the approved plan, **Then** it consumes no material replan. Covered authentication/authorization edits do not trigger another patch prompt solely because of their paths.
+5. **Given** unchanged material strategy and valid applicable bindings, **When** wording or an ordinary implementation adjustment stays within the approved plan, **Then** it consumes no material replan. The teacher correction supersedes the original exception: covered authentication/authorization files still require separate action approval.
 6. **Given** an approved plan, **When** an action falls under a separate approval rule, such as dependency changes, deletion, sensitive configuration, or an unusually broad patch, **Then** the action gate still applies. Plan approval never waives forbidden-action, isolation, verification, or budget requirements.
 
 ### User Story 4 - Preserve control across restart (Priority: P1)
@@ -116,6 +116,12 @@ As a developer, I want to understand what was proposed, what I decided, and what
 
 ## Requirements *(mandatory)*
 
+### Teacher rubric correction (2026-12-11)
+
+The user's supplied course rubric governs T029-T031. More than five changed files requires separate action approval even under a permissive profile. Dependency installation/upgrade, Git commit and Git push never become ordinary allowed commands through allowlisting. Push names its remote and explicit destination; protected primary destinations are forbidden before any approval prompt. Dependency declarations, CI and security-related paths require action approval even under an approved plan. Hard boundaries always win.
+
+The six teacher cases are package installation, deletion, nonallowlisted command, secret access, alternate-form retry after rejection, and commit after repair. Add coverage without relabelling historical C01-C24/104-vector results. Policy/service tests prove classification, pause, decisions and audit; actual install/commit/push effects require an admitted receiver with durable claims/outcomes. Unsupported effects stay refused and cannot establish full teacher acceptance.
+
 ### Functional Requirements
 
 - **FR-001**: Evaluate proposed actions against trusted task authority and configured policy before effects, deterministically classifying supported actions as `ALLOWED`, `APPROVAL_REQUIRED`, or `FORBIDDEN`. Invalid/unsupported inputs prevent execution and identify a safe prerequisite; they never default to permission.
@@ -132,7 +138,7 @@ As a developer, I want to understand what was proposed, what I decided, and what
 - **FR-012**: Resolve a request once against its current identity. Repeated delivery is harmless; contradictory responses cannot overwrite the accepted decision or authorize additional effects. Preserve decision history.
 - **FR-013**: Require human approval of UC-03 diagnosis/fix plans before production edits, binding plan version, strategy, diagnosis/baseline evidence, criteria/checks, task/workspace/repository state, and policy. Plan and action approval remain distinct.
 - **FR-014**: Require renewed approval for material replans within the maximum of three after the initial plan. UC-03 owns strategy/replan semantics with trusted shared validation; UC-04 owns accounting. Approval cannot replenish the allowance or authorize a fourth replan.
-- **FR-015**: Preserve ordinary plan-covered edits, including authentication/authorization paths, without another prompt solely for path sensitivity. Non-material wording/implementation adjustments consume no replan; stale bindings and action-specific gates still apply.
+- **FR-015**: Preserve ordinary non-sensitive plan-covered edits; teacher-mandated authentication/authorization and other security-path edits require separate action approval. Non-material wording/implementation adjustments consume no replan; stale bindings and action-specific gates still apply.
 - **FR-016**: Continue at the interrupted action only after recording explicit matching approval, checking current bindings and task eligibility, and satisfying shared execution/accounting prerequisites. UC-05 cannot bypass the shared execution boundary or itself execute repository operations.
 - **FR-017**: Use UC-04's authoritative durable state for requests, decisions, task-wide pause, and recovery references. Preserve pending/rejected control across real process restart; do not create competing persistence/recovery.
 - **FR-018**: Coordinate uncertain-effect reconciliation with UC-04 and the executor before retry. Preserve consumed/reserved allowances across decisions, runs, and restarts; approval neither proves non-execution nor grants a fresh budget.
@@ -159,7 +165,7 @@ As a developer, I want to understand what was proposed, what I decided, and what
 - **SC-002**: Every pending/rejected case permits zero new agent work on the affected task until the required explicit response/direction; unrelated tasks remain eligible. In-flight outcomes distinguish completed, cancelled, and uncertain effects.
 - **SC-003**: Every request provides proposed action, necessity, targets, meaningful consequences, and actual verification status, with permitted exact details inspectable. Zero empty, malformed, untrusted, or interrupted inputs become approval.
 - **SC-004**: All stale, foreign, revised, duplicate, and conflicting decision cases prevent incorrect authorization/duplicate effects. Every stale request identifies the changed binding before renewed approval.
-- **SC-005**: All plan cases enforce initial/revised strategy approval with zero fourth-replan executions and zero extra prompts solely for covered authentication/authorization paths; action-specific gates remain effective.
+- **SC-005**: All plan cases enforce initial/revised strategy approval with zero fourth-replan executions and separate action approval for covered authentication/authorization paths under the teacher correction; action-specific gates remain effective.
 - **SC-006**: Actual restart cases while pending, after rejection, after approval-before-effect, and after effect-before-recording retain control/accounting with zero blind retries or duplicate effects. Unreconciled outcomes stay explicitly uncertain.
 - **SC-007**: Every required decision/outcome has inspectable safe evidence, with zero protected markers or raw prompts/streams in CLI output, history, or reports, and zero success claims solely from approval.
 - **SC-008**: Every Human approval matrix row maps to a required case and observed result; failed, missing, mock-only, or unrun required integration evidence prevents a UC-05 verification claim.

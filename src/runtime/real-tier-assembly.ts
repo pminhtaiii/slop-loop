@@ -1,4 +1,5 @@
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
+import { boundConsequentialCommands, type ConsequentialConfiguration, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
 import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
 import type { WorkspaceProvisioningCapability } from '../foundation/docker-workspace-provisioning.ts';
 /** Effect-free real-tier construction; binding lazily installs workspace authority. */
@@ -37,6 +38,7 @@ export type { RealTierHostPorts } from './real-tier-task-producers.ts';
 const REVIEW_PROMPT = Object.freeze({ ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16_384, maxResponseBytes: 131_072 });
 
 export interface RealTierDependencies {
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly env?: RealTierEnvironment | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
@@ -98,6 +100,8 @@ function mockSwap(candidate: Partial<RealTierComponents>): RealTierUnavailable |
 
 /** The built half. Everything below `owners` is task-independent. */
 export interface RealTierAssembly {
+  readonly consequentialForTask: (taskId: string) => ConsequentialCommands | undefined;
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly runUsageCountersFor: RunUsageLimiter['countersFor'];
   readonly providerIdentity: Readonly<{ providerId: string; modelId: string }>;
   readonly status: 'assembly-ready';
@@ -230,13 +234,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   // shortcut: one incarnation per process, generation 1 (the seeded head's epoch); raise on re-fence.
   const incarnation = `real-tier-${randomUUID()}`;
   const actorOf = (adapterIdentity: string) => ({ adapterIdentity, processIncarnation: incarnation, fencingGeneration: 1 });
-  /**
-   * Last pre-transport check (SPEC-W5-001): the durable control head must still match the attempt's begin
-   * facts, so a pause after `beginAttempt` (epoch unchanged) is refused. Missing/drifted head is `false`.
-   *
-   * shortcut: a pause ordered between this synchronous read and transport start still escapes; closing
-   * that window needs the owner lock to serialize transport start too.
-   */
+
   const ownerState = owners.components.statePort as { readonly readControlHead?: (taskId: string) => unknown };
   const currentDispatchAuthority = (facts: DispatchAuthorityFacts): boolean => {
     const control = ownerState.readControlHead?.(facts.taskId) as Partial<Record<'mode' | 'controlVersion' | 'epoch' | 'activeAuthorityRef' | 'activeClaimId', unknown>> | undefined;
@@ -268,6 +266,10 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   if (refused !== undefined) return refused;
 
   const assembly: RealTierAssembly = Object.freeze({
+    consequentialForTask: taskId => boundConsequentialCommands(assembly, taskId),
+    ...(dependencies.consequentialCommands
+      ? { consequentialCommands: { policy: structuredClone(dependencies.consequentialCommands.policy), onStage: dependencies.consequentialCommands.onStage } }
+      : {}),
     status: 'assembly-ready',
     workspaceHost: dependencies.host ? async () => dependencies.host as TrustedDockerHost : workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
