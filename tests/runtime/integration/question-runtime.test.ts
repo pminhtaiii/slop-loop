@@ -21,6 +21,7 @@ import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/question
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import { createQuestionIndex } from '../../../src/questions/index.ts';
 import { renderValidatedQuestionNotFound } from '../../../src/questions/presentation.ts';
+import { computeAbsenceQueryDigest } from '../../../src/questions/retrieval-absence.ts';
 import { projectQuestionSession } from '../../../src/questions/session-projection.ts';
 import { openSession } from '../../../src/questions/session.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
@@ -91,7 +92,17 @@ for (const { assembledBytes, cancelled } of [
       profile,
       budget: budget.value,
       repository: guarded.repository,
-      continuation: { context: { taskId: 'task', binding: f.options.identity.binding, intent, constraints: [], pendingClarification: null, conversation: [] }, sourceReferences: [] },
+      continuation: {
+        context: {
+          taskId: 'task',
+          binding: f.options.identity.binding,
+          intent,
+          constraints: [],
+          pendingClarification: null,
+          conversation: [{ role: 'user', text: 'Earlier clarification. '.repeat(30) }],
+        },
+        sourceReferences: [],
+      },
     });
     assert.ok(graph.ok);
     const cancellation = new AbortController();
@@ -1172,6 +1183,163 @@ function answer(context: VisibleContext, paths: readonly string[]): QuestionMode
   };
 }
 
+test('follow-up retrieval rediscovers the task referent after rebind clears source references', async () => {
+  const files = new Map(Array.from({ length: 6 }, (_, i) => [`aaa-noise-${i}.py`, `def unrelated_${i}():\n    return 0`]));
+  files.set('entry.py', 'def start():\n    return 7');
+  const chunks = [...files].map(([path], i) => ({ path, startLine: 1, endLine: 2, symbol: path === 'entry.py' ? 'start' : `unrelated_${i}` }));
+  const f = fixture(
+    [
+      context =>
+        context.evidence.spans.some(span => span.path === 'entry.py') ? answer(context, ['entry.py']) : { kind: 'insufficient', explanation: 'The ranked source does not identify the referent.' },
+    ],
+    files,
+    chunks,
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    embedding: createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+      text => [text.includes('start') ? 1 : 0, 2],
+      tokens => (tokens[0] === 1 ? [1, 0] : [0, 1]),
+    ),
+    index: {
+      ...f.options.index,
+      async read() {
+        const result = await f.options.index.read();
+        assert.equal(result.status, 'ok');
+        return { ...result, chunks: result.chunks.map(row => ({ ...row, vector: row.metadata.path === 'entry.py' ? [1, 0] : [0, 1] })) };
+      },
+    },
+    continuation: {
+      context: { taskId: 'task', binding: f.options.identity.binding, intent: 'Explain start.', constraints: [], pendingClarification: null, conversation: [] },
+      sourceReferences: [],
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('What value does it return now?', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.retrieval?.status, 'complete');
+  if (run.retrieval?.status === 'complete') {
+    assert.equal(run.retrieval.ranked[0]?.path, 'entry.py');
+    assert.equal(run.retrieval.ranked[0]?.lane, 'semantic', 'history guides semantic discovery, never current-question exact lanes');
+  }
+});
+
+test('fresh directory results survive context pressure and permit supplemental source investigation', async () => {
+  const f = fixture(
+    [
+      () => ({ kind: 'list', path: '.' }),
+      context => {
+        const page = context.observations.items.map(item => JSON.parse(item) as { kind: string; entries?: { path: string }[] }).find(item => item.kind === 'list');
+        if (!page) return { kind: 'insufficient', explanation: 'The directory result was not supplied.' };
+        assert.ok(page.entries?.some(entry => entry.path === 'delivery.py'));
+        return { kind: 'read', path: 'delivery.py', startLine: 1, endLine: 2 };
+      },
+      context => {
+        const source = context.evidence.spans.find(span => span.path === 'delivery.py');
+        assert.ok(source);
+        return {
+          kind: 'answer',
+          claims: [{ claimId: 'delivery', kind: 'observation', text: 'Delivery returns the supplied message.', evidence: [{ evidenceId: source.evidenceId, range: source.range }] }],
+          limitations: [],
+        };
+      },
+    ],
+    new Map([
+      ['entry.py', 'def start():\n    return "entry"'],
+      ['delivery.py', 'def deliver(message):\n    return message'],
+    ]),
+    undefined,
+    { maxInputTokensPerCall: 230 },
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as VisibleContext;
+          return 100 + payload.evidence.spans.length * 90 + payload.observations.items.length * 60;
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery flow.', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.turnUsage?.calls, 3);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.path, 'delivery.py');
+});
+
+test('model source presentation labels absolute lines without changing issued source bytes', async () => {
+  const lines = [...Array.from({ length: 70 }, () => '# prelude'), 'def deliver(message):', '', '    return message'];
+  const f = fixture([context => answer(context, ['delivery.py'])], new Map([['delivery.py', lines.join('\n')]]), [{ path: 'delivery.py', startLine: 71, endLine: 73, symbol: 'deliver' }]);
+  const graph = createQuestionInvestigation(f.options);
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery definition.', control());
+  assert.equal(run.result.kind, 'answered');
+  const request = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: { line: number; text: string }[] }[] } };
+  const span = request.evidence.spans[0];
+  assert.equal(span?.excerpt, lines.slice(70).join('\n'));
+  assert.deepEqual(span?.sourceLines, [
+    { line: 71, text: 'def deliver(message):' },
+    { line: 72, text: '' },
+    { line: 73, text: '    return message' },
+  ]);
+});
+
+for (const kind of ['list', 'search'] as const) {
+  test('unfitting fresh ' + kind + ' results stop before another provider dispatch', async () => {
+    const f = fixture([() => (kind === 'list' ? { kind, path: '.' } : { kind, query: 'return' })], undefined, undefined, { maxInputTokensPerCall: 150 });
+    const graph = createQuestionInvestigation({
+      ...f.options,
+      model: {
+        ...f.options.model,
+        counter: {
+          kind: 'controlled',
+          countRequest: serialized => {
+            const payload = JSON.parse(serialized) as VisibleContext;
+            return 100 + payload.evidence.spans.length * 20 + payload.observations.items.length * 100;
+          },
+        },
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run('Inspect the available source.', control());
+    assert.equal(run.result.kind, 'blocked');
+    if (run.result.kind === 'blocked') assert.equal(run.result.reasonCode, 'context-limit');
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.budget.snapshot().consumed.modelCalls, 1);
+    assert.equal(f.budget.snapshot().reserved.modelCalls, 0);
+  });
+}
+
+test('unfitting optional line labels retain raw source and valid citation authority', async () => {
+  const f = fixture([context => answer(context, ['entry.py'])], undefined, undefined, { maxInputTokensPerCall: 150 });
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as { evidence: { spans: { sourceLines?: unknown }[] } };
+          return 100 + payload.evidence.spans.length * 20 + (payload.evidence.spans.some(span => span.sourceLines !== undefined) ? 100 : 0);
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the entry point.', control());
+  assert.equal(run.result.kind, 'answered');
+  const payload = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: unknown }[] } };
+  assert.equal(payload.evidence.spans[0]?.excerpt, f.texts.get('entry.py'));
+  assert.equal(payload.evidence.spans[0]?.sourceLines, undefined);
+  assert.equal(f.requests[0]?.inputTokens, 120);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.originalByteDigest, digest(f.texts.get('entry.py') ?? ''));
+});
+
 test('investigation delivers guarded ranked evidence with final citations through the actual graph', async () => {
   const f = fixture([context => answer(context, ['entry.py'])]);
   const graph = createQuestionInvestigation(f.options);
@@ -2071,6 +2239,26 @@ test('host-verified static absence delivers scoped not-found while refusing part
     const rendered = renderValidatedQuestionNotFound(absentRun.result.receipt, absentRun.result.explanation);
     assert.ok(rendered?.includes('không tìm thấy trong repo'));
     assert.ok(rendered?.includes('`entry.py`') && rendered?.includes('`process.py`'));
+  }
+
+  // Continuation may guide semantic discovery, but absence authority belongs to the current question alone.
+  for (const question of ['Where is encrypt_order defined?', 'What about now?']) {
+    const continued = fixture([() => ({ kind: 'absence', explanation: 'Attempt scoped absence.' })], texts);
+    const graph = createQuestionInvestigation({
+      ...continued.options,
+      staticLookup: 'encrypt_order',
+      index: makeComplete(continued),
+      continuation: {
+        context: { taskId: 'task', binding: continued.options.identity.binding, intent: 'Locate encrypt_order.', constraints: [], pendingClarification: null, conversation: [] },
+        sourceReferences: [],
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run(question, control());
+    if (question.includes('encrypt_order')) {
+      assert.equal(run.result.kind, 'not-found');
+      if (run.result.kind === 'not-found') assert.equal(run.result.receipt.normalizedQueryDigest, computeAbsenceQueryDigest(question));
+    } else assert.equal(run.result.kind, 'insufficient-evidence', 'history cannot establish current-question static eligibility');
   }
 
   // 2. Partial coverage cannot deliver not-found

@@ -1,9 +1,9 @@
-/** One scored question turn: host-bound ranking is frozen before guarded evidence admission or absence checks. */
+/** Ranks one turn before guarded evidence admission and scoped absence checks. */
 import type { QuestionRetrievalResultV1, RepositoryToolFailureV1 } from '../contracts/questions/contracts.ts';
-import { validateAdmittedSpan, validateQuestionRetrievalRequest } from '../contracts/questions/validation.ts';
+import { validateAdmittedSpan } from '../contracts/questions/validation.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import type { QuestionIndexFailure, QuestionIndexView } from './index.ts';
-import { admittedView, retrievalOptions, sameBinding, sameIdentity } from './retrieval-admission.ts';
+import { admitRetrievalQuery, admittedView, retrievalOptions, sameBinding } from './retrieval-admission.ts';
 import { extractLexicalQueryTokens } from './lexical.ts';
 import { recognizeQuestionPaths } from './retrieval-paths.ts';
 import { rankQuestionChunks } from './retrieval-ranking.ts';
@@ -105,16 +105,10 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
   });
   if (!registryResult.ok) throw new TypeError('Invalid retrieval evidence context');
   const registry = registryResult.value;
-  async function rank(raw: unknown, control: QuestionRepositoryOperationControl, overflowPolicy?: 'bounded-prefix'): Promise<QuestionRetrievalResultV1> {
-    const checked = validateQuestionRetrievalRequest(raw);
-    if (
-      !checked.ok ||
-      !checked.value.queryText.isWellFormed() ||
-      !sameIdentity(checked.value.identity, options.identity) ||
-      checked.value.generationId !== options.generationId ||
-      Object.entries(checked.value.limits).some(([key, value]) => value > options.limits[key as keyof typeof options.limits])
-    )
-      return response(failed('invalid', 'invalid-request'));
+  async function rank(raw: unknown, control: QuestionRepositoryOperationControl, overflowPolicy?: 'bounded-prefix', semanticDiscoveryText?: string): Promise<QuestionRetrievalResultV1> {
+    const admittedQuery = admitRetrievalQuery(raw, options, semanticDiscoveryText);
+    if (!admittedQuery) return response(failed('invalid', 'invalid-request'));
+    const request = admittedQuery.request;
     if (closed) return response(failed('unavailable', 'store-unavailable'));
     if (used) return response(failed('invalid', 'invalid-request'));
     const stop = stopped(control);
@@ -127,7 +121,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
       async context => {
         const bounded = {
           signal: AbortSignal.any([control.signal, context.signal, lifecycle.signal]),
-          deadlineEpochMs: Math.floor(Math.min(control.deadlineEpochMs, Date.now() + context.remainingMs, Date.now() + checked.value.limits.maxRetrievalDeadlineMs)),
+          deadlineEpochMs: Math.floor(Math.min(control.deadlineEpochMs, Date.now() + context.remainingMs, Date.now() + request.limits.maxRetrievalDeadlineMs)),
           ...(control.work ? { work: control.work } : {}),
         };
         return withRetrievalControl(
@@ -136,7 +130,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
             const before = stopped(bounded);
             if (before) return response(before);
             if (closed) return response(failed('unavailable', 'store-unavailable'));
-            let semanticQuery = checked.value.queryText;
+            let semanticQuery = admittedQuery.semanticQueryText;
             let counted = options.embedding.count({ kind: 'query', text: semanticQuery }, bounded.signal);
             while (counted.status === 'overflow' && overflowPolicy === 'bounded-prefix') {
               const points = Array.from(semanticQuery.trim());
@@ -154,7 +148,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
                 ),
               );
             if (!Number.isSafeInteger(counted.tokens) || counted.tokens < 1 || counted.tokens > options.embedding.profile.maxTokens) return response(failed('invalid', 'invalid-request'));
-            const maximum = Math.min(checked.value.limits.maxChunks, checked.value.limits.maxExactScanVectors, reservation.value.maximumWork.scannedVectors ?? 0);
+            const maximum = Math.min(request.limits.maxChunks, request.limits.maxExactScanVectors, reservation.value.maximumWork.scannedVectors ?? 0);
             const stored = await options.index.read({ snapshot: options.snapshot, generationId: options.generationId, maxChunks: maximum }, bounded);
             if (stored.status !== 'ok') return response(stored);
             if (Array.isArray(stored.chunks)) scannedVectors = stored.chunks.length;
@@ -163,15 +157,15 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
             if (!Array.isArray(stored.chunks) || !Array.isArray(stored.files)) return response(failed('unavailable', 'store-unavailable'));
             if (
               stored.chunks.length > maximum ||
-              stored.files.length > checked.value.limits.maxFiles ||
-              stored.chunks.length * (4096 + options.embedding.profile.dimension * 8) + stored.files.length * 1024 > checked.value.limits.maxWorkerMemoryBytes
+              stored.files.length > request.limits.maxFiles ||
+              stored.chunks.length * (4096 + options.embedding.profile.dimension * 8) + stored.files.length * 1024 > request.limits.maxWorkerMemoryBytes
             )
               return response(failed('exhausted', 'scan-limit'));
             const admitted = admittedView(stored, options);
             if (!admitted) return response(failed('stale', 'generation-incompatible'));
             if (admitted.chunks.length > maximum) return response(failed('exhausted', 'scan-limit'));
             const symbols = await recognizeQuestionSymbols(
-              checked.value.queryText,
+              request.queryText,
               admitted.chunks.map(row => row.metadata),
               bounded,
             );
@@ -182,12 +176,12 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
               staticEligible = lookup.identifiers.length === 1 && lookup.identifiers[0] === options.staticLookup && symbols.identifiers.includes(options.staticLookup);
             }
             const matchedPaths = recognizeQuestionPaths(
-              checked.value.queryText,
+              request.queryText,
               admitted.files.map(file => file.path),
             );
             const lexicalMatches = new Map<string, number>();
             if (options.index.searchLexical) {
-              const queryTokens = extractLexicalQueryTokens(checked.value.queryText);
+              const queryTokens = extractLexicalQueryTokens(request.queryText);
               if (queryTokens.length > 0) {
                 const lexicalResult = await options.index.searchLexical({ snapshot: options.snapshot, generationId: options.generationId, queryTokens, limit: Math.min(200, maximum) }, bounded);
                 if (lexicalResult.status !== 'ok') return response(lexicalResult);
@@ -275,7 +269,7 @@ export function createQuestionRetrieval(input: QuestionRetrievalOptions): Questi
         failed(result.reasonCode === 'cancelled' ? 'cancelled' : 'exhausted', result.reasonCode === 'cancelled' ? 'cancelled' : result.reasonCode === 'elapsed-deadline' ? 'deadline' : 'scan-limit'),
       );
     observation = result.value;
-    if (result.value.status === 'complete' || result.value.status === 'empty') query = checked.value.queryText;
+    if (result.value.status === 'complete' || result.value.status === 'empty') query = request.queryText;
     return result.value;
   }
   async function admit(candidate: unknown, chunkId: string, control: QuestionRepositoryOperationControl): Promise<QuestionRetrievalAdmission> {

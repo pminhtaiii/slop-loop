@@ -6,8 +6,9 @@ import { containsProtectedContent } from '../../src/foundation/docker-workspace-
 import { validateRepositoryBinding } from '../../src/contracts/questions/validation.ts';
 import { validateQuestionEvaluationCase, validateQuestionEvaluationProfile, validateQuestionEvaluationReport, validateQuestionPublicEvaluationCase } from './validation.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
-import type { QuestionEvaluationDiagnosticV1, QuestionEvaluationReportV1 } from './types.ts';
+import type { QuestionEvaluationDiagnosticV1, QuestionEvaluationReportV1, QuestionHeldOutInputPortV1 } from './types.ts';
 import type { QuestionEvaluationArtifactPolicy, QuestionEvaluationEvaluatorPorts, QuestionEvaluationRunResult, QuestionEvaluationRuntime, QuestionEvaluationRuntimeFactory } from './runner-types.ts';
+import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../../src/questions/model-compiler.ts';
 import type { QuestionRepositoryOperationControl } from '../../src/foundation/repository-types.ts';
 
 export function requireEvaluation(value: unknown): asserts value {
@@ -67,19 +68,31 @@ export interface PreparedQuestionEvaluation {
   readonly policy: QuestionEvaluationArtifactPolicy | null;
   readonly retain: QuestionEvaluationEvaluatorPorts['retain'];
   readonly canaries: readonly string[];
+  readonly heldOutInputPort?: QuestionHeldOutInputPortV1;
+  readonly heldOutIsolation: boolean;
 }
 export function prepareQuestionEvaluation(input: unknown): PreparedQuestionEvaluation {
-  const options = evaluationRecord(input, ['experimentId', 'publicCase', 'profile', 'bindings', 'repetition', 'tier', 'control', 'runtimeFactory', 'evaluatorPorts'], ['now']);
+  const options = evaluationRecord(input, ['experimentId', 'publicCase', 'profile', 'bindings', 'repetition', 'tier', 'control', 'runtimeFactory', 'evaluatorPorts'], ['now', 'maxPacingWaitMs']);
   const publicCase = validateQuestionPublicEvaluationCase(options['publicCase']);
   const profile = validateQuestionEvaluationProfile(options['profile']);
   requireEvaluation(publicCase.ok && profile.ok && typeof options['runtimeFactory'] === 'function' && (options['now'] === undefined || typeof options['now'] === 'function'));
-  requireEvaluation(publicCase.value.turns.every(turn => turn.kind === 'compact' || safeSessionText(turn.text, profile.value.profile.repository.maxQueryBytes)));
-  const ports = evaluationRecord(options['evaluatorPorts'], ['caseDefinition'], ['artifactPolicy', 'canaries', 'retain']);
+  if (options['tier'] === 'controlled') requireEvaluation(profile.value.purpose === 'controlled-fixture');
+  const maxTurnBytes = options['tier'] === 'live' ? QUESTION_MODEL_QUESTION_MAX_BYTES : profile.value.profile.repository.maxQueryBytes;
+  requireEvaluation(publicCase.value.turns.every(turn => turn.kind === 'compact' || safeSessionText(turn.text, maxTurnBytes)));
+  const ports = evaluationRecord(options['evaluatorPorts'], ['caseDefinition'], ['artifactPolicy', 'canaries', 'retain', 'heldOutInputPort', 'heldOutIsolation']);
   const privateCase = validateQuestionEvaluationCase(ports['caseDefinition']);
   requireEvaluation(privateCase.ok && questionEvaluationDigest(privateCase.value.publicCase) === questionEvaluationDigest(publicCase.value));
   const rawControl = evaluationRecord(options['control'], ['signal', 'deadlineEpochMs']);
   requireEvaluation(rawControl['signal'] instanceof AbortSignal && typeof rawControl['deadlineEpochMs'] === 'number' && Number.isFinite(rawControl['deadlineEpochMs']));
-  const control = Object.freeze({ signal: rawControl['signal'], deadlineEpochMs: Math.min(rawControl['deadlineEpochMs'], Date.now() + profile.value.profile.runtime.maxElapsedMsTask) });
+  const rawPacing = options['maxPacingWaitMs'];
+  if (rawPacing !== undefined) {
+    requireEvaluation(options['tier'] === 'live' && typeof rawPacing === 'number' && Number.isSafeInteger(rawPacing) && rawPacing >= 0 && rawPacing <= 3_600_000);
+  }
+  const pacingHeadroom = typeof rawPacing === 'number' ? rawPacing : 0;
+  const control = Object.freeze({
+    signal: rawControl['signal'],
+    deadlineEpochMs: Math.min(rawControl['deadlineEpochMs'], Date.now() + profile.value.profile.runtime.maxElapsedMsTask + pacingHeadroom),
+  });
   const c = publicCase.value;
   const template = validateQuestionEvaluationReport({
     reportVersion: 'question-evaluation/1',
@@ -114,6 +127,10 @@ export function prepareQuestionEvaluation(input: unknown): PreparedQuestionEvalu
   const policy = admitArtifactPolicy(ports['artifactPolicy']);
   const retain = ports['retain'];
   requireEvaluation(retain === undefined || typeof retain === 'function');
+  const heldOutInputPort = ports['heldOutInputPort'] as QuestionHeldOutInputPortV1 | undefined;
+  requireEvaluation(heldOutInputPort === undefined || typeof heldOutInputPort?.load === 'function');
+  const heldOutIsolation = ports['heldOutIsolation'] === true;
+  requireEvaluation(ports['heldOutIsolation'] === undefined || typeof ports['heldOutIsolation'] === 'boolean');
   return {
     template: template.value,
     publicCase,
@@ -124,6 +141,8 @@ export function prepareQuestionEvaluation(input: unknown): PreparedQuestionEvalu
     policy,
     retain: retain as QuestionEvaluationEvaluatorPorts['retain'],
     canaries: Object.freeze([...canaries]),
+    ...(heldOutInputPort ? { heldOutInputPort } : {}),
+    heldOutIsolation,
   };
 }
 function admitArtifactPolicy(input: unknown): QuestionEvaluationArtifactPolicy | null {
@@ -147,7 +166,7 @@ export function unavailableQuestionEvaluation(prepared: PreparedQuestionEvaluati
 export function captureQuestionRuntime(input: unknown, prepared: PreparedQuestionEvaluation): QuestionEvaluationRuntime {
   const runtime = evaluationRecord(input, ['kind', 'bindings', 'targetRoot', 'repositoryBindings', 'pricing', 'run', 'audit', 'dispose']);
   requireEvaluation(
-    runtime['kind'] === 'controlled' &&
+    runtime['kind'] === prepared.template.tier &&
       typeof runtime['run'] === 'function' &&
       typeof runtime['audit'] === 'function' &&
       typeof runtime['dispose'] === 'function' &&
@@ -171,7 +190,7 @@ export function captureQuestionRuntime(input: unknown, prepared: PreparedQuestio
   Object.values(pricing).forEach(value => requireEvaluation(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0));
   requireEvaluation(questionEvaluationDigest(pricing) === prepared.template.bindings.pricingDigest);
   return Object.freeze({
-    kind: 'controlled',
+    kind: prepared.template.tier,
     bindings: echo.value.bindings,
     targetRoot: runtime['targetRoot'],
     repositoryBindings: Object.freeze(repositoryBindings),

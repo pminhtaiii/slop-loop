@@ -669,6 +669,27 @@ function questionModelFixture(
   return { model, budget: ledger.value, requests };
 }
 
+for (const variant of ['raw-overflow', 'escaped-overflow', 'exact-fit'] as const) {
+  test('mandatory navigation byte budget reports honest resource outcome: ' + variant, async () => {
+    const requiredObservation = variant === 'raw-overflow' ? 'x'.repeat(121) : '"'.repeat(40);
+    const serializedBytes = Buffer.byteLength(JSON.stringify([requiredObservation]));
+    const maxConversationBytes = variant === 'raw-overflow' ? 120 : serializedBytes - (variant === 'escaped-overflow' ? 1 : 0);
+    const fixture = questionModelFixture({ runtime: { maxConversationBytes } });
+    assert.ok(fixture.model.ok);
+    const result = await fixture.model.value.decide({ question: 'Inspect available notification modules.', requiredObservation }, new AbortController().signal);
+    if (variant === 'exact-fit') {
+      assert.equal(result.status, 'ok');
+      const request = JSON.parse(fixture.requests[0]?.serialized ?? '{}') as { observations: { items: string[] } };
+      assert.deepEqual(request.observations.items, [requiredObservation]);
+    } else {
+      assert.deepEqual(result, { status: 'stopped', reasonCode: 'context-limit', usage: { status: 'missing' } });
+      assert.equal(fixture.requests.length, 0);
+      assert.equal(fixture.budget.snapshot().consumed.modelCalls, 0);
+      assert.equal(fixture.budget.snapshot().reserved.modelCalls, 0);
+    }
+  });
+}
+
 for (const field of ['constraints', 'pendingClarification'] as const) {
   test('question compiler admits configured conversation bytes for ' + field, async () => {
     const value = 'x'.repeat(9000);

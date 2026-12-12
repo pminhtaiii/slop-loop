@@ -123,7 +123,7 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
     return this.admit(() => planModelCall(this.profile, this.pricing, this.available(), compiledInputTokens));
   }
 
-  public runModelCompilation<T>(compile: (control: QuestionBudgetExecutionContextV1) => T): Promise<QuestionBudgetExecutionResultV1<T>> {
+  public runModelCompilation<T>(compile: (control: QuestionBudgetExecutionContextV1) => T | Promise<T>): Promise<QuestionBudgetExecutionResultV1<T>> {
     return executeModelCompilation(
       this.admit(() => planModelCompilation(this.available())),
       compile,

@@ -1,5 +1,7 @@
 # Read-only question runtime — repository-question/1
 
+The [final decision](decisions.md) keeps this contract frozen. Multiple claim references may cite different subranges of the same issued span. Each still requires independent range and identity validation. Offline evaluation cannot issue evidence or change runtime state.
+
 ## Entry and ownership
 
 Initial delivery was an internal library. The 2026-12-06 amendment adds the [host](runtime-integration.md), [durable sessions](durable-sessions.md) and [HTTP API](http-api.md) while retaining the existing library surface. Host `openSession`, `submitQuestion`, `continueTask`, `startTask`, `switchRepository`, `compactSession`, `cancelTask`, `closeSession` use validated inputs. Model cannot invoke lifecycle/configuration methods. One in-flight turn per session; concurrent submission returns busy without effects. Runtime contracts/validators live in `src/contracts/questions/`; model, graph, budget, session, evidence and presentation implementations in `src/questions/`.

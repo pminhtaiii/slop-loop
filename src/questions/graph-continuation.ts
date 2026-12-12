@@ -65,6 +65,15 @@ export function composeQuestionModelText(question: string, context: QuestionSess
   return context ? 'Original task goal:\n' + context.intent + '\nCurrent user turn:\n' + question : question;
 }
 
+/** User intent guides discovery but never restores source authority; ranking still enforces its byte/token caps. */
+export function composeQuestionRetrievalText(question: string, context: QuestionSessionProjection | null): string {
+  if (!context) return question;
+  const parts = [...new Set([question, context.intent])];
+  const previousTurn = context.conversation.at(-1)?.text;
+  if (previousTurn && !parts.includes(previousTurn) && Buffer.byteLength([...parts, previousTurn].join('\n')) <= QUESTION_MODEL_QUESTION_MAX_BYTES) parts.push(previousTurn);
+  return parts.join('\n');
+}
+
 /** Context is user intent, never source evidence. Mandatory fields are not shortened to fit. */
 export function prepareQuestionContinuation(input: unknown, identity: QuestionIdentityV1, profile: QuestionBudgetProfileV1): QuestionContinuation | undefined {
   if (input === undefined) return { context: null, references: [] };

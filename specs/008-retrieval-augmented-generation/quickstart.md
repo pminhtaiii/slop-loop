@@ -1,5 +1,25 @@
 # Validation guide
 
+## Frozen UC-02 release
+
+UC-02 is complete and frozen. The user closed T041/G-QUALITY with explicit exceptions on 2026-12-12. The offline regrade passes all six SC-014 technical checks on 42/42 live cases, plus 3/3 controlled exhaustion checks. The seven-check summary passes 36/42 and overall grades remain 23 pass / 19 fail. AI-assisted adjudication and documented quality limitations are accepted for this release. See [acceptance record](checklists/live-quality-acceptance.md).
+
+For a connected operator with separate provider approval, use the authenticated [HTTP guide](../../docs/api/uc02.md) or `node dist/src/cli/question-ask.js --help` after building. The CLI requires `--workspace`, approved local `--embed-dir` / `--embed-digest` and `--rerank-dir` / `--rerank-digest` pairs and a provider key supplied only through the environment. Keep `--state-dir` outside the target. Supply `--question` for one turn or omit it for follow-ups. Use `/rebind` after a revision change and `/exit` to leave. Verify each citation against the displayed revision. A refusal or exhaustion leaves the question unresolved.
+
+### Offline regrade from retained files
+
+Use the original evaluator-only inputs and a **new** output directory outside all repository roots. The retained artifact root must still resolve. The final JSON already contains Ragas and Vietnamese overlays. No model or translation key is required. The output is private. Never stage it or point `--out` at an existing release.
+
+```powershell
+$state = Resolve-Path '..\uc02-live-state'
+$source = Join-Path $state 'g-quality-live-final-v1'
+$out = Join-Path $state 'g-quality-live-final-v1-regrade-01'
+if (Test-Path -LiteralPath $out) { throw 'Use a fresh output name' }
+node src/cli/question-eval.ts regrade --campaign "$source/campaign-report-final.json" --adjudications "$source/human-adjudications.json" --held-out "$state/uc02-held-out-v1.json" --out $out
+```
+
+Compare each original report and adjudication digest, all six dimensions and the separately counted expected outcomes. Check the JSON embedded in the HTML and the original file hashes. The command above documents the completed export. The following historical validation plans grant no permission for new Live or Ragas activity.
+
 ## 2026-12-06 runtime integration validation
 
 This amendment replaces the original future-only guide status below for T027–T035/T017/T018; commands/scenarios are acceptance targets until their candidate-bound evidence is recorded in `checklists/implementation-evidence.md`. User approval releases controlled source work, not live calls or commit/publication. [Runtime](contracts/runtime-integration.md), [durability](contracts/durable-sessions.md), [HTTP](contracts/http-api.md) and [shared eval](contracts/shared-evaluation.md) define the seams.
@@ -58,7 +78,9 @@ The inspected tsconfig uses `outDir: dist` and `rootDir: .`; these are future co
 7. **Session**: Follow-up reuses only checked/reissued spans. Compaction preserves authoritative ledger separately; switch creates new task and removes old repo source from active context. Restart cannot resume an expired session from summary.
 8. **Evaluation**: All 36 development cases have observations/dimensions or explicit reasons. Compare three profiles; fake semantic claim with valid citations fails semantic grade. Pending-human/not-run cannot pass. Held-out unavailable -> not-run, not a fabricated pass.
 
-## Real-model experiment (not runnable until G-LIVE)
+## Real-model experiment (requires separate execution authorization)
+
+The [final decision](contracts/decisions.md) documents user acceptance with exceptions. The 2026-12-10 amendment supersedes the older repetition counts below.
 
 Invoke the library driver only through admitted host composition, with approved provider/model/pricing/accounting/owner and artifact policy. Feed held-out material through evaluator-only port, never target files. Three repetitions per case/profile, each independently bound and graded. Required semantic judgments receive human dispositions; model-assisted grading cannot approve its own outputs. Retain candidate/config/case/report digests and source snapshot; live acceptance must not be inferred from controlled tests, provider availability or report schema validity.
 

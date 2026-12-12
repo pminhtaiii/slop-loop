@@ -56,12 +56,23 @@ export interface QuestionInvestigationConfiguration extends Omit<QuestionInvesti
   readonly profile: QuestionBudgetProfileV1;
 }
 
+export interface QuestionInvestigationTurnUsageV1 {
+  readonly status: 'complete';
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
 export interface QuestionInvestigationRun {
   readonly result: QuestionResultV1;
   /** The original scored observation. Supplemental reads never replace or enlarge its ranked spans. */
   readonly retrieval: QuestionRetrievalResultV1 | null;
   /** Metadata only. These references confer no evidence authority without a guarded current-run read. */
   readonly sourceReferences?: readonly QuestionSourceReference[];
+  /** Present only when every model call in the run settled with complete usage. */
+  readonly turnUsage?: QuestionInvestigationTurnUsageV1;
+  /** Cumulative pre-dispatch rate-limit wait outside task active-time ledger reservations. */
+  readonly rateLimitWaitMs?: number;
 }
 
 export interface QuestionSourceReference {

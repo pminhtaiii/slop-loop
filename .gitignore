@@ -2,6 +2,9 @@
 node_modules/
 .agent-work/
 .scratch/
+eval/ragas/.venv/
+eval/ragas/**/__pycache__/
+eval/ragas/.pytest_cache/
 context/.active-task.lock
 context/.active-task-*.tmp
 dist/
