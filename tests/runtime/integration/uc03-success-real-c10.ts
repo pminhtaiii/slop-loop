@@ -199,12 +199,18 @@ async function observeCall(input: C10WitnessInput, seen: ReadonlyMap<string, Sig
  * The C01 catalog entry's task under a task identity of its own. C10 shares C01's fixture, so on one provisioned store (one state per
  * identity) it needs a fresh identity; `undefined` when the entry cannot be loaded, which the caller records as a bounded not-run.
  */
-export function c10ControlTask(assembly: RealTierAssembly): BugTask | undefined {
-  const path = assembly.profile.catalog.path;
-  const entry = entryOf(readFileSync(path, 'utf8'), 'C01');
+export function c10ControlTask(path: string): BugTask | undefined {
+  let catalog: string;
+  try {
+    catalog = readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const entry = entryOf(catalog, 'C01');
   if ('status' in entry) return undefined;
   const fixture = loadFixture(file => readFileSync(file, 'utf8'), entry, path);
-  return 'status' in fixture ? undefined : { ...fixture.task, taskId: `${fixture.task.taskId}-c10` };
+  if ('status' in fixture) return undefined;
+  return { ...fixture.task, taskId: `c10-primary-${sha256Text(fixture.task.taskId).slice(0, 24)}` };
 }
 
 /** Seed only disposable refusal tasks; never rewrite accounting on the live bound task. */

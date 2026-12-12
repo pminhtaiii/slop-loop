@@ -30,7 +30,7 @@ import { parseWorkflowFinalTree, type DerivedWorkflowFacts, type FinalTreeBindin
 import type { EvaluationGraderExecutionRequest, EvaluationGradingAdmissionRequest } from '../../../eval/uc03/types.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
-import { allowedProviderResponse } from './uc03-success-real-c10.ts';
+import { allowedProviderResponse, c10ControlTask } from './uc03-success-real-c10.ts';
 import { checkEvidence } from './uc03-success-real-evidence.ts';
 import { resolvePinnedGrader, type CaseGradeRequest, type GraderCapability } from './uc03-success-real-grader.ts';
 import { PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
@@ -83,7 +83,10 @@ function taskOf(): BugTask {
 }
 
 function catalogEnv(c02TaskId?: string): RealTierEnvironment {
-  const task = taskOf();
+  return fixture.envOf({ catalog: { path: catalogPathOf(taskOf(), c02TaskId) } });
+}
+
+function catalogPathOf(task: BugTask, c02TaskId?: string): string {
   const dir = tempRoot('catalog');
   mkdirSync(join(dir, 'repository', 'src'), { recursive: true });
   for (const [path, content] of Object.entries(FILES)) writeFileSync(join(dir, 'repository', path), content, 'utf8');
@@ -117,8 +120,17 @@ function catalogEnv(c02TaskId?: string): RealTierEnvironment {
   });
   const catalogPath = join(dir, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [entry('C01'), entry('C02')] }), 'utf8');
-  return fixture.envOf({ catalog: { path: catalogPath } });
+  return catalogPath;
 }
+
+test('C10 reports an unreadable catalog and bounds identities for long fixture IDs', () => {
+  assert.equal(c10ControlTask(join(tempRoot('missing'), 'catalog.json')), undefined);
+  const task = { ...taskOf(), taskId: 'a'.repeat(117) };
+  const control = c10ControlTask(catalogPathOf(task));
+  assert.ok(control);
+  assert.notEqual(control.taskId, task.taskId);
+  assert.ok(`workspace-${control.taskId}`.length <= 128);
+});
 
 /** The graph's final report: bounded, free of protected content and citing evidence. */
 const finalReport = {
@@ -376,7 +388,9 @@ test('C10 refuses an existing task on one provisioned store before dispatch', as
   try {
     const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(provisioning.config, provisioning.transport));
     assert.ok('kind' in capability);
-    const run = await doubledCampaign(undefined, undefined, { capability, stateRoot: dirname(provisioning.config.selectedStore), c02TaskId: `${taskOf().taskId}-c10` });
+    const control = c10ControlTask(catalogPathOf(taskOf()));
+    assert.ok(control);
+    const run = await doubledCampaign(undefined, undefined, { capability, stateRoot: dirname(provisioning.config.selectedStore), c02TaskId: control.taskId });
     const record = JSON.parse(readFileSync(join(run.dir, 'campaign.json'), 'utf8')) as { records: { caseId?: string; outcome: string; reasonCode?: string }[] };
     const row = record.records.find(item => item.caseId === 'C10');
     assert.equal(row?.outcome, 'not-run');
