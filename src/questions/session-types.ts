@@ -27,6 +27,8 @@ export interface OpenQuestionSessionOptions {
   readonly sessionId: unknown;
   readonly pricing: unknown;
   readonly run: (request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl) => Promise<QuestionInvestigationRun>;
+  /** Optional host data policy, applied to checked data before retaining context or returning it. Cannot grant evidence authority. */
+  readonly resultPolicy?: (run: QuestionInvestigationRun) => 'protected-content' | undefined;
   /** Optional host expiry in epoch milliseconds. Nothing is restored from conversation text. */
   readonly expiresAtEpochMs?: number;
   readonly now?: () => number;
@@ -47,7 +49,16 @@ export type QuestionSessionRefusal =
   | 'rebind-required'
   | 'switch-required';
 export type QuestionSessionTurn =
-  | { readonly status: 'completed'; readonly turnId: string; readonly result: QuestionResultV1; readonly retrieval: QuestionInvestigationRun['retrieval'] }
+  | {
+      readonly status: 'completed';
+      readonly turnId: string;
+      readonly result: QuestionResultV1;
+      readonly retrieval: QuestionInvestigationRun['retrieval'];
+      /** Checked advisory coordinates; they confer no source authority on a later run. */
+      readonly sourceReferences?: readonly QuestionSourceReference[];
+      /** Distinguishes a rejected runner payload from a valid typed failure for caller diagnostics. */
+      readonly validation?: 'rejected';
+    }
   | { readonly status: 'refused'; readonly reasonCode: QuestionSessionRefusal };
 
 export interface QuestionSessionSnapshot {

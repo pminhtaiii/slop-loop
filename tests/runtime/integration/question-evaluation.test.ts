@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
+import { openSession } from '../../../src/questions/session.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
@@ -1162,8 +1163,8 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
     scope: ['src/orders/api.py'],
     exactDefinitionScan: 'complete' as const,
     guardedLiteralScan: 'complete' as const,
-    exactDefinitionMatchCount: 0,
-    guardedLiteralMatchCount: 0,
+    exactDefinitionMatchCount: 0 as const,
+    guardedLiteralMatchCount: 0 as const,
     omissionReasons: [] as const,
   };
   const validNotFound = { ...obsBody, outcome: 'not-found' as const, absenceReceipt: validReceipt };
@@ -1190,7 +1191,19 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   const turn = options.publicCase.turns[0];
   assert.ok(turn && turn.text !== null);
   const queryDigest = computeFileDigest(turn.text.trim().replace(/\s+/gu, ' '));
-  for (const scenario of ['matching', 'unavailable', 'wrong-generation', 'wrong-query', 'wrong-query-without-retrieval'] as const) {
+  for (const scenario of [
+    'matching',
+    'matching-without-retrieval',
+    'answered',
+    'invalid-answer',
+    'unavailable',
+    'wrong-generation',
+    'wrong-manifest',
+    'wrong-config',
+    'wrong-query',
+    'wrong-query-without-retrieval',
+  ] as const) {
+    let productOutcome: string | undefined;
     const run = await runQuestionEvaluation({
       ...options,
       runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
@@ -1201,7 +1214,7 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
             const retrieval: QuestionRetrievalResultV1 | null =
               scenario === 'unavailable'
                 ? { schemaVersion: 'question-retrieval/1', status: 'unavailable', reasonCode: 'store-unavailable' }
-                : scenario === 'wrong-query-without-retrieval'
+                : scenario === 'wrong-query-without-retrieval' || scenario === 'matching-without-retrieval'
                   ? null
                   : {
                       schemaVersion: 'question-retrieval/1',
@@ -1209,27 +1222,55 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
                       binding: request.identity.binding,
                       generationId: validReceipt.generationId,
                       manifestDigest: validReceipt.manifestDigest,
-                      configDigest: request.identity.configDigest,
+                      configDigest: scenario === 'wrong-config' ? digest('wrong-config') : request.identity.configDigest,
                       embeddingDigest: digest('embedding'),
                       ranked: [],
                     };
-            return {
-              result: {
-                schemaVersion: 'repository-question/1',
-                identity: request.identity,
-                usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
-                kind: 'not-found',
-                message: 'không tìm thấy trong repo',
-                explanation: 'absent',
-                receipt: {
-                  ...validReceipt,
-                  binding: request.identity.binding,
-                  generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
-                  normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
-                },
-              },
-              retrieval,
-            };
+            const result: QuestionResultV1 =
+              scenario === 'answered' || scenario === 'invalid-answer'
+                ? {
+                    schemaVersion: 'repository-question/1',
+                    identity: request.identity,
+                    usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+                    kind: 'answered',
+                    claims: [{ claimId: 'claim', text: 'The entry point routes orders.', kind: 'observation', evidence: [{ evidenceId: 'evidence', range: { startLine: 1, endLine: 1 } }] }],
+                    citations: [
+                      {
+                        evidenceId: scenario === 'invalid-answer' ? 'unrelated' : 'evidence',
+                        path: 'src/orders/api.py',
+                        range: { startLine: 1, endLine: 1 },
+                        originalByteDigest: digest('source'),
+                        excerptDigest: digest('excerpt'),
+                      },
+                    ],
+                    limitations: [],
+                  }
+                : {
+                    schemaVersion: 'repository-question/1' as const,
+                    identity: request.identity,
+                    usage: { status: 'complete' as const, inputTokens: 1, outputTokens: 1 },
+                    kind: 'not-found' as const,
+                    message: 'không tìm thấy trong repo' as const,
+                    explanation: 'absent',
+                    receipt: {
+                      ...validReceipt,
+                      binding: request.identity.binding,
+                      generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
+                      manifestDigest: scenario === 'wrong-manifest' ? digest('wrong-manifest') : validReceipt.manifestDigest,
+                      normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
+                    },
+                  };
+            const raw = { result, retrieval };
+            const product = openSession({ sessionId: request.identity.sessionId, pricing: inner.pricing, run: async () => raw });
+            assert.ok(product.ok);
+            const returned = await product.value.startTask(
+              { taskId: request.identity.taskId, question: request.question, binding: request.identity.binding, configDigest: request.identity.configDigest, profile: request.profile },
+              control(),
+            );
+            assert.equal(returned.status, 'completed');
+            productOutcome = returned.result.kind;
+            product.value.closeSession();
+            return raw;
           },
         };
       },
@@ -1238,7 +1279,9 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
     assert.equal(run.report.status, 'observed', scenario);
     const observation = run.report.observations[0];
     assert.ok(observation, scenario);
-    assert.equal(observation.outcome, scenario === 'matching' ? 'not-found' : 'failed', scenario);
-    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario === 'matching' ? queryDigest : undefined, scenario);
+    assert.equal(observation.outcome, scenario.startsWith('matching') ? 'not-found' : scenario === 'answered' ? 'answered' : 'failed', scenario);
+    assert.equal(productOutcome, observation.outcome, scenario + ' product/evaluation parity');
+    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario.startsWith('matching') ? queryDigest : undefined, scenario);
+    assert.equal(observation.evidence.length, scenario === 'answered' ? 1 : 0, scenario);
   }
 });

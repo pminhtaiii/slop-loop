@@ -56,6 +56,201 @@ const reply = (request: QuestionSessionRunRequest) => ({
   retrieval: null,
 });
 
+test('session budget verdict prevents a successful answer after exhaustion and charges each started operation once', async () => {
+  let sends = 0;
+  const made = openSession({
+    sessionId: 'budget-verdict',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    now: () => 0,
+    run: async request => {
+      const retrieval = request.budget.reserveRetrievalQuery();
+      assert.ok(retrieval.ok);
+      assert.ok(
+        (
+          await retrieval.value.execute(
+            async () => true,
+            () => ({ kind: 'work', work: {} }),
+          )
+        ).ok,
+      );
+      const model = request.budget.reserveModelCall(10);
+      assert.ok(model.ok);
+      assert.ok(
+        (
+          await model.value.execute(
+            async () => ++sends,
+            () => ({ kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } }),
+          )
+        ).ok,
+      );
+      assert.deepEqual(
+        await model.value.execute(
+          async () => ++sends,
+          () => ({ kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } }),
+        ),
+        { ok: false, reasonCode: 'duplicate-settlement' },
+      );
+      assert.deepEqual(request.budget.reserveModelCall(10), { ok: false, reasonCode: 'model-limit' });
+      return reply(request);
+    },
+  });
+  assert.ok(made.ok);
+  const result = await made.value.startTask({ ...task(), profile: { ...profile, runtime: { ...profile.runtime, maxModelCalls: 1 } } }, control());
+  assert.ok(result.status === 'completed' && result.result.kind === 'budget-exhausted');
+  assert.equal(result.result.reasonCode, 'model-limit');
+  assert.equal(result.retrieval, null);
+  const budget = made.value.snapshot().budget;
+  assert.equal(budget?.consumed.modelCalls, 1);
+  assert.equal(budget?.consumed.retrievalQueries, 1);
+  assert.equal(budget?.consumed.billableTokens, 11);
+  assert.equal(budget?.reserved.modelCalls, 0);
+  assert.equal(sends, 1);
+  assert.deepEqual(await made.value.continueTask({ taskId: 'task', turnId: result.turnId, question: 'More?' }, control()), { status: 'refused', reasonCode: 'budget-closed' });
+  assert.equal(sends, 1);
+});
+
+test('cancellation during retrieval retains a typed stop and prevents model dispatch or a late retrieval charge', async () => {
+  const caller = new AbortController();
+  let retrievals = 0;
+  let sends = 0;
+  const finished = Promise.withResolvers<undefined>();
+  const made = openSession({
+    sessionId: 'cancel-retrieval',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    now: () => 0,
+    run: async request => {
+      const reservation = request.budget.reserveRetrievalQuery();
+      assert.ok(reservation.ok);
+      const retrieved = await reservation.value.execute(
+        async () => {
+          retrievals++;
+          caller.abort();
+          return true;
+        },
+        () => ({ kind: 'work', work: {} }),
+      );
+      assert.equal(retrieved.ok, false);
+      const model = request.budget.reserveModelCall(10);
+      if (model.ok)
+        await model.value.execute(
+          async () => ++sends,
+          () => ({ kind: 'model-usage', usage: { status: 'complete', inputTokens: 10, outputTokens: 1 } }),
+        );
+      finished.resolve(undefined);
+      return reply(request);
+    },
+  });
+  assert.ok(made.ok);
+  const result = await made.value.startTask(task(), { ...control(), signal: caller.signal });
+  await finished.promise;
+  assert.ok(result.status === 'completed' && result.result.kind === 'cancelled');
+  assert.equal(result.retrieval, null);
+  assert.ok(!('claims' in result.result));
+  assert.equal(retrievals, 1);
+  assert.equal(sends, 0);
+  assert.equal(made.value.snapshot().budget?.consumed.retrievalQueries, 0);
+  assert.equal(made.value.snapshot().budget?.reserved.retrievalQueries, 1);
+  assert.equal(made.value.snapshot().budget?.consumed.modelCalls, 0);
+});
+
+test('expiry before runner dispatch leaves all operations unstarted and uncharged', async t => {
+  let clock = 1000;
+  t.mock.method(Date, 'now', () => clock);
+  let calls = 0;
+  const made = openSession({
+    sessionId: 'expire-before-send',
+    expiresAtEpochMs: 1010,
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    now: () => clock,
+    durability: {
+      persist: async () => {
+        clock = 1010;
+      },
+    },
+    run: async request => {
+      calls++;
+      return reply(request);
+    },
+  });
+  assert.ok(made.ok);
+  assert.deepEqual(await made.value.startTask(task(), { signal: new AbortController().signal, deadlineEpochMs: 2000 }), { status: 'refused', reasonCode: 'closed' });
+  const state = captureQuestionSession(made.value);
+  assert.ok(state?.task);
+  assert.ok(Object.values(state.task.budget.consumed).every(value => value === 0));
+  assert.ok(Object.values(state.task.budget.reserved).every(value => value === 0));
+  assert.equal(calls, 0);
+});
+
+test('a controlled deadline after unknown provider usage leaves a late answer claim-free and its hold unresolved', async t => {
+  let clock = 1000;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const unknown = Promise.withResolvers<undefined>();
+  const late = Promise.withResolvers<undefined>();
+  const finished = Promise.withResolvers<undefined>();
+  let sends = 0;
+  const made = openSession({
+    sessionId: 'unknown-late',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    now: () => clock,
+    run: async request => {
+      const reservation = request.budget.reserveModelCall(10);
+      assert.ok(reservation.ok);
+      const sent = await reservation.value.execute(
+        async () => ++sends,
+        () => ({ kind: 'model-usage', usage: { status: 'unknown', reasonCode: 'provider-unreported' } }),
+      );
+      assert.deepEqual(sent, { ok: false, reasonCode: 'accounting-unknown' });
+      unknown.resolve(undefined);
+      await late.promise;
+      finished.resolve(undefined);
+      return {
+        result: {
+          schemaVersion: 'repository-question/1',
+          identity: request.identity,
+          usage: { status: 'complete', inputTokens: 10, outputTokens: 1 },
+          kind: 'answered',
+          claims: [{ claimId: 'claim', text: 'Late source claim.', kind: 'observation', evidence: [{ evidenceId: 'evidence', range: { startLine: 1, endLine: 1 } }] }],
+          citations: [{ evidenceId: 'evidence', path: 'entry.py', range: { startLine: 1, endLine: 1 }, originalByteDigest: digest, excerptDigest: digest }],
+          limitations: [],
+        },
+        retrieval: null,
+      };
+    },
+  });
+  assert.ok(made.ok);
+  t.after(() => {
+    late.resolve(undefined);
+    made.value.closeSession();
+  });
+  const pending = made.value.startTask(task(), { signal: new AbortController().signal, deadlineEpochMs: 1100 });
+  await unknown.promise;
+  const held = made.value.snapshot().budget;
+  assert.equal(held?.status, 'blocked');
+  assert.equal(held?.consumed.modelCalls, 0);
+  assert.equal(held?.reserved.modelCalls, 1);
+  assert.equal(held?.reserved.billableTokens, 1010);
+  clock = 1100;
+  t.mock.timers.tick(100);
+  const result = await pending;
+  assert.ok(result.status === 'completed' && result.result.kind === 'budget-exhausted');
+  assert.equal(result.result.reasonCode, 'elapsed-deadline');
+  assert.ok(!('claims' in result.result));
+  assert.ok(!('citations' in result.result));
+  assert.equal(result.retrieval, null);
+  const stopped = made.value.snapshot();
+  late.resolve(undefined);
+  await finished.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(made.value.snapshot(), stopped);
+  assert.deepEqual(captureQuestionSession(made.value)?.task?.result, result.result);
+  assert.deepEqual(captureQuestionSession(made.value)?.task?.sourceReferences, []);
+  assert.equal(made.value.snapshot().budget?.reserved.modelCalls, 1);
+  assert.equal(made.value.snapshot().budget?.consumed.billableTokens, 0);
+  assert.deepEqual(await made.value.startTask(task('replay'), control()), { status: 'refused', reasonCode: 'accounting-pending' });
+  assert.equal(sends, 1);
+});
+
 test('session question input is independent of the literal search query cap while preserving context admission', async () => {
   let calls = 0;
   const created = openSession({
