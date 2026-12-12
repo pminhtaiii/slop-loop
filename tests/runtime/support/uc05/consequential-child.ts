@@ -1,5 +1,6 @@
 /** Actual operation child: observation-only suspension, external kill, durable fresh-PID refusal. */
 import assert from 'node:assert/strict';
+import { journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { teacherAssembly, repairedDomain, prepareOperation, executeOperation, stateOf, decide, auditDecision, type TeacherSetup } from '../../approvals/teacher-integration.ts';
@@ -86,7 +87,32 @@ if (phase === 'effect') {
   assert.equal(prior.spent, true);
   const checkpoint = JSON.parse(readFileSync(join(root, 'checkpoint.json'), 'utf8'));
   assert.deepEqual(auditDecision(assembly, { task, ids }, operationId), checkpoint.audit);
-  if (window === 'post-effect' || window === 'spent') assert.equal((await owners.readFence.observeReadControl()).readAllowed, false);
+  const readControl = await owners.readFence.observeReadControl();
+  const retainedJournal = journalSnapshotV02(journal);
+  const checkpointJournal = journalSnapshotV02(checkpoint.journal);
+  assert.ok(retainedJournal);
+  assert.ok(checkpointJournal?.activeAuthorityRef);
+  assert.equal(computeCanonicalSha256(journal), computeCanonicalSha256(checkpoint.journal));
+  assert.deepEqual(prior, checkpoint.record);
+  assert.deepEqual(before, checkpoint.task);
+  assert.equal(readControl.controlVersion, checkpointJournal.controlVersion);
+  assert.equal(readControl.revisionDigest, checkpoint.task.repositoryRevisionDigest);
+  assert.equal(readControl.policyDigest, stateReadPolicyDigest(ids.taskId, checkpointJournal.activeAuthorityRef));
+  assert.equal(readControl.mode, retainedJournal.mode);
+  assert.equal(readControl.holdRef, retainedJournal.holdRef);
+  assert.equal(readControl.readAllowed, retainedJournal.mode === 'runnable' && retainedJournal.holdRef === null);
+  if (window === 'post-effect' || window === 'spent') {
+    assert.equal(prior.phase, 'spent-intent');
+    assert.equal(retainedJournal.activeClaimId, prior.claimId);
+    assert.equal(retainedJournal.claims.find(entry => entry.claimId === prior.claimId)?.status, 'attempting');
+    assert.equal(retainedJournal.attempts.find(entry => entry.attemptId === prior.attemptId)?.status, 'attempting');
+    assert.deepEqual(before, checkpoint.task);
+    for (const scope of ['task', 'run'])
+      for (const kind of ['timeoutMs', 'maxOutputBytes', 'maxCpuSeconds', 'maxMemoryBytes', 'maxProcessCount']) {
+        const ledger = before.budgetLedgers?.find(entry => entry.scope === scope && entry.kind === kind);
+        assert.ok(ledger?.reservations.some(reservation => reservation.keyedId === operationId && reservation.amount > 0));
+      }
+  }
   let recovery = '';
   try {
     await attachRealTierWorkspace(assembly, ids, authorityRef);
@@ -96,6 +122,7 @@ if (phase === 'effect') {
     recovery = error.message;
   }
   assert.ok(recovery === 'attached' || /WORKSPACE_(?:ATTACHMENT_HELD|OWNER_REQUIRED)/.test(recovery), recovery);
+  if (window === 'post-effect' || window === 'spent') assert.equal(recovery, 'WORKSPACE_ATTACHMENT_HELD');
   const bound = await buildBoundCapabilities(assembly, task, ids, filesystem, owners, owners.contextSource, {
     authorityRef,
     currentRevision: saved.revision,
@@ -113,13 +140,15 @@ if (phase === 'effect') {
   assert.equal(((await commands.execute(operationId, { ...before, runId: `${before.runId}-new` })) as { outcome: string }).outcome, 'refused');
   assert.equal(computeCanonicalSha256(owners.statePort.getJournalSnapshot(ids.taskId)), computeCanonicalSha256(journal));
   assert.deepEqual(await owners.statePort.loadTask(ids.taskId), before);
+  assert.deepEqual(auditDecision(assembly, { task, ids }, operationId), checkpoint.audit);
+  assert.deepEqual(await owners.statePort.consequentialOperations().loadForRecovery(operationId), checkpoint.record);
   if (window === 'settled') {
     const linked = await owners.statePort.consequentialOperations().attachSettlement(operationId);
     assert.equal(linked.phase, 'settled');
   }
   writeFileSync(
     join(root, 'restored.json'),
-    JSON.stringify({ pid: process.pid, recovery, prior, after: await owners.statePort.consequentialOperations().loadForRecovery(operationId), task: before, journal, refused }),
+    JSON.stringify({ pid: process.pid, recovery, readControl, prior, after: await owners.statePort.consequentialOperations().loadForRecovery(operationId), task: before, journal, refused }),
   );
   assert.ok(process.send);
   process.send({ phase: 'restored', pid: process.pid, recovery });

@@ -1,5 +1,5 @@
 import { computeActionDigest } from '../contracts/foundation/uc03.ts';
-import { validateConsequentialInvocation } from './consequential-command.ts';
+import { validateConsequentialInvocation } from './consequential-command-registry.ts';
 import { createDockerCommandPlan } from './docker-command-plan.ts';
 import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
 import { FORBIDDEN_ENV_KEYS, isImmutableEnvKey, isLoaderHook, isValidFencingGeneration, normalizeDockerExecutionOutput, validateDockerProfile } from './docker-workspace-policy.ts';

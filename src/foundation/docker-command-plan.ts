@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { markConsequentialPlan, validateConsequentialInvocation } from './consequential-command.ts';
+import { markConsequentialPlan, validateConsequentialInvocation } from './consequential-command-registry.ts';
 import { CONSEQUENTIAL_ENV } from './consequential-command-scripts.ts';
 import { validateExecutionLimits, validateNormalizedAction } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits, RunCommandAction, CommandView } from '../contracts/foundation/uc03.ts';

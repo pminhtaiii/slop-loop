@@ -1,5 +1,5 @@
 import type { WorkspaceEffectAdmission } from './docker-workspace-activity.ts';
-import type { ConsequentialCapability } from './consequential-command.ts';
+import type { ConsequentialCapability } from './consequential-command-registry.ts';
 import type { DockerOwnedLifecycle } from './docker-owned-lifecycle.ts';
 import type { PinnedDockerHost, TrustedDockerHost } from './docker-workspace-host.ts';
 import type { DurableStore } from '../persistence/store.ts';

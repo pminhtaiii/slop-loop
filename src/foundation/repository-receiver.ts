@@ -7,7 +7,7 @@ import {
   verifyConsequentialEffect,
   settleConsequential,
   linkConsequentialOutcome,
-} from './consequential-command.ts';
+} from './consequential-command-registry.ts';
 import { withinRepositoryWorkspace } from './repository-read.ts';
 import type { CheckDefinition, CheckResult } from '../contracts/foundation/uc03.ts';
 import type {

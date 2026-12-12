@@ -3,7 +3,7 @@ import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundatio
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { CommandView } from '../contracts/foundation/uc03.ts';
 import { runConsequentialHelper, type ConsequentialHelperData } from './consequential-command-scripts.ts';
-import { assertConsequentialHelper, type ConsequentialCapability } from './consequential-command.ts';
+import { assertConsequentialHelper, type ConsequentialCapability } from './consequential-command-registry.ts';
 import { computeFileDigest, DEFAULT_MAX_OUTPUT_BYTES, SHA256_HEX_REGEX, truncateUtf8 } from './docker-workspace-policy.ts';
 import { assertPlan, assertVolumeName, snapshotDockerProfile, parseSnapshotEntries, SNAPSHOT_SCRIPT, WRITE_SCRIPT } from './docker-controller-argv.ts';
 import { isDockerOwnedLifecycle, openScopeLifecycle, type DockerOwnedLifecycle, type LifecycleRunSpec } from './docker-owned-lifecycle.ts';

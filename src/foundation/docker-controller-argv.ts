@@ -1,5 +1,5 @@
 import type { StructuredSpawnOptions } from './docker-workspace-types.ts';
-import { isConsequentialPlan } from './consequential-command.ts';
+import { isConsequentialPlan } from './consequential-command-registry.ts';
 import { isCanonicalRelativePath, validateExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import {

@@ -1,3 +1,7 @@
+import ts from 'typescript';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
@@ -145,4 +149,81 @@ test('managed consumer boundary rejects a label without matching version, digest
   ])
     assert.equal(isManagedPackageObservation(changed), false);
   assert.equal(isManagedPackageObservation({ version: '', value: '', environmentDigest: '', pointerDigest: observed.pointerDigest }), true);
+});
+
+test('consequential authority has acyclic runtime imports and one internal registrar caller', () => {
+  const extension = import.meta.url.endsWith('.js') ? '.js' : '.ts';
+  const sourceRoot = fileURLToPath(new URL('../../../src/', import.meta.url));
+  const factory = resolve(sourceRoot, 'foundation', `consequential-command${extension}`);
+  const registry = resolve(sourceRoot, 'foundation', `consequential-command-registry${extension}`);
+  const sources = new Map<string, string>();
+  function collect(directory: string): void {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const filename = resolve(directory, entry.name);
+      if (entry.isDirectory()) collect(filename);
+      else if (entry.name.endsWith(extension) && !entry.name.endsWith('.d.ts')) sources.set(filename, readFileSync(filename, 'utf8'));
+    }
+  }
+  collect(sourceRoot);
+  const graph = new Map<string, string[]>();
+  const registrarCallers: string[] = [];
+  for (const [filename, text] of sources) {
+    const ast = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true);
+    const edges: string[] = [];
+    function edge(specifier: string): string | undefined {
+      if (!specifier.startsWith('.')) return undefined;
+      const target = resolve(dirname(filename), specifier);
+      if (sources.has(target)) edges.push(target);
+      return target;
+    }
+    for (const statement of ast.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const clause = statement.importClause;
+        const bindings = clause?.namedBindings;
+        if (clause?.isTypeOnly || (bindings && ts.isNamedImports(bindings) && !clause?.name && bindings.elements.every(element => element.isTypeOnly))) continue;
+        const target = edge(statement.moduleSpecifier.text);
+        if (target === registry) {
+          assert.ok(!bindings || !ts.isNamespaceImport(bindings), `registry namespace import: ${filename}`);
+          if (
+            bindings &&
+            ts.isNamedImports(bindings) &&
+            bindings.elements.some(element => !element.isTypeOnly && (element.propertyName ?? element.name).text === 'registerAuthenticatedConsequentialCapability')
+          )
+            registrarCallers.push(filename);
+        }
+      }
+      if (ts.isExportDeclaration(statement) && !statement.isTypeOnly && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+        if (statement.exportClause && ts.isNamedExports(statement.exportClause) && statement.exportClause.elements.every(element => element.isTypeOnly)) continue;
+        const target = edge(statement.moduleSpecifier.text);
+        if (target === registry) {
+          assert.ok(statement.exportClause && ts.isNamedExports(statement.exportClause), `registry wildcard export: ${filename}`);
+          assert.ok(
+            statement.exportClause.elements.every(element => (element.propertyName ?? element.name).text !== 'registerAuthenticatedConsequentialCapability'),
+            `registrar re-export: ${filename}`,
+          );
+        }
+      }
+    }
+    function visit(node: ts.Node): void {
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+        assert.notEqual(edge(node.arguments[0].text), registry, `registry dynamic import: ${filename}`);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(ast);
+    graph.set(filename, edges);
+  }
+  for (const start of [factory, registry]) {
+    const visited = new Set<string>();
+    function inspect(filename: string, chain: string[]): void {
+      if (visited.has(filename)) return;
+      visited.add(filename);
+      for (const target of graph.get(filename) ?? []) {
+        assert.notEqual(target, start, `runtime cycle: ${[...chain, filename, target].map(value => relative(sourceRoot, value)).join(' -> ')}`);
+        inspect(target, [...chain, filename]);
+      }
+    }
+    inspect(start, []);
+  }
+  assert.deepEqual(registrarCallers, [factory], 'only the concrete authentic factory may import the internal registrar');
 });

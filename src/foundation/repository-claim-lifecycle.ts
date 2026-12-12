@@ -6,7 +6,7 @@ import type { AttemptReceiptV02 } from '../contracts/foundation/uc03/v02/ports.t
 import type { DockerWorkspaceManager, StructuredCommandExecutor, WorkspaceLease } from './docker-workspace.ts';
 import type { UnattemptedClaimClosureHandoffV02 } from './repository-types.ts';
 import type { BorrowedExclusiveLease, WorkspaceEffectScope } from './docker-workspace-types.ts';
-import { validateConsequentialInvocation, type ConsequentialCapability } from './consequential-command.ts';
+import { validateConsequentialInvocation, type ConsequentialCapability } from './consequential-command-registry.ts';
 
 interface PendingClaimClosureV02 {
   readonly lease: WorkspaceLease;
