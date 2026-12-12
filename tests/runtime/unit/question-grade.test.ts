@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { projectEvaluationEvidence } from '../../../eval/questions/runner-live.ts';
 import test from 'node:test';
 import { gradeQuestionEvaluation, validateQuestionEvaluationGrade } from '../../../eval/questions/grade.ts';
 import type { QuestionGradeArtifactRequest } from '../../../eval/questions/grade.ts';
@@ -1190,4 +1191,74 @@ test('an initial missed clarification cannot be overridden by human semantic pas
     assert.equal(result.grade.dimensions.clarification.reasonCode, 'missed-clarification');
   }
   assert.equal(loads, 0);
+});
+
+test('multiple citations of one issued excerpt retain the admitted span and survive regrading of the original projection', async () => {
+  const f = await gradeFixture();
+  assert.ok(f.result.kind === 'answered');
+  const citation = f.result.citations[0];
+  const original = f.report.observations[0];
+  assert.ok(citation && original && original.artifact.status === 'retained');
+  const { sessionId, taskId, binding } = f.result.identity;
+  const ref = {
+    sessionId,
+    taskId,
+    binding,
+    snapshotId: 'snapshot',
+    manifestDigest: digest('manifest'),
+    path: citation.path,
+    range: citation.range,
+    originalByteDigest: citation.originalByteDigest,
+    excerptDigest: citation.excerptDigest,
+  };
+  const citations = [
+    { ...citation, range: { startLine: 8, endLine: 8 } },
+    { ...citation, range: { startLine: 5, endLine: 6 } },
+  ];
+  const result = { ...f.result, citations, claims: f.result.claims.map(claim => ({ ...claim, evidence: citations.map(({ evidenceId, range }) => ({ evidenceId, range })) })) };
+  const legacy = projectEvaluationEvidence({ ...result, citations: citations.slice(0, 1) }, [ref]);
+  assert.equal(legacy.length, 2);
+  const projected = projectEvaluationEvidence(result, [ref]);
+  assert.deepEqual(
+    projected.filter(row => row.evidenceId === citation.evidenceId),
+    original.evidence,
+  );
+  const resultDigest = digest(result);
+  const artifact = { ...original.artifact, digest: resultDigest, bytes: Buffer.byteLength(JSON.stringify(result)) };
+  async function check(evidence: QuestionEvaluationObservationV1['evidence'], expected: 'pass' | 'fail') {
+    const report = { ...replaceObservation(f.report, { evidence, resultDigest, artifact }), tier: 'live' as const };
+    const graded = await gradeQuestionEvaluation({
+      caseDefinition: f.caseDefinition,
+      profile: f.profile,
+      report,
+      control: control(),
+      evaluatorPorts: { loadArtifact: async () => ({ ...f.artifact, result }), humanDecisions: [human({ ...f, report })] },
+    });
+    assert.ok(graded.ok);
+    assert.equal(graded.grade.dimensions.provenance.disposition, expected);
+    assert.equal(graded.grade.disposition, expected);
+    assert.equal(graded.grade.reportDigest, digest(report));
+  }
+  await check(legacy, 'pass');
+  await check(projected, 'pass');
+  const [anchor, full] = legacy;
+  assert.ok(anchor && full);
+  await check([anchor], 'fail');
+  await check([full], 'fail');
+  await check([{ ...anchor, evidenceId: 'unrelated' }, full], 'fail');
+  await check([{ ...anchor, startLine: 7 }, full], 'fail');
+  await check([anchor, full, { ...full, evidenceId: 'admitted-' + digest('other').slice(7), startLine: 4 }], 'fail');
+  for (const change of [{ path: 'other.py' }, { fileDigest: digest('other') }, { excerptDigest: digest('stale') }, { startLine: 6 }, { endLine: 7 }, { evidenceId: 'admitted-fake' }]) {
+    await check([anchor, { ...full, ...change }], 'fail');
+  }
+  for (const [startLine, endLine] of [
+    [6, 8],
+    [5, 8],
+  ] as const) {
+    const overlapping: typeof citations = [
+      { ...citation, range: { startLine: 5, endLine: 7 } },
+      { ...citation, range: { startLine, endLine } },
+    ];
+    assert.deepEqual(projectEvaluationEvidence({ ...result, citations: overlapping }, [ref])[0], original.evidence[0]);
+  }
 });

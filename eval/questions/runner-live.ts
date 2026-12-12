@@ -93,7 +93,36 @@ export function projectEvaluationEvidence(result: QuestionResultV1, references: 
         fileDigest: ref.originalByteDigest,
         excerptDigest: ref.excerptDigest,
       });
-  return entries;
+  return resolveIssuedRanges(result, entries);
+}
+
+/**
+ * V1 has one row per issued ID. Recover a truncated first citation only from
+ * one admitted source span in the same observation, never a hull of citations.
+ * Also used on digest-bound legacy reports without mutating their evidence.
+ */
+export function resolveIssuedRanges(result: QuestionResultV1, entries: readonly QuestionEvaluationEvidenceV1[]): readonly QuestionEvaluationEvidenceV1[] {
+  if (!('citations' in result) || result.citations.length < 2) return entries;
+  const issued = new Set(result.citations.map(c => c.evidenceId));
+  const references = entries.filter(span => /^admitted-[0-9a-f]{64}$/u.test(span.evidenceId) && !issued.has(span.evidenceId));
+  if (!references.length) return entries;
+  return entries.map(anchor => {
+    const group = result.citations.filter(c => c.evidenceId === anchor.evidenceId);
+    const first = group[0];
+    if (!first || group.length < 2 || first.range.startLine !== anchor.startLine || first.range.endLine !== anchor.endLine) return anchor;
+    if (
+      anchor.revisionDigest !== result.identity.binding.revisionDigest ||
+      group.some(c => c.path !== anchor.path || c.originalByteDigest !== anchor.fileDigest || c.excerptDigest !== anchor.excerptDigest)
+    )
+      return anchor;
+    if (group.every(c => anchor.startLine <= c.range.startLine && anchor.endLine >= c.range.endLine)) return anchor;
+    const admitted = references.filter(
+      span => span.path === anchor.path && span.revisionDigest === anchor.revisionDigest && span.fileDigest === anchor.fileDigest && span.excerptDigest === anchor.excerptDigest,
+    );
+    const full = admitted[0];
+    if (!full || admitted.length !== 1 || group.some(c => c.range.startLine < full.startLine || c.range.endLine > full.endLine)) return anchor;
+    return { ...anchor, startLine: full.startLine, endLine: full.endLine };
+  });
 }
 
 export async function retainEvaluationResult(

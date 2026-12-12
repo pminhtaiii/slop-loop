@@ -4,6 +4,7 @@ import { COUNTER_KEYS, counterLimits, fitsCounters } from '../../src/questions/b
 import { withRetrievalControl } from '../../src/questions/retrieval-control.ts';
 import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
 import { evaluationPayloadProtected, evaluationRecord, requireEvaluation, snapshotQuestionEvaluationData } from './runner-admission.ts';
+import { resolveIssuedRanges } from './runner-live.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
 import type { QuestionEvaluationObservationV1, QuestionEvaluationDisposition } from './types.ts';
 import { admitQuestionSemanticJudgment, prepareQuestionGrade, questionGradeDisposition, QUESTION_SEMANTIC_DIMENSIONS, validateQuestionEvaluationGrade } from './grade-admission.ts';
@@ -197,11 +198,13 @@ async function semanticDimensions(p: PreparedQuestionGrade, obs: QuestionEvaluat
   } catch {
     return semanticWait('not-run', 'artifact-invalid');
   }
+  // Only a passing adjudication bound to this exact live report can reach legacy recovery.
+  const evidence = p.report.tier === 'live' && human ? resolveIssuedRanges(result, obs.evidence) : obs.evidence;
   if (
     'citations' in result &&
     result.citations.some(
       citation =>
-        !obs.evidence.some(
+        !evidence.some(
           span =>
             span.evidenceId === citation.evidenceId &&
             span.path === citation.path &&

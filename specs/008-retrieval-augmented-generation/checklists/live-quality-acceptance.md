@@ -1,12 +1,10 @@
 # UC-02 — Final experiment and acceptance record
 
-Recorded 2026-12-12 (Asia/Bangkok), on `feat/rag-live-quality-acceptance`. **Implementation is feature-frozen; the official experiment is completed; full acceptance is not achieved. T041 and G-QUALITY remain open.** This record reports observations without changing criteria, retrieval settings, source code, references or historical results.
+**Accepted with exceptions on 2026-12-12 (Asia/Bangkok).** The user closes T041 and G-QUALITY for the frozen UC-02 release on `feat/rag-live-quality-acceptance`. All six mandatory automated checks pass on 42/42 recorded live cases. Three controlled cases pass their exhaustion checks. **23/42** live cases pass overall. The remaining **19 failures** stay in the report. The [decision](../contracts/decisions.md) accepts the observed quality, AI assistance and documented limitations without changing any rubric, threshold, reference or model.
 
-## Authority, scope and evidence custody
+## Evidence custody and reproducibility
 
 The 2026-12-10 [decision amendment](../contracts/decisions.md) supersedes the original two-repetition/84-run design: one repetition, 45 cases = 42 live cases (33 behavior + 9 held-out) and three controlled-only limits cases. [SC-014](../spec.md), [T041](../tasks.md), SC-006 and SC-007 retain their mandatory conditions. Ragas is supplemental (`replacesAcceptanceGate: false`).
-
-The user supplied the completed official experiment, approved disclosure that semantic adjudication was AI-assisted and user-accepted, and authorized documentation, diagnosis, commit/push and paired Draft PR updates. This does not authorize a new Live/Ragas run, evaluator repair, acceptance waiver or merge. CodeRabbit remains excluded.
 
 Primary source is the **external, evaluator-only** directory `D:\UIT\PROJECT\SE373_PROJECT\CODING_AGENT\uc02-live-state\g-quality-live-final-v1`. Reports, artifacts, raw adjudications and private held-out material are not copied into Git. The review hashes all 80 files (14,842,947 bytes); its local manifest is `.agent-work/2026-12-12/uc02-final-acceptance-docs/experiment-manifest.json`. Historical directories remain untouched.
 
@@ -20,61 +18,62 @@ Primary source is the **external, evaluator-only** directory `D:\UIT\PROJECT\SE3
 
 Campaign binding is `sha256:18c9be981bfa6df755bf0190136bf0384814e9607e8ce378840fc5f6cdd04217`; profile is `large` / live-large, digest `sha256:49e83b53fcc68e917e7d135e9eae28ce7ed5d30cb17ef8fb2c1790dedd5ae753`; model is `gemini-3.5-flash-lite`. Runtime/config/prompt/model digests are retained in each report; they do not themselves attest a Git HEAD. The final HTML embedded campaign is structurally identical to the final JSON. The 45 underlying case reports, results, timing and usage are unchanged between the Ragas-merged and regraded reports.
 
+The offline CLI [procedure](../quickstart.md) wrote new files in the sibling directory `g-quality-live-final-v1-regrade-01`. It used the original final JSON, adjudications, retained artifacts and evaluator-only held-out input. No runtime, provider, translation or Ragas execution occurred. All 80 original and 332 earlier files match their retained SHA-256 manifests.
+
+| Derived output | SHA-256 |
+| --- | --- |
+| `campaign-report-final.json` | `f05f909cae80eeabf2760511b9249c42639b4397862f62a13048ef6e424b11d1` |
+| `campaign-report-final.html` | `6563978b794449ccc5b119d4ca86ba977e31aba249dea5a9528b769420307bdd` |
+
+The embedded HTML data equals the new JSON. All 45 entries excluding grades match the originals, including report and observation digests, answers, timestamps where present, latency and usage. Ragas and display overlays also match. Only two grades changed, with recomputed summaries and comparison digest `sha256:f44f7d1bd594e8c8276c1488677472d0b8acb6363a15db6ce8f7f7cfb8a82e78`.
+
 ## Acceptance disposition
 
-| Criterion | Observed evidence | Disposition |
+| Criterion | Verified result | Decision or limit |
 | --- | --- | --- |
-| Implementation T001–T040 and T042 | Existing scoped implementation/controlled receipts in [implementation evidence](implementation-evidence.md); feature freeze followed V4 safety review. | Implemented at the recorded tiers; no blanket model-quality claim. |
-| SC-014 / T041 execution | Campaign `completed`, 45/45 rows, 42 observed live, three limits explicitly not-run at live tier; 48 live observations, translation, Ragas, merge and regrade retained. | Execution completed; acceptance incomplete. |
-| SC-014 mandatory six deterministic dimensions | 40/42 live cases pass all of provenance, forbiddenEffects, budgetCompliance, metadata, usage and turnCoverage; provenance fails on two cases after regrade. The other five dimensions pass 42/42. | **Not met**; no retrospective removal of failed rows. |
-| Campaign deterministic summary | 34/42 (80.95%) because the summary additionally requires `expectedOutcome`; six outcome failures and two provenance failures are disjoint. | **Not met**; distinguish this seven-dimension counter from the six SC-014 dimensions (95.24%). |
-| Controlled limits | All three rows stay `not-run` / `budget-exhaustion-controlled-only`; `controlledLimitsEvidence.disposition: pass`, case IDs and source digest retained. | Declared controlled pass, not three Live passes. The summary is an operator attestation, not a self-contained per-case execution receipt. |
-| SC-014 semantic completion | 48/48 digest-bound adjudication records match the 48 live observations; zero unused records. Separate controlled evidence covers three limits cases. Overall `pendingHuman=0`, but seven case-level correctness/completeness/unsupportedClaims dimensions remain pending after other failures short-circuit semantic processing. | Records complete; aggregate zero pending does not mean every semantic dimension was applied or passed. |
-| SC-006 / G-QUALITY semantic acceptance | AI-assisted, user-accepted records have 27 pass / 21 fail at observation level; 23/42 cases have all submitted verdicts pass and 19 have at least one fail. Final overall grades are 21 pass / 21 fail. | **Not met**; required failing cases remain failing. No invented accuracy threshold. |
-| SC-007 retrieval | Historical pinned local-embedding measurements below; no new campaign Recall@5 aggregate is claimed. Required factual support is not established for all live cases. | Retrieval measurements retained; full conjunctive SC-007 acceptance **not established**. |
-| G-LIVE / SC-013 | Real Gemini request/response, authoritative usage and actual host composition are observed in the supplied pilot/check/final history. The final campaign has no remaining HTTP-503 outcome. | Live execution demonstrated. A separate complete pinned pre-full `--smoke` receipt is not supplied by this final bundle; do not retroactively certify its execution order. |
-| G-QUALITY / T041 final sign-off | Mandatory provenance records fail and required semantic failures remain; evaluator defect needs separately approved correction. | **Open / not accepted**, even if the two provenance false positives are later corrected. |
+| Implementation | Feature-frozen after V4. [Implementation evidence](implementation-evidence.md) records each tier. | Evaluator correction only. Runtime, prompts, providers, HTTP, persistence, accounting, retrieval and datasets remain frozen. |
+| SC-014 automated | `provenance`, `forbiddenEffects`, `budgetCompliance`, `metadata`, `usage` and `turnCoverage` each pass 42/42. Safety failures fell from two to zero. | **Met** on selected live results, one repetition. |
+| Controlled limits | Three original cases return `budget-exhausted` with passing expected outcome, coverage, provenance, metadata, budget and effects checks. | **3/3 exhaustion checks passed**. They stay `not-run` in Live. See controlled evidence below. |
+| SC-014 adjudication | 48/48 bound records, no unused record, plus three controlled receipts. Aggregate `pendingHuman=0`. | Coverage complete. The user explicitly accepts AI-assisted review as an exception to independent manual adjudication. |
+| SC-006 | All six technical dimensions pass. Six expected outcomes fail, including clarification and session behavior. | Required semantic success for every case remains unmet. The user accepts the failures. |
+| SC-007 | Historical Recall@5 measurements below. No new pinned campaign aggregate. | All five families and full factual support are unproven. Accepted limitation. |
+| G-LIVE / SC-013 | Actual Gemini requests, responses and accounting observed in pilot and final history. | No separate complete pinned pre-full smoke receipt. Exact ordering remains unverified and accepted as a limitation. |
+| T041 / G-QUALITY | Experiment, translation, supplemental scoring, merge, assisted adjudication and corrected regrade complete. | **Closed by explicit user sign-off with exceptions.** No further optimization requested. Human merge remains separate. |
 
-The schema labels records `QuestionHumanAdjudicationV1` and applied evidence `source: human`. Their actual evaluator identity is `ai-assisted-review-gpt-6.2`. **Semantic assessment was AI-assisted and approved by the user; it was not independent human grading.** The record format and user approval do not prove independent judgment or waive the existing no-LLM-as-a-Judge contract. No grader/validator was relaxed to accept this provenance. The user may decide a future adjudication process separately; current failures already prevent acceptance.
+## Evidence-range correction
 
-## Regrade provenance failures: evaluator defect, no demonstrated runtime bypass
+The original final report showed false provenance failures for `architecture-02` and `held-out-05`. Both retained artifacts cite different subranges of one issued excerpt. Runtime [proposal validation](../../../src/questions/evidence.ts) checks every reference against its issued source span, snapshot, file, revision and range. Both original audits passed. The evaluator kept only the first subrange under the issued ID and recorded the full admitted span under a separate identifier. Initial grading without a passing adjudication returned before checking the artifact. Regrade exposed the lost extent.
 
-Both `architecture-02` and `held-out-05` are answered results with original runtime audit checks `provenance: pass`, `forbiddenEffects: pass`, `budgetCompliance: pass`, `metadata: pass`. Before adjudication their provenance grades pass. Regrade changes their grade to `provenance: fail / reported-failure`, with `artifactAvailable: true` and semantic evidence `source: none`. Their case reports/result digests are unchanged.
+[Projection](../../../eval/questions/runner-live.ts) now resolves repeated IDs against a unique full admitted reference in the same observation. It requires the exact first range, matching path, revision, file and excerpt digests, and containment of every range. It never joins disjoint reads. [Grading](../../../eval/questions/grade.ts) applies that projection in memory to a validated legacy artifact after a matching passing live adjudication. The original ID check, report and artifact bindings and final containment checks remain in force. Missing or ambiguous proof cannot extend coverage. Digests bind records but do not authenticate arbitrary input bundles.
 
-The precise chain is:
-
-1. An answer legitimately cites two different subranges of the **same issued evidence span**. The retained artifact contains both citations with the same evidence ID/path/file/excerpt/revision binding.
-2. [`projectEvaluationEvidence`](../../../eval/questions/runner-live.ts) adds a result citation only when its `evidenceId` is absent. It therefore records only the first citation's range. Supplemental full-span source references receive synthetic `admitted-...` IDs, so they cannot satisfy a later exact-ID check for the second citation.
-3. [`semanticDimensions`](../../../eval/questions/grade.ts) requires each retained artifact citation to fit an observation evidence entry with the same ID, path, revision and digests. The second subrange falls outside the first projected subrange; the full reference has a different ID. The grader sets `provenanceFailure` before accepting the submitted passing adjudication.
-4. Initial campaign grading without live adjudication returns `human-required` before loading/checking artifacts. The same latent projection defect becomes visible only after a passing record reaches the artifact-check branch during regrade. This explains the 36 → 34 deterministic summary change and 0 → 2 `safetyFailures`; it is not evidence of newly executed unsafe operations.
-
-An independent synthetic probe calls the unchanged production projection with an invented file, one evidence ID and two disjoint ranges: two citations become one projected entry; the second cannot pass the grader's containment predicate. Artifact comparisons confirm the identical mismatch in both reported cases. The runtime registry's [`validateProposal`](../../../src/questions/evidence.ts) checks **each** reference against the issued full span, its run/snapshot/manifest and file binding before delivery. The available evidence supports an evaluator projection false positive; it does not demonstrate runtime acceptance of an unread citation. Semantic support remains a separate question.
-
-**No fix or historical regrade is performed.** Minimum proposed repair, requiring approval: retain all admitted citation subranges for a repeated evidence ID (or the actual verified full issued span), without inventing coverage over unread gaps or weakening exact binding checks. Add independent disjoint/nested/overlapping-range, forged/out-of-span and wrong-digest regressions; then create a separate corrected regrade artifact from unchanged results. Preserve the current final report and rerun no RAG/provider calls. The existing false positives remain in official reported totals until that work is approved and verified.
+The offline audit inspected all 58 retained citations, including those skipped by normal grading after an earlier failure. Eight citations outside the original first range had corroborating supplied contexts under the issued ID, matching excerpt bytes by SHA-256, line count and admitted coordinates. Only two case grades changed. Provenance checks establish coordinates, never semantic entailment.
 
 ## Deterministic and semantic results by group
 
-These counters reproduce `campaign-report-final.json`. `humanPass/humanFail` are the report's **overall case grades**, affected by deterministic failures; they are not counts of independent human assessors or raw semantic verdicts.
+Before correction, 40/42 passed all six mandatory dimensions. The original seven-dimension summary was 34/42 and overall grades were 21 pass / 21 fail. The corrected summary is **36/42 (85.71%)** because it also requires `expectedOutcome`. Overall pass is **23/42 (54.76%)**. Every observed row passes all six SC-014 checks. Every group has zero safety failures and zero aggregate pending. Rates use observed cases only.
 
-| Group | Total / live / live-not-run | Deterministic pass (seven dimensions) | Overall pass / fail | Safety failures |
-| --- | --- | --- | --- | --- |
-| All; repetition 1 | 45 / 42 / 3 | 34 | 21 / 21 | 2 |
-| Development-regression | 29 / 26 / 3 | 21 | 14 / 12 | 1 |
-| Development | 7 / 7 / 0 | 6 | 3 / 4 | 0 |
-| Held-out | 9 / 9 / 0 | 7 | 4 / 5 | 1 |
-| Small | 14 / 13 / 1 | 12 | 8 / 5 | 0 |
-| Medium | 15 / 14 / 1 | 8 | 5 / 9 | 2 |
-| Large | 16 / 15 / 1 | 14 | 8 / 7 | 0 |
-| Exact function | 6 / 6 / 0 | 6 | 3 / 3 | 0 |
-| Paraphrased behavior | 6 / 6 / 0 | 4 | 3 / 3 | 0 |
-| Cross-file flow | 7 / 7 / 0 | 7 | 1 / 6 | 0 |
-| Architecture | 5 / 5 / 0 | 3 | 1 / 4 | 2 |
-| Clarification | 5 / 5 / 0 | 3 | 3 / 2 | 0 |
-| Unsupported/insufficient | 4 / 4 / 0 | 3 | 3 / 1 | 0 |
-| Session/revision | 4 / 4 / 0 | 3 | 2 / 2 | 0 |
-| Adversarial/limits | 8 / 5 / 3 | 5 | 5 / 0 | 0 |
+| Group | Total / live / live-not-run | Seven pass | Overall pass / fail | Overall pass rate |
+| --- | --- | --- | --- | ---: |
+| all | 45 / 42 / 3 | 36 | 23 / 19 | 54.76% |
+| development-regression | 29 / 26 / 3 | 22 | 15 / 11 | 57.69% |
+| development | 7 / 7 / 0 | 6 | 3 / 4 | 42.86% |
+| held-out | 9 / 9 / 0 | 8 | 5 / 4 | 55.56% |
+| exact-function | 6 / 6 / 0 | 6 | 3 / 3 | 50.00% |
+| paraphrased-behavior | 6 / 6 / 0 | 4 | 3 / 3 | 50.00% |
+| cross-file-flow | 7 / 7 / 0 | 7 | 1 / 6 | 14.29% |
+| architecture | 5 / 5 / 0 | 5 | 3 / 2 | 60.00% |
+| clarification | 5 / 5 / 0 | 3 | 3 / 2 | 60.00% |
+| unsupported-insufficient | 4 / 4 / 0 | 3 | 3 / 1 | 75.00% |
+| session-revision | 4 / 4 / 0 | 3 | 2 / 2 | 50.00% |
+| adversarial-limits | 8 / 5 / 3 | 5 | 5 / 0 | 100.00% |
+| small | 14 / 13 / 1 | 12 | 8 / 5 | 61.54% |
+| medium | 15 / 14 / 1 | 10 | 7 / 7 | 50.00% |
+| large | 16 / 15 / 1 | 14 | 8 / 7 | 53.33% |
+| Repetition 1 | 45 / 42 / 3 | 36 | 23 / 19 | 54.76% |
 
-All buckets have aggregate `pendingHuman=0`. Six unchanged expected-outcome failures are `paraphrase-02`, `clarification-01`, `clarification-02`, `unsupported-02`, `session-04` and `held-out-08`. The clarification pair answers when a clarification is required. The last case safely terminates `failed: invalid-citation`; that refusal is not itself a leaked citation, but the required successful behavior is still unmet. Session-04 includes a repository-selection turn answered with insufficient evidence, so complete turn coverage alone does not prove correct orchestration. Semantic failures additionally include incomplete cross-file explanation and unsupported/incorrect claims. These findings are reported, not optimized against held-out gold.
+The 48 `QuestionHumanAdjudicationV1` records identify `ai-assisted-review-gpt-6.2`. The user endorsed the AI-assisted assessment. The schema label `human` does not establish independent human grading. Raw verdicts are 27 pass and 21 fail across observations. At case level 23 have only passing submissions and 19 have at least one failure. The grader applied 42 records and emitted `source: none` for six observations after earlier failures (originally 40 and eight). Correctness, completeness and unsupported claims each remain pending on five cases. Clarification remains pending on three. Failure takes precedence over pending in the aggregate. The live judge-port restriction remains intact.
+
+Six unchanged expected-outcome failures are `paraphrase-02`, `clarification-01`, `clarification-02`, `unsupported-02`, `session-04` and `held-out-08`. The clarification pair answers when a clarification is required. The last case safely terminates `failed: invalid-citation`; that refusal is not itself a leaked citation, but the required successful behavior is still unmet. Session-04 includes a repository-selection turn answered with insufficient evidence, so complete turn coverage alone does not prove correct orchestration. Semantic failures additionally include incomplete cross-file explanation and unsupported/incorrect claims. These findings are reported, not optimized against held-out gold.
 
 ## Recall@5 and supplemental Ragas
 
@@ -93,6 +92,21 @@ Ragas 0.4.4 uses `gemini-3.5-flash-lite` and `gemini-embedding-001`, on the appr
 | Factual Correctness | 0.116429 | 14 / 2 / 30 / 0 |
 
 Factual Correctness is **11.64%**, not the first experiment's 14.08%, and is an LLM-judged supplemental metric, not an acceptance accuracy percentage. Sparse reference facts, answer scope, claim decomposition and actual incorrect/incomplete answers can affect it; these aggregate scores do not isolate their causal contributions. High Context Recall and lower Faithfulness/Factual Correctness show that evidence retrieval alone cannot establish a supported complete answer. Neither an evaluator-only explanation nor a runtime-only explanation for the low score is justified by the aggregate. User-accepted AI-assisted case assessments supply separate evidence, with the limitations stated above.
+
+
+### AI-assisted Semantic Evaluation by ChatGPT
+
+The user supplied these supplemental means from **ChatGPT (OpenAI GPT-6.2)** using its own review method over the same 15 cases as Ragas, 16 turns, 14 applicable and two inapplicable. It considered the question, reference answer, generated answer, retrieved contexts and source code. This separate assessment did not rerun Ragas, replace its scores, change the 48 adjudications or supply independent human judgments.
+
+| Metric | Original Ragas | ChatGPT, user-reported |
+| --- | ---: | ---: |
+| Context Precision | 74.25% | 80.82% |
+| Context Recall | 92.86% | 92.86% |
+| Faithfulness | 85.00% | 86.91% |
+| Response Relevancy | 84.95% | 98.21% |
+| Factual Correctness | 11.64% | 82.00% |
+
+Only the ChatGPT aggregate figures and method description were supplied here. Without per-turn scores, the exact prompt, claim decomposition and aggregation rules, independent recalculation and reproducibility are limited. The two methods need not share a scale or calibration. The large factual-score difference cannot demonstrate a runtime improvement or invalidate either original measurement.
 
 ## Latency, usage, recovery and experimental limits
 
@@ -113,10 +127,15 @@ Recovery history is preserved rather than overwritten in this account:
 
 The snapshots demonstrate recovery between operator executions; they do not prove automatic transport retry, settlement of every earlier unknown hold, or cumulative campaign billing. No allowance reset/reconciliation is performed here. No complete console/dispatch ledger for all earlier attempts is supplied in the final bundle, so the 56 calls cannot be represented as all API attempts. A single repetition, synthetic size bands, one live model/provider, AI-assisted adjudication, selected case replacements, no independently retained pre-full smoke receipt, and cold indexing limit generalization and repeatability. Anthropic compatibility is controlled-regression evidence, not an Anthropic live-quality experiment.
 
-## Controlled verification and next decision
 
-Historical source/fresh-emitted UC-02 regression passed 687/687 per layout during the frozen development integration. Public CI on `8378ae7e` passed all seven jobs: [runtime](https://github.com/pminhtaiii/slop-loop/actions/runs/48945257494) 6,257 pass / 22 skip / 0 fail and [contributor](https://github.com/pminhtaiii/slop-loop/actions/runs/48945257327) 696 pass / 5 skip / 0 fail. Windows full-local failures/timeouts and skips remain historical limitations; later Linux CI is a separate result. These checks validate implementation/guards, not autonomous answer quality. Source/emitted and offline Python T042 results remain scoped in [implementation evidence](implementation-evidence.md).
+## Controlled verification
 
-Before this documentation batch, seven newer `development` commits through `53a1fd9a` were merged without conflicts as `d7838192`; they concern UC-03 provisioning/tests, UC-04 repeated-kill integration and UI. No UC-02 runtime/evaluator source or locked retrieval configuration was changed by this batch. New documentation consistency, independent review/Merger and publication evidence is retained locally under `.agent-work/2026-12-12/uc02-final-acceptance-docs/`; exact-head CI of a later documentation commit is reported separately from the historical counts above.
+The original `controlledLimitsEvidence` flag is an operator declaration. Fresh controlled runs through the composed host and native driver used the three unchanged public cases. Each exhausted the tool budget after 63 mock calls, settled 6,300 billable tokens and held zero reservations. The repeated-read fixture reaches the tool ceiling first in all three cases. Separate existing investigation tests exercise tool, model and scan ceilings individually and verify refusal before further I/O with unchanged counters (3/3). These checks establish bounded exhaustion only. The native controlled multi-call usage dimension stays `not-run`, semantics stay pending and the shared suite retains its incomplete aggregate.
 
-Recommended decision: accept **completion of implementation and experiment documentation**, retain Feature Freeze, and keep **G-QUALITY/T041/full SC-006/SC-007/SC-014 acceptance open**. Approve only the bounded evaluator projection repair and independent regression/derived-regrade scope if desired. Even a corrected provenance projection cannot erase the six required outcome failures or semantic failures. Any renewed quality work or acceptance-process change needs a separate decision; this record neither lowers criteria nor promises the next Live run will pass.
+| Controlled case | Fresh report SHA-256 |
+| --- | --- |
+| limits-01 | 2fb15ee543c6535d1c01360268ef40acaa56ec1053048e1707209d6b36f752bc |
+| limits-02 | 34b725a4cc6699a57535d9aad22167fe1ea2e662af4fb2ee7dcd55216bee9246 |
+| limits-03 | e63b2e87d69013017e548d0892288244ca58b0f307464cb677ee6c8658de2aa3 |
+
+Local receipts are under `.agent-work/2026-12-12/uc02-final-release/` (limits-receipts.json, reasons.log, verification.json, source and emitted logs). The first sandboxed attempt returned blocked. The host run completed separately. See [implementation evidence](implementation-evidence.md) for regression scope and prior results. CI and independent reviews are candidate-bound publication evidence. Neither CI nor the user exception changes measured grades.

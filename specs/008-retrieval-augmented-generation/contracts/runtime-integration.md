@@ -1,5 +1,7 @@
 # UC-02 host composition — question-host/1
 
+The frozen release is documented in the [acceptance record](../checklists/live-quality-acceptance.md). The Gemini decoder sends `responseJsonSchema` for six decision variants, seven when absence is available. It omits array maxima for backend compatibility. The domain validator retains all bounds. Counting and dispatch use the same schema, with configuration identity bound to the projection. The regrade changes no provider, HTTP, persistence or accounting behavior.
+
 ## Authority and configuration
 
 Approved 2026-12-06 through Q1–Q14 and evaluation-scope agreement. This source/controlled release composes UC-02 without invoking live providers; it does not deliver or attest live owner capabilities. No repair TaskState, approval journal or command/patch port may be fabricated. Existing UC-03 contracts/signatures remain unchanged.

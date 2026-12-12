@@ -1,6 +1,12 @@
 # Runtime integration implementation evidence
 
-## Current official experiment checkpoint — 2026-12-12
+## Final sign-off with exceptions — 2026-12-12
+
+UC-02, T041 and G-QUALITY are complete by [explicit user decision](../contracts/decisions.md). The [acceptance record](live-quality-acceptance.md) owns the derived hashes, original and corrected grades, controlled receipts, sample metrics, limitations and disclosure. The six SC-014 dimensions pass 42/42 and controlled exhaustion checks pass 3/3. Seven dimensions pass 36/42. Overall 23 pass and 19 fail. The user accepts AI assistance and residual limitations. Neither advisory score set changes grades.
+
+The evaluator alone changed over `c0561106`. A synthetic regression first failed on the projected start line and then on the legacy provenance check. Both now pass, with negative coverage for absent, ambiguous, misbound or insufficient ranges. Source and fresh TypeScript build tests across the 51 UC-02 files pass 688/688 each, zero skips. Commands use `node --test --test-concurrency=3` over `tests/runtime/**/question*.test.ts` and their emitted equivalents. Three independent reason checks exercise tool, model and scan limits. Local logs and digest checks are retained in `.agent-work/2026-12-12/uc02-final-release/`. Public exact-head CI and review receipts are reported with the paired Drafts. No re-execution of Live or Ragas.
+
+## Historical official experiment checkpoint before correction — 2026-12-12
 
 Implementation is feature-frozen. The supplied `g-quality-live-final-v1` experiment completed: 45 cases, 42 observed live/48 observations, three controlled-only limits, 48 bound AI-assisted/user-accepted adjudications (not independent human grading), and 70/70 applicable supplemental Ragas scores. **T041/G-QUALITY/full acceptance remain open**: six SC-014 deterministic dimensions pass on 40/42 live cases; the campaign summary additionally requires expectedOutcome and passes 34/42; overall grades are 21 pass/21 fail. Two regrade provenance failures are a reproduced evaluator subrange-projection defect; source/results are unchanged and repair needs separate approval. Completion of execution is not acceptance.
 
@@ -10,7 +16,7 @@ Frozen integration evidence: UC-02 687/687 source and fresh-emitted checks per l
 
 Documentation-batch focused source verification: `node --test tests/runtime/unit/question-evidence.test.ts tests/runtime/unit/question-grade.test.ts tests/runtime/integration/question-live-campaign.test.ts` passes 42/42, zero skips/failures, using controlled transports. The first sandbox run retained 38 pass/4 failures from temporary-file rename and isolation access restrictions; the exact unsandboxed run passes and does not relabel that failure. Planning validation, managed context refresh, progress/context checks, scoped Prettier and whitespace checks pass. The unchanged projection's independent synthetic probe reproduces its missing second subrange; this diagnosis is not a repaired regression or a new acceptance pass.
 
-## Latest publication boundary
+## Historical publication boundary (2026-12-07)
 
 The 2026-12-07 user release now permits paired Draft PR creation, followed by an explicit stop after both synchronized drafts exist. The user retains CI and CodeRabbit follow-up; publication uses `--skip-review-request`. Earlier permission statements below describe their historical checkpoints. Merge, live/provider quality and official acceptance remain gated, and this bounded publication handoff does not assert the later CI/app-linked contributor completion gate.
 

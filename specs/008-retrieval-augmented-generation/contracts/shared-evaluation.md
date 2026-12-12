@@ -1,5 +1,7 @@
 # Shared UC-02 evaluation integration
 
+The 2026-12-12 [acceptance record](../checklists/live-quality-acceptance.md) closes T041 by user exception for the separate live campaign. The three controlled exhaustion outcomes pass. Shared v3 retains its native multi-call usage gaps and incomplete aggregate. No live scoring port is enabled here.
+
 Approved Q8 and subsequent explicit evaluation-scope agreement, 2026-12-06. Reuse existing question runner, grader, retrieval scorers and comparison; do not replace inventories, gold spans, thresholds or semantic judging. Extend shared report compatibility with an explicit version while preserving v1/v2 registrations and UC-01/03/06 behavior.
 
 ## Tracks

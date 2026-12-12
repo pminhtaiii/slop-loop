@@ -3,7 +3,7 @@
 **Branch**: `feat/rag-live-quality-acceptance` | **Date**: 2026-12-09 amendment (initial plan 2026-11-12; runtime integration 2026-12-06) | **Spec**: [spec.md](spec.md)
 **Input**: [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md).
 
-**Observed checkpoint (2026-12-12)**: Implementation is feature-frozen and the supplied official one-repetition, 45-case experiment is complete. T041/G-QUALITY/full semantic acceptance remain open; see [acceptance record](checklists/live-quality-acceptance.md). This status update does not change the implementation plan, mandatory criteria or historical authorization. Semantic assessment was AI-assisted and user-accepted, not independent human grading.
+**Final disposition**: UC-02 is complete and frozen. The user closed T041/G-QUALITY with explicit exceptions on 2026-12-12. The offline regrade passes all six SC-014 technical checks on 42/42 live cases, plus 3/3 controlled exhaustion checks. The seven-check summary passes 36/42 and overall grades remain 23 pass / 19 fail. AI-assisted adjudication and documented quality limitations are accepted for this release. See [acceptance record](checklists/live-quality-acceptance.md). The planned sequence below retains the original evidence requirements.
 
 ## Summary
 

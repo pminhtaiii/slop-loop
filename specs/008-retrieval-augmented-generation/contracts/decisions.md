@@ -1,5 +1,13 @@
 # Scope and authorization decisions
 
+### 2026-12-12 — Final user acceptance with exceptions
+
+The user's subsequent explicit approval supersedes the documentation-only boundary below. It authorizes the minimum evaluator projection correction, independent verification, a separate offline regrade, final documentation, commit, push, paired Draft updates and exact-head CI. It excludes runtime and model changes, tuning, new Live/Ragas execution, CodeRabbit and automatic merge.
+
+**UC-02 complete. T041 and G-QUALITY closed by the user with exceptions.** The [acceptance record](../checklists/live-quality-acceptance.md) verifies all six automated dimensions on 42/42 live cases, three controlled exhaustion outcomes, 48 bound review records and zero aggregate pending. Original grades and criteria remain auditable. The corrected seven-check figure is 36/42 and overall is 23/42.
+
+The user accepts AI-assisted semantic review for this campaign in place of independent human adjudication, current semantic quality including failed cases, incomplete SC-007 factual and family evidence, lack of a separate pre-full smoke receipt, and the documented measurement limits including cold indexing. SC-006, SC-007, SC-013 and the manual component of SC-014 therefore carry exceptions or evidence gaps. No waiver changes a measured failure to pass. The separate user-supplied ChatGPT review is supplemental. This decision creates no general automated judging authority, new API allowance or obligation to optimize further.
+
 ### 2026-12-12 — Official experiment documentation and acceptance boundary
 
 Authority: the user supplied `g-quality-live-final-v1`, requested full UC-02 summary/acceptance documentation and analysis of two post-regrade provenance failures, explicitly required transparent AI-assisted/user-accepted semantic assessment, and authorized scoped commit/push, existing paired Draft PR updates and integration of newer development commits. No new Live/Ragas run, source repair, CodeRabbit invocation or protected-branch merge is released.
