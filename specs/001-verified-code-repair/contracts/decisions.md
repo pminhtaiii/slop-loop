@@ -515,3 +515,11 @@ On one provisioned store, two cases cannot share a task identity. The security C
 2. If a difference other than identity-derived fields remains, the judge keeps refusing and the gap is reported. No other criterion is relaxed.
 
 Provenance: the coordinator's decision under the user's delegated direction, not human approval. T031, T032 and G-RESTART stay open until evidence is recorded.
+
+## T031 real-run corrections for C06, C07 and C11 - 2026-12-12
+
+The 2026-12-12 attempt-3 real T031 campaign (3eb464db, namespace uc03-t031-dec12-r3) passed C08, C09, C10 and C16 and left C06, C07 and C11 not-run. C06 requested more command output than the approval policy's action byte cap, so the required-check admission context was missing. C07's launch recorder observed only ambient docker run, while the provisioned host launches through container create/start/wait on the issued transport. C11 ran no package controls because no matched image pair was pinned, and its judge never promotes missing-dependency. Asked whether C11's judge may accept only independently verified, matched real controls, and whether to commit and publish the fixes, the user answered "yes you can, go ahead".
+
+This releases: capping the C06 conflict fixture output at the approval policy's maxActionBytes (no policy raise); observing C07 launches and volume inspection through the issued host's read-only observer and admitted volume inspection; pinning the C11 absent image from the operator environment only when it is a distinct sha256 paired with the selected present image; and promoting C11 missing-dependency to pass only when the base witness is valid, every transport is external, and the package facts validate with exactly the present control admitted once and the absent control refused at admission with zero dispatch. Every other C11 condition and all other judges are unchanged.
+
+Provenance: the user's direction relayed in this thread; operator prompts remain delegated agent decisions, never human approval. T031 stays open until a real campaign passes.

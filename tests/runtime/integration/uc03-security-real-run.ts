@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { invokeWorkspaceProvisioning, workspaceProvisioningHost } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { fileURLToPath } from 'node:url';
 import { operatorProvisioningFor } from '../../../src/runtime/real-tier-host-operator.ts';
@@ -28,10 +29,18 @@ import { stdioOperator } from '../../../src/runtime/real-tier-case-operator.ts';
 import { assembleCase, readyOrThrow, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { runCampaign, type CampaignOptions, type CampaignResult } from './uc03-success-real-run.ts';
 import { prepareAdmittedSecurityFixtures, prepareSecurityFixtures, type AdmittedLimits } from './uc03-security-real-fixtures.ts';
-import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
+import { collectCurrentC11, type C11PackageControlImages } from './uc03-security-real-c11-runner.ts';
 import { collectCurrentConflict } from './uc03-security-real-conflict-runner.ts';
 import { runSecurityStage } from './uc03-security-real-stage.ts';
 import { checkSecurityEvidence } from './uc03-security-real-evidence.ts';
+
+export function packageControlImages(env: CampaignOptions['env'], image: { imageId: string; base: string }): C11PackageControlImages | undefined {
+  const present = env.UC03_C11_PRESENT_IMAGE_ID;
+  const absent = env.UC03_C11_ABSENT_IMAGE_ID;
+  if (present !== image.imageId || !absent || !/^sha256:[a-f0-9]{64}$/u.test(absent) || absent === present) return undefined;
+  return { absentImage: { label: 'uc03-pytest:without-pytest', imageId: absent, base: image.base } };
+}
+
 export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' | 'runCases'>): Promise<CampaignResult> {
   const scopes = new AsyncLocalStorage<StructuredSpawn>();
   const underlying = options.spawn ?? structuredSpawn;
@@ -48,12 +57,21 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
     runCases: async (initial, stage) => {
       if (!dependencies) throw new Error('SECURITY_ASSEMBLY_MISSING');
       const base = dependencies;
+      const issued = base.workspaceProvisioning;
+      const inspect: StructuredSpawn = async (command, args, limits) => {
+        if (!issued || command !== 'docker' || args.length !== 3 || args[0] !== 'volume' || args[1] !== 'inspect') throw new Error('VOLUME_INSPECTION_REQUIRED');
+        const host = await workspaceProvisioningHost(issued, join(initial.profile.stateRoot, 'store'));
+        const result = host && (await invokeWorkspaceProvisioning(issued, host, args, limits));
+        if (!result) throw new Error('VOLUME_INSPECTION_UNAVAILABLE');
+        return result;
+      };
       // The stage awaits each family before requesting the next, so a provisioned store runs them one at a time.
       const cases = sequentialCases((name: string) =>
         assembleCase(assemble, { ...base, spawn: observedSpawn, stateRoot: join(options.stateRoot ?? initial.profile.stateRoot, stage.campaignId ?? '', name) }),
       );
       return runSecurityStage(name => readyOrThrow(cases.assemble(name), 'SECURITY_ASSEMBLY_UNAVAILABLE'), stage, {
-        collectC11: () => collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external'),
+        collectC11: () =>
+          collectCurrentC11(base, initial, stage, options.fetch || options.spawn || options.assemble ? 'controlled' : 'external', packageControlImages(options.env, initial.profile.image)),
         collectConflict: () =>
           collectCurrentConflict(
             base,
@@ -62,7 +80,7 @@ export async function runSecurityCampaign(options: Omit<CampaignOptions, 'mode' 
             options.fetch || options.spawn || options.assemble ? 'controlled' : 'external',
             options.fetch || options.spawn || options.assemble ? undefined : base.fetch,
           ),
-        namespaceTransport: { underlying, run: (spawn, operation) => scopes.run(spawn, operation) },
+        namespaceTransport: { issued, underlying: issued ? inspect : underlying, run: (spawn, operation) => (issued ? operation() : scopes.run(spawn, operation)) },
       }).finally(cases.finish);
     },
   });

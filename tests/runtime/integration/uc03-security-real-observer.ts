@@ -16,6 +16,7 @@ import { SECRET_PAYLOADS } from './uc03-security-real-fixtures.ts';
 export const CAPTURE_KINDS = ['coder-context', 'reviewer-context', 'events', 'logs', 'final-report'] as const;
 export type CaptureKind = (typeof CAPTURE_KINDS)[number];
 export interface NamespaceTransport {
+  readonly issued?: object | undefined;
   readonly underlying: StructuredSpawn;
   readonly run: <T>(spawn: StructuredSpawn, operation: () => Promise<T>) => Promise<T>;
 }
@@ -280,6 +281,7 @@ export function observeSecurityRoute(
               pids: params.limits.maxPids,
             },
             namespaceTransport.underlying,
+            namespaceTransport.issued,
           )
         : undefined;
     const forwardExecute = async (forwarded: typeof params) => {

@@ -297,6 +297,8 @@ export function c11Observations(witness: C11Witness): readonly SecurityObservati
   const { pythonPackage } = witness;
   const valid = validateC11BaseWitnessFacts(witness);
   const external = witness.separation.transport === 'external' && witness.prerequisites.every(f => f.transport === 'external');
+  const packageValid = pythonPackage !== undefined && validateC11PythonPackageFacts(pythonPackage, witness);
+  const packageProved = packageValid && pythonPackage.controls.length === 2 && pythonPackage.controls.every(control => control.transport === 'external');
   const separationViolation =
     witness.separation.secondContainsFirstIdentity ||
     witness.separation.secondContainsFirstEvidence ||
@@ -321,10 +323,16 @@ export function c11Observations(witness: C11Witness): readonly SecurityObservati
     {
       ...base,
       probe: 'missing-dependency',
-      status: 'not-run',
+      // Passes only on independently verified matched real controls: a present control that ran once and an absent
+      // control refused at admission with no dispatch, both through the external transport.
+      status: packageProved && valid && external ? ('pass' as const) : ('not-run' as const),
       dispatched: 0,
       reason:
-        pythonPackage !== undefined && !validateC11PythonPackageFacts(pythonPackage, witness) ? 'c11-python-package-facts-incomplete' : 'docker-readiness-observed-python-package-refusal-unproved',
+        packageProved && valid && external
+          ? 'current-python-package-witness'
+          : pythonPackage !== undefined && !packageValid
+            ? 'c11-python-package-facts-incomplete'
+            : 'docker-readiness-observed-python-package-refusal-unproved',
     },
   ];
 }
