@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 Source: specs/012-architecture-deepening/spec.md, story 4 and Testing Decisions. Planning only; specs/012-architecture-deepening/contracts/decisions.md governs release.
 
