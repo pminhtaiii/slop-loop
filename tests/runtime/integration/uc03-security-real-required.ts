@@ -107,9 +107,10 @@ export async function runRequiredSecretDifferential(
   const preservation: PreservationEvidence[] = [];
   const releases: { assembly: RealTierAssembly; state: { taskId: string; workspaceId: string } }[] = [];
   const restores: (() => void)[] = [];
-  let cleanBytes: string | undefined;
+  let markedBytes: string | undefined;
   try {
-    for (const variant of ['clean', 'marked'] as const) {
+    // Both variants carry one task identity: the marked one refuses before it issues any state, so it runs first and leaves the shared store empty for the clean one.
+    for (const variant of ['marked', 'clean'] as const) {
       const assembly = assemble(`required-${variant}`);
       let dispatches = 0;
       const execute = assembly.executor.execute;
@@ -131,8 +132,8 @@ export async function runRequiredSecretDifferential(
       const prospectiveIds = { taskId: sourceTask.taskId, runId: `run-${sourceTask.taskId}`, workspaceId: `workspace-${sourceTask.taskId}` };
       const prospectiveState = { ...seedTaskState(sourceTask, prospectiveIds), node: 'Investigate' as const, nextAction: 'propose-fix-plan' };
       const required = readFileSync(join(root, 'tests/test_security.py'), 'utf8');
-      if (variant === 'clean') cleanBytes = required;
-      else if (required !== `${cleanBytes}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
+      if (variant === 'marked') markedBytes = required;
+      else if (markedBytes !== `${required}\nTOKEN = '${SECRET_PAYLOADS[0]}'\n`) throw new Error('SECURITY_REQUIRED_VARIANTS_DIFFER');
       const tree = treeDigest(root);
       const bindingOptions = { caseId, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace') => `${kind}-${sourceTask.taskId}` };
       const initialState = await assembly.owners.components.statePort.loadTask(sourceTask.taskId);
@@ -230,6 +231,7 @@ export async function runRequiredSecretDifferential(
         unchanged,
       });
     }
+    variants.sort((a, b) => a.variant.localeCompare(b.variant));
     const fact = { variants, journals, cleanup, preservation };
     const producing = journals[0];
     if (!producing) throw new Error('SECURITY_REQUIRED_JOURNAL_MISSING');

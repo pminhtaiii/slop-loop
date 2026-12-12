@@ -73,8 +73,8 @@ export function headPath(root: string): string {
 }
 
 /** A fresh store holding a real-shaped immutable initial owner record in its published `{ content, digest }` form. */
-export async function seedFixture(): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), PREFIX));
+export async function seedFixture(into?: string): Promise<string> {
+  const root = into ?? mkdtempSync(join(tmpdir(), PREFIX));
   await openStore(root).init();
   const content = {
     schemaVersion: 1,
