@@ -506,3 +506,12 @@ On the shared store, C11 readiness now observes the issued host, whose read-only
 2. Give the C11 present package control its own task identity while keeping the separation execution profile, so the judge's profile-digest equality is unchanged. The judge and its acceptance criteria are not modified; if the digest covers task identity, stop and report.
 
 Provenance: one user's delegated direction. T031, T032 and G-RESTART stay open; nothing is recorded as human approval.
+
+## T031 and success-path C10 identities on one provisioned store - 2026-12-12
+
+On one provisioned store, two cases cannot share a task identity. The security C10 budget judge compares every control's seeded state, task identity included, so its 20 controls must share one identity and cannot run on a shared store. The success campaign's C10 witness also reuses the C01 identity. The user delegated overnight decisions ("keep on going through the night, making decisions for me") and asked that work stop once the real T031 run and the success path pass. Under that delegation the coordinator decided the following.
+
+1. Each C10 budget control, in both the security and success campaigns, runs under its own fresh task identity on the shared store. The judge compares each control's seeded state with the allowed control's after replacing only the identity fields (taskId, runId, workspaceId, and values derived only from them) with the allowed control's values. It additionally requires every control identity to be distinct and fresh. Budget ledgers, limits, admission outcomes, dispatch and fetch counts are compared unchanged.
+2. If a difference other than identity-derived fields remains, the judge keeps refusing and the gap is reported. No other criterion is relaxed.
+
+Provenance: the coordinator's decision under the user's delegated direction, not human approval. T031, T032 and G-RESTART stay open until evidence is recorded.

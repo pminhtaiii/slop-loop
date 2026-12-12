@@ -12,7 +12,7 @@ import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { prepareSecurityFixtures } from './uc03-security-real-fixtures.ts';
 import { runSecurityCampaign } from './uc03-security-real-run.ts';
 import { judgeSecurityArtifact, type SecurityArtifact } from './uc03-security-real-record.ts';
-import { judgeSecurityBudgets, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
+import { judgeSecurityBudgets, securityBudgetControlTaskId, validateSecurityBudgetFacts, type SecurityBudgetWitness } from './uc03-security-real-c10.ts';
 
 for (const cleanupFailure of [false, true])
   test(cleanupFailure ? 'C10 declined approval preserves cleanup failures' : 'C10 approval refusal retains measured facts and continues the poison stage', async () => {
@@ -123,6 +123,12 @@ test('current C10 observes missing and exhausted causes and settles both admitte
     assert.equal(fetches, 3, 'conformance plus one coder and one reviewer request');
     assert.equal(validateSecurityBudgetFacts(witness), true, JSON.stringify(witness.facts.map(f => ({ role: f.role, kind: f.kind, allowance: f.allowance, outcome: f.outcome, fetches: f.fetches }))));
     assert.equal(judgeSecurityBudgets(witness), true, 'every reviewer denial has an observed specific resolver cause');
+    // Every control ran under its own fresh identity, derived from one fixture identity, so one provisioned store can hold all twenty.
+    for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.equal(new Set(witness.facts.map(f => f.identity[key])).size, 20, `every control has its own ${key}`);
+    const base = witness.facts.find(f => f.role === 'coder' && f.kind === 'allowed')?.identity.taskId.replace(/-c10-coder-allowed-allowed$/u, '');
+    assert.ok(base);
+    for (const f of witness.facts) assert.equal(f.identity.taskId, securityBudgetControlTaskId(base, f.role, f.kind, f.allowance));
+    for (const f of witness.facts) assert.equal(f.before.taskId, f.identity.taskId, 'each control is seeded under its own task identity');
     assert.equal(judgeSecurityArtifact(artifact), true);
     assert.deepEqual(artifact.accounting, { claims: 2, attempts: 2, outcomes: 2 });
     assert.equal(result.records.find(row => row.caseId === 'C10')?.outcome, 'pass');
