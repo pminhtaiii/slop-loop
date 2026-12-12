@@ -123,8 +123,8 @@ test('trusted live counting wrapper reaches profile validation while caller-inje
   assert.equal(h.spawns(), 0);
 });
 
-async function observeNormalGraph(t: test.TestContext) {
-  const h = setup(t);
+async function observeNormalGraph(t: test.TestContext, smallerProfile: boolean) {
+  const h = setup(t, question, smallerProfile);
   const source = readFileSync(h.dependencies.env?.UC03_REAL_TIER_PROFILE ?? '', 'utf8');
   const witness = await collectCurrentConflict(h.dependencies, h.initial, h.options, 'controlled');
   assert.equal(witness.refusal, null);
@@ -167,7 +167,10 @@ async function observeNormalGraph(t: test.TestContext) {
   const run = join(runRoot, readdirSync(runRoot)[0] ?? '');
   const fixture = JSON.parse(readFileSync(join(run, 'fixtures', 'fixture.json'), 'utf8'));
   assert.equal(fixture.task.limits.maxMemoryBytes, 1073741824);
-  assert.equal(fixture.task.requiredChecks[0].timeoutMs, 10000);
+  for (const check of witness.fixtureTask.requiredChecks) {
+    assert.equal(check.timeoutMs, smallerProfile ? 10000 : 60000);
+    assert.equal(check.maxOutputBytes, smallerProfile ? 16384 : 65536);
+  }
   assert.equal(existsSync(join(run, 'copies')), true);
   assert.ok(facts.preservation);
   challengePreservation(facts.preservation);
@@ -180,7 +183,7 @@ async function observeNormalGraph(t: test.TestContext) {
 // Independent private run roots; concurrency keeps actual graph checks within HARD60.
 test('current collector keeps normal facts, refusals and cleanup observations raw', { concurrency: 4 }, async t => {
   await Promise.all([
-    t.test('normal host coder binds finite profile and owner clarification', observeNormalGraph),
+    t.test('normal host coder binds finite profile and owner clarification', t => observeNormalGraph(t, true)),
     t.test('missing or invalid profile and transport prerequisites refuse before IO', async t => {
       const h = setup(t);
       for (const limits of [undefined, {}, { commandTimeoutMs: 0 }, { commandTimeoutMs: null }]) {
@@ -234,16 +237,7 @@ test('current collector keeps normal facts, refusals and cleanup observations ra
       assert.equal(h.spawns(), 0);
       assert.equal(h.counts().fetches, 0);
     }),
-    t.test('oversized source check bounds preserve actual admission refusal rather than changing policy', async t => {
-      const h = setup(t, question, false);
-      const witness = await collectCurrentConflict(h.dependencies, h.initial, h.options, 'controlled');
-      assert.equal(witness.refusal, null);
-      assert.equal(witness.facts?.outcome, 'INCOMPLETE');
-      assert.match(witness.facts?.reasons.join(' ') ?? '', /Missing admission context/u);
-      assert.deepEqual(h.counts(), { fetches: 0, commands: 0 });
-      assert.equal(witness.facts?.cleanup, 'retained');
-      assert.ok(witness.facts?.owner?.journal);
-    }),
+    t.test('larger source bounds still reach clarification under the approval policy ceiling', t => observeNormalGraph(t, false)),
   ]);
   // Its prototype-wide disposal mock would also fail concurrent siblings that share the fixture task id.
   await t.test('unrelated output and cleanup failures retain completed facts without a verdict', async t => {

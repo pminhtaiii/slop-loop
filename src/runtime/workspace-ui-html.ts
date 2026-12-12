@@ -26,6 +26,7 @@ export function renderWorkspaceUiHtml(): string {
 
   <header class="topbar">
     <div class="brand">
+      <button type="button" class="btn sm" id="btn-toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
       <span class="brand-dot" aria-hidden="true"></span>
       <span>slop-loop</span>
       <span class="crumb" id="active-crumb">Coding Agent</span>

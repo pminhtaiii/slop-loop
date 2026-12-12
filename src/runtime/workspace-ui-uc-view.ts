@@ -309,4 +309,13 @@ export const WORKSPACE_UI_UC_VIEW_SCRIPT = String.raw`
     card.appendChild(el("pre", "codebox", JSON.stringify(res, null, 2)));
     hero.appendChild(card);
   }
+
+  function hasActiveUcResult() {
+    return (
+      (state.workflow === "review" && (state.reviewLoading || Boolean(state.reviewResult))) ||
+      (state.workflow === "triage" && (state.uc01Loading || Boolean(state.uc01Result))) ||
+      (state.workflow === "rag" && (state.uc02Loading || Boolean(state.uc02Result) || Boolean(state.uc02PendingOpId))) ||
+      (state.workflow === "recovery" && Boolean(state.uc04Status))
+    );
+  }
 `;

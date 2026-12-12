@@ -235,11 +235,11 @@ async function mint(op: Operator, reservation: OriginalReservation, issuance: Is
     try {
       await verifyOriginalCustody(op.config, reservation, issuance, op.controlled, () => observe(op, issuance.id, issuance.material));
       return null;
-    } catch {
+    } catch (e) {
       held = true;
       heldRoots.add(op.config.authorityRoot);
       // A failed write is still a refusal. Root custody/lifetime must also pass every future load.
-      await holdOriginal(op.config.authorityRoot).catch(() => undefined);
+      await holdOriginal(op.config.authorityRoot, e).catch(() => undefined);
       return 'provisioning-lifetime-held';
     }
   };
@@ -297,7 +297,7 @@ export async function provisionWorkspace(handle: WorkspaceProvisioner): Promise<
     return capability;
   } catch (error) {
     heldRoots.add(op.config.authorityRoot);
-    await holdOriginal(op.config.authorityRoot).catch(() => undefined);
+    await holdOriginal(op.config.authorityRoot, error).catch(() => undefined);
     return refused(error instanceof Error && error.message === 'custody-platform-unsupported' ? error.message : undefined);
   }
 }

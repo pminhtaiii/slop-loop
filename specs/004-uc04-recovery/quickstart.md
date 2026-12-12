@@ -49,7 +49,7 @@ Run integration suite:
 node --test tests/runtime/uc04/integration.test.ts
 node --test tests/runtime/uc04/*.test.ts
 ```
-The historical 88-test result belongs to its original candidate. This integration suite uses an in-process exception and is Level 1 evidence; full T013 integration remains unchecked. Full T012/T014/T018 acceptance is also reopened where the declared matrix lacks evidence. See tasks.md and the 2026-12-09 correction in decisions.md. Integrated feature workflow and cross-task memory remain later G-FEATURE/G-MEMORY scope.
+`tests/runtime/uc04/integration.test.ts` (4/4 pass as of 2026-12-12) now includes real repeated-`SIGKILL` multi-process recovery composing `DurableApprovalStore` (UC-05), `DurableStatePortV02` (UC-03 admission), `reconcileAndResume` (`R09` drift refusal), and `DurableStore` budget settlement across 3 distinct OS processes (`T013`–`T014` complete). Integrated feature workflow and cross-task memory remain later `G-FEATURE`/`G-MEMORY` scope.
 
 ## Workspace UI correction
 

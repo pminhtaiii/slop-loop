@@ -316,6 +316,9 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
         setStatus("Ready", "ok");
       } catch (_) {
         state.error = err.message;
+        if (!state.token || err.status === 401 || String(err.message).indexOf("TOKEN") !== -1 || String(err.message).indexOf("admission refused") !== -1) {
+          state.tokenOpen = true;
+        }
         setStatus("Offline", "err");
       }
       renderAll();
@@ -379,7 +382,7 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       await refreshActive();
     } catch (err) {
       state.error = err.message;
-      if (String(err.message).indexOf("TOKEN") !== -1) state.tokenOpen = true;
+      if (!state.token || err.status === 401 || String(err.message).indexOf("TOKEN") !== -1 || String(err.message).indexOf("admission refused") !== -1) state.tokenOpen = true;
       setStatus("Error", "err");
       renderAll();
     }

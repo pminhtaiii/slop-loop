@@ -34,7 +34,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     clear(feed);
     var run = activeRun();
     var id = runIdOf(run);
-    var isEmpty = !run;
+    var isEmpty = !run && !hasActiveUcResult() && !state.previewMsg;
     if (center) center.classList.toggle("is-empty", isEmpty);
     if (crumb) crumb.textContent = run ? (id.slice(0, 14) + " • " + (run.status || "active")) : "Coding Agent";
 
@@ -364,9 +364,22 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
 
     var closeTok = byId("btn-close-token");
     if (closeTok) closeTok.addEventListener("click", function () { state.tokenOpen = false; renderRightPane(); });
+    var connPill = byId("conn-pill");
+    if (connPill) {
+      connPill.style.cursor = "pointer";
+      connPill.title = "Configure operator token";
+      connPill.addEventListener("click", function () { state.tokenOpen = true; renderRightPane(); });
+    }
 
     var telToggle = byId("btn-toggle-telemetry");
     if (telToggle) telToggle.addEventListener("click", function () { state.inspectorOpen = !state.inspectorOpen; renderRightPane(); });
+    var sideToggle = byId("btn-toggle-sidebar");
+    if (sideToggle) {
+      sideToggle.addEventListener("click", function () {
+        var shell = byId("app-shell");
+        if (shell) shell.classList.toggle("sidebar-collapsed");
+      });
+    }
 
     var sendBtn = byId("btn-send");
     var repoBtn = byId("btn-repo-picker");
@@ -457,6 +470,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
         state.token = tokInput.value.trim();
         sessionStorage.setItem(TOKEN_KEY, state.token);
         state.tokenOpen = false;
+        renderRightPane();
         loadCatalog();
       });
     }

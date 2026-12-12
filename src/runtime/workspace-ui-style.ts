@@ -117,6 +117,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   min-height: 0;
 }
 .shell.with-inspector { grid-template-columns: 240px 1fr 296px; }
+.shell.sidebar-collapsed { grid-template-columns: 0 1fr; }
+.shell.sidebar-collapsed.with-inspector { grid-template-columns: 0 1fr 296px; }
+.shell.sidebar-collapsed .sidebar { padding: 0; border-right: none; overflow: hidden; opacity: 0; pointer-events: none; }
 @media (max-width: 1080px) {
   .shell, .shell.with-inspector { grid-template-columns: 200px 1fr; }
   .right-pane { display: none; }
