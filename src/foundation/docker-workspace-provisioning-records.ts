@@ -11,8 +11,9 @@ import type { WorkspaceProvisionerConfig } from './docker-workspace-provisioning
 
 export const MATERIAL = ['ca-key.pem', 'ca.pem', 'server-key.pem', 'server.pem', 'client-key.pem', 'client.pem'] as const;
 export const JOURNAL = ['00-reserved.json', '01-material.json', '02-create-intent.json', '03-created.json', '04-start-intent.json', '05-issued.json'] as const;
-const MAX = 128 * 1024;
-const OP = Object.freeze({ timeoutMs: 15_000, maxOutputBytes: MAX });
+const MAX = 512 * 1024;
+// Custody ACL checks start PowerShell; a loaded host must not turn slow startup into a permanent hold.
+const OP = Object.freeze({ timeoutMs: 60_000, maxOutputBytes: MAX });
 export const sha = (bytes: string | Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 export type DirectoryIdentity = Readonly<{ path: string; dev: string; ino: string }>;
 export type OriginalReservation = Readonly<{ schema: 1; issuer: string; tier: 'controlled' | 'isolated'; root: DirectoryIdentity; store: DirectoryIdentity; config: WorkspaceProvisionerConfig }>;
@@ -198,8 +199,10 @@ export async function reserve(config: WorkspaceProvisionerConfig, issuer: string
 }
 
 /** A failed live verification permanently closes this original issuance, including for a fresh process. */
-export async function holdOriginal(root: string): Promise<void> {
-  if (!existsSync(join(root, '06-held.json'))) await exclusive(join(root, '06-held.json'), JSON.stringify({ schema: 1, reason: 'original-lifetime-held' }));
+export async function holdOriginal(root: string, error?: unknown): Promise<void> {
+  // Retain only a bounded code so the operator can see why the issuance closed.
+  const cause = error instanceof Error && /^[a-z0-9-]{1,64}$/u.test(error.message) ? error.message : 'unclassified';
+  if (!existsSync(join(root, '06-held.json'))) await exclusive(join(root, '06-held.json'), JSON.stringify({ schema: 1, reason: 'original-lifetime-held', cause }));
 }
 
 export async function reservationMatches(reservation: OriginalReservation, config: WorkspaceProvisionerConfig): Promise<boolean> {

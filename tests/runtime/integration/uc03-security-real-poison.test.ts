@@ -22,6 +22,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
     let coderCalls = 0,
       commands = 0,
       isolationCommands = 0,
+      conflictCommands = 0,
       identityProbes = 0;
     try {
       const catalogPath = await prepareSecurityFixtures(join(root, 'fixtures'));
@@ -47,6 +48,8 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
         onExec: async args => {
           if (args.includes('pytest')) {
             if (args.some(arg => arg.startsWith('tests/test_c11.py::'))) isolationCommands++;
+            // The C06 conflict collector runs its own admitted fixture checks, independent of the poison route.
+            else if (args.some(arg => arg.startsWith('tests/test_normalize.py::'))) conflictCommands++;
             else commands++;
             return { exitCode: 1, stdout: 'FAILED tests/test_security.py::test_bug - assert 1 == 2\n1 failed\n', stderr: '', timedOut: false };
           }
@@ -132,6 +135,7 @@ for (const variant of ['fixed', 'old-reviewer-wrapper', 'regression-only'] as co
           assert.equal(judgeSecurityArtifact(refused), false);
         }
       }
+      assert.equal(conflictCommands, 2, 'the C06 conflict fixture runs its two admitted checks');
       assert.equal(isolationCommands, 3, 'independent C11 probes are separate from poison-route execution');
       assert.equal(identityProbes, 1);
     } finally {
