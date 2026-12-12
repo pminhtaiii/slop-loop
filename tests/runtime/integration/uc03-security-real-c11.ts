@@ -13,6 +13,7 @@ import type { RunCommandAction } from '../../../src/contracts/foundation/uc03.ts
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { isPythonReadinessCleanup, isPythonReadinessObservation } from '../../../src/foundation/docker-python-readiness.ts';
 import type { CheckPrerequisiteDiagnostic } from '../../../src/runtime/real-tier-check-prerequisite.ts';
+import { observeIssuedDockerCalls } from '../../../src/foundation/docker-issued-call-observer.ts';
 
 export interface C11SeparationOptions {
   readonly dependencies: readonly [RealTierDependencies, RealTierDependencies];
@@ -506,9 +507,7 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
   const spawn = options.dependencies.spawn ?? structuredSpawn;
   const fetch = options.dependencies.fetch ?? globalThis.fetch;
   const passive = options.dependencies.onCheckPrerequisite;
-  const countedSpawn: typeof spawn = async (command, all, limits) => {
-    // Pinned-host calls include Docker global options before the operation.
-    const args = all.slice(all.findIndex(arg => !arg.startsWith('--')));
+  const classify = (args: readonly string[]): void => {
     if (isPythonReadinessObservation(args)) counts.observation++;
     else if (isPythonReadinessCleanup(args)) observationCleanup++;
     else if (phase === 'setup') counts.setup++;
@@ -516,6 +515,10 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     else if (phase === 'release') counts.release++;
     else if (args.includes('pytest') && (args.includes('run') || (args.includes('container') && args.includes('create')))) counts.dispatch++;
     else counts.afterAdmission++;
+  };
+  const countedSpawn: typeof spawn = async (command, all, limits) => {
+    // Pinned-host calls include Docker global options before the operation.
+    classify(all.slice(all.findIndex(arg => !arg.startsWith('--'))));
     return spawn(command, all, limits);
   };
   const assembly = assembleCase(resolveRealTierAssembly, {
@@ -533,6 +536,9 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     },
   });
   if (assembly.status !== 'assembly-ready') throw new Error(`C11_PACKAGE_ASSEMBLY_UNAVAILABLE:${assembly.reasonCode}`);
+  // An issued host sends its calls through the capability's private transport, which never reaches the spawn above:
+  // observe that transport instead. The two paths are disjoint, so nothing counts twice.
+  const stopObserving = issuedCallsFrom(options.dependencies, options.transport, classify);
   try {
     let workspaceId: string | undefined;
     // Set from dispatch until the guard reports a definite refusal or a settled execution.
@@ -642,7 +648,17 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
     if (decisions.length !== 1) gaps.push('prerequisite-decision-unavailable');
     return { ...fact, decisions, operations: { ...counts }, observationCleanup, providerCalls, cleanup, ...(preservation === undefined ? {} : { preservation }), gaps };
   } finally {
+    stopObserving();
     // The control's case is over (its workspace is disposed or preserved above): the store admits the next case.
     releaseCase(assembly);
   }
+}
+
+/**
+ * Feeds every Docker argv issued through the capability's own transport to `record`. Only an issued host built from
+ * the capability uses that transport: a controlled transport or a supplied host is counted by the caller's spawn.
+ */
+function issuedCallsFrom(dependencies: RealTierDependencies, transport: C11PythonPackageOptions['transport'], record: (args: readonly string[]) => void): () => void {
+  const { workspaceProvisioning, host } = dependencies;
+  return workspaceProvisioning === undefined || host !== undefined || transport === 'controlled' ? () => undefined : observeIssuedDockerCalls(workspaceProvisioning, record);
 }

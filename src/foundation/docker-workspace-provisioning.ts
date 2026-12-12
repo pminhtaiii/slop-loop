@@ -24,6 +24,7 @@ import {
 import type * as RecoveryVerifier from './docker-workspace-recovery.ts';
 import type { PinnedDockerHost } from './docker-workspace-host.ts';
 import { observation } from './docker-observation-calls.ts';
+import { reportIssuedDockerCall } from './docker-issued-call-observer.ts';
 
 export interface WorkspaceProvisioner {
   readonly kind: 'workspace-provisioner';
@@ -356,6 +357,7 @@ export async function invokeWorkspaceProvisioning(
     !pinnedCallCurrent(host, args, scope)
   )
     return null;
+  reportIssuedDockerCall(authority, args);
   return retained.operator.transport.spawn('docker', [...host.prefix, ...args], options);
 }
 
