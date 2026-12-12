@@ -130,6 +130,8 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
             const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
             owner = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId, policyIdentity, authorityRef }).statePort;
+            // The judge compares every control's seeded state, task identity included, so the controls cannot take identities of their own: a store that already issued this one (one provisioned store serves every family) cannot hold them.
+            if ((await owner.loadTask(task.taskId)) !== null) throw new Error('SECURITY_BUDGET_TASK_IDENTITY_RESERVED');
             const seed = seedTaskState(task, ids);
             const budgetLedgers = seed.budgetLedgers?.flatMap(l =>
               kind !== 'allowed' && l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],

@@ -18,6 +18,10 @@ import { callPinnedHost } from '../../../src/foundation/docker-spawn.ts';
 import { observeIssuedDockerCalls } from '../../../src/foundation/docker-issued-call-observer.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, pinnedHostOf, type PinnedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
+import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
+import { initializeWorkspaceAuthority, type WorkspaceRecipientHandle } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
+import { BINDING, FIXTURE_IMAGE, openStore, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 
 const ID = 'a'.repeat(64);
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -288,6 +292,53 @@ test('G1 issued-call observer: it sees only the argv of calls actually issued an
     seen.length = 0;
     assert.notEqual(await callPinnedHost(pinned, allowed[0] ?? [], options), null);
     assert.deepEqual(seen, [], 'a stopped observer sees nothing');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('G1 issued-call observer: an observer that holds the owning lifecycle stops the call before it reaches the transport', async () => {
+  const f = fixture();
+  try {
+    await seedFixture(f.config.selectedStore);
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const store = openStore(f.config.selectedStore);
+    const host = await issueIsolatedDockerHost(undefined, store, capability);
+    const pinned = pinnedHostOf(host);
+    assert.ok(pinned && !('status' in host));
+    const binding = { ...BINDING, daemon: { endpoint: pinned.endpoint, identity: pinned.daemonIdentity } };
+    const initialized = await initializeWorkspaceAuthority(store, binding);
+    const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(binding.taskId, binding.workspaceId);
+    const profile = {
+      profileId: FIXTURE_IMAGE.label,
+      image: FIXTURE_IMAGE.base,
+      imageDigest: FIXTURE_IMAGE.imageId,
+      user: '1000:1000',
+      readOnlyRootFilesystem: true,
+      network: 'none' as const,
+      limits: { timeoutMs: 60_000, maxMemoryBytes: 536_870_912, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+      mounts: [
+        { source: repoVolumeId, target: '/workspace/repo', readOnly: true },
+        { source: scratchVolumeId, target: '/workspace/scratch', readOnly: false },
+      ],
+    };
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: (initialized as { handle: WorkspaceRecipientHandle }).handle, host, profile });
+    assert.ok(isDockerOwnedLifecycle(lifecycle));
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const created = (name: string) => f.calls.some(call => call.includes('volume') && call.includes('rm') && call.includes(name));
+    await assert.rejects(
+      lifecycle.withOperation('observer-hold', async scope => {
+        assert.notEqual(await callPinnedHost(pinned, ['volume', 'rm', 'first-volume'], options, scope), null, 'an unobserved effect inside the open scope is issued');
+        assert.equal(created('first-volume'), true);
+        // The observer runs after the scope was checked; the lifecycle it holds no longer owns the call.
+        const stop = observeIssuedDockerCalls(capability, () => lifecycle.hold('observer-hold'));
+        assert.equal(await callPinnedHost(pinned, ['volume', 'rm', 'second-volume'], options, scope), null, 'the call is refused once the observer closed the scope');
+        stop();
+        assert.equal(created('second-volume'), false, 'no transport call follows the hold');
+      }),
+      /^Error: WORKSPACE_EFFECT_UNRESOLVED/u,
+    );
   } finally {
     f.cleanup();
   }
