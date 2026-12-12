@@ -201,7 +201,8 @@ export async function mirrorRealTierWorkspace(
     const control = controlOf(assembly);
     const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
     const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
-    if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+    // The Docker mirror has its own bounds and may use the whole command window; the recheck gets a fresh filesystem deadline.
+    if (measured !== admittedRevision || (await hostRevision(filesystem, controlOf(assembly))) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
     assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
   });
 }

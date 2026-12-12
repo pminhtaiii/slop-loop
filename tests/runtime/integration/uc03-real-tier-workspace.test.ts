@@ -157,6 +157,26 @@ test('C01 binding fills the canonical repository, admits a measured view and res
   assert.equal(helperStart.options.maxOutputBytes, h.assembly.profile.limits.outputBytes);
 });
 
+test('a slow docker mirror does not exhaust the post-mirror host revision deadline', async () => {
+  const h = await setup();
+  const original = h.assembly.controller.mirrorRepository.bind(h.assembly.controller);
+  const realNow = Date.now;
+  h.assembly.controller.mirrorRepository = async (...args) => {
+    const measured = await original(...args);
+    // The real mirror verifies the issued host before each Docker call and can use the whole command window.
+    const window = h.assembly.profile.limits.commandTimeoutMs + 1;
+    Date.now = () => realNow() + window;
+    return measured;
+  };
+  try {
+    const bound = await bindRealTierTask(h.assembly, h.options);
+    assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+  } finally {
+    Date.now = realNow;
+    h.assembly.controller.mirrorRepository = original;
+  }
+});
+
 test('source drift refuses before seed or volume allocation', async () => {
   const h = await setup();
   writeFileSync(join(h.repositoryRoot, 'src/calc.py'), 'value = 7\n');
