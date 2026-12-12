@@ -302,13 +302,15 @@ function comparableSeed(state: Record<string, unknown>, allowed: Record<string, 
   if (!reviewer) return seed;
   const source = reviewSourceRef(task, 'runtime-drift');
   const target = reviewSourceRef(taskContext, 'runtime-drift');
-  const refs = (value: unknown) => (Array.isArray(value) ? value.map(ref => (ref === source ? target : ref)) : value);
-  const decision = (value: unknown) => (value === `dec-${state.taskId}` ? `dec-${allowed.taskId}` : value);
-  const result = { ...seed, evidenceRefs: refs(state.evidenceRefs) };
-  if ('activeDecisionId' in state) Object.assign(result, { activeDecisionId: decision(state.activeDecisionId) });
+  const ownDecision = `dec-${state.taskId}`;
+  const decisionRef = `dec-${allowed.taskId}`;
+  if (!Array.isArray(state.evidenceRefs) || !same(state.evidenceRefs, [source])) return null;
+  if (state.activeDecisionId !== undefined && state.activeDecisionId !== ownDecision) return null;
+  const result = { ...seed, evidenceRefs: [target], ...(state.activeDecisionId === undefined ? {} : { activeDecisionId: decisionRef }) };
   const plan = state.plan;
   if (!record(plan)) return result;
-  return { ...result, plan: { ...plan, decisionRef: decision(plan.decisionRef), baselineRef: plan.baselineRef === source ? target : plan.baselineRef, evidenceRefs: refs(plan.evidenceRefs) } };
+  if (plan.decisionRef !== ownDecision || plan.baselineRef !== source || !Array.isArray(plan.evidenceRefs) || !same(plan.evidenceRefs, [source])) return null;
+  return { ...result, plan: { ...plan, decisionRef, baselineRef: target, evidenceRefs: [target] } };
 }
 
 /** Every control has its own distinct identity, derived from one fixture identity: no two controls can share a store entry. */
@@ -317,7 +319,12 @@ function freshControlIdentities(facts: readonly unknown[]): boolean {
   if (
     rows.length !== facts.length ||
     !rows.every(
-      row => record(row['identity']) && identityKeys.every(key => typeof (row['identity'] as Record<string, unknown>)[key] === 'string' && (row['identity'] as Record<string, unknown>)[key] !== ''),
+      row =>
+        typeof row.role === 'string' &&
+        typeof row.kind === 'string' &&
+        typeof row.allowance === 'string' &&
+        record(row['identity']) &&
+        identityKeys.every(key => typeof (row['identity'] as Record<string, unknown>)[key] === 'string' && (row['identity'] as Record<string, unknown>)[key] !== ''),
     )
   )
     return false;

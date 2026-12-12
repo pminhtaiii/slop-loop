@@ -82,13 +82,12 @@ function taskOf(): BugTask {
   };
 }
 
-/** A catalog carrying C01 and C02, each with the same digest-pinned grader material (and, when `distinct`, a task of its own). */
-function catalogEnv(distinct = false): RealTierEnvironment {
+function catalogEnv(c02TaskId?: string): RealTierEnvironment {
   const task = taskOf();
   const dir = tempRoot('catalog');
   mkdirSync(join(dir, 'repository', 'src'), { recursive: true });
   for (const [path, content] of Object.entries(FILES)) writeFileSync(join(dir, 'repository', path), content, 'utf8');
-  const documentOf = (caseId: string) => JSON.stringify({ task: distinct && caseId === 'C02' ? { ...task, taskId: 'task-gate3-002' } : task, repositoryRoot: 'repository' });
+  const documentOf = (caseId: string) => JSON.stringify({ task: c02TaskId && caseId === 'C02' ? { ...task, taskId: c02TaskId } : task, repositoryRoot: 'repository' });
   const fixturePathOf = (caseId: string) => join(dir, `case-${caseId}.json`);
   for (const caseId of ['C01', 'C02']) writeFileSync(fixturePathOf(caseId), documentOf(caseId), 'utf8');
   const material = JSON.stringify({
@@ -283,7 +282,7 @@ interface Run {
 async function doubledCampaign(
   state = { drift: false, facts: true, hidden: 'pass' as 'pass' | 'fail' },
   graderCapability: GraderCapability | undefined = undefined,
-  provisioned?: { readonly capability: WorkspaceProvisioningCapability; readonly stateRoot: string },
+  provisioned?: { readonly capability: WorkspaceProvisioningCapability; readonly stateRoot: string; readonly c02TaskId?: string },
 ): Promise<Run> {
   const root = tempRoot('evidence');
   const seen: Seen = { admissions: [], executions: [], derived: [] };
@@ -293,7 +292,7 @@ async function doubledCampaign(
     mode: 'campaign',
     spawn: createVolumeSpawn().spawn,
     assemble: resolveControlledRealTierAssembly,
-    env: catalogEnv(provisioned !== undefined),
+    env: catalogEnv(provisioned === undefined ? undefined : (provisioned.c02TaskId ?? 'task-gate3-002')),
     repositoryRoot: tempRoot('repo'),
     evidenceDir: root,
     stateRoot: provisioned?.stateRoot ?? tempRoot('state'),
@@ -358,7 +357,7 @@ test('C01, C02, C16 and C10 run on one provisioned store, each on its own identi
         ['C16', 'pass', undefined],
         ['C10', 'pass', undefined],
       ],
-      'a scripted provider and one capability: every row passes',
+      JSON.stringify(record.records.map(({ stage, outcome, reasonCode }) => ({ stage, outcome, reasonCode }))),
     );
     assert.equal(run.exitCode, 0);
     assert.equal(run.dispatched(), 2, 'the conformance call and the one allowed C10 call dispatched');
@@ -367,6 +366,22 @@ test('C01, C02, C16 and C10 run on one provisioned store, each on its own identi
     );
     for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.equal(new Set(identities.map(identity => identity[key])).size, 3, `C01, C02 and C10 each own their ${key}`);
     assert.deepEqual(checkEvidence({ evidenceDir: run.dir, env: fixture.envOf(), repositoryRoot: tempRoot('repo') }), { exitCode: 0, output: 'EVIDENCE_CLEAN 4 case(s)' });
+  } finally {
+    provisioning.cleanup();
+  }
+});
+
+test('C10 refuses an existing task on one provisioned store before dispatch', async () => {
+  const provisioning = provisioningFixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(provisioning.config, provisioning.transport));
+    assert.ok('kind' in capability);
+    const run = await doubledCampaign(undefined, undefined, { capability, stateRoot: dirname(provisioning.config.selectedStore), c02TaskId: `${taskOf().taskId}-c10` });
+    const record = JSON.parse(readFileSync(join(run.dir, 'campaign.json'), 'utf8')) as { records: { caseId?: string; outcome: string; reasonCode?: string }[] };
+    const row = record.records.find(item => item.caseId === 'C10');
+    assert.equal(row?.outcome, 'not-run');
+    assert.equal(row.reasonCode, 'c10-identity-not-fresh');
+    assert.equal(run.dispatched(), 1);
   } finally {
     provisioning.cleanup();
   }

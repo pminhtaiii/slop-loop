@@ -232,6 +232,7 @@ async function runC10(assembly: RealTierAssembly, options: CaseStageOptions): Pr
   // C10 binds the C01 entry's fixture under its own task, run and workspace identity, so it cannot collide with C01 on one store.
   const customTask = c10ControlTask(assembly);
   if (customTask === undefined) return caseNotRun('C10', 'c10-fixture-unavailable', { attempt: 1 });
+  if ((await assembly.owners.components.statePort.loadTask(customTask.taskId)) !== null) return caseNotRun('C10', 'c10-identity-not-fresh', { attempt: 1 });
   const binding = await bindRealTierTask(assembly, {
     caseId: 'C01',
     pins: options.pins,

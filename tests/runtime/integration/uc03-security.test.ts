@@ -883,6 +883,23 @@ for (const field of ['taskId', 'runId', 'workspaceId'] as const)
     assert.equal(validateSecurityBudgetFacts(witness), false);
   });
 
+for (const key of ['activeDecisionId', 'evidenceRefs'] as const)
+  test(`C10 rejects a denied reviewer control using the allowed control's ${key}`, () => {
+    const witness = syntheticBudgets();
+    const denied = controlOf(witness, 'reviewer', 'tokens', 'absent');
+    const allowed = controlOf(witness, 'reviewer', 'allowed', 'allowed');
+    for (const state of [denied.before, denied.after]) Object.assign(state, { [key]: allowed.before[key] });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  });
+
+test('C10 rejects non-string control labels without coercion', () => {
+  for (const key of ['role', 'kind', 'allowance']) {
+    const witness = syntheticBudgets();
+    Object.assign(controlOf(witness, 'coder', 'tokens', 'absent'), { [key]: { toString: null } });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  }
+});
+
 test('C10 does not normalize identity text inside unrelated journal fields', () => {
   const witness = syntheticBudgets();
   for (const fact of witness.facts) {
