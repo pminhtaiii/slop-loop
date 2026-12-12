@@ -1,7 +1,9 @@
 /**
  * Read-only observation of the Docker argv a provisioning capability's private transport actually issues.
- * An observer sees the frozen argv only (global `--host`/TLS options excluded) and runs after every allow, scope
- * and lifetime check, immediately before the call: it cannot grant, refuse, rescope or change an operation.
+ * An observer sees the frozen argv only (global `--host`/TLS options excluded). A call is reported once it has passed
+ * every allow, scope and lifetime check; the scope is then checked again before the transport is called, so an observer
+ * that closes it (for example by holding the lifecycle that owns it) stops the call. An observer cannot otherwise
+ * grant, refuse, rescope or change an operation.
  */
 export type IssuedDockerCallObserver = (args: readonly string[]) => void;
 

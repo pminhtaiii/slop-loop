@@ -358,7 +358,7 @@ export async function invokeWorkspaceProvisioning(
   )
     return null;
   reportIssuedDockerCall(authority, args);
-  return retained.operator.transport.spawn('docker', [...host.prefix, ...args], options);
+  return pinnedCallCurrent(host, args, scope) ? retained.operator.transport.spawn('docker', [...host.prefix, ...args], options) : null;
 }
 
 /** Fixed B scope guard. Loading A/B is deferred until an actual effect supplies a scope. */

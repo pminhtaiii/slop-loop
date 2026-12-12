@@ -655,8 +655,10 @@ export async function collectC11PythonPackage(options: C11PythonPackageOptions):
 }
 
 /**
- * Feeds every Docker argv issued through the capability's own transport to `record`. Only an issued host built from
- * the capability uses that transport: a controlled transport or a supplied host is counted by the caller's spawn.
+ * Feeds every Docker argv issued through the capability's own transport to `record`. Observation is installed only when
+ * the collector issues its own host from the capability: no supplied host and a non-controlled transport. A controlled
+ * transport is counted by the caller's spawn. A supplied host built by `issueIsolatedDockerHost` still uses the
+ * capability's transport, so its calls are neither observed here nor passed to the caller's spawn.
  */
 function issuedCallsFrom(dependencies: RealTierDependencies, transport: C11PythonPackageOptions['transport'], record: (args: readonly string[]) => void): () => void {
   const { workspaceProvisioning, host } = dependencies;

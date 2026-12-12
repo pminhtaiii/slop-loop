@@ -9,7 +9,11 @@ import { readWorkspaceObservation, executorOwner, validBinding, type WorkspaceAu
 import { safeDataV02 } from '../../../src/approvals/control-v02.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { originalRealTierWorkspaceOwner, realTierWorkspaceBinding } from '../../../src/runtime/real-tier-workspace-owner.ts';
-import { pinnedHostOf } from '../../../src/foundation/docker-workspace-host.ts';
+import { pinnedHostOf, type PinnedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
+import { callPinnedHost } from '../../../src/foundation/docker-spawn.ts';
+import { observeContainer } from '../../../src/foundation/docker-container-observation.ts';
+import { VOLUME_OP_OPTIONS } from '../../../src/foundation/docker-controller-argv.ts';
+import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { withWorkingCopyRecord, workingCopyRoot } from '../../../src/runtime/real-tier-working-copy.ts';
 import type { WorkingCopyRecord } from '../../../src/runtime/real-tier-working-copy.ts';
 import type { SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -70,6 +74,17 @@ function files(root: string): FileFact[] {
   walk('');
   return result.sort((a, b) => a.path.localeCompare(b.path));
 }
+/**
+ * The anchor is read on the host the workspace was issued on. The controller's own client is the ambient one: on a provisioned
+ * store it would reach the outer daemon, which knows no workspace container, so its observation could never describe the anchor.
+ */
+const issuedSpawn =
+  (host: PinnedDockerHost): StructuredSpawn =>
+  async (_command, args, options) => {
+    const result = await callPinnedHost(host, args, options);
+    if (result === null) throw new Error('PRESERVATION_HOST_UNAVAILABLE');
+    return result;
+  };
 /** Captures the selected original actor, exact W1 roots, complete file inventories and B journal.
  * Anchor inspect is read-only. No volume helper, lease, A operation or successor is issued.
  */
@@ -106,7 +121,7 @@ export async function measurePreservation(assembly: RealTierAssembly, ids: Seede
     owner,
     authorityBinding: binding,
     lifecycle: { binding: bound, tier: host.tier, raw, host: hostFacts },
-    anchor: await assembly.controller.observeContainer(id),
+    anchor: await observeContainer(id, issuedSpawn(pinned), VOLUME_OP_OPTIONS),
     files: files(mapping.copy.path),
     baselineFiles: files(mapping.baseline.path),
     ownerFiles: files(storage.taskDir(ids.taskId)),
