@@ -13,6 +13,13 @@ import { validateBudgetLedger, validateApprovalRequestBinding, validateVerificat
 import { isObject, checkStr, checkStringArray } from './validation.ts';
 
 const ALLOWED_STEP_KEYS = new Set(['id', 'title', 'description', 'status', 'predecessorIds', 'startedAt', 'completedAt', 'evidenceRefs', 'requiredEvidenceRefs', 'error', 'changedFiles']);
+const UNSAFE_COMPACT_DIRECTIVE_PATTERN = /<\/?(?:system|assistant|user|instructions|developer)\b[^>]*>/i;
+
+function checkSafeSummaryText(errors: ValidationError[], value: unknown, path: string): void {
+  if (typeof value === 'string' && UNSAFE_COMPACT_DIRECTIVE_PATTERN.test(value)) {
+    errors.push({ path, message: `${path} must not contain control tag directives`, code: 'UNSAFE_DIRECTIVE' });
+  }
+}
 
 export function validateStepStatus(status: unknown, path = 'status'): ValidationResult<StepStatus> {
   if (status === 'todo' || status === 'doing' || status === 'done' || status === 'failed') {
@@ -168,11 +175,23 @@ export function validateCompactSummary(val: unknown, path = 'summary'): Validati
     errors.push({ path: `${path}.sourceStateVersion`, message: 'sourceStateVersion must be an integer >= 1', code: 'INVALID_VERSION' });
   }
   checkStr(errors, val.goal, `${path}.goal`, 'goal must be non-empty', 'INVALID_GOAL');
+  checkSafeSummaryText(errors, val.goal, `${path}.goal`);
   checkStringArray(errors, val.constraints, `${path}.constraints`, 'constraints', 'INVALID_CONSTRAINTS', true);
+  if (Array.isArray(val.constraints)) {
+    val.constraints.forEach((item, idx) => checkSafeSummaryText(errors, item, `${path}.constraints[${idx}]`));
+  }
   checkStringArray(errors, val.completedWork, `${path}.completedWork`, 'completedWork', 'INVALID_COMPLETED_WORK', true);
+  if (Array.isArray(val.completedWork)) {
+    val.completedWork.forEach((item, idx) => checkSafeSummaryText(errors, item, `${path}.completedWork[${idx}]`));
+  }
   checkStr(errors, val.currentState, `${path}.currentState`, 'currentState must be non-empty', 'INVALID_CURRENT_STATE');
+  checkSafeSummaryText(errors, val.currentState, `${path}.currentState`);
   checkStringArray(errors, val.openRisks, `${path}.openRisks`, 'openRisks', 'INVALID_OPEN_RISKS', true);
+  if (Array.isArray(val.openRisks)) {
+    val.openRisks.forEach((item, idx) => checkSafeSummaryText(errors, item, `${path}.openRisks[${idx}]`));
+  }
   checkStr(errors, val.nextAction, `${path}.nextAction`, 'nextAction must be non-empty', 'INVALID_NEXT_ACTION');
+  checkSafeSummaryText(errors, val.nextAction, `${path}.nextAction`);
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, value: val as unknown as CompactSummary };
