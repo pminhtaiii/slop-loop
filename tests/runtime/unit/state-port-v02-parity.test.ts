@@ -14,11 +14,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/uc03/v02/attempt.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { FenceProofV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { FenceProofV02, StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import type { MemoryFenceProofV02, MemoryJournalSnapshotV02 } from '../support/uc03/memory-state.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -50,6 +51,7 @@ function seedTask(): TaskState {
 interface Pair {
   readonly memory: MemoryStatePortV02;
   readonly durable: DurableStatePortV02;
+  readonly records: StatePortStore;
 }
 
 async function withBoth(body: (pair: Pair) => Promise<void>): Promise<void> {
@@ -68,7 +70,7 @@ async function withBoth(body: (pair: Pair) => Promise<void>): Promise<void> {
       initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
     });
     await durable.transition(seedTask(), 0);
-    await body({ memory, durable });
+    await body({ memory, durable, records: new StatePortStore(store) });
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
@@ -129,6 +131,149 @@ function assertFenceParity(memory: MemoryFenceProofV02 | null, durable: FencePro
   assert.equal(durable.proofRef.digest, memory.proofRef.digest);
   assert.equal(durable.adapterEvidenceRefs[0]?.digest, memory.adapterEvidenceRefs[0]?.digest);
 }
+
+// Interrupted fixtures replace records only; assertions below exercise the public port methods.
+function memoryRecords(memory: MemoryStatePortV02): { readonly claims: Map<string, StoredClaimV02>; readonly attempts: Map<string, StoredAttemptV02> } {
+  // The fake owns these maps, and this fixture changes only the shared stored-record fields.
+  return memory as unknown as { readonly claims: Map<string, StoredClaimV02>; readonly attempts: Map<string, StoredAttemptV02> };
+}
+
+test('trusted context: confirmation before claim status persistence permits outcome and reconciliation without another attempt', async () => {
+  for (const early of [false, true]) {
+    await withBoth(async pair => {
+      const claim = await pair.memory.claim(context);
+      assert.deepEqual(await pair.durable.claim(context), claim);
+      const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+      const attempt = await pair.memory.beginAttempt(claim.claimId, executor);
+      assert.deepEqual(await pair.durable.beginAttempt(claim.claimId, executor), attempt);
+      if (early) {
+        const stored = await pair.records.readAttempt(context.taskId, attempt.attemptId);
+        assert.ok(stored);
+        const confirmed = { ...stored, status: 'dispatched' as const, dispatchConfirmed: true as const };
+        memoryRecords(pair.memory).attempts.set(attempt.attemptId, structuredClone(confirmed));
+        await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${attempt.attemptId}.json`), confirmed);
+      } else {
+        const request = { claimId: claim.claimId, attemptId: attempt.attemptId, payloadDigest: context.actionDigest, expectedControlVersion: attempt.postBeginControlVersion, expectedEpoch: attempt.epoch };
+        assert.equal((await pair.memory.confirmDispatch(request)).outcome, 'dispatched');
+        assert.equal((await pair.durable.confirmDispatch(request)).outcome, 'dispatched');
+      }
+      const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await pair.memory.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
+      assert.deepEqual(await pair.durable.recordOutcome(outcome), { outcome: 'uncertain', receiptId: outcome.receiptId });
+      assert.deepEqual(await pair.memory.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+      assert.deepEqual(await pair.durable.recordOutcome(outcome), { outcome: 'already-recorded', receiptId: outcome.receiptId });
+      assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'trusted-context-hold'), true);
+      assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'trusted-context-hold'), true);
+      const memoryFence = await pair.memory.fenceAttemptRecipient(claim.claimId, executor);
+      const durableFence = await pair.durable.fenceAttemptRecipient(claim.claimId, executor);
+      assert.ok(memoryFence && durableFence);
+      const effect = { reference: 'trusted-context-effect', digest: computeCanonicalSha256('trusted-context-effect') };
+      const accounting = [{ reference: 'trusted-context-accounting', digest: computeCanonicalSha256('trusted-context-accounting') }];
+      const evidence = { predecessorReceiptId: outcome.receiptId, effectEvidenceRef: effect, accountingEvidenceRefs: accounting };
+      assert.equal(await pair.memory.publishRecoveryEvidence(evidence), true);
+      assert.equal(await pair.durable.publishRecoveryEvidence(context.taskId, evidence), true);
+      for (const [port, fence, controlVersion] of [
+        [pair.memory, memoryFence, pair.memory.getJournalSnapshot().controlVersion],
+        [pair.durable, durableFence, snapshotOf(pair).controlVersion],
+      ] as const) {
+        const task = await port.loadTask(context.taskId);
+        assert.ok(task);
+        const receipt = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, context, {
+          disposition: 'observed-and-accounted', effectEvidenceRef: effect, accountingEvidenceRefs: accounting, evidenceRefs: [effect, ...accounting],
+          expectedCurrentTaskStateVersion: task.stateVersion, expectedCurrentControlVersion: controlVersion,
+        });
+        assert.deepEqual(await port.reconcileUncertain(receipt), { outcome: 'settled', receiptId: receipt.reconciliationId });
+        assert.equal(await port.readOpenOutcome(attempt.attemptId), null);
+        assert.equal(fence.recipientIdentity.processIncarnation, executor.processIncarnation);
+      }
+      assert.deepEqual(await pair.memory.loadTask(context.taskId), await pair.durable.loadTask(context.taskId));
+      assert.equal(pair.memory.getJournalSnapshot().attempts.length, 1);
+      assert.equal(snapshotOf(pair).attempts.length, 1);
+    });
+  }
+});
+
+test('trusted context: missing, unrelated and stale attempts supply no confirmation or mutation', async () => {
+  for (const kind of ['missing', 'unrelated', 'stale'] as const) {
+    await withBoth(async pair => {
+      const claim = await pair.memory.claim(context);
+      assert.deepEqual(await pair.durable.claim(context), claim);
+      const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+      const attempt = await pair.memory.beginAttempt(claim.claimId, executor);
+      assert.deepEqual(await pair.durable.beginAttempt(claim.claimId, executor), attempt);
+      const changed = kind === 'stale' ? attempt : { ...attempt, attemptId: `${kind}-attempt` };
+      if (kind === 'unrelated') {
+        const unbound: StoredAttemptV02 = { receipt: changed, claimId: claim.claimId, status: 'dispatched', dispatchConfirmed: true };
+        memoryRecords(pair.memory).attempts.set(changed.attemptId, structuredClone(unbound));
+        await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${changed.attemptId}.json`), unbound);
+      }
+      const initial = createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain' });
+      const outcome = kind === 'stale'
+        ? createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain', versions: { ...initial.versions, epoch: attempt.epoch + 1 } })
+        : initial;
+      for (const port of [pair.memory, pair.durable]) {
+        const before = port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair);
+        const task = await port.loadTask(context.taskId);
+        assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'uncertain', receiptId: '' });
+        assert.deepEqual(port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair), before);
+        assert.deepEqual(await port.loadTask(context.taskId), task);
+      }
+      const validOutcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
+      assert.deepEqual(await pair.memory.recordOutcome(validOutcome), { outcome: 'uncertain', receiptId: validOutcome.receiptId });
+      assert.deepEqual(await pair.durable.recordOutcome(validOutcome), { outcome: 'uncertain', receiptId: validOutcome.receiptId });
+      assert.equal(await pair.memory.setTaskControl(context.taskId, 'paused', 'unconfirmed-hold'), true);
+      assert.equal(await pair.durable.setTaskControl(context.taskId, 'paused', 'unconfirmed-hold'), true);
+      const memoryFence = await pair.memory.fenceAttemptRecipient(claim.claimId, executor);
+      const durableFence = await pair.durable.fenceAttemptRecipient(claim.claimId, executor);
+      assertFenceParity(memoryFence, durableFence);
+      assert.ok(memoryFence && durableFence);
+      const task = await pair.memory.loadTask(context.taskId);
+      assert.ok(task);
+      const valid = createTestUncertainReconciliationReceiptV02(validOutcome, claim, attempt, context, {
+        disposition: 'proven-not-dispatched', fencedRecipientIdentity: memoryFence.recipientIdentity,
+        fencingGeneration: memoryFence.fencingGeneration, fencingProof: memoryFence.proofRef,
+        adapterEvidenceRefs: memoryFence.adapterEvidenceRefs, evidenceRefs: [...memoryFence.adapterEvidenceRefs, memoryFence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion, expectedCurrentControlVersion: pair.memory.getJournalSnapshot().controlVersion,
+      });
+      const invalid = createTestUncertainReconciliationReceiptV02(validOutcome, claim, attempt, context, {
+        ...valid,
+        ...(kind === 'stale' ? { expectedCurrentEpoch: attempt.epoch + 1 } : { attemptId: changed.attemptId }),
+      });
+      for (const port of [pair.memory, pair.durable]) {
+        const before = port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair);
+        assert.deepEqual(await port.reconcileUncertain(invalid), { outcome: 'conflict', receiptId: invalid.reconciliationId });
+        assert.deepEqual(port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair), before);
+        assert.deepEqual(await port.loadTask(context.taskId), task);
+        assert.deepEqual(await port.reconcileUncertain(valid), { outcome: 'settled', receiptId: valid.reconciliationId });
+      }
+      assertParity(pair);
+    });
+  }
+});
+
+test('trusted context: terminal claims refuse a new outcome and reconciliation without mutation', async () => {
+  await withBoth(async pair => {
+    const claim = await pair.memory.claim(context);
+    assert.deepEqual(await pair.durable.claim(context), claim);
+    const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
+    const attempt = await pair.memory.beginAttempt(claim.claimId, executor);
+    assert.deepEqual(await pair.durable.beginAttempt(claim.claimId, executor), attempt);
+    const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
+    assert.equal((await pair.memory.recordOutcome(outcome)).outcome, 'settled');
+    assert.equal((await pair.durable.recordOutcome(outcome)).outcome, 'settled');
+    const another = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { receiptId: 'different-terminal-outcome', outcome: 'uncertain' });
+    const reconciliation = createTestUncertainReconciliationReceiptV02(another, claim, attempt, context);
+    for (const port of [pair.memory, pair.durable]) {
+      const before = port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair);
+      const task = await port.loadTask(context.taskId);
+      assert.deepEqual(await port.recordOutcome(another), { outcome: 'uncertain', receiptId: '' });
+      assert.deepEqual(await port.reconcileUncertain(reconciliation), { outcome: 'conflict', receiptId: reconciliation.reconciliationId });
+      assert.deepEqual(port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair), before);
+      assert.deepEqual(await port.loadTask(context.taskId), task);
+    }
+    assertParity(pair);
+  });
+});
 
 test('parity: a claim replays identically and a second admission is refused while one is held', async () => {
   await withBoth(async pair => {
