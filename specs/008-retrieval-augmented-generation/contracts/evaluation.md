@@ -1,5 +1,7 @@
 # Repository-question evaluation — question-evaluation/1
 
+Current observation (2026-12-12): the supplied official experiment completed under the 2026-12-10 one-repetition/45-case amendment, which supersedes older repetition counts below. [Final acceptance evidence](../checklists/live-quality-acceptance.md) keeps T041/G-QUALITY open, separates six mandatory deterministic dimensions from the seven-dimension campaign summary, records two evaluator projection false positives without editing results, and identifies AI-assisted/user-accepted adjudication honestly. No acceptance requirement in this contract is relaxed.
+
 The 2026-12-06 [shared integration amendment](shared-evaluation.md) adds executable registration and a separate controlled integration inventory while preserving this evaluator, all pinned inventories/profiles/rubrics and historical observations. Product large selection is a separate approved decision in [runtime integration](runtime-integration.md); the fixture profiles below remain unchanged and keep their original benchmark bindings. Statements below deferring production selection describe the original evaluation release, not a permission to alter current defaults. No live LLM/held-out quality run is released.
 
 ## Inventory and separation

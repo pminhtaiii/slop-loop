@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feat/rag-live-quality-acceptance` (from `development`); initial planning was authored on `feat/uc03-repair-id-storage-safety` and runtime integration on `feat/rag-runtime-integration`.
 **Created**: 2026-11-12 (Asia/Saigon)
-**Status**: T027–T035 and T017/T018 verified at source/controlled tier. Amended 2026-12-09 for G-LIVE and G-QUALITY planning (`T036`–`T041`) on `feat/rag-live-quality-acceptance`; implementation (`T036`–`T040`) and live API execution (`T041`) remain separately gated.
+**Status**: Implementation through T040 and T042 is feature-frozen at its recorded verification tiers. The supplied official `g-quality-live-final-v1` experiment completed; full acceptance is not achieved. T041/G-QUALITY remain open: 40/42 live cases pass SC-014's six deterministic dimensions (report summary 34/42 includes expectedOutcome), overall grades are 21 pass/21 fail, and two regrade provenance false positives require separately approved evaluator repair. Semantic adjudication was AI-assisted and user-accepted, not independent human grading. See [acceptance record](checklists/live-quality-acceptance.md); criteria below remain unchanged.
 **Input**: User discussion and [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md): read-only questions about a separate target Python repository, improved existing search/read tools, active-session follow-ups, and evidence/clarification evaluation. The 2026-11-13 decision adds persistent hybrid retrieval for UC-02.
 
 ## User Scenarios & Testing *(mandatory)*

@@ -3,6 +3,8 @@
 **Branch**: `feat/rag-live-quality-acceptance` | **Date**: 2026-12-09 amendment (initial plan 2026-11-12; runtime integration 2026-12-06) | **Spec**: [spec.md](spec.md)
 **Input**: [ADR-0008](../../docs/adr/0008-read-only-target-repository-questions.md).
 
+**Observed checkpoint (2026-12-12)**: Implementation is feature-frozen and the supplied official one-repetition, 45-case experiment is complete. T041/G-QUALITY/full semantic acceptance remain open; see [acceptance record](checklists/live-quality-acceptance.md). This status update does not change the implementation plan, mandatory criteria or historical authorization. Semantic assessment was AI-assisted and user-accepted, not independent human grading.
+
 ## Summary
 
 Read-only repository Q&A with an adaptive search/read loop, span citations, honest clarification/incomplete outcomes, active-session follow-ups and inspectable evaluation. Reuse controlled repository access; add match-centered search/ranged reads through a narrow additive interface, preserving repair signatures/behavior. UC-02 adds persistent semantic retrieval with an exact-symbol lane. Planning does not release implementation.

@@ -58,7 +58,9 @@ The inspected tsconfig uses `outDir: dist` and `rootDir: .`; these are future co
 7. **Session**: Follow-up reuses only checked/reissued spans. Compaction preserves authoritative ledger separately; switch creates new task and removes old repo source from active context. Restart cannot resume an expired session from summary.
 8. **Evaluation**: All 36 development cases have observations/dimensions or explicit reasons. Compare three profiles; fake semantic claim with valid citations fails semantic grade. Pending-human/not-run cannot pass. Held-out unavailable -> not-run, not a fabricated pass.
 
-## Real-model experiment (not runnable until G-LIVE)
+## Real-model experiment (requires separate execution authorization)
+
+The supplied official one-repetition/45-case experiment is completed; see [acceptance disposition](checklists/live-quality-acceptance.md). T041/G-QUALITY remain open. This historical procedure grants no new API call, regrade or acceptance authority; the 2026-12-10 decision supersedes its older repetition counts.
 
 Invoke the library driver only through admitted host composition, with approved provider/model/pricing/accounting/owner and artifact policy. Feed held-out material through evaluator-only port, never target files. Three repetitions per case/profile, each independently bound and graded. Required semantic judgments receive human dispositions; model-assisted grading cannot approve its own outputs. Retain candidate/config/case/report digests and source snapshot; live acceptance must not be inferred from controlled tests, provider availability or report schema validity.
 

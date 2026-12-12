@@ -1,5 +1,13 @@
 # Scope and authorization decisions
 
+### 2026-12-12 — Official experiment documentation and acceptance boundary
+
+Authority: the user supplied `g-quality-live-final-v1`, requested full UC-02 summary/acceptance documentation and analysis of two post-regrade provenance failures, explicitly required transparent AI-assisted/user-accepted semantic assessment, and authorized scoped commit/push, existing paired Draft PR updates and integration of newer development commits. No new Live/Ragas run, source repair, CodeRabbit invocation or protected-branch merge is released.
+
+Implementation remains feature-frozen. The official experiment is completed, but T041/G-QUALITY and full SC-006/SC-007/SC-014 acceptance remain open. The [acceptance record](../checklists/live-quality-acceptance.md) records 40/42 live cases passing the six SC-014 deterministic dimensions, 34/42 passing the report's seven-dimension counter, 21 pass/21 fail overall, and two independently reproduced evaluator evidence-range projection false positives. Their diagnosis does not authorize changing old results or repairing the evaluator. Forty-eight digest-bound adjudication records are AI-assisted and user-accepted; they are not independent human grading and do not waive the existing live adjudication contract or required failures. Indexing independently per case without cross-case index reuse is an accepted limitation of the experimental method, not a newly prioritized optimization.
+
+The 2026-12-10 one-repetition, 45-case scope and all mandatory thresholds remain controlling; older 84-run decisions below remain historical. Approval of the assessment method or completion of documentation is not acceptance of failing mandatory criteria. Any minimum evaluator repair, separate derived regrade, renewed quality work or acceptance-process change requires its own approval.
+
 ### 2026-12-10 — Post-pilot-03 product budget and Gemini translation amendment
 
 Authority: user-approved adjustments following live pilot execution before official `T041` acceptance.
