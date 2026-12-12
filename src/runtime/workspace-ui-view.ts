@@ -34,7 +34,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     clear(feed);
     var run = activeRun();
     var id = runIdOf(run);
-    var isEmpty = !run;
+    var isEmpty = !run && !hasActiveUcResult() && !state.previewMsg;
     if (center) center.classList.toggle("is-empty", isEmpty);
     if (crumb) crumb.textContent = run ? (id.slice(0, 14) + " • " + (run.status || "active")) : "Coding Agent";
 
