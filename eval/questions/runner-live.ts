@@ -100,7 +100,11 @@ export function projectEvaluationEvidence(result: QuestionResultV1, references: 
   // coordinates only after every issued ID has had access to the reference.
   const resolved = resolveIssuedRanges(result, entries);
   const issued = resolved.slice(0, issuedCount);
-  return resolved.filter((span, index) => index < issuedCount || !issued.some(row => row.path === span.path && row.startLine === span.startLine && row.endLine === span.endLine));
+  return resolved.filter((span, index) => index < issuedCount || !issued.some(row => sameExcerpt(row, span) && row.startLine === span.startLine && row.endLine === span.endLine));
+}
+
+function sameExcerpt(left: QuestionEvaluationEvidenceV1, right: QuestionEvaluationEvidenceV1): boolean {
+  return left.path === right.path && left.revisionDigest === right.revisionDigest && left.fileDigest === right.fileDigest && left.excerptDigest === right.excerptDigest;
 }
 
 /**
@@ -111,9 +115,8 @@ export function projectEvaluationEvidence(result: QuestionResultV1, references: 
 export function resolveIssuedRanges(result: QuestionResultV1, entries: readonly QuestionEvaluationEvidenceV1[]): readonly QuestionEvaluationEvidenceV1[] {
   if (!('citations' in result) || result.citations.length < 2) return entries;
   const issued = new Set(result.citations.map(c => c.evidenceId));
-  const references = entries.filter(span => /^admitted-[0-9a-f]{64}$/u.test(span.evidenceId) && !issued.has(span.evidenceId));
-  if (!references.length) return entries;
   return entries.map(anchor => {
+    if (!issued.has(anchor.evidenceId)) return anchor;
     const group = result.citations.filter(c => c.evidenceId === anchor.evidenceId);
     const first = group[0];
     if (!first || group.length < 2 || first.range.startLine !== anchor.startLine || first.range.endLine !== anchor.endLine) return anchor;
@@ -123,17 +126,13 @@ export function resolveIssuedRanges(result: QuestionResultV1, entries: readonly 
     )
       return anchor;
     if (group.every(c => anchor.startLine <= c.range.startLine && anchor.endLine >= c.range.endLine)) return anchor;
-    const admitted = references.filter(
-      span =>
-        span.startLine <= anchor.startLine &&
-        span.endLine >= anchor.endLine &&
-        span.path === anchor.path &&
-        span.revisionDigest === anchor.revisionDigest &&
-        span.fileDigest === anchor.fileDigest &&
-        span.excerptDigest === anchor.excerptDigest,
-    );
+    const candidates = entries.filter(span => span.startLine <= anchor.startLine && span.endLine >= anchor.endLine && sameExcerpt(span, anchor));
+    const admitted = candidates.filter(span => /^admitted-[0-9a-f]{64}$/u.test(span.evidenceId) && !issued.has(span.evidenceId));
     const full = admitted[0];
     if (!full || admitted.length !== 1 || group.some(c => c.range.startLine < full.startLine || c.range.endLine > full.endLine)) return anchor;
+    // V1 may have hidden a competing full reference behind another issued
+    // row at the same coordinates. That row can veto recovery, never grant it.
+    if (candidates.some(span => span.startLine < full.startLine || span.endLine > full.endLine)) return anchor;
     return { ...anchor, startLine: full.startLine, endLine: full.endLine };
   });
 }

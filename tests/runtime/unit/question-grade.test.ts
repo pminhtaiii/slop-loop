@@ -1215,7 +1215,13 @@ test('multiple citations of one issued excerpt retain the admitted span and surv
     { ...citation, range: { startLine: 8, endLine: 8 } },
     { ...citation, range: { startLine: 5, endLine: 6 } },
   ];
-  const result = { ...f.result, citations, claims: f.result.claims.map(claim => ({ ...claim, evidence: citations.map(({ evidenceId, range }) => ({ evidenceId, range })) })) };
+  const answer = f.result;
+  const withCitations = (rows: typeof citations) => ({
+    ...answer,
+    citations: rows,
+    claims: answer.claims.map(claim => ({ ...claim, evidence: rows.map(({ evidenceId, range }) => ({ evidenceId, range })) })),
+  });
+  const result = withCitations(citations);
   const legacy = projectEvaluationEvidence({ ...result, citations: citations.slice(0, 1) }, [ref]);
   assert.equal(legacy.length, 2);
   const projected = projectEvaluationEvidence(result, [ref]);
@@ -1223,16 +1229,17 @@ test('multiple citations of one issued excerpt retain the admitted span and surv
     projected.filter(row => row.evidenceId === citation.evidenceId),
     original.evidence,
   );
-  const resultDigest = digest(result);
-  const artifact = { ...original.artifact, digest: resultDigest, bytes: Buffer.byteLength(JSON.stringify(result)) };
-  async function check(evidence: QuestionEvaluationObservationV1['evidence'], expected: 'pass' | 'fail') {
+  const retained = original.artifact;
+  async function check(evidence: QuestionEvaluationObservationV1['evidence'], expected: 'pass' | 'fail', answer = result) {
+    const resultDigest = digest(answer);
+    const artifact = { ...retained, digest: resultDigest, bytes: Buffer.byteLength(JSON.stringify(answer)) };
     const report = { ...replaceObservation(f.report, { evidence, resultDigest, artifact }), tier: 'live' as const };
     const graded = await gradeQuestionEvaluation({
       caseDefinition: f.caseDefinition,
       profile: f.profile,
       report,
       control: control(),
-      evaluatorPorts: { loadArtifact: async () => ({ ...f.artifact, result }), humanDecisions: [human({ ...f, report })] },
+      evaluatorPorts: { loadArtifact: async () => ({ ...f.artifact, result: answer }), humanDecisions: [human({ ...f, report })] },
     });
     assert.ok(graded.ok);
     assert.equal(graded.grade.dimensions.provenance.disposition, expected);
@@ -1246,10 +1253,24 @@ test('multiple citations of one issued excerpt retain the admitted span and surv
   await check(projectEvaluationEvidence(result, [elsewhere, ref]), 'pass');
   // A second ID can cite the entire excerpt, but cannot itself grant coverage.
   const both = [...citations, { ...citation, evidenceId: 'second-issued' }];
-  const shared = { ...result, citations: both, claims: result.claims.map(claim => ({ ...claim, evidence: both.map(({ evidenceId, range }) => ({ evidenceId, range })) })) };
+  const shared = withCitations(both);
   const rows = projectEvaluationEvidence(shared, [ref, ref]);
   assert.deepEqual(rows, [original.evidence[0], { ...original.evidence[0], evidenceId: 'second-issued' }]);
   assert.equal(projectEvaluationEvidence(shared, [])[0]?.startLine, 8);
+  await check(rows, 'pass', shared);
+  // A competing excerpt at 7–10 contains the first citation on line 8.
+  // Suppressing it because another ID cites 7–10 must not let regrade pick 5–8.
+  const competing = { ...ref, range: { startLine: 7, endLine: 10 } };
+  const collision = [...citations, { ...citation, evidenceId: 'second-issued', range: competing.range }];
+  const ambiguous = withCitations(collision);
+  const unresolved = projectEvaluationEvidence(ambiguous, [ref, competing]);
+  assert.equal(unresolved[0]?.startLine, 8);
+  await check(unresolved, 'fail', ambiguous);
+  await check(
+    unresolved.filter(row => row.evidenceId === 'second-issued' || row.endLine !== 10),
+    'fail',
+    ambiguous,
+  );
   const [anchor, full] = legacy;
   assert.ok(anchor && full);
   await check([anchor], 'fail');
