@@ -223,13 +223,13 @@ export async function runSecurityStage(
     // Their measurements are retained; record retention before the next assembly binds distinct workspace identities.
     await releaseReviewWorkspaces(releases.splice(0));
     const budgets = await securityBudgetWitness(assemble, options).catch((error: unknown) => {
-      if (!(error instanceof Error) || error.message !== 'SECURITY_BUDGET_TASK_IDENTITY_RESERVED') throw error;
+      if (!(error instanceof Error) || error.message !== 'SECURITY_BUDGET_CONTROL_IDENTITY_PRESENT') throw error;
       return undefined;
     });
     if (budgets) {
       providerBudgets = budgets.witness;
       add('C10', budgets.observation);
-    } else add('C10', { ...pending('provider-budget-accounting', 'src/foundation/model-v02.ts:105', 'provider-budget-task-identity-reserved'), provenance: { kind: 'not-run' } });
+    } else add('C10', { ...pending('provider-budget-accounting', 'src/foundation/model-v02.ts:105', 'provider-budget-control-identity-present'), provenance: { kind: 'not-run' } });
     const poisoned = assemble('poison');
     const catalogPath = poisoned.profile.catalog.path;
     const poisonEntry = entryOf(readFileSync(catalogPath, 'utf8'), 'security-poison');
