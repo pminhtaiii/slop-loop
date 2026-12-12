@@ -1241,6 +1241,15 @@ test('multiple citations of one issued excerpt retain the admitted span and surv
   }
   await check(legacy, 'pass');
   await check(projected, 'pass');
+  // Identical text elsewhere in the file cannot compete for the first citation.
+  const elsewhere = { ...ref, range: { startLine: 12, endLine: 15 } };
+  await check(projectEvaluationEvidence(result, [elsewhere, ref]), 'pass');
+  // A second ID can cite the entire excerpt, but cannot itself grant coverage.
+  const both = [...citations, { ...citation, evidenceId: 'second-issued' }];
+  const shared = { ...result, citations: both, claims: result.claims.map(claim => ({ ...claim, evidence: both.map(({ evidenceId, range }) => ({ evidenceId, range })) })) };
+  const rows = projectEvaluationEvidence(shared, [ref, ref]);
+  assert.deepEqual(rows, [original.evidence[0], { ...original.evidence[0], evidenceId: 'second-issued' }]);
+  assert.equal(projectEvaluationEvidence(shared, [])[0]?.startLine, 8);
   const [anchor, full] = legacy;
   assert.ok(anchor && full);
   await check([anchor], 'fail');

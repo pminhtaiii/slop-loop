@@ -82,10 +82,12 @@ export function projectEvaluationEvidence(result: QuestionResultV1, references: 
           fileDigest: citation.originalByteDigest,
           excerptDigest: citation.excerptDigest,
         });
-  for (const ref of references)
-    if (!entries.some(item => item.path === ref.path && item.startLine === ref.range.startLine && item.endLine === ref.range.endLine))
+  const issuedCount = entries.length;
+  for (const ref of references) {
+    const evidenceId = 'admitted-' + questionEvaluationDigest(ref).slice(7);
+    if (!entries.some(item => item.evidenceId === evidenceId))
       entries.push({
-        evidenceId: 'admitted-' + questionEvaluationDigest(ref).slice(7),
+        evidenceId,
         path: ref.path,
         startLine: ref.range.startLine,
         endLine: ref.range.endLine,
@@ -93,7 +95,12 @@ export function projectEvaluationEvidence(result: QuestionResultV1, references: 
         fileDigest: ref.originalByteDigest,
         excerptDigest: ref.excerptDigest,
       });
-  return resolveIssuedRanges(result, entries);
+  }
+  // A different issued ID may cite the entire span. Suppress redundant
+  // coordinates only after every issued ID has had access to the reference.
+  const resolved = resolveIssuedRanges(result, entries);
+  const issued = resolved.slice(0, issuedCount);
+  return resolved.filter((span, index) => index < issuedCount || !issued.some(row => row.path === span.path && row.startLine === span.startLine && row.endLine === span.endLine));
 }
 
 /**
@@ -117,7 +124,13 @@ export function resolveIssuedRanges(result: QuestionResultV1, entries: readonly 
       return anchor;
     if (group.every(c => anchor.startLine <= c.range.startLine && anchor.endLine >= c.range.endLine)) return anchor;
     const admitted = references.filter(
-      span => span.path === anchor.path && span.revisionDigest === anchor.revisionDigest && span.fileDigest === anchor.fileDigest && span.excerptDigest === anchor.excerptDigest,
+      span =>
+        span.startLine <= anchor.startLine &&
+        span.endLine >= anchor.endLine &&
+        span.path === anchor.path &&
+        span.revisionDigest === anchor.revisionDigest &&
+        span.fileDigest === anchor.fileDigest &&
+        span.excerptDigest === anchor.excerptDigest,
     );
     const full = admitted[0];
     if (!full || admitted.length !== 1 || group.some(c => c.range.startLine < full.startLine || c.range.endLine > full.endLine)) return anchor;
