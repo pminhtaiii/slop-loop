@@ -36,6 +36,7 @@ import type { StoredAdmissionV02 } from './state-port-v02-authority.ts';
 import type { AuthorityPublicationReceiptV02 } from '../../approvals/control-v02.ts';
 import type { AuthorityPublicationOptionsV02 } from '../../approvals/control-v02.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
+import { ConsequentialOperationStore } from './consequential-operation-store.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, TaskControlModeV02 } from './state-port-v02-types.ts';
 import { CONTROL_MODES, DEFAULT_CONTROL } from './state-port-v02-types.ts';
 import * as claims from './state-port-v02-claims.ts';
@@ -113,6 +114,12 @@ export class DurableStatePortV02 implements StatePortV02 {
 
   get taskId(): string | undefined {
     return this.boundTaskId;
+  }
+
+  /** Companion storage shares this owner's exact strict task lock and containment. */
+  consequentialOperations(): ConsequentialOperationStore {
+    if (!this.boundTaskId) throw new Error('CONSEQUENTIAL_TASK_UNBOUND');
+    return new ConsequentialOperationStore(this.statePort, this.boundTaskId, this.controlSeed);
   }
 
   constructor(options: DurableStatePortV02Options) {

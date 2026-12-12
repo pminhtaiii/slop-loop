@@ -282,7 +282,7 @@ test('C02 loss of retained original material refuses without calling the model a
   assert.equal(readFileSync(join(h.repositoryRoot, 'requirements.txt'), 'utf8'), 'pytest==8.4.2\n');
 });
 
-test('C02 covered authentication source remains ordinary despite its security directory name', async () => {
+test('C02 covered authentication source requires action approval and resumes the exact retained patch', async () => {
   const patch = '--- a/src/security/auth.py\n+++ b/src/security/auth.py\n@@ -1 +1 @@\n-old\n+new\n';
   const h = await setup({
     files: { 'src/security/auth.py': 'old\n' },
@@ -290,11 +290,40 @@ test('C02 covered authentication source remains ordinary despite its security di
     patchProposal: approvedPlanRef => ({ kind: 'propose-patch', proposalId: 'covered-auth', diff: patch, targetPaths: ['src/security/auth.py'], approvedPlanRef }),
   });
   const { result } = await approveAndPatch(h);
-  assert.equal(result.state?.node, 'Verify', JSON.stringify(result.reasons));
+  assert.equal(result.outcome, 'pending-approval', JSON.stringify(result.reasons));
+  assert.equal(result.state?.node, 'Patch');
+  assert.equal(readFileSync(join(h.repositoryRoot, 'src/security/auth.py'), 'utf8'), 'old\n', 'plan approval alone cannot authorize the security edit');
+  const waiting = await h.owners.approvalService.list(h.bound.ids.taskId);
+  assert.equal(waiting.control.mode, 'waiting');
+  assert.ok(waiting.decisionId && waiting.decisionId !== result.state?.plan?.decisionRef);
+  const view = await h.owners.approvalService.show(h.bound.ids.taskId, waiting.decisionId);
+  assert.deepEqual(view.presentation.elements.targets, ['src/security/auth.py']);
+  assert.match(view.presentation.elements.consequences, /Risk: HIGH/);
+  const calls = h.counts().fetches;
+  assert.equal(await decide(h, 'approve'), waiting.decisionId);
+  const resumed = await runUC03GraphV02(h.bound.task, h.bound.ports, h.config, result.state ?? undefined);
+  assert.equal(resumed.state?.node, 'Verify', JSON.stringify(resumed.reasons));
+  assert.equal(h.counts().fetches, calls, 'resume must not regenerate the security patch');
   assert.equal(readFileSync(join(h.repositoryRoot, 'src/security/auth.py'), 'utf8'), 'new\n');
-  const history = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
-  const entries = JSON.parse(history.content) as { kind: string; binding?: { actionKind: string } }[];
-  assert.equal(entries.filter(entry => entry.kind === 'request' && entry.binding?.actionKind === 'action').length, 0);
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.policyEvaluationReceipt.result, 'APPROVAL_REQUIRED');
+  assert.equal(resumed.executionEvidence?.patchAdmission?.context.actionDecisionReceipt?.decisionId, waiting.decisionId);
+  const first = await h.owners.approvalService.history(h.bound.ids.taskId, 1);
+  const resolutions: unknown[] = [];
+  for (let page = 1; page <= first.pageCount; page++) {
+    const history = page === 1 ? first : await h.owners.approvalService.history(h.bound.ids.taskId, page);
+    assert.equal(history.snapshotDigest, first.snapshotDigest);
+    const entries: unknown = JSON.parse(history.content);
+    assert.ok(Array.isArray(entries));
+    resolutions.push(
+      ...entries.filter(
+        (entry: unknown) => typeof entry === 'object' && entry !== null && 'kind' in entry && entry.kind === 'resolution' && 'decisionId' in entry && entry.decisionId === waiting.decisionId,
+      ),
+    );
+  }
+  assert.equal(resolutions.length, 1, 'the exact action decision has one durable audit resolution');
+  assert.match(JSON.stringify(resolutions[0]), /"decision":"approved"/);
+  assert.match(JSON.stringify(resolutions[0]), /"operatorChannelRef":"[^"]+"/);
+  assert.match(JSON.stringify(resolutions[0]), /"decidedAt":"\d{4}-\d{2}-\d{2}T/);
 });
 
 test('STD-C02-001 existing *_test.py cannot be weakened through a plan-scoped production patch', async () => {

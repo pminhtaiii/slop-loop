@@ -1,4 +1,5 @@
 import type { WorkspaceEffectAdmission } from './docker-workspace-activity.ts';
+import type { ConsequentialCapability } from './consequential-command-registry.ts';
 import type { DockerOwnedLifecycle } from './docker-owned-lifecycle.ts';
 import type { PinnedDockerHost, TrustedDockerHost } from './docker-workspace-host.ts';
 import type { DurableStore } from '../persistence/store.ts';
@@ -169,6 +170,11 @@ export interface StructuredExecutionResult {
 
 export type WorkspaceLeaseKind = 'read' | 'write';
 
+/** Opaque manager-owned borrowing token. It carries no release authority. */
+export interface BorrowedExclusiveLease {
+  readonly kind: 'borrowed-exclusive-lease';
+}
+
 export interface WorkspaceLease {
   readonly leaseId: string;
   readonly workspaceId: string;
@@ -179,6 +185,8 @@ export interface WorkspaceLease {
 }
 
 export interface ExecuteCommandParams {
+  readonly consequentialCapability?: ConsequentialCapability | undefined;
+  readonly borrowedExclusiveLease?: BorrowedExclusiveLease | undefined;
   readonly workspaceId: string;
   readonly action?: RunCommandAction | undefined;
   readonly executable?: string | undefined;
