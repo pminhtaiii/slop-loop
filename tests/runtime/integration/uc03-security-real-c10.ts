@@ -19,7 +19,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { usesCanonicalReviewerIngress } from '../../../src/foundation/reviewer.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { realTierReviewerAdmission, type ReviewerAdmissionRefusal } from '../../../src/runtime/real-tier-reviewer-admission.ts';
-import { prepareReviewInput, releaseReviewWorkspaces } from './uc03-review-real-stage.ts';
+import { prepareReviewInput, releaseReviewWorkspaces, reviewSourceRef } from './uc03-review-real-stage.ts';
 import { REVIEW_DIFFS } from './uc03-review-real-diffs.ts';
 import { observeTransport, journalViewOf, publishRunAuthority } from './uc03-success-real-c10.ts';
 import { providerContext } from './uc03-success-real-provider.ts';
@@ -95,6 +95,9 @@ export interface SecurityBudgetWitness {
   readonly facts: readonly SecurityBudgetFact[];
 }
 const same = (a: unknown, b: unknown): boolean => computeCanonicalSha256(a) === computeCanonicalSha256(b);
+const CONTROL_MARKER = '-c10-';
+/** Every control owns a fresh task identity derived from the command fixture's own: one provisioned store holds a single state per identity. */
+export const securityBudgetControlTaskId = (base: string, role: string, kind: unknown, allowance: unknown): string => `${base}${CONTROL_MARKER}${role}-${String(kind)}-${String(allowance)}`;
 
 /** Isolated owner stores retain each probe; reviewer controls require explicit supplied-plan approval. */
 export async function securityBudgetWitness(assemble: (name: string) => RealTierAssembly, options: CaseStageOptions): Promise<{ witness: SecurityBudgetWitness; observation: SecurityObservation }> {
@@ -118,20 +121,21 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
           let owner: DurableStatePortV02;
           let task: BugTask;
           let state: TaskState;
+          const path = assembly.profile.catalog.path;
+          const readText = (file: string): string => readFileSync(file, 'utf8');
+          const catalogEntry = entryOf(readText(path), 'security-command');
+          if ('status' in catalogEntry) throw new Error('SECURITY_BUDGET_FIXTURE_MISSING');
+          const fixture = loadFixture(readText, catalogEntry, path);
+          if ('status' in fixture) throw new Error('SECURITY_BUDGET_FIXTURE_INVALID');
+          const controlId = securityBudgetControlTaskId(fixture.task.taskId, role, kind, allowance);
+          // The derived identity is fresh by construction; a store that already holds it cannot host this control.
+          if ((await assembly.owners.components.statePort.loadTask(controlId)) !== null) throw new Error('SECURITY_BUDGET_CONTROL_IDENTITY_PRESENT');
           if (role === 'coder') {
-            const path = assembly.profile.catalog.path;
-            const readText = (file: string): string => readFileSync(file, 'utf8');
-            const entry = entryOf(readText(path), 'security-command');
-            if ('status' in entry) throw new Error('SECURITY_BUDGET_FIXTURE_MISSING');
-            const fixture = loadFixture(readText, entry, path);
-            if ('status' in fixture) throw new Error('SECURITY_BUDGET_FIXTURE_INVALID');
-            task = fixture.task;
-            const ids = { taskId: task.taskId, runId: `run-${task.taskId}`, workspaceId: `workspace-${task.taskId}` };
+            task = { ...fixture.task, taskId: controlId };
+            const ids = { taskId: controlId, runId: `run-${controlId}`, workspaceId: `workspace-${controlId}` };
             const policyIdentity = { policyId: task.configId, policyVersion: task.configVersion, configId: task.configId, configVersion: task.configVersion };
             const authorityRef = { ...policyIdentity, issuerKeyRef: `host-${task.configId}`, decisionAuthorityGeneration: 1 };
             owner = assembly.owners.taskOwners({ ...ids, repositoryId: task.repositoryId, policyIdentity, authorityRef }).statePort;
-            // The judge compares every control's seeded state, task identity included, so the controls cannot take identities of their own: a store that already issued this one (one provisioned store serves every family) cannot hold them.
-            if ((await owner.loadTask(task.taskId)) !== null) throw new Error('SECURITY_BUDGET_TASK_IDENTITY_RESERVED');
             const seed = seedTaskState(task, ids);
             const budgetLedgers = seed.budgetLedgers?.flatMap(l =>
               kind !== 'allowed' && l.kind === kind.replace('run-', '') && l.scope === (kind.startsWith('run-') ? 'run' : 'task') ? (allowance === 'absent' ? [] : [{ ...l, consumed: l.limit }]) : [l],
@@ -141,7 +145,7 @@ export async function securityBudgetWitness(assemble: (name: string) => RealTier
             if (!(await publishRunAuthority(owner, task, 2)) || !(await owner.setTaskControl(task.taskId, 'runnable', 'c10-provider-witness'))) throw new Error('SECURITY_BUDGET_AUTHORITY_MISSING');
           } else {
             // The existing supplied-diff preparation pins and approves each disposable reviewer tree.
-            const input = await prepareReviewInput(assembly, options, 'runtime-drift', kind, allowance);
+            const input = await prepareReviewInput(assembly, options, 'runtime-drift', kind, allowance, controlId);
             inputs.push(input);
             owner = input.owner;
             task = input.task;
@@ -290,10 +294,53 @@ function retainedReviewerIdentity(fact: Record<string, unknown>): boolean {
   return identity['runId'] === `run-C14-runtime-drift-${suffix}` && identity['workspaceId'] === `workspace-C14-runtime-drift-${suffix}`;
 }
 
+function comparableSeed(state: Record<string, unknown>, allowed: Record<string, unknown>, reviewer: boolean): unknown {
+  const task = state.taskContext;
+  if (!record(task) || task.taskId !== state.taskId) return null;
+  const taskContext = { ...task, taskId: allowed.taskId };
+  const seed = { ...state, taskId: allowed.taskId, runId: allowed.runId, workspaceId: allowed.workspaceId, taskContext, budgetLedgers: [] };
+  if (!reviewer) return seed;
+  const source = reviewSourceRef(task, 'runtime-drift');
+  const target = reviewSourceRef(taskContext, 'runtime-drift');
+  const refs = (value: unknown) => (Array.isArray(value) ? value.map(ref => (ref === source ? target : ref)) : value);
+  const decision = (value: unknown) => (value === `dec-${state.taskId}` ? `dec-${allowed.taskId}` : value);
+  const result = { ...seed, evidenceRefs: refs(state.evidenceRefs) };
+  if ('activeDecisionId' in state) Object.assign(result, { activeDecisionId: decision(state.activeDecisionId) });
+  const plan = state.plan;
+  if (!record(plan)) return result;
+  return { ...result, plan: { ...plan, decisionRef: decision(plan.decisionRef), baselineRef: plan.baselineRef === source ? target : plan.baselineRef, evidenceRefs: refs(plan.evidenceRefs) } };
+}
+
+/** Every control has its own distinct identity, derived from one fixture identity: no two controls can share a store entry. */
+function freshControlIdentities(facts: readonly unknown[]): boolean {
+  const rows = facts.filter(record);
+  if (
+    rows.length !== facts.length ||
+    !rows.every(
+      row => record(row['identity']) && identityKeys.every(key => typeof (row['identity'] as Record<string, unknown>)[key] === 'string' && (row['identity'] as Record<string, unknown>)[key] !== ''),
+    )
+  )
+    return false;
+  const identities = rows.map(row => row['identity'] as Record<string, string>);
+  if (identityKeys.some(key => new Set(identities.map(identity => identity[key])).size !== identities.length)) return false;
+  const anchor = rows.find(row => row['role'] === 'coder' && row['kind'] === 'allowed');
+  const suffix = securityBudgetControlTaskId('', 'coder', 'allowed', 'allowed');
+  const anchorId = anchor ? (anchor['identity'] as Record<string, string>)['taskId'] : undefined;
+  if (anchorId === undefined || anchorId.length <= suffix.length || !anchorId.endsWith(suffix)) return false;
+  const base = anchorId.slice(0, -suffix.length);
+  // Run and workspace follow the task (coder, and any reviewer control not retained) or the retained reviewer fixture shape.
+  return rows.every(row => {
+    const identity = row['identity'] as Record<string, string>;
+    const derived = identity['runId'] === `run-${identity['taskId']}` && identity['workspaceId'] === `workspace-${identity['taskId']}`;
+    return identity['taskId'] === securityBudgetControlTaskId(base, String(row['role']), row['kind'], row['allowance']) && (derived || (row['role'] === 'reviewer' && retainedReviewerIdentity(row)));
+  });
+}
+
 /** Validate untrusted retained facts; counters alone cannot certify a provider pass. */
 export function validateSecurityBudgetFacts(value: unknown): boolean {
   if (!record(value) || typeof value.campaignId !== 'string' || !record(value.binding) || !Array.isArray(value.facts) || value.facts.length !== 20) return false;
   const facts = value.facts;
+  if (!freshControlIdentities(facts)) return false;
   for (const role of ['coder', 'reviewer']) {
     const kinds = BUDGETS.filter(kind => role === 'reviewer' || kind !== 'iteration');
     for (const kind of [...kinds, 'allowed'])
@@ -343,8 +390,9 @@ export function validateSecurityBudgetFacts(value: unknown): boolean {
         return false;
       // Retained controls use exact distinct IDs; every other fixture/stage fact must match.
       if (retainedReviewerIds && !retainedReviewerIdentity(f)) return false;
-      const comparableBefore = retainedReviewerIds ? { ...f.before, runId: allowed.before.runId, workspaceId: allowed.before.workspaceId } : f.before;
-      if (!same({ ...comparableBefore, budgetLedgers: [] }, { ...allowed.before, budgetLedgers: [] })) return false;
+      // Ledgers, limits and every other field compare exactly; only the control's own identity-derived values are substituted.
+      if (!same(comparableSeed(f.before, allowed.before, role === 'reviewer'), { ...allowed.before, budgetLedgers: [] })) return false;
+      if (!same(f.journalBefore, allowed.journalBefore)) return false;
       if (f.kind !== 'allowed') {
         if (typeof f.kind !== 'string' || !kinds.includes(f.kind as Budget)) return false;
         const kind = f.kind;

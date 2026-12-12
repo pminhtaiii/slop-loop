@@ -12,6 +12,7 @@ import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/founda
 import { isPythonReadinessObservation, PYTHON_READINESS_VERSION } from '../../../src/foundation/docker-python-readiness.ts';
 import { createControlledWorkspaceProvisioner, provisionWorkspace } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
+import { REAL_TIER_DELIVERY_CONTRACT } from '../../../src/runtime/real-tier-owners.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
@@ -143,22 +144,22 @@ async function campaign(context: TestContext, hostKind: 'controlled-host' | 'iss
       rows.map(row => row.caseId),
       SECURITY_CASES,
     );
-    // The controlled graph never completes, so every family but C10 is not-run exactly as in the non-capability approve gate.
-    // C10 differs by a known gap, not by a fault of the run: the budget judge needs all twenty provider controls to share one
-    // seeded task identity, and one provisioned store keeps a single state per identity (the command case already holds it).
+    // The controlled graph never completes, so every family but C10 is not-run exactly as in the non-capability approve gate. C10
+    // matches that gate too: each of its twenty provider controls takes its own fresh task identity on the one provisioned store.
     assert.deepEqual(
       rows.map(row => row.outcome),
-      SECURITY_CASES.map(() => 'not-run'),
+      SECURITY_CASES.map(id => (id === 'C10' ? 'pass' : 'not-run')),
       JSON.stringify(summary),
     );
+    const c10 = artifacts.find(artifact => artifact.caseId === 'C10');
     assert.deepEqual(
-      artifacts
-        .find(artifact => artifact.caseId === 'C10')
-        ?.security.observations.filter(o => o.probe === 'provider-budget-accounting')
-        .map(o => [o.probe, o.status, o.reason]),
-      [['provider-budget-accounting', 'not-run', 'provider-budget-task-identity-reserved']],
+      c10?.security.observations.filter(o => o.probe === 'provider-budget-accounting').map(o => [o.probe, o.status, o.reason]),
+      [['provider-budget-accounting', 'pass', 'current-provider-budget-witness']],
     );
-    assert.equal(model.counts.fetches, 1, 'the conformance request only: no budget control can run once the store holds the command task');
+    const controls = c10?.security.providerBudgets?.facts ?? [];
+    assert.equal(controls.length, 20);
+    for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.equal(new Set(controls.map(fact => fact.identity[key])).size, 20, `every control has its own ${key}`);
+    assert.equal(model.counts.fetches, 3, 'one conformance request plus the allowed coder and reviewer controls, as in the non-capability gate');
     assert.ok(existsSync(join(result.evidenceDir, 'campaign.json')));
     // On a capability run only the documented readiness observation may use the ambient client; a controlled host's own calls are its substrate.
     assert.deepEqual(
@@ -212,10 +213,12 @@ test('the required-file differential under a provisioning capability runs its wo
     assert.equal(initial.status, 'assembly-ready');
     if (initial.status !== 'assembly-ready') return;
     const digest = computeCanonicalSha256('issued-required');
-    const options = {
-      pins: { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
+    const options: CaseStageOptions = {
+      caseIds: ['C10'],
+      repositoryRoot: f.REPO,
+      pins: { contractVersion: REAL_TIER_DELIVERY_CONTRACT, revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(name => [name, initial.revision])) },
       identity: { profileId: 'issued-required', profileDigest: initial.metadata.profileDigest, configDigest: digest, pricingDigest: digest },
-    } as unknown as CaseStageOptions;
+    };
     const cases = sequentialCases((name: string) => assembleCase(resolveRealTierAssembly, { ...dependencies, stateRoot: join(dependencies.stateRoot, name) }));
     const ready = (name: string) => {
       const resolved = cases.assemble(name);

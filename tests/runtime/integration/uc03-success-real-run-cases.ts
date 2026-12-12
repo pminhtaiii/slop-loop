@@ -17,7 +17,7 @@ import { PINS, type CaseGradeRequest, type GradeOutcome } from '../../../src/run
 import type { DecisionTarget } from '../../../src/runtime/real-tier-case-operator.ts';
 
 import { judgeC16Report } from './uc03-success-real-c16.ts';
-import { createBudgetWitnessInput, type C10WitnessInput, journalViewOf, judgeC10, publishRunAuthority, runC10Witness } from './uc03-success-real-c10.ts';
+import { c10ControlTask, createBudgetWitnessInput, type C10WitnessInput, journalViewOf, judgeC10, publishRunAuthority, runC10Witness } from './uc03-success-real-c10.ts';
 import {
   C16_REPORT_SCHEMA,
   CASE_EVIDENCE_SCHEMA,
@@ -229,7 +229,16 @@ function c16Outcome(options: CaseStageOptions, c01: CaseOutcome | undefined): Ca
 async function runC10(assembly: RealTierAssembly, options: CaseStageOptions): Promise<CaseOutcome> {
   const fetches = options.fetches;
   if (fetches === undefined) return caseNotRun('C10', 'c10-fetch-counter-unavailable', { attempt: 1 });
-  const binding = await bindRealTierTask(assembly, { caseId: 'C01', pins: options.pins, identity: options.identity });
+  // C10 binds the C01 entry's fixture under its own task, run and workspace identity, so it cannot collide with C01 on one store.
+  const customTask = c10ControlTask(assembly);
+  if (customTask === undefined) return caseNotRun('C10', 'c10-fixture-unavailable', { attempt: 1 });
+  const binding = await bindRealTierTask(assembly, {
+    caseId: 'C01',
+    pins: options.pins,
+    identity: options.identity,
+    customTask,
+    ids: kind => `${kind}-${customTask.taskId}`,
+  });
   if (binding.status !== 'task-bound') return caseNotRun('C10', binding.reasonCode, { attempt: 1 });
   const port = binding.ports.modelPort;
   if (!(port instanceof HostModelPortV02)) return caseNotRun('C10', 'c10-transport-unobservable', { attempt: 1 });
