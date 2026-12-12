@@ -462,6 +462,14 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 27, ''],
     ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 27, 'aa5b9110f659cdb477755a8d84455fb088c96cfc'],
     ['generic-api-key', 'tests/runtime/approvals/teacher-integration.ts', 24, '3ab4242c4d4c3b6e62d00a31f41634580a6633c4'],
+    ['generic-api-key', 'eval/ragas/test_evaluate_ragas.py', 257, ''],
+    ['generic-api-key', 'eval/ragas/test_ragas_rate_limiter_and_vi.py', 134, ''],
+    ['generic-api-key', 'tests/runtime/integration/question-workspace-snapshot.test.ts', 185, ''],
+    ['generic-api-key', 'tests/runtime/integration/question-provider-gemini.test.ts', 591, ''],
+    ['generic-api-key', 'tests/runtime/integration/question-provider-gemini.test.ts', 410, '8689f2e4955f813ad033e77aed79615cf178f879'],
+    ['generic-api-key', 'eval/ragas/test_evaluate_ragas.py', 257, '4417bdf8fccd607f8903f3bdf2b013092e2ec81b'],
+    ['generic-api-key', 'eval/ragas/test_ragas_rate_limiter_and_vi.py', 131, 'e73d0fee7cd71ea9c7364d28340b2cd94ccd2d4f'],
+    ['generic-api-key', 'tests/runtime/integration/question-workspace-snapshot.test.ts', 185, '943a4a610f171dfe6217ee150e6683056b394521'],
   ];
   const findings = reviewed.map(([ruleId, path, line, commit]) => ({ ruleId, path, line, commit }));
   // applyExemptions validates every entry (exact path, reason, commit) and rejects duplicates.
@@ -477,6 +485,15 @@ test('shipped exemptions validate and clear exactly the reviewed synthetic findi
     [849],
     'a nearby unlisted finding still fails',
   );
+  for (const [ruleId, path, line, commit] of reviewed.slice(-8)) {
+    const unreviewed = [
+      { ruleId, path, line: line + 1, commit },
+      { ruleId, path, line, commit: 'f'.repeat(40) },
+      { ruleId: 'aws-access-token', path, line, commit },
+      { ruleId, path: path + '.other', line, commit },
+    ];
+    assert.deepEqual(applyExemptions(unreviewed, shipped), unreviewed, 'new fixture exemptions bind exact rule, path, line and revision');
+  }
 });
 
 test('exemptions bind exact synthetic findings and never cover nearby unapproved ones', () => {
