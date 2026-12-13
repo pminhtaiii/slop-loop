@@ -4,19 +4,29 @@
  */
 
 export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
+  function isUc02InFlight(status) {
+    return status === "accepted" || status === "queued" || status === "running";
+  }
+
   async function pollUc02Operation(opId, reqSeq) {
     state.uc02PendingOpId = opId;
     var op = null;
     for (var i = 0; i < 30; i++) {
       op = await api("GET", "/api/uc02/operations/" + encodeURIComponent(opId));
       if (reqSeq !== state.uc02Seq) return;
-      if (op.status !== "queued" && op.status !== "running") break;
+      if (!isUc02InFlight(op.status)) break;
       await new Promise(function (resolve) { setTimeout(resolve, 250); });
     }
     if (typeof op.sessionVersion === "number") state.uc02SessionVersion = op.sessionVersion;
     if (op.turnId) state.uc02TurnId = op.turnId;
+    var opResult = op.result && typeof op.result === "object" ? op.result : null;
+    if (opResult && opResult.kind === "awaiting-clarification" && opResult.clarification && opResult.clarification.clarificationId) {
+      state.uc02ClarificationId = opResult.clarification.clarificationId;
+    } else if (!isUc02InFlight(op.status)) {
+      state.uc02ClarificationId = null;
+    }
     state.uc02Result = op;
-    if (op.status === "queued" || op.status === "running") {
+    if (isUc02InFlight(op.status)) {
       setStatus("Pending", "warn");
     } else {
       state.uc02PendingOpId = null;
@@ -27,15 +37,20 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
   async function refreshUc02Pending() {
     if (!state.uc02PendingOpId || state.uc02Loading) return;
     var reqSeq = ++state.uc02Seq;
+    state.selectedUcHistory = null;
+    state.activeUcHistId = null;
     state.uc02Loading = true;
     state.error = null;
     renderAll();
     try {
       await pollUc02Operation(state.uc02PendingOpId, reqSeq);
+      if (reqSeq === state.uc02Seq && state.uc02Result && state.uc02Result.status === "completed" && state.uc02LastQuestion) {
+        recordUcHistory("rag", state.uc02LastQuestion, state.uc02Result);
+      }
     } catch (err) {
       if (reqSeq === state.uc02Seq) {
         state.error = formatFriendlyError(err);
-        if (isUpstreamUnavailable(err)) setStatus("Standalone", "warn");
+        if (isUpstreamUnavailable(err)) setStatus("Local", "");
         else setStatus("Error", "err");
       }
     } finally {
@@ -50,6 +65,8 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var trimmed = (question || "").trim();
     if (!trimmed || state.uc02Loading) return;
     var reqSeq = ++state.uc02Seq;
+    state.selectedUcHistory = null;
+    state.activeUcHistId = null;
     state.error = null;
     state.previewMsg = null;
     state.uc02Loading = true;
@@ -61,6 +78,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       if (state.uc02Repo !== targetRepo) {
         state.uc02TaskId = null;
         state.uc02TurnId = null;
+        state.uc02ClarificationId = null;
         state.uc02PendingOpId = null;
         state.uc02Repo = targetRepo;
       }
@@ -68,14 +86,16 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
         var sess = await api("POST", "/api/uc02/sessions", {}, { "Idempotency-Key": "ui-sess-" + Date.now() + "-" + reqSeq });
         if (reqSeq !== state.uc02Seq) return;
         state.uc02SessionId = sess.sessionId;
-        state.uc02SessionVersion = typeof sess.version === "number" ? sess.version : 1;
+        state.uc02SessionVersion = typeof sess.sessionVersion === "number" ? sess.sessionVersion : (typeof sess.version === "number" ? sess.version : 1);
       }
+      var turnBody = { expectedSessionVersion: state.uc02SessionVersion, expectedTurnId: state.uc02TurnId, question: trimmed };
+      if (state.uc02ClarificationId) turnBody.clarificationId = state.uc02ClarificationId;
       var opReceipt =
         state.uc02TaskId && state.uc02TurnId
           ? await api(
               "POST",
               "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId) + "/tasks/" + encodeURIComponent(state.uc02TaskId) + "/turns",
-              { expectedSessionVersion: state.uc02SessionVersion, expectedTurnId: state.uc02TurnId, question: trimmed },
+              turnBody,
               { "Idempotency-Key": "ui-turn-" + Date.now() + "-" + reqSeq },
             )
           : await api(
@@ -86,6 +106,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
             );
       if (reqSeq !== state.uc02Seq) return;
       if (opReceipt.taskId) state.uc02TaskId = opReceipt.taskId;
+      if (typeof opReceipt.sessionVersion === "number") state.uc02SessionVersion = opReceipt.sessionVersion;
       if (opReceipt.operationId) {
         await pollUc02Operation(opReceipt.operationId, reqSeq);
         if (state.uc02Result && state.uc02Result.status === "completed") {
@@ -99,7 +120,10 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       if (reqSeq !== state.uc02Seq) return;
       if (state.uc02SessionId) {
         api("GET", "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId))
-          .then(function (s) { if (typeof s.version === "number") state.uc02SessionVersion = s.version; })
+          .then(function (s) {
+            if (typeof s.sessionVersion === "number") state.uc02SessionVersion = s.sessionVersion;
+            else if (typeof s.version === "number") state.uc02SessionVersion = s.version;
+          })
           .catch(function () {});
       }
       state.error = formatFriendlyError(err);
@@ -121,25 +145,29 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
   }
 
   function renderUc02Section(hero) {
-    if (state.workflow !== "rag" || (!state.uc02Loading && !state.uc02Result && !state.uc02PendingOpId)) return;
-    if (state.uc02LastQuestion) {
+    var hist = state.selectedUcHistory && state.selectedUcHistory.workflow === "rag" ? state.selectedUcHistory : null;
+    if (state.workflow !== "rag" || (!hist && !state.uc02Loading && !state.uc02Result && !state.uc02PendingOpId)) return;
+    var questionText = hist ? hist.title : state.uc02LastQuestion;
+    if (questionText) {
       var qBubble = el("div", "msg user");
-      qBubble.appendChild(el("div", "msg-head", "Question"));
-      qBubble.appendChild(el("div", null, state.uc02LastQuestion));
+      qBubble.appendChild(el("div", "msg-head", hist ? "Saved Question" : "Question"));
+      qBubble.appendChild(el("div", null, questionText));
       hero.appendChild(qBubble);
     }
     var card = el("div", "msg");
     var head = el("div", "msg-head");
-    head.appendChild(el("span", null, "Ask Codebase (UC-02)" + (state.uc02SessionId ? " • " + String(state.uc02SessionId).slice(0, 14) : "")));
-    if (state.uc02Loading) {
+    head.appendChild(el("span", null, "Ask Codebase" + (!hist && state.uc02SessionId ? " • " + String(state.uc02SessionId).slice(0, 14) : "")));
+    if (!hist && state.uc02Loading) {
       card.appendChild(head);
       card.appendChild(el("div", "msg-title", "Searching repository spans and verifying citations..."));
       hero.appendChild(card);
       return;
     }
-    var res = state.uc02Result || {};
-    var pending = res.status === "queued" || res.status === "running" || Boolean(state.uc02PendingOpId);
-    head.appendChild(el("span", "pill " + (res.status === "completed" ? "ok" : "warn"), res.status || "pending"));
+    var res = (hist ? hist.data : state.uc02Result) || {};
+    var payload = res.result && typeof res.result === "object" ? res.result : res;
+    var pending = !hist && (isUc02InFlight(res.status) || Boolean(state.uc02PendingOpId));
+    var pillLabel = (payload.kind && payload.kind !== "answered" ? payload.kind : res.status) || "pending";
+    head.appendChild(el("span", "pill " + (res.status === "completed" ? "ok" : "warn"), pillLabel));
     if (pending && state.uc02PendingOpId) {
       var refBtn = el("button", "btn sm", "Refresh Answer");
       refBtn.type = "button";
@@ -147,25 +175,68 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       head.appendChild(refBtn);
     }
     card.appendChild(head);
-    if (res.answer) {
+
+    var claims = Array.isArray(payload.claims) ? payload.claims : [];
+    if (claims.length) {
+      card.appendChild(el("div", "msg-title", "Answer"));
+      claims.forEach(function (cl) {
+        var cRow = el("div", "citation-card");
+        if (cl.kind) {
+          var badgeRow = el("div", "msg-head");
+          badgeRow.appendChild(el("span", "pill " + (cl.kind === "observation" ? "ok" : "info"), cl.kind));
+          cRow.appendChild(badgeRow);
+        }
+        renderRichText(cRow, String(cl.text || ""));
+        card.appendChild(cRow);
+      });
+    } else if (res.answer) {
       card.appendChild(el("div", "msg-title", "Answer"));
       renderRichText(card, String(res.answer));
     }
-    var cites = Array.isArray(res.citations) ? res.citations : (Array.isArray(res.evidence) ? res.evidence : (Array.isArray(res.sources) ? res.sources : []));
+
+    if (payload.clarification && payload.clarification.question) {
+      card.appendChild(el("div", "msg-title", "Clarification Needed"));
+      renderRichText(card, String(payload.clarification.question));
+      if (payload.clarification.explanation) {
+        card.appendChild(el("div", "crumb", String(payload.clarification.explanation)));
+      }
+    }
+
+    if (payload.message || payload.explanation) {
+      card.appendChild(el("div", "msg-title", payload.message ? String(payload.message) : "Details"));
+      if (payload.explanation) renderRichText(card, String(payload.explanation));
+    }
+
+    var limitations = Array.isArray(payload.limitations) ? payload.limitations : [];
+    if (limitations.length) {
+      card.appendChild(el("div", "section-label", "Limitations"));
+      var limUl = document.createElement("ul");
+      limitations.forEach(function (lim) {
+        limUl.appendChild(el("li", null, String(lim)));
+      });
+      card.appendChild(limUl);
+    }
+
+    var cites = Array.isArray(payload.citations)
+      ? payload.citations
+      : (Array.isArray(res.citations) ? res.citations : (Array.isArray(res.evidence) ? res.evidence : (Array.isArray(res.sources) ? res.sources : [])));
     if (cites.length) {
       card.appendChild(el("div", "section-label", "Verified Citations (" + cites.length + ")"));
       cites.forEach(function (c) {
-        var filePath = c.file || c.path || "";
-        var lineNum = Number(c.startLine || c.line || 0);
+        var filePath = c.path || c.file || "";
+        var rng = c.range && typeof c.range === "object" ? c.range : {};
+        var startLine = Number(rng.startLine || c.startLine || c.line || 0);
+        var endLine = Number(rng.endLine || c.endLine || 0);
         var cCard = el("div", "citation-card" + (filePath ? " clickable" : ""));
-        var loc = (filePath || "file") + (c.startLine ? ":" + c.startLine + (c.endLine ? "-" + c.endLine : "") : (c.line ? ":" + c.line : ""));
+        var lineSuffix = startLine ? (":" + startLine + (endLine && endLine !== startLine ? "-" + endLine : "")) : "";
+        var loc = (filePath || "file") + lineSuffix;
         cCard.appendChild(el("div", "mono", loc));
-        if (c.symbol || c.excerpt || c.snippet) {
-          cCard.appendChild(el("div", "crumb", c.symbol || c.excerpt || c.snippet));
+        if (c.symbol || c.excerpt || c.snippet || c.evidenceId) {
+          cCard.appendChild(el("div", "crumb", c.symbol || c.excerpt || c.snippet || c.evidenceId));
         }
         if (filePath) {
           cCard.title = "Open " + loc + " in Files preview";
-          cCard.addEventListener("click", function () { previewFile(filePath, lineNum); });
+          cCard.addEventListener("click", function () { previewFile(filePath, startLine); });
         }
         card.appendChild(cCard);
       });
@@ -178,6 +249,8 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var trimmed = (issueText || "").trim();
     if (!trimmed || state.uc01Loading) return;
     var reqSeq = ++state.uc01Seq;
+    state.selectedUcHistory = null;
+    state.activeUcHistId = null;
     state.error = null;
     state.previewMsg = null;
     state.uc01Loading = true;
@@ -222,25 +295,29 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
   }
 
   function renderUc01Section(hero) {
-    if (state.workflow !== "triage" || (!state.uc01Loading && !state.uc01Result)) return;
-    if (state.uc01LastIssue) {
+    var hist = state.selectedUcHistory && state.selectedUcHistory.workflow === "triage" ? state.selectedUcHistory : null;
+    if (state.workflow !== "triage" || (!hist && !state.uc01Loading && !state.uc01Result)) return;
+    var issueText = hist ? hist.title : state.uc01LastIssue;
+    if (issueText) {
       var uBubble = el("div", "msg user");
-      uBubble.appendChild(el("div", "msg-head", "Submitted Issue"));
-      uBubble.appendChild(el("div", null, state.uc01LastIssue));
+      uBubble.appendChild(el("div", "msg-head", hist ? "Saved Issue" : "Submitted Issue"));
+      uBubble.appendChild(el("div", null, issueText));
       hero.appendChild(uBubble);
     }
     var card = el("div", "msg");
     var head = el("div", "msg-head");
-    head.appendChild(el("span", null, "Issue Triage Assessment (UC-01)"));
-    if (state.uc01Loading) {
+    head.appendChild(el("span", null, "Issue Triage Assessment"));
+    if (!hist && state.uc01Loading) {
       card.appendChild(head);
       card.appendChild(el("div", "msg-title", "Evaluating issue clarity and reproduction evidence..."));
       hero.appendChild(card);
       return;
     }
-    var res = state.uc01Result || {};
-    var statusVal = res.status || res.outcome || "assessed";
-    head.appendChild(el("span", "pill " + (statusVal === "completed" || statusVal === "ready-for-agent" ? "ok" : "warn"), statusVal));
+    var res = (hist ? hist.data : state.uc01Result) || {};
+    var outcome = res.outcome && typeof res.outcome === "object" ? res.outcome : {};
+    var assessment = outcome.assessment && typeof outcome.assessment === "object" ? outcome.assessment : (res.assessment && typeof res.assessment === "object" ? res.assessment : {});
+    var statusVal = res.status || outcome.status || "assessed";
+    head.appendChild(el("span", "pill " + (statusVal === "assessed" || statusVal === "completed" || statusVal === "ready-for-agent" ? "ok" : "warn"), statusVal));
     card.appendChild(head);
 
     var labels = Array.isArray(res.labels) ? res.labels : (Array.isArray(res.recommendedLabels) ? res.recommendedLabels : (Array.isArray(res.suggestedLabels) ? res.suggestedLabels : []));
@@ -252,19 +329,37 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       card.appendChild(tagRow);
     }
 
+    var classification = (assessment.classification && assessment.classification.value) || res.decision || res.recommendation;
+    var severity = assessment.severity && assessment.severity.value;
+    var destination = assessment.destination && assessment.destination.value;
     var grid = el("div", "kv-grid");
     if (res.triageId || res.id) grid.appendChild(kvItem("Triage ID", String(res.triageId || res.id)));
+    if (classification) grid.appendChild(kvItem("Classification", String(classification)));
+    if (severity) grid.appendChild(kvItem("Severity", String(severity)));
+    if (destination) grid.appendChild(kvItem("Destination", String(destination)));
     if (res.clarity || res.clarityScore !== undefined) grid.appendChild(kvItem("Clarity", String(res.clarity || res.clarityScore)));
-    if (res.decision || res.recommendation) grid.appendChild(kvItem("Decision", String(res.decision || res.recommendation)));
     if (grid.childNodes.length) card.appendChild(grid);
 
-    var summary = res.summary || res.rationale || res.reason;
+    var summary = outcome.safeMessage || res.summary || res.rationale || res.reason;
     if (summary) {
       card.appendChild(el("div", "msg-title", "Assessment Summary"));
       renderRichText(card, String(summary));
     }
 
-    var missing = Array.isArray(res.missingInfo) ? res.missingInfo : (Array.isArray(res.questions) ? res.questions : []);
+    var assertions = Array.isArray(assessment.assertions) ? assessment.assertions : [];
+    if (assertions.length) {
+      card.appendChild(el("div", "msg-title", "Findings & Assertions"));
+      var aUl = document.createElement("ul");
+      assertions.forEach(function (a) {
+        var prefix = a.basis ? "[" + a.basis + "] " : "";
+        aUl.appendChild(el("li", null, prefix + (a.text || JSON.stringify(a))));
+      });
+      card.appendChild(aUl);
+    }
+
+    var missing = Array.isArray(assessment.questions)
+      ? assessment.questions
+      : (Array.isArray(res.missingInfo) ? res.missingInfo : (Array.isArray(res.questions) ? res.questions : []));
     if (missing.length) {
       card.appendChild(el("div", "msg-title", "Missing Information / Questions"));
       var ul = document.createElement("ul");
@@ -279,7 +374,9 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
   }
 
   function hasActiveUcResult() {
+    var hasHist = Boolean(state.selectedUcHistory && state.selectedUcHistory.workflow === state.workflow);
     return (
+      hasHist ||
       (state.workflow === "review" && (state.reviewLoading || Boolean(state.reviewResult))) ||
       (state.workflow === "triage" && (state.uc01Loading || Boolean(state.uc01Result))) ||
       (state.workflow === "rag" && (state.uc02Loading || Boolean(state.uc02Result) || Boolean(state.uc02PendingOpId))) ||

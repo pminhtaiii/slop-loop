@@ -269,9 +269,14 @@ const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
       btn.appendChild(el("span", "pill", r.status || "running"));
       btn.addEventListener("click", function () {
         state.activeId = id;
+        state.selectedUcHistory = null;
         state.activeUcHistId = null;
         state.workflow = "fix";
         state.inspectorOpen = true;
+        var shell = byId("app-shell");
+        if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
+          shell.classList.add("sidebar-collapsed");
+        }
         refreshActive();
       });
       var acts = el("div", "hist-actions");
@@ -308,16 +313,12 @@ const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
       btn.addEventListener("click", function () {
         state.activeId = null;
         state.activeUcHistId = h.id;
+        state.selectedUcHistory = h;
         state.workflow = h.workflow;
         state.error = null;
-        if (h.workflow === "rag") {
-          state.uc02LastQuestion = h.title;
-          state.uc02Result = h.data;
-        } else if (h.workflow === "triage") {
-          state.uc01LastIssue = h.title;
-          state.uc01Result = h.data;
-        } else if (h.workflow === "review") {
-          state.reviewResult = h.data;
+        var shell = byId("app-shell");
+        if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
+          shell.classList.add("sidebar-collapsed");
         }
         renderAll();
       });

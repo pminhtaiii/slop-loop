@@ -74,6 +74,8 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         if (promptEl) state.drafts[state.workflow] = promptEl.value;
         state.workflow = e.currentTarget.getAttribute("data-wf");
         state.activeId = null;
+        state.activeUcHistId = null;
+        state.selectedUcHistory = null;
         state.previewMsg = null;
         state.error = null;
         state.repoMenuOpen = false;
@@ -94,6 +96,7 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
       newBtn.addEventListener("click", function () {
         state.activeId = null;
         state.activeUcHistId = null;
+        state.selectedUcHistory = null;
         state.previewMsg = null;
         state.error = null;
         state.uc01Result = null;

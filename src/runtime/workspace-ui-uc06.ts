@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { constants, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { opendir, open } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -283,22 +283,45 @@ function handleUc04FileRead(req: IncomingMessage, res: ServerResponse, ctx: Work
     return;
   }
   const rootAbs = resolve(ctx.repoRoot);
+  const realRoot = realpathSync(rootAbs);
+  let cursor = rootAbs;
+  for (const segment of relPath.split('/')) {
+    if (!segment || segment === '.' || segment === '..') {
+      sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Path escapes repository root.');
+      return;
+    }
+    cursor = join(cursor, segment);
+    const segStat = lstatSync(cursor, { throwIfNoEntry: false });
+    if (!segStat || segStat.isSymbolicLink()) {
+      sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Symlinked paths cannot be previewed.');
+      return;
+    }
+  }
   const absPath = resolve(rootAbs, relPath);
-  const relCheck = relative(rootAbs, absPath).replace(/\\/gu, '/');
+  const realPath = realpathSync(absPath);
+  const relCheck = relative(realRoot, realPath).replace(/\\/gu, '/');
   if (relCheck !== relPath || relCheck.startsWith('..')) {
     sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Path escapes repository root.');
     return;
   }
-  const stat = lstatSync(absPath, { throwIfNoEntry: false });
-  if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
-    sendError(res, 404, 'FILE_UNAVAILABLE', 'File is unavailable.');
-    return;
+  const fd = openSync(realPath, constants.O_RDONLY);
+  let sizeBytes = 0;
+  let rawBytes: Buffer;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      sendError(res, 404, 'FILE_UNAVAILABLE', 'File is unavailable.');
+      return;
+    }
+    if (stat.size > MAX_PREVIEW_FILE_BYTES) {
+      sendError(res, 413, 'FILE_TOO_LARGE', `File exceeds ${MAX_PREVIEW_FILE_BYTES} byte preview limit.`);
+      return;
+    }
+    sizeBytes = stat.size;
+    rawBytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
   }
-  if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-    sendError(res, 413, 'FILE_TOO_LARGE', `File exceeds ${MAX_PREVIEW_FILE_BYTES} byte preview limit.`);
-    return;
-  }
-  const rawBytes = readFileSync(absPath);
   if (rawBytes.includes(0)) {
     sendError(res, 415, 'BINARY_FILE_UNSUPPORTED', 'Binary files cannot be previewed.');
     return;
@@ -309,7 +332,7 @@ function handleUc04FileRead(req: IncomingMessage, res: ServerResponse, ctx: Work
     ok: true,
     result: {
       path: relPath,
-      sizeBytes: stat.size,
+      sizeBytes,
       lineCount: allLines.length,
       truncated,
       lines: truncated ? allLines.slice(0, MAX_PREVIEW_LINES) : allLines,

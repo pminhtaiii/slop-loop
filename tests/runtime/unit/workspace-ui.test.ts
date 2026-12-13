@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -389,6 +389,34 @@ describe('Workspace UI HTTP server & proxy', () => {
 
       const absPath = await fetch(`${ui.url}/api/uc04/files?path=/etc/passwd`, { headers });
       assert.equal(absPath.status, 400);
+
+      const outsideDir = mkdtempSync(join(tmpdir(), 'ws-ui-outside-'));
+      try {
+        writeFileSync(join(outsideDir, 'leak.py'), 'SECRET = "escaped"\n', 'utf8');
+        const linkDir = join(repoDir, 'linked');
+        let linked = false;
+        try {
+          symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+          linked = true;
+        } catch {
+          mkdirSync(linkDir, { recursive: true });
+        }
+        if (linked) {
+          // Simulate a tracked path component inside repoRoot that resolves outside repoRoot via symlink/junction.
+          execFileSync(
+            'git',
+            ['update-index', '--add', '--cacheinfo', `100644,${execFileSync('git', ['hash-object', '-w', join(outsideDir, 'leak.py')], { cwd: repoDir, encoding: 'utf8' }).trim()},linked/leak.py`],
+            {
+              cwd: repoDir,
+              stdio: 'ignore',
+            },
+          );
+          const symlinkEscape = await fetch(`${ui.url}/api/uc04/files?path=linked/leak.py`, { headers });
+          assert.equal(symlinkEscape.status, 403);
+        }
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
 
       assert.equal(existsSync(storeDir), false, 'file preview checks must not initialize the durable store');
     } finally {

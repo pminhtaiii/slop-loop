@@ -15,15 +15,16 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
   }
 
   function renderUc06Section(hero) {
-    if (state.workflow !== "review" || (!state.reviewLoading && !state.reviewResult)) return;
-    if (state.reviewLoading) {
+    var hist = state.selectedUcHistory && state.selectedUcHistory.workflow === "review" ? state.selectedUcHistory : null;
+    if (state.workflow !== "review" || (!hist && !state.reviewLoading && !state.reviewResult)) return;
+    if (!hist && state.reviewLoading) {
       var loadingCard = el("div", "msg");
       loadingCard.appendChild(el("div", "msg-head", "Code Reviewer"));
       loadingCard.appendChild(el("div", "msg-title", "Running admitted review check..."));
       hero.appendChild(loadingCard);
       return;
     }
-    var rr = state.reviewResult;
+    var rr = hist ? hist.data : state.reviewResult;
     var findings = Array.isArray(rr.findings) ? rr.findings : [];
     var summaryCard = el("div", "msg");
     var headRow = el("div", "msg-head");

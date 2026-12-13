@@ -244,6 +244,8 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
   async function runUc06Review(promptText, gitRange) {
     if (state.reviewLoading) return;
     var reqSeq = ++state.reviewSeq;
+    state.selectedUcHistory = null;
+    state.activeUcHistId = null;
     state.reviewLoading = true;
     state.reviewResult = null;
     state.error = null;

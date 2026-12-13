@@ -84,6 +84,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     })(),
     activeId: null,
     activeUcHistId: null,
+    selectedUcHistory: null,
     rightTab: "metrics",
     fileSearch: "",
     filePreview: null,
@@ -107,6 +108,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     uc02Repo: null,
     uc02TaskId: null,
     uc02TurnId: null,
+    uc02ClarificationId: null,
     uc02PendingOpId: null,
     uc02Loading: false,
     uc02Result: null,
@@ -316,9 +318,12 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
 
   function deleteUcHistory(id) {
     state.ucHistory = state.ucHistory.filter(function (h) { return h.id !== id; });
-    if (state.activeUcHistId === id) state.activeUcHistId = null;
+    if (state.activeUcHistId === id) {
+      state.activeUcHistId = null;
+      state.selectedUcHistory = null;
+    }
     saveUcHistory();
-    renderHistory();
+    renderAll();
   }
 
   async function previewFile(filePath, targetLine) {
