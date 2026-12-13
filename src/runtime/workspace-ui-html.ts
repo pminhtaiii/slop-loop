@@ -147,6 +147,7 @@ export function renderWorkspaceUiHtml(): string {
         <div class="progress-wrap">
           <div class="usage-row" style="margin-top:0;"><span class="crumb">Pass Rate</span><span class="mono" id="m-pass-pct">—</span></div>
           <div class="progress-track"><div class="progress-fill" id="m-pass-bar" style="width:0%;"></div></div>
+          <div class="usage-row" style="margin-top:8px;"><span class="crumb">Top Failing Tool</span><span class="mono" id="m-failing-tool">None (0)</span></div>
         </div>
         <details class="usage-details">
           <summary>Usage &amp; Cost Details</summary>
