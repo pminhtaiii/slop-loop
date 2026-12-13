@@ -14,7 +14,6 @@ import { dirname } from 'node:path';
 import { computeCanonicalSha256, validateAttemptOutcomeReceiptV02, validateAttemptReconciliationReceiptV02, validateTaskState } from '../../contracts/foundation/uc03.ts';
 import type {
   AttemptOutcomeReceiptV02,
-  AttemptOutcomeValidationContextV02,
   AttemptReceiptV02,
   AttemptReconciliationReceiptV02,
   AttemptReconciliationValidationContextV02,
@@ -25,6 +24,7 @@ import { isSafeStorageId } from '../store.ts';
 import type { DurableStatePortV02 } from './state-port-v02.ts';
 import { isValidRecoveryEvidence } from './state-port-v02-reconcile.ts';
 import { StatePortStore } from './state-port-v02-storage.ts';
+import { outcomeContext, reconciliationContext } from './trusted-context.ts';
 import type { StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from './state-port-v02-types.ts';
 
@@ -122,15 +122,12 @@ const UNKNOWN: JournalOperationLookupResultV02 = Object.freeze({ outcome: 'unkno
  * moved the stored claim on afterwards.
  */
 function outcomeValid(outcome: AttemptOutcomeReceiptV02, claim: StoredClaimV02, attempt: StoredAttemptV02): boolean {
-  const context: AttemptOutcomeValidationContextV02 = {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    trustedAttempt: attempt.receipt,
-    currentClaimStatus: 'attempting',
-    currentTaskStateVersion: attempt.receipt.postBeginTaskStateVersion,
-    currentControlVersion: attempt.receipt.postBeginControlVersion,
-    currentEpoch: claim.receipt.epoch,
-  };
+  const context = outcomeContext(
+    claim,
+    attempt,
+    { stateVersion: attempt.receipt.postBeginTaskStateVersion },
+    { controlVersion: attempt.receipt.postBeginControlVersion, epoch: claim.receipt.epoch },
+  );
   return validateAttemptOutcomeReceiptV02(outcome, context).ok;
 }
 
@@ -197,20 +194,17 @@ async function reconciliationValid(
     return false;
   const facts = await reconciliationFacts(state, taskId, claim, outcome, receipt);
   if (!facts) return false;
-  const status = receipt.reconciliationKind === 'uncertain-attempt' ? 'uncertain' : 'observed-unsettled';
   const context: AttemptReconciliationValidationContextV02 = {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    currentClaimStatus: status,
-    predecessorJournalStatus: status,
-    trustedAttempt: attempt.receipt,
-    trustedPredecessor: outcome,
-    predecessorReceiptDigest: outcome.receiptDigest,
-    // The reconcile-time head is not journaled; the receipt's own expected snapshot is its record.
-    currentTaskStateVersion: receipt.expectedCurrentTaskStateVersion,
-    currentControlVersion: receipt.expectedCurrentControlVersion,
-    currentEpoch: receipt.expectedCurrentEpoch,
-    trustedAccountingIdentityDigest: computeCanonicalSha256({ predecessorReceiptDigest: outcome.receiptDigest, reservationRefs: claim.receipt.reservationRefs }),
+    // The receipt records its reconcile-time head; live progress is checked above.
+    ...reconciliationContext(
+      claim,
+      attempt,
+      outcome,
+      receipt,
+      { stateVersion: receipt.expectedCurrentTaskStateVersion },
+      { controlVersion: receipt.expectedCurrentControlVersion, epoch: receipt.expectedCurrentEpoch },
+      facts.trustedEvidenceRefs,
+    ),
     ...facts,
   };
   return validateAttemptReconciliationReceiptV02(receipt, context).ok;

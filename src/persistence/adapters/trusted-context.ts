@@ -18,7 +18,7 @@ function hasMatchingConfirmation(claim: TrustedClaim, attempt: TrustedAttempt): 
   return claim.status === 'dispatched' || claim.dispatchConfirmed === true || (matching && (attempt.status === 'dispatched' || attempt.dispatchConfirmed === true));
 }
 
-export function outcomeContext(claim: TrustedClaim, attempt: TrustedAttempt, task: TaskState, control: TrustedControl): AttemptOutcomeValidationContextV02 {
+export function outcomeContext(claim: TrustedClaim, attempt: TrustedAttempt, task: Pick<TaskState, 'stateVersion'>, control: TrustedControl): AttemptOutcomeValidationContextV02 {
   return {
     trustedAdmission: claim.context,
     trustedClaim: claim.receipt,
@@ -35,7 +35,7 @@ export function reconciliationContext(
   attempt: TrustedAttempt,
   predecessor: AttemptOutcomeReceiptV02,
   _receipt: AttemptReconciliationReceiptV02,
-  task: TaskState,
+  task: Pick<TaskState, 'stateVersion'>,
   control: TrustedControl,
   evidenceRefs: readonly SafeReferenceV02[],
   evidence?: RecoveryEvidenceV02,

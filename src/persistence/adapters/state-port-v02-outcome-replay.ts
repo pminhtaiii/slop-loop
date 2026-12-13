@@ -9,7 +9,6 @@ import {
   validateAttemptOutcomeReceiptV02,
   validateProviderUsage,
   type AttemptOutcomeReceiptV02,
-  type AttemptOutcomeValidationContextV02,
   type BudgetLedger,
   type OutcomeRecordResultV02,
   type TaskState,
@@ -23,6 +22,7 @@ import { checkPriorSettledPatchBeforeOutcome, expectedPostBeginLedgers, expected
 import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 import { NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from './state-port-v02-types.ts';
+import { outcomeContext } from './trusted-context.ts';
 
 export { inspectAttemptOutcomeFiles, writeOutcomeLink };
 export type { AttemptOutcomeFilesResult, OutcomeAttemptLinkV02 };
@@ -101,18 +101,6 @@ export function isPartialReplayReady(
   );
 }
 
-function outcomeContextForClaim(claim: StoredClaimV02, attempt: StoredAttemptV02, task: TaskState, control: ControlRecordV02): AttemptOutcomeValidationContextV02 {
-  return {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    trustedAttempt: attempt.receipt,
-    currentClaimStatus: claim.status === 'dispatched' || isConfirmedDispatch(claim, attempt) ? 'dispatched' : 'attempting',
-    currentTaskStateVersion: task.stateVersion,
-    currentControlVersion: control.controlVersion,
-    currentEpoch: control.epoch,
-  };
-}
-
 function isOutcomeTailComplete(snapshot: AttemptOutcomeReceiptV02, claim: StoredClaimV02, attempt: StoredAttemptV02, control: ControlRecordV02): boolean {
   if (attempt.outcomeReceiptId !== snapshot.receiptId || claim.attemptId !== attempt.receipt.attemptId) return false;
   if (claim.status === 'settled' && attempt.status === 'settled' && claim.settlement !== undefined) return true;
@@ -166,20 +154,20 @@ export async function finishOrReplayOutcome(options: {
   if (snapshot.outcome === 'uncertain') {
     if (claim.status === 'settled' || claim.status === 'observed-unsettled' || claim.status === 'closed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     if (attempt.status === 'settled' || attempt.status === 'observed-unsettled') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-    if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContextForClaim(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+    if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
   } else if (snapshot.outcome === 'observed') {
     if (attempt.status === 'uncertain' || claim.status === 'uncertain' || claim.status === 'closed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     if (snapshot.subjectKind === 'provider-request') {
       if (!snapshot.observedUsage || !validateProviderUsage(snapshot.observedUsage).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       const postReconcile = expectedPostReconcileLedgers(claim, 'settle', snapshot.observedUsage);
       if (!postReconcile || !equal(task.budgetLedgers ?? [], postReconcile)) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContextForClaim(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
     } else if (snapshot.repositoryOperation === 'run-command') {
       const postReconcile = expectedPostReconcileLedgers(claim, 'settle');
       if (!postReconcile || !equal(task.budgetLedgers ?? [], postReconcile) || !observedCommandAccountingMatches(claim, snapshot, task.budgetLedgers ?? [])) {
         return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       }
-      if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContextForClaim(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+      if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
       if (attempt.status === 'observed-unsettled' || claim.status === 'observed-unsettled') {
         isUnsettled = true;
       } else if (attempt.status !== 'settled' && claim.status !== 'settled') {
@@ -198,11 +186,11 @@ export async function finishOrReplayOutcome(options: {
       if (settledPatch.status === 'already-written') {
         if (attempt.status === 'observed-unsettled' || claim.status === 'observed-unsettled') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         validationTask = { ...task, stateVersion: attempt.receipt.postBeginTaskStateVersion };
-        if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContextForClaim(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+        if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         pendingCommit = settledPatch.pendingCommit;
       } else {
         if (attempt.status === 'settled' || claim.status === 'settled') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContextForClaim(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
+        if (!validateAttemptOutcomeReceiptV02(snapshot, outcomeContext(claim, attempt, validationTask, control)).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
         isUnsettled = true;
       }
     }
