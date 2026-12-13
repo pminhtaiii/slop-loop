@@ -173,6 +173,10 @@ export async function createEvaluationConsoleHost(
     server = createConsoleServer({
       service,
       catalog: assembly.catalog,
+      profileId: assembly.profile.profileId,
+      model: assembly.profile.model,
+      repositoryIds: assembly.repositoryIds,
+      checkSetIds: assembly.checkSetIds,
       operatorToken: token,
       approval: assembly.approval,
       ...(assembly.uc01 === undefined ? {} : { uc01: assembly.uc01 }),

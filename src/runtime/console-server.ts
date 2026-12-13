@@ -15,12 +15,12 @@ import { dispatchConsoleUc01Route } from './uc01-http.ts';
 import { dispatchConsoleUc06Route, type ConsoleUc06Port } from './uc06-http.ts';
 import { DIGEST, ID, versionValue, type EvaluationService, type ExperimentControlVersions, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
 import { comparisonRequest, storedWorkflowComparison } from './console-comparison.ts';
+import { consoleCatalogView, type ConsoleCatalogMetadata } from './console-catalog.ts';
 
 const LOOPBACK = '127.0.0.1';
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_ARTIFACT_BYTES = 1024 * 1024;
 const TOKEN_HEADER = 'x-operator-token';
-const PROFILE_ID = 'uc03-runtime-evaluation-v1';
 const SAFE_MEDIA_TYPES = new Set(['text/plain', 'text/x-diff', 'application/json']);
 const STATUS_BY_FAILURE: Readonly<Record<ServiceFailure, number>> = { 'invalid-input': 400, 'not-found': 404, conflict: 409, busy: 409, blocked: 503 };
 
@@ -67,7 +67,7 @@ export interface ConsoleUc01Port {
 
 type ConsoleOutcome = ServiceResult<unknown> | Promise<ServiceResult<unknown>>;
 
-export interface ConsoleServerOptions {
+export interface ConsoleServerOptions extends ConsoleCatalogMetadata {
   readonly service: EvaluationService;
   readonly catalog: readonly CatalogEntry[];
   readonly operatorToken: string;
@@ -132,24 +132,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
   // shortcut: no TLS, the socket is loopback-only and never bound to a routable interface; upgrade if serving off-host.
   const tokenDigest = createHash('sha256').update(operatorToken, 'utf8').digest();
   const page = renderConsolePage();
-  const catalogView = Object.freeze({
-    profileId: PROFILE_ID,
-    cases: Object.freeze(
-      catalog.map(entry =>
-        Object.freeze({
-          caseId: entry.caseId,
-          catalogEntryId: entry.catalogEntryId,
-          version: entry.version,
-          caseDigest: entry.caseDigest,
-          publicTaskDigest: entry.publicTaskDigest,
-          initialRepositoryDigest: entry.initialRepositoryDigest,
-          graderVersion: entry.grader.version,
-          graderDigest: entry.grader.digest,
-          ready: [entry.caseDigest, entry.publicTaskDigest, entry.initialRepositoryDigest, entry.grader.digest].every(value => DIGEST.test(value)),
-        }),
-      ),
-    ),
-  });
+  const catalogView = consoleCatalogView(catalog, options);
 
   let port = 0;
   let tail: Promise<void> = Promise.resolve();

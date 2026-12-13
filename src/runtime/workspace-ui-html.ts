@@ -81,7 +81,7 @@ export function renderWorkspaceUiHtml(): string {
           <div class="at-menu hidden" id="at-menu"></div>
           <textarea id="main-prompt" rows="3" placeholder="Describe the Python bug to investigate and fix... (type @ to mention a file)"></textarea>
           <div id="bug-cmd-row" class="grid-2 hidden">
-            <input id="bug-repo" type="text" placeholder="Repo path or GitHub issue URL (optional)" />
+            <input id="bug-repo" type="text" aria-label="Reference context" placeholder="Reference URL or path (context only, optional)" />
             <input id="bug-cmd" type="text" placeholder="Failing test command (e.g., pytest)" />
             <textarea id="bug-observed" aria-label="Observed behavior" placeholder="Observed behavior"></textarea>
             <textarea id="bug-expected" aria-label="Expected behavior" placeholder="Expected behavior"></textarea>

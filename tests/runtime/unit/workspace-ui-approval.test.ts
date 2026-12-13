@@ -136,7 +136,7 @@ async function browser(
       requests.push(request);
       const response =
         path === '/api/catalog'
-          ? { result: { profileId: 'profile-1', repositoryIds: ['repo-1'], checkSetIds: ['checks-1'], cases: [] } }
+          ? { result: { profileId: 'profile-1', repositoryIds: ['repo-admitted-only'], checkSetIds: ['checks-admitted-only'], cases: [] } }
           : path === '/api/uc04/status'
             ? { result: {} }
             : reply(request);
@@ -167,6 +167,7 @@ test('Studio submits explicit bug fields as canonical intake without rewriting u
     'bug-acceptance': 'divide(10, 0) raises CalculationError\ndivide(10, 2) returns 5',
     'bug-cmd': 'pytest',
     'bug-constraints': 'Preserve tests',
+    'bug-repo': 'https://example.invalid/issues/24',
   };
   for (const [id, value] of Object.entries(fields)) {
     assert.ok(ui.ids.has(id), `Missing form field ${id}`);
@@ -178,17 +179,18 @@ test('Studio submits explicit bug fields as canonical intake without rewriting u
   assert.ok(posted);
   assert.deepEqual(posted.body?.source, {
     kind: 'bug',
-    repositoryId: 'repo-1',
-    checkSetId: 'checks-1',
+    repositoryId: 'repo-admitted-only',
+    checkSetId: 'checks-admitted-only',
     bugInput: {
       goal: fields['main-prompt'],
       observedBehavior: fields['bug-observed'],
       expectedBehavior: fields['bug-expected'],
       reproduction: 'pytest',
       acceptanceCriteria: ['divide(10, 0) raises CalculationError', 'divide(10, 2) returns 5'],
-      constraints: ['Preserve tests'],
+      constraints: ['Preserve tests', 'User reference (context only): https://example.invalid/issues/24'],
     },
   });
+  assert.match(renderWorkspaceUiHtml(), /Reference URL or path \(context only/);
 });
 
 test('Missing expected behavior opens the required options and focuses the field without starting a run', async () => {
@@ -216,8 +218,10 @@ function approval(mode = 'waiting'): unknown {
     presentation: {
       requestVersion: 7,
       presentationDigest: DIGEST,
+      page: { pageCount: 1 },
       elements: { action: 'Add a divisor guard', necessity: 'Prevent ZeroDivisionError', targets: ['src/calculator.py'], consequences: 'Scoped repair only', verificationStatus: 'Not verified' },
     },
+    inspection: { presentationDigest: DIGEST, pages: ['{"kind":"run_command","argv":["--exact-action=visible"]}'] },
   };
 }
 const waiting = {
@@ -241,6 +245,8 @@ test('Studio renders canonical approval and sends its exact version/digest befor
   });
   assert.match(required(ui.ids.get('chat-feed')).textContent, /Add a divisor guard/);
   assert.match(required(ui.ids.get('chat-feed')).textContent, /src\/calculator.py/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /Inspect exact action/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /--exact-action=visible/);
   ui.button('Approve Action').click();
   await settle();
   const decision = ui.requests.find(request => request.path.endsWith('/decision'));
@@ -248,6 +254,20 @@ test('Studio renders canonical approval and sends its exact version/digest befor
   assert.equal(decision?.body?.expectedVersion, 7);
   assert.equal(decision?.body?.decision, 'approve');
   assert.equal(ui.requests.filter(request => request.method === 'POST' && request.path.endsWith('/continue')).length, 1);
+});
+
+test('Studio disables consent when exact inspection is missing or bound to another presentation', async () => {
+  for (const inspection of [undefined, { presentationDigest: 'sha256:' + 'b'.repeat(64), pages: ['unrelated command'] }]) {
+    const owner = approval() as Record<string, unknown>;
+    const ui = await browser(request => ({ result: request.path.endsWith('/approval') ? { ...owner, inspection } : waiting }));
+    assert.equal(ui.button('Approve Action').disabled, true);
+    ui.button('Approve Action').click();
+    await settle();
+    assert.equal(
+      ui.requests.some(request => request.path.endsWith('/decision')),
+      false,
+    );
+  }
 });
 
 test('Repeated investigation milestones cannot mark patch or verification complete', async () => {

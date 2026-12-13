@@ -264,6 +264,7 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         var expected = byId("bug-expected").value.trim();
         var criteria = byId("bug-acceptance").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
         var constraints = byId("bug-constraints").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        if (repoVal) constraints.push("User reference (context only): " + repoVal);
         if (!observed || !expected || !criteria.length || !cmdEl.value.trim()) {
           state.bugOptionsOpen = true;
           state.error = "Provide observed behavior, expected behavior, reproduction command and acceptance criteria in Options.";

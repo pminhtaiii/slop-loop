@@ -286,20 +286,25 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     closeEmbedded = cliResult.close;
   }
   if (options.live) {
-    const consoleUpstream = await createLiveConsoleUpstream({
-      repoRoot,
-      storeRoot,
-      operatorToken: proxyToken,
-      env: liveEnv,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-    liveTargetUrl = consoleUpstream.url;
-    targetUrl ??= liveTargetUrl;
-    const closeRepair = closeEmbedded;
-    closeEmbedded = async () => {
-      await consoleUpstream.close().catch(() => undefined);
-      await closeRepair?.();
-    };
+    try {
+      const consoleUpstream = await createLiveConsoleUpstream({
+        repoRoot,
+        storeRoot,
+        operatorToken: proxyToken,
+        env: liveEnv,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      });
+      liveTargetUrl = consoleUpstream.url;
+      targetUrl ??= liveTargetUrl;
+      const closeRepair = closeEmbedded;
+      closeEmbedded = async () => {
+        await consoleUpstream.close().catch(() => undefined);
+        await closeRepair?.();
+      };
+    } catch (error) {
+      await closeEmbedded?.().catch(() => undefined);
+      throw error;
+    }
   }
 
   if (!targetUrl && !options.standalone) {

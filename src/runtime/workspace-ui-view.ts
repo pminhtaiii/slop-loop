@@ -146,6 +146,16 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
         if (diffText) renderDiffBox(appCard, diffText);
       }
       if (presentation.presentationDigest) appCard.appendChild(el("div", "crumb mono", "digest: " + presentation.presentationDigest));
+      var inspection = app.inspection;
+      var inspectable = inspection && inspection.presentationDigest === presentation.presentationDigest && Array.isArray(inspection.pages) &&
+        inspection.pages.length > 0 && inspection.pages.length === (presentation.page && presentation.page.pageCount) &&
+        inspection.pages.every(function (page) { return typeof page === "string"; });
+      if (inspectable) {
+        var details = el("details");
+        details.appendChild(el("summary", null, "Inspect exact action"));
+        details.appendChild(el("pre", "codebox", inspection.pages.join("")));
+        appCard.appendChild(details);
+      }
       var row = el("div", "top-actions");
       row.style.marginTop = "10px";
       if (control.mode === "rejected") {
@@ -177,7 +187,7 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
       } else {
         var yesBtn = el("button", "btn primary", "Approve Action");
         yesBtn.type = "button";
-        yesBtn.disabled = !presentation.presentationDigest || !(presentation.requestVersion || app.presentationVersion || app.version);
+        yesBtn.disabled = !inspectable || !presentation.presentationDigest || !(presentation.requestVersion || app.presentationVersion || app.version);
         yesBtn.addEventListener("click", function () { submitDecision(run, "approved"); });
         var noBtn = el("button", "btn danger", "Reject");
         noBtn.type = "button";
