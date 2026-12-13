@@ -83,6 +83,7 @@ export function renderWorkspaceUiHtml(): string {
           <div id="bug-cmd-row" class="grid-2 hidden">
             <input id="bug-repo" type="text" placeholder="Repo path or GitHub issue URL (optional)" />
             <input id="bug-cmd" type="text" placeholder="Failing test command (e.g., pytest)" />
+            <input id="bug-expected" type="text" placeholder="Expected behavior (required)" />
           </div>
           <div id="review-range-row" class="hidden">
             <input id="review-range" type="text" placeholder="Optional git range (e.g., HEAD~1..HEAD) — blank = current git diff / HEAD" />

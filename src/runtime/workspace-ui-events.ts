@@ -2,8 +2,10 @@
  * DOM event bindings & initialization script fragment for Coding Agent Studio.
  * Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
+import { bugInputFromComposer } from './workspace-ui-bug-input.ts';
 
 export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
+  ${bugInputFromComposer.toString()}
   function bindEvents() {
     var shell = byId("app-shell");
     if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
@@ -257,17 +259,21 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         if (!txt) return;
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
+        var expectedEl = byId("bug-expected");
+        var expectedVal = expectedEl ? expectedEl.value.trim() : "";
+        if (!expectedVal) {
+          setStatus("Describe the expected behavior before running.", "warn");
+          if (expectedEl) expectedEl.focus();
+          return;
+        }
         var repoVal = repoEl ? repoEl.value.trim() : "";
+        var targetNote = repoVal || (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? state.selectedRepo : "");
         var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
         launchRun({
           kind: "bug",
           repositoryId: targetRepo,
           checkSetId: state.checkSetIds[0] || "checks-1",
-          bugInput: {
-            title: txt.split("\n")[0].slice(0, 80),
-            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? (txt + "\n\nTarget: " + state.selectedRepo) : txt),
-            failingCommand: (cmdEl && cmdEl.value.trim()) || "pytest"
-          }
+          bugInput: bugInputFromComposer(txt, targetNote, cmdEl ? cmdEl.value : "", expectedVal)
         }, repoVal ? (txt + " (" + repoVal + ")") : txt);
       });
     }
