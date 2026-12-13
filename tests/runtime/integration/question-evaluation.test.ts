@@ -231,6 +231,8 @@ async function graphRuntime(
               enforcesOutputTokenCap: true,
               async send(compiled) {
                 observed.model++;
+                if ((JSON.parse(compiled.serialized) as { phase?: string }).phase === 'rewrite')
+                  return { decision: { kind: 'unchanged' }, usage: { status: 'complete', inputTokens: 10, outputTokens: 2 } };
                 context.diagnostic({ toolKind: 'model', status: 'ok', reasonCode: 'none', query: 'PRIVATE_QUERY_CANARY', error: 'PRIVATE_ERROR_CANARY', source: 'PRIVATE_SOURCE_CANARY', count: 1 });
                 let decision: QuestionModelDecisionV1;
                 if (step++ === 0) decision = { kind: 'read', path: 'src/orders/api.py', startLine: 5, endLine: 8 };
@@ -345,7 +347,7 @@ test('evaluation drives the existing session and graph with isolated identities 
   if (!first.ok || !second.ok) return;
   assert.equal(first.report.status, 'observed');
   assert.equal(first.report.observations[0]?.outcome, 'answered');
-  assert.equal(first.report.observations[0]?.budget.consumed.modelCalls, 2);
+  assert.equal(first.report.observations[0]?.budget.consumed.modelCalls, 3);
   assert.ok((first.report.observations[0]?.budget.consumed.scannedBytes ?? 0) > 0);
   assert.equal(first.report.observations[0]?.artifact.status, 'unavailable');
   assert.equal(first.report.observations[0]?.checks.provenance, 'pass');
@@ -353,7 +355,7 @@ test('evaluation drives the existing session and graph with isolated identities 
   assert.notEqual(observed.sessions[0], observed.sessions[1]);
   assert.notEqual(observed.tasks[0], observed.tasks[1]);
   assert.equal(observed.dispose, 2);
-  assert.equal(observed.model, 4);
+  assert.equal(observed.model, 6);
   const trace = JSON.stringify([first.report, second.report, observed.factoryPayloads]);
   for (const canary of ['PRIVATE_JUDGE_CANARY', 'PRIVATE_QUERY_CANARY', 'PRIVATE_ERROR_CANARY', 'PRIVATE_SOURCE_CANARY']) assert.equal(trace.includes(canary), false);
   assert.equal(trace.includes('expectedFacts'), false);
@@ -948,12 +950,12 @@ test('evaluation executes only declared question and follow-up turns while compa
   assert.equal(second.outcome, 'answered');
   assert.equal(first.identity.taskId, second.identity.taskId);
   assert.notEqual(first.identity.runId, second.identity.runId);
-  assert.equal(first.budget.consumed.modelCalls, 2);
-  assert.equal(second.budget.consumed.modelCalls, 4);
+  assert.equal(first.budget.consumed.modelCalls, 3);
+  assert.equal(second.budget.consumed.modelCalls, 6);
   assert.equal(first.budget.consumed.summaryOperations, 0);
   assert.equal(second.budget.consumed.summaryOperations, 1);
   assert.equal(observed.tasks.length, 2);
-  assert.equal(observed.model, 4);
+  assert.equal(observed.model, 6);
   assert.equal(observed.dispose, 1);
 });
 
@@ -1090,14 +1092,14 @@ test('evaluation prevents escaped configured canaries from reaching an actual ar
 
 import { compareQuestionEvaluations } from '../../../eval/questions/compare.ts';
 
-test('evaluation comparison keeps two-call graph directional usage partial while preserving settled billables', async () => {
+test('evaluation comparison keeps three-call graph directional usage partial while preserving settled billables', async () => {
   const options = baseOptions(),
     observed = { sessions: [] as string[], tasks: [] as string[], dispose: 0, model: 0, factoryPayloads: [] as string[] };
   const evaluated = await runQuestionEvaluation({ ...options, runtimeFactory: (context: QuestionEvaluationFactoryContext) => graphRuntime(context, observed, { inputTokens: 10, outputTokens: 2 }) });
   assert.ok(evaluated.ok);
   assert.equal(evaluated.report.observations[0]?.outcome, 'answered');
-  assert.equal(observed.model, 2);
-  assert.equal(evaluated.report.observations[0]?.budget.consumed.billableTokens, 24);
+  assert.equal(observed.model, 3);
+  assert.equal(evaluated.report.observations[0]?.budget.consumed.billableTokens, 36);
   assert.deepEqual(evaluated.report.observations[0]?.usage, { status: 'complete', inputTokens: 10, outputTokens: 2 });
   const body = { experimentId: options.experimentId, tier: options.tier, bindings, cases: [options.evaluatorPorts.caseDefinition], profiles: [options.profile], repetitions: [1] };
   const result = await compareQuestionEvaluations({ selection: { ...body, selectionDigest: digest(body) }, reports: [evaluated.report], grades: [] });
@@ -1106,7 +1108,7 @@ test('evaluation comparison keeps two-call graph directional usage partial while
   assert.equal(result.comparison.rows[0]?.usage.reasonCode, 'directional-totals-unavailable');
   assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
   assert.equal(result.comparison.rows[0]?.usage.outputTokens, null);
-  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 24);
+  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 36);
   assert.equal(result.comparison.rows[0]?.usage.costMicros, 0);
   assert.equal(result.comparison.rows[0]?.reservations?.billableTokens, 0);
 });

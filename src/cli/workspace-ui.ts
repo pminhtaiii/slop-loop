@@ -14,7 +14,7 @@ import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
 import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
 import { loadWorkspaceEnv, resolveLiveGeminiConfig } from '../runtime/workspace-ui-live-gemini.ts';
-import { createLiveUc02Upstream } from '../runtime/workspace-ui-live-questions.ts';
+import { createLiveUc02Upstream, type LiveUc02ArtifactOverrides } from '../runtime/workspace-ui-live-questions.ts';
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
@@ -25,6 +25,7 @@ export interface WorkspaceUiCliArgs {
   readonly standalone?: boolean | undefined;
   readonly live?: boolean | undefined;
   readonly token?: string | undefined;
+  readonly uc02Artifacts?: LiveUc02ArtifactOverrides | undefined;
   /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
   readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
@@ -41,6 +42,7 @@ export interface WorkspaceUiServer {
   readonly targetUrl: string;
   readonly operatorTokenHint?: string | undefined;
   readonly geminiConfigured?: boolean | undefined;
+  readonly uc02RetrievalMode?: 'host-onnx' | 'fallback-lexical' | undefined;
   readonly close: () => Promise<void>;
 }
 
@@ -52,6 +54,13 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let standalone = false;
   let live = false;
   let token: string | undefined;
+  let embedDir: string | undefined;
+  let embedDigest: string | undefined;
+  let embedVariant: string | undefined;
+  let rerankDir: string | undefined;
+  let rerankDigest: string | undefined;
+  let rerankVariant: string | undefined;
+  let rerankOnnxPath: string | undefined;
   let proxyTimeoutMs: number | undefined;
   let port = DEFAULT_PORT;
 
@@ -67,6 +76,20 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       live = true;
     } else if (arg === '--token' && i + 1 < args.length) {
       token = args[++i];
+    } else if (arg === '--embed-dir' && i + 1 < args.length) {
+      embedDir = args[++i];
+    } else if (arg === '--embed-digest' && i + 1 < args.length) {
+      embedDigest = args[++i];
+    } else if (arg === '--embed-variant' && i + 1 < args.length) {
+      embedVariant = args[++i];
+    } else if (arg === '--rerank-dir' && i + 1 < args.length) {
+      rerankDir = args[++i];
+    } else if (arg === '--rerank-digest' && i + 1 < args.length) {
+      rerankDigest = args[++i];
+    } else if (arg === '--rerank-variant' && i + 1 < args.length) {
+      rerankVariant = args[++i];
+    } else if (arg === '--rerank-onnx-path' && i + 1 < args.length) {
+      rerankOnnxPath = args[++i];
     } else if (arg === '--proxy-timeout-ms' && i + 1 < args.length) {
       const value = args[++i];
       proxyTimeoutMs = requireProxyTimeout(value === '' ? NaN : Number(value));
@@ -87,7 +110,26 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   if ((targetUrl && hostPath) || (live && (targetUrl || hostPath || standalone))) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
-  return { targetUrl, hostPath, standalone, live, token, port, ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }) };
+  const uc02Artifacts: LiveUc02ArtifactOverrides | undefined =
+    embedDir !== undefined ||
+    embedDigest !== undefined ||
+    embedVariant !== undefined ||
+    rerankDir !== undefined ||
+    rerankDigest !== undefined ||
+    rerankVariant !== undefined ||
+    rerankOnnxPath !== undefined
+      ? { embedDir, embedDigest, embedVariant, rerankDir, rerankDigest, rerankVariant, rerankOnnxPath }
+      : undefined;
+  return {
+    targetUrl,
+    hostPath,
+    standalone,
+    live,
+    token,
+    port,
+    ...(uc02Artifacts ? { uc02Artifacts } : {}),
+    ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),
+  };
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
@@ -336,16 +378,19 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     const host = '127.0.0.1';
     const url = `http://${host}:${addr.port}`;
 
+    let uc02RetrievalMode: 'host-onnx' | 'fallback-lexical' | undefined;
     if (options.live) {
       const uc02Upstream = await createLiveUc02Upstream({
         repoRoot,
         storeRoot,
         operatorToken: proxyToken,
         allowedOrigins: [url, `http://localhost:${addr.port}`],
+        ...(options.uc02Artifacts ? { artifactOverrides: options.uc02Artifacts } : {}),
         env: liveEnv,
         ...(options.fetch ? { fetch: options.fetch } : {}),
       });
       uc02TargetUrl = uc02Upstream.url;
+      uc02RetrievalMode = uc02Upstream.retrievalMode;
       const prevClose = closeEmbedded;
       closeEmbedded = async () => {
         await uc02Upstream.close().catch(() => undefined);
@@ -358,7 +403,13 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       port: addr.port,
       url,
       targetUrl: resolvedTarget,
-      ...(options.live ? { operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token', geminiConfigured: Boolean(resolveLiveGeminiConfig(liveEnv)) } : {}),
+      ...(options.live
+        ? {
+            operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token',
+            geminiConfigured: Boolean(resolveLiveGeminiConfig(liveEnv)),
+            uc02RetrievalMode,
+          }
+        : {}),
       close: async () => {
         await new Promise<void>(resolveClose => server.close(() => resolveClose()));
         if (closeEmbedded) await closeEmbedded();
@@ -387,6 +438,7 @@ if (isDirectExecution()) {
           url: started.url,
           targetUrl: started.targetUrl,
           ...(started.geminiConfigured !== undefined ? { geminiConfigured: started.geminiConfigured } : {}),
+          ...(started.uc02RetrievalMode ? { uc02RetrievalMode: started.uc02RetrievalMode } : {}),
           ...(started.operatorTokenHint ? { operatorToken: started.operatorTokenHint } : {}),
         })}\n`,
       );

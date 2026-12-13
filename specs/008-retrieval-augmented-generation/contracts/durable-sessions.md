@@ -31,3 +31,9 @@ Monotonic active-time observations may be fractional; durable conservative upper
 No automatic TTL or HTTP deletion in v1; keep history until explicit operator cleanup under finite mandatory storage quotas. Stop new writes before effects when quota cannot be reserved. Cleanup must retain unresolved accounting and required replay protection. Closing does not imply deletion or completion. Forbidden protected data cannot be retained as conversation/result merely because storage is private.
 
 Required distinct-process crash points: reservation before dispatch, possible launch before response, response before settlement, settlement before result, result before client acknowledgement. Verify persisted identity/counters/holds and zero provider replay separately. Also cover duplicate/conflicting requests and settlements, concurrent processes, repeated restarts, pending clarification, config/pricing mismatch, corruption, source drift/revocation and closed sessions. These are controlled crash observations, not live-provider durability or quality acceptance.
+
+## Post-acceptance conversation revision (2026-12-13)
+
+T043 retains lifecycle intent but drops validated legacy user-only rows on restore. Reject malformed or mixed formats and oversized projections. A changed prompt configuration retains the existing digest refusal for incompatible execution. Never migrate allowances or replay calls. Rebind clears prior pairs and source coordinates. Repository switching starts isolated memory. Retain only safe completed prose with explicit outcome, never error turns or tool data.
+
+T043 uses question-session-checkpoint/2. A v2 record with an orphan row is invalid. Only v1 admits validated user-only rows for discard.

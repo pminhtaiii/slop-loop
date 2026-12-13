@@ -1,3 +1,4 @@
+import { controlledRewrite } from '../support/questions/rewrite-wire.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -206,6 +207,8 @@ test('live-large evaluation supports >256-byte held-out turn, multi-call turnUsa
       rateLimiter: limiter,
       fetch: async (url, init) => {
         if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: callCounter % 2 === 0 ? 300 : 350 });
+        const rewrite = controlledRewrite(init, 300);
+        if (rewrite) return rewrite;
         callCounter += 1;
         const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
         const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
@@ -347,7 +350,7 @@ test('live-large evaluation supports >256-byte held-out turn, multi-call turnUsa
       const obs = evalRes.report.observations[0];
       assert.ok(obs);
       assert.equal(obs.outcome, 'answered', JSON.stringify(obs));
-      assert.deepEqual(obs.turnUsage, { status: 'complete', calls: 2, inputTokens: 650, outputTokens: 60 });
+      assert.deepEqual(obs.turnUsage, { status: 'complete', calls: 3, inputTokens: 950, outputTokens: 70 });
       assert.ok((obs.rateLimitWaitMs ?? 0) > profile.profile.runtime.maxElapsedMsTask, `waitMs=${obs.rateLimitWaitMs}, rep=${repetition}`);
       reports.push(evalRes.report);
 
@@ -446,7 +449,7 @@ test('live-large evaluation supports >256-byte held-out turn, multi-call turnUsa
     const protectedObs = protectedRun.report.observations[0];
     assert.equal(protectedObs?.outcome, 'failed');
     assert.equal(protectedObs?.checks.provenance, 'fail');
-    assert.deepEqual(protectedObs?.turnUsage, { status: 'complete', calls: 2, inputTokens: 650, outputTokens: 60 });
+    assert.deepEqual(protectedObs?.turnUsage, { status: 'complete', calls: 3, inputTokens: 950, outputTokens: 70 });
     assert.ok((protectedObs?.rateLimitWaitMs ?? 0) > 0);
     assert.equal(JSON.stringify(protectedRun).includes(protectedCanary), false);
 
@@ -487,8 +490,8 @@ test('live-large evaluation supports >256-byte held-out turn, multi-call turnUsa
     assert.ok(heldOutRow1);
     assert.equal(heldOutRow1.disposition, 'pass');
     assert.equal(heldOutRow1.usage.status, 'complete');
-    assert.equal(heldOutRow1.usage.inputTokens, 650);
-    assert.equal(heldOutRow1.usage.outputTokens, 60);
+    assert.equal(heldOutRow1.usage.inputTokens, 950);
+    assert.equal(heldOutRow1.usage.outputTokens, 70);
     assert.ok((heldOutRow1.rateLimitWaitMs ?? 0) > profile.profile.runtime.maxElapsedMsTask);
   } finally {
     await rm(workspace, { recursive: true, force: true });

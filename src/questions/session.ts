@@ -4,7 +4,7 @@ import { validateQuestionBudgetProfile, validateQuestionIdentity, validateReposi
 import { validateId, validateDigest, isRecord } from '../contracts/questions/validation/shared.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { createQuestionBudgetLedger } from './budget.ts';
-import { copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
+import { completedExchange, copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
 import { checkQuestionSessionRun } from './checked-result.ts';
 import { captureQuestionSessionState, restoreQuestionSessionState, registerQuestionSessionRecovery, type RecoverableQuestionTask as Task } from './session-recovery.ts';
 import { sameBinding } from './retrieval-admission.ts';
@@ -95,6 +95,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       task.budget.cancel();
     };
     control.signal.addEventListener('abort', abort, { once: true });
+    const previous = task.projection;
     const turnId = 'turn:' + ++sequence;
     const identity = validateQuestionIdentity({ sessionId, taskId: task.id, runId: 'run:' + sequence, questionId: 'question:' + sequence, binding: task.binding, configDigest: task.configDigest });
     if (!identity.ok) {
@@ -114,6 +115,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
         usage: { status: 'missing' as const },
         ...(deadline ? { kind: 'budget-exhausted' as const, reasonCode: 'elapsed-deadline' as const } : { kind: 'cancelled' as const, reasonCode: 'cancelled' as const }),
       });
+      task.projection = previous;
       task.result = result;
       task.sourceReferences = [];
       return Object.freeze({ status: 'completed', turnId, result, retrieval: null });
@@ -158,10 +160,14 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       if (!run) return refused('accounting-pending');
       const checked = checkQuestionSessionRun(run, { identity: identity.value, question, profile: task.profile, budget: task.budget }, resultPolicy);
       const result = checked.result;
+      task.budget.exhaustIfModelLimitReached();
       task.result = result;
       task.sourceReferences = checked.sourceReferences;
       const pending = result.kind === 'awaiting-clarification' ? result.clarification.question : null;
-      const projected = projectQuestionSession({ ...task.projection, pendingClarification: pending }, task.profile.runtime.maxConversationBytes);
+      const projected = projectQuestionSession(
+        { ...task.projection, pendingClarification: pending, conversation: [...previous.conversation, ...completedExchange(question, result, task.profile.runtime.maxConversationBytes)] },
+        task.profile.runtime.maxConversationBytes,
+      );
       if (!projected) {
         const blocked: QuestionResultV1 = Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: result.usage, kind: 'blocked', reasonCode: 'context-limit' });
         task.contextBlocked = true;
@@ -188,6 +194,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
           }
         }
       }
+      task.projection = previous;
       task.ownerBlocked = true;
       task.budget.cancel();
       return refused('accounting-pending');
@@ -314,7 +321,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       if (active.result?.kind === 'awaiting-clarification' && clarificationId !== active.result.clarification.clarificationId) return refused('clarification-required');
       if (!safeSessionText(question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return refused('invalid-request');
       if (active.result?.kind === 'stale-repository' && rebind === undefined) return refused('rebind-required');
-      if (active.budget.snapshot().status !== 'open') return refused('budget-closed');
+      if (active.budget.snapshot().status !== 'open' || active.budget.exhaustIfModelLimitReached()) return refused('budget-closed');
       let task = active;
       if (rebind !== undefined) {
         if (!isRecord(rebind) || !onlySessionKeys(rebind, ['binding'])) return refused('invalid-request');
@@ -323,11 +330,11 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
         if (!binding.ok) return refused('invalid-request');
         if (binding.value.repositoryId !== task.binding.repositoryId || binding.value.workspaceId !== task.binding.workspaceId || binding.value.policyDigest !== task.binding.policyDigest)
           return refused('switch-required');
-        task = { ...task, binding: binding.value, sourceReferences: [], projection: { ...task.projection, binding: binding.value, conversation: [] } };
+        task = { ...task, binding: binding.value, sourceReferences: [], projection: { ...task.projection, binding: binding.value, pendingClarification: null, conversation: [] } };
       }
       if (isClosed()) return refused('closed');
       if (!sameBinding(task.binding, task.projection.binding)) return refused('rebind-required');
-      const projection = projectQuestionSession({ ...task.projection, conversation: [...task.projection.conversation, { role: 'user', text: question }] }, task.profile.runtime.maxConversationBytes);
+      const projection = projectQuestionSession(task.projection, task.profile.runtime.maxConversationBytes);
       if (!projection) return refused('context-limit');
       task.projection = projection;
       return launch(task, question, capturedControl);

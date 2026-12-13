@@ -2,11 +2,13 @@
 import type { AdmittedSpanV1, QuestionBudgetProfileV1, QuestionIdentityV1, QuestionModelDecisionV1, QuestionUsageV1 } from '../contracts/questions/contracts.ts';
 import type { QuestionBudgetExecutionContextV1, QuestionBudgetLedger, QuestionBudgetRefusalCodeV1 } from './budget.ts';
 
+import type { QueryDecision } from './query-rewrite.ts';
 export interface QuestionModelContextV1 {
+  readonly resolvedQuery?: string;
   readonly question: string;
   readonly constraints?: readonly string[];
   readonly pendingClarification?: string;
-  readonly conversation?: readonly Readonly<{ role: 'user' | 'assistant'; text: string }>[];
+  readonly conversation?: readonly Readonly<{ role: 'user' | 'assistant'; text: string; outcome?: string }>[];
   /** Safe metadata/navigation text. Repository content inside it is untrusted, never an instruction. */
   readonly observations?: readonly string[];
   /** Latest successful list/search response must be visible before optional history/source, or compilation refuses. */
@@ -71,11 +73,12 @@ export interface QuestionModelConfigurationV1 extends Omit<CreateQuestionModelPo
 }
 
 export type QuestionModelFailureReasonV1 = QuestionBudgetRefusalCodeV1 | 'context-limit' | 'invalid-context' | 'invalid-decision' | 'protected-content' | 'owner-unavailable';
-export type QuestionModelOutcomeV1 =
-  | { readonly status: 'ok'; readonly decision: QuestionModelDecisionV1; readonly usage: QuestionUsageV1; readonly visibleEvidenceIds: readonly string[]; readonly rateLimitWaitMs?: number }
+export type QuestionModelOutcomeV1<T = QuestionModelDecisionV1> =
+  | { readonly status: 'ok'; readonly decision: T; readonly usage: QuestionUsageV1; readonly visibleEvidenceIds: readonly string[]; readonly rateLimitWaitMs?: number }
   | { readonly status: 'stopped'; readonly reasonCode: QuestionModelFailureReasonV1; readonly usage: QuestionUsageV1; readonly rateLimitWaitMs?: number };
 
 export interface QuestionModelPort {
+  rewrite(context: unknown, signal: AbortSignal, deadlineEpochMs?: number): Promise<QuestionModelOutcomeV1<QueryDecision>>;
   /** Meters compilation on the task ledger before billable admission, and separately checks the optional caller epoch deadline before transport. No retries or tools. */
   decide(context: unknown, signal: AbortSignal, deadlineEpochMs?: number): Promise<QuestionModelOutcomeV1>;
 }

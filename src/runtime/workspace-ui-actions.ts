@@ -66,9 +66,9 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     } catch (err) {
       if (isAuthFailure(err)) {
         state.hostMode = "offline";
-        state.error = "Authentication required: enter the operator session token to connect.";
-        state.tokenOpen = true;
-        setStatus("Auth Required", "err");
+        state.error = null;
+        state.tokenOpen = Boolean(state.token);
+        setStatus(state.token ? "Auth Required" : "Connect Token", state.token ? "err" : "warn");
         renderAll();
         return;
       }
@@ -115,7 +115,13 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       renderAll();
       if (!isTerminal(detail.status)) schedulePoll();
     } catch (err) {
-      state.error = formatFriendlyError(err);
+      if (err && err.status === 404 && state.activeId) {
+        state.runs = state.runs.filter(function (r) { return runIdOf(r) !== state.activeId; });
+        state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
+        persistRuns();
+      } else {
+        state.error = formatFriendlyError(err);
+      }
       renderAll();
     }
   }
@@ -261,6 +267,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       var res = await routeApi("review", {}, payload);
       if (reqSeq !== state.reviewSeq) return;
       state.reviewResult = res;
+      if (res && res.model) state.modelName = res.model;
       recordUcHistory("review", trimmed || chosenRange || "Working tree diff", res);
       setStatus("Review Done", "ok");
     } catch (err) {

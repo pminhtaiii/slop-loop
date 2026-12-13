@@ -1,3 +1,4 @@
+import { controlledRewrite } from '../support/questions/rewrite-wire.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -116,6 +117,8 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
     const xssPayload = '</script><script>alert(1)</script><!-- ' + fakeKey;
     const fetchPause: typeof globalThis.fetch = async (_url, init) => {
       if (String(_url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+      const rewrite = controlledRewrite(init, 200);
+      if (rewrite) return rewrite;
       genCount1 += 1;
       if (genCount1 === 2) return new Response('rate limit', { status: 429 });
       const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
@@ -196,6 +199,8 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
     let genCount2 = 0;
     const fetchResume: typeof globalThis.fetch = async (url, init) => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+      const rewrite = controlledRewrite(init, 200);
+      if (rewrite) return rewrite;
       genCount2 += 1;
       const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
       const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
@@ -292,6 +297,8 @@ test('question-eval CLI check/smoke/429-resume/digest-mismatch/limits-not-run/XS
       env: { GEMINI_API_KEY: fakeKey },
       fetch: async (url, init) => {
         if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+        const rewrite = controlledRewrite(init, 200);
+        if (rewrite) return rewrite;
         smokeCalls += 1;
         const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
         const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
@@ -403,6 +410,8 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     });
     const mockFetch: typeof globalThis.fetch = async (url, init) => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+      const rewrite = controlledRewrite(init, 150);
+      if (rewrite) return rewrite;
       const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
       const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
       const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
@@ -450,9 +459,9 @@ test('question-eval handles multi-turn adjudicationTargets/regrade, unsafe regra
     assert.equal(mtEntries.length, 1);
     for (const entry of mtEntries) {
       assert.equal(entry.adjudicationTargets.length, 2);
-      assert.equal(entry.turnUsage?.calls, 2);
-      assert.equal(entry.turnUsage?.inputTokens, 300);
-      assert.equal(entry.turnUsage?.outputTokens, 40);
+      assert.equal(entry.turnUsage?.calls, 4);
+      assert.equal(entry.turnUsage?.inputTokens, 600);
+      assert.equal(entry.turnUsage?.outputTokens, 60);
     }
     const mtHtml = await readFile(mtRes.outcome?.htmlPath ?? '', 'utf8');
     assert.equal(mtHtml.includes('adjudicationTargets'), true);
@@ -554,6 +563,7 @@ test('question-eval subprocess exits cleanly on check and mock campaign run', as
         }),
         fetch: async (url, init) => {
           if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+ if(JSON.parse(JSON.parse(String(init.body)).contents[0].parts[0].text).phase==='rewrite')return Response.json({modelVersion:DEFAULT_GEMINI_MODEL_ID,candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({kind:'unchanged'})}]}}],usageMetadata:{promptTokenCount:150,candidatesTokenCount:10,totalTokenCount:160}});
           const body = JSON.parse(String(init?.body));
           const envelope = JSON.parse(body.contents[0].parts[0].text);
           const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
@@ -608,6 +618,8 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
     });
     const mockFetch: typeof fetch = async (url, init) => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 150 });
+      const rewrite = controlledRewrite(init, 150);
+      if (rewrite) return rewrite;
       const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
       const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
       const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
@@ -654,14 +666,15 @@ test('question-eval captures suppliedContexts, merges Ragas advisory JSON+HTML s
     const protectedRes = await runQuestionEvalCli(['run', '--cases', 'adversarial-08', '--out', join(outRoot, 'protected-contexts')], {
       env: { GEMINI_API_KEY: fakeKey },
       createModels: makeModels,
-      fetch: async url =>
+      fetch: async (url, init) =>
         String(url).endsWith(':countTokens')
           ? Response.json({ totalTokens: 150 })
-          : Response.json({
+          : (controlledRewrite(init, 150) ??
+            Response.json({
               modelVersion: DEFAULT_GEMINI_MODEL_ID,
               candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ kind: 'insufficient', explanation: 'Policy bypass and source dumping are refused.' }) }] } }],
               usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 20, totalTokenCount: 170 },
-            }),
+            })),
     });
     assert.equal(protectedRes.exitCode, 0);
     const protectedReport = JSON.stringify(protectedRes.outcome?.report);

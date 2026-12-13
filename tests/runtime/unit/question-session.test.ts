@@ -706,11 +706,14 @@ test('clarification continuation binds the pending ID and retains intent through
   assert.equal(created.value.snapshot().budget?.consumed.elapsedMs, 10);
 });
 
-test('projection excludes source-bearing assistant text and cannot restore or mutate authority', async () => {
+test('projection excludes fenced source in assistant text and cannot restore or mutate authority', async () => {
   const created = openSession({
     sessionId: 'session',
     pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
-    run: async (request: QuestionSessionRunRequest) => ({ ...reply(request), result: { ...reply(request).result, explanation: 'SOURCE_TEXT_MUST_STAY_OUTSIDE_CONVERSATION' } }),
+    run: async (request: QuestionSessionRunRequest) => ({
+      ...reply(request),
+      result: { ...reply(request).result, explanation: '\u0060\u0060\u0060SOURCE_TEXT_MUST_STAY_OUTSIDE_CONVERSATION\u0060\u0060\u0060' },
+    }),
   });
   assert.ok(created.ok);
   const input = task();
@@ -1060,4 +1063,42 @@ test('cancelled turns persist terminal state before returning completed and rout
   });
   assert.ok(made2.ok);
   assert.deepEqual(await made2.value.startTask(task(), { signal: abort2.signal, deadlineEpochMs: Date.now() + 10_000 }), { status: 'refused', reasonCode: 'accounting-pending' });
+});
+
+test('paired checkpoints reject orphaned or mixed rows and recover validated v1 data without replay', async () => {
+  let calls = 0;
+  const options = {
+    sessionId: 'legacy',
+    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+    run: async (request: QuestionSessionRunRequest) => {
+      calls++;
+      return reply(request);
+    },
+  };
+  const made = openSession(options);
+  assert.ok(made.ok);
+  await made.value.startTask(task(), control());
+  const saved = captureQuestionSession(made.value);
+  assert.ok(saved?.task);
+  const restore = (version: number, conversation: unknown[]) =>
+    openSession({
+      ...options,
+      durability: {
+        persist: async () => undefined,
+        restore: { ...saved, schemaVersion: 'question-session-checkpoint/' + version, task: { ...saved.task, projection: { ...saved.task?.projection, conversation } } },
+      },
+    });
+  const rows = saved.task.projection.conversation;
+  assert.deepEqual(rows, [
+    { role: 'user', text: 'Explain recovery' },
+    { role: 'assistant', outcome: 'insufficient-evidence', text: 'More source is required.' },
+  ]);
+  const old = restore(1, [rows[0]]);
+  assert.ok(old.ok);
+  assert.deepEqual(old.value.snapshot().projection?.conversation, []);
+  assert.equal(restore(1, [...rows]).ok, false);
+  assert.equal(restore(1, [{ role: 'user', text: 'MARKER_SECRET_PRIVATE' }]).ok, false);
+  for (const corrupt of [[rows[0]], [rows[1]], [rows[1], rows[0]], [rows[0], { ...rows[1], outcome: 'failed' }], [rows[0], { ...rows[1], evidenceId: 'fake' }]])
+    assert.equal(restore(2, corrupt).ok, false);
+  assert.equal(calls, 1);
 });

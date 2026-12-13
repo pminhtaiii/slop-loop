@@ -349,6 +349,27 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
     if (mLatency) mLatency.textContent = p95Text;
     if (mApprovals) mApprovals.textContent = String(blocked);
 
+    var failCounts = {};
+    state.runs.forEach(function (r) {
+      if (!Array.isArray(r.milestones)) return;
+      r.milestones.forEach(function (m) {
+        if (m && m.outcome === "failure") {
+          var key = m.node || m.kind || "unknown";
+          failCounts[key] = (failCounts[key] || 0) + 1;
+        }
+      });
+    });
+    var topTool = "None";
+    var topCount = 0;
+    Object.keys(failCounts).forEach(function (k) {
+      if (failCounts[k] > topCount) {
+        topTool = k;
+        topCount = failCounts[k];
+      }
+    });
+    var mFailingTool = byId("m-failing-tool");
+    if (mFailingTool) mFailingTool.textContent = topCount > 0 ? topTool + " (" + topCount + ")" : "None (0)";
+
     var baseSel = byId("cmp-base");
     var candSel = byId("cmp-cand");
     if (baseSel && candSel) {
@@ -368,6 +389,8 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
       if (prevB) baseSel.value = prevB;
       if (prevC) candSel.value = prevC;
     }
+    var cmpBtn = byId("btn-run-compare");
+    if (cmpBtn) cmpBtn.disabled = state.runs.length < 2;
 
     var cmpOut = byId("cmp-out");
     if (cmpOut) renderCompareOutput(cmpOut);

@@ -56,3 +56,7 @@ For the later user-authorized PR, planning files were copied into an isolated `f
 - **Embedding**: multilingual-e5-small via local Transformers.js/ONNX is the first experiment. Pin artifacts/tokenizer, ONNX variant, runtime, preprocessing, dimensions, pooling and normalization. Pre-count the complete embedding input and split or reject overflow. A failed Recall@5 run leads to another candidate under the same criteria.
 - **Retrieval**: Exact parsed definitions and semantic cosine ranking share one chunk identity. Guarded literal search remains useful for references and coverage, and guarded range reads issue source evidence. No BM25 dependency is needed for this lane.
 - **Sources**: [Tree-sitter bindings](https://tree-sitter.github.io/tree-sitter/6-contributing.html), [sqlite-vec Node example](https://github.com/asg017/sqlite-vec/blob/main/examples/simple-node2/demo.mjs), [SQLite atomic commit](https://www.sqlite.org/atomiccommit.html), [LanceDB updates](https://docs.lancedb.com/tables/update), [Qdrant installation](https://qdrant.tech/documentation/operations/installation/), [E5 model card](https://huggingface.co/intfloat/multilingual-e5-small).
+
+## Post-acceptance conversation revision (2026-12-13)
+
+Whole-pair eviction avoids orphaned replies and additional summary calls. A structured LLM decision can resolve semantic references without forcing a stale goal into ranking. Extra latency and fewer available answer calls under fixed allowances are intentional.

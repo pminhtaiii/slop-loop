@@ -228,3 +228,7 @@ Task IDs remain stable. Follow declared dependencies even when a later-numbered 
 ## Implementation Strategy
 
 MVP = T001–T010 and T019–T023 after explicit release, controlled/source tier only. Then sessions T011–T012, evaluator T013–T016 and final verification/refresh T017–T018. T026 records the separate local embedding experiment gate. Phase 9 (T027–T035) covers controlled runtime integration. Phase 10 (T036–T040 controlled implementation + T041 staged G-LIVE smoke test -> resumable G-QUALITY live campaign & manual adjudication) covers remaining live/quality acceptance. The ledger grants no live or implementation authorization. Each batch follows contributor preparation/manifests/merger/publication gates when released. Scope/numeric contract changes require a refreshed planning candidate and review; workers cannot edit judging criteria to pass.
+
+## Post-acceptance conversation revision (2026-12-13)
+
+- [X] T043 Implement and verify post-acceptance paired memory, metered LLM query rewriting and current-run evidence in src/questions/session.ts, src/questions/graph.ts, src/questions/model.ts, src/runtime/question-provider-gemini.ts and tests/runtime/integration/question-conversation.test.ts per US2 and US3 amendment and question-runtime contract. Depends on T041 and T042.

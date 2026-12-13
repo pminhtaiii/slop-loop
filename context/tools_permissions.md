@@ -55,3 +55,21 @@ Existing tests are behavioral evidence. Do not delete or weaken them to make an 
 A failed patch, timeout, rejected command, or missing file is evidence to diagnose within current authority, not permission to escalate. The runtime must validate tool arguments, enforce workspace and secret boundaries, prevent hidden test manipulation, preserve rejected-action decisions, and record tool and approval outcomes. Approval never overrides a `FORBIDDEN` decision.
 
 The detailed target checks for these rules are in [the verification matrices](../docs/progress-checker-matrices.md).
+
+## Lethal Trifecta Analysis (Per Use Case)
+
+The **Lethal Trifecta** occurs when a single agent simultaneously holds (1) **untrusted input ingestion** (prompt-injection surface), (2) **access to private/sensitive data or secrets**, and (3) **external/destructive state-changing capability**. Every use case in `slop-loop` breaks at least one leg of the trifecta:
+
+| Use Case | Untrusted Input | Private / Sensitive Access | Write / External Action | Mitigations & Removed Capabilities |
+|---|---|---|---|---|
+| **UC-01 (Issue Triage)** | Yes (issue title/body) | Bounded repo snapshot only (`.env`/secrets excluded) | **Removed** (read-only + structured JSON) | No shell execution, no file writes, no arbitrary network egress. |
+| **UC-02 (Ask Codebase)** | Yes (user/code queries) | Registered read-only repo index only (hidden tests excluded) | **Removed** (read-only Q&A) | Strict Host/Origin/Content-Type checks; no budget mutation or code execution. |
+| **UC-03 (Fix Bug)** | Yes (issue/repo content) | Isolated workspace copy (hidden grading tests withheld) | Bounded (`apply_patch`, `run_tests` in Docker) | Docker network/resource isolation, existing-test protection, plus **UC-05 Approval Gate** for risky edits/commands. |
+| **UC-04 (Recovery & Persistence)** | Compact summary & checkpoints | Local durable store only (no secret export) | Local store transitions only | `validateCompactSummary` rejects control-tag directives (`<system>`); drift checks & file-lock budget accounting prevent replay/overspend. |
+| **UC-05 (Human Approval)** | Action metadata only | Policy/control state | Gates external/risky actions | Cannot be bypassed on `FORBIDDEN` actions; requires explicit operator token + decision binding. |
+| **UC-06 (Code Reviewer)** | Yes (untrusted diff/criteria) | Read-only diff + criteria | **Removed** (read-only findings) | Reviewer role cannot patch, delete, commit, push, install dependencies, or run arbitrary commands. |
+
+## MCP Server Governance
+
+- **Architecture rationale**: `src/cli/mcp-server.ts` exposes a narrow, stdio-scoped MCP interface for approved local agent workflows without granting unrestricted shell or host-filesystem escape.
+- **Approved tools & safety**: Only explicitly registered, schema-validated tools are exposed; secret files (`.env`, private keys) and hidden evaluation oracles remain excluded from tool responses.

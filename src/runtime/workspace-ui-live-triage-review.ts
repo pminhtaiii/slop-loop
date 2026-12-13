@@ -10,22 +10,19 @@ import type { Usage } from '../uc01/contracts.ts';
 import type { ConsoleUc01Port } from './console-server.ts';
 import { createUc01HttpService } from './uc01-http.ts';
 import type { ConsoleUc06Port } from './uc06-http.ts';
-import { callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
+import { buildTrackedWorkspaceMirror, callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
 
 const MAX_REVIEW_DIFF_BYTES = 48 * 1024;
 const SAFE_GIT_RANGE = /^[A-Za-z0-9._/~^-]{1,128}(?:\.\.\.?[A-Za-z0-9._/~^-]{1,128})?$/u;
 
 function buildUc01TriagePrompt(request: ModelRequest): string {
+  const classes = request.catalog.classifications.map(c => c.id).join('|');
+  const dests = request.catalog.destinations.map(d => `${d.id}(${d.acceptsClassificationIds.join(',')})`).join('|');
+  const evIds = request.evidence.map(e => e.evidence.id).join(',');
   return [
-    'You are a strict UC-01 issue triage classifier. Return ONLY a single JSON object matching one of:',
-    '1) {"kind":"tool-request","request":{"kind":"read","path":"relative/path"}}',
-    '2) {"kind":"tool-request","request":{"kind":"search","query":"symbol"}}',
-    '3) {"kind":"assessment","proposal":{"classification":{"value":"<catalog-classification-id-or-undetermined>","assertionIds":["a1"]},"severity":{"value":"P0|P1|P2|P3|undetermined","functionality":{"summary":"...","known":true,"evidenceIds":["..."]},"affectedUsers":{"summary":"...","known":true,"evidenceIds":["..."]},"workaround":{"summary":"...","known":true,"evidenceIds":["..."]},"assertionIds":["a1"]},"destination":{"value":"<catalog-id-or-undetermined>","assertionIds":["a2"]},"assertions":[{"id":"a1","text":"...","basis":"fact","evidenceIds":["..."]},{"id":"a2","text":"...","basis":"inference","evidenceIds":["..."]}],"uncertainties":[],"evidenceIds":["..."],"questions":[]}}',
-    `Issue: ${JSON.stringify(request.invocation.issue)}`,
-    `PriorQuestions: ${JSON.stringify(request.priorQuestions)}`,
-    `Answers: ${JSON.stringify(request.invocation.answers ?? [])}`,
-    `Catalog: ${JSON.stringify(request.catalog)}`,
-    `Evidence: ${JSON.stringify(request.evidence)}`,
+    `UC-01 triage. Return ONLY JSON: {"kind":"assessment","proposal":{"classification":{"value":"${classes}","assertionIds":["a1"]},"severity":{"value":"P0|P1|P2|P3","functionality":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"affectedUsers":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"workaround":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"assertionIds":["a1"]},"destination":{"value":"<dest>","assertionIds":["a2"]},"assertions":[{"id":"a1","text":"...","basis":"fact","evidenceIds":["${evIds}"]},{"id":"a2","text":"...","basis":"inference","evidenceIds":["${evIds}"]}],"uncertainties":[],"evidenceIds":["${evIds}"],"questions":[]}}`,
+    `Destinations: ${dests}`,
+    `Issue: ${request.invocation.issue.title} — ${request.invocation.issue.originalReport.slice(0, 600)}`,
   ].join('\n');
 }
 
@@ -39,7 +36,8 @@ function createGeminiUc01ModelAdapter(options: { readonly env?: Readonly<Record<
       const res = await callGeminiJson<Record<string, unknown>>({
         config: gemini,
         prompt: buildUc01TriagePrompt(request),
-        maxOutputTokens: 2048,
+        maxOutputTokens: 220,
+        thinkingBudget: 0,
         ...(options.fetch ? { fetch: options.fetch } : {}),
       });
       if (!res.ok) {
@@ -72,18 +70,42 @@ export function createLiveUc01Port(options: {
 }): ConsoleUc01Port {
   const uc01Store = join(options.storeRoot, 'uc01-live');
   mkdirSync(uc01Store, { recursive: true });
-  return createUc01HttpService({
-    repoRoot: options.repoRoot,
-    storeRoot: uc01Store,
-    repositoryId: 'workspace',
-    policyOptions: { allow: () => ({ ok: true }) },
-    modelAdapter: createGeminiUc01ModelAdapter({
+  const buildPort = (root: string): ConsoleUc01Port =>
+    createUc01HttpService({
+      repoRoot: root,
+      storeRoot: uc01Store,
+      repositoryId: 'workspace',
+      policyOptions: { allow: () => ({ ok: true }) },
+      modelAdapter: createGeminiUc01ModelAdapter({
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      }),
       ...(options.env ? { env: options.env } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
-    }),
-    ...(options.env ? { env: options.env } : {}),
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
+    });
+
+  let primary = buildPort(options.repoRoot);
+  let mirrored: ConsoleUc01Port | undefined;
+  return {
+    async startTriage(input) {
+      const res = await primary.startTriage(input);
+      if (!res.ok && res.reasonCode === 'SNAPSHOT_TOO_LARGE' && !mirrored) {
+        const mirrorRoot = buildTrackedWorkspaceMirror(options.repoRoot);
+        if (mirrorRoot) {
+          mirrored = buildPort(mirrorRoot);
+          primary = mirrored;
+          return mirrored.startTriage(input);
+        }
+      }
+      return res;
+    },
+    getTriage(id) {
+      return primary.getTriage(id);
+    },
+    answerTriage(input) {
+      return primary.answerTriage(input);
+    },
+  };
 }
 
 function runGitText(repoRoot: string, args: readonly string[]): { readonly ok: true; readonly text: string } | { readonly ok: false } {

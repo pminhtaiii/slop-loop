@@ -5,13 +5,16 @@ import type { QuestionBudgetLedger, QuestionBudgetLedgerSnapshotV1 } from './bud
 import type { QuestionInvestigationRun, QuestionSourceReference } from './graph-types.ts';
 import type { QuestionSessionDurability } from './session-recovery.ts';
 
+export type ConversationMessage = Readonly<
+  { role: 'user'; text: string } | { role: 'assistant'; text: string; outcome: 'answered' | 'awaiting-clarification' | 'insufficient-evidence' | 'not-found' }
+>;
 export interface QuestionSessionProjection {
   readonly taskId: string;
   readonly binding: RepositoryBindingV1;
   readonly intent: string;
   readonly constraints: readonly string[];
   readonly pendingClarification: string | null;
-  readonly conversation: readonly Readonly<{ role: 'user'; text: string }>[];
+  readonly conversation: readonly ConversationMessage[];
 }
 
 export interface QuestionSessionRunRequest {

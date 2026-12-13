@@ -52,3 +52,7 @@ The initial lifecycle's close/restart semantics above remain library history. [D
 | SharedQuestionResult | track/case/report digests, controlled/live tier, verdict dimensions, usage/accounting and denominator/quality state | shared evaluator |
 
 Store references to protected source-owner immutable artifacts rather than raw source in the session/index/general logs. Restored IDs/digests do not restore a citation capability: create a fresh run and re-read through the guard. Historical results retain examined binding. Source expiry/revocation, missing/corrupt state and accounting uncertainty close activity without resetting budgets.
+
+## Post-acceptance conversation revision (2026-12-13)
+
+Conversation is a chronological suffix of complete user and assistant messages paired atomically. Assistant outcome is answered, awaiting-clarification or insufficient-evidence. Pending clarification remains lifecycle metadata. Citation handles stay outside memory.

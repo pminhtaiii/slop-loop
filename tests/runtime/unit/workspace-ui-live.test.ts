@@ -5,13 +5,84 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { loadWorkspaceEnv } from '../../../src/runtime/workspace-ui-live-gemini.ts';
+import { resolveLiveUc02Artifacts } from '../../../src/runtime/workspace-ui-live-questions.ts';
 
 describe('workspace-ui --live mode', () => {
-  it('parses --live flag and rejects conflicting mode flags', () => {
-    const parsed = parseWorkspaceUiArgs(['--live', '--port', '4173']);
+  it('parses --live flag, UC-02 ONNX artifact flags, and rejects conflicting mode flags', () => {
+    const parsed = parseWorkspaceUiArgs([
+      '--live',
+      '--port',
+      '4173',
+      '--embed-dir',
+      './models/e5',
+      '--embed-digest',
+      'a'.repeat(64),
+      '--embed-variant',
+      'multilingual-e5-small',
+      '--rerank-dir',
+      './models/jina',
+      '--rerank-digest',
+      'b'.repeat(64),
+      '--rerank-variant',
+      'jina-reranker-v2-base-multilingual',
+    ]);
     assert.equal(parsed.live, true);
     assert.equal(parsed.port, 4173);
+    assert.equal(parsed.uc02Artifacts?.embedDir, './models/e5');
+    assert.equal(parsed.uc02Artifacts?.rerankVariant, 'jina-reranker-v2-base-multilingual');
+    const emptyOperand = parseWorkspaceUiArgs(['--live', '--embed-dir', '']);
+    assert.equal(emptyOperand.uc02Artifacts?.embedDir, '');
     assert.throws(() => parseWorkspaceUiArgs(['--live', '--standalone']), /CONFLICTING_TARGET_AND_HOST/u);
+  });
+
+  it('resolves UC-02 ONNX host artifacts from env, refuses partial/invalid config, and falls back when unset', () => {
+    const root = join(tmpdir(), 'uc02-art-root');
+    assert.equal(resolveLiveUc02Artifacts({ repoRoot: root, env: {} }).mode, 'fallback');
+    const partial = resolveLiveUc02Artifacts({ repoRoot: root, env: { UC02_EMBED_DIR: './models/e5' } });
+    assert.deepEqual(partial, { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' });
+    const onlyVariant = resolveLiveUc02Artifacts({ repoRoot: root, env: { UC02_EMBED_VARIANT: 'unknown' } });
+    assert.deepEqual(onlyVariant, { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' });
+    const badDigest = resolveLiveUc02Artifacts({
+      repoRoot: root,
+      env: {
+        UC02_EMBED_DIR: './models/e5',
+        UC02_EMBED_DIGEST: 'not-a-digest',
+        UC02_RERANK_DIR: './models/jina',
+        UC02_RERANK_DIGEST: 'b'.repeat(64),
+      },
+    });
+    assert.deepEqual(badDigest, { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_DIGEST' });
+
+    const badVar = resolveLiveUc02Artifacts({
+      repoRoot: root,
+      env: {
+        UC02_EMBED_DIR: './models/e5',
+        UC02_EMBED_DIGEST: 'a'.repeat(64),
+        UC02_RERANK_DIR: './models/jina',
+        UC02_RERANK_DIGEST: 'b'.repeat(64),
+        UC02_EMBED_VARIANT: 'unknown',
+      },
+    });
+    assert.deepEqual(badVar, { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_VARIANT' });
+
+    const valid = resolveLiveUc02Artifacts({
+      repoRoot: root,
+      env: {
+        UC02_EMBED_DIR: './models/e5',
+        UC02_EMBED_DIGEST: 'a'.repeat(64),
+        UC02_EMBED_VARIANT: 'multilingual-e5-small',
+        UC02_RERANK_DIR: './models/jina',
+        UC02_RERANK_DIGEST: 'b'.repeat(64),
+        UC02_RERANK_VARIANT: 'jina-reranker-v2-base-multilingual',
+        UC02_RERANK_ONNX_PATH: 'onnx/model_quantized.onnx',
+      },
+    });
+    assert.equal(valid.mode, 'host');
+    if (valid.mode === 'host') {
+      assert.equal(valid.artifacts.embedding.variant, 'multilingual-e5-small');
+      assert.equal(valid.artifacts.reranker.variant, 'jina-reranker-v2-base-multilingual');
+      assert.equal(valid.artifacts.reranker.onnxRelativePath, 'onnx/model_quantized.onnx');
+    }
   });
 
   it('loads .env keys without overriding existing environment variables', () => {
@@ -38,7 +109,7 @@ describe('workspace-ui --live mode', () => {
       const reqBody = typeof init?.body === 'string' ? init.body : '';
       const evMatch = /([A-Za-z0-9-]+:ev-report)/u.exec(reqBody);
       const evId = evMatch?.[1] ?? 'ev-report';
-      const replyObj = reqBody.includes('UC-01 issue triage')
+      const replyObj = reqBody.includes('UC-01 triage')
         ? {
             kind: 'assessment',
             proposal: {
