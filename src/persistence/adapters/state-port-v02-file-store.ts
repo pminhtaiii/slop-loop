@@ -1,10 +1,12 @@
 /** Owns the existing file layout, atomic JSON publication and strict per-task lock. */
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../store.ts';
 import { CorruptRecordError, type StateRecordKey, type StateRecordStorage } from './state-port-v02-store.ts';
 import { withStrictTaskLock } from './state-port-v02-task-lock.ts';
+import type { ControlRecordV02 } from './state-port-v02-types.ts';
 
 export class FileStateRecordStorage implements StateRecordStorage {
   readonly store: DurableStore;
@@ -55,6 +57,36 @@ export class FileStateRecordStorage implements StateRecordStorage {
 
   async writeJson(path: string, value: unknown): Promise<void> {
     await atomicWrite(path, JSON.stringify(value, null, 2));
+  }
+
+  /** Atomic synchronous publication for approval callers already holding the selected task lock. Errors propagate. */
+  writeControlLockedSync(taskId: string, control: ControlRecordV02): void {
+    const path = this.recordPath(taskId, { kind: 'control' });
+    const directory = dirname(path);
+    mkdirSync(directory, { recursive: true });
+    const temporary = join(directory, `.tmp-${randomUUID()}`);
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+      try {
+        writeFileSync(fd, JSON.stringify(control, null, 2), 'utf8');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temporary, path);
+      try {
+        const directoryFd = openSync(directory, 'r');
+        try {
+          fsyncSync(directoryFd);
+        } finally {
+          closeSync(directoryFd);
+        }
+      } catch {
+        // Preserve approval publication on platforms without directory fsync support.
+      }
+    } finally {
+      rmSync(temporary, { force: true });
+    }
   }
 
   async read(taskId: string, record: StateRecordKey): Promise<{ readonly value: unknown } | null> {

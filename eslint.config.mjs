@@ -97,6 +97,7 @@ export default tseslint.config(
       'src/persistence/adapters/state-port-v02-outcome-replay.ts',
       'src/persistence/adapters/state-port-v02-patch-recovery.ts',
       'src/persistence/adapters/state-port-v02-operation-lookup.ts',
+      'src/persistence/adapters/workspace-recovery-eligibility.ts',
     ],
     rules: {
       'no-restricted-syntax': ['error', ...productionSyntaxRestrictions, ...trustedClaimStatusOnly],

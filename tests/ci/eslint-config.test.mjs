@@ -137,6 +137,7 @@ test('migrated state adapters reject hand-built claim status while trusted and u
     'src/persistence/adapters/state-port-v02-outcome-replay.ts',
     'src/persistence/adapters/state-port-v02-patch-recovery.ts',
     'src/persistence/adapters/state-port-v02-operation-lookup.ts',
+    'src/persistence/adapters/workspace-recovery-eligibility.ts',
     'tests/runtime/support/uc03/memory-state.ts',
   ];
   const properties = ['currentClaimStatus: "attempting"', '"currentClaimStatus": "attempting"', '["currentClaimStatus"]: "attempting"', 'currentClaimStatus'];
@@ -153,7 +154,6 @@ test('migrated state adapters reject hand-built claim status while trusted and u
   for (const filePath of [
     'src/persistence/adapters/trusted-context.ts',
     'src/contracts/foundation/v02/outcome.ts',
-    'src/persistence/adapters/workspace-recovery-eligibility.ts',
   ]) {
     for (const property of properties) {
       const [result] = await eslint.lintText(`export const currentClaimStatus = "attempting"; export const context = { ${property} };`, { filePath });

@@ -2,6 +2,7 @@
 import type { DurableStore } from '../store.ts';
 import { FileStateRecordStorage } from './state-port-v02-file-store.ts';
 import { StateRecordStore, type StateRecordKey } from './state-port-v02-store.ts';
+import type { ControlRecordV02 } from './state-port-v02-types.ts';
 export { CorruptRecordError, hasLaunchProof, isConfirmedDispatch, validateControlRecord } from './state-port-v02-store.ts';
 
 export class StatePortStore extends StateRecordStore {
@@ -36,6 +37,11 @@ export class StatePortStore extends StateRecordStore {
   }
   writeJson(path: string, value: unknown): Promise<void> {
     return this.files.writeJson(path, value);
+  }
+
+  /** Caller already holds the selected task lock; completes publication before that lock is released. */
+  writeControlLockedSync(taskId: string, control: ControlRecordV02): void {
+    this.files.writeControlLockedSync(taskId, control);
   }
 
   protected override readRecord<T>(taskId: string, record: StateRecordKey): Promise<T | null> {

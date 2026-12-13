@@ -43,6 +43,8 @@ import {
   createTestExecutorIdentityV02,
 } from '../support/uc03/state-fixtures.ts';
 import { durableHashes, FIXTURE_IMAGE } from '../support/uc03/workspace-operation-authority-child.ts';
+import { readStatePortSeedV02, seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
+import type { StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 
 const hash = computeCanonicalSha256;
 const operator = { actorId: 'operator', channelRef: 'channel', provenance: 'real' as const };
@@ -374,7 +376,8 @@ check('all orphan journal record families refuse observation and activation with
   assert.deepEqual(durableHashes(f.root), before);
 });
 
-check('actual diagnostic claim, begun attempt and settled outcome preserve the accounting and permit pre-plan recovery only after settlement', async f => {
+for (const dispatch of ['attempting-only', 'recorded-dispatch', 'confirmation-before-status'] as const) {
+check(`actual diagnostic ${dispatch} preserves accounting and permits pre-plan recovery only after settlement`, async f => {
   const current = await f.port.transition({ ...f.state, stateVersion: 2, node: 'Investigate' }, 1);
   const storage = new StatePortStore(f.store, f.ids.taskId);
   const beforeControl = storage.readControlHead(f.ids.taskId);
@@ -414,15 +417,31 @@ check('actual diagnostic claim, begun attempt and settled outcome preserve the a
   assert.deepEqual(durableHashes(f.root), bytes);
   const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
   assert.ok(attempt.attemptId, 'actual begin succeeded');
+  if (dispatch === 'recorded-dispatch') {
+    assert.equal((await port.confirmDispatch({ claimId: claim.claimId, attemptId: attempt.attemptId, payloadDigest: context.actionDigest, expectedControlVersion: attempt.postBeginControlVersion, expectedEpoch: attempt.epoch })).outcome, 'dispatched');
+  } else if (dispatch === 'confirmation-before-status') {
+    const stored = await readStatePortSeedV02<StoredAttemptV02>(f.store, f.ids.taskId, { kind: 'attempt', id: attempt.attemptId });
+    assert.ok(stored);
+    await seedStatePortV02(f.store, f.ids.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: { ...stored, status: 'dispatched', dispatchConfirmed: true } }]);
+  }
   bytes = durableHashes(f.root);
   assert.equal((await readWorkspaceRecoveryEligibility(f.reader)).status, 'refused');
   assert.deepEqual(durableHashes(f.root), bytes);
   const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
   assert.equal((await port.recordOutcome(outcome)).outcome, 'settled');
   const settled = await eligible(f);
+  const stored = await readStatePortSeedV02<StoredAttemptV02>(f.store, f.ids.taskId, { kind: 'attempt', id: attempt.attemptId });
+  assert.ok(stored);
+  await seedStatePortV02(f.store, f.ids.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: { ...stored, receipt: { ...stored.receipt, claimId: 'foreign-claim' }, dispatchConfirmed: true } }]);
+  bytes = durableHashes(f.root);
+  assert.equal((await readWorkspaceRecoveryEligibility(f.reader)).status, 'refused', 'unrelated confirmation never authorizes a successor');
+  assert.equal((await issueEligibleWorkspaceSuccessor(f.reader, settled)).status, 'refused');
+  assert.deepEqual(durableHashes(f.root), bytes);
+  await seedStatePortV02(f.store, f.ids.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: stored }]);
   assert.equal((await issueEligibleWorkspaceSuccessor(f.reader, settled)).status, 'committed');
   assert.deepEqual((await port.loadTask(f.ids.taskId))?.budgetLedgers, current.budgetLedgers);
 });
+}
 
 async function approvedPlan(f: Awaited<ReturnType<typeof fixture>>) {
   const decisionId = 'decision-current-plan';
