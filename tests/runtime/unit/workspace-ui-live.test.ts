@@ -109,7 +109,7 @@ describe('workspace-ui --live mode', () => {
       const reqBody = typeof init?.body === 'string' ? init.body : '';
       const evMatch = /([A-Za-z0-9-]+:ev-report)/u.exec(reqBody);
       const evId = evMatch?.[1] ?? 'ev-report';
-      const replyObj = reqBody.includes('UC-01 issue triage')
+      const replyObj = reqBody.includes('UC-01 triage')
         ? {
             kind: 'assessment',
             proposal: {
