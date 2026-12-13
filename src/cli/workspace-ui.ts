@@ -4,6 +4,7 @@
  * to an existing console-server (`--target`) or an embedded one (`--host`).
  */
 
+import { randomBytes } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { resolve } from 'node:path';
@@ -11,6 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
+import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
+import { loadWorkspaceEnv, resolveLiveGeminiConfig } from '../runtime/workspace-ui-live-gemini.ts';
+import { createLiveUc02Upstream } from '../runtime/workspace-ui-live-questions.ts';
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
@@ -19,12 +23,14 @@ export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
+  readonly live?: boolean | undefined;
   readonly token?: string | undefined;
   /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
   readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
@@ -33,6 +39,8 @@ export interface WorkspaceUiServer {
   readonly port: number;
   readonly url: string;
   readonly targetUrl: string;
+  readonly operatorTokenHint?: string | undefined;
+  readonly geminiConfigured?: boolean | undefined;
   readonly close: () => Promise<void>;
 }
 
@@ -42,6 +50,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let targetUrl: string | undefined;
   let hostPath: string | undefined;
   let standalone = false;
+  let live = false;
   let token: string | undefined;
   let proxyTimeoutMs: number | undefined;
   let port = DEFAULT_PORT;
@@ -54,6 +63,8 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       hostPath = args[++i];
     } else if (arg === '--standalone') {
       standalone = true;
+    } else if (arg === '--live') {
+      live = true;
     } else if (arg === '--token' && i + 1 < args.length) {
       token = args[++i];
     } else if (arg === '--proxy-timeout-ms' && i + 1 < args.length) {
@@ -70,13 +81,13 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     }
   }
 
-  if (!targetUrl && !hostPath && !standalone) {
+  if (!targetUrl && !hostPath && !standalone && !live) {
     throw new Error('MISSING_TARGET_OR_HOST');
   }
-  if (targetUrl && hostPath) {
+  if ((targetUrl && hostPath) || (live && (targetUrl || hostPath || standalone))) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
-  return { targetUrl, hostPath, standalone, token, port, ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }) };
+  return { targetUrl, hostPath, standalone, live, token, port, ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }) };
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
@@ -116,6 +127,7 @@ export function proxyRequest(
   proxyToken?: string,
   uc02Errors = false,
   timeoutMs = PROXY_UPSTREAM_TIMEOUT_MS,
+  preserveOrigin = false,
 ): void {
   const configuredTimeout = requireProxyTimeout(timeoutMs);
   const target = new URL(targetOrigin);
@@ -125,7 +137,7 @@ export function proxyRequest(
   const headers: Record<string, string | string[] | undefined> = { ...req.headers };
   delete headers['host'];
   headers['host'] = target.host;
-  if (headers['origin'] !== undefined) {
+  if (!preserveOrigin && headers['origin'] !== undefined) {
     headers['origin'] = target.origin;
   }
   if (proxyToken) {
@@ -194,9 +206,22 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
+  const repoRoot = options.repoRoot ?? process.cwd();
+  const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
+  const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
+  if (options.live && !options.env) {
+    loadWorkspaceEnv(repoRoot, liveEnv);
+  }
+
   let targetUrl = options.targetUrl;
+  let uc02TargetUrl: string | undefined;
   let closeEmbedded: (() => Promise<void>) | undefined;
-  const proxyToken = requireWorkspaceOperatorToken(options.token ?? process.env['UC03_CONSOLE_OPERATOR_TOKEN']);
+  let generatedToken = false;
+  const rawToken = options.token ?? liveEnv['UC03_CONSOLE_OPERATOR_TOKEN'];
+  const proxyToken = options.live && !rawToken ? ((generatedToken = true), randomBytes(16).toString('hex')) : requireWorkspaceOperatorToken(rawToken);
+  if (options.live && proxyToken.length < 16) {
+    throw new Error('LIVE_OPERATOR_TOKEN_TOO_SHORT: --live requires an operator token of at least 16 characters.');
+  }
 
   if (options.hostPath !== undefined) {
     if (proxyToken.length < 16) {
@@ -216,6 +241,18 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
     targetUrl = `http://${parsed.host}:${parsed.port}`;
     closeEmbedded = cliResult.close;
+  } else if (options.live) {
+    const consoleUpstream = await createLiveConsoleUpstream({
+      repoRoot,
+      storeRoot,
+      operatorToken: proxyToken,
+      env: liveEnv,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+    targetUrl = consoleUpstream.url;
+    closeEmbedded = async () => {
+      await consoleUpstream.close().catch(() => undefined);
+    };
   }
 
   if (!targetUrl && !options.standalone) {
@@ -224,8 +261,8 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
 
   const resolvedTarget = targetUrl ?? 'standalone';
   const ucCtx = {
-    repoRoot: options.repoRoot ?? process.cwd(),
-    storeRoot: options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store'),
+    repoRoot,
+    storeRoot,
     fetch: options.fetch,
   };
   const server = createServer((req, res) => {
@@ -270,9 +307,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             sendJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
           });
         return;
-      case 'proxy':
-        proxyRequest(resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs);
+      case 'proxy': {
+        const internalTarget = isUc02 ? uc02TargetUrl : undefined;
+        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs, Boolean(internalTarget));
         return;
+      }
       case 'error':
         if (isUc02) sendUc02Error(res, destination.status, destination.code);
         else sendJsonError(res, destination.status, destination.code, destination.message);
@@ -280,34 +319,56 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
   });
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(options.port, '127.0.0.1', () => {
-      server.off('error', rejectListen);
-      resolveListen();
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(options.port, '127.0.0.1', () => {
+        server.off('error', rejectListen);
+        resolveListen();
+      });
     });
-  });
 
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') {
-    server.close();
-    await closeEmbedded?.();
-    throw new Error('SERVER_ADDRESS_UNAVAILABLE');
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('SERVER_ADDRESS_UNAVAILABLE');
+    }
+
+    const host = '127.0.0.1';
+    const url = `http://${host}:${addr.port}`;
+
+    if (options.live) {
+      const uc02Upstream = await createLiveUc02Upstream({
+        repoRoot,
+        storeRoot,
+        operatorToken: proxyToken,
+        allowedOrigins: [url, `http://localhost:${addr.port}`],
+        env: liveEnv,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      });
+      uc02TargetUrl = uc02Upstream.url;
+      const prevClose = closeEmbedded;
+      closeEmbedded = async () => {
+        await uc02Upstream.close().catch(() => undefined);
+        if (prevClose) await prevClose();
+      };
+    }
+
+    return {
+      host,
+      port: addr.port,
+      url,
+      targetUrl: resolvedTarget,
+      ...(options.live ? { operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token', geminiConfigured: Boolean(resolveLiveGeminiConfig(liveEnv)) } : {}),
+      close: async () => {
+        await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+        if (closeEmbedded) await closeEmbedded();
+      },
+    };
+  } catch (error) {
+    await new Promise<void>(resolveClose => server.close(() => resolveClose())).catch(() => undefined);
+    await closeEmbedded?.().catch(() => undefined);
+    throw error;
   }
-
-  const host = '127.0.0.1';
-  const url = `http://${host}:${addr.port}`;
-
-  return {
-    host,
-    port: addr.port,
-    url,
-    targetUrl: resolvedTarget,
-    close: async () => {
-      await new Promise<void>(resolveClose => server.close(() => resolveClose()));
-      if (closeEmbedded) await closeEmbedded();
-    },
-  };
 }
 
 function isDirectExecution(): boolean {
@@ -320,7 +381,15 @@ if (isDirectExecution()) {
     try {
       const parsed = parseWorkspaceUiArgs(process.argv.slice(2));
       const started = await startWorkspaceUiServer(parsed);
-      process.stdout.write(`${JSON.stringify({ outcome: 'listening', url: started.url, targetUrl: started.targetUrl })}\n`);
+      process.stdout.write(
+        `${JSON.stringify({
+          outcome: 'listening',
+          url: started.url,
+          targetUrl: started.targetUrl,
+          ...(started.geminiConfigured !== undefined ? { geminiConfigured: started.geminiConfigured } : {}),
+          ...(started.operatorTokenHint ? { operatorToken: started.operatorTokenHint } : {}),
+        })}\n`,
+      );
       const shutdown = (): void => {
         void started.close().finally(() => {
           process.exit(0);
