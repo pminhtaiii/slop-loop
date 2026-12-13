@@ -36,6 +36,7 @@ import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 export type { QuestionInvestigation, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 
 const InvestigationState = Annotation.Root({
+  resolvedQuery: Annotation<string | null>(),
   evidence: Annotation<readonly AdmittedSpanV1[]>(),
   observations: Annotation<readonly string[]>(),
   requiredObservation: Annotation<string | null>(),
@@ -120,7 +121,6 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
     )
       return failed(questionStop('invalid-decision'));
     if (containsProtectedContent(question)) return failed(questionStop('protected-content'));
-    let resolvedQuery: string | undefined;
     const memory = {
       question,
       constraints: continuation.context?.constraints ?? [],
@@ -157,19 +157,17 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           if (response.status === 'stopped') return { result: closedResult(questionStop(response.reasonCode), usage), usage };
           if (afterRewrite) return { result: closedResult(afterRewrite, usage), usage };
           if (response.decision.kind === 'clarification') {
-            const prompt = response.decision.question;
-            return { ...(await conversation.clarify({ ...state, usage, decision: { kind: 'clarify', question: prompt, explanation: prompt, unresolvedReferents: ['referent'] } })), usage };
+            return { ...(await conversation.clarify({ ...state, usage, decision: { ...response.decision, kind: 'clarify' } })), usage };
           }
-          if (config.budget.snapshot().consumed.modelCalls >= config.profile.runtime.maxModelCalls) return { result: closedResult(questionStop('model-limit'), usage), usage };
-          if (response.decision.kind === 'rewritten') resolvedQuery = response.decision.query;
-          state = { ...state, usage };
+          if (config.budget.exhaustIfModelLimitReached()) return { result: closedResult(questionStop('model-limit'), usage), usage };
+          state = { ...state, usage, resolvedQuery: response.decision.kind === 'rewritten' ? response.decision.query : null };
         }
         const observation = await source.rank(
           {
             schemaVersion: 'question-retrieval/1',
             identity: config.identity,
             generationId: config.generationId,
-            queryText: resolvedQuery ?? question,
+            queryText: state.resolvedQuery ?? question,
             limits: config.profile.retrieval,
           },
           control,
@@ -214,7 +212,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           const hint = definitionHint(chunk, evidence, config.profile.repository.maxSpanLines);
           if (hint) observations.push(hint);
         }
-        return { retrieval: observation, evidence: Object.freeze(evidence), observations: Object.freeze(observations) };
+        return { usage: state.usage, resolvedQuery: state.resolvedQuery, retrieval: observation, evidence: Object.freeze(evidence), observations: Object.freeze(observations) };
       })
       .addNode('Decide', async (state: State) => {
         const before = stop();
@@ -223,7 +221,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           modelPort.decide,
           {
             ...memory,
-            ...(resolvedQuery ? { resolvedQuery } : {}),
+            ...(state.resolvedQuery ? { resolvedQuery: state.resolvedQuery } : {}),
             evidence: state.evidence,
             observations: state.observations,
             ...(state.requiredObservation === null ? {} : { requiredObservation: state.requiredObservation }),
@@ -251,7 +249,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       })
       .addNode('Clarify', conversation.clarify)
       .addNode('Insufficient', conversation.insufficient)
-      .addNode('Absence', (state: State) => (resolvedQuery ? close(questionStop('invalid-decision'), state) : conversation.absence(state)))
+      .addNode('Absence', (state: State) => (state.resolvedQuery ? close(questionStop('invalid-decision'), state) : conversation.absence(state)))
       .addNode('Read', async (state: State) => {
         const before = stop();
         if (before) return close(before, state);
@@ -317,7 +315,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       .compile();
     try {
       const final = await app.invoke(
-        { evidence: [], observations: [], requiredObservation: null, decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
+        { resolvedQuery: null, evidence: [], observations: [], requiredObservation: null, decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
         { recursionLimit: Math.min(100000, config.profile.runtime.maxModelCalls * 4 + 8) },
       );
       const result = final.result ?? closedResult(questionStop('invalid-decision'), final.usage);

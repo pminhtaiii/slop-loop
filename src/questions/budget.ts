@@ -51,6 +51,8 @@ export interface QuestionBudgetReservation {
 
 /** One cumulative task ledger; reuse it across follow-ups and never recreate it from a model decision. */
 export interface QuestionBudgetLedger {
+  /** Terminalize a spent task before any further compilation or retrieval. */
+  exhaustIfModelLimitReached(): boolean;
   snapshot(): QuestionBudgetLedgerSnapshotV1;
   /** Meters synchronous or bounded async request compilation on the task clock without reserving provider usage. Await settlement before dispatch. */
   runModelCompilation<T>(compile: (control: QuestionBudgetExecutionContextV1) => T | Promise<T>): Promise<QuestionBudgetExecutionResultV1<T>>;

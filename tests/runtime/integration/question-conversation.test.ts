@@ -59,7 +59,7 @@ test('semantic follow-ups, topic return and clarification use only current evide
   const decisions = new Map<string, unknown>([
     [dependent, { kind: 'rewritten', query: 'Hàm recover nhận tham số nào?' }],
     [back, { kind: 'rewritten', query: 'Khi nào recover chạy?' }],
-    [ambiguous, { kind: 'clarification', question: clarify }],
+    [ambiguous, { kind: 'clarification', question: clarify, explanation: 'Có nhiều hàm.', unresolvedReferents: ['Nó'] }],
     [response, { kind: 'rewritten', query: 'Hàm recover là gì?' }],
   ]);
   const f = await createControlledQuestionHostFixture({
@@ -93,6 +93,8 @@ test('semantic follow-ups, topic return and clarification use only current evide
     }
     const pending = await session.continueTask({ taskId: 'task', turnId, question: ambiguous }, control());
     assert.ok(pending.status === 'completed' && pending.result.kind === 'awaiting-clarification');
+    assert.equal(pending.result.clarification.explanation, 'Có nhiều hàm.');
+    assert.deepEqual(pending.result.clarification.unresolvedReferents, ['Nó']);
     assert.equal(pending.retrieval, null);
     assert.equal(queries.length, 4);
     assert.equal(wires.length, 9);
@@ -136,6 +138,21 @@ test('invalid, ungrounded and scope-changing decisions settle usage without retr
       { kind: 'rewritten', query: 'Explain NEW_ID and OTHER_ID without recover' },
       { kind: 'rewritten', query: 'Explain OTHER_ID without recover MARKER_SECRET_LEAK' },
     ];
+    const drift = [
+      ['Explain helper() in this file', 'Explain recover() in this file'],
+      ['Does recover() call it?', 'Does erase() call recover?'],
+      ['What does it do?', 'What does recover not do?'],
+      ['What does it do?', 'What does recover do with BankAccount?'],
+      ['Explain \x60helper\x60 and it', 'Explain recover and it'],
+      ['What does it do?', 'What does recover do without tests?'],
+    ];
+    for (const [question, query] of drift) {
+      decision = { kind: 'rewritten', query };
+      const next = await made.value.continueTask({ taskId: 'task', turnId, question }, control());
+      assert.ok(next.status === 'completed' && next.result.kind === 'failed', JSON.stringify(next));
+      turnId = next.turnId;
+      assert.equal(next.retrieval, null);
+    }
     for (decision of invalid) {
       const next = await made.value.continueTask({ taskId: 'task', turnId, question: 'Explain OTHER_ID without retries' }, control());
       assert.ok(next.status === 'completed' && next.result.kind === 'failed', JSON.stringify(next));
@@ -144,8 +161,8 @@ test('invalid, ungrounded and scope-changing decisions settle usage without retr
       assert.equal(made.value.snapshot().projection?.conversation.length, 2);
     }
     assert.equal(f.counts().queryEmbeds, 1);
-    assert.equal(f.counts().fetchCalls, 2 + invalid.length);
-    assert.equal(made.value.snapshot().budget?.consumed.billableTokens, (2 + invalid.length) * 100);
+    assert.equal(f.counts().fetchCalls, 2 + invalid.length + drift.length);
+    assert.equal(made.value.snapshot().budget?.consumed.billableTokens, (2 + invalid.length + drift.length) * 100);
   } finally {
     await f.dispose();
   }

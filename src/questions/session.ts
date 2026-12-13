@@ -163,6 +163,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
         : checked.ok && JSON.stringify(checked.value.identity) === JSON.stringify(identity.value)
           ? checked.value
           : Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' as const }, kind: 'failed', reasonCode: 'invalid-decision' });
+      task.budget.exhaustIfModelLimitReached();
       task.result = result;
       task.sourceReferences = copyQuestionSourceReferences(run.sourceReferences ?? [], identity.value, task.profile) ?? [];
       const pending = result.kind === 'awaiting-clarification' ? result.clarification.question : null;
@@ -323,7 +324,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       if (active.result?.kind === 'awaiting-clarification' && clarificationId !== active.result.clarification.clarificationId) return refused('clarification-required');
       if (!safeSessionText(question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return refused('invalid-request');
       if (active.result?.kind === 'stale-repository' && rebind === undefined) return refused('rebind-required');
-      if (active.budget.snapshot().status !== 'open') return refused('budget-closed');
+      if (active.budget.snapshot().status !== 'open' || active.budget.exhaustIfModelLimitReached()) return refused('budget-closed');
       let task = active;
       if (rebind !== undefined) {
         if (!isRecord(rebind) || !onlySessionKeys(rebind, ['binding'])) return refused('invalid-request');

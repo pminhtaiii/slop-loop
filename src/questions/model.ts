@@ -55,6 +55,7 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     typeof options.budget.runModelCompilation !== 'function' ||
     typeof options.budget.reserveModelCall !== 'function' ||
     typeof options.budget.snapshot !== 'function' ||
+    typeof options.budget.exhaustIfModelLimitReached !== 'function' ||
     typeof options.budget.cancel !== 'function' ||
     (counter.kind !== 'controlled' && (counter.providerId !== options.providerId || counter.modelId !== options.modelId)) ||
     (counter.kind === 'certified-upper-bound' && !safeId(counter.certificationId)) ||
@@ -100,7 +101,7 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
       const denied = config.budget.reserveModelCall(0);
       return stopped(denied.ok ? 'accounting-unknown' : denied.reasonCode);
     }
-    if (state.consumed.modelCalls >= config.profile.runtime.maxModelCalls) return stopped('model-limit');
+    if (config.budget.exhaustIfModelLimitReached()) return stopped('model-limit');
     const compilation = await config.budget.runModelCompilation(async control => {
       try {
         const local = compileQuestionModelRequest(context, config, signal, control.hasTime, rewrite);

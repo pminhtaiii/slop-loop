@@ -1909,6 +1909,10 @@ test('rewrite respects cancellation, deadline and the original single-call task 
       const answer = await f.model.value.decide(context, controller.signal);
       assert.ok(answer.status === 'stopped' && answer.reasonCode === 'model-limit');
     } else assert.ok(result.status === 'stopped' && result.reasonCode === (scenario === 'cancel' ? 'cancelled' : scenario === 'timeout' ? 'elapsed-deadline' : 'model-limit'));
+    if (scenario === 'spent' || scenario === 'last') {
+      assert.equal(f.budget.snapshot().status, 'exhausted');
+      assert.equal(f.budget.reserveRetrievalQuery().ok, false);
+    }
     assert.equal(f.requests.length, scenario === 'last' || scenario === 'spent' ? 1 : 0);
     assert.equal(f.budget.snapshot().reserved.modelCalls, 0);
   }
