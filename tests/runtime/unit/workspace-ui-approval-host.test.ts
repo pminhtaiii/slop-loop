@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { createApprovalService, type ApprovalStore } from '../../../src/approvals/service.ts';
@@ -183,4 +184,28 @@ test('an invalid configured production host refuses live startup without a fallb
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('configured repair routing keeps live review requests on their auxiliary owner', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'studio-approval-routing-'));
+  const forwarded: string[] = [];
+  const backend = createServer((request, response) => {
+    forwarded.push(request.url ?? '');
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: { cases: [], marker: 'repair-host' } }));
+  });
+  await new Promise<void>(resolve => backend.listen(0, '127.0.0.1', resolve));
+  const address = backend.address();
+  assert.ok(address && typeof address === 'object');
+  const ui = await startWorkspaceUiServer({ live: true, targetUrl: `http://127.0.0.1:${address.port}`, port: 0, token, repoRoot: root, storeRoot: join(root, 'store'), env: {} });
+  t.after(async () => {
+    await ui.close();
+    await new Promise<void>((resolve, reject) => backend.close(error => (error ? reject(error) : resolve())));
+    rmSync(root, { recursive: true, force: true });
+  });
+  const headers = { 'content-type': 'application/json', 'x-operator-token': token, origin: ui.url };
+  const catalog = await fetch(ui.url + '/api/catalog', { headers });
+  assert.equal(((await catalog.json()) as { result: { marker: string } }).result.marker, 'repair-host');
+  const review = await fetch(ui.url + '/api/uc06/review', { method: 'POST', headers, body: JSON.stringify({ diff: '--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n' }) });
+  assert.notEqual(review.status, 200, 'an unconfigured auxiliary reviewer cannot report successful review');
+  assert.deepEqual(forwarded, ['/api/catalog'], 'review must not inherit the repair target or its authority');
 });

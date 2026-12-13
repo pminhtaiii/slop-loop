@@ -147,8 +147,12 @@ export const WORKSPACE_UI_FILES_WIDGET_SCRIPT = String.raw`
     bar.classList.remove("hidden");
     var milestones = Array.isArray(run.milestones) ? run.milestones : [];
     var completedKinds = ["investigation_completed", "plan_proposed", "plan_approved", "patch_applied", "verification_completed", "review_completed", "task_completed"];
-    var done = completedKinds.map(function (kind) {
-      return milestones.some(function (item) { return item.kind === kind && (item.outcome === "success" || (kind === "plan_proposed" && item.outcome === "info")); });
+    var done = completedKinds.map(function () { return false; });
+    milestones.forEach(function (item) {
+      var stage = completedKinds.indexOf(item.kind);
+      if (stage === -1) return;
+      done[stage] = item.outcome === "success" || (item.kind === "plan_proposed" && item.outcome === "info");
+      for (var next = stage + 1; next < done.length; next++) done[next] = false;
     });
     var firstPending = done.indexOf(false);
     STAGES.forEach(function (name, idx) {

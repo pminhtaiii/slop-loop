@@ -119,7 +119,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       if (err && err.status === 404 && state.activeId) {
         state.runs = state.runs.filter(function (r) { return runIdOf(r) !== state.activeId; });
         state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
-        persistRuns();
+        saveRunIds();
       } else {
         state.error = formatFriendlyError(err);
       }

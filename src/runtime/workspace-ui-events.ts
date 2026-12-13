@@ -259,13 +259,6 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         if (!txt) return;
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
-        var expectedEl = byId("bug-expected");
-        var expectedVal = expectedEl ? expectedEl.value.trim() : "";
-        if (!expectedVal) {
-          setStatus("Describe the expected behavior before running.", "warn");
-          if (expectedEl) expectedEl.focus();
-          return;
-        }
         var repoVal = repoEl ? repoEl.value.trim() : "";
         var observed = byId("bug-observed").value.trim();
         var expected = byId("bug-expected").value.trim();
@@ -275,6 +268,7 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
           state.bugOptionsOpen = true;
           state.error = "Provide observed behavior, expected behavior, reproduction command and acceptance criteria in Options.";
           renderAll();
+          byId(!observed ? "bug-observed" : !expected ? "bug-expected" : !criteria.length ? "bug-acceptance" : "bug-cmd").focus();
           return;
         }
         var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");

@@ -8,10 +8,16 @@ class Element {
   readonly children: Element[] = [];
   readonly listeners = new Map<string, (() => void)[]>();
   readonly attrs = new Map<string, string>();
-  readonly style = { setProperty: (_key: string, _value: string): void => {} };
+  readonly properties = new Map<string, string>();
+  readonly style = {
+    setProperty: (key: string, value: string): void => {
+      this.properties.set(key, value);
+    },
+  };
   className = '';
   value = '';
   disabled = false;
+  focused = false;
   private text = '';
   readonly classList = {
     add: (name: string): void => {
@@ -60,7 +66,9 @@ class Element {
   click(): void {
     if (!this.disabled) this.listeners.get('click')?.forEach(listener => listener());
   }
-  focus(): void {}
+  focus(): void {
+    this.focused = true;
+  }
   cloneNode(): Element {
     const copy = new Element();
     copy.value = this.value;
@@ -69,15 +77,23 @@ class Element {
   }
 }
 
+function required<T>(value: T | null | undefined): T {
+  assert.ok(value !== null && value !== undefined);
+  return value;
+}
+
 interface Request {
   readonly method: string;
   readonly path: string;
   readonly body: Record<string, unknown> | undefined;
 }
 type Reply = (request: Request) => { readonly status?: number; readonly result: unknown };
-async function browser(reply: Reply, restore = true): Promise<{ readonly ids: Map<string, Element>; readonly requests: Request[]; readonly button: (label: string) => Element }> {
+async function browser(
+  reply: Reply,
+  restore = true,
+): Promise<{ readonly ids: Map<string, Element>; readonly requests: Request[]; readonly stored: ReadonlyMap<string, string>; readonly button: (label: string) => Element }> {
   const html = renderWorkspaceUiHtml();
-  const ids = new Map([...html.matchAll(/id="([^"]+)"/gu)].map(match => [match[1]!, new Element()]));
+  const ids = new Map([...html.matchAll(/id="([^"]+)"/gu)].map(match => [required(match[1]), new Element()]));
   const requests: Request[] = [];
   const stored = new Map<string, string>([['slop_workspace_token', 'controlled-ui-token']]);
   if (restore) stored.set('slop_workspace_runs', JSON.stringify({ ids: ['exp-1'], activeId: 'exp-1' }));
@@ -100,7 +116,7 @@ async function browser(reply: Reply, restore = true): Promise<{ readonly ids: Ma
     },
     querySelector: (): null => null,
     querySelectorAll: (): readonly Element[] => [],
-    addEventListener: (): void => {},
+    addEventListener: (): undefined => undefined,
     documentElement: new Element(),
     body: new Element(),
   };
@@ -108,12 +124,12 @@ async function browser(reply: Reply, restore = true): Promise<{ readonly ids: Ma
   assert.ok(script);
   runInNewContext(script, {
     document,
-    window: { innerWidth: 1440, addEventListener: (): void => {} },
+    window: { innerWidth: 1440, addEventListener: (): undefined => undefined },
     navigator: { platform: 'Windows' },
     localStorage: storage,
     sessionStorage: storage,
     setTimeout: (): number => 1,
-    clearTimeout: (): void => {},
+    clearTimeout: (): undefined => undefined,
     console,
     fetch: async (path: string, init: { readonly method: string; readonly body?: string }): Promise<Response> => {
       const request = { path, method: init.method, body: init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined };
@@ -136,7 +152,7 @@ async function browser(reply: Reply, restore = true): Promise<{ readonly ids: Ma
     assert.ok(found, `Missing button ${label}`);
     return found;
   };
-  return { ids, requests, button };
+  return { ids, requests, stored, button };
 }
 async function settle(): Promise<void> {
   for (let index = 0; index < 6; index++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -154,9 +170,9 @@ test('Studio submits explicit bug fields as canonical intake without rewriting u
   };
   for (const [id, value] of Object.entries(fields)) {
     assert.ok(ui.ids.has(id), `Missing form field ${id}`);
-    ui.ids.get(id)!.value = value;
+    required(ui.ids.get(id)).value = value;
   }
-  ui.ids.get('btn-send')!.click();
+  required(ui.ids.get('btn-send')).click();
   await settle();
   const posted = ui.requests.find(request => request.method === 'POST' && request.path === '/api/experiments');
   assert.ok(posted);
@@ -173,6 +189,23 @@ test('Studio submits explicit bug fields as canonical intake without rewriting u
       constraints: ['Preserve tests'],
     },
   });
+});
+
+test('Missing expected behavior opens the required options and focuses the field without starting a run', async () => {
+  const ui = await browser(() => ({ result: {} }), false);
+  required(ui.ids.get('main-prompt')).value = 'Handle division by zero';
+  required(ui.ids.get('bug-observed')).value = 'ZeroDivisionError';
+  required(ui.ids.get('bug-cmd')).value = 'pytest';
+  required(ui.ids.get('bug-acceptance')).value = 'Raise CalculationError';
+  assert.equal(required(ui.ids.get('bug-cmd-row')).classList.contains('hidden'), true);
+  required(ui.ids.get('btn-send')).click();
+  await settle();
+  assert.equal(required(ui.ids.get('bug-cmd-row')).classList.contains('hidden'), false);
+  assert.equal(required(ui.ids.get('bug-expected')).focused, true);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
 });
 
 const DIGEST = 'sha256:' + 'a'.repeat(64);
@@ -206,8 +239,8 @@ test('Studio renders canonical approval and sends its exact version/digest befor
     if (request.path.endsWith('/continue')) return { result: { experiment: { ...waiting, status: 'completed' } } };
     return { result: waiting };
   });
-  assert.match(ui.ids.get('chat-feed')!.textContent, /Add a divisor guard/);
-  assert.match(ui.ids.get('chat-feed')!.textContent, /src\/calculator.py/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /Add a divisor guard/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /src\/calculator.py/);
   ui.button('Approve Action').click();
   await settle();
   const decision = ui.requests.find(request => request.path.endsWith('/decision'));
@@ -223,10 +256,32 @@ test('Repeated investigation milestones cannot mark patch or verification comple
       ? approval()
       : { ...waiting, milestones: [...Array.from({ length: 6 }, () => ({ kind: 'investigation_completed', outcome: 'success' })), { kind: 'plan_proposed', outcome: 'info' }] },
   }));
-  const steps = ui.ids.get('pipeline-stepper')!.children;
-  assert.equal(steps.find(step => step.textContent === '1. Investigate')!.classList.contains('done'), true);
-  assert.equal(steps.find(step => step.textContent === '3. Approve')!.classList.contains('active'), true);
-  for (const label of ['4. Patch', '5. Verify', '6. Review', '7. Deliver']) assert.equal(steps.find(step => step.textContent === label)!.classList.contains('done'), false, label);
+  const steps = required(ui.ids.get('pipeline-stepper')).children;
+  assert.equal(required(steps.find(step => step.textContent === '1. Investigate')).classList.contains('done'), true);
+  assert.equal(required(steps.find(step => step.textContent === '3. Approve')).classList.contains('active'), true);
+  for (const label of ['4. Patch', '5. Verify', '6. Review', '7. Deliver']) assert.equal(required(steps.find(step => step.textContent === label)).classList.contains('done'), false, label);
+});
+
+test('A new patch requires fresh verification and review instead of retaining earlier successful stages', async () => {
+  const ui = await browser(request => ({
+    result: request.path.endsWith('/approval')
+      ? approval()
+      : {
+          ...waiting,
+          milestones: [
+            ...waiting.milestones,
+            { kind: 'plan_approved', outcome: 'success' },
+            { kind: 'patch_applied', outcome: 'success' },
+            { kind: 'verification_completed', outcome: 'success' },
+            { kind: 'review_completed', outcome: 'success' },
+            { kind: 'patch_applied', outcome: 'success' },
+          ],
+        },
+  }));
+  const steps = required(ui.ids.get('pipeline-stepper')).children;
+  assert.equal(required(steps.find(step => step.textContent === '4. Patch')).classList.contains('done'), true);
+  assert.equal(required(steps.find(step => step.textContent === '5. Verify')).classList.contains('active'), true);
+  for (const label of ['5. Verify', '6. Review', '7. Deliver']) assert.equal(required(steps.find(step => step.textContent === label)).classList.contains('done'), false, label);
 });
 
 test('Reject records only the rejection, preserves the hold and offers explicit directions after reload', async () => {
@@ -245,7 +300,7 @@ test('Reject records only the rejection, preserves the hold and offers explicit 
     ui.requests.filter(request => request.method === 'POST').map(request => request.path),
     ['/api/experiments/exp-1/decision'],
   );
-  assert.match(ui.ids.get('chat-feed')!.textContent, /Rejected/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /Rejected/);
   assert.ok(ui.button('Resume task'));
   assert.ok(ui.button('Revise task'));
   const reloaded = await browser(reply);
@@ -271,9 +326,9 @@ test('A stale decision refreshes the presentation without silently retrying or c
   ui.button('Approve Action').click();
   await settle();
   assert.equal(ui.requests.filter(request => request.method === 'POST').length, 1);
-  assert.match(ui.ids.get('chat-feed')!.textContent, /Revised plan/);
-  assert.match(ui.ids.get('chat-feed')!.textContent, /stale-request/);
-  assert.match(ui.ids.get('chat-feed')!.textContent, new RegExp(freshDigest));
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /Revised plan/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /stale-request/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, new RegExp(freshDigest));
 });
 
 test('A successful HTTP response carrying uncertain approval never issues a direction', async () => {
@@ -300,7 +355,7 @@ test('Losing the approval read clears old consent controls instead of reusing a 
   assert.equal(ui.button('Approve Action').disabled, true);
   ui.button('Approve Action').click();
   assert.equal(ui.requests.filter(request => request.method === 'POST').length, 1);
-  assert.equal(ui.ids.get('chat-feed')!.textContent.includes(DIGEST), false);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes(DIGEST), false);
 });
 
 test('Explicit revise forwards owner versions and feedback; refusal keeps the task stopped', async () => {
@@ -321,5 +376,17 @@ test('Explicit revise forwards owner versions and feedback; refusal keeps the ta
     ui.requests.some(request => request.path.endsWith('/continue')),
     false,
   );
-  assert.match(ui.ids.get('chat-feed')!.textContent, /REVISION_DIRECTION_UNAVAILABLE/);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /REVISION_DIRECTION_UNAVAILABLE/);
+});
+
+test('An unavailable experiment clears its saved browser entry without starting another task', async () => {
+  const ui = await browser(() => ({ status: 404, result: 'UNKNOWN_EXPERIMENT' }));
+  const saved = JSON.parse(required(ui.stored.get('slop_workspace_runs'))) as { readonly ids: readonly string[]; readonly activeId: string | null };
+  assert.deepEqual(saved.ids, []);
+  assert.equal(saved.activeId, null);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('exp-1'), false);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
 });
