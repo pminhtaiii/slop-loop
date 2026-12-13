@@ -1,9 +1,129 @@
 /**
- * Reusable UI widgets (Diff viewer, Markdown/JSON report exporter, Stepper)
+ * Reusable UI widgets (Rich text/code renderer, Diff viewer, Exporters, Stepper, Popovers)
  * for the slop-loop Coding Agent Studio. Runs inside the single IIFE wrapper.
  */
 
-export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
+import { WORKSPACE_UI_FILES_WIDGET_SCRIPT } from './workspace-ui-files-widget.ts';
+
+const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
+  function appendInlineRich(parent, text) {
+    var parts = String(text).split(/(\`[^\`]+\`|\*\*[^*]+\*\*)/g);
+    parts.forEach(function (part) {
+      if (!part) return;
+      if (part.charAt(0) === "\`" && part.charAt(part.length - 1) === "\`" && part.length >= 2) {
+        parent.appendChild(el("code", "inline-code", part.slice(1, -1)));
+      } else if (part.indexOf("**") === 0 && part.lastIndexOf("**") === part.length - 2 && part.length >= 4) {
+        parent.appendChild(el("strong", null, part.slice(2, -2)));
+      } else {
+        parent.appendChild(document.createTextNode(part));
+      }
+    });
+  }
+
+  function makeCodeBlock(codeText, lang) {
+    var wrap = el("div", "code-wrap");
+    var bar = el("div", "code-bar");
+    bar.appendChild(el("span", "mono", lang || "code"));
+    var copyBtn = el("button", "hist-act", "Copy");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(codeText).then(function () {
+          copyBtn.textContent = "Copied";
+          setTimeout(function () { copyBtn.textContent = "Copy"; }, 1200);
+        }).catch(function () {});
+      }
+    });
+    bar.appendChild(copyBtn);
+    wrap.appendChild(bar);
+    wrap.appendChild(el("pre", "codebox", codeText));
+    return wrap;
+  }
+
+  function renderRichText(parent, rawText) {
+    var box = el("div", "rich-text");
+    var lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+    var i = 0;
+    var listEl = null;
+    var listType = "";
+    function flushList() {
+      if (listEl) {
+        box.appendChild(listEl);
+        listEl = null;
+        listType = "";
+      }
+    }
+    while (i < lines.length) {
+      var line = lines[i];
+      if (line.indexOf("\`\`\`") === 0) {
+        flushList();
+        var lang = line.slice(3).trim();
+        var buf = [];
+        i++;
+        while (i < lines.length && lines[i].indexOf("\`\`\`") !== 0) {
+          buf.push(lines[i]);
+          i++;
+        }
+        box.appendChild(makeCodeBlock(buf.join("\n"), lang));
+        i++;
+        continue;
+      }
+      var trimmed = line.trim();
+      if (!trimmed) {
+        flushList();
+        i++;
+        continue;
+      }
+      var hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+      if (hMatch) {
+        flushList();
+        box.appendChild(el(hMatch[1].length <= 2 ? "h3" : "h4", null, hMatch[2]));
+        i++;
+        continue;
+      }
+      var ulMatch = /^[-*]\s+(.+)$/.exec(trimmed);
+      if (ulMatch) {
+        if (listType !== "ul") {
+          flushList();
+          listEl = document.createElement("ul");
+          listType = "ul";
+        }
+        var li = document.createElement("li");
+        appendInlineRich(li, ulMatch[1]);
+        listEl.appendChild(li);
+        i++;
+        continue;
+      }
+      var olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+      if (olMatch) {
+        if (listType !== "ol") {
+          flushList();
+          listEl = document.createElement("ol");
+          listType = "ol";
+        }
+        var oli = document.createElement("li");
+        appendInlineRich(oli, olMatch[1]);
+        listEl.appendChild(oli);
+        i++;
+        continue;
+      }
+      flushList();
+      var p = document.createElement("p");
+      appendInlineRich(p, trimmed);
+      box.appendChild(p);
+      i++;
+    }
+    flushList();
+    parent.appendChild(box);
+  }
+
+  function renderRawJsonToggle(parent, label, data) {
+    var det = el("details", "usage-details");
+    det.appendChild(el("summary", null, label || "Raw JSON"));
+    det.appendChild(el("pre", "codebox", JSON.stringify(data, null, 2)));
+    parent.appendChild(det);
+  }
+
   function renderRepoPicker() {
     var btn = byId("btn-repo-picker");
     var branchBtn = byId("btn-branch-picker");
@@ -21,6 +141,7 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
       state.branches.forEach(function (br) {
         var bItem = el("button", "nav-item" + (br === state.selectedBranch ? " active" : ""));
         bItem.type = "button";
+        bItem.title = br;
         bItem.appendChild(el("span", "mono", br));
         if (br === state.selectedBranch) bItem.appendChild(el("span", null, "✓"));
         bItem.addEventListener("click", function () {
@@ -46,6 +167,7 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
       .forEach(function (r) {
         var item = el("button", "nav-item" + (r === current ? " active" : ""));
         item.type = "button";
+        item.title = r;
         item.appendChild(el("span", "mono", r));
         if (r === current) item.appendChild(el("span", null, "✓"));
         item.addEventListener("click", function () {
@@ -67,6 +189,10 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     if (!chips) return;
     clear(chips);
     if (!show) return;
+    if (!state.catalog.length) {
+      chips.appendChild(el("div", "crumb", state.hostMode === "standalone" ? "Available when connected to --host or --target." : "No catalog cases loaded."));
+      return;
+    }
     state.catalog.forEach(function (c) {
       var cid = c.caseId || c.id;
       var btn = el("button", "chip-btn", cid + (c.title ? " — " + c.title : ""));
@@ -82,20 +208,38 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     var box = byId("quick-prompts");
     if (!box) return;
     clear(box);
-    box.classList.toggle("hidden", !show);
-    if (!show) return;
-    var samples = [
-      "Fix failing pytest in auth module",
-      "Trace off-by-one bug in @src/parser.py",
-      "Add null guard in @src/worker.py"
-    ];
+    var byWorkflow = {
+      fix: [
+        "Fix failing pytest in auth module",
+        "Trace off-by-one bug in @src/parser.py",
+        "Add null guard in @src/worker.py"
+      ],
+      triage: [
+        "Crash when config file is empty\nSteps: run CLI with empty config.yaml -> KeyError",
+        "API returns 500 on expired session token"
+      ],
+      rag: [
+        "How does the UC-05 approval gate verify digests?",
+        "Where are durable task checkpoints persisted?",
+        "Explain the UC-03 repair pipeline stages"
+      ],
+      review: [
+        "Review uncommitted changes for error handling and edge cases",
+        "Check security boundaries in HEAD~1..HEAD"
+      ]
+    };
+    var samples = show ? (byWorkflow[state.workflow] || []) : [];
+    box.classList.toggle("hidden", !samples.length);
+    if (!samples.length) return;
     samples.forEach(function (txt) {
-      var b = el("button", "chip-btn", txt);
+      var label = txt.split("\n")[0];
+      var b = el("button", "chip-btn", label);
       b.type = "button";
       b.addEventListener("click", function () {
         var p = byId("main-prompt");
         if (p) {
           p.value = txt;
+          state.drafts[state.workflow] = txt;
           p.focus();
         }
       });
@@ -107,8 +251,9 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
     var box = byId("history-list");
     if (!box) return;
     clear(box);
-    if (!state.runs.length) {
-      box.appendChild(el("div", "crumb", "No runs yet. Pick a quick task or enter a prompt to start."));
+    var localTasks = (state.uc04Status && Array.isArray(state.uc04Status.tasks)) ? state.uc04Status.tasks : [];
+    if (!state.runs.length && !state.ucHistory.length && !localTasks.length) {
+      box.appendChild(el("div", "crumb", "No runs yet. Pick a prompt or test case to start."));
       return;
     }
     var sorted = state.runs.slice().sort(function (a, b) {
@@ -124,8 +269,14 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
       btn.appendChild(el("span", "pill", r.status || "running"));
       btn.addEventListener("click", function () {
         state.activeId = id;
+        state.selectedUcHistory = null;
+        state.activeUcHistId = null;
         state.workflow = "fix";
         state.inspectorOpen = true;
+        var shell = byId("app-shell");
+        if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
+          shell.classList.add("sidebar-collapsed");
+        }
         refreshActive();
       });
       var acts = el("div", "hist-actions");
@@ -149,155 +300,59 @@ export const WORKSPACE_UI_WIDGETS_SCRIPT = String.raw`
       row.appendChild(acts);
       box.appendChild(row);
     });
-  }
 
-  function renderDiffBox(parent, rawText) {
-    var box = el("div", "diff-box");
-    String(rawText).split("\n").forEach(function (line) {
-      var cls = "diff-line";
-      if (line.indexOf("+") === 0 && line.indexOf("+++") !== 0) cls += " diff-add";
-      else if (line.indexOf("-") === 0 && line.indexOf("---") !== 0) cls += " diff-del";
-      else if (line.indexOf("@@") === 0 || line.indexOf("diff ") === 0) cls += " diff-hunk";
-      box.appendChild(el("div", cls, line || " "));
-    });
-    parent.appendChild(box);
-  }
-
-  function downloadFile(filename, content, mime) {
-    var blob = new Blob([content], { type: mime });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }
-
-  function exportReportMd(run) {
-    var id = runIdOf(run);
-    var lines = ["# slop-loop Run Report: " + id, "", "- Status: " + (run.status || "unknown"), "- Model: " + (run.model || state.modelName || "Controlled")];
-    if (run.usage) lines.push("- Tokens: " + (run.usage.tokensConsumed || 0) + " ($" + (run.usage.costUsd || 0) + ")");
-    lines.push("", "## Steps");
-    (run.milestones || []).forEach(function (m, i) {
-      lines.push((i + 1) + ". [" + (m.stage || m.outcome || "step") + "] " + (m.label || m.message || m.summary || ""));
-    });
-    if (run.workflowReport) {
-      lines.push("", "## Evaluation Report", "\x60\x60\x60json", JSON.stringify(run.workflowReport, null, 2), "\x60\x60\x60");
-    }
-    downloadFile("slop-loop-" + id.slice(0, 12) + ".md", lines.join("\n"), "text/markdown;charset=utf-8");
-  }
-
-  function renderStepper(run) {
-    var bar = byId("pipeline-stepper");
-    if (!bar) return;
-    clear(bar);
-    if (!run) {
-      bar.classList.add("hidden");
-      return;
-    }
-    bar.classList.remove("hidden");
-    var doneCount = 0;
-    if (Array.isArray(run.milestones)) doneCount = Math.min(STAGES.length, run.milestones.length);
-    if (run.status === "completed") doneCount = STAGES.length;
-    STAGES.forEach(function (name, idx) {
-      var cls = "step-chip";
-      if (idx < doneCount) cls += " done";
-      else if (idx === doneCount && run.status !== "failed") cls += " active";
-      bar.appendChild(el("span", cls, (idx + 1) + ". " + name));
-    });
-    if (!isTerminal(run.status)) {
-      var stopBtn = el("button", "btn sm danger", "Stop");
-      stopBtn.type = "button";
-      stopBtn.style.marginLeft = "auto";
-      stopBtn.addEventListener("click", function () {
-        resumeAndContinue(run, undefined, "end").catch(function (err) {
-          state.error = err.message;
-          renderAll();
-        });
+    state.ucHistory.forEach(function (h) {
+      var row = el("div", "hist-row");
+      var btn = el("button", "nav-item" + (h.id === state.activeUcHistId && !state.activeId ? " active" : ""));
+      btn.type = "button";
+      btn.title = h.title;
+      var main = el("span", "nav-item-main");
+      main.appendChild(el("span", "hist-sub", h.workflow));
+      main.appendChild(el("span", null, h.title));
+      btn.appendChild(main);
+      btn.addEventListener("click", function () {
+        state.activeId = null;
+        state.activeUcHistId = h.id;
+        state.selectedUcHistory = h;
+        state.workflow = h.workflow;
+        state.error = null;
+        var shell = byId("app-shell");
+        if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
+          shell.classList.add("sidebar-collapsed");
+        }
+        renderAll();
       });
-      bar.appendChild(stopBtn);
-    }
-  }
+      var acts = el("div", "hist-actions");
+      var delBtn = el("button", "hist-act", "Del");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", function (e) { e.stopPropagation(); deleteUcHistory(h.id); });
+      acts.appendChild(delBtn);
+      row.appendChild(btn);
+      row.appendChild(acts);
+      box.appendChild(row);
+    });
 
-  function renderCompareOutput(cmpOut) {
-    clear(cmpOut);
-    if (!state.compareResult) {
-      cmpOut.textContent = "Select two runs to compare.";
-      return;
-    }
-    if (state.compareResult.error) {
-      cmpOut.textContent = "Compare error: " + state.compareResult.error;
-      return;
-    }
-    var r = state.compareResult;
-    var tbl = el("table", "cmp-table");
-    var thead = document.createElement("thead");
-    var hr = document.createElement("tr");
-    hr.appendChild(el("th", null, "Metric"));
-    hr.appendChild(el("th", null, "Baseline"));
-    hr.appendChild(el("th", null, "Candidate"));
-    thead.appendChild(hr);
-    tbl.appendChild(thead);
-    var tbody = document.createElement("tbody");
-    var rows = [
-      ["Verdict", (r.baselineOutcome || (r.baseline && r.baseline.outcome) || "—"), (r.candidateOutcome || (r.candidate && r.candidate.outcome) || r.verdict || "—")],
-      ["Regression", "—", String(r.regressed !== undefined ? r.regressed : (r.regression || "none"))],
-      ["Compatible", "—", String(r.comparable !== undefined ? r.comparable : "yes")]
-    ];
-    rows.forEach(function (pair) {
-      var tr = document.createElement("tr");
-      tr.appendChild(el("td", null, pair[0]));
-      tr.appendChild(el("td", "mono", pair[1]));
-      tr.appendChild(el("td", "mono", pair[2]));
-      tbody.appendChild(tr);
-    });
-    tbl.appendChild(tbody);
-    cmpOut.appendChild(tbl);
-    var det = el("details", "usage-details");
-    det.appendChild(el("summary", null, "Raw Comparison JSON"));
-    det.appendChild(el("pre", "codebox", JSON.stringify(r, null, 2)));
-    cmpOut.appendChild(det);
-  }
-  function bindPromptShortcuts(mainPrompt, atMenu, sendBtn) {
-    if (!mainPrompt) return;
-    mainPrompt.addEventListener("keydown", function (e) {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        if (sendBtn) sendBtn.click();
-      }
-    });
-    mainPrompt.addEventListener("input", function () {
-      if (!atMenu) return;
-      var v = mainPrompt.value;
-      var pos = mainPrompt.selectionStart || v.length;
-      var slice = v.slice(0, pos);
-      var m = /(?:^|\s)@([^\s]*)$/.exec(slice);
-      if (!m) {
-        atMenu.classList.add("hidden");
-        return;
-      }
-      var q = m[1].toLowerCase();
-      var hits = state.workspaceFiles.filter(function (f) { return f.toLowerCase().indexOf(q) !== -1; });
-      clear(atMenu);
-      if (!hits.length) {
-        atMenu.classList.add("hidden");
-        return;
-      }
-      hits.forEach(function (f) {
-        var item = el("button", "nav-item mono", "@" + f);
-        item.type = "button";
-        item.addEventListener("click", function () {
-          var before = slice.slice(0, slice.length - m[1].length);
-          var after = v.slice(pos);
-          mainPrompt.value = before + f + " " + after;
-          atMenu.classList.add("hidden");
-          mainPrompt.focus();
+    if (localTasks.length) {
+      localTasks.forEach(function (t) {
+        var row = el("div", "hist-row");
+        var btn = el("button", "nav-item");
+        btn.type = "button";
+        btn.title = t.goal || t.taskId;
+        var main = el("span", "nav-item-main");
+        main.appendChild(el("span", "hist-sub", "task"));
+        main.appendChild(el("span", "mono", t.taskId));
+        btn.appendChild(main);
+        btn.appendChild(el("span", "pill", t.status));
+        btn.addEventListener("click", function () {
+          state.activeId = null;
+          state.workflow = "recovery";
+          loadUc04Status();
         });
-        atMenu.appendChild(item);
+        row.appendChild(btn);
+        box.appendChild(row);
       });
-      atMenu.classList.remove("hidden");
-    });
+    }
   }
 `;
+
+export const WORKSPACE_UI_WIDGETS_SCRIPT = `${WORKSPACE_UI_CORE_WIDGETS_SCRIPT}\n${WORKSPACE_UI_FILES_WIDGET_SCRIPT}`;
