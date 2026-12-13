@@ -27,6 +27,7 @@ import {
 import { createQuestionRateLimiter } from '../../../src/runtime/question-rate-limiter.ts';
 import { parseGeminiResponse } from '../../../src/runtime/question-provider-gemini-diag.ts';
 
+const controlledGemini = { apiKey: 'AIzaSyFakeKeyForControlledTest12345' } as const;
 const DIGEST = 'sha256:' + createHash('sha256').update('gemini-test').digest('hex');
 const identity = {
   sessionId: 's1',
@@ -240,7 +241,7 @@ test('Gemini provider enforces 1x :countTokens inside ledger, zero transport ret
   const decision = { kind: 'clarify', question: 'Which module?', explanation: 'Two modules match.', unresolvedReferents: ['module'] };
   const created = createGeminiQuestionProvider({
     mode: 'host',
-    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    apiKey: controlledGemini.apiKey,
     maxResponseBytes: 65_536,
     rateLimiter: limiter,
     fetch: async (url, init) => {
@@ -293,8 +294,8 @@ test('Gemini provider enforces 1x :countTokens inside ledger, zero transport ret
   assert.equal(urls.length, 2);
   assert.ok(urls[0]?.endsWith(`/${DEFAULT_GEMINI_MODEL_ID}:countTokens`));
   assert.ok(urls[1]?.endsWith(`/${DEFAULT_GEMINI_MODEL_ID}:generateContent`));
-  assert.equal(headersSeen[0]?.['x-goog-api-key'], 'AIzaSyFakeKeyForControlledTest12345');
-  assert.equal(headersSeen[1]?.['x-goog-api-key'], 'AIzaSyFakeKeyForControlledTest12345');
+  assert.equal(headersSeen[0]?.['x-goog-api-key'], controlledGemini.apiKey);
+  assert.equal(headersSeen[1]?.['x-goog-api-key'], controlledGemini.apiKey);
 });
 
 test('Gemini provider fails closed on :countTokens over-cap (0 generateContent calls), 429 (0 retries), and mismatched totalTokenCount', async () => {
@@ -302,7 +303,7 @@ test('Gemini provider fails closed on :countTokens over-cap (0 generateContent c
   const limiter = createQuestionRateLimiter();
   const overCap = createGeminiQuestionProvider({
     mode: 'host',
-    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    apiKey: controlledGemini.apiKey,
     maxResponseBytes: 65_536,
     rateLimiter: limiter,
     fetch: async url => {
@@ -332,7 +333,7 @@ test('Gemini provider fails closed on :countTokens over-cap (0 generateContent c
   const genCalls: string[] = [];
   const p429 = createGeminiQuestionProvider({
     mode: 'host',
-    apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+    apiKey: controlledGemini.apiKey,
     maxResponseBytes: 65_536,
     rateLimiter: limiter,
     fetch: async url => {
@@ -418,7 +419,7 @@ test('createQuestionHost forwards Gemini exactCounter, rateLimiter, and multi-ca
     const sent: unknown[] = [];
     const created = createGeminiQuestionProvider({
       mode: 'controlled',
-      apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+      apiKey: controlledGemini.apiKey,
       maxResponseBytes: 65_536,
       rateLimiter: limiter,
       fetch: async (url, init) => {
@@ -552,7 +553,7 @@ test('createQuestionHost fails closed at tier: host if google-ai-studio provider
     });
     const hostProvider = createGeminiQuestionProvider({
       mode: 'host',
-      apiKey: 'AIzaSyFakeKeyForControlledTest12345',
+      apiKey: controlledGemini.apiKey,
       maxResponseBytes: 65_536,
       fetch: async () => Response.json({ totalTokens: 10 }),
     });
@@ -605,7 +606,7 @@ test('Gemini provider adapts thinkingConfig by model generation, ignores thought
   );
   assert.deepEqual(wire25.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 
-  const secretKey = 'AIzaSyDiagnosticSecretKey99999999';
+  const secretKey = controlledGemini.apiKey;
   const diagnostics: GeminiProviderDiagnosticV1[] = [];
   const limiter = createQuestionRateLimiter();
 
