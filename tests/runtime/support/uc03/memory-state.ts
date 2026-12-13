@@ -1,85 +1,21 @@
-import { outcomeContext, reconciliationContext } from '../../../../src/persistence/adapters/trusted-context.ts';
-import {
-  type StatePort,
-  type StatePortV02,
-  type AdmissionContextV02,
-  type ClaimReceiptV02,
-  type AttemptReceiptV02,
-  type AttemptOutcomeReceiptV02,
-  type AttemptReconciliationReceiptV02,
-  type ClaimClosureReceiptV02,
-  type OutcomeRecordResultV02,
-  type ReconciliationResultV02,
-  type ClaimClosureResultV02,
-  type ExecutorIdentityV02,
-  type StateTransitionOptions,
-  type TaskState,
-  type TaskNode,
-  type ApprovalBinding,
-  type RepositoryExecutionReceiptV02,
-  type ContextualApprovalVerifierV02,
-  type VerificationApprovalContextV02,
-  type VerificationApprovalResolutionV02,
-  type CompleteApprovalBindingContextV02,
-  type VerificationAuthoritySnapshotV02,
-  type VerificationPolicyIdentityV02,
-  type RecordVerificationApprovalRequestV02,
-  type RecordVerificationApprovalResultV02,
-  type SettledPatchAncestryRequestV02,
-  type SettledPatchAncestryV02,
-  type OpenOutcomeLookupV02,
-  type ProviderUsage,
-  type ReservationBundle,
-  type ReservationBundleItem,
-  type PortProvenance,
-  type BudgetLedger,
-  type ProviderRequest,
-  BudgetExhaustionError,
-  BudgetConflictError,
-  validateTaskState,
-  validateStateTransition,
-  validateBudgetLedger,
-  validateReservationBundle,
-  validateProviderUsage,
-  computeCanonicalSha256,
-  validateAdmissionV02,
-  validateAttemptReceiptV02,
-  validateProtocolVersionProgressionV02,
-  validateAttemptOutcomeReceiptV02,
-  validateAttemptReconciliationReceiptV02,
-  validateClaimClosureReceiptV02,
-  validateApprovalBinding,
-  validateOpenOutcomeLookupV02,
-  validateRepositoryAdmissionV02,
-  validateRepositoryExecutionReceiptV02,
-  isVerificationApprovalContextV02,
-  isVerificationApprovalResolutionV02,
-  isRecordVerificationApprovalRequestV02,
-  isVerificationAuthoritySnapshotV02,
-  type DispatchConfirmationRequestV02,
-  type DispatchConfirmationResultV02,
-  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
-  parseDispatchConfirmationRequestV02,
-} from '../../../../src/contracts/foundation/uc03.ts';
-import type { AdmissionTrustedContextV02, PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
-import type { AttemptOutcomeValidationContextV02, AttemptReconciliationValidationContextV02, ClaimClosureValidationContextV02 } from '../../../../src/contracts/foundation/uc03/v02/attempt.ts';
+import { type StatePort, type StatePortV02, type AdmissionContextV02, type ClaimReceiptV02, type AttemptReceiptV02, type AttemptOutcomeReceiptV02, type AttemptReconciliationReceiptV02, type ClaimClosureReceiptV02, type OutcomeRecordResultV02, type ReconciliationResultV02, type ClaimClosureResultV02, type ExecutorIdentityV02, type StateTransitionOptions, type TaskState, type ApprovalBinding, type ContextualApprovalVerifierV02, type VerificationApprovalContextV02, type VerificationApprovalResolutionV02, type CompleteApprovalBindingContextV02, type VerificationAuthoritySnapshotV02, type VerificationPolicyIdentityV02, type RecordVerificationApprovalRequestV02, type RecordVerificationApprovalResultV02, type SettledPatchAncestryRequestV02, type SettledPatchAncestryV02, type OpenOutcomeLookupV02, type ProviderUsage, type ReservationBundle, type ReservationBundleItem, type PortProvenance, type BudgetLedger, type ProviderRequest, BudgetExhaustionError, BudgetConflictError, validateTaskState, validateStateTransition, validateBudgetLedger, validateReservationBundle, validateProviderUsage, computeCanonicalSha256, validateApprovalBinding, isVerificationApprovalContextV02, isVerificationApprovalResolutionV02, isRecordVerificationApprovalRequestV02, isVerificationAuthoritySnapshotV02, type DispatchConfirmationRequestV02, type DispatchConfirmationResultV02, NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02 } from '../../../../src/contracts/foundation/uc03.ts';
+import type { PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
-import {
-  baselineIdentityKey,
-  baselineSafeReference,
-  buildInvalidatedTaskState,
-  matchesSupersededBaselineRecord,
-  matchesSupersededReviewBinding,
-  mergeInvalidatedReferences,
-  reviewCandidateKey,
-  reviewSafeReference,
-  type BaselineEvidenceRefCandidate,
-  type SettlementInvalidationV02,
-} from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { inspectPossibleLaunchEvidence } from '../../../../src/contracts/foundation/uc03/v02/provider-launch-evidence.ts';
-import { CorruptRecordError } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { type SettlementInvalidationV02 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
-import { createTestProviderAdmissionTrustedContextV02, createTestRepositoryAdmissionTrustedContextV02 } from './state-fixtures.ts';
+import { authorityRefV02, journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
+import { DEFAULT_CONTROL, type ControlRecordV02, type StoredClaimV02 } from '../../../../src/persistence/adapters/state-port-v02-types.ts';
+import { equal } from '../../../../src/persistence/adapters/state-port-v02-admission.ts';
+import * as claims from '../../../../src/persistence/adapters/state-port-v02-claims.ts';
+import * as dispatch from '../../../../src/persistence/adapters/state-port-v02-dispatch.ts';
+import * as reconcile from '../../../../src/persistence/adapters/state-port-v02-reconcile.ts';
+import * as control from '../../../../src/persistence/adapters/state-port-v02-control.ts';
+import * as journal from '../../../../src/persistence/adapters/state-port-v02-journal.ts';
+import * as taskOperations from '../../../../src/persistence/adapters/state-port-v02-task.ts';
+import type { TaskOperationOptions } from '../../../../src/persistence/adapters/state-port-v02-task.ts';
+import { publishAuthority } from '../../../../src/persistence/adapters/state-port-v02-authority.ts';
+import { readInvalidatedEvidence, readSettlementInvalidation } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { MemoryStateRecords } from './memory-state-records.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {
   return (
@@ -681,10 +617,6 @@ export class MemoryStatePort implements StatePort {
   }
 }
 
-/* ------------------------------------------------------------------
- * UC-03 v0.2.0 StatePortV02 Neutral RED Scaffolding (T041)
- * ------------------------------------------------------------------ */
-
 export const NEUTRAL_CLAIM_RECEIPT_V02: ClaimReceiptV02 = Object.freeze({
   claimId: '',
   claimDigest: '',
@@ -751,28 +683,6 @@ export function isNeutralReconciliationResultV02(result: ReconciliationResultV02
 
 export function isNeutralClaimClosureResultV02(result: ClaimClosureResultV02): boolean {
   return result === NEUTRAL_CLAIM_CLOSURE_RESULT_V02 || (!result.closed && result.receiptId === '');
-}
-
-interface StoredClaimRecordV02 {
-  readonly receipt: ClaimReceiptV02;
-  readonly context: AdmissionContextV02;
-  readonly taskSnapshot: TaskState;
-  readonly authorityRef: PolicyAuthorityRefV02;
-  readonly trustedAdmissionContext: AdmissionTrustedContextV02;
-  status: 'claimed' | 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled' | 'closed';
-  attemptId?: string | undefined;
-  dispatchConfirmed?: true | undefined;
-  possibleLaunch?: true | undefined;
-  settlementResult?: (OutcomeRecordResultV02 & { readonly outcome: 'settled' }) | undefined;
-}
-
-interface StoredAttemptRecordV02 {
-  readonly receipt: AttemptReceiptV02;
-  readonly claimId: string;
-  status: 'attempting' | 'dispatched' | 'outcome-recorded' | 'settled' | 'uncertain' | 'observed-unsettled';
-  dispatchConfirmed?: true | undefined;
-  possibleLaunch?: true | undefined;
-  outcomeReceiptId?: string | undefined;
 }
 
 export type MemoryTaskControlModeV02 = 'runnable' | 'paused' | 'rejected' | 'ended' | 'recovery';
@@ -842,26 +752,6 @@ export interface MemoryRecoveryEvidenceV02 {
   readonly invalidatedEvidence?: readonly SafeReferenceV02[] | undefined;
 }
 
-interface MemoryControlEventV02 {
-  readonly eventRef: string;
-  readonly taskId: string;
-  readonly runId: string;
-  readonly taskStateVersion: number;
-  readonly eventKind: 'pause' | 'denial' | 'resume' | 'ended' | 'recovery';
-  readonly mode: MemoryTaskControlModeV02;
-  readonly controlVersion: number;
-  readonly epoch: number;
-  readonly digest: string;
-}
-
-interface MemoryReservationSpecV02 {
-  readonly scope: 'task' | 'run';
-  readonly kind: string;
-  readonly amount: number;
-  readonly reservationId: string;
-  readonly keyedId: string;
-}
-
 type VerificationApprovalReplayScopeV02 = Pick<RecordVerificationApprovalRequestV02, 'workspaceId' | 'repositoryId' | 'expectedPlanVersion'>;
 
 export interface MemoryReviewObservationInputV02 {
@@ -880,895 +770,245 @@ export interface MemoryStatePortV02Options extends MemoryStatePortOptions {
   readonly initialReviewObservations?: readonly MemoryReviewObservationInputV02[] | undefined;
 }
 
+
+/** Keeps legacy StatePort callers on the same records as the v02 operations. */
+class RecordBackedMemoryStatePort extends MemoryStatePort {
+  private readonly records: MemoryStateRecords;
+  private readonly options: MemoryStatePortOptions | undefined;
+  private readonly trusted: TaskOperationOptions['trustedTransitions'];
+
+  constructor(records: MemoryStateRecords, options?: MemoryStatePortOptions) {
+    super(options);
+    this.records = records;
+    this.options = options;
+    this.trusted = structuredClone(options?.transitionContexts ?? {});
+    if (options?.initialTaskState) {
+      const initial = { ...options.initialTaskState, budgetLedgers: super.getLedgers() };
+      this.internalSetTask(initial);
+      records.seed(initial.taskId, [{ record: { kind: 'checkpoint' }, value: initial }]);
+    }
+  }
+
+  getTaskId(): string | undefined { return this.currentTaskId; }
+
+  private taskOptions(state?: TaskState): TaskOperationOptions {
+    if (state && this.options?.transitionContextFor) {
+      const trusted = this.options.transitionContextFor(structuredClone(state));
+      if (trusted === undefined) Reflect.deleteProperty(this.trusted, state.stateVersion);
+      else this.trusted[state.stateVersion] = structuredClone(trusted);
+    }
+    return { store: this.records.store, trustedTransitions: this.trusted };
+  }
+
+  override internalSetTask(state: TaskState): void {
+    this.currentTaskId = state.taskId;
+    this.currentRunId = state.runId;
+    this.records.seed(state.taskId, [{ record: { kind: 'task' }, value: state }]);
+  }
+
+  override internalSetLedger(ledger: BudgetLedger): void {
+    const taskId = this.currentTaskId;
+    const task = taskId ? this.records.read<TaskState>(taskId, { kind: 'task' }) : null;
+    if (!task) { super.internalSetLedger(ledger); return; }
+    const ledgers = [...(task.budgetLedgers ?? [])];
+    const index = ledgers.findIndex(item => item.scope === ledger.scope && item.kind === ledger.kind);
+    if (index < 0) ledgers.push(ledger); else ledgers[index] = ledger;
+    this.internalSetTask({ ...task, budgetLedgers: ledgers });
+  }
+
+  override getLedgers(): readonly BudgetLedger[] {
+    const taskId = this.currentTaskId;
+    return (taskId ? this.records?.read<TaskState>(taskId, { kind: 'task' })?.budgetLedgers : undefined) ?? super.getLedgers();
+  }
+
+  override getLedgerIdentities(): readonly string[] {
+    return this.getLedgers().map(ledger => `ledger-${ledger.scope}-${ledger.kind}`);
+  }
+
+  override getReservationIds(): Readonly<Record<string, string>> {
+    return Object.fromEntries(this.getLedgers().flatMap(ledger => {
+      const reservation = ledger.reservations.at(-1);
+      return reservation ? [[`ledger-${ledger.scope}-${ledger.kind}`, reservation.reservationId]] : [];
+    }));
+  }
+
+  override loadTask(taskId: string): Promise<TaskState | null> { return this.records.store.readTask(taskId); }
+  override async transition(state: TaskState, expectedVersion: number): Promise<TaskState> {
+    const saved = await taskOperations.transition(this.taskOptions(state), state, expectedVersion);
+    this.currentTaskId = saved.taskId;
+    this.currentRunId = saved.runId;
+    return saved;
+  }
+  override checkpoint(state: TaskState): Promise<void> { return taskOperations.checkpoint(this.taskOptions(state), state); }
+  override recover(taskId: string): Promise<TaskState> { return taskOperations.recover(this.taskOptions(), taskId); }
+
+  private async legacyAccounting<T>(operation: () => Promise<T>): Promise<T> {
+    const taskId = this.currentTaskId;
+    if (!taskId) return operation();
+    return this.records.store.locked(taskId, async () => {
+      this.ledgers.clear();
+      for (const ledger of this.getLedgers()) this.ledgers.set(`${ledger.scope}:${ledger.kind}`, ledger);
+      const result = await operation();
+      for (const ledger of this.ledgers.values()) this.internalSetLedger(ledger);
+      return result;
+    });
+  }
+
+  override reserve(scope: 'task' | 'run', kind: string, amount: number, actionId: string): Promise<string> {
+    return this.legacyAccounting(() => super.reserve(scope, kind, amount, actionId));
+  }
+}
+
+/** Approval fixtures use production transitions with instance-local record IO. */
 export class MemoryStatePortV02 implements StatePortV02 {
   readonly provenance: PortProvenance = 'mock';
   readonly executionGuardApiVersion = '0.2.0' as const;
-  private readonly underlying: MemoryStatePort;
+  private readonly records = new MemoryStateRecords();
+  private readonly underlying: RecordBackedMemoryStatePort;
   private readonly neutral: boolean;
-  private currentControlVersion: number;
-  private currentEpoch: number;
-  private mode: MemoryTaskControlModeV02;
-  private holdRef: string | null;
-  private activeAuthorityRef: PolicyAuthorityRefV02 | null;
-  private readonly verificationApprovalVerifier?: ContextualApprovalVerifierV02 | undefined;
-  private readonly verificationApprovalOperations = new Map<
-    string,
-    {
-      readonly scope: VerificationApprovalReplayScopeV02;
-      readonly operation: Promise<RecordVerificationApprovalResultV02>;
-    }
-  >();
-  private readonly verificationApprovalResults = new Map<
-    string,
-    {
-      readonly scope: VerificationApprovalReplayScopeV02;
-      readonly result: RecordVerificationApprovalResultV02;
-    }
-  >();
-  private readonly claims = new Map<string, StoredClaimRecordV02>();
-  private activeClaimId?: string | undefined;
-  private readonly attempts = new Map<string, StoredAttemptRecordV02>();
-  private readonly outcomeReceipts = new Map<string, AttemptOutcomeReceiptV02>();
-  private readonly reconciliationReceipts = new Map<string, AttemptReconciliationReceiptV02>();
-  private readonly claimClosureReceipts = new Map<string, ClaimClosureReceiptV02>();
-  private readonly publications = new Map<string, MemoryAuthorityPublicationReceiptV02>();
-  private readonly controlEvents = new Map<string, MemoryControlEventV02>();
-  private readonly fenceProofs = new Map<string, MemoryFenceProofV02>();
-  private readonly recoveryEvidence = new Map<string, MemoryRecoveryEvidenceV02>();
-  private readonly fenceAfterAttempt = new Map<string, boolean>();
-  private readonly fencedActors = new Map<string, number>();
-  private readonly fencedIncarnationKeys = new Set<string>();
-  private readonly baselineRecords = new Map<string, BaselineEvidenceRefCandidate>();
-  private readonly reviewRecords = new Map<string, { readonly observation: ReviewObservationV1; readonly observationDigest: string }>();
-  private readonly reviewDiscovery = new Map<string, { readonly binding: ReviewObservationV1['binding']; readonly observationDigest: string }>();
-  private readonly reviewIdempotencyKeys = new Map<string, string>();
-  private readonly settlementInvalidations = new Map<string, SettlementInvalidationV02>();
-  private lockTail: Promise<void> = Promise.resolve();
+  private readonly verificationApprovalVerifier: ContextualApprovalVerifierV02 | undefined;
+  private readonly verificationApprovalOperations = new Map<string, {
+    readonly scope: VerificationApprovalReplayScopeV02;
+    readonly operation: Promise<RecordVerificationApprovalResultV02>;
+  }>();
+  private readonly verificationApprovalResults = new Map<string, {
+    readonly scope: VerificationApprovalReplayScopeV02;
+    readonly result: RecordVerificationApprovalResultV02;
+  }>();
 
   constructor(options?: MemoryStatePortV02Options) {
-    this.underlying = new MemoryStatePort(options);
+    this.underlying = new RecordBackedMemoryStatePort(this.records, options);
     this.neutral = options?.neutral ?? false;
-    this.currentControlVersion = options?.initialControlVersion ?? 0;
-    this.currentEpoch = options?.initialEpoch ?? 0;
-    this.mode = options?.initialMode ?? 'runnable';
-    this.holdRef = this.mode === 'runnable' ? null : 'initial-hold';
-    this.activeAuthorityRef = options?.initialAuthorityRef ? structuredClone(options.initialAuthorityRef) : null;
     this.verificationApprovalVerifier = options?.verificationApprovalVerifier;
-    if (this.holdRef) {
-      const initialTask = options?.initialTaskState;
-      this.controlEvents.set(
-        this.holdRef,
-        this.controlEvent(
-          this.holdRef,
-          initialTask?.taskId ?? options?.currentTaskId ?? '',
-          initialTask?.runId ?? '',
-          initialTask?.stateVersion ?? 0,
-          this.mode,
-          this.currentControlVersion,
-          this.currentEpoch,
-        ),
-      );
+    const taskId = this.underlying.getTaskId();
+    if (taskId) {
+      const mode = options?.initialMode ?? 'runnable';
+      this.records.seed(taskId, [{ record: { kind: 'control' }, value: {
+        ...DEFAULT_CONTROL, mode, controlVersion: options?.initialControlVersion ?? 0,
+        epoch: options?.initialEpoch ?? 0, activeAuthorityRef: options?.initialAuthorityRef ?? null,
+        holdRef: mode === 'runnable' ? null : 'initial-hold',
+        holdEventDigest: null,
+      } }]);
     }
     for (const candidate of options?.initialBaselineEvidence ?? []) this.seedBaselineEvidence(candidate);
     for (const item of options?.initialReviewObservations ?? []) this.seedReviewObservation(item);
   }
 
-  seedBaselineEvidence(content: BaselineEvidenceCandidate): SafeReferenceV02 {
-    const cloned = structuredClone(content);
-    const keyHash = baselineIdentityKey(cloned.taskId, cloned.workspaceId, cloned.repositoryId);
-    const evidenceId = `uc04-baseline://${keyHash}`;
-    const contentDigest = computeCanonicalSha256(cloned);
-    this.baselineRecords.set(keyHash, { evidenceId, contentDigest, content: cloned });
-    const ref = baselineSafeReference(evidenceId, contentDigest);
-    if (!ref) throw new Error('Invalid baseline evidence reference');
-    return ref;
+  private get taskId(): string | undefined { return this.underlying.getTaskId(); }
+  private get controlHead(): ControlRecordV02 {
+    return (this.taskId ? this.records.read<ControlRecordV02>(this.taskId, { kind: 'control' }) : null) ?? DEFAULT_CONTROL;
+  }
+  private get currentControlVersion(): number { return this.controlHead.controlVersion; }
+  private get currentEpoch(): number { return this.controlHead.epoch; }
+  private get mode(): MemoryTaskControlModeV02 { return this.controlHead.mode; }
+  private get holdRef(): string | null { return this.controlHead.holdRef; }
+  private get activeAuthorityRef(): PolicyAuthorityRefV02 | null { return this.controlHead.activeAuthorityRef; }
+  private get activeClaimId(): string | null { return this.controlHead.activeClaimId; }
+  private equal(left: unknown, right: unknown): boolean { return equal(left, right); }
+  private validAuthority(ref: PolicyAuthorityRefV02): boolean { return authorityRefV02(ref) !== null; }
+
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return this.taskId ? this.records.store.locked(this.taskId, operation) : operation();
   }
 
-  seedReviewObservation(input: MemoryReviewObservationInputV02): SafeReferenceV02 {
-    const observation = structuredClone(input.observation);
-    const observationDigest = input.observationDigest ?? computeCanonicalSha256(observation);
-    const b = observation.binding;
-    const cKey = reviewCandidateKey(b.taskId, b.workspaceId, b.repositoryId, b.headRevisionDigest, b.diffDigest);
-    this.reviewRecords.set(observationDigest, { observation, observationDigest });
-    this.reviewDiscovery.set(cKey, { binding: structuredClone(b), observationDigest });
-    this.reviewIdempotencyKeys.set(input.idempotencyKey, observationDigest);
-    const ref = reviewSafeReference(observationDigest);
-    if (!ref) throw new Error('Invalid review observation reference');
-    return ref;
-  }
-
-  hasBaselineEvidence(taskId: string, workspaceId: string, repositoryId: string): boolean {
-    return this.baselineRecords.has(baselineIdentityKey(taskId, workspaceId, repositoryId));
-  }
-
-  hasReviewObservation(observationDigest: string): boolean {
-    return this.reviewRecords.has(observationDigest);
-  }
-
-  recoverReviewObservation(taskId: string, workspaceId: string, repositoryId: string, headRevisionDigest: string, diffDigest: string): string | null {
-    return this.reviewDiscovery.get(reviewCandidateKey(taskId, workspaceId, repositoryId, headRevisionDigest, diffDigest))?.observationDigest ?? null;
-  }
-
-  hasReviewIdempotencyKey(idempotencyKey: string): boolean {
-    return this.reviewIdempotencyKeys.has(idempotencyKey);
-  }
-
-  async readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> {
-    const record = this.settlementInvalidations.get(claimId);
-    return record ? structuredClone(record.invalidatedEvidence) : [];
-  }
-
-  async readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> {
-    const record = this.settlementInvalidations.get(claimId);
-    return record ? structuredClone(record) : null;
-  }
-
-  private async exclusive<T>(operation: () => Promise<T> | T): Promise<T> {
-    const prior = this.lockTail;
-    let release!: () => void;
-    this.lockTail = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    await prior;
-    try {
-      return await operation();
-    } finally {
-      release();
+  private async recordClaims(): Promise<StoredClaimV02[]> {
+    if (!this.taskId) return [];
+    const claims: StoredClaimV02[] = [];
+    for (const name of await this.records.store.listClaimNames(this.taskId)) {
+      if (!name.endsWith('.json')) continue;
+      const claim = await this.records.store.readClaim(this.taskId, name.slice(0, -5));
+      if (claim) claims.push(claim);
     }
+    return claims;
   }
 
-  getUnderlying(): MemoryStatePort {
-    return this.underlying;
+  getUnderlying(): MemoryStatePort { return this.underlying; }
+  /** Test-only seed owner; never exported by a production state port. */
+  getRecordStorage(): MemoryStateRecords { return this.records; }
+  seedBaselineEvidence(content: BaselineEvidenceCandidate): SafeReferenceV02 { return this.records.seedBaselineEvidence(content); }
+  seedReviewObservation(input: MemoryReviewObservationInputV02): SafeReferenceV02 { return this.records.seedReviewObservation(input); }
+  hasBaselineEvidence(taskId: string, workspaceId: string, repositoryId: string): boolean { return this.records.hasBaselineEvidence(taskId, workspaceId, repositoryId); }
+  hasReviewObservation(digest: string): boolean { return this.records.hasReviewObservation(digest); }
+  recoverReviewObservation(taskId: string, workspaceId: string, repositoryId: string, revision: string, diff: string): string | null {
+    return this.records.recoverReviewObservation(taskId, workspaceId, repositoryId, revision, diff);
   }
+  hasReviewIdempotencyKey(key: string): boolean { return this.records.hasReviewIdempotencyKey(key); }
+  getLedgers(): readonly BudgetLedger[] { return this.underlying.getLedgers(); }
+  getLedgerIdentities(): readonly string[] { return this.underlying.getLedgerIdentities(); }
+  getReservationIds(): Readonly<Record<string, string>> { return this.underlying.getReservationIds(); }
+  getStoredRequests(): readonly ProviderRequest[] { return this.underlying.getStoredRequests(); }
+  loadTask(taskId: string): Promise<TaskState | null> { return this.underlying.loadTask(taskId); }
+  transition(state: TaskState, expectedVersion: number): Promise<TaskState> { return this.underlying.transition(state, expectedVersion); }
+  checkpoint(state: TaskState): Promise<void> { return this.underlying.checkpoint(state); }
+  recover(taskId: string): Promise<TaskState> { return this.underlying.recover(taskId); }
 
   getJournalSnapshot(): MemoryJournalSnapshotV02 {
-    return {
-      controlVersion: this.currentControlVersion,
-      epoch: this.currentEpoch,
-      mode: this.mode,
-      holdRef: this.holdRef,
-      holdEventDigest: this.holdRef ? (this.controlEvents.get(this.holdRef)?.digest ?? null) : null,
-      activeClaimId: this.activeClaimId ?? null,
-      activeAuthorityRef: this.activeAuthorityRef ? structuredClone(this.activeAuthorityRef) : null,
-      claims: [...this.claims.values()].map(claim => ({ claimId: claim.receipt.claimId, status: claim.status, attemptId: claim.attemptId ?? null })),
-      attempts: [...this.attempts.values()].map(attempt => ({
-        attemptId: attempt.receipt.attemptId,
-        claimId: attempt.claimId,
-        status: attempt.status,
-        outcomeReceiptId: attempt.outcomeReceiptId ?? null,
-      })),
-      outcomes: [...this.outcomeReceipts.values()].map(receipt => ({
-        receiptId: receipt.receiptId,
-        claimId: receipt.claimId,
-        attemptId: receipt.attemptId,
-        outcome: receipt.outcome,
-        receiptDigest: receipt.receiptDigest,
-      })),
-      reconciliations: [...this.reconciliationReceipts.values()].map(receipt => ({
-        reconciliationId: receipt.reconciliationId,
-        claimId: receipt.claimId,
-        attemptId: receipt.attemptId,
-        predecessorReceiptId: receipt.predecessorReceiptId,
-        receiptDigest: receipt.reconciliationDigest,
-      })),
-      closures: [...this.claimClosureReceipts.values()].map(receipt => ({ receiptId: receipt.receiptId, claimId: receipt.claimId, receiptDigest: receipt.receiptDigest })),
-      authorityPublications: [...this.publications.values()].map(receipt => ({ publicationId: receipt.publicationId, publicationDigest: receipt.publicationDigest, generation: receipt.generation })),
-      controlEventRefs: [...this.controlEvents.keys()],
-      fenceProofs: [...this.fenceProofs.values()].map(proof => ({
-        claimId: proof.claimId,
-        proofRef: structuredClone(proof.proofRef),
-        fencingGeneration: proof.fencingGeneration,
-        holdRef: proof.holdRef,
-        controlVersion: proof.controlVersion,
-        epoch: proof.epoch,
-      })),
-      recoveryEvidencePredecessorReceiptIds: [...this.recoveryEvidence.keys()],
-      fencedIncarnations: [...this.fencedIncarnationKeys].sort(),
-    };
+    const raw = this.taskId ? journal.getJournalSnapshot({ store: this.records.store, initialControl: DEFAULT_CONTROL }, this.taskId) : null;
+    const parsed = journalSnapshotV02(raw);
+    if (parsed) return parsed;
+    if (this.taskId) throw new Error('Invalid memory journal snapshot');
+    return { ...DEFAULT_CONTROL, claims: [], attempts: [], outcomes: [], reconciliations: [], closures: [],
+      authorityPublications: [], controlEventRefs: [], fenceProofs: [], recoveryEvidencePredecessorReceiptIds: [], fencedIncarnations: [] };
   }
 
-  async publishAuthority(options: { readonly authorityRef: PolicyAuthorityRefV02; readonly effectiveAt?: string }): Promise<MemoryAuthorityPublicationReceiptV02> {
-    let snapshot: typeof options;
-    try {
-      snapshot = structuredClone(options);
-    } catch {
-      return this.publicationReceipt({ policyId: '', policyVersion: '', configId: '', configVersion: '', issuerKeyRef: '', decisionAuthorityGeneration: 0 }, 'conflict');
-    }
-    return this.exclusive(() => {
-      const authorityRef = structuredClone(snapshot.authorityRef);
-      if (!this.validAuthority(authorityRef)) return this.publicationReceipt(authorityRef, 'conflict');
-      const publicationId = `pub-${authorityRef.policyId}-${authorityRef.decisionAuthorityGeneration}`;
-      const prior = this.publications.get(publicationId);
-      const publicationDigest = computeCanonicalSha256({ publicationId, authorityRef, effectiveAt: snapshot.effectiveAt });
-      if (prior) return prior.publicationDigest === publicationDigest ? structuredClone(prior) : this.publicationReceipt(authorityRef, 'conflict');
-      if (this.activeAuthorityRef && authorityRef.decisionAuthorityGeneration <= this.activeAuthorityRef.decisionAuthorityGeneration) {
-        return this.publicationReceipt(authorityRef, 'stale');
-      }
-      const receipt: MemoryAuthorityPublicationReceiptV02 = {
-        schemaVersion: 'uc05-approval/0.2-draft',
-        publicationId,
-        publicationDigest,
-        authorityRef,
-        generation: authorityRef.decisionAuthorityGeneration,
-        status: 'published',
-      };
-      this.activeAuthorityRef = authorityRef;
-      this.currentControlVersion++;
-      this.publications.set(publicationId, structuredClone(receipt));
-      return structuredClone(receipt);
-    });
+  publishAuthority(options: { readonly authorityRef: PolicyAuthorityRefV02; readonly effectiveAt?: string }): Promise<MemoryAuthorityPublicationReceiptV02> {
+    return publishAuthority({ store: this.records.store, taskId: this.taskId, initialControl: DEFAULT_CONTROL }, options);
   }
+  setTaskControl(taskId: string, mode: MemoryTaskControlModeV02, eventRef: string): Promise<boolean> {
+    return control.setTaskControl(this.records.store, taskId, mode, eventRef);
+  }
+  fenceClaimRecipient(claimId: string, recipient: ExecutorIdentityV02): Promise<MemoryFenceProofV02 | null> {
+    return control.fenceClaimRecipient(this.records.store, claimId, recipient);
+  }
+  fenceAttemptRecipient(claimId: string, recipient: ExecutorIdentityV02): Promise<MemoryFenceProofV02 | null> {
+    return control.fenceAttemptRecipient(this.records.store, claimId, recipient);
+  }
+  publishRecoveryEvidence(evidence: MemoryRecoveryEvidenceV02): Promise<boolean> {
+    return this.taskId ? control.publishRecoveryEvidence(this.records.store, this.taskId, evidence) : Promise.resolve(false);
+  }
+  claim(context: AdmissionContextV02): Promise<ClaimReceiptV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_CLAIM_RECEIPT_V02) : claims.claim({ store: this.records.store, initialControl: DEFAULT_CONTROL }, context);
+  }
+  beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_ATTEMPT_RECEIPT_V02) : claims.beginAttempt(this.records.store, claimId, executor);
+  }
+  confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02) : dispatch.confirmDispatch(this.records.store, request);
+  }
+  recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_OUTCOME_RECORD_RESULT_V02) : claims.recordOutcome(this.records.store, receipt, this.records.evidenceStores);
+  }
+  reconcileObservedOutcome(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_RECONCILIATION_RESULT_V02) : reconcile.reconcileObservedOutcome(this.records.store, receipt, this.records.evidenceStores);
+  }
+  reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_RECONCILIATION_RESULT_V02) : reconcile.reconcileUncertain(this.records.store, receipt, includePatchRevision, this.records.evidenceStores);
+  }
+  closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02> {
+    return this.neutral ? Promise.resolve(NEUTRAL_CLAIM_CLOSURE_RESULT_V02) : reconcile.closeUnattemptedClaim(this.records.store, receipt);
+  }
+  readSettledPatchAncestry(request: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
+    return this.neutral ? Promise.resolve(null) : journal.readSettledPatchAncestry(this.records.store, request);
+  }
+  readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
+    return this.neutral ? Promise.resolve(null) : journal.readOpenOutcome(this.records.store, DEFAULT_CONTROL, attemptId);
+  }
+  readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> { return readInvalidatedEvidence(this.records.store, claimId); }
+  readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> { return readSettlementInvalidation(this.records.store, claimId); }
 
-  async setTaskControl(taskId: string, mode: MemoryTaskControlModeV02, eventRef: string): Promise<boolean> {
+  readVerificationAuthoritySnapshot(taskId: string): Promise<VerificationAuthoritySnapshotV02 | null> {
     return this.exclusive(async () => {
-      if (typeof taskId !== 'string' || typeof eventRef !== 'string' || !['runnable', 'paused', 'rejected', 'ended', 'recovery'].includes(mode) || !eventRef.trim()) return false;
-      const task = await this.underlying.loadTask(taskId);
-      if (!task) return false;
-      const prior = this.controlEvents.get(eventRef);
-      if (prior) return prior.taskId === taskId && prior.mode === mode && this.mode === mode && (mode === 'runnable' ? this.holdRef === null : this.holdRef === eventRef);
-      const alreadyCurrent = this.mode === mode && (mode === 'runnable' ? this.holdRef === null : this.holdRef === eventRef);
-      if (!alreadyCurrent) {
-        this.mode = mode;
-        this.holdRef = mode === 'runnable' ? null : eventRef;
-        this.currentControlVersion++;
-      }
-      this.controlEvents.set(eventRef, this.controlEvent(eventRef, taskId, task.runId, task.stateVersion, mode, this.currentControlVersion, this.currentEpoch));
-      return true;
-    });
-  }
-
-  private controlEvent(eventRef: string, taskId: string, runId: string, taskStateVersion: number, mode: MemoryTaskControlModeV02, controlVersion: number, epoch: number): MemoryControlEventV02 {
-    const eventKind: MemoryControlEventV02['eventKind'] = mode === 'paused' ? 'pause' : mode === 'rejected' ? 'denial' : mode === 'runnable' ? 'resume' : mode === 'ended' ? 'ended' : 'recovery';
-    const metadata = {
-      schemaVersion: 'uc04-control-event/0.2-draft',
-      taskId,
-      runId,
-      taskStateVersion,
-      eventKind,
-      mode,
-      eventRef,
-      controlVersion,
-      epoch,
-    };
-    return { ...metadata, digest: computeCanonicalSha256(metadata) };
-  }
-
-  async fenceClaimRecipient(claimId: string, recipientIdentity: ExecutorIdentityV02): Promise<MemoryFenceProofV02 | null> {
-    let identity: ExecutorIdentityV02;
-    try {
-      identity = structuredClone(recipientIdentity);
-    } catch {
-      return null;
-    }
-    return this.exclusive(() => this.fenceRecipient(claimId, identity, false));
-  }
-
-  async fenceAttemptRecipient(claimId: string, recipientIdentity: ExecutorIdentityV02): Promise<MemoryFenceProofV02 | null> {
-    let identity: ExecutorIdentityV02;
-    try {
-      identity = structuredClone(recipientIdentity);
-    } catch {
-      return null;
-    }
-    return this.exclusive(() => this.fenceRecipient(claimId, identity, true));
-  }
-
-  async publishRecoveryEvidence(evidence: MemoryRecoveryEvidenceV02): Promise<boolean> {
-    let snapshot: MemoryRecoveryEvidenceV02;
-    try {
-      snapshot = structuredClone(evidence);
-    } catch {
-      return false;
-    }
-    return this.exclusive(() => {
-      const predecessor = this.outcomeReceipts.get(snapshot.predecessorReceiptId);
-      const claim = predecessor && this.claims.get(predecessor.claimId);
-      if (!predecessor || predecessor.outcome !== 'uncertain' || claim?.status !== 'uncertain' || !this.isValidRecoveryEvidence(snapshot)) return false;
-      const frozen = structuredClone(snapshot);
-      const prior = this.recoveryEvidence.get(snapshot.predecessorReceiptId);
-      if (prior) return this.equal(prior, frozen);
-      this.recoveryEvidence.set(snapshot.predecessorReceiptId, frozen);
-      this.currentControlVersion++;
-      return true;
-    });
-  }
-
-  private publicationReceipt(authorityRef: PolicyAuthorityRefV02, status: 'stale' | 'conflict'): MemoryAuthorityPublicationReceiptV02 {
-    const publicationId = `pub-${authorityRef.policyId}-${authorityRef.decisionAuthorityGeneration}`;
-    return {
-      schemaVersion: 'uc05-approval/0.2-draft',
-      publicationId,
-      publicationDigest: computeCanonicalSha256({ publicationId, authorityRef }),
-      authorityRef: structuredClone(authorityRef),
-      generation: authorityRef.decisionAuthorityGeneration,
-      status,
-    };
-  }
-
-  private validAuthority(ref: PolicyAuthorityRefV02): boolean {
-    if (
-      !ref ||
-      Object.getPrototypeOf(ref) !== Object.prototype ||
-      Object.keys(ref).length !== 6 ||
-      Object.keys(ref).some(key => !['policyId', 'policyVersion', 'configId', 'configVersion', 'issuerKeyRef', 'decisionAuthorityGeneration'].includes(key))
-    )
-      return false;
-    return (
-      [ref.policyId, ref.policyVersion, ref.configId, ref.configVersion, ref.issuerKeyRef].every(value => typeof value === 'string' && value.trim().length > 0) &&
-      Number.isSafeInteger(ref.decisionAuthorityGeneration) &&
-      ref.decisionAuthorityGeneration > 0
-    );
-  }
-
-  private equal(left: unknown, right: unknown): boolean {
-    try {
-      return computeCanonicalSha256(left) === computeCanonicalSha256(right);
-    } catch {
-      return false;
-    }
-  }
-
-  private safeRef(ref: SafeReferenceV02): boolean {
-    return Boolean(ref && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(ref.reference) && /^sha256:[0-9a-f]{64}$/u.test(ref.digest));
-  }
-
-  private validExecutorIdentity(value: unknown): value is ExecutorIdentityV02 {
-    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
-    const record = value as Record<string, unknown>;
-    return (
-      Object.keys(record).length === 4 &&
-      Object.keys(record).every(key => ['adapterIdentity', 'processIncarnation', 'fencingGeneration', 'payloadDigest'].includes(key)) &&
-      typeof record['adapterIdentity'] === 'string' &&
-      !!record['adapterIdentity'].trim() &&
-      typeof record['processIncarnation'] === 'string' &&
-      !!record['processIncarnation'].trim() &&
-      Number.isSafeInteger(record['fencingGeneration']) &&
-      Number(record['fencingGeneration']) > 0 &&
-      typeof record['payloadDigest'] === 'string' &&
-      /^sha256:[0-9a-f]{64}$/u.test(record['payloadDigest'])
-    );
-  }
-
-  private isValidRecoveryEvidence(evidence: MemoryRecoveryEvidenceV02): boolean {
-    const predecessor = this.outcomeReceipts.get(evidence.predecessorReceiptId);
-    const claim = predecessor && this.claims.get(predecessor.claimId);
-    if (!claim || !this.safeRef(evidence.effectEvidenceRef) || !evidence.accountingEvidenceRefs.length || !evidence.accountingEvidenceRefs.every(ref => this.safeRef(ref))) return false;
-    if (claim.context.subjectKind === 'provider-request') {
-      return evidence.observedUsage !== undefined && validateProviderUsage(evidence.observedUsage).ok && evidence.observedRevisionDigest === undefined && evidence.invalidatedEvidence === undefined;
-    }
-    if (this.isRepositoryPatch(claim.context)) {
-      if (
-        evidence.observedUsage !== undefined ||
-        typeof evidence.observedRevisionDigest !== 'string' ||
-        !/^sha256:[0-9a-f]{64}$/u.test(evidence.observedRevisionDigest) ||
-        !Array.isArray(evidence.invalidatedEvidence) ||
-        !evidence.invalidatedEvidence.every(ref => this.safeRef(ref)) ||
-        new Set(evidence.invalidatedEvidence.map(ref => ref.reference)).size !== evidence.invalidatedEvidence.length
-      )
-        return false;
-      return (
-        evidence.effectEvidenceRef.digest ===
-        computeCanonicalSha256({
-          schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
-          predecessorReceiptId: evidence.predecessorReceiptId,
-          observedRevisionDigest: evidence.observedRevisionDigest,
-          invalidatedEvidence: evidence.invalidatedEvidence,
-          accountingEvidenceRefs: evidence.accountingEvidenceRefs,
-        })
-      );
-    }
-    return evidence.observedUsage === undefined && evidence.observedRevisionDigest === undefined && evidence.invalidatedEvidence === undefined;
-  }
-
-  private async fenceRecipient(claimId: string, recipient: ExecutorIdentityV02, afterAttempt: boolean): Promise<MemoryFenceProofV02 | null> {
-    if (!this.validExecutorIdentity(recipient)) return null;
-    const claim = this.claims.get(claimId);
-    if (!claim) return null;
-    const old = this.fenceProofs.get(claimId);
-    if (old) {
-      return this.fenceAfterAttempt.get(claimId) === afterAttempt &&
-        this.equal(old.recipientIdentity, recipient) &&
-        old.claimDigest === claim.receipt.claimDigest &&
-        old.taskId === claim.receipt.taskId
-        ? structuredClone(old)
-        : null;
-    }
-    if (!this.holdRef || this.mode === 'runnable') return null;
-    const expectedStatus = afterAttempt ? 'uncertain' : 'claimed';
-    const attempt = claim.attemptId ? this.attempts.get(claim.attemptId) : undefined;
-    if (claim.status !== expectedStatus || (afterAttempt && (!attempt || !this.equal(attempt.receipt.executorIdentity, recipient))) || (!afterAttempt && attempt)) return null;
-    if (this.actorPayloadDigest(claim.context) !== recipient.payloadDigest || this.fencedIncarnationKeys.has(this.incarnationKey(recipient))) return null;
-    const generation = Math.max(recipient.fencingGeneration + 1, (this.fencedActors.get(recipient.adapterIdentity) ?? 0) + 1);
-    const fencedExecutorIdentity = { ...structuredClone(recipient), fencingGeneration: generation };
-    const proofRef = this.makeRef(`fence-${claimId}`, { claimId, recipient, generation, holdRef: this.holdRef });
-    const adapterEvidenceRefs = [this.makeRef(`adapter-fence-${claimId}`, { recipient, generation, holdRef: this.holdRef })];
-    const proof: MemoryFenceProofV02 = {
-      claimId,
-      claimDigest: claim.receipt.claimDigest,
-      taskId: claim.receipt.taskId,
-      recipientIdentity: structuredClone(recipient),
-      fencedExecutorIdentity,
-      fencingGeneration: generation,
-      proofRef,
-      adapterEvidenceRefs,
-      holdRef: this.holdRef,
-      controlVersion: this.currentControlVersion + 1,
-      epoch: this.currentEpoch,
-    };
-    this.fenceProofs.set(claimId, structuredClone(proof));
-    this.fenceAfterAttempt.set(claimId, afterAttempt);
-    this.fencedActors.set(recipient.adapterIdentity, generation);
-    this.fencedIncarnationKeys.add(this.incarnationKey(recipient));
-    this.currentControlVersion++;
-    return structuredClone(proof);
-  }
-
-  private makeRef(reference: string, evidence: unknown): SafeReferenceV02 {
-    return { reference, digest: computeCanonicalSha256(evidence) };
-  }
-
-  private incarnationKey(identity: ExecutorIdentityV02): string {
-    return `${identity.adapterIdentity}\u0000${identity.processIncarnation}`;
-  }
-
-  private actorPayloadDigest(context: AdmissionContextV02): string {
-    return context.subjectKind === 'repository-action' ? context.actionDigest : context.requestContentDigest;
-  }
-
-  private authorityFor(context: AdmissionContextV02): PolicyAuthorityRefV02 {
-    if (context.subjectKind === 'repository-action') return context.policyAuthorityRef;
-    return {
-      policyId: context.providerIdentity.pricingPolicyId,
-      policyVersion: context.providerIdentity.pricingPolicyVersion,
-      configId: context.providerIdentity.configId,
-      configVersion: context.providerIdentity.configVersion,
-      issuerKeyRef: context.providerIdentity.issuerKeyRef,
-      decisionAuthorityGeneration: context.providerIdentity.decisionAuthorityGeneration,
-    };
-  }
-
-  private trustedAdmission(context: AdmissionContextV02): AdmissionTrustedContextV02 {
-    return context.subjectKind === 'repository-action' ? createTestRepositoryAdmissionTrustedContextV02(context) : createTestProviderAdmissionTrustedContextV02(context);
-  }
-
-  private validateAdmission(context: AdmissionContextV02): boolean {
-    try {
-      return validateAdmissionV02(context, this.trustedAdmission(context)).ok;
-    } catch {
-      return false;
-    }
-  }
-
-  private planDigest(task: TaskState): string | undefined {
-    const plan = task.plan;
-    if (!plan) return undefined;
-    return computeCanonicalSha256({
-      taskId: task.taskId,
-      planVersion: plan.planVersion,
-      strategyDigest: plan.strategyDigest,
-      baselineRef: plan.baselineRef,
-      evidenceRefs: plan.evidenceRefs,
-      criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
-      checkSetDigest: plan.checkSetDigest,
-      decisionRef: plan.decisionRef,
-    });
-  }
-
-  private contextMatchesTask(context: AdmissionContextV02, task: TaskState): boolean {
-    if (
-      !this.validateAdmission(context) ||
-      task.taskId !== context.taskId ||
-      task.runId !== context.runId ||
-      task.stateVersion !== context.expectedTaskStateVersion ||
-      task.node !== context.runnableNode
-    )
-      return false;
-    if (
-      context.subjectKind === 'repository-action' &&
-      (task.workspaceId !== context.workspaceId || task.repositoryId !== context.repositoryId || task.repositoryRevisionDigest !== context.canonicalRevision)
-    )
-      return false;
-    if (context.planApplicability === 'pre-plan-diagnostic') {
-      if (task.node !== 'Investigate' || task.plan !== undefined || task.activeDecisionId !== undefined) return false;
-    } else if (!task.plan || task.plan.decisionRef !== context.planDecisionRef || task.activeDecisionId !== context.planDecisionRef || this.planDigest(task) !== context.planBindingDigest)
-      return false;
-    return true;
-  }
-
-  private taskSemantic(task: TaskState): Record<string, unknown> {
-    const clone = structuredClone(task) as unknown as Record<string, unknown>;
-    delete clone['stateVersion'];
-    delete clone['budgetLedgers'];
-    return clone;
-  }
-
-  private taskMatchesAttempt(claim: StoredClaimRecordV02, task: TaskState, isRepairPatch: boolean, expectedRevision?: string): boolean {
-    const expected: TaskState = {
-      ...structuredClone(claim.taskSnapshot),
-      ...(isRepairPatch ? { node: 'Patch' as TaskNode } : {}),
-      ...(expectedRevision !== undefined ? { repositoryRevisionDigest: expectedRevision } : {}),
-    };
-    return this.equal(this.taskSemantic(task), this.taskSemantic(expected));
-  }
-
-  private stagePatchInvalidation(
-    task: TaskState,
-    claimId: string,
-    supersededRevisionDigest: string,
-    newRevisionDigest: string,
-    existingInvalidated: readonly SafeReferenceV02[],
-    repairPatch: boolean,
-  ): { readonly nextTask: TaskState; commit(): void } {
-    const derived: SafeReferenceV02[] = [];
-    const seenRefs = new Set<string>();
-    const rawRemovedIds = new Set<string>();
-    const baselineDeletes: string[] = [];
-    const reviewDeletes: string[] = [];
-    const discoveryDeletes: string[] = [];
-    const keyDeletes: string[] = [];
-
-    const addDerivedRef = (ref: SafeReferenceV02 | null): void => {
-      if (!ref || seenRefs.has(ref.reference)) return;
-      seenRefs.add(ref.reference);
-      derived.push(ref);
-    };
-
-    if (supersededRevisionDigest !== newRevisionDigest) {
-      const baseKey = baselineIdentityKey(task.taskId, task.workspaceId, task.repositoryId);
-      const baseCandidate = this.baselineRecords.get(baseKey);
-      if (baseCandidate && matchesSupersededBaselineRecord(baseCandidate, task, supersededRevisionDigest)) {
-        addDerivedRef(baselineSafeReference(baseCandidate.evidenceId, baseCandidate.contentDigest));
-        rawRemovedIds.add(baseCandidate.evidenceId);
-        baselineDeletes.push(baseKey);
-      }
-
-      const removedObsDigests = new Set<string>();
-      for (const [obsDigest, entry] of [...this.reviewRecords.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-        if (matchesSupersededReviewBinding(entry.observation.binding, task, supersededRevisionDigest)) {
-          removedObsDigests.add(obsDigest);
-          reviewDeletes.push(obsDigest);
-          addDerivedRef(reviewSafeReference(obsDigest));
-        }
-      }
-      for (const [cKey, disc] of [...this.reviewDiscovery.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-        if (matchesSupersededReviewBinding(disc.binding, task, supersededRevisionDigest) || removedObsDigests.has(disc.observationDigest)) {
-          discoveryDeletes.push(cKey);
-          removedObsDigests.add(disc.observationDigest);
-          addDerivedRef(reviewSafeReference(disc.observationDigest));
-        }
-      }
-      if (removedObsDigests.size > 0) {
-        for (const [idemKey, obsDigest] of this.reviewIdempotencyKeys.entries()) {
-          if (removedObsDigests.has(obsDigest)) keyDeletes.push(idemKey);
-        }
-      }
-    }
-
-    derived.sort((a, b) => a.reference.localeCompare(b.reference));
-    const combinedInvalidated = mergeInvalidatedReferences(existingInvalidated, derived);
-    const nextTask = buildInvalidatedTaskState(task, combinedInvalidated, rawRemovedIds, newRevisionDigest, repairPatch, this.underlying.getLedgers());
-    return {
-      nextTask,
-      commit: () => {
-        for (const key of baselineDeletes) this.baselineRecords.delete(key);
-        for (const obsDigest of reviewDeletes) this.reviewRecords.delete(obsDigest);
-        for (const cKey of discoveryDeletes) this.reviewDiscovery.delete(cKey);
-        for (const idemKey of keyDeletes) this.reviewIdempotencyKeys.delete(idemKey);
-        this.settlementInvalidations.set(claimId, {
-          claimId,
-          taskId: task.taskId,
-          supersededRevisionDigest,
-          newRevisionDigest,
-          invalidatedEvidence: structuredClone(derived),
-        });
-      },
-    };
-  }
-
-  private isRepairPatch(context: AdmissionContextV02): boolean {
-    return context.subjectKind === 'repository-action' && context.planApplicability === 'approved-plan' && context.action.kind === 'apply_patch';
-  }
-
-  private isDiagnosticPatch(context: AdmissionContextV02): boolean {
-    return context.subjectKind === 'repository-action' && context.planApplicability === 'pre-plan-diagnostic' && context.action.kind === 'apply_patch';
-  }
-
-  private isRepositoryPatch(context: AdmissionContextV02): boolean {
-    return this.isRepairPatch(context) || this.isDiagnosticPatch(context);
-  }
-
-  private reviewerIterationSpecs(context: AdmissionContextV02): readonly MemoryReservationSpecV02[] | null {
-    if (context.subjectKind !== 'provider-request' || context.role !== 'reviewer') return [];
-    const ledgers = this.underlying.getLedgers();
-    const taskRows = ledgers.filter(ledger => ledger.scope === 'task' && (ledger.kind === 'iteration' || ledger.kind === 'review_iteration'));
-    const runRows = ledgers.filter(ledger => ledger.scope === 'run' && (ledger.kind === 'iteration' || ledger.kind === 'review_iteration'));
-    const maxReviewerIterations = context.finiteBounds.maxReviewerIterations;
-    const taskLedger = taskRows[0];
-    if (taskRows.length !== 1 || runRows.length > 1 || typeof maxReviewerIterations !== 'number' || !Number.isSafeInteger(maxReviewerIterations) || maxReviewerIterations <= 0 || !taskLedger)
-      return null;
-    const rows = [taskLedger, ...runRows];
-    return rows.map((ledger, index) => ({
-      scope: ledger.scope,
-      kind: ledger.kind,
-      amount: 1,
-      reservationId: context.budgetRefs[index + 4] ?? '',
-      keyedId: context.providerRequestId,
-    }));
-  }
-
-  private providerSpecs(context: AdmissionContextV02): readonly MemoryReservationSpecV02[] | null {
-    if (context.subjectKind !== 'provider-request' || new Set(context.budgetRefs).size !== context.budgetRefs.length) return null;
-    const reviewerSpecs = this.reviewerIterationSpecs(context);
-    if (!reviewerSpecs) return null;
-    const expectedRefCount = 4 + reviewerSpecs.length;
-    if (context.budgetRefs.length !== expectedRefCount) return null;
-    const expected = [
-      { scope: 'task', kind: 'tokens', amount: context.finiteBounds.maxBillableTokens },
-      { scope: 'task', kind: 'cost', amount: context.finiteBounds.maxCostUsd },
-      { scope: 'run', kind: 'tokens', amount: context.finiteBounds.maxBillableTokens },
-      { scope: 'run', kind: 'cost', amount: context.finiteBounds.maxCostUsd },
-    ] as const;
-    const resolved = expected.map((item, index) => ({ ...item, reservationId: context.budgetRefs[index] as string, keyedId: context.providerRequestId }));
-    // The protocol order is task tokens, task cost, run tokens, run cost.
-    const ledgers = this.underlying.getLedgers();
-    for (const spec of resolved) {
-      const ledger = ledgers.find(candidate => candidate.scope === spec.scope && candidate.kind === spec.kind);
-      if (!ledger) return null;
-    }
-    if (reviewerSpecs.some((spec, index) => !spec.reservationId || spec.reservationId !== context.budgetRefs[index + 4])) return null;
-    return [...resolved, ...reviewerSpecs];
-  }
-
-  private repositoryResourceSpecs(context: AdmissionContextV02): readonly MemoryReservationSpecV02[] | null {
-    if (context.subjectKind !== 'repository-action' || context.action.kind !== 'run_command' || !context.finiteBounds) return null;
-    const bounds = context.finiteBounds as unknown as Record<string, unknown>;
-    const configuredKinds = ['timeoutMs', 'maxOutputBytes', 'maxCpuSeconds', 'maxMemoryBytes', 'maxProcessCount'] as const;
-    const order = new Map(configuredKinds.map((kind, index) => [kind, index]));
-    const configured = this.underlying
-      .getLedgers()
-      .filter(ledger => (ledger.scope === 'task' || ledger.scope === 'run') && order.has(ledger.kind as (typeof configuredKinds)[number]))
-      .sort((left, right) =>
-        left.scope === right.scope
-          ? (order.get(left.kind as (typeof configuredKinds)[number]) ?? 0) - (order.get(right.kind as (typeof configuredKinds)[number]) ?? 0)
-          : left.scope === 'task'
-            ? -1
-            : 1,
-      );
-    if (context.reservationRefs.length !== configured.length || new Set(context.reservationRefs).size !== context.reservationRefs.length) return null;
-    const specs = configured.map((ledger, index) => {
-      const amount = bounds[ledger.kind];
-      return {
-        scope: ledger.scope as 'task' | 'run',
-        kind: ledger.kind,
-        amount: typeof amount === 'number' ? amount : Number.NaN,
-        reservationId: context.reservationRefs[index] as string,
-        keyedId: context.action.actionId,
-      };
-    });
-    return specs.every(spec => Number.isFinite(spec.amount) && spec.amount > 0) ? specs : null;
-  }
-
-  private stageReservation(
-    ledger: BudgetLedger | undefined,
-    spec: { readonly reservationId: string; readonly keyedId: string; readonly amount: number },
-    operation: 'reserve' | 'consume' | 'settle' | 'release',
-    usage?: ProviderUsage,
-  ): BudgetLedger | null {
-    if (!ledger) return null;
-    const matching = ledger.reservations.filter(item => item.reservationId === spec.reservationId || item.keyedId === spec.keyedId);
-    if (operation === 'reserve') {
-      if (matching.length) return null;
-      const reserved = ledger.reservations.reduce((sum, item) => sum + item.amount, 0);
-      if (ledger.limit - ledger.consumed - reserved < spec.amount) return null;
-      const candidate = { ...ledger, reservations: [...ledger.reservations, { reservationId: spec.reservationId, keyedId: spec.keyedId, amount: spec.amount }], version: ledger.version + 1 };
-      return validateBudgetLedger(candidate).ok ? candidate : null;
-    }
-    if (matching.length !== 1 || matching[0]?.reservationId !== spec.reservationId || matching[0]?.keyedId !== spec.keyedId || matching[0]?.amount !== spec.amount) return null;
-    const increment =
-      operation === 'consume'
-        ? spec.amount
-        : operation === 'settle'
-          ? usage === undefined
-            ? spec.amount
-            : ledger.kind === 'cost'
-              ? usage.costUsd
-              : (usage.billableTokens ?? usage.inputTokens + usage.outputTokens)
-          : 0;
-    if (increment === undefined) return null;
-    // A settle records the provider's observed usage as observed, never above the ledger limit; an
-    // over-cap response therefore exhausts the ledger (refusing further reservations) rather than
-    // refusing the settle and leaving the attempt unaccounted. The journal receipt keeps the full usage.
-    const consumed = operation === 'settle' ? Math.min(ledger.consumed + increment, ledger.limit) : ledger.consumed + increment;
-    if (consumed > ledger.limit) return null;
-    const candidate = {
-      ...ledger,
-      consumed,
-      reservations: ledger.reservations.filter(item => item.reservationId !== spec.reservationId),
-      version: ledger.version + 1,
-    };
-    return validateBudgetLedger(candidate).ok ? candidate : null;
-  }
-
-  private stageClaimReservations(context: AdmissionContextV02, operation: 'reserve' | 'settle' | 'release', usage?: ProviderUsage, releaseUnattempted = false): Map<string, BudgetLedger> | null {
-    const staged = new Map<string, BudgetLedger>();
-    const add = (spec: MemoryReservationSpecV02, stageOperation = operation): boolean => {
-      const { scope, kind, reservationId, keyedId, amount } = spec;
-      const key = `${scope}:${kind}`;
-      const ledger = staged.get(key) ?? this.underlying.getLedgers().find(item => item.scope === scope && item.kind === kind);
-      const next = this.stageReservation(ledger, { reservationId, keyedId, amount }, stageOperation, usage);
-      if (!next) return false;
-      staged.set(key, next);
-      return true;
-    };
-    if (context.subjectKind === 'provider-request') {
-      const specs = this.providerSpecs(context);
-      if (!specs) return null;
-      const iterationSpecs = specs.filter(spec => spec.kind === 'iteration' || spec.kind === 'review_iteration');
-      const budgetSpecs = specs.filter(spec => spec.kind === 'tokens' || spec.kind === 'cost');
-      const operationSpecs = operation === 'reserve' || (operation === 'release' && releaseUnattempted) ? [...budgetSpecs, ...iterationSpecs] : budgetSpecs;
-      if (operation === 'reserve') {
-        const allReservations = this.underlying.getLedgers().flatMap(ledger => ledger.reservations);
-        if (operationSpecs.some(spec => allReservations.some(reservation => reservation.reservationId === spec.reservationId || reservation.keyedId === spec.keyedId))) return null;
-        if (
-          iterationSpecs.some(spec => {
-            const ledger = this.underlying.getLedgers().find(item => item.scope === spec.scope && item.kind === spec.kind);
-            const reserved = ledger?.reservations.reduce((sum, item) => sum + item.amount, 0) ?? 0;
-            return !ledger || ledger.consumed + reserved + spec.amount > (context.finiteBounds.maxReviewerIterations ?? 0);
-          })
-        )
-          return null;
-      } else {
-        const allLedgers = this.underlying.getLedgers();
-        const allMatching = allLedgers.flatMap(ledger =>
-          ledger.reservations
-            .filter(reservation => reservation.keyedId === context.providerRequestId || context.budgetRefs.includes(reservation.reservationId))
-            .map(reservation => ({ scope: ledger.scope, kind: ledger.kind, ...reservation })),
-        );
-        if (
-          allMatching.length !== operationSpecs.length ||
-          operationSpecs.some(
-            spec =>
-              !allMatching.some(
-                reservation =>
-                  reservation.scope === spec.scope &&
-                  reservation.kind === spec.kind &&
-                  reservation.reservationId === spec.reservationId &&
-                  reservation.keyedId === spec.keyedId &&
-                  reservation.amount === spec.amount,
-              ),
-          )
-        )
-          return null;
-      }
-      for (const spec of operationSpecs) if (!add(spec)) return null;
-    } else if (this.isRepairPatch(context)) {
-      if (context.reservationRefs.length !== 1 || !add({ scope: 'task', kind: 'repair', reservationId: context.reservationRefs[0] as string, keyedId: context.action.actionId, amount: 1 }))
-        return null;
-    } else if (context.action.kind === 'run_command') {
-      const specs = this.repositoryResourceSpecs(context);
-      if (!specs) return null;
-      const allLedgers = this.underlying.getLedgers();
-      if (operation === 'reserve') {
-        const allReservations = allLedgers.flatMap(ledger => ledger.reservations);
-        if (specs.some(spec => allReservations.some(reservation => reservation.reservationId === spec.reservationId || reservation.keyedId === spec.keyedId))) return null;
-      } else {
-        const allMatching = allLedgers.flatMap(ledger =>
-          ledger.reservations
-            .filter(reservation => reservation.keyedId === context.action.actionId || context.reservationRefs.includes(reservation.reservationId))
-            .map(reservation => ({ scope: ledger.scope, kind: ledger.kind, ...reservation })),
-        );
-        if (
-          allMatching.length !== specs.length ||
-          specs.some(
-            spec =>
-              !allMatching.some(
-                reservation =>
-                  reservation.scope === spec.scope &&
-                  reservation.kind === spec.kind &&
-                  reservation.reservationId === spec.reservationId &&
-                  reservation.keyedId === spec.keyedId &&
-                  reservation.amount === spec.amount,
-              ),
-          )
-        )
-          return null;
-      }
-      for (const spec of specs) if (!add(spec)) return null;
-    }
-    return staged;
-  }
-
-  private observedCommandAccountingMatches(claim: StoredClaimRecordV02, predecessor: AttemptOutcomeReceiptV02): boolean {
-    if (claim.context.subjectKind !== 'repository-action' || claim.context.action.kind !== 'run_command') return true;
-    if (
-      predecessor.subjectKind !== 'repository-action' ||
-      predecessor.repositoryOperation !== 'run-command' ||
-      predecessor.outcome !== 'observed' ||
-      predecessor.proposedEffects.accounting.disposition !== 'settle' ||
-      !this.equal(predecessor.proposedEffects.accounting.reservationRefs, claim.receipt.reservationRefs) ||
-      !this.equal(claim.receipt.reservationRefs, claim.context.reservationRefs)
-    )
-      return false;
-
-    const specs = this.repositoryResourceSpecs(claim.context);
-    const initialLedgers = claim.taskSnapshot.budgetLedgers ?? [];
-    if (!specs) return false;
-    return specs.every(spec => {
-      const initial = initialLedgers.find(ledger => ledger.scope === spec.scope && ledger.kind === spec.kind);
-      const reserved = initial && this.stageReservation(initial, spec, 'reserve');
-      const expected = reserved && this.stageReservation(reserved, spec, 'settle');
-      const current = this.underlying.getLedgers().find(ledger => ledger.scope === spec.scope && ledger.kind === spec.kind);
-      return Boolean(expected && current && this.equal(current, expected));
-    });
-  }
-
-  private commitLedgers(staged: ReadonlyMap<string, BudgetLedger>): void {
-    for (const ledger of staged.values()) this.underlying.internalSetLedger(ledger);
-  }
-
-  private releaseClaimReservations(claim: StoredClaimRecordV02): Map<string, BudgetLedger> | null {
-    return this.stageClaimReservations(claim.context, 'release', undefined, true);
-  }
-
-  private outcomeContext(claim: StoredClaimRecordV02, attempt: StoredAttemptRecordV02, task: TaskState): AttemptOutcomeValidationContextV02 {
-    return outcomeContext(claim, attempt, task, { controlVersion: this.currentControlVersion, epoch: this.currentEpoch });
-  }
-
-  private reconciliationContext(
-    claim: StoredClaimRecordV02,
-    attempt: StoredAttemptRecordV02,
-    predecessor: AttemptOutcomeReceiptV02,
-    receipt: AttemptReconciliationReceiptV02,
-    task: TaskState,
-    evidenceRefs: readonly SafeReferenceV02[],
-    evidence?: MemoryRecoveryEvidenceV02,
-    fence?: MemoryFenceProofV02,
-  ): AttemptReconciliationValidationContextV02 {
-    return reconciliationContext(claim, attempt, predecessor, receipt, task, { controlVersion: this.currentControlVersion, epoch: this.currentEpoch }, evidenceRefs, evidence, fence);
-  }
-
-  getLedgers(): readonly BudgetLedger[] {
-    return this.underlying.getLedgers();
-  }
-
-  getLedgerIdentities(): readonly string[] {
-    return this.underlying.getLedgerIdentities();
-  }
-
-  getReservationIds(): Readonly<Record<string, string>> {
-    return this.underlying.getReservationIds();
-  }
-
-  getStoredRequests(): readonly ProviderRequest[] {
-    return this.underlying.getStoredRequests();
-  }
-
-  async loadTask(taskId: string): Promise<TaskState | null> {
-    return this.underlying.loadTask(taskId);
-  }
-
-  async readVerificationAuthoritySnapshot(taskId: string): Promise<VerificationAuthoritySnapshotV02 | null> {
-    return this.exclusive(async () => {
-      const task = await this.underlying.loadTask(taskId);
+      const task = await this.loadTask(taskId);
       const authority = this.activeAuthorityRef;
       if (this.neutral || !task || !authority || !this.validAuthority(authority) || !task.repositoryRevisionDigest) return null;
       const snapshot: VerificationAuthoritySnapshotV02 = {
-        taskId: task.taskId,
-        runId: task.runId,
-        stateVersion: task.stateVersion,
-        repositoryRevisionDigest: task.repositoryRevisionDigest,
-        controlVersion: this.currentControlVersion,
-        epoch: this.currentEpoch,
-        decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
-        policyIdentity: this.policyIdentity(authority),
-        controlMode: this.mode,
-        holdRef: this.holdRef,
-        activeClaimId: this.activeClaimId ?? null,
+        taskId: task.taskId, runId: task.runId, stateVersion: task.stateVersion, repositoryRevisionDigest: task.repositoryRevisionDigest,
+        controlVersion: this.currentControlVersion, epoch: this.currentEpoch, decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
+        policyIdentity: this.policyIdentity(authority), controlMode: this.mode, holdRef: this.holdRef, activeClaimId: this.activeClaimId,
       };
       return isVerificationAuthoritySnapshotV02(snapshot) ? structuredClone(snapshot) : null;
     });
   }
-
   async resolvePlanDecisionInContext(decisionId: string, context: VerificationApprovalContextV02): Promise<VerificationApprovalResolutionV02> {
     const issuer = this.verificationApprovalVerifier;
     if (!issuer || typeof issuer.resolvePlanDecisionInContext !== 'function') return { outcome: 'unavailable', reasonCode: 'MISSING_CONTEXTUAL_ISSUER' };
@@ -1844,102 +1084,6 @@ export class MemoryStatePortV02 implements StatePortV02 {
     }
   }
 
-  async readSettledPatchAncestry(request: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
-    let query: SettledPatchAncestryRequestV02;
-    try {
-      query = structuredClone(request);
-    } catch {
-      return null;
-    }
-    if (!query.taskId || !query.runId || !/^sha256:[0-9a-f]{64}$/u.test(query.resultingRepositoryRevisionDigest)) return null;
-    return this.exclusive(async () => {
-      if (this.neutral) return null;
-      const matches: SettledPatchAncestryV02[] = [];
-      for (const claim of this.claims.values()) {
-        if (
-          claim.status !== 'settled' ||
-          !claim.attemptId ||
-          claim.receipt.taskId !== query.taskId ||
-          claim.receipt.runId !== query.runId ||
-          claim.context.subjectKind !== 'repository-action' ||
-          (claim.context.runnableNode !== 'Patch' && claim.context.runnableNode !== 'Repair') ||
-          claim.context.planApplicability !== 'approved-plan' ||
-          claim.context.action.kind !== 'apply_patch' ||
-          claim.trustedAdmissionContext.subjectKind !== 'repository-action' ||
-          !claim.settlementResult
-        )
-          continue;
-        const attempt = this.attempts.get(claim.attemptId);
-        const outcome = attempt?.outcomeReceiptId ? this.outcomeReceipts.get(attempt.outcomeReceiptId) : undefined;
-        if (
-          !attempt ||
-          attempt.status !== 'settled' ||
-          !outcome ||
-          outcome.subjectKind !== 'repository-action' ||
-          outcome.outcome !== 'observed' ||
-          outcome.observedResultRevisionDigest !== query.resultingRepositoryRevisionDigest ||
-          outcome.claimId !== claim.receipt.claimId ||
-          outcome.attemptId !== attempt.receipt.attemptId ||
-          claim.settlementResult.receiptId !== outcome.receiptId
-        )
-          continue;
-        const admission = validateRepositoryAdmissionV02(claim.context, claim.trustedAdmissionContext);
-        const execution: RepositoryExecutionReceiptV02 = {
-          claim: claim.receipt,
-          attempt: attempt.receipt,
-          outcome,
-          settlement: claim.settlementResult,
-        };
-        if (!admission.ok || !validateRepositoryExecutionReceiptV02(execution, claim.context).ok) continue;
-        matches.push({
-          admissionContext: structuredClone(claim.context),
-          trustedAdmissionContext: structuredClone(claim.trustedAdmissionContext),
-          claim: structuredClone(claim.receipt),
-          attempt: structuredClone(attempt.receipt),
-          outcome: structuredClone(outcome),
-          settlement: structuredClone(claim.settlementResult),
-          originalTaskState: structuredClone(claim.taskSnapshot),
-          originalAuthorityRef: structuredClone(claim.authorityRef),
-        });
-      }
-      return matches.length === 1 ? structuredClone(matches[0] ?? null) : null;
-    });
-  }
-
-  async readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
-    if (this.neutral || typeof attemptId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(attemptId) || attemptId.includes('..')) {
-      return null;
-    }
-    const attempt = this.attempts.get(attemptId);
-    const claim = attempt ? this.claims.get(attempt.claimId) : undefined;
-    const outcome = attempt?.outcomeReceiptId ? this.outcomeReceipts.get(attempt.outcomeReceiptId) : undefined;
-    if (
-      !attempt ||
-      !claim ||
-      !outcome ||
-      (attempt.status !== 'observed-unsettled' && attempt.status !== 'uncertain') ||
-      claim.status !== attempt.status ||
-      claim.attemptId !== attemptId ||
-      attempt.outcomeReceiptId !== outcome.receiptId
-    ) {
-      return null;
-    }
-    const validated = validateOpenOutcomeLookupV02(
-      {
-        status: attempt.status,
-        admission: claim.context,
-        claim: claim.receipt,
-        attempt: attempt.receipt,
-        outcome,
-      },
-      {
-        expectedAttemptId: attemptId,
-        currentControlVersion: this.currentControlVersion,
-      },
-    );
-    return validated.ok ? (JSON.parse(JSON.stringify(validated.value)) as OpenOutcomeLookupV02) : null;
-  }
-
   private async recordVerificationApprovalCore(request: RecordVerificationApprovalRequestV02): Promise<RecordVerificationApprovalResultV02> {
     const first = await this.exclusive(async () => this.verificationApprovalRequestState(request));
     if (first.outcome !== 'ready') return first.result;
@@ -1956,10 +1100,15 @@ export class MemoryStatePortV02 implements StatePortV02 {
       if (status === 'pending') return this.approvalResult('pending', request, latest.state);
       if (status === 'rejected') {
         const holdRef = `verification-rejected-${request.requestIdentity.slice('sha256:'.length)}`;
-        this.mode = 'rejected';
-        this.holdRef = holdRef;
-        this.currentControlVersion++;
-        this.controlEvents.set(holdRef, this.controlEvent(holdRef, latest.state.taskId, latest.state.runId, latest.state.stateVersion, 'rejected', this.currentControlVersion, this.currentEpoch));
+        const head = this.controlHead;
+        await this.records.store.writeControl(latest.state.taskId, {
+          ...head, mode: 'rejected', holdRef, controlVersion: head.controlVersion + 1,
+          holdEventDigest: computeCanonicalSha256({
+            schemaVersion: 'uc04-control-event/0.2-draft', eventRef: holdRef,
+            taskId: latest.state.taskId, runId: latest.state.runId, taskStateVersion: latest.state.stateVersion,
+            eventKind: 'denial', mode: 'rejected', controlVersion: head.controlVersion + 1, epoch: head.epoch,
+          }),
+        });
         return this.approvalResult('rejected', request, latest.state);
       }
       if (status !== 'approved') return { outcome: 'stale', requestIdentity: request.requestIdentity, reasonCode: 'INVALID_ISSUER_STATUS' };
@@ -1976,7 +1125,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
       };
       if (!validateTaskState(candidate).ok) return { outcome: 'conflict', requestIdentity: request.requestIdentity, reasonCode: 'INVALID_APPROVED_STATE' };
       this.underlying.internalSetTask(candidate);
-      this.currentControlVersion++;
+      await this.records.store.writeControl(latest.state.taskId, { ...this.controlHead, controlVersion: this.currentControlVersion + 1 });
       return this.approvalResult('approved', request, candidate);
     });
   }
@@ -2033,7 +1182,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
     if (!this.verificationApprovalVerifier) return false;
     const expectedGeneration = context.expectedDecisionAuthorityGeneration;
     if (context.purpose === 'historical-patch') {
-      const matches = [...this.claims.values()].filter(
+      const matches = (await this.recordClaims()).filter(
         claim =>
           claim.receipt.taskId === context.approvalContext.currentTaskId &&
           claim.context.subjectKind === 'repository-action' &&
@@ -2128,600 +1277,4 @@ export class MemoryStatePortV02 implements StatePortV02 {
     };
   }
 
-  async transition(state: TaskState, expectedVersion: number): Promise<TaskState> {
-    const snapshot = structuredClone(state);
-    return this.exclusive(() => this.underlying.transition(snapshot, expectedVersion));
-  }
-
-  async checkpoint(state: TaskState): Promise<void> {
-    const snapshot = structuredClone(state);
-    return this.exclusive(() => this.underlying.checkpoint(snapshot));
-  }
-
-  async recover(taskId: string): Promise<TaskState> {
-    return this.underlying.recover(taskId);
-  }
-
-  async claim(context: AdmissionContextV02): Promise<ClaimReceiptV02> {
-    let snapshot: AdmissionContextV02;
-    try {
-      snapshot = structuredClone(context);
-    } catch {
-      return NEUTRAL_CLAIM_RECEIPT_V02;
-    }
-    return this.exclusive(async () => {
-      context = snapshot;
-      if (this.neutral || this.mode !== 'runnable' || !this.validateAdmission(context)) return NEUTRAL_CLAIM_RECEIPT_V02;
-      if (this.activeClaimId) {
-        const active = this.claims.get(this.activeClaimId);
-        if (active && active.status !== 'settled' && active.status !== 'closed') {
-          return this.equal(context, active.context) && active.status === 'claimed' ? structuredClone(active.receipt) : NEUTRAL_CLAIM_RECEIPT_V02;
-        }
-      }
-      const task = await this.underlying.loadTask(context.taskId);
-      if (!task || !this.contextMatchesTask(context, task) || this.currentControlVersion !== context.expectedControlVersion || this.currentEpoch !== context.expectedEpoch)
-        return NEUTRAL_CLAIM_RECEIPT_V02;
-      const authorityRef = this.authorityFor(context);
-      if (!this.activeAuthorityRef || !this.equal(this.activeAuthorityRef, authorityRef)) return NEUTRAL_CLAIM_RECEIPT_V02;
-
-      const subjectId = context.subjectKind === 'repository-action' ? context.action.actionId : context.providerRequestId;
-      const claimId = `claim-${subjectId}`;
-      const existing = this.claims.get(claimId);
-      if (existing) return existing.status === 'claimed' && this.equal(existing.context, context) ? structuredClone(existing.receipt) : NEUTRAL_CLAIM_RECEIPT_V02;
-      const staged = this.stageClaimReservations(context, 'reserve');
-      if (!staged) return NEUTRAL_CLAIM_RECEIPT_V02;
-      const postClaimControlVersion = this.currentControlVersion + 1;
-      const progression = validateProtocolVersionProgressionV02({
-        kind: 'claim',
-        pre: { taskStateVersion: task.stateVersion, controlVersion: this.currentControlVersion, epoch: this.currentEpoch },
-        post: { taskStateVersion: task.stateVersion, controlVersion: postClaimControlVersion, epoch: this.currentEpoch },
-      });
-      if (!progression.ok) return NEUTRAL_CLAIM_RECEIPT_V02;
-      const reservationRefs = context.subjectKind === 'repository-action' ? [...context.reservationRefs] : [context.requestReservationReceipt, ...context.budgetRefs];
-      const rawReceipt: ClaimReceiptV02 = {
-        claimId,
-        claimDigest: '',
-        taskId: context.taskId,
-        runId: context.runId,
-        subjectKind: context.subjectKind,
-        planApplicability: context.planApplicability,
-        preClaimTaskStateVersion: task.stateVersion,
-        preClaimControlVersion: this.currentControlVersion,
-        postClaimControlVersion,
-        epoch: this.currentEpoch,
-        status: 'claimed',
-        reservationRefs,
-      };
-      const claimReceipt: ClaimReceiptV02 = { ...rawReceipt, claimDigest: computeCanonicalSha256({ ...rawReceipt, claimDigest: undefined }) };
-      this.commitLedgers(staged);
-      this.currentControlVersion = postClaimControlVersion;
-      this.claims.set(claimId, {
-        receipt: structuredClone(claimReceipt),
-        context: structuredClone(context),
-        taskSnapshot: structuredClone(task),
-        authorityRef: structuredClone(authorityRef),
-        trustedAdmissionContext: structuredClone(this.trustedAdmission(context)),
-        status: 'claimed',
-      });
-      this.activeClaimId = claimId;
-      return structuredClone(claimReceipt);
-    });
-  }
-
-  async beginAttempt(claimId: string, executor: ExecutorIdentityV02): Promise<AttemptReceiptV02> {
-    let actor: ExecutorIdentityV02;
-    try {
-      actor = structuredClone(executor);
-    } catch {
-      return NEUTRAL_ATTEMPT_RECEIPT_V02;
-    }
-    if (!this.validExecutorIdentity(actor)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-    return this.exclusive(async () => {
-      executor = actor;
-      if (this.neutral) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-      const claim = this.claims.get(claimId);
-      if (
-        !claim ||
-        claim.status !== 'claimed' ||
-        this.activeClaimId !== claimId ||
-        this.mode !== 'runnable' ||
-        this.currentEpoch !== claim.receipt.epoch ||
-        this.currentControlVersion !== claim.receipt.postClaimControlVersion ||
-        !this.activeAuthorityRef ||
-        !this.equal(this.activeAuthorityRef, claim.authorityRef)
-      )
-        return NEUTRAL_ATTEMPT_RECEIPT_V02;
-      const minGeneration = this.fencedActors.get(executor.adapterIdentity) ?? 0;
-      if (this.fencedIncarnationKeys.has(this.incarnationKey(executor)) || executor.fencingGeneration < Math.max(1, minGeneration) || executor.payloadDigest !== this.actorPayloadDigest(claim.context))
-        return NEUTRAL_ATTEMPT_RECEIPT_V02;
-      const task = await this.underlying.loadTask(claim.receipt.taskId);
-      if (!task || !this.contextMatchesTask(claim.context, task) || !this.equal(this.taskSemantic(task), this.taskSemantic(claim.taskSnapshot))) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-
-      const repairPatch = this.isRepairPatch(claim.context);
-      const nextTaskVersion = task.stateVersion + (repairPatch ? 1 : 0);
-      const nextControlVersion = this.currentControlVersion + 1;
-      const progression = validateProtocolVersionProgressionV02({
-        kind: 'begin-attempt',
-        isRepairPatch: repairPatch,
-        pre: { taskStateVersion: task.stateVersion, controlVersion: this.currentControlVersion, epoch: this.currentEpoch },
-        post: { taskStateVersion: nextTaskVersion, controlVersion: nextControlVersion, epoch: this.currentEpoch },
-      });
-      if (!progression.ok) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-
-      const attemptId = `att-${claimId}`;
-      const receipt: AttemptReceiptV02 = {
-        attemptId,
-        claimId,
-        taskId: claim.receipt.taskId,
-        executorIdentity: structuredClone(executor),
-        preAttemptTaskStateVersion: task.stateVersion,
-        postBeginTaskStateVersion: nextTaskVersion,
-        preAttemptControlVersion: this.currentControlVersion,
-        postBeginControlVersion: nextControlVersion,
-        epoch: this.currentEpoch,
-        status: 'attempting',
-      };
-      if (
-        !validateAttemptReceiptV02(receipt, {
-          expectedTaskId: claim.receipt.taskId,
-          expectedClaimId: claimId,
-          expectedAttemptId: attemptId,
-          expectedEpoch: this.currentEpoch,
-          isRepairPatch: repairPatch,
-        }).ok
-      )
-        return NEUTRAL_ATTEMPT_RECEIPT_V02;
-
-      const staged = new Map<string, BudgetLedger>();
-      if (repairPatch) {
-        if (claim.context.subjectKind !== 'repository-action') return NEUTRAL_ATTEMPT_RECEIPT_V02;
-        const ledger = this.underlying.getLedgers().find(item => item.scope === 'task' && item.kind === 'repair');
-        const next = this.stageReservation(ledger, { reservationId: claim.context.reservationRefs[0] ?? '', keyedId: claim.context.action.actionId, amount: 1 }, 'consume');
-        if (!next) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-        staged.set('task:repair', next);
-      }
-      if (claim.context.subjectKind === 'provider-request' && claim.context.role === 'reviewer') {
-        const iterationSpecs = this.reviewerIterationSpecs(claim.context);
-        if (!iterationSpecs?.length) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-        for (const spec of iterationSpecs) {
-          const key = `${spec.scope}:${spec.kind}`;
-          const ledger = staged.get(key) ?? this.underlying.getLedgers().find(item => item.scope === spec.scope && item.kind === spec.kind);
-          const next = this.stageReservation(ledger, spec, 'consume');
-          if (!next) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-          staged.set(key, next);
-        }
-      }
-      let nextTask: TaskState | undefined;
-      if (repairPatch) {
-        nextTask = { ...task, node: 'Patch', stateVersion: nextTaskVersion, budgetLedgers: [...this.underlying.getLedgers()] };
-        if (!validateTaskState(nextTask).ok) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-      }
-      this.commitLedgers(staged);
-      if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
-      this.currentControlVersion = nextControlVersion;
-      claim.status = 'attempting';
-      claim.attemptId = attemptId;
-      this.attempts.set(attemptId, { receipt: structuredClone(receipt), claimId, status: 'attempting' });
-      return structuredClone(receipt);
-    });
-  }
-
-  async confirmDispatch(request: DispatchConfirmationRequestV02): Promise<DispatchConfirmationResultV02> {
-    const snapshot = parseDispatchConfirmationRequestV02(request);
-    if (!snapshot) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
-    return this.exclusive(async () => {
-      if (this.neutral) return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
-      const claim = this.claims.get(snapshot.claimId);
-      const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
-      const task = claim ? await this.underlying.loadTask(claim.receipt.taskId) : null;
-      const fence = this.fenceProofs.get(snapshot.claimId);
-      if (
-        !claim ||
-        !attempt ||
-        !task ||
-        fence !== undefined ||
-        attempt.claimId !== snapshot.claimId ||
-        claim.attemptId !== snapshot.attemptId ||
-        attempt.receipt.attemptId !== snapshot.attemptId ||
-        attempt.outcomeReceiptId !== undefined ||
-        this.activeClaimId !== snapshot.claimId ||
-        this.currentEpoch !== snapshot.expectedEpoch ||
-        claim.receipt.epoch !== snapshot.expectedEpoch ||
-        attempt.receipt.epoch !== snapshot.expectedEpoch ||
-        !this.activeAuthorityRef ||
-        !this.equal(this.activeAuthorityRef, claim.authorityRef) ||
-        task.stateVersion !== attempt.receipt.postBeginTaskStateVersion ||
-        snapshot.payloadDigest !== attempt.receipt.executorIdentity.payloadDigest ||
-        snapshot.payloadDigest !== this.actorPayloadDigest(claim.context) ||
-        snapshot.expectedControlVersion !== attempt.receipt.postBeginControlVersion
-      ) {
-        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
-      }
-
-      const nextControlVersion = attempt.receipt.postBeginControlVersion + 1;
-      const alreadyCommittedControl = this.currentControlVersion > nextControlVersion || (this.currentControlVersion === nextControlVersion && this.mode === 'runnable' && this.holdRef === null);
-      if (claim.status === 'dispatched' && attempt.status === 'dispatched' && alreadyCommittedControl) {
-        return {
-          outcome: 'already-dispatched',
-          claimId: snapshot.claimId,
-          attemptId: snapshot.attemptId,
-          controlVersion: nextControlVersion,
-        };
-      }
-
-      if (
-        claim.status !== 'attempting' ||
-        attempt.status !== 'attempting' ||
-        this.mode !== 'runnable' ||
-        this.holdRef !== null ||
-        this.currentControlVersion !== attempt.receipt.postBeginControlVersion
-      ) {
-        return NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02;
-      }
-
-      attempt.dispatchConfirmed = true;
-      attempt.status = 'dispatched';
-      claim.dispatchConfirmed = true;
-      claim.status = 'dispatched';
-      this.currentControlVersion = nextControlVersion;
-      return {
-        outcome: 'dispatched',
-        claimId: snapshot.claimId,
-        attemptId: snapshot.attemptId,
-        controlVersion: nextControlVersion,
-      };
-    });
-  }
-
-  async recordOutcome(receipt: AttemptOutcomeReceiptV02): Promise<OutcomeRecordResultV02> {
-    let snapshot: AttemptOutcomeReceiptV02;
-    try {
-      snapshot = structuredClone(receipt);
-    } catch {
-      return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-    }
-    if (!snapshot || typeof snapshot !== 'object') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-    return this.exclusive(async () => {
-      receipt = snapshot;
-      if (this.neutral) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const priorReceipt = this.outcomeReceipts.get(receipt.receiptId);
-      if (priorReceipt) return this.equal(priorReceipt, receipt) ? { outcome: 'already-recorded', receiptId: receipt.receiptId } : NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const attempt = this.attempts.get(receipt.attemptId);
-      const claim = this.claims.get(receipt.claimId);
-      const validPending =
-        (claim?.status === 'attempting' && (attempt?.status === 'attempting' || attempt?.status === 'dispatched')) || (claim?.status === 'dispatched' && attempt?.status === 'dispatched');
-      if (
-        !attempt ||
-        attempt.claimId !== receipt.claimId ||
-        !claim ||
-        claim.attemptId !== attempt.receipt.attemptId ||
-        !validPending ||
-        attempt.outcomeReceiptId !== undefined ||
-        this.currentEpoch !== claim.receipt.epoch
-      )
-        return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const task = await this.underlying.loadTask(claim.receipt.taskId);
-      if (!task || !validateAttemptOutcomeReceiptV02(receipt, this.outcomeContext(claim, attempt, task)).ok || receipt.outcome === 'proven-not-dispatched') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, receipt);
-      if (launchVerdict === 'malformed') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-
-      let stagedLedgers = new Map<string, BudgetLedger>();
-      if (receipt.outcome === 'observed' && receipt.subjectKind === 'provider-request') {
-        if (!receipt.observedUsage || !validateProviderUsage(receipt.observedUsage).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        const budgetRefs = claim.context.subjectKind === 'provider-request' ? claim.context.budgetRefs : [];
-        const specs = this.providerSpecs(claim.context);
-        if (!specs || specs.some(spec => !budgetRefs.includes(spec.reservationId))) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        const settled = this.stageClaimReservations(claim.context, 'settle', receipt.observedUsage);
-        if (!settled) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        stagedLedgers = settled;
-      } else if (receipt.outcome === 'observed' && receipt.subjectKind === 'repository-action' && receipt.repositoryOperation === 'run-command') {
-        const settled = this.stageClaimReservations(claim.context, 'settle');
-        if (!settled) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        stagedLedgers = settled;
-      }
-
-      let nextTask: TaskState | undefined;
-      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
-      let isUnsettled = false;
-      if (receipt.outcome === 'observed' && receipt.subjectKind === 'repository-action') {
-        const transition = receipt.proposedEffects.taskTransition;
-        const repairPatch = this.isRepairPatch(claim.context);
-        const diagnosticPatch = this.isDiagnosticPatch(claim.context);
-        const expectedFromNode = repairPatch ? 'Patch' : claim.context.runnableNode;
-        const expectedToNode = repairPatch ? 'Verify' : undefined;
-        if (repairPatch && (transition.kind !== 'transition' || transition.fromNode !== expectedFromNode || transition.toNode !== expectedToNode)) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        if (diagnosticPatch && transition.kind !== 'none') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        if (!repairPatch && transition.kind === 'transition') return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        const expectedRevision = claim.taskSnapshot.repositoryRevisionDigest;
-        if (task.stateVersion !== attempt.receipt.postBeginTaskStateVersion || !this.taskMatchesAttempt(claim, task, repairPatch, expectedRevision)) {
-          isUnsettled = true;
-        } else if (this.isRepositoryPatch(claim.context)) {
-          if (!receipt.observedResultRevisionDigest) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-          invalidationPlan = this.stagePatchInvalidation(task, receipt.claimId, expectedRevision, receipt.observedResultRevisionDigest, receipt.proposedEffects.invalidatedEvidence, repairPatch);
-          nextTask = invalidationPlan.nextTask;
-          if (!validateTaskState(nextTask).ok) return NEUTRAL_OUTCOME_RECORD_RESULT_V02;
-        }
-      }
-
-      this.commitLedgers(stagedLedgers);
-      if (invalidationPlan) invalidationPlan.commit();
-      if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
-      if (claim.dispatchConfirmed === true || claim.status === 'dispatched' || attempt.dispatchConfirmed === true || attempt.status === 'dispatched') {
-        claim.dispatchConfirmed = true;
-        attempt.dispatchConfirmed = true;
-      }
-      if (launchVerdict === 'present-valid') {
-        claim.possibleLaunch = true;
-        attempt.possibleLaunch = true;
-      }
-      this.outcomeReceipts.set(receipt.receiptId, structuredClone(receipt));
-      attempt.outcomeReceiptId = receipt.receiptId;
-      if (receipt.outcome === 'uncertain') {
-        claim.status = 'uncertain';
-        attempt.status = 'uncertain';
-        this.currentControlVersion++;
-        return { outcome: 'uncertain', receiptId: receipt.receiptId };
-      }
-      if (isUnsettled) {
-        claim.status = 'observed-unsettled';
-        attempt.status = 'observed-unsettled';
-        this.currentControlVersion++;
-        return { outcome: 'recorded-unsettled', receiptId: receipt.receiptId };
-      }
-      claim.status = 'settled';
-      attempt.status = 'settled';
-      this.currentControlVersion++;
-      if (this.activeClaimId === receipt.claimId) this.activeClaimId = undefined;
-      const settlement: OutcomeRecordResultV02 & { readonly outcome: 'settled' } = { outcome: 'settled', receiptId: receipt.receiptId };
-      claim.settlementResult = structuredClone(settlement);
-      return structuredClone(settlement);
-    });
-  }
-
-  async reconcileObservedOutcome(receipt: AttemptReconciliationReceiptV02): Promise<ReconciliationResultV02> {
-    let snapshot: AttemptReconciliationReceiptV02;
-    try {
-      snapshot = structuredClone(receipt);
-    } catch {
-      return NEUTRAL_RECONCILIATION_RESULT_V02;
-    }
-    if (!snapshot || typeof snapshot !== 'object') return NEUTRAL_RECONCILIATION_RESULT_V02;
-    return this.exclusive(async () => {
-      receipt = snapshot;
-      if (this.neutral) return NEUTRAL_RECONCILIATION_RESULT_V02;
-      const replay = this.reconciliationReplay(receipt);
-      if (replay) return replay;
-      const predecessor = this.outcomeReceipts.get(receipt.predecessorReceiptId);
-      const claim = this.claims.get(receipt.claimId);
-      const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
-      if (
-        !predecessor ||
-        predecessor.outcome !== 'observed' ||
-        predecessor.receiptDigest !== receipt.predecessorReceiptDigest ||
-        !claim ||
-        claim.status !== 'observed-unsettled' ||
-        claim.attemptId !== receipt.attemptId ||
-        !attempt ||
-        attempt.outcomeReceiptId !== predecessor.receiptId ||
-        this.currentEpoch !== claim.receipt.epoch
-      )
-        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      const task = await this.underlying.loadTask(claim.receipt.taskId);
-      if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      const evidenceRefs = predecessor.evidenceRefs;
-      const validation = validateAttemptReconciliationReceiptV02(receipt, this.reconciliationContext(claim, attempt, predecessor, receipt, task, evidenceRefs));
-      if (!validation.ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      if (!this.observedCommandAccountingMatches(claim, predecessor)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-
-      const repairPatch = this.isRepairPatch(claim.context);
-      const diagnosticPatch = this.isDiagnosticPatch(claim.context);
-      let nextTask: TaskState | undefined;
-      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
-      if (repairPatch || diagnosticPatch) {
-        if (claim.context.subjectKind !== 'repository-action' || predecessor.subjectKind !== 'repository-action') return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        const transition = predecessor.proposedEffects.taskTransition;
-        const resultRevision = predecessor.observedResultRevisionDigest;
-        const transitionMatches = repairPatch ? transition.kind === 'transition' && transition.fromNode === 'Patch' && transition.toNode === 'Verify' : transition.kind === 'none';
-        if (!resultRevision || !transitionMatches || !this.taskMatchesAttempt(claim, task, repairPatch, resultRevision)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        invalidationPlan = this.stagePatchInvalidation(
-          task,
-          claim.receipt.claimId,
-          claim.taskSnapshot.repositoryRevisionDigest,
-          resultRevision,
-          predecessor.proposedEffects.invalidatedEvidence,
-          repairPatch,
-        );
-        nextTask = invalidationPlan.nextTask;
-        if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
-        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      }
-
-      if (invalidationPlan) invalidationPlan.commit();
-      if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
-      this.currentControlVersion++;
-      claim.status = 'settled';
-      attempt.status = 'settled';
-      if (this.activeClaimId === receipt.claimId) this.activeClaimId = undefined;
-      this.reconciliationReceipts.set(receipt.reconciliationId, structuredClone(receipt));
-      return { outcome: 'settled', receiptId: receipt.reconciliationId };
-    });
-  }
-
-  async reconcileUncertain(receipt: AttemptReconciliationReceiptV02, includePatchRevision?: boolean): Promise<ReconciliationResultV02> {
-    let snapshot: AttemptReconciliationReceiptV02;
-    try {
-      snapshot = structuredClone(receipt);
-    } catch {
-      return NEUTRAL_RECONCILIATION_RESULT_V02;
-    }
-    if (!snapshot || typeof snapshot !== 'object') return NEUTRAL_RECONCILIATION_RESULT_V02;
-    return this.exclusive(async () => {
-      receipt = snapshot;
-      if (this.neutral) return NEUTRAL_RECONCILIATION_RESULT_V02;
-      const replay = this.reconciliationReplay(receipt);
-      if (replay) {
-        if (!includePatchRevision || replay.outcome !== 'settled' || receipt.reconciliationKind !== 'uncertain-attempt' || receipt.disposition !== 'observed-and-accounted') return replay;
-        const evidence = this.recoveryEvidence.get(receipt.predecessorReceiptId);
-        const claim = this.claims.get(receipt.claimId);
-        if (!claim || !evidence || !this.isValidRecoveryEvidence(evidence) || evidence.effectEvidenceRef.digest !== receipt.effectEvidenceRef.digest || !evidence.observedRevisionDigest)
-          return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        return { ...replay, observedRevisionDigest: evidence.observedRevisionDigest };
-      }
-      const predecessor = this.outcomeReceipts.get(receipt.predecessorReceiptId);
-      const claim = this.claims.get(receipt.claimId);
-      const attempt = claim?.attemptId ? this.attempts.get(claim.attemptId) : undefined;
-      if (
-        !predecessor ||
-        predecessor.outcome !== 'uncertain' ||
-        predecessor.receiptDigest !== receipt.predecessorReceiptDigest ||
-        !claim ||
-        claim.status !== 'uncertain' ||
-        claim.attemptId !== receipt.attemptId ||
-        !attempt ||
-        attempt.outcomeReceiptId !== predecessor.receiptId ||
-        this.currentEpoch !== claim.receipt.epoch
-      )
-        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      const task = await this.underlying.loadTask(claim.receipt.taskId);
-      if (!task) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      const data = receipt as unknown as Record<string, unknown>;
-      const disposition = data['disposition'];
-      const launchVerdict = inspectPossibleLaunchEvidence(claim.context, claim.receipt, attempt.receipt, predecessor);
-      if (launchVerdict === 'malformed') throw new CorruptRecordError('Corrupted UC-03 outcome record: malformed possible-launch evidence');
-      const possible = claim.possibleLaunch === true || attempt.possibleLaunch === true;
-      if (possible && launchVerdict !== 'present-valid') throw new CorruptRecordError('Corrupted UC-03 outcome record: missing or mismatched possible-launch evidence');
-      if (
-        disposition === 'proven-not-dispatched' &&
-        (claim.dispatchConfirmed === true || attempt.dispatchConfirmed === true || attempt.status === 'dispatched' || possible || launchVerdict === 'present-valid')
-      ) {
-        return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      }
-      const evidence = disposition === 'observed-and-accounted' ? this.recoveryEvidence.get(predecessor.receiptId) : undefined;
-      const fence = this.fenceProofs.get(claim.receipt.claimId);
-      if (!fence || (disposition === 'observed-and-accounted' && !evidence)) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-      if (fence.holdRef !== this.holdRef || this.mode === 'runnable') return { outcome: 'blocked', receiptId: receipt.reconciliationId };
-      const trustedEvidence = evidence ? [evidence.effectEvidenceRef, ...evidence.accountingEvidenceRefs] : fence.adapterEvidenceRefs;
-      const validation = validateAttemptReconciliationReceiptV02(receipt, this.reconciliationContext(claim, attempt, predecessor, receipt, task, trustedEvidence, evidence, fence));
-      if (!validation.ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-
-      let staged = new Map<string, BudgetLedger>();
-      let nextTask: TaskState | undefined;
-      let invalidationPlan: { readonly nextTask: TaskState; commit(): void } | undefined;
-      if (claim.context.subjectKind === 'provider-request') {
-        if (disposition === 'observed-and-accounted') {
-          if (!evidence?.observedUsage) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-          const next = this.stageClaimReservations(claim.context, 'settle', evidence.observedUsage);
-          if (!next) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-          staged = next;
-        } else if (disposition === 'proven-not-dispatched') {
-          const next = this.stageClaimReservations(claim.context, 'release');
-          if (!next) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-          staged = next;
-        }
-      } else if (disposition === 'observed-and-accounted') {
-        const repairPatch = this.isRepairPatch(claim.context);
-        if (this.isRepositoryPatch(claim.context)) {
-          if (!evidence?.observedRevisionDigest || !evidence.invalidatedEvidence || !this.taskMatchesAttempt(claim, task, repairPatch, claim.taskSnapshot.repositoryRevisionDigest)) {
-            return { outcome: 'blocked', receiptId: receipt.reconciliationId };
-          }
-          invalidationPlan = this.stagePatchInvalidation(
-            task,
-            claim.receipt.claimId,
-            claim.taskSnapshot.repositoryRevisionDigest,
-            evidence.observedRevisionDigest,
-            evidence.invalidatedEvidence,
-            repairPatch,
-          );
-          nextTask = invalidationPlan.nextTask;
-          if (!validateTaskState(nextTask).ok) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        } else if (!this.taskMatchesAttempt(claim, task, false, claim.taskSnapshot.repositoryRevisionDigest)) {
-          return { outcome: 'blocked', receiptId: receipt.reconciliationId };
-        }
-        if (claim.context.action.kind === 'run_command') {
-          const next = this.stageClaimReservations(claim.context, 'settle');
-          if (!next) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-          staged = next;
-        }
-      } else if (disposition === 'proven-not-dispatched' && claim.context.action.kind === 'run_command') {
-        const next = this.stageClaimReservations(claim.context, 'release');
-        if (!next) return { outcome: 'conflict', receiptId: receipt.reconciliationId };
-        staged = next;
-      }
-
-      this.commitLedgers(staged);
-      if (invalidationPlan) invalidationPlan.commit();
-      if (nextTask) this.underlying.internalSetTask({ ...nextTask, budgetLedgers: [...this.underlying.getLedgers()] });
-      if (fence) {
-        this.fencedActors.set(fence.recipientIdentity.adapterIdentity, fence.fencingGeneration);
-        this.fencedIncarnationKeys.add(this.incarnationKey(fence.recipientIdentity));
-      }
-      this.currentControlVersion++;
-      claim.status = 'settled';
-      attempt.status = 'settled';
-      if (this.activeClaimId === receipt.claimId) this.activeClaimId = undefined;
-      this.reconciliationReceipts.set(receipt.reconciliationId, structuredClone(receipt));
-      return { outcome: 'settled', receiptId: receipt.reconciliationId, ...(includePatchRevision && nextTask ? { observedRevisionDigest: nextTask.repositoryRevisionDigest } : {}) };
-    });
-  }
-
-  async closeUnattemptedClaim(receipt: ClaimClosureReceiptV02): Promise<ClaimClosureResultV02> {
-    let snapshot: ClaimClosureReceiptV02;
-    try {
-      snapshot = structuredClone(receipt);
-    } catch {
-      return NEUTRAL_CLAIM_CLOSURE_RESULT_V02;
-    }
-    if (!snapshot || typeof snapshot !== 'object') return NEUTRAL_CLAIM_CLOSURE_RESULT_V02;
-    return this.exclusive(async () => {
-      receipt = snapshot;
-      if (this.neutral) return NEUTRAL_CLAIM_CLOSURE_RESULT_V02;
-      const prior = this.claimClosureReceipts.get(receipt.receiptId);
-      if (prior) return this.equal(prior, receipt) ? { closed: true, receiptId: receipt.receiptId } : { closed: false, receiptId: receipt.receiptId };
-      const claim = this.claims.get(receipt.claimId);
-      const fence = claim && this.fenceProofs.get(receipt.claimId);
-      if (
-        !claim ||
-        claim.status !== 'claimed' ||
-        claim.attemptId ||
-        (this.attempts.size && [...this.attempts.values()].some(attempt => attempt.claimId === receipt.claimId)) ||
-        this.activeClaimId !== receipt.claimId ||
-        !fence ||
-        this.mode === 'runnable' ||
-        !this.holdRef ||
-        fence.holdRef !== this.holdRef ||
-        receipt.reason !== this.holdRef ||
-        !this.equal(receipt.fencedExecutorIdentity, fence.fencedExecutorIdentity) ||
-        !this.equal(receipt.unconsumedReservations, claim.receipt.reservationRefs)
-      ) {
-        return { closed: false, receiptId: receipt.receiptId };
-      }
-      const validationContext: ClaimClosureValidationContextV02 = {
-        expectedTaskId: claim.receipt.taskId,
-        expectedClaimId: claim.receipt.claimId,
-        claim: { ...claim.receipt, hasCommittedAttempt: false },
-        hasCommittedAttempt: false,
-        expectedAdapterIdentity: fence.fencedExecutorIdentity.adapterIdentity,
-        expectedMinFencingGeneration: fence.fencingGeneration,
-        expectedFencedExecutorIdentity: fence.fencedExecutorIdentity,
-      };
-      if (!validateClaimClosureReceiptV02(receipt, validationContext).ok) return { closed: false, receiptId: receipt.receiptId };
-      const task = await this.underlying.loadTask(claim.receipt.taskId);
-      if (!task || !this.contextMatchesTask(claim.context, task)) return { closed: false, receiptId: receipt.receiptId };
-      const staged = this.releaseClaimReservations(claim);
-      if (!staged) return { closed: false, receiptId: receipt.receiptId };
-      this.commitLedgers(staged);
-      claim.status = 'closed';
-      if (this.activeClaimId === receipt.claimId) this.activeClaimId = undefined;
-      this.currentControlVersion++;
-      this.claimClosureReceipts.set(receipt.receiptId, structuredClone(receipt));
-      return { closed: true, receiptId: receipt.receiptId };
-    });
-  }
-
-  private reconciliationReplay(receipt: AttemptReconciliationReceiptV02): ReconciliationResultV02 | null {
-    const prior = this.reconciliationReceipts.get(receipt.reconciliationId);
-    if (!prior) return null;
-    return this.equal(prior, receipt) ? { outcome: 'settled', receiptId: receipt.reconciliationId } : { outcome: 'conflict', receiptId: receipt.reconciliationId };
-  }
 }
