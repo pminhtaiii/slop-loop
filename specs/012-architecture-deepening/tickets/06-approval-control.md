@@ -4,7 +4,7 @@
 
 **Blocked by:** 05
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Source: specs/012-architecture-deepening/spec.md, story 6 and Testing Decisions. Planning only; specs/012-architecture-deepening/contracts/decisions.md governs release.
 
