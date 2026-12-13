@@ -49,7 +49,7 @@ export function validateControlRecord(value: unknown): ControlRecordV02 {
 }
 
 /** Logical record identities; only the file adapter chooses a path or filename. */
-export type StateRecordKey = { readonly kind: 'task' | 'control' | 'checkpoint' } | { readonly kind: 'claim' | 'attempt' | 'outcome' | 'reconciliation' | 'fence' | 'recovery'; readonly id: string };
+export type StateRecordKey = { readonly kind: 'task' | 'control' | 'checkpoint' | 'docker-lifecycle' } | { readonly kind: 'claim' | 'attempt' | 'outcome' | 'reconciliation' | 'fence' | 'recovery'; readonly id: string };
 
 /** Atomic single-record replacement and task serialization, independent of storage format. */
 export interface StateRecordStorage {

@@ -29,6 +29,7 @@ export class FileStateRecordStorage implements StateRecordStorage {
       case 'task':
       case 'control':
       case 'checkpoint':
+      case 'docker-lifecycle':
         return this.statePath(taskId, `${record.kind}.json`);
       case 'reconciliation':
         return this.statePath(taskId, `recon-${record.id}.json`);
