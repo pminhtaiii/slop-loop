@@ -6,14 +6,14 @@
 import { createHash } from 'node:crypto';
 import { mkdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { createQuestionStore } from '../persistence/adapters/question-store.ts';
 import { QUESTION_DEFAULT_PROFILE_ID, QUESTION_PRODUCT_PROFILES } from '../questions/config.ts';
-import { createControlledQuestionEmbedding, type QuestionEmbeddingPort } from '../questions/embedding.ts';
-import { createControlledQuestionReranker, type QuestionRerankerPort } from '../questions/reranker.ts';
-import { createQuestionHost } from './question-host.ts';
+import { createControlledQuestionEmbedding, type LocalQuestionEmbeddingVariant, type QuestionEmbeddingPort } from '../questions/embedding.ts';
+import { createControlledQuestionReranker, type LocalQuestionRerankerOnnxPath, type LocalQuestionRerankerVariant, type QuestionRerankerPort } from '../questions/reranker.ts';
+import { createQuestionHost, type QuestionHostOptions } from './question-host.ts';
 import { createQuestionHttpServer } from './question-http.ts';
 import { createGeminiQuestionProvider } from './question-provider-gemini.ts';
 import { createQuestionRateLimiter } from './question-rate-limiter.ts';
@@ -24,8 +24,92 @@ import { createQuestionWorkspaceSnapshotOwner } from './question-workspace-snaps
 import { createWorkspaceRegistration } from '../cli/question-cli-shared.ts';
 import { resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
 
+export type LiveUc02Artifacts = NonNullable<QuestionHostOptions['artifacts']>;
+
+export interface LiveUc02ArtifactOverrides {
+  readonly embedDir?: string | undefined;
+  readonly embedDigest?: string | undefined;
+  readonly embedVariant?: string | undefined;
+  readonly rerankDir?: string | undefined;
+  readonly rerankDigest?: string | undefined;
+  readonly rerankVariant?: string | undefined;
+  readonly rerankOnnxPath?: string | undefined;
+}
+
+export type LiveUc02ArtifactResolution = { readonly mode: 'host'; readonly artifacts: LiveUc02Artifacts } | { readonly mode: 'fallback' } | { readonly mode: 'invalid'; readonly reasonCode: string };
+
+export function resolveLiveUc02Artifacts(options: {
+  readonly repoRoot: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly overrides?: LiveUc02ArtifactOverrides;
+}): LiveUc02ArtifactResolution {
+  const env = options.env ?? process.env;
+  const ov = options.overrides ?? {};
+  const embedDir = (ov.embedDir ?? env['UC02_EMBED_DIR'] ?? '').trim();
+  const embedDigest = (ov.embedDigest ?? env['UC02_EMBED_DIGEST'] ?? '').trim();
+  const rawEmbedVariant = (ov.embedVariant ?? env['UC02_EMBED_VARIANT'] ?? '').trim();
+  const rerankDir = (ov.rerankDir ?? env['UC02_RERANK_DIR'] ?? '').trim();
+  const rerankDigest = (ov.rerankDigest ?? env['UC02_RERANK_DIGEST'] ?? '').trim();
+  const rawRerankVariant = (ov.rerankVariant ?? env['UC02_RERANK_VARIANT'] ?? '').trim();
+  const rawOnnxPath = (ov.rerankOnnxPath ?? env['UC02_RERANK_ONNX_PATH'] ?? '').trim();
+
+  const anySet = Boolean(embedDir || embedDigest || rawEmbedVariant || rerankDir || rerankDigest || rawRerankVariant || rawOnnxPath);
+  if (!anySet) return { mode: 'fallback' };
+  if (!embedDir || !embedDigest || !rerankDir || !rerankDigest) {
+    return { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' };
+  }
+  if (!/^[0-9a-f]{64}$/u.test(embedDigest)) {
+    return { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_DIGEST' };
+  }
+  if (!/^[0-9a-f]{64}$/u.test(rerankDigest)) {
+    return { mode: 'invalid', reasonCode: 'UC02_INVALID_RERANK_DIGEST' };
+  }
+
+  let embedVariant: LocalQuestionEmbeddingVariant | undefined;
+  if (rawEmbedVariant) {
+    if (rawEmbedVariant !== 'multilingual-e5-small' && rawEmbedVariant !== 'multilingual-e5-base') {
+      return { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_VARIANT' };
+    }
+    embedVariant = rawEmbedVariant;
+  }
+
+  let rerankVariant: LocalQuestionRerankerVariant | undefined;
+  if (rawRerankVariant) {
+    if (rawRerankVariant !== 'jina-reranker-v2-base-multilingual' && rawRerankVariant !== 'bge-reranker-v2-m3') {
+      return { mode: 'invalid', reasonCode: 'UC02_INVALID_RERANK_VARIANT' };
+    }
+    rerankVariant = rawRerankVariant;
+  }
+
+  let rerankOnnxPath: LocalQuestionRerankerOnnxPath | undefined;
+  if (rawOnnxPath) {
+    if (rawOnnxPath !== 'onnx/model_quantized.onnx' && rawOnnxPath !== 'onnx/model_int8.onnx') {
+      return { mode: 'invalid', reasonCode: 'UC02_INVALID_RERANK_ONNX_PATH' };
+    }
+    rerankOnnxPath = rawOnnxPath;
+  }
+
+  return {
+    mode: 'host',
+    artifacts: {
+      embedding: {
+        directory: resolve(options.repoRoot, embedDir),
+        digest: embedDigest,
+        ...(embedVariant ? { variant: embedVariant } : {}),
+      },
+      reranker: {
+        directory: resolve(options.repoRoot, rerankDir),
+        digest: rerankDigest,
+        ...(rerankVariant ? { variant: rerankVariant } : {}),
+        ...(rerankOnnxPath ? { onnxRelativePath: rerankOnnxPath } : {}),
+      },
+    },
+  };
+}
+
 export interface LiveUc02Upstream {
   readonly url: string;
+  readonly retrievalMode: 'host-onnx' | 'fallback-lexical';
   readonly close: () => Promise<void>;
 }
 
@@ -82,10 +166,20 @@ export async function createLiveUc02Upstream(options: {
   readonly storeRoot: string;
   readonly operatorToken: string;
   readonly allowedOrigins?: readonly string[];
+  readonly artifactOverrides?: LiveUc02ArtifactOverrides;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof globalThis.fetch;
 }): Promise<LiveUc02Upstream> {
   const env = options.env ?? process.env;
+  const artifactResolution = resolveLiveUc02Artifacts({
+    repoRoot: options.repoRoot,
+    env,
+    ...(options.artifactOverrides ? { overrides: options.artifactOverrides } : {}),
+  });
+  if (artifactResolution.mode === 'invalid') {
+    throw new Error(`${artifactResolution.reasonCode}: provide all four of UC02_EMBED_DIR, UC02_EMBED_DIGEST, UC02_RERANK_DIR, UC02_RERANK_DIGEST (or matching CLI flags).`);
+  }
+  const hostTier = artifactResolution.mode === 'host' ? ('host' as const) : ('controlled' as const);
   const repositoryId = 'workspace';
   const repoDigest = createHash('sha256').update(options.repoRoot).digest('hex').slice(0, 16);
   const stateDir = join(tmpdir(), 'slop-loop-uc02-live', repoDigest);
@@ -114,7 +208,7 @@ export async function createLiveUc02Upstream(options: {
 
           const rateLimiter = createQuestionRateLimiter({ rpdStorePath: join(realStateDir, 'rpd-state.json') });
           const provider = createGeminiQuestionProvider({
-            mode: 'controlled',
+            mode: hostTier,
             apiKey: gemini.apiKey,
             modelId: gemini.modelId,
             endpointBase: gemini.endpointBase,
@@ -157,9 +251,8 @@ export async function createLiveUc02Upstream(options: {
             targetRoots: [workspace],
             refreshProfile: profile,
             provider: provider.value,
-            tier: 'controlled',
-            embedding: createLightweightEmbeddingPort(),
-            reranker: createLightweightRerankerPort(),
+            tier: hostTier,
+            ...(artifactResolution.mode === 'host' ? { artifacts: artifactResolution.artifacts } : { embedding: createLightweightEmbeddingPort(), reranker: createLightweightRerankerPort() }),
           });
 
           const store = await createQuestionStore({
@@ -280,6 +373,7 @@ export async function createLiveUc02Upstream(options: {
 
   return {
     url: httpServer.origin,
+    retrievalMode: hostTier === 'host' ? 'host-onnx' : 'fallback-lexical',
     close: async () => {
       await httpServer.close().catch(() => undefined);
       await lazyService.close().catch(() => undefined);
