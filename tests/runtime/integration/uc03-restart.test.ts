@@ -24,6 +24,7 @@ import {
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import { BINDING, FIXTURE_IMAGE, openStore, seedFixture, removeFixture, durableHashes } from '../support/uc03/workspace-operation-authority-child.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 const ENDPOINT = 'unix:///run/uc03-controlled-runtime.sock';
 const DAEMON = 'controlled-runtime-daemon-01';
 const binding = { ...BINDING, daemon: { endpoint: ENDPOINT, identity: DAEMON } };
@@ -175,8 +176,10 @@ if (process.argv[2] === '--terminal-first-child') {
         try {
           // Byte-preservation sentinels; these do not establish canonical eligibility or budget acceptance.
           const p = ports(root);
-          writeFileSync(p.storage.statePath(binding.taskId, 'task.json'), JSON.stringify({ budgetLedgers: [{ consumed: 1, reserved: 2 }] }));
-          writeFileSync(p.storage.statePath(binding.taskId, 'control.json'), JSON.stringify({ version: 9, epoch: 4, mode: 'paused' }));
+          await seedStatePortV02(p.store, binding.taskId, [
+            { record: { kind: 'task' }, text: JSON.stringify({ budgetLedgers: [{ consumed: 1, reserved: 2 }] }) },
+            { record: { kind: 'control' }, text: JSON.stringify({ version: 9, epoch: 4, mode: 'paused' }) },
+          ]);
           writeFileSync(join(root, 'approval-preservation.json'), JSON.stringify({ decision: 'rejected', id: 'original' }));
           const first = child(['cut', root, point, String(held)]);
           children.push(first);

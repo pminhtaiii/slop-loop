@@ -182,6 +182,7 @@ test('closure retains terminal evidence, prunes once and refuses intervening dri
   await journal.mutate(value => {
     Object.assign(value, settled());
     value.containers['closed-helper'] = { kind: 'helper', operationId: 'op-helper', intent: digest, id: 'c'.repeat(64), state: 'removed', exitCode: 0 };
+    value.volumes['view-workspace-journal-other'] = { role: 'view', operationId: 'op-other', state: 'removed' };
   }, { initializeMissing: true });
   const closure = journal.createClosure('op-helper');
   await assert.rejects(closure.prune(), /UNPREPARED/u);
@@ -190,6 +191,7 @@ test('closure retains terminal evidence, prunes once and refuses intervening dri
   assert.ok((await observed(journal)).containers['closed-helper']);
   await closure.prune();
   assert.equal((await observed(journal)).containers['closed-helper'], undefined);
+  assert.deepEqual((await observed(journal)).volumes['view-workspace-journal-other'], { role: 'view', operationId: 'op-other', state: 'removed' });
   assert.equal(await closure.close(), original);
   await closure.prune();
   const prepared = await journal.prepareClosure('op-original');

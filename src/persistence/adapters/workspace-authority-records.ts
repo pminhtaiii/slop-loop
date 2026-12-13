@@ -192,17 +192,19 @@ export function successor(content: unknown, initial: WorkspaceOwner): { readonly
   if (Object.keys(content).length !== 2 || content.initialDigest !== initialDigest || !Array.isArray(content.chain) || content.chain.length === 0) return null;
   let current = initial.executor;
   let predecessorDigest = initialDigest;
+  const incarnations = new Set([current.incarnation]);
   for (const entry of content.chain as unknown[]) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).length !== 2 || !('predecessorDigest' in entry) || !('executor' in entry)) return null;
     if (
       !executorOwner(entry.executor) ||
       entry.predecessorDigest !== predecessorDigest ||
       entry.executor.adapter !== current.adapter ||
-      entry.executor.incarnation === current.incarnation ||
+      incarnations.has(entry.executor.incarnation) ||
       entry.executor.generation !== current.generation + 1
     )
       return null;
     current = entry.executor;
+    incarnations.add(current.incarnation);
     predecessorDigest = computeCanonicalSha256({ initialDigest, ...entry });
   }
   // Every link's predecessor and actor were checked against the immutable initial owner.

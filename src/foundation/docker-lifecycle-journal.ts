@@ -12,7 +12,7 @@ import type { LifecycleJournal } from './docker-workspace-types.ts';
 export type LifecycleJournalRead = Readonly<{ status: 'missing' | 'invalid' }> | Readonly<{ status: 'observed'; journal: LifecycleJournal }>;
 export type LifecycleJournalClosure = NonNullable<ReturnType<typeof prepareLifecycleClosure>>;
 export type LifecycleJournalChange = Readonly<{
-  /** Provisioning alone opts into an empty missing journal; invalid records never initialize. */
+  /** Ordinary lifecycle operations opt into an empty missing journal; invalid records never initialize. */
   initializeMissing?: boolean;
   /** Recovery observation compares its earlier snapshot before changing any record. */
   expectedDigest?: string;
@@ -139,11 +139,12 @@ export class DockerLifecycleJournal {
     }
   }
 
-  async prepareClosure(operationId: string, options: LifecycleJournalInitialization = {}): Promise<LifecycleJournalClosure | null> {
-    const { initializeMissing } = options;
+  async prepareClosure(operationId: string, options: LifecycleJournalChange = {}): Promise<LifecycleJournalClosure | null> {
+    const { initializeMissing, expectedDigest } = options;
     const read = await this.read();
     if (read.status === 'invalid' || (read.status === 'missing' && !initializeMissing)) return null;
     const current = read.status === 'observed' ? read.journal : { volumes: {}, containers: {}, anchor: null };
+    if (expectedDigest !== undefined && computeCanonicalSha256(current) !== expectedDigest) return null;
     return prepareLifecycleClosure(current, this.bindingDigest, operationId);
   }
 

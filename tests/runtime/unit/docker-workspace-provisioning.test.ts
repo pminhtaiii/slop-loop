@@ -48,7 +48,8 @@ function fixture() {
       Set-Acl -LiteralPath $path -AclObject $acl;
     `,
       ],
-      { input: root, windowsHide: true, timeout: 5000 },
+      // PowerShell startup under parallel worker load can exceed five seconds before ACL setup starts.
+      { input: root, windowsHide: true, timeout: 60_000 },
     );
     assert.equal(preparation.status, 0, 'disposable trusted parent preparation');
   }
