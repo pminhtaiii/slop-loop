@@ -6,18 +6,9 @@ import { validateRepositoryExecutionReceiptV02 } from '../contracts/foundation/u
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { RealTierBoundOwners } from './real-tier-owners.ts';
 import type { HostActionContext } from './host-action-context.ts';
-import { currentAuthority } from './real-tier-admissions.ts';
+import { buildRoleAdmission } from './real-tier-role-admission.ts';
 import { repositoryActionDecision } from './real-tier-patch-gate.ts';
-import {
-  admitCommandView,
-  approvedPlanApprovalContext,
-  approvedPlanBindingDigest,
-  approvedPlanFacts,
-  buildCommandAdmissionContext,
-  evaluationReceiptBody,
-  executorIdentityOf,
-  type AdmittedCommandView,
-} from './real-tier-verify-admission.ts';
+import { admitCommandView, approvedPlanFacts, buildCommandAdmissionContext, evaluationReceiptBody, executorIdentityOf, type AdmittedCommandView } from './real-tier-verify-admission.ts';
 import { finiteConsequentialAction, type ConsequentialIntent, type ConsequentialHostPolicy } from '../foundation/consequential-command-scripts.ts';
 import { issueConsequentialCapability, bindConsequentialAdmission, type ConsequentialCapability, type ConsequentialStage } from '../foundation/consequential-command.ts';
 import {
@@ -91,12 +82,9 @@ export function createConsequentialCommands(
     const operationId = `op-${randomUUID()}`;
     const finite = finiteConsequentialAction(intent, policy, operationId);
     if (!finite) return refused('finite-intent-required');
-    const plan = state.plan;
-    const decisionRef = plan?.decisionRef;
-    const planDigest = decisionRef && approvedPlanBindingDigest(task, state, decisionRef);
-    const owner = await currentAuthority(owners.statePort, state);
-    if (!plan || !decisionRef || !planDigest || !owner || !(await owners.statePort.planDecisionIsApproved(decisionRef, approvedPlanApprovalContext(task, state, owner, plan, decisionRef))))
-      return refused('approved-current-plan-required');
+    const admission = await buildRoleAdmission(task, owners.statePort, { role: 'consequential', state });
+    if (!admission.ok) return refused('approved-current-plan-required');
+    const { planBindingDigest: planDigest } = admission;
     if (owners.statePort.readControlHead(task.taskId)?.mode !== 'runnable') return refused('task-held');
     if (
       intent.kind === 'git-commit' &&
@@ -121,7 +109,7 @@ export function createConsequentialCommands(
         await lease.release();
       }
     });
-    if (!(await fresh(state))) return refused('task-drift');
+    if (!(await fresh(state)) || !(await admission.isCurrent())) return refused('task-drift');
     if (intent.kind === 'git-commit' && measured.value.paths.length > 32) return refused('presentation-target-limit');
     const operation: ConsequentialOperation = {
       schemaVersion: 1,
@@ -169,17 +157,9 @@ export function createConsequentialCommands(
     if (listed.control.mode !== 'runnable') return refused('task-held');
     const { operation, capability } = entry;
     if (state.repositoryRevisionDigest !== operation.sourceRevision) return refused('source-drift');
-    const owner = await currentAuthority(owners.statePort, state);
-    const plan = state.plan;
-    const decisionRef = plan?.decisionRef;
-    if (
-      !owner ||
-      !plan ||
-      !decisionRef ||
-      approvedPlanBindingDigest(task, state, decisionRef) !== operation.policyPlanDigest ||
-      !(await owners.statePort.planDecisionIsApproved(decisionRef, approvedPlanApprovalContext(task, state, owner, plan, decisionRef)))
-    )
-      return refused('current-plan-required');
+    const admission = await buildRoleAdmission(task, owners.statePort, { role: 'consequential', state });
+    if (!admission.ok || admission.planBindingDigest !== operation.policyPlanDigest) return refused('current-plan-required');
+    const { owner, plan, decisionRef } = admission;
     const source = owners.contextSource as Partial<HostActionContext>;
     if (!source.register) return refused('trusted-presentation-required');
     const facts = approvedPlanFacts(task, state, plan, decisionRef, owner, operation.policyPlanDigest, operation.action);
@@ -227,6 +207,7 @@ export function createConsequentialCommands(
     const active = await assembly.workspaceManager.within(state.workspaceId, 'admission-metadata', undefined, async () => assembly.workspaceManager.getActiveCommandView(state.workspaceId));
     const view = entry.view;
     if (
+      !(await admission.isCurrent()) ||
       !active ||
       active.viewDigest !== view.view.viewDigest ||
       active.canonicalRevisionDigest !== operation.sourceRevision ||

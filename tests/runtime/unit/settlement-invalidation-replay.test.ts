@@ -15,6 +15,7 @@ import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewS
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { ControlRecordV02, RecoveryEvidenceV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {
   createTestAdmissionTaskStateV02,
@@ -300,14 +301,14 @@ test('S-001 INV-INTENT: invalidation- record write failure after deletion recove
     const seededBeforeOutcome = await env.port.loadTask(env.ctx.taskId);
     assert.ok(seededBeforeOutcome);
     // Force observed-unsettled via same-version semantic drift before recordOutcome.
-    await env.faultStore.writeTask(env.ctx.taskId, { ...seededBeforeOutcome, node: 'Repair' });
+    await seedStatePortV02(env.store, env.ctx.taskId, [{ record: { kind: 'task' }, value: { ...seededBeforeOutcome, node: 'Repair' } }]);
     const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, env.ctx);
     assert.equal((await env.port.recordOutcome(outcome)).outcome, 'recorded-unsettled');
 
     assert.ok(outcome.observedResultRevisionDigest);
     // Align task back to attempt's postBeginTaskStateVersion and observed result revision so reconcileObservedOutcome can settle cleanly.
     const alignedTask: TaskState = { ...seededBeforeOutcome, repositoryRevisionDigest: outcome.observedResultRevisionDigest };
-    await env.faultStore.writeTask(env.ctx.taskId, alignedTask);
+    await seedStatePortV02(env.store, env.ctx.taskId, [{ record: { kind: 'task' }, value: alignedTask }]);
     const ctrl = env.port.readControlHead(env.ctx.taskId);
     assert.ok(ctrl);
     const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, env.ctx, {

@@ -12,13 +12,12 @@ import { computeActionDigest, computeCanonicalSha256 } from '../contracts/founda
 import type { BugTask } from '../contracts/foundation/uc03.ts';
 import type { UC03PatchAdmissionRequest, UC03PatchPending, UC03RepositoryAdmission } from '../uc03/graph-types.ts';
 import type { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
-import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
+import { buildRoleAdmission } from './real-tier-role-admission.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
 import { realTierApprovalProfile, type RealTierBoundOwners } from './real-tier-owners.ts';
 import { inspectAdmittedStructuralPatch, PatchInspectionRefusal } from './real-tier-patch-receiver.ts';
 import { admitPatchDecision, repositoryActionDecision } from './real-tier-patch-gate.ts';
-import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
 export type PatchAdmissionRequest = UC03PatchAdmissionRequest;
 
@@ -56,42 +55,9 @@ export async function patchAdmission(
   };
   const { state, patchContent, targetPaths } = request;
   if (computeCanonicalSha256(request.task) !== computeCanonicalSha256(task) || state.taskId !== task.taskId || (state.node !== 'Patch' && state.node !== 'Repair')) return refuse('task-state-invalid');
-  const plan = state.plan;
-  const decisionRef = plan?.decisionRef;
-  const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
-  if (!plan || !decisionRef || !planBindingDigest) return refuse('plan-not-approved');
-  // The plan decision must still be the owner's recorded human approval, not merely a plan field: a
-  // superseded authority generation leaves the recorded approval stale, and this refuses it.
-  const owner = await currentAuthority(port, state);
-  if (!owner) return refuse('owner-unavailable');
-  const recordedContext = {
-    purpose: 'historical-patch' as const,
-    expectedIssuerKeyRef: owner.policyIdentity.issuerKeyRef,
-    expectedDecisionAuthorityGeneration: owner.decisionAuthorityGeneration,
-    approvalContext: {
-      currentTaskId: state.taskId,
-      currentWorkspaceId: state.workspaceId,
-      currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
-      currentPolicyId: owner.policyIdentity.policyId,
-      currentPolicyVersion: owner.policyIdentity.policyVersion,
-      currentNormalizedActionDigest: computeCanonicalSha256({
-        actionId: decisionRef,
-        kind: 'approve_fix_plan',
-        planVersion: plan.planVersion,
-        strategyDigest: plan.strategyDigest,
-        diagnosisEvidenceRefs: plan.evidenceRefs,
-        checkSetDigest: plan.checkSetDigest,
-      }),
-      currentPlanVersion: plan.planVersion,
-      currentStrategyDigest: plan.strategyDigest,
-      currentBaselineRef: plan.baselineRef,
-      currentEvidenceRefs: [...plan.evidenceRefs],
-      currentCriteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
-      currentCheckSetDigest: plan.checkSetDigest,
-    },
-  };
-  const recorded = await port.planDecisionIsApproved(decisionRef, recordedContext);
-  if (!recorded) return refuse('plan-not-approved');
+  const admission = await buildRoleAdmission(task, port, { role: 'patch', state, requestedTask: request.task });
+  if (!admission.ok) return refuse(admission.reason);
+  const { plan, decisionRef, planBindingDigest, owner } = admission;
   // A patch may write only the paths its approved plan scoped, and only a fresh, ordered path set.
   const scoped = new Set(plan.scopedChanges);
   const targets = [...targetPaths];
@@ -123,73 +89,14 @@ export async function patchAdmission(
     return refuse(code !== undefined && knownCodes.includes(code) ? code : 'patch-inspection-failed');
   }
   if ((await filesystem.getCurrentRevisionDigest(task.limits.maxOutputBytes)) !== state.repositoryRevisionDigest) return refuse('revision-drift');
-  const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
-  const binding = {
-    decisionId: decisionRef,
-    actionKind: 'fix_plan' as const,
-    normalizedActionDigest: computeCanonicalSha256({
-      actionId: decisionRef,
-      kind: 'approve_fix_plan',
-      planVersion: plan.planVersion,
-      strategyDigest: plan.strategyDigest,
-      diagnosisEvidenceRefs: plan.evidenceRefs,
-      checkSetDigest: plan.checkSetDigest,
-    }),
-    taskId: state.taskId,
-    workspaceId: state.workspaceId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    policyId: ownerIdentity.policyId,
-    policyVersion: ownerIdentity.policyVersion,
-    planVersion: plan.planVersion,
-    strategyDigest: plan.strategyDigest,
-    baselineRef: plan.baselineRef,
-    evidenceRefs: [...plan.evidenceRefs],
-    criteriaDigest,
-    checkSetDigest: plan.checkSetDigest,
-    status: 'approved' as const,
-  };
-  const facts: PolicyFactsV02 = {
-    ...policyFacts(task, state, owner, 'approved-plan-patch'),
-    registeredActionDigest: computeActionDigest(action),
-    patch: {
-      ...measured,
-      productionCode: true,
-    },
-    command: null,
-    plan: {
-      binding,
-      context: {
-        currentTaskId: state.taskId,
-        currentWorkspaceId: state.workspaceId,
-        currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
-        currentPolicyId: ownerIdentity.policyId,
-        currentPolicyVersion: ownerIdentity.policyVersion,
-        currentNormalizedActionDigest: binding.normalizedActionDigest,
-        currentPlanVersion: plan.planVersion,
-        currentStrategyDigest: plan.strategyDigest,
-        currentBaselineRef: plan.baselineRef,
-        currentEvidenceRefs: [...plan.evidenceRefs],
-        currentCriteriaDigest: criteriaDigest,
-        currentCheckSetDigest: plan.checkSetDigest,
-      },
-      materialChange: false,
-      replanSlot: null,
-    },
-    planApplicability: 'approved-plan',
-    diagnosticPurpose: null,
-    taskCriteriaDigest: null,
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-    testPath: null,
-    checkId: null,
-  };
+  const facts: PolicyFactsV02 = { ...admission.facts('approved-plan-patch', computeActionDigest(action)), patch: { ...measured, productionCode: true } };
   // The reporting callback is local to this attempt; retained approval requests must stay cloneable.
   const retainedRequest = { ...request };
   delete retainedRequest.reportRefusal;
   const result = await admitPatchDecision(owners, retainedRequest, action, facts);
   if ('outcome' in result) return result;
   if (result.evaluation.result === 'FORBIDDEN') return refuse('policy-forbidden');
-  if (computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return refuse('authority-drift');
+  if (!(await admission.isCurrent())) return refuse('authority-drift');
   const receipt = result.evaluation;
   const actionDecision = result.decision === undefined ? undefined : repositoryActionDecision(result.decision);
   const evaluationBody = {

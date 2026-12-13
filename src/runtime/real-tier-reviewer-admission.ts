@@ -12,18 +12,14 @@
  * same empty evidence projection the Review node dispatches.
  */
 import { randomUUID } from 'node:crypto';
-import { evaluateProviderAdmissionV02, type PolicyFactsV02 } from '../approvals/policy.ts';
-import { computeCanonicalSha256, computeCheckSetDigest, computeRequestContentDigest } from '../contracts/foundation/uc03.ts';
-import type { BugTask, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ProviderRequest, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
+import type { BugTask, ProviderRequest, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
 import { reviewerContextDigest } from '../foundation/reviewer.ts';
 import { microUsd } from '../foundation/deepseek-transport-request.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { UC03ReviewerAdmission } from '../uc03/graph-types.ts';
 import { fitTokenReservation } from './real-tier-admission-budgets.ts';
-import { currentAuthority, policyFacts } from './real-tier-admissions.ts';
+import { buildRoleAdmission } from './real-tier-role-admission.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
-import { realTierApprovalProfile } from './real-tier-owners.ts';
-import { approvedPlanBindingDigest } from './real-tier-verify-admission.ts';
 
 export type ReviewerAdmissionRefusal =
   | 'task-state-invalid'
@@ -71,21 +67,15 @@ async function resolveReviewerAdmission(
   assembly: RealTierAssembly,
   task: BugTask,
   port: DurableStatePortV02,
-  { state, diff, evidence, reportRefusal }: ReviewerAdmissionRequest,
+  { task: requestedTask, state, diff, evidence, reportRefusal }: ReviewerAdmissionRequest,
 ): Promise<UC03ReviewerAdmission | undefined> {
   const refuse = (reason: ReviewerAdmissionRefusal): undefined => {
     reportRefusal?.(reason);
     return undefined;
   };
-  const plan = state.plan;
-  const decisionRef = plan?.decisionRef;
-  const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
-  if (!plan || !decisionRef || !planBindingDigest) return refuse('plan-not-approved');
-  const owner = await currentAuthority(port, state);
-  if (!owner) return refuse('owner-unavailable');
-  // As in coder admission: an approval issued under an older authority generation cannot admit a review.
-  const issued = port.readIssuedDecisionBinding(state.taskId, decisionRef);
-  if (!issued || issued.decisionAuthorityGeneration !== owner.decisionAuthorityGeneration) return refuse('decision-generation-mismatch');
+  const admission = await buildRoleAdmission(task, port, { role: 'reviewer', state, requestedTask: requestedTask });
+  if (!admission.ok) return refuse(admission.reason);
+  const { owner } = admission;
   const current = await port.loadTask(state.taskId);
   if (!current?.budgetLedgers) return refuse('budget-state-unavailable');
   // A review may use only the review-iteration room this task has left; none left is a refusal.
@@ -150,144 +140,7 @@ async function resolveReviewerAdmission(
     reservationRef: `res-${providerRequestId}`,
     dispatchState: 'reserved',
   };
-  const ownerIdentity = owner.policyIdentity;
-  const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
-  const facts: PolicyFactsV02 = {
-    ...policyFacts(task, state, owner, 'final-review'),
-    role: 'reviewer',
-    registeredActionDigest: computeCanonicalSha256({ taskId: state.taskId, stateVersion: state.stateVersion, purpose: 'final-review' }),
-    plan: {
-      binding: {
-        decisionId: decisionRef,
-        actionKind: 'fix_plan',
-        normalizedActionDigest: computeCanonicalSha256({
-          actionId: decisionRef,
-          kind: 'approve_fix_plan',
-          planVersion: plan.planVersion,
-          strategyDigest: plan.strategyDigest,
-          diagnosisEvidenceRefs: plan.evidenceRefs,
-          checkSetDigest: plan.checkSetDigest,
-        }),
-        taskId: state.taskId,
-        workspaceId: state.workspaceId,
-        repositoryRevisionDigest: state.repositoryRevisionDigest,
-        policyId: ownerIdentity.policyId,
-        policyVersion: ownerIdentity.policyVersion,
-        planVersion: plan.planVersion,
-        strategyDigest: plan.strategyDigest,
-        baselineRef: plan.baselineRef,
-        evidenceRefs: [...plan.evidenceRefs],
-        criteriaDigest,
-        checkSetDigest: plan.checkSetDigest,
-        status: 'approved',
-      },
-      context: {
-        currentTaskId: state.taskId,
-        currentWorkspaceId: state.workspaceId,
-        currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
-        currentPolicyId: ownerIdentity.policyId,
-        currentPolicyVersion: ownerIdentity.policyVersion,
-        currentNormalizedActionDigest: computeCanonicalSha256({
-          actionId: decisionRef,
-          kind: 'approve_fix_plan',
-          planVersion: plan.planVersion,
-          strategyDigest: plan.strategyDigest,
-          diagnosisEvidenceRefs: plan.evidenceRefs,
-          checkSetDigest: plan.checkSetDigest,
-        }),
-        currentPlanVersion: plan.planVersion,
-        currentStrategyDigest: plan.strategyDigest,
-        currentBaselineRef: plan.baselineRef,
-        currentEvidenceRefs: [...plan.evidenceRefs],
-        currentCriteriaDigest: criteriaDigest,
-        currentCheckSetDigest: plan.checkSetDigest,
-      },
-      materialChange: false,
-      replanSlot: null,
-    },
-    planApplicability: 'approved-plan',
-    diagnosticPurpose: null,
-    taskCriteriaDigest: null,
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-    testPath: null,
-    checkId: null,
-    checkSetDigest: computeCheckSetDigest(task.requiredChecks),
-    providerRequest,
-  } as PolicyFactsV02;
-  const result = evaluateProviderAdmissionV02(policyFor(assembly, task, facts), providerRequest, facts, {
-    decisionAuthorityGeneration: owner.decisionAuthorityGeneration,
-    role: 'reviewer',
-    planApplicability: 'approved-plan',
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-  });
-  if (!result.ok) return refuse('provider-admission-refused');
-  if (computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner)) return refuse('owner-changed');
-  const providerIdentity = {
-    ...assembly.providerIdentity,
-    configId: ownerIdentity.configId,
-    configVersion: ownerIdentity.configVersion,
-    pricingPolicyId: ownerIdentity.policyId,
-    pricingPolicyVersion: ownerIdentity.policyVersion,
-    issuerKeyRef: ownerIdentity.issuerKeyRef,
-    decisionAuthorityGeneration: owner.decisionAuthorityGeneration,
-  };
-  const common = {
-    subjectKind: 'provider-request' as const,
-    taskStateSchemaVersion: '0.2.0',
-    controlSchemaVersion: '0.2.0',
-    expectedTaskStateVersion: state.stateVersion,
-    expectedControlVersion: owner.controlVersion,
-    expectedEpoch: owner.epoch,
-    taskId: state.taskId,
-    runId: state.runId,
-    runnableNode: 'Review',
-    planApplicability: 'approved-plan' as const,
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-    role: 'reviewer' as const,
-    providerRequestId,
-    requestContentDigest: computeRequestContentDigest(providerRequest),
-    providerIdentity,
-    requestReservationReceipt: providerRequest.reservationRef,
-    // Five refs: token and cost for the task and the run, then the task review-iteration slot.
-    budgetRefs: ['task-tokens', 'task-cost', 'run-tokens', 'run-cost', 'task-iteration'].map(kind => `${kind}-${providerRequestId}`),
-  };
-  const finiteBounds = { maxInputTokens, maxOutputTokens, maxBillableTokens, maxCostUsd, maxReviewerIterations };
-  const receipt = result.receipt;
-  const providerAdmissionReceipt = {
-    receiptId: receipt.receiptId,
-    receiptDigest: receipt.receiptDigest,
-    providerRequestId,
-    role: receipt.role,
-    requestContentDigest: receipt.requestContentDigest,
-    ...assembly.providerIdentity,
-    configId: receipt.configId,
-    configVersion: receipt.configVersion,
-    decisionAuthorityGeneration: receipt.decisionAuthorityGeneration,
-  };
-  const context = { ...common, schemaVersion: '0.2.0', providerRequest, providerAdmissionReceipt, finiteBounds } as unknown as ProviderAdmissionContextV02;
-  const trustedContext = {
-    ...common,
-    providerAdmissionReceiptRef: result.receipt.receiptId,
-    providerAdmissionReceiptDigest: result.receipt.receiptDigest,
-    requestLimits: { timeoutMs: providerRequest.timeoutMs, ...finiteBounds },
-  } as unknown as ProviderAdmissionTrustedContextV02;
-  return { request: providerRequest, context, trustedContext };
-}
-
-/** The UC-05 profile with the task's configured command rules, as the evaluator's `commandRules` reads them. */
-function policyFor(assembly: RealTierAssembly, task: BugTask, facts: PolicyFactsV02): Record<string, unknown> {
-  return {
-    ...realTierApprovalProfile(assembly.profile.approvalPolicy.profileVersion, facts.policyIdentity),
-    commandRules: task.requiredChecks.map(check => ({
-      ruleId: check.checkId,
-      executableRef: check.executable,
-      argvPrefix: [...check.argv],
-      workingDirectoryRef: 'repository-root',
-      timeoutMs: check.timeoutMs,
-      maxOutputBytes: check.maxOutputBytes,
-    })),
-  };
+  const result = await admission.admitProvider(assembly, providerRequest, { maxInputTokens, maxOutputTokens, maxBillableTokens, maxCostUsd, maxReviewerIterations });
+  if (!result.ok) return refuse(result.reason);
+  return result.admission;
 }

@@ -27,6 +27,7 @@ import {
   createTestRepositoryOutcomeReceiptV02,
   createTestUncertainReconciliationReceiptV02,
 } from '../support/uc03/state-fixtures.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 const context: RepositoryAdmissionContextV02 = createTestRepositoryCommandAdmissionContextV02();
 
 // The command admission reserves one timeoutMs resource, so the task must carry that ledger.
@@ -430,10 +431,10 @@ test('durable v0.2 state port: readOpenOutcome recovers uncertain and observed-u
     const claim = await port.claim(patchCtx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest }));
     const rawStore = new StatePortStore(store, patchCtx.taskId);
-    const postBeginTask = await rawStore.readTask(patchCtx.taskId);
+    const postBeginTask = await port.loadTask(patchCtx.taskId);
     assert.ok(postBeginTask);
     // Stage a mismatched task node so recordOutcome persists observed-unsettled.
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Repair' });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
     const observed = createTestRepositoryOutcomeReceiptV02(claim, attempt, patchCtx, {
       outcome: 'observed',
     });
@@ -453,7 +454,7 @@ test('durable v0.2 state port: readOpenOutcome recovers uncertain and observed-u
 
     // Restore matching node so observed reconciliation settles.
     assert.ok(observed.observedResultRevisionDigest);
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest } }]);
     const ctrl = await rawStore.readControl(patchCtx.taskId, fresh.controlSeed);
     const recon = createTestObservedReconciliationReceiptV02(observed, claim, attempt, patchCtx, {
       expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
@@ -483,7 +484,6 @@ test('durable v0.2 state port: readOpenOutcome retries optimistically across tor
     let explicitClaimReads = 0;
     let mismatchInjected = 0;
     let outcomeReads = 0;
-    const rawStore = new StatePortStore(port.store, context.taskId);
     const tearingStore = new (class extends StatePortStore {
       override async readAttempt(taskId: string, attemptId: string) {
         inReadAttempt += 1;
@@ -539,7 +539,7 @@ test('durable v0.2 state port: readOpenOutcome retries optimistically across tor
     await assert.rejects(() => readOpenOutcome(persistentMismatchStore, port.controlSeed, attempt.attemptId), CorruptRecordError);
 
     // Durable corruption: overwrite the referenced outcome file while control/claim/attempt remain stable.
-    writeFileSync(rawStore.statePath(context.taskId, `outcome-${outcome.receiptId}.json`), '{"corrupt":true}');
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'outcome', id: outcome.receiptId }, value: { corrupt: true } }]);
     await assert.rejects(() => port.readOpenOutcome(attempt.attemptId), CorruptRecordError);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import { replayCommittedTerminal, observeCommittedTerminal } from './workspace-authority-terminal.ts';
 import { locked } from './workspace-authority-storage.ts';
+import { StatePortStore } from './state-port-v02-storage.ts';
 /** `selected-workspace-recovery/1` slice A under the strict task lock. Only process-local handles carry authority; checksums detect drift. */
 export type {
   WorkspaceModeV1,
@@ -276,6 +277,13 @@ async function recoveryStep<T>(reader: WorkspaceRecoveryReader, step: (facts: Re
   } catch {
     return entered ? { status: 'uncertain', reason: 'write-outcome-unknown' } : refused('ineligible');
   }
+}
+
+/** Check complete canonical facts under the task owner before any freeze or host effect. */
+export function preflightWorkspaceRecoveryEligibility(reader: WorkspaceRecoveryReader): Promise<boolean> {
+  return withRecoveryBinding(reader, facts => new StatePortStore(facts.store, facts.binding.taskId).locked(facts.binding.taskId, () => readLockedRecoveryEligibility(facts))).then(
+    result => result !== null,
+  );
 }
 
 export function readWorkspaceRecoveryEligibility(reader: WorkspaceRecoveryReader): Promise<Result<{ eligibilityDigest: string; headChecksum: string; generation: number }, 'observed'>> {

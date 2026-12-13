@@ -7,6 +7,7 @@ import { equal } from './state-port-v02-admission.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import { resolveAttemptTaskId } from './state-port-v02-journal.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
+import { outcomeContext } from './trusted-context.ts';
 
 const digest = /^sha256:[0-9a-f]{64}$/u;
 
@@ -40,15 +41,10 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
     return null;
   const body = { expectedRevision: record['expectedRevision'], outcome: record['outcome'], producerPid };
   if (record['intentDigest'] !== computeCanonicalSha256(body)) return null;
-  const checked = validateRepositoryActionOutcomeReceiptV02(record['outcome'], {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    trustedAttempt: attempt.receipt,
-    currentClaimStatus: 'attempting',
-    currentTaskStateVersion: attempt.receipt.postBeginTaskStateVersion,
-    currentControlVersion: attempt.receipt.postBeginControlVersion,
-    currentEpoch: attempt.receipt.epoch,
-  });
+  const checked = validateRepositoryActionOutcomeReceiptV02(
+    record['outcome'],
+    outcomeContext(claim, attempt, { stateVersion: attempt.receipt.postBeginTaskStateVersion }, { controlVersion: attempt.receipt.postBeginControlVersion, epoch: attempt.receipt.epoch }),
+  );
   if (!checked.ok || checked.value.outcome !== 'uncertain' || checked.value.attemptId !== attemptId) return null;
   return {
     admission: claim.context,
@@ -84,15 +80,7 @@ export async function recordPatchRecoveryIntent(store: StatePortStore, initialCo
       control.holdRef !== null
     )
       return false;
-    const checked = validateRepositoryActionOutcomeReceiptV02(outcome, {
-      trustedAdmission: claim.context,
-      trustedClaim: claim.receipt,
-      trustedAttempt: attempt.receipt,
-      currentClaimStatus: claim.status,
-      currentTaskStateVersion: task.stateVersion,
-      currentControlVersion: control.controlVersion,
-      currentEpoch: control.epoch,
-    });
+    const checked = validateRepositoryActionOutcomeReceiptV02(outcome, outcomeContext(claim, attempt, task, control));
     if (!checked.ok) return false;
     const path = store.statePath(located.taskId, `patch-intent-${outcome.attemptId}.json`);
     const body = { expectedRevision, outcome: checked.value, producerPid: process.pid };

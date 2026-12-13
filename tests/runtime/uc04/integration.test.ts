@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { reconcileAndResume } from '../../../src/persistence/recovery.ts';
 import { pauseTask, resumeTask } from '../../../src/persistence/task-control.ts';
 import { createTestAdmissionTaskStateV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
@@ -387,7 +387,7 @@ if (!process.env['UC04_T013_CHILD_MODE']) {
   if (mode === 'init-pause-reserve-and-wait') {
     await store.init();
     const task = createTestAdmissionTaskStateV02(ctx);
-    await new StatePortStore(store).writeTask(taskId, task);
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'task' }, value: task }]);
     await port.checkpoint(task);
     await store.saveBudgetJournal({
       schemaVersion: UC04_SCHEMA_VERSION,

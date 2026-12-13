@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Durable verification-approval authority: the two owner methods the real-tier graph's Verify node
  * requires (`resolvePlanDecisionInContext`, `recordVerificationApproval`) plus the pre-patch
@@ -177,11 +178,9 @@ async function fixture(state: TaskState = verifyState()): Promise<Fixture> {
     trustedOperator: OPERATOR,
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
-  // Seed the durable task record at the target version directly, through the store's own write path:
-  // the graph's `transition` requires one step per call, which is unrelated to what this unit
-  // exercises (the authority methods read the persisted task, not how it arrived).
+  // Seed the resumed task at its target version through the test-only fixture entry.
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   await stateStore.writeControl(TASK.taskId, { controlVersion: 2, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null, activeAuthorityRef: POLICY, activeClaimId: null });
   return {
     port,
@@ -353,11 +352,10 @@ test('F-211-06: a resolution is refused once the durable plan no longer matches 
   assert.equal((await f.port.recordVerificationApproval(request)).outcome, 'approved', 'the approved decision applies');
   // Change the durable plan strategy behind the recorded decision's back, keeping the caller's old
   // context: the owner-reconstructed context no longer matches, so the approval is stale.
-  const stateStore = new StatePortStore(f.store);
-  const current = await stateStore.readTask(TASK.taskId);
+  const current = await f.port.loadTask(TASK.taskId);
   assert.ok(current?.plan);
   const drifted = 'A different, unapproved strategy';
-  await stateStore.writeTask(TASK.taskId, { ...current, plan: { ...current.plan, strategy: drifted, strategyDigest: computeCanonicalSha256(drifted) } });
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: { ...current, plan: { ...current.plan, strategy: drifted, strategyDigest: computeCanonicalSha256(drifted) } } }]);
   assert.equal((await f.port.resolvePlanDecisionInContext(decisionId, contextOf(decisionId))).outcome, 'stale');
 });
 

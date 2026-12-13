@@ -14,6 +14,7 @@ import { createDurableReviewEvidenceStore } from '../persistence/adapters/review
 import { inspectTaskStatus, type TaskStatusReport } from '../persistence/inspection.ts';
 import { DurableStore } from '../persistence/store.ts';
 import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
+import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
@@ -345,20 +346,20 @@ function handleUc04FileRead(req: IncomingMessage, res: ServerResponse, ctx: Work
  * Returns `true` if the request was handled, `false` otherwise.
  */
 export async function tryHandleWorkspaceUc04Uc06Api(req: IncomingMessage, res: ServerResponse, urlPath: string, ctx: WorkspaceUc06Context): Promise<boolean> {
-  const method = req.method ?? 'GET';
-  if (urlPath === '/api/uc06/review' && method === 'POST') {
+  const route = matchWorkspaceRoute(req.method ?? 'GET', urlPath);
+  if (route?.name === 'review') {
     handleUc06Review(res);
     return true;
   }
-  if (urlPath === '/api/uc04/status' && method === 'GET') {
+  if (route?.name === 'status') {
     await handleUc04Status(res, ctx);
     return true;
   }
-  if (urlPath === '/api/uc04/files' && method === 'GET') {
+  if (route?.name === 'files') {
     handleUc04FileRead(req, res, ctx);
     return true;
   }
-  if (urlPath === '/api/uc04/recover' && method === 'POST') {
+  if (route?.name === 'recover') {
     await handleUc04Recover(req, res, ctx);
     return true;
   }

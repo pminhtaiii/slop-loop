@@ -1,7 +1,7 @@
 /** Live UC-01/UC-06 auxiliary routes. Repair and consent require an admitted host. */
 import { createConsoleServer } from './console-server.ts';
 import { fail } from './evaluation-service.ts';
-import { createLiveUc01Port, createLiveUc06Port } from './workspace-ui-live-uc01-uc06.ts';
+import { createLiveUc01Port, createLiveUc06Port } from './workspace-ui-live-triage-review.ts';
 
 export interface LiveConsoleUpstream {
   readonly url: string;

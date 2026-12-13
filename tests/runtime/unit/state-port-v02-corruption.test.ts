@@ -1,214 +1,145 @@
-/**
- * Persisted UC-03 v0.2 records are validated on read. A structurally corrupt record must fail closed
- * with a named corruption error instead of being served as fact to the claim/attempt/outcome flow.
- *
- * Outcome, reconciliation and recovery records have no standalone canonical validator (the v0.2
- * validators that cover them require trusted attempt/claim context), and closure records have no
- * accessor, so those are not exercised here.
- */
-
+/** Malformed seeded durable records refuse through the public port without partial writes. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import type { ClaimReceiptV02 } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import type { StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { seedStatePortV02, readStatePortSeedV02, snapshotStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 import { createTestAdmissionTaskStateV02, createTestExecutorIdentityV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
 
-const context: RepositoryAdmissionContextV02 = createTestRepositoryCommandAdmissionContextV02();
+const context = createTestRepositoryCommandAdmissionContextV02();
 const taskId = context.taskId;
+const executor = createTestExecutorIdentityV02({ payloadDigest: context.actionDigest });
 
-// The command admission reserves one timeoutMs resource, so the task must carry that ledger.
-function seedTask(): TaskState {
-  const task = createTestAdmissionTaskStateV02(context);
-  return {
-    ...task,
-    budgetLedgers: [...(task.budgetLedgers ?? []), { scope: 'task', kind: 'timeoutMs', limit: 60_000, consumed: 0, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 }],
-  };
-}
-
-async function openPort(baseDir: string): Promise<DurableStatePortV02> {
-  const store = new DurableStore(baseDir);
-  await store.init();
-  const port = new DurableStatePortV02({
-    store,
-    initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
-  });
-  await port.transition(seedTask(), 0);
-  return port;
-}
-
-/** Opens a claimed task and hands the raw store to the body, which corrupts one record. */
-async function withClaim(body: (state: StatePortStore, claim: ClaimReceiptV02) => Promise<void>): Promise<void> {
-  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-corrupt-'));
+async function withClaim(body: (store: DurableStore, port: DurableStatePortV02, claim: ClaimReceiptV02) => Promise<void>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'state-corrupt-'));
   try {
-    const port = await openPort(baseDir);
+    const store = new DurableStore(root);
+    await store.init();
+    const port = new DurableStatePortV02({
+      store,
+      taskId,
+      initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
+    });
+    const task = createTestAdmissionTaskStateV02(context);
+    await port.transition(
+      {
+        ...task,
+        budgetLedgers: [...(task.budgetLedgers ?? []), { scope: 'task', kind: 'timeoutMs', limit: 60_000, consumed: 0, reservations: [], unit: 'count', configurationId: 'config-v1', version: 1 }],
+      },
+      0,
+    );
     const claim = await port.claim(context);
-    assert.notEqual(claim.claimId, '', 'the fixture admission must open a claim');
-    await body(new StatePortStore(port.store), claim);
+    assert.notEqual(claim.claimId, '');
+    await body(store, port, claim);
   } finally {
-    rmSync(baseDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
+}
+
+async function unchangedOnRefusal(store: DurableStore, operation: () => Promise<unknown>, error: RegExp): Promise<void> {
+  const before = await snapshotStatePortSeedV02(store);
+  await assert.rejects(operation(), error);
+  assert.deepEqual(await snapshotStatePortSeedV02(store), before);
 }
 
 test('corrupt records: an invalid control head fails closed', async () => {
-  const baseDir = mkdtempSync(join(tmpdir(), 'uc03-corrupt-control-'));
-  try {
-    const store = new DurableStore(baseDir);
-    await store.init();
-    const state = new StatePortStore(store);
-    await state.writeJson(state.statePath(taskId, 'control.json'), { ...DEFAULT_CONTROL, holdRef: 'hold-without-a-mode' });
-    await assert.rejects(state.readControl(taskId, DEFAULT_CONTROL), /Corrupted UC-03 control record/);
-  } finally {
-    rmSync(baseDir, { recursive: true, force: true });
-  }
+  await withClaim(async (store, port) => {
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'control' }, value: { ...DEFAULT_CONTROL, holdRef: 'hold-without-a-mode' } }]);
+    assert.equal(port.readControlHead(taskId), null);
+    await unchangedOnRefusal(store, () => port.claim(context), /Corrupted UC-03 control record/);
+    await unchangedOnRefusal(store, () => port.readVerificationAuthoritySnapshot(taskId), /Corrupted UC-03 control record/);
+  });
+});
+
+test('corrupt records: a present null control retains its control-specific error and never widens authority', async () => {
+  await withClaim(async (store, port) => {
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'control' }, value: null }]);
+    assert.equal(port.readControlHead(taskId), null);
+    await unchangedOnRefusal(store, () => port.claim(context), /Corrupted UC-03 control record: expected an object/);
+  });
 });
 
 test('corrupt records: a malformed task state fails closed', async () => {
-  await withClaim(async state => {
-    await state.writeJson(state.statePath(taskId, 'task.json'), { taskId, stateVersion: 'one' });
-    await assert.rejects(state.readTask(taskId), /Corrupted UC-03 task state/);
+  await withClaim(async (store, port) => {
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'task' }, value: { taskId, stateVersion: 'one' } }]);
+    await unchangedOnRefusal(store, () => port.loadTask(taskId), /Corrupted UC-03 task state/);
   });
 });
 
-test('corrupt records: a claim whose receipt digest does not recompute fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const stored = await state.readClaim(taskId, claim.claimId);
-    assert.ok(stored);
-    await state.writeClaim(taskId, { ...stored, receipt: { ...stored.receipt, claimDigest: `sha256:${'0'.repeat(64)}` } });
-    await assert.rejects(state.readClaim(taskId, claim.claimId), /Corrupted UC-03 claim record/);
-  });
-});
-
-test('corrupt records: a claim carrying a malformed task snapshot fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const stored = await state.readClaim(taskId, claim.claimId);
-    assert.ok(stored);
-    await state.writeClaim(taskId, { ...stored, taskSnapshot: { taskId, stateVersion: 1 } as unknown as TaskState });
-    await assert.rejects(state.readClaim(taskId, claim.claimId), /Corrupted UC-03 claim record/);
-  });
-});
-
-test('corrupt records: a claim whose admission no longer validates against its trusted context fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const stored = await state.readClaim(taskId, claim.claimId);
-    assert.ok(stored);
-    await state.writeClaim(taskId, { ...stored, context: { ...stored.context, runId: 'run-other' } } as typeof stored);
-    await assert.rejects(state.readClaim(taskId, claim.claimId), /Corrupted UC-03 claim record/);
-  });
-});
-
-test('corrupt records: a claim with an unknown lifecycle status fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const stored = await state.readClaim(taskId, claim.claimId);
-    assert.ok(stored);
-    await state.writeClaim(taskId, { ...stored, status: 'zombie' } as unknown as typeof stored);
-    await assert.rejects(state.readClaim(taskId, claim.claimId), /Corrupted UC-03 claim record/);
-  });
-});
-
-test('corrupt records: an attempt whose control versions do not advance by one fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-    assert.notEqual(attempt.attemptId, '', 'the fixture must begin an attempt');
-
-    const stored = await state.readAttempt(taskId, attempt.attemptId);
-    assert.ok(stored);
-    await state.writeJson(state.statePath(taskId, `attempt-${attempt.attemptId}.json`), {
-      ...stored,
-      receipt: { ...stored.receipt, postBeginControlVersion: stored.receipt.postBeginControlVersion + 1 },
+const claimCases: readonly { readonly name: string; readonly corrupt: (claim: StoredClaimV02) => unknown }[] = [
+  { name: 'receipt digest does not recompute', corrupt: claim => ({ ...claim, receipt: { ...claim.receipt, claimDigest: `sha256:${'0'.repeat(64)}` } }) },
+  { name: 'malformed task snapshot', corrupt: claim => ({ ...claim, taskSnapshot: { taskId, stateVersion: 1 } }) },
+  { name: 'admission disagrees with trusted context', corrupt: claim => ({ ...claim, context: { ...claim.context, runId: 'run-other' } }) },
+  { name: 'unknown lifecycle status', corrupt: claim => ({ ...claim, status: 'zombie' }) },
+];
+for (const fixture of claimCases) {
+  test(`corrupt records: a claim with ${fixture.name} fails closed`, async () => {
+    await withClaim(async (store, port, claim) => {
+      const stored = await readStatePortSeedV02<StoredClaimV02>(store, taskId, { kind: 'claim', id: claim.claimId });
+      assert.ok(stored);
+      await seedStatePortV02(store, taskId, [{ record: { kind: 'claim', id: claim.claimId }, value: fixture.corrupt(stored) }]);
+      await unchangedOnRefusal(store, () => port.beginAttempt(claim.claimId, executor), /Corrupted UC-03 claim record/);
     });
-    await assert.rejects(state.readAttempt(taskId, attempt.attemptId), /Corrupted UC-03 attempt record/);
   });
-});
+}
 
-test('corrupt records: an attempt whose claim binding disagrees with its receipt fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-
-    const stored = await state.readAttempt(taskId, attempt.attemptId);
-    assert.ok(stored);
-    await state.writeJson(state.statePath(taskId, `attempt-${attempt.attemptId}.json`), { ...stored, claimId: 'claim-other' });
-    await assert.rejects(state.readAttempt(taskId, attempt.attemptId), /Corrupted UC-03 attempt record/);
+const attemptCases: readonly { readonly name: string; readonly corrupt: (attempt: StoredAttemptV02) => unknown }[] = [
+  { name: 'control versions do not advance by one', corrupt: attempt => ({ ...attempt, receipt: { ...attempt.receipt, postBeginControlVersion: attempt.receipt.postBeginControlVersion + 1 } }) },
+  { name: 'claim binding disagrees with receipt', corrupt: attempt => ({ ...attempt, claimId: 'claim-other' }) },
+  { name: 'receipt is missing', corrupt: attempt => ({ ...attempt, receipt: null }) },
+  { name: 'receipt names another attempt', corrupt: attempt => ({ ...attempt, receipt: { ...attempt.receipt, attemptId: 'att-other-001' } }) },
+];
+for (const fixture of attemptCases) {
+  test(`corrupt records: an attempt whose ${fixture.name} fails closed`, async () => {
+    await withClaim(async (store, port, claim) => {
+      const attempt = await port.beginAttempt(claim.claimId, executor);
+      assert.notEqual(attempt.attemptId, '');
+      const stored = await readStatePortSeedV02<StoredAttemptV02>(store, taskId, { kind: 'attempt', id: attempt.attemptId });
+      assert.ok(stored);
+      await seedStatePortV02(store, taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: fixture.corrupt(stored) }]);
+      await unchangedOnRefusal(store, () => port.readOpenOutcome(attempt.attemptId), /Corrupted UC-03 attempt record/);
+    });
   });
-});
+}
 
 test('corrupt records: an attempt whose owning claim is missing fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-
-    rmSync(state.store.getClaimPath(taskId, claim.claimId));
-    await assert.rejects(state.readAttempt(taskId, attempt.attemptId), /Corrupted UC-03 attempt record/);
+  await withClaim(async (store, port, claim) => {
+    const attempt = await port.beginAttempt(claim.claimId, executor);
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'claim', id: claim.claimId }, missing: true }]);
+    await unchangedOnRefusal(store, () => port.readOpenOutcome(attempt.attemptId), /Corrupted UC-03 attempt record/);
   });
 });
 
 test('corrupt records: a present record decoding to null is corruption, not absence', async () => {
-  await withClaim(async (state, claim) => {
-    await state.writeJson(state.statePath(taskId, `fence-${claim.claimId}.json`), null);
-    await assert.rejects(state.readFence(taskId, claim.claimId), /Corrupted UC-03 record/);
+  await withClaim(async (store, port, claim) => {
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'fence', id: claim.claimId }, value: null }]);
+    await unchangedOnRefusal(store, () => port.fenceClaimRecipient(claim.claimId, executor), /Corrupted UC-03 record/);
   });
 });
 
 test('corrupt records: a claim receipt filed under another claim id fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const stored = await state.readClaim(taskId, claim.claimId);
+  await withClaim(async (store, port, claim) => {
+    const stored = await readStatePortSeedV02<StoredClaimV02>(store, taskId, { kind: 'claim', id: claim.claimId });
     assert.ok(stored);
-    await state.writeJson(state.store.getClaimPath(taskId, 'claim-misfiled'), stored);
-    await assert.rejects(state.readClaim(taskId, 'claim-misfiled'), /Corrupted UC-03 claim record/);
+    await seedStatePortV02(store, taskId, [{ record: { kind: 'claim', id: 'claim-misfiled' }, value: stored }]);
+    await unchangedOnRefusal(store, () => port.beginAttempt('claim-misfiled', executor), /Corrupted UC-03 claim record/);
   });
 });
 
-test('corrupt records: an attempt whose receipt is missing fails closed instead of throwing a TypeError', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-
-    const stored = await state.readAttempt(taskId, attempt.attemptId);
-    assert.ok(stored);
-    await state.writeJson(state.statePath(taskId, `attempt-${attempt.attemptId}.json`), { ...stored, receipt: null });
-    await assert.rejects(state.readAttempt(taskId, attempt.attemptId), /Corrupted UC-03 attempt record/);
+for (const change of [{ fencingGeneration: 0 }, { claimId: 'claim-other' }]) {
+  test(`corrupt records: a fence proof with invalid ${Object.keys(change)[0]} fails closed`, async () => {
+    await withClaim(async (store, port, claim) => {
+      assert.equal(await port.setTaskControl(taskId, 'paused', 'pause-corrupt-fence'), true);
+      const fence = await port.fenceClaimRecipient(claim.claimId, executor);
+      assert.ok(fence);
+      await seedStatePortV02(store, taskId, [{ record: { kind: 'fence', id: claim.claimId }, value: { ...fence, ...change } }]);
+      await unchangedOnRefusal(store, () => port.fenceClaimRecipient(claim.claimId, executor), /Corrupted UC-03 fence record/);
+    });
   });
-});
-
-test('corrupt records: an attempt receipt naming another attempt fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-
-    const stored = await state.readAttempt(taskId, attempt.attemptId);
-    assert.ok(stored);
-    await state.writeJson(state.statePath(taskId, `attempt-${attempt.attemptId}.json`), { ...stored, receipt: { ...stored.receipt, attemptId: 'att-other-001' } });
-    await assert.rejects(state.readAttempt(taskId, attempt.attemptId), /Corrupted UC-03 attempt record/);
-  });
-});
-
-test('corrupt records: a fence proof that no longer validates fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    assert.equal(await port.setTaskControl(taskId, 'paused', 'pause-corrupt-fence-001'), true);
-    const fence = await port.fenceClaimRecipient(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-    assert.ok(fence, 'a paused, unattempted claim must be fenceable');
-
-    await state.writeJson(state.statePath(taskId, `fence-${claim.claimId}.json`), { ...fence, fencingGeneration: 0 });
-    await assert.rejects(state.readFence(taskId, claim.claimId), /Corrupted UC-03 fence record/);
-  });
-});
-
-test('corrupt records: a fence proof naming another claim fails closed', async () => {
-  await withClaim(async (state, claim) => {
-    const port = new DurableStatePortV02({ store: state.store, initialControl: DEFAULT_CONTROL });
-    assert.equal(await port.setTaskControl(taskId, 'paused', 'pause-corrupt-fence-002'), true);
-    const fence = await port.fenceClaimRecipient(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: context.actionDigest }));
-    assert.ok(fence);
-
-    await state.writeJson(state.statePath(taskId, `fence-${claim.claimId}.json`), { ...fence, claimId: 'claim-other' });
-    await assert.rejects(state.readFence(taskId, claim.claimId), /Corrupted UC-03 fence record/);
-  });
-});
+}

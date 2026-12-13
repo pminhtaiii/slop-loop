@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * T056: the recorded UC-03 T066 matrix gaps, witnessed against the durable v0.2 state port.
  *
@@ -89,13 +90,12 @@ async function openClaim(baseDir: string, ctx: RepositoryAdmissionContextV02): P
 
 /** Records the patch outcome, drifts the task so settlement conflicts, and leaves it observed-unsettled. */
 async function leaveObservedUnsettled(receiver: DurableStatePortV02, claim: ClaimReceiptV02, attempt: AttemptReceiptV02, ctx: RepositoryAdmissionContextV02): Promise<AttemptOutcomeReceiptV02> {
-  const state = new StatePortStore(receiver.store);
   const atAttempt = (await receiver.loadTask(ctx.taskId)) as TaskState;
-  await state.writeTask(ctx.taskId, { ...atAttempt, node: 'Verify' });
+  await seedStatePortV02(receiver.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...atAttempt, node: 'Verify' } }]);
   const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
   assert.deepEqual(await receiver.recordOutcome(outcome), { outcome: 'recorded-unsettled', receiptId: outcome.receiptId });
   assert.ok(outcome.observedResultRevisionDigest, 'a patch outcome carries its observed revision');
-  await state.writeTask(ctx.taskId, { ...atAttempt, repositoryRevisionDigest: outcome.observedResultRevisionDigest });
+  await seedStatePortV02(receiver.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...atAttempt, repositoryRevisionDigest: outcome.observedResultRevisionDigest } }]);
   return outcome;
 }
 

@@ -2,8 +2,10 @@
  * DOM event bindings & initialization script fragment for Coding Agent Studio.
  * Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
+import { bugInputFromComposer } from './workspace-ui-bug-input.ts';
 
 export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
+  ${bugInputFromComposer.toString()}
   function bindEvents() {
     var shell = byId("app-shell");
     if (shell && typeof window !== "undefined" && window.innerWidth <= 960) {
@@ -257,6 +259,13 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         if (!txt) return;
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
+        var expectedEl = byId("bug-expected");
+        var expectedVal = expectedEl ? expectedEl.value.trim() : "";
+        if (!expectedVal) {
+          setStatus("Describe the expected behavior before running.", "warn");
+          if (expectedEl) expectedEl.focus();
+          return;
+        }
         var repoVal = repoEl ? repoEl.value.trim() : "";
         var observed = byId("bug-observed").value.trim();
         var expected = byId("bug-expected").value.trim();

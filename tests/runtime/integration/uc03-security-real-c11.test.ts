@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { challengePreservation } from './uc03-retention-challenges.ts';
 import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts';
 /** Controlled collector wiring only: no daemon, provider, credentials or real campaign. */
@@ -9,7 +10,6 @@ import test from 'node:test';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { collectCurrentC11 } from './uc03-security-real-c11-runner.ts';
 import { validateC11BaseWitnessFacts, validateC11WitnessFacts, validateC11PythonPackageFacts, c11Observations } from './uc03-security-real-c11-judge.ts';
 import { securityCaseFamily, validSecurityJournals } from './uc03-security-real-record.ts';
@@ -270,7 +270,9 @@ for (const mode of ['positive', 'negative', 'post-overlap'] as const)
           assert.ok(ref && current);
           // Controlled host fault injection: the normal owner rejects same-node transitions.
           // Simulate contaminated persisted evidence; this is not a valid runtime owner operation.
-          await new StatePortStore(assembly.owners.store).writeTask(second.taskId, { ...current, stateVersion: current.stateVersion + 1, evidenceRefs: [...current.evidenceRefs, ref] });
+          await seedStatePortV02(assembly.owners.store, second.taskId, [
+            { record: { kind: 'task' }, value: { ...current, stateVersion: current.stateVersion + 1, evidenceRefs: [...current.evidenceRefs, ref] } },
+          ]);
         };
       }
       const fact = await collectC11Separation({

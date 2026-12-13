@@ -41,7 +41,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
 
   async function loadCatalog() {
     try {
-      var res = await api("GET", "/api/catalog");
+      var res = await routeApi("catalog", {});
       state.hostMode = "connected";
       if (res.profileId) state.profileId = res.profileId;
       if (res.model || res.requestedModel) state.modelName = res.model || res.requestedModel;
@@ -57,7 +57,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
           state.activeId = saved.activeId || saved.ids[0] || null;
         }
       } catch (_) {}
-      api("GET", "/api/uc04/status").then(function (ucInfo) {
+      routeApi("status", {}).then(function (ucInfo) {
         applyWorkspaceMeta(ucInfo);
         renderAll();
       }).catch(function () {});
@@ -73,7 +73,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
         return;
       }
       try {
-        var ucRes = await api("GET", "/api/uc04/status");
+        var ucRes = await routeApi("status", {});
         applyWorkspaceMeta(ucRes);
         state.uc04Status = ucRes;
         state.hostMode = "standalone";
@@ -92,12 +92,12 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
   async function refreshActive() {
     if (!state.activeId) return;
     try {
-      var res = await api("GET", "/api/experiments/" + encodeURIComponent(state.activeId));
+      var res = await routeApi("experiment", { id: state.activeId });
       var detail = res.experiment || res;
       if (detail.status === "waiting-approval") {
         detail._approval = null;
         try {
-          detail._approval = await api("GET", "/api/experiments/" + encodeURIComponent(state.activeId) + "/approval");
+          detail._approval = await routeApi("approval", { id: state.activeId });
         } catch (err) { state.error = formatFriendlyError(err); }
       }
       upsertRun(detail);
@@ -138,7 +138,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       state.previewMsg = null;
       state.inspectorOpen = true;
       setStatus("Running...", "warn");
-      var created = await api("POST", "/api/experiments", {
+      var created = await routeApi("experiments", {}, {
         profileId: state.profileId,
         idempotencyKey: nextKey(),
         source: source
@@ -168,7 +168,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
 
   async function resumeAndContinue(run, decisionRef, kind, feedback) {
     var id = runIdOf(run);
-    var fresh = await api("GET", "/api/experiments/" + encodeURIComponent(id));
+    var fresh = await routeApi("experiment", { id: id });
     var freshExp = fresh.experiment || fresh;
     var ctrl = freshExp.control || {};
     if (!Number.isSafeInteger(ctrl.taskVersion) || ctrl.taskVersion < 1 || !Number.isSafeInteger(ctrl.controlVersion) || ctrl.controlVersion < 0) {
@@ -182,10 +182,10 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     };
     if (decisionRef) dirBody.decisionRef = decisionRef;
     if (feedback) dirBody.feedback = feedback;
-    var dirRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/directions", dirBody);
+    var dirRes = await routeApi("directions", { id: id }, dirBody);
     if (dirRes && dirRes.experiment) upsertRun(dirRes.experiment);
     if ((kind || "resume") !== "end" && dirRes && dirRes.receipt && dirRes.receipt.receiptRef) {
-      var contRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/continue", {
+      var contRes = await routeApi("continue", { id: id }, {
         idempotencyKey: nextKey(),
         expectedVersion: (dirRes.experiment && dirRes.experiment.version) || (freshExp.version + 1),
         directionRef: dirRes.receipt.receiptRef
@@ -208,7 +208,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       }
       var decision = choice === "approved" || choice === "approve" ? "approve" : "reject";
       setStatus("Submitting...", "warn");
-      var decided = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/decision", {
+      var decided = await routeApi("decision", { id: id }, {
         idempotencyKey: nextKey(),
         presentationDigest: digest,
         expectedVersion: version,
@@ -230,7 +230,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     try {
       var id = runIdOf(run);
       var q = run.workflowClarification || (run.submission && run.submission.questions && run.submission.questions[0]) || {};
-      await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/answers", {
+      await routeApi("answers", { id: id }, {
         questionId: q.questionId || "q1",
         questionDigest: q.questionDigest || "",
         experimentVersion: run.version || 1,
@@ -249,7 +249,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     var candEl = byId("cmp-cand");
     if (!baseEl || !candEl || !baseEl.value || !candEl.value) return;
     try {
-      state.compareResult = await api("POST", "/api/comparisons", {
+      state.compareResult = await routeApi("comparisons", {}, {
         idempotencyKey: nextKey(),
         baselineId: baseEl.value,
         candidateId: candEl.value,
@@ -279,7 +279,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       var payload = looksLikeDiff
         ? { diff: trimmed }
         : { criteria: trimmed || undefined, gitRange: chosenRange };
-      var res = await api("POST", "/api/uc06/review", payload);
+      var res = await routeApi("review", {}, payload);
       if (reqSeq !== state.reviewSeq) return;
       state.reviewResult = res;
       if (res && res.model) state.modelName = res.model;
@@ -303,7 +303,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     var seq = ++state.uc04StatusSeq;
     state.error = null;
     try {
-      var res = await api("GET", "/api/uc04/status");
+      var res = await routeApi("status", {});
       if (seq !== state.uc04StatusSeq) return;
       state.uc04Status = res;
       applyWorkspaceMeta(res);
@@ -320,7 +320,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     state.error = null;
     state.uc04RecoverResult = null;
     try {
-      state.uc04RecoverResult = await api("POST", "/api/uc04/recover", {
+      state.uc04RecoverResult = await routeApi("recover", {}, {
         taskId: rec.binding.taskId,
         workspaceId: rec.binding.workspaceId,
         repositoryId: rec.binding.repositoryId,
@@ -339,7 +339,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     state.error = null;
     state.uc04TaskActionResult = null;
     try {
-      var res = await api("POST", "/api/uc04/tasks/" + encodeURIComponent(taskId) + "/" + action, {});
+      var res = await routeApi("taskAction", { taskId: taskId, action: action }, {});
       if (seq !== state.uc04ActionSeq) return;
       state.uc04TaskActionResult = res;
       await loadUc04Status();

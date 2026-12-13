@@ -1,11 +1,11 @@
 /** Owns in-memory task identity, serialized turns and advisory context; run effects stay behind the injected boundary. */
 import type { QuestionResultV1 } from '../contracts/questions/contracts.ts';
-import { validateQuestionBudgetProfile, validateQuestionIdentity, validateQuestionResult, validateRepositoryBinding } from '../contracts/questions/validation.ts';
+import { validateQuestionBudgetProfile, validateQuestionIdentity, validateRepositoryBinding } from '../contracts/questions/validation.ts';
 import { validateId, validateDigest, isRecord } from '../contracts/questions/validation/shared.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { createQuestionBudgetLedger } from './budget.ts';
 import { completedExchange, copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
-import { copyQuestionSourceReferences } from './graph-continuation.ts';
+import { checkQuestionSessionRun } from './checked-result.ts';
 import { captureQuestionSessionState, restoreQuestionSessionState, registerQuestionSessionRecovery, type RecoverableQuestionTask as Task } from './session-recovery.ts';
 import { sameBinding } from './retrieval-admission.ts';
 import { withRetrievalControl } from './retrieval-control.ts';
@@ -29,10 +29,11 @@ interface PreparedTask {
 
 /** Creates a fresh process-local capability. No serialized session, summary or result can reopen it. */
 export function openSession(options: OpenQuestionSessionOptions): QuestionSessionCreation {
-  const { sessionId: suppliedId, run: runner, pricing: suppliedPricing, now, expiresAtEpochMs: expiry } = options ?? {};
+  const { sessionId: suppliedId, run: runner, pricing: suppliedPricing, now, expiresAtEpochMs: expiry, resultPolicy } = options ?? {};
   if (
     validateId(suppliedId, 'sessionId') ||
     typeof runner !== 'function' ||
+    (resultPolicy !== undefined && typeof resultPolicy !== 'function') ||
     (now !== undefined && typeof now !== 'function') ||
     (expiry !== undefined && (!Number.isFinite(expiry) || expiry <= Date.now()))
   )
@@ -157,15 +158,11 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       const after = stop();
       if (after) return await finishStop(after);
       if (!run) return refused('accounting-pending');
-      const checked = validateQuestionResult(run.result);
-      const result: QuestionResultV1 = current.signal.aborted
-        ? Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' as const }, kind: 'cancelled', reasonCode: 'cancelled' })
-        : checked.ok && JSON.stringify(checked.value.identity) === JSON.stringify(identity.value)
-          ? checked.value
-          : Object.freeze({ schemaVersion: 'repository-question/1', identity: identity.value, usage: { status: 'missing' as const }, kind: 'failed', reasonCode: 'invalid-decision' });
+      const checked = checkQuestionSessionRun(run, { identity: identity.value, question, profile: task.profile, budget: task.budget }, resultPolicy);
+      const result = checked.result;
       task.budget.exhaustIfModelLimitReached();
       task.result = result;
-      task.sourceReferences = copyQuestionSourceReferences(run.sourceReferences ?? [], identity.value, task.profile) ?? [];
+      task.sourceReferences = checked.sourceReferences;
       const pending = result.kind === 'awaiting-clarification' ? result.clarification.question : null;
       const projected = projectQuestionSession(
         { ...task.projection, pendingClarification: pending, conversation: [...previous.conversation, ...completedExchange(question, result, task.profile.runtime.maxConversationBytes)] },
@@ -182,7 +179,7 @@ export function openSession(options: OpenQuestionSessionOptions): QuestionSessio
       task.projection = projected;
       if (durability) await save();
       const late = stop();
-      return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, result, retrieval: run.retrieval });
+      return late ? await finishStop(late) : Object.freeze({ status: 'completed', turnId, ...checked });
     } catch {
       if (isClosed()) return refused('closed');
       if (!persistFailed) {

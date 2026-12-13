@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Regression tests for CodeRabbit PR #218 findings:
  * - 4652881403: verification authority reads control head using port controlSeed fallback when not persisted
@@ -206,7 +207,7 @@ async function fixture(state: TaskState = verifyState(), persistControl = true):
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   if (persistControl) {
     await stateStore.writeControl(TASK.taskId, { controlVersion: 2, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null, activeAuthorityRef: POLICY, activeClaimId: null });
   }

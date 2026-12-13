@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -242,7 +243,7 @@ test('R3-PARTIAL: durable uncertain patch settlement interrupted at writeControl
       assert.equal(await port.publishRecoveryEvidence(ctx.taskId, evidence), true);
 
       const { manager } = await createManager(ctx.taskId, ctx.workspaceId);
-      const postTask = await faultStore.readTask(ctx.taskId);
+      const postTask = await port.loadTask(ctx.taskId);
       assert.ok(postTask);
       const preControl = await faultStore.readControl(ctx.taskId, port.controlSeed);
 
@@ -288,7 +289,7 @@ test('R3-PARTIAL: durable uncertain patch settlement interrupted at writeControl
         const midControl = await faultStore.readControl(ctx.taskId, port.controlSeed);
         assert.equal(midControl.activeClaimId, claim.claimId, 'control.activeClaimId remains stuck until retry finishes');
         assert.equal(midControl.controlVersion, preControl.controlVersion);
-        const midTask = await faultStore.readTask(ctx.taskId);
+        const midTask = await port.loadTask(ctx.taskId);
         assert.equal(midTask?.stateVersion, postTask.stateVersion + 1);
       }
 
@@ -298,7 +299,7 @@ test('R3-PARTIAL: durable uncertain patch settlement interrupted at writeControl
       assert.deepEqual(mirrored, [settledRev], 'mirror runs exactly once');
       assert.equal(manager.hasActiveWriterLease(ctx.workspaceId), false, 'writer lease releases after recovery');
 
-      const finalTask = await faultStore.readTask(ctx.taskId);
+      const finalTask = await port.loadTask(ctx.taskId);
       const finalControl = await faultStore.readControl(ctx.taskId, port.controlSeed);
       const finalClaim = await faultStore.readClaim(ctx.taskId, claim.claimId);
       const finalAttempt = await faultStore.readAttempt(ctx.taskId, attempt.attemptId);
@@ -315,7 +316,7 @@ test('R3-PARTIAL: durable uncertain patch settlement interrupted at writeControl
       assert.ok(preparedReceipt);
       const repeated = await port.reconcileUncertain(preparedReceipt, true);
       assert.deepEqual(repeated, { outcome: 'settled', receiptId: preparedReceipt.reconciliationId, observedRevisionDigest: settledRev });
-      assert.equal((await faultStore.readTask(ctx.taskId))?.stateVersion, postTask.stateVersion + 1);
+      assert.equal((await port.loadTask(ctx.taskId))?.stateVersion, postTask.stateVersion + 1);
       assert.equal((await faultStore.readControl(ctx.taskId, port.controlSeed)).controlVersion, preControl.controlVersion + 1);
 
       // Genuine conflict (different receipt reusing same reconciliationId) must fail closed.
@@ -359,14 +360,14 @@ test('R3-PARTIAL: interrupted observed-unsettled patch settlement replays safely
     await port.transition(baseTask, 0);
     const claim = await port.claim(patchCtx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest }));
-    const postBeginTask = await faultStore.readTask(patchCtx.taskId);
+    const postBeginTask = await port.loadTask(patchCtx.taskId);
     assert.ok(postBeginTask);
-    await faultStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Repair' });
+    await seedStatePortV02(port.store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
     const observed = createTestRepositoryOutcomeReceiptV02(claim, attempt, patchCtx, { outcome: 'observed' });
     assert.deepEqual(await port.recordOutcome(observed), { outcome: 'recorded-unsettled', receiptId: observed.receiptId });
 
     assert.ok(observed.observedResultRevisionDigest);
-    await faultStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest });
+    await seedStatePortV02(port.store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest } }]);
     const ctrl = await faultStore.readControl(patchCtx.taskId, port.controlSeed);
     const recon = createTestObservedReconciliationReceiptV02(observed, claim, attempt, patchCtx, {
       expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
@@ -380,7 +381,7 @@ test('R3-PARTIAL: interrupted observed-unsettled patch settlement replays safely
     const retry = await port.reconcileObservedOutcome(recon);
     assert.deepEqual(retry, { outcome: 'settled', receiptId: recon.reconciliationId });
     const finalCtrl = await faultStore.readControl(patchCtx.taskId, port.controlSeed);
-    const finalTask = await faultStore.readTask(patchCtx.taskId);
+    const finalTask = await port.loadTask(patchCtx.taskId);
     assert.equal(finalCtrl.controlVersion, ctrl.controlVersion + 1);
     assert.equal(finalCtrl.activeClaimId, null);
     assert.equal(finalTask?.stateVersion, postBeginTask.stateVersion + 1);
@@ -422,7 +423,7 @@ test('R3-PARTIAL: interrupted observed-unsettled patch settlement replays safely
       assert.ok(await port.fenceAttemptRecipient(claim.claimId, executor));
       const evidence = makeRecoveryEvidence(outcome.receiptId, settledRev);
       await port.publishRecoveryEvidence(ctx.taskId, evidence);
-      const postTask = await faultStore.readTask(ctx.taskId);
+      const postTask = await port.loadTask(ctx.taskId);
       assert.ok(postTask);
       const preControl = await faultStore.readControl(ctx.taskId, port.controlSeed);
       const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
@@ -438,14 +439,14 @@ test('R3-PARTIAL: interrupted observed-unsettled patch settlement replays safely
       await assert.rejects(() => port.reconcileUncertain(recon, true), /INJECTED_DRIFT_WRITE_CONTROL/);
 
       const midCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
-      const midTask = await faultStore.readTask(ctx.taskId);
+      const midTask = await port.loadTask(ctx.taskId);
       assert.ok(midTask);
       if (driftMode === 'epoch-drift') {
         await faultStore.writeControl(ctx.taskId, { ...midCtrl, epoch: midCtrl.epoch + 1 });
       } else if (driftMode === 'newer-control-claim') {
         await faultStore.writeControl(ctx.taskId, { ...midCtrl, controlVersion: midCtrl.controlVersion + 1, activeClaimId: 'unrelated-newer-claim' });
       } else {
-        await faultStore.writeTask(ctx.taskId, { ...midTask, repositoryRevisionDigest: computeCanonicalSha256('unrelated-task-rev') });
+        await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...midTask, repositoryRevisionDigest: computeCanonicalSha256('unrelated-task-rev') } }]);
       }
 
       const replayed = await port.reconcileUncertain(recon, true);
@@ -536,7 +537,7 @@ test('R3-PARTIAL: durable uncertain run_command interrupted at writeControl repl
             }
           : undefined;
       if (evidence) await port.publishRecoveryEvidence(ctxWithView.taskId, evidence);
-      const preTask = await faultStore.readTask(ctxWithView.taskId);
+      const preTask = await port.loadTask(ctxWithView.taskId);
       assert.ok(preTask);
       const preCtrl = await faultStore.readControl(ctxWithView.taskId, port.controlSeed);
       const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctxWithView, {
@@ -564,7 +565,7 @@ test('R3-PARTIAL: durable uncertain run_command interrupted at writeControl repl
 
       const retried = await port.reconcileUncertain(recon, false);
       assert.deepEqual(retried, { outcome: 'settled', receiptId: recon.reconciliationId });
-      const finalTask = await faultStore.readTask(ctxWithView.taskId);
+      const finalTask = await port.loadTask(ctxWithView.taskId);
       const finalTimeout = finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'timeoutMs');
       assert.ok(finalTimeout);
       assert.equal(finalTimeout.reservations.length, 0);
@@ -817,7 +818,7 @@ test('R3-STALE: fresh recovery re-validates open outcome under acquired lease an
 
       const { manager } = await createManager(ctx.taskId, ctx.workspaceId);
       const sps = new StatePortStore(store, ctx.taskId);
-      const postTask = await sps.readTask(ctx.taskId);
+      const postTask = await port.loadTask(ctx.taskId);
       assert.ok(postTask);
       const preControl = await sps.readControl(ctx.taskId, port.controlSeed);
 

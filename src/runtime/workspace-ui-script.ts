@@ -4,8 +4,16 @@
  */
 
 import { WORKSPACE_UI_ACTIONS_SCRIPT } from './workspace-ui-actions.ts';
+import { WORKSPACE_UI_ROUTES } from './workspace-ui-routes.ts';
 
 const WORKSPACE_UI_CORE_SCRIPT = String.raw`
+  var workspaceRoutes = ${JSON.stringify(WORKSPACE_UI_ROUTES)};
+  function routeApi(name, params, body, extraHeaders) {
+    var route = workspaceRoutes[name];
+    var path = route.path.replace(/:([a-zA-Z]+)/g, function (_, key) { return encodeURIComponent(params[key]); });
+    if (name === "files") path += "?path=" + encodeURIComponent(params.path);
+    return api(route.method, path, body, extraHeaders);
+  }
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
@@ -334,7 +342,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     state.filePreview = { path: cleanPath, loading: true, targetLine: targetLine || 0, lines: [], lineCount: 0, error: null };
     renderRightPane();
     try {
-      var res = await api("GET", "/api/uc04/files?path=" + encodeURIComponent(cleanPath));
+      var res = await routeApi("files", { path: cleanPath });
       state.filePreview = {
         path: res.path || cleanPath,
         loading: false,
@@ -357,7 +365,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     state.artifactPreviews[artifactId] = { loading: true, text: "", error: null };
     renderFeed();
     try {
-      var res = await api("GET", "/api/artifacts/" + encodeURIComponent(artifactId));
+      var res = await routeApi("artifact", { id: artifactId });
       var txt = (res.mediaType ? res.mediaType + "\n" : "") + (res.text || JSON.stringify(res, null, 2));
       state.artifactPreviews[artifactId] = { loading: false, text: txt, error: null };
     } catch (err) {

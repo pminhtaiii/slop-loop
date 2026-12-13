@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /** Actual selected owner/process boundaries with declared synthetic admission and never-network fetch. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -269,7 +270,7 @@ test('authority published between E1 and recording may persist uncertainty, then
   try {
     const { port, facts, attempt, query } = await begun(root);
     const storage = new StatePortStore(port.store, facts.state.taskId);
-    const charged = (await storage.readTask(query.taskId))?.budgetLedgers;
+    const charged = (await port.loadTask(query.taskId))?.budgetLedgers;
     assert.ok(charged);
     const current = authorityFor(facts.admission);
     const next = { ...current, decisionAuthorityGeneration: current.decisionAuthorityGeneration + 1 };
@@ -287,7 +288,7 @@ test('authority published between E1 and recording may persist uncertainty, then
     assert.ok(recorded && reply);
     assert.equal(recorded.outcome, 'uncertain');
     assert.deepEqual(reply, { outcome: 'uncertain', receiptId: recorded.receiptId }, 'recording had begun, so null is not a no-write claim');
-    assert.deepEqual((await storage.readTask(query.taskId))?.budgetLedgers, charged, 'charges are never refunded');
+    assert.deepEqual((await port.loadTask(query.taskId))?.budgetLedgers, charged, 'charges are never refunded');
     // Existing owner semantics persist the conservative receipt after recording began; it stays an uncertain hold.
     const persisted = await storage.readOutcome(query.taskId, recorded.receiptId);
     assert.deepEqual(persisted, recorded);
@@ -378,7 +379,7 @@ test('mixed dispatch, absent/mutated accounting and corrupt/ambiguous receipts a
         const task = await owner.loadTask(query.taskId);
         assert.ok(task?.budgetLedgers?.length);
         const ledgers = fault === 'missing-ledger' ? task.budgetLedgers.slice(1) : task.budgetLedgers.map((row, i) => (i === 0 ? { ...row, consumed: row.consumed + 1 } : row));
-        await storage.writeTask(query.taskId, { ...task, budgetLedgers: ledgers });
+        await seedStatePortV02(owner.store, query.taskId, [{ record: { kind: 'task' }, value: { ...task, budgetLedgers: ledgers } }]);
       } else {
         const recovered = await recoverDurableInterruptedProviderAttempt(owner, query);
         assert.ok(recovered?.observation.outcome.status === 'recorded-outcome');

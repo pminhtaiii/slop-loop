@@ -22,7 +22,7 @@ UC-06 binds the existing reviewer/transport and `DurableReviewEvidenceStore` (`R
 
 ## Authority and ownership
 
-The system follows `Coding Agent = Model + Harness`: the model reasons and proposes; deterministic runtime code controls, authorizes, executes, and verifies.
+`Coding Agent = Model + Harness`: the model proposes; the runtime authorizes, executes and verifies. Six repair roles share admission checks but retain role-specific requirements.
 
 | Part | Owns |
 |---|---|
@@ -32,7 +32,7 @@ The system follows `Coding Agent = Model + Harness`: the model reasons and propo
 | Repository tools | Bounded workspace reads, search, controlled patching, approved commands, and test execution. |
 | Verification and review | Required checks establish completion; a separate read-only reviewer assesses the final diff and evidence. |
 
-The model does not receive unrestricted filesystem or shell access. State and recovery requirements are in [state_and_memory.md](state_and_memory.md); the contributor process in [workflow.md](workflow.md) does not define runtime transitions.
+Workspace UI routing selects a destination, not permission. The model has no unrestricted filesystem or shell access. See [state and recovery](state_and_memory.md) and [contributor workflow](workflow.md).
 
 ## Runtime flow
 
@@ -60,7 +60,7 @@ flowchart TD
     W -->|Accepted| D[Deliver with evidence]
 ```
 
-UC-02 uses `createQuestionInvestigation`: one ledger meters compilation, dispatch and guarded reads. Delivery checks issuance/binding; exhaustion/cancellation/unknown accounting ends claim-free. Projected navigation must fit; optional line labels preserve raw excerpts. T043 meters LLM resolution before ranking. Clarification stops early. Rank resolved queries and answer originals from fresh guarded reads. Rewrites cannot authorize absence. Switching waits for accounting. `question-host.ts` composes immutable sources, SQLite, embedding/reranker and counted providers without repair state. Product large and locked fixture/retrieval profiles stay separate; indexing is separately metered on the same lease. UC-04 persists via `question-service.ts`; authenticated async `/api/uc02` polls read-only. Snapshots seal uncommitted bytes without Git/OS locks. Gemini decoder omits array maxima; host validation keeps them. Both adapters bind prompt/schema; diagnostics are allowlisted, no auto-retry, explicit recovery keeps holds. CLIs provide campaign/Q&A. T041/G-QUALITY closed with user exceptions. See [acceptance](../specs/008-retrieval-augmented-generation/checklists/live-quality-acceptance.md).
+UC-02 uses `createQuestionInvestigation`: one ledger meters compilation, dispatch and guarded reads. Delivery checks issuance/binding. Sessions check identity, sources and budget. Exhaustion/cancellation/unknown accounting ends claim-free. Projected navigation must fit; optional line labels preserve raw excerpts. T043 meters LLM resolution before ranking. Clarification stops early. Rank resolved queries and answer originals from fresh guarded reads. Rewrites cannot authorize absence. Switching waits for accounting. `question-host.ts` composes immutable sources, SQLite, embedding/reranker and counted providers without repair state. Product large and locked fixture/retrieval profiles stay separate; indexing is separately metered on the same lease. UC-04 persists via `question-service.ts`; authenticated async `/api/uc02` polls read-only. Snapshots seal uncommitted bytes without Git/OS locks. Gemini decoder omits array maxima; host validation keeps them. Both adapters bind prompt/schema; diagnostics are allowlisted, no auto-retry, explicit recovery keeps holds. CLIs provide campaign/Q&A. T041/G-QUALITY closed with user exceptions. See [acceptance](../specs/008-retrieval-augmented-generation/checklists/live-quality-acceptance.md).
 
 UC-01 implements one supplied issue assessment through narrow guarded read/search/model ports. The explicit fixture profile remains mock-only. Delegated T011 adds pinned consumer-v1 production composition, bound task/run/repository/workspace/snapshot/config/policy/accounting/catalog/limits, explicit integer pricing, real provenance and invocation usage caps. Missing or incompatible capabilities fail closed. The delivered UC04 envelope projection remains production-ineligible because reservations are task-only and in-memory; Foundation evidence needs independently verified locators. Intake admits exact-digest protected-data-checked excerpts; assessment validates citations and impact dimensions, asks bound material questions and recommends compatible configured destinations without dispatch. Later invocations resolve immutable continuation/report/question/snapshot/config bindings before activity, retain unanswered questions and treat answers as reporter data, never approval. Shared ports own cumulative task accounting and uncertain usage. Controlled safety tests establish local behavior only. Shared evaluation registration extends the existing runner; real providers, durable policy/accounting/restart, grading isolation and runtime acceptance remain unverified. See [ADR-0005](../docs/adr/0005-uc01-triage-boundary-and-assessment.md), [decisions](../specs/002-uc01-issue-triage/contracts/decisions.md), and [delegation](../docs/use-case-delegation.md).
 

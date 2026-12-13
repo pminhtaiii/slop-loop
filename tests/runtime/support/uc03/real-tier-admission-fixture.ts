@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../../fixtures/state-port-v02-seed.ts';
 /** Shared fixture for the real-tier admission regression tests (PR #219 review). */
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -167,7 +168,7 @@ export async function createFixture(state: TaskState): Promise<Fixture> {
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   await stateStore.writeControl(TASK.taskId, { controlVersion: 2, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null, activeAuthorityRef: POLICY, activeClaimId: null });
 
   const boundDecisionId = state.plan?.decisionRef ?? DECISION_ID;
