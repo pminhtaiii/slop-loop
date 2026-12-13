@@ -1,5 +1,5 @@
 /**
- * UC-02 (Ask Codebase) and UC-01 (Triage Issue) view rendering & action fragment
+ * Ask Codebase and Triage Issue view rendering & action fragment
  * for Coding Agent Studio. Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
 
@@ -12,7 +12,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     state.uc02PendingOpId = opId;
     var op = null;
     for (var i = 0; i < 30; i++) {
-      op = await api("GET", "/api/uc02/operations/" + encodeURIComponent(opId));
+      op = await routeApi("questionOperation", { operationId: opId });
       if (reqSeq !== state.uc02Seq) return;
       if (!isUc02InFlight(op.status)) break;
       await new Promise(function (resolve) { setTimeout(resolve, 250); });
@@ -83,7 +83,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
         state.uc02Repo = targetRepo;
       }
       if (!state.uc02SessionId) {
-        var sess = await api("POST", "/api/uc02/sessions", {}, { "Idempotency-Key": "ui-sess-" + Date.now() + "-" + reqSeq });
+        var sess = await routeApi("questionSessions", {}, {}, { "Idempotency-Key": "ui-sess-" + Date.now() + "-" + reqSeq });
         if (reqSeq !== state.uc02Seq) return;
         state.uc02SessionId = sess.sessionId;
         state.uc02SessionVersion = typeof sess.sessionVersion === "number" ? sess.sessionVersion : (typeof sess.version === "number" ? sess.version : 1);
@@ -92,15 +92,15 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       if (state.uc02ClarificationId) turnBody.clarificationId = state.uc02ClarificationId;
       var opReceipt =
         state.uc02TaskId && state.uc02TurnId
-          ? await api(
-              "POST",
-              "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId) + "/tasks/" + encodeURIComponent(state.uc02TaskId) + "/turns",
+          ? await routeApi(
+              "questionTurn",
+              { sessionId: state.uc02SessionId, taskId: state.uc02TaskId },
               turnBody,
               { "Idempotency-Key": "ui-turn-" + Date.now() + "-" + reqSeq },
             )
-          : await api(
-              "POST",
-              "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId) + "/tasks",
+          : await routeApi(
+              "questionTask",
+              { sessionId: state.uc02SessionId },
               { expectedSessionVersion: state.uc02SessionVersion, repositoryId: targetRepo, question: trimmed },
               { "Idempotency-Key": "ui-ask-" + Date.now() + "-" + reqSeq },
             );
@@ -119,7 +119,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     } catch (err) {
       if (reqSeq !== state.uc02Seq) return;
       if (state.uc02SessionId) {
-        api("GET", "/api/uc02/sessions/" + encodeURIComponent(state.uc02SessionId))
+        routeApi("questionSession", { sessionId: state.uc02SessionId })
           .then(function (s) {
             if (typeof s.sessionVersion === "number") state.uc02SessionVersion = s.sessionVersion;
             else if (typeof s.version === "number") state.uc02SessionVersion = s.version;
@@ -269,7 +269,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
         },
       };
       if (targetRepo) payload.repositoryId = targetRepo;
-      var res = await api("POST", "/api/uc01/triage", payload);
+      var res = await routeApi("triage", {}, payload);
       if (reqSeq !== state.uc01Seq) return;
       state.uc01Result = res;
       recordUcHistory("triage", lines[0], res);

@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { runCli } from '../persistence/cli.ts';
 import { DurableStore, isSafeStorageId } from '../persistence/store.ts';
 
-const TASK_ACTION_RE = /^\/api\/uc04\/tasks\/([^/]+)\/(pause|resume|compact)$/u;
+import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 export interface WorkspaceUc04TaskContext {
   readonly repoRoot: string;
@@ -31,13 +31,12 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
  * Returns `true` if the route matched, `false` otherwise.
  */
 export async function tryHandleWorkspaceUc04TaskApi(req: IncomingMessage, res: ServerResponse, urlPath: string, ctx: WorkspaceUc04TaskContext): Promise<boolean> {
-  if ((req.method ?? 'GET') !== 'POST') return false;
-  const match = TASK_ACTION_RE.exec(urlPath);
-  if (!match) return false;
+  const route = matchWorkspaceRoute(req.method ?? 'GET', urlPath);
+  if (route?.name !== 'taskAction') return false;
 
   let taskId: string;
   try {
-    taskId = decodeURIComponent(match[1] ?? '');
+    taskId = decodeURIComponent(route.params['taskId'] ?? '');
   } catch {
     sendJson(res, 400, { ok: false, error: { code: 'INVALID_TASK_ID', message: 'Malformed taskId path segment.' } });
     return true;
@@ -48,7 +47,7 @@ export async function tryHandleWorkspaceUc04TaskApi(req: IncomingMessage, res: S
     return true;
   }
 
-  const action = match[2] as 'pause' | 'resume' | 'compact';
+  const action = route.params['action'] as 'pause' | 'resume' | 'compact';
   const store = new DurableStore(ctx.storeRoot);
   const task = await store.loadTaskState(taskId);
   const hasCheckpointOnly = !task && action === 'resume' && (await store.loadLatestCheckpoint(taskId)) !== null;

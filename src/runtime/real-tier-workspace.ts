@@ -12,12 +12,11 @@ import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { realTierWorkspaceBinding, attachableRealTierWorkspaceOwner, installRestoredRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
-import { withRecoveryBinding, readLockedRecoveryEligibility } from '../persistence/adapters/workspace-recovery-eligibility.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { observeHeldDockerWorkspace } from '../foundation/docker-workspace-recovery.ts';
 import {
   readWorkspaceAuthority,
+  preflightWorkspaceRecoveryEligibility,
   freezeWorkspaceAuthority,
   readWorkspaceRecoveryEligibility,
   issueEligibleWorkspaceSuccessor,
@@ -68,7 +67,7 @@ async function attachWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, a
   const policy = { policyId: authority.policyId, policyVersion: authority.policyVersion, configId: authority.configId, configVersion: authority.configVersion };
   const reader = assembly.owners.workspaceRecoveryReader(binding, owner, policy, authority);
   // Refuse incomplete canonical facts before freezing A; issuance still repeats eligibility under its lock.
-  const preflight = await withRecoveryBinding(reader, facts => new StatePortStore(facts.store, facts.binding.taskId).locked(facts.binding.taskId, () => readLockedRecoveryEligibility(facts)));
+  const preflight = await preflightWorkspaceRecoveryEligibility(reader);
   if (!preflight) return fail();
   const frozen = await freezeWorkspaceAuthority(store, binding);
   if (frozen.status !== 'committed' && frozen.status !== 'replayed') return fail();

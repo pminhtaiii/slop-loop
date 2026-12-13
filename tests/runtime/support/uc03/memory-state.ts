@@ -1,3 +1,4 @@
+import { outcomeContext, reconciliationContext } from '../../../../src/persistence/adapters/trusted-context.ts';
 import {
   type StatePort,
   type StatePortV02,
@@ -1710,15 +1711,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
   }
 
   private outcomeContext(claim: StoredClaimRecordV02, attempt: StoredAttemptRecordV02, task: TaskState): AttemptOutcomeValidationContextV02 {
-    return {
-      trustedAdmission: claim.context,
-      trustedClaim: claim.receipt,
-      trustedAttempt: attempt.receipt,
-      currentClaimStatus: claim.status === 'dispatched' ? 'dispatched' : 'attempting',
-      currentTaskStateVersion: task.stateVersion,
-      currentControlVersion: this.currentControlVersion,
-      currentEpoch: this.currentEpoch,
-    };
+    return outcomeContext(claim, attempt, task, { controlVersion: this.currentControlVersion, epoch: this.currentEpoch });
   }
 
   private reconciliationContext(
@@ -1731,37 +1724,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
     evidence?: MemoryRecoveryEvidenceV02,
     fence?: MemoryFenceProofV02,
   ): AttemptReconciliationValidationContextV02 {
-    const status = receipt.reconciliationKind === 'uncertain-attempt' ? 'uncertain' : 'observed-unsettled';
-    return {
-      trustedAdmission: claim.context,
-      trustedClaim: claim.receipt,
-      currentClaimStatus: status,
-      predecessorJournalStatus: status,
-      trustedAttempt: attempt.receipt,
-      trustedPredecessor: predecessor,
-      predecessorReceiptDigest: predecessor.receiptDigest,
-      currentTaskStateVersion: task.stateVersion,
-      currentControlVersion: this.currentControlVersion,
-      currentEpoch: this.currentEpoch,
-      trustedEvidenceRefs: evidenceRefs,
-      trustedAccountingIdentityDigest: computeCanonicalSha256({ predecessorReceiptDigest: predecessor.receiptDigest, reservationRefs: claim.receipt.reservationRefs }),
-      ...(evidence
-        ? {
-            trustedObservedEffectRef: evidence.effectEvidenceRef,
-            trustedAccountingEvidenceRefs: evidence.accountingEvidenceRefs,
-            ...(evidence.observedUsage ? { trustedObservedUsage: evidence.observedUsage } : {}),
-          }
-        : {}),
-      ...(fence
-        ? {
-            trustedFencingProof: {
-              fencedRecipientIdentity: fence.recipientIdentity,
-              fencingGeneration: fence.fencingGeneration,
-              proofRef: fence.proofRef,
-            },
-          }
-        : {}),
-    };
+    return reconciliationContext(claim, attempt, predecessor, receipt, task, { controlVersion: this.currentControlVersion, epoch: this.currentEpoch }, evidenceRefs, evidence, fence);
   }
 
   getLedgers(): readonly BudgetLedger[] {

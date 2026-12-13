@@ -26,6 +26,7 @@ import { inspectAttemptOutcomeFiles } from './state-port-v02-outcome-links.ts';
 import { authorityFor, contextMatchesTask } from './state-port-v02-admission.ts';
 import { authorityOf } from './state-port-v02-verification-records.ts';
 import { reconciliationContext, isValidRecoveryEvidence } from './state-port-v02-reconcile-context.ts';
+import { outcomeContext } from './trusted-context.ts';
 import type { StoredClaimV02, StoredAttemptV02, ControlRecordV02 } from './state-port-v02-types.ts';
 import type { WorkspaceAuthorityBinding } from './workspace-operation-authority.ts';
 
@@ -213,15 +214,15 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
     const matches = [...outcomes.values()].filter(row => row.attemptId === attempt.receipt.attemptId);
     if (matches.length !== 1 || control.controlVersion <= attempt.receipt.postBeginControlVersion || control.epoch < claim.receipt.epoch) return null;
     if (
-      !validateAttemptOutcomeReceiptV02(outcome, {
-        trustedAdmission: claim.context,
-        trustedClaim: claim.receipt,
-        trustedAttempt: attempt.receipt,
-        currentClaimStatus: isConfirmedDispatch(claim, attempt) ? 'dispatched' : 'attempting',
-        currentTaskStateVersion: attempt.receipt.postBeginTaskStateVersion,
-        currentControlVersion: attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0),
-        currentEpoch: claim.receipt.epoch,
-      }).ok
+      !validateAttemptOutcomeReceiptV02(
+        outcome,
+        outcomeContext(
+          claim,
+          attempt,
+          { stateVersion: attempt.receipt.postBeginTaskStateVersion },
+          { controlVersion: attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0), epoch: claim.receipt.epoch },
+        ),
+      ).ok
     )
       return null;
     const reconciliation = claim.settlement && reconciliations.get(claim.settlement.reconciliationId);

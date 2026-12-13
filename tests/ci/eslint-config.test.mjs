@@ -128,3 +128,49 @@ test('mock-private v02Calls history is restricted only in source while public sn
     );
   }
 });
+
+test('migrated state adapters reject hand-built claim status while trusted and unrelated owners remain allowed', async () => {
+  const eslint = new ESLint();
+  const migratedFiles = [
+    'src/persistence/adapters/state-port-v02-claims.ts',
+    'src/persistence/adapters/state-port-v02-reconcile-context.ts',
+    'src/persistence/adapters/state-port-v02-outcome-replay.ts',
+    'src/persistence/adapters/state-port-v02-patch-recovery.ts',
+    'src/persistence/adapters/state-port-v02-operation-lookup.ts',
+    'src/persistence/adapters/workspace-recovery-eligibility.ts',
+    'tests/runtime/support/uc03/memory-state.ts',
+  ];
+  const properties = ['currentClaimStatus: "attempting"', '"currentClaimStatus": "attempting"', '["currentClaimStatus"]: "attempting"', 'currentClaimStatus'];
+  for (const filePath of migratedFiles) {
+    for (const property of properties) {
+      const [result] = await eslint.lintText(`export const currentClaimStatus = "attempting"; export const context = { ${property} };`, { filePath });
+      assert.equal(result.messages.filter(message => message.ruleId === 'no-restricted-syntax').length, 1, `${filePath}: ${property} should be rejected`);
+      assert.equal(result.fatalErrorCount, 0);
+      assert.equal(ESLint.getErrorResults([result]).length, 1);
+    }
+    const [allowed] = await eslint.lintText('export function read(context: { currentClaimStatus: string }): string { const { currentClaimStatus } = context; return currentClaimStatus; }', {
+      filePath,
+    });
+    assert.equal(allowed.errorCount, 0, `${filePath}: reading status should remain allowed`);
+  }
+  for (const filePath of ['src/persistence/adapters/trusted-context.ts', 'src/contracts/foundation/v02/outcome.ts']) {
+    for (const property of properties) {
+      const [result] = await eslint.lintText(`export const currentClaimStatus = "attempting"; export const context = { ${property} };`, { filePath });
+      assert.equal(
+        result.messages.some(message => message.ruleId === 'no-restricted-syntax'),
+        false,
+        `${filePath}: ${property} should remain allowed`,
+      );
+      assert.equal(result.fatalErrorCount, 0);
+    }
+  }
+  for (const filePath of migratedFiles.filter(file => file.startsWith('src/'))) {
+    for (const source of [
+      'export function inspect(mock: { v02Calls: unknown }) { const { v02Calls } = mock; return v02Calls; }',
+      "export const load = () => import('../../tests/runtime/support/mock.js');",
+    ]) {
+      const [result] = await eslint.lintText(source, { filePath });
+      assert.equal(result.messages.filter(message => message.ruleId === 'no-restricted-syntax').length, 1, `${filePath}: prior source restrictions should survive`);
+    }
+  }
+});

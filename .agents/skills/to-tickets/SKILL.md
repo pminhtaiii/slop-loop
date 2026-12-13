@@ -43,7 +43,11 @@ Give each ticket its **blocking edges**: the other tickets that must complete be
 
 **Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
 
-### 4. Quiz the user
+### 4. Check breakdown authority
+
+When the user explicitly asks to create, file or publish GitHub issues for agreed scope, they delegate the breakdown within that scope. Record the request in `contracts/decisions.md`, show the breakdown as a progress update and continue through steps 5 and 6 without waiting for another vote. Reuse an already approved breakdown. This never authorizes implementation.
+
+Pause for unresolved scope, conflicting dependencies, or a requested review checkpoint. A draft-only or local-only request never permits GitHub writes. Otherwise, if the user has not delegated or approved the breakdown, ask the questions below before proceeding.
 
 Present the proposed breakdown as a numbered list. For each ticket, show:
 
@@ -51,17 +55,17 @@ Present the proposed breakdown as a numbered list. For each ticket, show:
 - **Blocked by**: which other tickets (if any) must complete first
 - **What it delivers**: the end-to-end behaviour this ticket makes work
 
-Ask the user:
+When approval is outstanding, ask the user:
 
 - Does the granularity feel right? (too coarse / too fine)
 - Are the blocking edges correct: does each ticket only depend on tickets that genuinely gate it?
 - Should any tickets be merged or split further?
 
-Iterate until the user approves the breakdown.
+Resolve requested changes before writing tickets.
 
 ### 5. Write the repository tickets
 
-After the user approves the breakdown, write one file per ticket under `specs/<feature>/tickets/NN-<slug>.md`, numbered from `01` in dependency order (blockers first). Run the validator, complete both review lanes and record plan approval before publishing through step 6. Use the local template below. Give every blocking edge an exact ticket number from this folder; use `None (can start immediately)` for roots. Preserve existing ticket identities and statuses when revising an approved breakdown; report changed dependencies for reassessment.
+With an approved or delegated breakdown, write one file per ticket under `specs/<feature>/tickets/NN-<slug>.md`, numbered from `01` in dependency order (blockers first). Run the validator, complete both review lanes and record plan approval before publishing through step 6. Use the local template below. Give every blocking edge an exact ticket number from this folder; use `None (can start immediately)` for roots. Preserve existing ticket identities and statuses when revising an approved breakdown; report changed dependencies for reassessment.
 
 The **Status** line in each ticket is the task-status ledger, with exactly four values:
 
@@ -76,7 +80,7 @@ Return the spec path, ticket paths, blocking graph and current frontier. Check t
 
 ### 6. Publish to GitHub
 
-After writing or revising ticket files, require passing validation, both independent review lanes and plan approval, then run this mandatory publication command without another confirmation:
+Honor draft-only and local-only limits. Otherwise, after validation, both independent review lanes and recorded plan approval pass, run this mandatory command in the same run without another confirmation. A dry run or a list of local files is not publication. If blocked, report the failed gate or GitHub error and the retry prefix; never mark partial publication complete.
 
 ```powershell
 node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <feature-stable-prefix>

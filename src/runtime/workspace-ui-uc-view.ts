@@ -4,7 +4,7 @@
  * Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
 
-import { WORKSPACE_UI_UC01_UC02_SCRIPT } from './workspace-ui-uc01-uc02-view.ts';
+import { WORKSPACE_UI_UC01_UC02_SCRIPT } from './workspace-ui-triage-questions.ts';
 
 const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
   function kvItem(label, value) {

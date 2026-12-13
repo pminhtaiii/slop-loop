@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * UC-03 delivery authority binding regression tests (issue #221 item 2).
  * Verifies Review->Deliver commit is bound to the authority that accepted the review,
@@ -129,7 +130,7 @@ test('Item 2: Review->Deliver commit refuses if authority generation changed bet
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_AUTHORITY },
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Stage completion facts recording authority generation 1
     const staged = await port.stageCompletionReceipt(completionFacts, {
@@ -177,7 +178,7 @@ test('Item 2: Review->Deliver commit refuses if control version changed between 
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_AUTHORITY },
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Stage completion facts recording controlVersion 1
     const staged = await port.stageCompletionReceipt(completionFacts, {
@@ -235,7 +236,7 @@ test('Item 2: fixture path with trusted.completion refuses commit when authority
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_AUTHORITY },
       trustedTransitions: trustedTransitions as never,
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Authority is superseded to generation 2
     const storage = new StatePortStore(store);
@@ -271,7 +272,7 @@ test('Item 2: matching authority generation and control version commits successf
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_AUTHORITY },
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     const staged = await port.stageCompletionReceipt(completionFacts, {
       expectedReviewHead: 10,

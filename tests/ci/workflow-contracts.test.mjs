@@ -139,6 +139,12 @@ test('every policy name has a runnable counterpart in its declared workflow job'
   }
 });
 
+test('lint checkout includes base history for the behavior naming comparison', () => {
+  const lint = WORKFLOWS.find(file => file.job('static-lint')).job('static-lint');
+  const checkout = lint.block.join('\n').split('uses: actions/checkout@')[1].split('\n      - ')[0];
+  assert.match(checkout, /^ +fetch-depth: 0$/m);
+});
+
 test('the command matcher refuses a mention and accepts a command position', () => {
   assert.equal(runsCommand(['        run: echo node scripts/ci/check-context.mjs'], 'node scripts/ci/check-context.mjs'), false, 'echoing a command does not run it');
   assert.equal(runsCommand(['        # run: node scripts/ci/check-context.mjs'], 'node scripts/ci/check-context.mjs'), false, 'a commented command is documentation');

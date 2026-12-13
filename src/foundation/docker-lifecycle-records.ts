@@ -111,45 +111,6 @@ export function prepareLifecycleClosure(journal: LifecycleJournal, bound: string
   return evidenceDigest === null ? null : { evidenceDigest, before: computeCanonicalSha256(journal), after };
 }
 
-/** Compare-and-prune once under the existing journal lock; an acknowledged retry writes nothing. */
-export async function commitLifecycleClosure(
-  storage: { locked<T>(task: string, use: () => Promise<T>): Promise<T>; statePath(task: string, name: string): string; writeJson(path: string, value: unknown): Promise<void> },
-  task: string,
-  read: () => Promise<LifecycleJournal>,
-  prepared: NonNullable<ReturnType<typeof prepareLifecycleClosure>>,
-  bound: string,
-  tier: string,
-): Promise<void> {
-  await storage.locked(task, async () => {
-    const current = computeCanonicalSha256(await read());
-    if (current === computeCanonicalSha256(prepared.after)) return;
-    if (current !== prepared.before) throw new Error('LIFECYCLE_JOURNAL_DRIFT');
-    await storage.writeJson(storage.statePath(task, 'docker-lifecycle.json'), sealLifecycleJournal(bound, tier, prepared.after));
-  });
-}
-
-/** An original same-process closure reuses its exact prepared evidence across release retries. */
-export function createLifecycleClosure(
-  storage: Parameters<typeof commitLifecycleClosure>[0],
-  task: string,
-  read: () => Promise<LifecycleJournal>,
-  bound: string,
-  tier: string,
-  taskOperation: string,
-): { close(): Promise<string | null>; prune(): Promise<void> } {
-  let prepared: ReturnType<typeof prepareLifecycleClosure> = null;
-  return {
-    close: async () => {
-      prepared ??= prepareLifecycleClosure(await read(), bound, taskOperation);
-      return prepared?.evidenceDigest ?? null;
-    },
-    prune: async () => {
-      if (!prepared) throw new Error('LIFECYCLE_CLOSURE_UNPREPARED');
-      await commitLifecycleClosure(storage, task, read, prepared, bound, tier);
-    },
-  };
-}
-
 /** Append-only verification pairs: an interrupted/failed observation is never reopened by a healthy later one. */
 export function originalVerificationsClosed(raw: string): boolean {
   let pending: string | null = null;
@@ -185,30 +146,6 @@ export async function beforeDeadline<T>(deadline: number, use: () => Promise<T>)
     return value;
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/** Distinguish unknown journal writes from pre-write refusal. */
-export async function mutateLifecycleJournal(
-  storage: { locked<T>(task: string, use: () => Promise<T>): Promise<T>; statePath(task: string, name: string): string; writeJson(path: string, value: unknown): Promise<void> },
-  task: string,
-  read: () => Promise<LifecycleJournal>,
-  change: (j: LifecycleJournal) => void,
-  bound: string,
-  tier: string,
-  hold: () => never,
-): Promise<void> {
-  let writing = false;
-  try {
-    await storage.locked(task, async () => {
-      const journal = await read();
-      change(journal);
-      writing = true;
-      await storage.writeJson(storage.statePath(task, 'docker-lifecycle.json'), sealLifecycleJournal(bound, tier, journal));
-    });
-  } catch (error) {
-    if (writing) hold();
-    throw error;
   }
 }
 

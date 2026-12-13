@@ -14,7 +14,7 @@ import { admitEvaluationProfile, type CatalogEntry } from './evaluation-profile.
 import { createEvaluationService } from './evaluation-service.ts';
 import type { EvaluationGraph, EvaluationGraphResult, MilestoneView, ServiceControl } from './evaluation-service-types.ts';
 import { callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
-import { createLiveUc01Port, createLiveUc06Port } from './workspace-ui-live-uc01-uc06.ts';
+import { createLiveUc01Port, createLiveUc06Port } from './workspace-ui-live-triage-review.ts';
 
 const execFileAsync = promisify(execFile);
 

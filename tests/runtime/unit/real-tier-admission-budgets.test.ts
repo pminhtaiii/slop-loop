@@ -8,13 +8,14 @@ import { computeCanonicalSha256, type BugTask, type TaskState } from '../../../s
 import type { PolicyFactsV02 } from '../../../src/approvals/policy.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approval-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { stageClaimReservations } from '../../../src/persistence/adapters/state-port-v02-ledgers.ts';
 import { bindIssuedDecision } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
 import { approvedPlanCoderAdmission } from '../../../src/runtime/real-tier-coder-admission.ts';
 import { realTierReviewerAdmission } from '../../../src/runtime/real-tier-reviewer-admission.ts';
 import { DEFAULT_CHECK_WORKING_DIRECTORY, verifyCheckAdmission } from '../../../src/runtime/real-tier-verify-admission.ts';
 import { constrainedCommandAdmission } from '../../../src/runtime/real-tier-command-admission.ts';
+import { buildRoleAdmission } from '../../../src/runtime/real-tier-admissions.ts';
 import { createRealTierOwners, observedSyntheticPlan } from '../../../src/runtime/real-tier-owners.ts';
 import { createHostActionContext } from '../../../src/runtime/host-action-context.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
@@ -219,7 +220,7 @@ test('reviewer admission reports nothing on success and preserves legacy no-obse
   assert.deepEqual(await f.port.loadTask(TASK.taskId), state);
   assert.equal((await f.port.readVerificationAuthoritySnapshot(TASK.taskId))?.activeClaimId, null);
   const exhausted = makeTaskState('Review', tokenLedgersWith(0));
-  await f.stateStore.writeTask(TASK.taskId, exhausted);
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: exhausted }]);
   assert.equal(await realTierReviewerAdmission(makeAssembly(), TASK, f.port, { ...request, state: exhausted }), undefined);
 });
 
@@ -252,7 +253,7 @@ test('CR-4653752270: coder admission sizes token reservation from remaining room
   assert.ok(staged, 'Durable owner atomic reservation check must succeed for sized 1500 tokens');
 
   const exhaustedState = makeTaskState('Patch', tokenLedgersWith(1));
-  await f.stateStore.writeTask(TASK.taskId, exhaustedState);
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: exhaustedState }]);
   const refused = await approvedPlanCoderAdmission(assembly, TASK, f.port, {
     task: TASK,
     state: exhaustedState,
@@ -287,7 +288,7 @@ test('CR-4653752302: reviewer admission sizes token reservation from remaining r
   assert.ok(staged, 'Durable owner atomic reservation check must succeed for sized 1500 tokens');
 
   const exhaustedState = makeTaskState('Review', tokenLedgersWith(0));
-  await f.stateStore.writeTask(TASK.taskId, exhaustedState);
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: exhaustedState }]);
   const refused = await realTierReviewerAdmission(assembly, TASK, f.port, {
     task: TASK,
     state: exhaustedState,
@@ -320,7 +321,7 @@ test('CR-4653752292: reviewer admission sets cumulative cap in receipt and admit
   assert.ok(staged, 'Durable owner reservation must admit 2nd review under cumulative cap of 2');
 
   const state2 = makeTaskState('Review', iterationLedgersWith(2));
-  await f.stateStore.writeTask(TASK.taskId, state2);
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: state2 }]);
   const refused3rd = await realTierReviewerAdmission(assembly, TASK, f.port, {
     task: TASK,
     state: state2,
@@ -344,7 +345,7 @@ test('CR-4653752273: real-tier-owners passes verified policy identity (policyId,
   });
 
   const taskState = makeTaskState('Verify', seedLedgers(TASK));
-  await new StatePortStore(store).writeTask(TASK.taskId, taskState);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: taskState }]);
 
   const distinctPolicy = {
     policyId: 'repair-policy',
@@ -378,7 +379,7 @@ test('CR-4653752273: real-tier-owners passes verified policy identity (policyId,
   const equalTask: BugTask = { ...TASK, taskId: 'task-equal-1' };
   const equalPolicy = { policyId: 'common-policy', policyVersion: '1.0.0', configId: 'common-policy', configVersion: '1.0.0' };
   const equalState = makeTaskState('Verify', seedLedgers(equalTask), equalTask);
-  await new StatePortStore(store).writeTask('task-equal-1', equalState);
+  await seedStatePortV02(store, 'task-equal-1', [{ record: { kind: 'task' }, value: equalState }]);
 
   const equalBound = owners.taskOwners({
     taskId: 'task-equal-1',
@@ -436,7 +437,7 @@ test('CR-4653752312: verify admission compares pinned check without workingDirec
   const pinnedWithExplicitWd = { ...pinnedCheckWithoutWd, workingDirectory: 'custom/dir' };
   const taskWithExplicitWd: BugTask = { ...TASK, requiredChecks: [pinnedWithExplicitWd] };
   const explicitState = makeTaskState('Verify', seedLedgers(taskWithExplicitWd), taskWithExplicitWd);
-  await f.stateStore.writeTask(TASK.taskId, explicitState);
+  await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: explicitState }]);
 
   const explicitDecisionRef = explicitState.plan?.decisionRef ?? 'dec-plan-001';
   const explicitBound = makeBinding('approved', explicitState.plan?.checkSetDigest ?? CHECK_SET_DIGEST, explicitDecisionRef);
@@ -564,6 +565,24 @@ test('C02 supported-nonallowlisted-command: constrained command pauses before ex
   await bound.statePort.transition({ ...afterPlan, stateVersion: afterPlan.stateVersion + 1, node: 'Patch', nextAction: 'apply-patch' }, afterPlan.stateVersion);
   const patchState = await bound.statePort.loadTask(cmdTask.taskId);
   assert.ok(patchState);
+  for (const role of ['coder', 'patch', 'command', 'consequential'] as const) {
+    const prepared = await buildRoleAdmission(cmdTask, bound.statePort, { role, state: patchState, purpose: 'propose-patch' });
+    assert.ok(prepared.ok, role);
+    const facts = prepared.facts('baseline-role-check', planActionDigest);
+    assert.equal(facts.planDecisionRef, planDecisionRef);
+    assert.equal(facts.planApplicability, 'approved-plan');
+    assert.deepEqual(facts.policyIdentity, policyId);
+    assert.equal(facts.providerRequest, null);
+    assert.equal(facts.command, null);
+    assert.equal(facts.patch, null);
+    assert.equal(prepared.owner.epoch, bound.statePort.readControlHead(cmdTask.taskId)?.epoch);
+    assert.equal(await prepared.isCurrent(), true);
+    const head = bound.statePort.readControlHead(cmdTask.taskId);
+    assert.ok(head);
+    await seedStatePortV02(owners.store, cmdTask.taskId, [{ record: { kind: 'control' }, value: { ...head, epoch: head.epoch + 1 } }]);
+    assert.equal(await prepared.isCurrent(), false, `${role}: stale epoch`);
+    await seedStatePortV02(owners.store, cmdTask.taskId, [{ record: { kind: 'control' }, value: head }]);
+  }
   await bound.statePort.transition({ ...patchState, stateVersion: patchState.stateVersion + 1, node: 'Verify', nextAction: 'verify' }, patchState.stateVersion);
   const verifyState = await bound.statePort.loadTask(cmdTask.taskId);
   assert.ok(verifyState);

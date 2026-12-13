@@ -1,11 +1,10 @@
 /** Fixed held observation of original bytes: no ordinary scope, activation, fill or caller-selected command. */
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import type { WorkspaceRecipientHandle, WorkspaceAuthorityBinding, WorkspaceRecoveryObservationHandle } from '../persistence/adapters/workspace-operation-authority.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
+import { DockerLifecycleJournal } from './docker-lifecycle-journal.ts';
 import { anchorRunSpec, createArguments, inspectMatchesIntent, snapshotDockerProfile } from './docker-controller-argv.ts';
-import { LIFECYCLE_PROTOCOL, prepareLifecycleClosure, commitLifecycleClosure, lifecycleSettled, openLifecycleJournal, sealLifecycleJournal } from './docker-lifecycle-records.ts';
+import { lifecycleSettled } from './docker-lifecycle-records.ts';
 import { measureRepositoryVolume } from './docker-repository-measurement.ts';
 import { callPinnedHost, spawnSucceeded, spawnSettled } from './docker-spawn.ts';
 import { pinnedHostOf, type PinnedDockerHost, type WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
@@ -40,14 +39,22 @@ export async function recoveryCallAllowed(scope: unknown, host: PinnedDockerHost
 export async function observeHeldDockerWorkspace(
   options: CreateLifecycleOptions & { readonly observation: WorkspaceRecoveryObservationHandle },
 ): Promise<Readonly<{ status: 'observed'; snapshot: CanonicalRepositorySnapshot; evidenceDigest: string }> | WorkspaceLifecycleRefusal> {
-  const host = pinnedHostOf(options?.host);
+  const trustedHost = options?.host;
+  const host = pinnedHostOf(trustedHost);
   const profile = snapshotDockerProfile(options?.profile);
   if (!host || !profile) return { status: 'refused' as const, reason: 'observation-input-unavailable' };
   const { store, recipient, observation } = options;
   const binding = structuredClone(options.binding);
   const { inspectWorkspaceEffectRecipient, readWorkspaceRecoveryObservation, endWorkspaceRecoveryObservation } = await import('../persistence/adapters/workspace-operation-authority.ts');
-  const selected = await realpath(store.baseDir);
-  if (host.store !== null && host.store !== selected) return { status: 'refused' as const, reason: 'foreign-store' };
+  let records: DockerLifecycleJournal;
+  try {
+    records = await DockerLifecycleJournal.open(store, trustedHost, binding);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LIFECYCLE_JOURNAL_FOREIGN_STORE') return { status: 'refused', reason: 'foreign-store' };
+    if (error instanceof Error && ['LIFECYCLE_JOURNAL_HOST_MISMATCH', 'LIFECYCLE_JOURNAL_INVALID_BINDING', 'LIFECYCLE_JOURNAL_INVALID_RESOURCES'].includes(error.message))
+      return { status: 'refused', reason: 'observation-authority-unavailable' };
+    throw error;
+  }
   const verify = async (): Promise<boolean> => {
     const identity = await inspectWorkspaceEffectRecipient(recipient, store, binding);
     const observed = await readWorkspaceRecoveryObservation(observation);
@@ -74,16 +81,11 @@ export async function observeHeldDockerWorkspace(
   const scratch = resources['scratchVolumeId'];
   if (Object.keys(resources).length !== 2 || !repo || !scratch) return { status: 'refused' as const, reason: 'observation-resources-invalid' };
   const volumes = { repo, scratch };
-  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
-  const bound = computeCanonicalSha256({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
-  const storage = new StatePortStore(store, binding.taskId);
-  const path = storage.statePath(binding.taskId, 'docker-lifecycle.json');
-  const read = async () => {
-    const raw = await storage.readText(path);
-    return raw === null ? null : openLifecycleJournal(raw, bound, tier);
-  };
-  let journal = await read();
-  if (!journal || !lifecycleSettled(journal, volumes)) return { status: 'refused' as const, reason: 'observation-journal-unsettled' };
+  const { namespace } = host;
+  const bound = records.bindingDigest;
+  const read = await records.read();
+  if (read.status !== 'observed' || !lifecycleSettled(read.journal, volumes)) return { status: 'refused' as const, reason: 'observation-journal-unsettled' };
+  let journal = read.journal;
   const call = async (args: readonly string[], limits: StructuredSpawnOptions = OP) => {
     const token = Object.freeze({});
     const permit = { host, args: Object.freeze([...args]), open: true, verify };
@@ -114,14 +116,9 @@ export async function observeHeldDockerWorkspace(
     );
   };
   if (!(await anchorValid())) return { status: 'refused' as const, reason: 'observation-anchor-invalid' };
-  const mutate = async (change: (value: LifecycleJournal) => void) =>
-    storage.locked(binding.taskId, async () => {
-      const current = await read();
-      if (!current || computeCanonicalSha256(current) !== computeCanonicalSha256(journal)) throw new Error('OBSERVATION_JOURNAL_DRIFT');
-      change(current);
-      await storage.writeJson(path, sealLifecycleJournal(bound, tier, current));
-      journal = current;
-    });
+  const mutate = async (change: (value: LifecycleJournal) => void) => {
+    journal = await records.mutate(change, { expectedDigest: computeCanonicalSha256(journal) });
+  };
   try {
     const snapshot = await measureRepositoryVolume(
       volumes.repo,
@@ -173,23 +170,12 @@ export async function observeHeldDockerWorkspace(
       },
     );
     if (!(await verify()) || !(await anchorValid())) throw new Error('OBSERVATION_CONTINUITY_UNKNOWN');
-    const prepared = prepareLifecycleClosure(journal, bound, observation.operationId);
+    const prepared = await records.prepareClosure(observation.operationId, { expectedDigest: computeCanonicalSha256(journal) });
     if (!prepared || !lifecycleSettled(prepared.after, volumes)) throw new Error('OBSERVATION_CLOSURE_UNKNOWN');
     const { evidenceDigest } = prepared;
     const ended = await endWorkspaceRecoveryObservation(observation, { status: 'succeeded', evidenceDigest });
     if (ended.status !== 'committed' && ended.status !== 'replayed') throw new Error('OBSERVATION_END_UNKNOWN');
-    await commitLifecycleClosure(
-      storage,
-      binding.taskId,
-      async () => {
-        const current = await read();
-        if (!current) throw new Error('OBSERVATION_JOURNAL_UNAVAILABLE');
-        return current;
-      },
-      prepared,
-      bound,
-      tier,
-    );
+    await records.commitClosure(prepared);
     return { status: 'observed', snapshot, evidenceDigest };
   } catch {
     return { status: 'refused', reason: 'observation-remains-held' }; /* Unknown effects never clear A pending. */
@@ -205,12 +191,14 @@ export async function prepareDockerLifecycle(options: CreateLifecycleOptions): P
       binding: WorkspaceAuthorityBinding;
       recipient: WorkspaceRecipientHandle;
       bound: string;
+      journal: DockerLifecycleJournal;
       profile: DockerProfile;
       origin: 'initial' | 'eligible-successor' | 'state-only-successor';
     }
 > {
   const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-  const host = pinnedHostOf(options?.host);
+  const trustedHost = options?.host;
+  const host = pinnedHostOf(trustedHost);
   if (!host) return { status: 'refused' as const, reason: 'unauthentic-host' };
   const { store, recipient } = options;
   const profile = snapshotDockerProfile(options.profile);
@@ -237,11 +225,13 @@ export async function prepareDockerLifecycle(options: CreateLifecycleOptions): P
   if (view.view.generation !== recipient.generation) return { status: 'refused' as const, reason: 'stale-recipient' };
   const { repoVolumeId: repo, scratchVolumeId: scratch, ...rest } = binding.resources as Readonly<Record<string, string>>;
   if (!repo || !scratch || Object.keys(rest).length) return { status: 'refused' as const, reason: 'resources-unsupported' };
-  const selected = await realpath(store.baseDir);
-  if (host.store !== null && host.store !== selected) return { status: 'refused' as const, reason: 'foreign-store' };
-  const { endpoint, daemonIdentity: daemon, namespace, tier, lifetime } = host;
-  const bound = computeCanonicalSha256({ protocol: LIFECYCLE_PROTOCOL, store: selected, binding, host: { endpoint, daemon, namespace, tier, lifetime } });
-  return { host, store, binding, recipient, bound, profile, origin: identity.origin };
+  try {
+    const journal = await DockerLifecycleJournal.open(store, trustedHost, binding);
+    return { host, store, binding, recipient, bound: journal.bindingDigest, journal, profile, origin: identity.origin };
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LIFECYCLE_JOURNAL_FOREIGN_STORE') return { status: 'refused', reason: 'foreign-store' };
+    throw error;
+  }
 }
 
 /** Exact original never-started anchor; no reconstruction or substitute primitive is accepted. */

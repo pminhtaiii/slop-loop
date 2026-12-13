@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { loadWorkspaceEnv } from '../../../src/runtime/workspace-ui-live-gemini.ts';
-import { resolveLiveUc02Artifacts } from '../../../src/runtime/workspace-ui-live-uc02.ts';
+import { resolveLiveUc02Artifacts } from '../../../src/runtime/workspace-ui-live-questions.ts';
 
 describe('workspace-ui --live mode', () => {
   it('parses --live flag, UC-02 ONNX artifact flags, and rejects conflicting mode flags', () => {

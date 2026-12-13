@@ -11,9 +11,10 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
+import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
 import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
 import { loadWorkspaceEnv, resolveLiveGeminiConfig } from '../runtime/workspace-ui-live-gemini.ts';
-import { createLiveUc02Upstream, type LiveUc02ArtifactOverrides } from '../runtime/workspace-ui-live-uc02.ts';
+import { createLiveUc02Upstream, type LiveUc02ArtifactOverrides } from '../runtime/workspace-ui-live-questions.ts';
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
@@ -334,55 +335,30 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
-    if ((method === 'GET' || method === 'HEAD') && (urlPath === '/' || urlPath === '/index.html')) {
-      sendWorkspacePage(req, res);
-      return;
-    }
-
-    if (urlPath === '/api/uc06/review' && method === 'POST' && resolvedTarget !== 'standalone') {
-      proxyRequest(resolvedTarget, req, res, undefined, proxyToken, false, proxyTimeoutMs);
-      return;
-    }
-
-    if (urlPath.startsWith('/api/uc06/') || urlPath.startsWith('/api/uc04/')) {
-      void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
-        .then(handled => {
-          if (!handled) {
-            sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
-          }
-        })
-        .catch(() => {
-          sendJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
-        });
-      return;
-    }
-
-    if (urlPath === '/classic') {
-      if (method !== 'GET' && method !== 'HEAD') {
-        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Classic document navigation accepts GET or HEAD.');
+    const destination = selectWorkspaceDestination(method, urlPath, resolvedTarget !== 'standalone');
+    switch (destination.kind) {
+      case 'page':
+        sendWorkspacePage(req, res);
+        return;
+      case 'local':
+        void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
+          .then(handled => {
+            if (!handled) sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
+          })
+          .catch(() => {
+            sendJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
+          });
+        return;
+      case 'proxy': {
+        const internalTarget = isUc02 ? uc02TargetUrl : undefined;
+        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs, Boolean(internalTarget));
         return;
       }
-      if (resolvedTarget === 'standalone') {
-        sendJsonError(res, 404, 'CLASSIC_UNAVAILABLE', 'Classic console requires --target or --host.');
+      case 'error':
+        if (isUc02) sendUc02Error(res, destination.status, destination.code);
+        else sendJsonError(res, destination.status, destination.code, destination.message);
         return;
-      }
-      proxyRequest(resolvedTarget, req, res, '/', undefined, false, proxyTimeoutMs);
-      return;
     }
-
-    if (urlPath.startsWith('/api/')) {
-      if (resolvedTarget === 'standalone') {
-        if (isUc02) sendUc02Error(res, 503, 'UPSTREAM_UNCONFIGURED');
-        else sendJsonError(res, 503, 'UPSTREAM_UNCONFIGURED', 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.');
-        return;
-      }
-      const useInternalUc02 = Boolean(isUc02 && uc02TargetUrl);
-      const proxyTarget = useInternalUc02 && uc02TargetUrl ? uc02TargetUrl : resolvedTarget;
-      proxyRequest(proxyTarget, req, res, undefined, proxyToken, isUc02, proxyTimeoutMs, useInternalUc02);
-      return;
-    }
-
-    sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
   });
 
   try {

@@ -1,66 +1,20 @@
 import { inspectWorkspaceEffectRecipient, initializeWorkspaceAuthority, type WorkspaceRecipientHandle, type WorkspaceAuthorityBinding } from '../persistence/adapters/workspace-operation-authority.ts';
-import { initialOwner, successor, readOwnerContent, type WorkspaceOwner } from '../persistence/adapters/workspace-authority-records.ts';
+import { WorkspaceOwnerStore, type WorkspaceOwnerExpectation } from '../persistence/adapters/workspace-owner-store.ts';
+import type { WorkspaceOwner } from '../persistence/adapters/workspace-authority-records.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle, type DockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
 import { dockerProfileOf } from './real-tier-assembly.ts';
 /** Immutable initial workspace owner and explicitly fenced succession after confirmed process death. */
-import { lstatSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { computeCanonicalSha256, computeCheckSetDigest } from '../contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy.ts';
-import { atomicWrite, isSafeStorageId } from '../persistence/store.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
-import { DEFAULT_CONTROL } from '../persistence/adapters/state-port-v02-types.ts';
-import { createWorkingCopyRoot, withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
+import { isSafeStorageId } from '../persistence/store.ts';
+import { withWorkingCopyRecord, workingCopyRoot } from './real-tier-working-copy.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 
 function refuse(): never {
   throw new Error('WORKSPACE_OWNER_REQUIRED');
 }
-function regular(path: string): boolean {
-  workingCopyRoot(dirname(path));
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isFile() || stat.isSymbolicLink()) refuse();
-  return true;
-}
-
-function readContent(path: string): unknown {
-  if (!lstatSync(dirname(path), { throwIfNoEntry: false }) || !regular(path)) return null;
-  if (lstatSync(path).size > 65536) return refuse();
-  const record: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (
-    !record ||
-    typeof record !== 'object' ||
-    Array.isArray(record) ||
-    !('content' in record) ||
-    !record.content ||
-    typeof record.content !== 'object' ||
-    Array.isArray(record.content) ||
-    !('digest' in record) ||
-    record.digest !== computeCanonicalSha256(record.content)
-  )
-    return refuse();
-  return record.content;
-}
-async function publishContent(path: string, content: unknown): Promise<void> {
-  const serialized = JSON.stringify({ content, digest: computeCanonicalSha256(content) });
-  if (Buffer.byteLength(serialized) > 65536) refuse();
-  createWorkingCopyRoot(dirname(path));
-  await atomicWrite(path, serialized);
-  if (computeCanonicalSha256(readContent(path)) !== computeCanonicalSha256(content)) refuse();
-}
-function confirmedDead(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    // EPERM, PID reuse and unknown host failures are not proof that the prior process stopped.
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
-
 /** Owner updates require the authentic installed operation before any succession write.
  * A fresh process without a recipient remains held, even after confirmed predecessor death.
  */
@@ -111,9 +65,7 @@ async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode:
       const incarnation = assembly.executor.getProcessIncarnation();
       const generation = assembly.executor.getFencingGeneration();
       if (!adapter || !incarnation || !Number.isSafeInteger(generation) || generation < 1) refuse();
-      const expected: WorkspaceOwner = {
-        schemaVersion: 1,
-        store: workingCopyRoot(store.baseDir),
+      const expected: WorkspaceOwnerExpectation = {
         ids: { ...ids },
         repositoryId: mapping.task.repositoryId,
         preparation: computeCanonicalSha256(mapping),
@@ -123,64 +75,15 @@ async function accessOwner(assembly: RealTierAssembly, ids: SeededTaskIds, mode:
         volumes: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
         executor: { adapter, incarnation, generation, pid: process.pid },
       };
-      const storage = new StatePortStore(store, ids.taskId);
-      // Initial allocation and recovery share the strict task owner lock.
-      return await storage.locked(ids.taskId, async () => {
-        const taskPath = storage.statePath(ids.taskId, 'task.json');
-        const controlPath = storage.statePath(ids.taskId, 'control.json');
-        if (!regular(taskPath)) refuse();
-        // Unbound seeding may omit the authority head; validate any present path before the
-        // canonical owner read supplies its authority-free default without persisting it.
-        regular(controlPath);
-        const task = await storage.readTask(ids.taskId);
-        const control = await storage.readControl(ids.taskId, DEFAULT_CONTROL);
-        if (
-          !task ||
-          task.taskId !== ids.taskId ||
-          task.runId !== ids.runId ||
-          task.workspaceId !== ids.workspaceId ||
-          task.repositoryId !== mapping.task.repositoryId ||
-          computeCanonicalSha256(task.taskContext) !== mapping.taskDigest ||
-          control.epoch < 0 ||
-          control.controlVersion < 0
-        )
-          refuse();
-        const path = join(store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
-        const content = readContent(path);
-        const recoveryPath = join(store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json');
-        if (content === null) {
-          if (mode !== 'publish' || control.mode !== 'runnable' || control.activeClaimId !== null || readContent(recoveryPath) !== null) refuse();
-          await publishContent(path, expected);
-          return generation;
-        }
-        const initial = initialOwner(content, expected) ?? refuse();
-        const { current, chain } = successor(readContent(recoveryPath), initial) ?? refuse();
-        if (mode === 'attached') {
-          const restored = restoredOwners.get(assembly)?.get(ids.taskId) ?? refuse();
-          if (restored.recipient.generation !== generation || computeCanonicalSha256(restored.executor) !== computeCanonicalSha256(expected.executor)) refuse();
-          return generation;
-        }
-        if (mode !== 'recover') {
-          if (computeCanonicalSha256(current) !== computeCanonicalSha256(expected.executor)) refuse();
-          return current.generation;
-        }
-        if (assembly.workspaceManager.hasActiveWriterLease(ids.workspaceId) || assembly.workspaceManager.hasActiveReaderLease(ids.workspaceId)) refuse();
-        if (current.adapter === adapter && current.incarnation === incarnation && current.pid === process.pid) {
-          if (generation > current.generation || assembly.workspaceManager.getFencingGeneration(ids.workspaceId) > current.generation) refuse();
-          return current.generation;
-        }
-        if (current.adapter !== adapter || !confirmedDead(current.pid)) refuse();
-        const nextGeneration = current.generation + 1;
-        if (!Number.isSafeInteger(nextGeneration) || generation > nextGeneration || assembly.workspaceManager.getFencingGeneration(ids.workspaceId) > nextGeneration) refuse();
-        const initialDigest = computeCanonicalSha256(initial);
-        const prior = chain.at(-1);
-        const predecessorDigest = prior ? computeCanonicalSha256({ initialDigest, ...prior }) : initialDigest;
-        await publishContent(recoveryPath, {
-          initialDigest,
-          chain: [...chain, { predecessorDigest, executor: { adapter, incarnation, generation: nextGeneration, pid: process.pid } }],
-        });
-        return nextGeneration;
-      });
+      const owners = new WorkspaceOwnerStore(store);
+      if (mode === 'publish') return owners.publish(expected, mapping.taskDigest);
+      if (mode === 'recover')
+        return owners.recover(expected, mapping.taskDigest, () => ({
+          workspaceGeneration: assembly.workspaceManager.getFencingGeneration(ids.workspaceId),
+          hasActiveLease: assembly.workspaceManager.hasActiveWriterLease(ids.workspaceId) || assembly.workspaceManager.hasActiveReaderLease(ids.workspaceId),
+        }));
+      const restored = mode === 'attached' ? (restoredOwners.get(assembly)?.get(ids.taskId) ?? refuse()) : undefined;
+      return owners.require(expected, mapping.taskDigest, restored && { executor: restored.executor, generation: restored.recipient.generation });
     });
   } catch {
     // No cleanup: even a failed write may already have committed the immutable recipient.
@@ -273,9 +176,7 @@ async function readOriginalWorkspaceOwner(assembly: RealTierAssembly, ids: Seede
       computeCanonicalSha256(record.binding['profile']) !== computeCanonicalSha256(assembly.metadata)
     )
       return refuse();
-    const expected: WorkspaceOwner = {
-      schemaVersion: 1,
-      store: workingCopyRoot(assembly.owners.store.baseDir),
+    const expected: WorkspaceOwnerExpectation = {
       ids,
       repositoryId: record.task.repositoryId,
       preparation: computeCanonicalSha256(record),
@@ -285,10 +186,8 @@ async function readOriginalWorkspaceOwner(assembly: RealTierAssembly, ids: Seede
       volumes: computeWorkspaceVolumeIds(ids.taskId, ids.workspaceId),
       executor: { adapter: assembly.executor.getAdapterIdentity(), incarnation: assembly.executor.getProcessIncarnation(), generation: 1, pid: process.pid },
     };
-    const owner = initialOwner(readOwnerContent(join(assembly.owners.store.baseDir, 'workspace-owners', computeCanonicalSha256(ids.taskId).slice(7) + '.json')), expected) ?? refuse();
-    const chain = successor(readOwnerContent(join(assembly.owners.store.baseDir, 'workspace-recoveries', computeCanonicalSha256(ids.taskId).slice(7) + '.json')), owner);
-    if (!chain || chain.current.adapter !== expected.executor.adapter || (attachment && !confirmedDead(chain.current.pid))) return refuse();
-    return structuredClone(owner);
+    const resolved = (await new WorkspaceOwnerStore(assembly.owners.store).read(expected, attachment)) ?? refuse();
+    return structuredClone(resolved.initial);
   });
 }
 

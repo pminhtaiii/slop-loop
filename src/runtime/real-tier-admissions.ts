@@ -2,8 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { evaluatePolicyV02, evaluateProviderAdmissionV02, type PolicyFactsV02 } from '../approvals/policy.ts';
 import { computeActionDigest, computeCanonicalSha256, computeCheckSetDigest, computeRequestContentDigest } from '../contracts/foundation/uc03.ts';
-import type { BugTask, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ProviderRequest, TaskState, VerificationAuthoritySnapshotV02 } from '../contracts/foundation/uc03.ts';
-import { normalizePytestSelector } from '../contracts/foundation/uc03/pytest-selector.ts';
+import type { BugTask, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ProviderRequest } from '../contracts/foundation/uc03.ts';
 import { computeContextDigest } from '../foundation/model.ts';
 import { microUsd } from '../foundation/deepseek-transport-request.ts';
 import { admissionCommandView } from '../foundation/repository-admission.ts';
@@ -23,70 +22,8 @@ interface Admissions {
   readonly admissionContextForVerifyCheck: NonNullable<TrustedHostExpectedContext['admissionContextForCheck']>;
 }
 
-/** Bind only to current, runnable, idle owner authority and the same journal/state head. */
-export async function currentAuthority(port: DurableStatePortV02, state: TaskState): Promise<VerificationAuthoritySnapshotV02 | undefined> {
-  const owner = await port.readVerificationAuthoritySnapshot(state.taskId);
-  if (!owner || owner.controlMode !== 'runnable' || owner.activeClaimId || owner.holdRef) return undefined;
-  const journal = port.getJournalSnapshot(state.taskId) as { readonly controlVersion?: unknown; readonly epoch?: unknown } | null;
-  const current = await port.loadTask(state.taskId);
-  if (
-    !current ||
-    current.stateVersion !== state.stateVersion ||
-    current.runId !== state.runId ||
-    current.node !== state.node ||
-    current.workspaceId !== state.workspaceId ||
-    current.repositoryId !== state.repositoryId ||
-    current.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
-    owner.runId !== state.runId ||
-    owner.stateVersion !== state.stateVersion ||
-    owner.repositoryRevisionDigest !== state.repositoryRevisionDigest ||
-    journal?.controlVersion !== owner.controlVersion ||
-    journal.epoch !== owner.epoch
-  )
-    return undefined;
-  return owner;
-}
-
-export function pinnedTestPath(argv: readonly string[]): string | undefined {
-  for (const arg of argv) {
-    if (!arg.startsWith('tests/')) continue;
-    const selector = normalizePytestSelector(arg);
-    if (selector?.filePath.endsWith('.py')) return selector.filePath;
-  }
-  return undefined;
-}
-
-export function policyFacts(task: BugTask, state: TaskState, owner: VerificationAuthoritySnapshotV02, purpose: string): PolicyFactsV02 {
-  const { policyId, policyVersion, configId, configVersion } = owner.policyIdentity;
-  return {
-    taskId: state.taskId,
-    runId: state.runId,
-    workspaceId: state.workspaceId,
-    repositoryId: state.repositoryId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    taskStateVersion: state.stateVersion,
-    taskNode: state.node,
-    policyIdentity: { policyId, policyVersion, configId, configVersion },
-    registeredActionDigest: computeCanonicalSha256({ taskId: state.taskId, stateVersion: state.stateVersion, purpose }),
-    continuationRef: `investigate-${state.stateVersion}`,
-    role: 'coder',
-    // These admissions expose no mutation, grading, or arbitrary command capability. Commands must
-    // additionally match the pinned check and execute only in the manager's filtered read-only view.
-    safety: { workspaceContained: true, protectedContentAbsent: true, hiddenGradingAbsent: true, policyBypassAbsent: true, testsPreserved: true, commandSourceWritesAbsent: true, isolated: true },
-    patch: null,
-    command: null,
-    plan: null,
-    planApplicability: 'pre-plan-diagnostic',
-    diagnosticPurpose: purpose,
-    taskCriteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
-    checkSetDigest: computeCheckSetDigest(task.requiredChecks),
-    testPath: pinnedTestPath(task.requiredChecks.flatMap(check => check.argv)) ?? null,
-    checkId: task.requiredChecks[0]?.checkId ?? null,
-    planBindingDigest: null,
-    planDecisionRef: null,
-    providerRequest: null,
-  };
-}
+export { buildRoleAdmission, currentAuthority, pinnedTestPath, policyFacts } from './real-tier-role-admission.ts';
+import { currentAuthority, pinnedTestPath, policyFacts } from './real-tier-role-admission.ts';
 
 /** No Verify/approved-plan authority is issued here. Recheck freshness after every owner/view await. */
 export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: BugTask, port: DurableStatePortV02): Admissions {

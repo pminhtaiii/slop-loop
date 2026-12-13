@@ -23,7 +23,7 @@
     "validate:runtime": "node scripts/ci/check-runtime.mjs",
     "test:contributors": "node scripts/ci/run-contributor-tests.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "node scripts/ci/behavior-naming.mjs && eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:runtime": "node scripts/ci/run-runtime-tests.mjs",
