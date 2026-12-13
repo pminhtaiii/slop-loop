@@ -525,3 +525,11 @@ This releases: capping the C06 conflict fixture output at the approval policy's 
 The same day's real success campaign (uc03-success-dec12-r2) lost its provisioned host about 33 minutes in: a live custody verification failed before recording an intent, the hold record kept no cause, and C01 then saw a refused inspect dispatch (TOOL_ERROR) while C02 and C10 could not bind. The Windows custody check starts PowerShell twice per verification under a 15 s bound, and the attempt-3 T031 campaign used 115 KiB of the 128 KiB verification audit capacity. This also releases: retaining a bounded cause code in the hold record, a 60 s custody spawn bound and a 512 KiB private file and audit bound. A failed verification still holds the issuance permanently. The poison-route test now counts the C06 conflict fixture's two admitted checks separately from poison-route commands.
 
 Provenance: the user's direction relayed in this thread; operator prompts remain delegated agent decisions, never human approval. T031 stays open until a real campaign passes.
+
+## Real-tier mirror recheck deadline - 2026-12-13
+
+Real T031 attempts 6-8 (8464c058) aborted with SECURITY_COMMAND_BINDING_REFUSED, and success attempt 3 refused every case as binding-unavailable. A diagnostic print in attempt 8 showed DEADLINE_EXCEEDED from the post-mirror host revision check. mirrorRealTierWorkspace gave one command-window filesystem deadline to the tree measurement, the Docker mirror and the recheck, and the Docker mirror can use the whole window because the issued host is verified before each call. The bind was then held, and the task refused.
+
+This releases giving the post-mirror recheck its own command-window deadline, as the other host revision checks already have. Every filesystem traversal stays bounded, and a mismatch still refuses. The diagnostic prints were local to the run checkout's build and are not part of this change.
+
+Provenance: the user's direction to run the remaining T031 cases, relayed in this thread. Operator prompts remain delegated agent decisions, never human approval. T031 stays open until a real campaign passes.
