@@ -156,10 +156,10 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           const afterRewrite = stop(response.status === 'stopped' ? questionStop(response.reasonCode) : undefined);
           if (response.status === 'stopped') return { result: closedResult(questionStop(response.reasonCode), usage), usage };
           if (afterRewrite) return { result: closedResult(afterRewrite, usage), usage };
+          if (config.budget.exhaustIfModelLimitReached()) return { result: closedResult(questionStop('model-limit'), usage), usage };
           if (response.decision.kind === 'clarification') {
             return { ...(await conversation.clarify({ ...state, usage, decision: { ...response.decision, kind: 'clarify' } })), usage };
           }
-          if (config.budget.exhaustIfModelLimitReached()) return { result: closedResult(questionStop('model-limit'), usage), usage };
           state = { ...state, usage, resolvedQuery: response.decision.kind === 'rewritten' ? response.decision.query : null };
         }
         const observation = await source.rank(
@@ -240,6 +240,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         if (before) return close(before, state);
         const decision = state.decision;
         if (!decision || !['answer', 'read', 'search', 'list', 'clarify', 'insufficient', 'absence'].includes(decision.kind)) return close(questionStop('invalid-decision'), state);
+        if (['clarify', 'read', 'search', 'list'].includes(decision.kind) && config.budget.exhaustIfModelLimitReached()) return close(questionStop('model-limit'), state);
         if (
           (decision.kind === 'answer' || decision.kind === 'insufficient') &&
           decision.claims?.some(claim => claim.evidence.some(reference => !state.visibleEvidenceIds.includes(reference.evidenceId)))

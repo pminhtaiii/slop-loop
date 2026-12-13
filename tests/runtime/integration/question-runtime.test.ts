@@ -1010,6 +1010,7 @@ function fixture(
   ]),
   chunks: readonly { path: string; startLine: number; endLine: number; symbol: string; definitionEnd?: number }[] = [{ path: 'entry.py', startLine: 1, endLine: 2, symbol: 'start' }],
   runtimeOverrides: Partial<QuestionRuntimeBudgetV1> = {},
+  rewrite: unknown = { kind: 'unchanged' },
 ) {
   const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest('revision'), policyDigest: digest('policy') };
   const identity = { sessionId: 'session', taskId: 'task', runId: 'run', questionId: 'question', binding, configDigest: digest('config') };
@@ -1152,7 +1153,7 @@ function fixture(
         enforcesOutputTokenCap: true as const,
         async send(request: QuestionCompiledRequestV1): Promise<unknown> {
           if ((JSON.parse(request.serialized) as { phase?: string }).phase === 'rewrite')
-            return { decision: { kind: 'unchanged' }, usage: { status: 'complete', inputTokens: request.inputTokens, outputTokens: 10 } };
+            return { decision: rewrite, usage: { status: 'complete', inputTokens: request.inputTokens, outputTokens: 10 } };
           requests.push(request);
           const step = steps[modelCalls++];
           assert.ok(step, 'script must cover every admitted model call');
@@ -2727,35 +2728,46 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
   }
 });
 
-test('last available call spent on rewriting closes the durable ledger before ranking or subsequent work', async () => {
-  const f = fixture([], undefined, undefined, { maxModelCalls: 1 });
-  let runs = 0;
-  const options = {
-    sessionId: 'session',
-    pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
-    run: (request: QuestionSessionRunRequest, bounded: QuestionRepositoryOperationControl) => {
-      runs++;
-      return runSessionFixture(f, request, bounded);
-    },
-  };
-  const made = openSession(options);
-  assert.ok(made.ok);
-  const result = await made.value.startTask(
-    { taskId: 'task', question: 'Explain process.', binding: f.options.identity.binding, configDigest: f.options.identity.configDigest, profile: f.profile },
-    control(),
-  );
-  assert.ok(result.status === 'completed' && result.result.kind === 'budget-exhausted' && result.result.reasonCode === 'model-limit');
-  const { captureQuestionSession } = await import('../../../src/questions/session-recovery.ts');
-  const restore = captureQuestionSession(made.value);
-  assert.ok(restore);
-  const restored = openSession({ ...options, durability: { restore, persist: async () => undefined } });
-  assert.ok(restored.ok);
-  for (const session of [made.value, restored.value]) {
-    const budget = session.snapshot().budget;
-    assert.equal(budget?.consumed.modelCalls, 1);
-    assert.equal(budget?.status, 'exhausted');
-    assert.equal(budget?.consumed.retrievalQueries, 0);
-    assert.deepEqual(await session.continueTask({ taskId: 'task', turnId: result.turnId, question: 'Try again' }, control()), { status: 'refused', reasonCode: 'budget-closed' });
-  }
-  assert.equal(runs, 1);
-});
+for (const phase of ['rewrite', 'rewrite clarification', 'answer clarification', 'read'] as const)
+  test('last available call closes the durable ledger before subsequent work: ' + phase, async () => {
+    const prompt = { question: 'Which recovery?', explanation: 'The referent is unclear.', unresolvedReferents: ['task', 'process'] };
+    const limit = phase.startsWith('rewrite') ? 1 : 2;
+    const f = fixture(
+      [() => (phase === 'read' ? { kind: 'read', path: 'process.py', startLine: 1, endLine: 2 } : { kind: 'clarify', ...prompt })],
+      undefined,
+      undefined,
+      { maxModelCalls: limit },
+      phase === 'rewrite clarification' ? { kind: 'clarification', ...prompt } : undefined,
+    );
+    let runs = 0;
+    const options = {
+      sessionId: 'session',
+      pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+      run: (request: QuestionSessionRunRequest, bounded: QuestionRepositoryOperationControl) => {
+        runs++;
+        return runSessionFixture(f, request, bounded);
+      },
+    };
+    const made = openSession(options);
+    assert.ok(made.ok);
+    const result = await made.value.startTask(
+      { taskId: 'task', question: 'Explain process.', binding: f.options.identity.binding, configDigest: f.options.identity.configDigest, profile: f.profile },
+      control(),
+    );
+    assert.ok(result.status === 'completed' && result.result.kind === 'budget-exhausted' && result.result.reasonCode === 'model-limit');
+    const { captureQuestionSession } = await import('../../../src/questions/session-recovery.ts');
+    const restore = captureQuestionSession(made.value);
+    assert.ok(restore);
+    const restored = openSession({ ...options, durability: { restore, persist: async () => undefined } });
+    assert.ok(restored.ok);
+    for (const session of [made.value, restored.value]) {
+      const budget = session.snapshot().budget;
+      assert.equal(budget?.consumed.modelCalls, limit);
+      assert.equal(budget?.status, 'exhausted');
+      assert.equal(budget?.consumed.retrievalQueries, limit - 1);
+      assert.equal(budget?.consumed.clarificationRounds, 0);
+      assert.ok(!f.guarded.reads.includes('process.py'));
+      assert.deepEqual(await session.continueTask({ taskId: 'task', turnId: result.turnId, question: 'Try again' }, control()), { status: 'refused', reasonCode: 'budget-closed' });
+    }
+    assert.equal(runs, 1);
+  });
