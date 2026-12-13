@@ -1,13 +1,10 @@
-/** Validates advisory session metadata and reissues prior source coordinates through the current run's registry. */
-import type { AdmittedSpanV1, QuestionBudgetProfileV1, QuestionClosedOutcomeV1, QuestionIdentityV1, SourceSnapshotV1 } from '../contracts/questions/contracts.ts';
+/** Validate advisory metadata without granting historical evidence authority. */
+import type { AdmittedSpanV1, QuestionBudgetProfileV1, QuestionIdentityV1 } from '../contracts/questions/contracts.ts';
 import { validateRepositoryBinding } from '../contracts/questions/validation.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 import { isCanonicalRelativePath, isRecord, validateDigest, validateId, validateLineRange } from '../contracts/questions/validation/shared.ts';
-import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
-import type { QuestionEvidenceRegistryV1 } from './evidence.ts';
-import { questionStop, repositoryStop } from './graph-investigation.ts';
 import type { QuestionSourceReference } from './graph-types.ts';
-import { copySessionConstraints, projectQuestionSession, QUESTION_CONVERSATION_MAX_TURNS, safeSessionText } from './session-projection.ts';
+import { copyConversation, copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
 import type { QuestionSessionProjection } from './session-types.ts';
 import { sameBinding } from './retrieval-admission.ts';
 
@@ -60,20 +57,6 @@ export function copyQuestionSourceReferences(input: unknown, identity: QuestionI
   return Object.freeze(result);
 }
 
-/** Composes the bounded model question text from the carried task goal and current user turn. */
-export function composeQuestionModelText(question: string, context: QuestionSessionProjection | null): string {
-  return context ? 'Original task goal:\n' + context.intent + '\nCurrent user turn:\n' + question : question;
-}
-
-/** User intent guides discovery but never restores source authority; ranking still enforces its byte/token caps. */
-export function composeQuestionRetrievalText(question: string, context: QuestionSessionProjection | null): string {
-  if (!context) return question;
-  const parts = [...new Set([question, context.intent])];
-  const previousTurn = context.conversation.at(-1)?.text;
-  if (previousTurn && !parts.includes(previousTurn) && Buffer.byteLength([...parts, previousTurn].join('\n')) <= QUESTION_MODEL_QUESTION_MAX_BYTES) parts.push(previousTurn);
-  return parts.join('\n');
-}
-
 /** Context is user intent, never source evidence. Mandatory fields are not shortened to fit. */
 export function prepareQuestionContinuation(input: unknown, identity: QuestionIdentityV1, profile: QuestionBudgetProfileV1): QuestionContinuation | undefined {
   if (input === undefined) return { context: null, references: [] };
@@ -93,67 +76,14 @@ export function prepareQuestionContinuation(input: unknown, identity: QuestionId
     !Array.isArray(conversation)
   )
     return undefined;
-  const length = conversation.length;
-  if (!Number.isSafeInteger(length) || length < 0 || length > QUESTION_CONVERSATION_MAX_TURNS) return undefined;
-  const turns: { readonly role: 'user'; readonly text: string }[] = [];
-  for (let index = 0; index < length; index++) {
-    const turn: unknown = conversation[index];
-    if (!isRecord(turn) || Object.keys(turn).sort().join(',') !== 'role,text') return undefined;
-    const { role, text } = turn;
-    if (role !== 'user' || !safeSessionText(text, profile.runtime.maxConversationBytes)) return undefined;
-    turns.push({ role, text });
-  }
+  const turns = copyConversation(conversation, profile.runtime.maxConversationBytes);
+  if (!turns) return undefined;
   const projected = projectQuestionSession(
     { taskId: identity.taskId, binding: binding.value, intent, constraints: checkedConstraints, pendingClarification, conversation: turns },
     profile.runtime.maxConversationBytes,
   );
   const references = copyQuestionSourceReferences(sourceReferences, identity, profile);
   return projected && references ? Object.freeze({ context: projected, references }) : undefined;
-}
-
-/** Each saved coordinate must match this exact snapshot and the newly issued original/excerpt bytes. */
-export async function readQuestionContinuation(
-  references: readonly QuestionSourceReference[],
-  snapshot: SourceSnapshotV1,
-  registry: QuestionEvidenceRegistryV1,
-  evidence: AdmittedSpanV1[],
-  control: QuestionRepositoryOperationControl,
-  stop: () => QuestionClosedOutcomeV1 | undefined,
-): Promise<QuestionClosedOutcomeV1 | undefined> {
-  for (const reference of references) {
-    const before = stop();
-    if (before) return before;
-    if (
-      reference.snapshotId !== snapshot.snapshotId ||
-      reference.manifestDigest !== snapshot.manifestDigest ||
-      snapshot.manifest.find(file => file.path === reference.path)?.originalByteDigest !== reference.originalByteDigest
-    )
-      return questionStop('source-mismatch');
-    if (
-      evidence.some(
-        span =>
-          span.path === reference.path &&
-          span.range.startLine === reference.range.startLine &&
-          span.range.endLine === reference.range.endLine &&
-          span.originalByteDigest === reference.originalByteDigest &&
-          span.excerptDigest === reference.excerptDigest,
-      )
-    )
-      continue;
-    const read = await registry.readSpan({ path: reference.path, startLine: reference.range.startLine, endLine: reference.range.endLine }, control);
-    const after = stop();
-    if (after) return after;
-    if (read.status !== 'ok') return repositoryStop(read);
-    if (
-      read.span.range.startLine !== reference.range.startLine ||
-      read.span.range.endLine !== reference.range.endLine ||
-      read.span.originalByteDigest !== reference.originalByteDigest ||
-      read.span.excerptDigest !== reference.excerptDigest
-    )
-      return questionStop('source-mismatch');
-    evidence.push(read.span);
-  }
-  return undefined;
 }
 
 export function retainQuestionSourceReferences(spans: readonly AdmittedSpanV1[], profile: QuestionBudgetProfileV1): readonly QuestionSourceReference[] {

@@ -1,3 +1,4 @@
+import { controlledRewrite } from '../support/questions/rewrite-wire.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -337,6 +338,7 @@ test('Gemini provider fails closed on :countTokens over-cap (0 generateContent c
     fetch: async url => {
       genCalls.push(String(url));
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+
       return new Response('rate limited', { status: 429 });
     },
   });
@@ -412,13 +414,23 @@ test('createQuestionHost forwards Gemini exactCounter, rateLimiter, and multi-ca
       },
     });
     let callNum = 0;
+    const counted: unknown[] = [];
+    const sent: unknown[] = [];
     const created = createGeminiQuestionProvider({
       mode: 'controlled',
       apiKey: 'AIzaSyFakeKeyForControlledTest12345',
       maxResponseBytes: 65_536,
       rateLimiter: limiter,
       fetch: async (url, init) => {
-        if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: callNum === 0 ? 300 : 350 });
+        if (String(url).endsWith(':countTokens')) {
+          const { model, ...request } = (JSON.parse(String(init?.body)) as { generateContentRequest: Record<string, unknown> }).generateContentRequest;
+          assert.equal(model, 'models/' + DEFAULT_GEMINI_MODEL_ID);
+          counted.push(request);
+          return Response.json({ totalTokens: callNum === 0 ? 300 : 350 });
+        }
+        sent.push(JSON.parse(String(init?.body)) as unknown);
+        const rewrite = controlledRewrite(init, 300);
+        if (rewrite) return rewrite;
         callNum += 1;
         const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
         const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
@@ -486,7 +498,12 @@ test('createQuestionHost forwards Gemini exactCounter, rateLimiter, and multi-ca
         { signal: new AbortController().signal, deadlineEpochMs: Date.now() + 200_000 },
       );
       assert.equal(runResult.result.kind, 'answered', JSON.stringify(runResult.result));
-      assert.deepEqual(runResult.turnUsage, { status: 'complete', calls: 2, inputTokens: 650, outputTokens: 60 });
+      assert.equal(sent.length, 3);
+      assert.deepEqual(sent, counted);
+      assert.match(JSON.stringify(sent[0]), /rewritten/);
+      assert.doesNotMatch(JSON.stringify(sent[0]), /calc\.py/);
+      assert.equal(ledger.value.snapshot().consumed.billableTokens, 1020);
+      assert.deepEqual(runResult.turnUsage, { status: 'complete', calls: 3, inputTokens: 950, outputTokens: 70 });
       assert.ok((runResult.rateLimitWaitMs ?? 0) >= 60_000);
     } finally {
       await host.close();
@@ -631,6 +648,7 @@ test('Gemini provider adapts thinkingConfig by model generation, ignores thought
     onDiagnostic: d => diagnostics.push(d),
     fetch: async url => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+
       return new Response(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: `Model missing for ${secretKey}` } }), { status: 404 });
     },
   });
@@ -662,6 +680,7 @@ test('Gemini provider adapts thinkingConfig by model generation, ignores thought
     onDiagnostic: d => diagnostics.push(d),
     fetch: async url => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+
       return Response.json({ modelVersion: 'other-model-9', usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 10 }, candidates: [] });
     },
   });
@@ -690,6 +709,7 @@ test('Gemini provider adapts thinkingConfig by model generation, ignores thought
     rateLimiter: limiter,
     fetch: async url => {
       if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 120 });
+
       return Response.json({
         modelVersion: DEFAULT_GEMINI_MODEL_ID,
         candidates: [
@@ -722,4 +742,36 @@ test('Gemini provider adapts thinkingConfig by model generation, ignores thought
   assert.ok(m4.ok);
   const r4 = await m4.value.decide({ question: 'Explain add' }, new AbortController().signal);
   assert.equal(r4.status, 'ok');
+});
+
+test('Gemini rewrite 503 leaves a single unresolved dispatch with no retries', async () => {
+  const urls: string[] = [];
+  const provider = createGeminiQuestionProvider({
+    mode: 'controlled',
+    apiKey: 'controlled-rewrite-key',
+    maxResponseBytes: 65536,
+    fetch: async url => {
+      urls.push(String(url));
+      return String(url).endsWith(':countTokens') ? Response.json({ totalTokens: 200 }) : new Response('unavailable', { status: 503 });
+    },
+  });
+  assert.ok(provider.ok);
+  const budget = createQuestionBudgetLedger(largeProfile, { pricing: provider.value.pricing });
+  assert.ok(budget.ok);
+  const model = createQuestionModelPort({
+    identity,
+    profile: largeProfile,
+    budget: budget.value,
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    counter: provider.value.counter,
+    transport: provider.value.transport,
+  });
+  assert.ok(model.ok);
+  const signal = new AbortController().signal;
+  const result = await model.value.rewrite({ question: 'Explain recover' }, signal);
+  assert.equal(result.status, 'stopped');
+  assert.equal(budget.value.snapshot().reserved.modelCalls, 1);
+  assert.equal((await model.value.decide({ question: 'Explain recover' }, signal)).status, 'stopped');
+  assert.equal(urls.length, 2);
 });
