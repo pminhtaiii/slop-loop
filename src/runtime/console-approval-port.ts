@@ -73,8 +73,8 @@ export function createConsoleApprovalPort(service: ApprovalService, resolveTask:
       const taskId = await taskOf(experimentId);
       if (taskId === undefined) return fail('not-found', 'UNKNOWN_EXPERIMENT');
       try {
-        const { decisionId } = await service.list(taskId);
-        if (decisionId === null) return fail('not-found', 'NO_PENDING_APPROVAL');
+        const { control, decisionId } = await service.list(taskId);
+        if (decisionId === null) return ok({ taskId, control, binding: null, presentation: null });
         const view = await service.show(taskId, decisionId);
         presented.set(experimentId, decisionId);
         return ok({ taskId, ...view });

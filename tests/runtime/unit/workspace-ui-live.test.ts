@@ -161,7 +161,7 @@ describe('workspace-ui --live mode', () => {
       const catRes = await fetch(`${srv.url}/api/catalog`, { headers: { 'x-operator-token': token } });
       assert.equal(catRes.status, 200);
       const catJson = (await catRes.json()) as { result: { cases: { caseId: string }[] } };
-      assert.equal(catJson.result.cases[0]?.caseId, 'workspace-live');
+      assert.deepEqual(catJson.result.cases, [], 'repair cases come only from an admitted host');
 
       const revRes = await fetch(`${srv.url}/api/uc06/review`, {
         method: 'POST',

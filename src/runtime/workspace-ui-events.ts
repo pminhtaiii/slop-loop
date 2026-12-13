@@ -258,15 +258,28 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
         var repoVal = repoEl ? repoEl.value.trim() : "";
+        var observed = byId("bug-observed").value.trim();
+        var expected = byId("bug-expected").value.trim();
+        var criteria = byId("bug-acceptance").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        var constraints = byId("bug-constraints").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        if (!observed || !expected || !criteria.length || !cmdEl.value.trim()) {
+          state.bugOptionsOpen = true;
+          state.error = "Provide observed behavior, expected behavior, reproduction command and acceptance criteria in Options.";
+          renderAll();
+          return;
+        }
         var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
         launchRun({
           kind: "bug",
           repositoryId: targetRepo,
           checkSetId: state.checkSetIds[0] || "checks-1",
           bugInput: {
-            title: txt.split("\n")[0].slice(0, 80),
-            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? (txt + "\n\nTarget: " + state.selectedRepo) : txt),
-            failingCommand: (cmdEl && cmdEl.value.trim()) || "pytest"
+            goal: txt,
+            observedBehavior: observed,
+            expectedBehavior: expected,
+            reproduction: cmdEl.value.trim(),
+            acceptanceCriteria: criteria,
+            constraints: constraints
           }
         }, repoVal ? (txt + " (" + repoVal + ")") : txt);
       });

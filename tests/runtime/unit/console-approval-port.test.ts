@@ -115,6 +115,20 @@ test('presentation returns the owner safe presentation for the experiment task',
   assert.equal((await port.presentation('exp-missing')).ok, false, 'an experiment with no task is refused');
 });
 
+for (const decision of ['approve', 'reject'] as const) {
+  test(`presentation after ${decision} returns authoritative control after a console reload`, async t => {
+    const { service, pending } = await fixture(t);
+    const port = createConsoleApprovalPort(service, () => taskId);
+    assert.equal((await port.decide(body({ presentationDigest: pending.presentationDigest, decision }))).ok, true);
+    const reloaded = createConsoleApprovalPort(service, () => taskId);
+    const shown = await reloaded.presentation(experimentId);
+    assert.equal(shown.ok, true);
+    if (!shown.ok) throw new Error('Current control was unavailable');
+    assert.deepEqual(shown.value, { taskId, control: (await service.list(taskId)).control, binding: null, presentation: null });
+    assert.equal((shown.value as { control: { mode: string } }).control.mode, decision === 'approve' ? 'runnable' : 'rejected');
+  });
+}
+
 test('decide forwards only the submitted decision and records exactly one resolution', async t => {
   const { service, recorded, pending } = await fixture(t);
   const port = createConsoleApprovalPort(service, () => taskId);

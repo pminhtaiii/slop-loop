@@ -106,7 +106,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   if (!targetUrl && !hostPath && !standalone && !live) {
     throw new Error('MISSING_TARGET_OR_HOST');
   }
-  if ((targetUrl && hostPath) || (live && (targetUrl || hostPath || standalone))) {
+  if ((targetUrl && hostPath) || (live && standalone)) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
   const uc02Artifacts: LiveUc02ArtifactOverrides | undefined =
@@ -255,6 +255,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   }
 
   let targetUrl = options.targetUrl;
+  let liveTargetUrl: string | undefined;
   let uc02TargetUrl: string | undefined;
   let closeEmbedded: (() => Promise<void>) | undefined;
   let generatedToken = false;
@@ -282,7 +283,8 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
     targetUrl = `http://${parsed.host}:${parsed.port}`;
     closeEmbedded = cliResult.close;
-  } else if (options.live) {
+  }
+  if (options.live) {
     const consoleUpstream = await createLiveConsoleUpstream({
       repoRoot,
       storeRoot,
@@ -290,9 +292,12 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       env: liveEnv,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
-    targetUrl = consoleUpstream.url;
+    liveTargetUrl = consoleUpstream.url;
+    targetUrl ??= liveTargetUrl;
+    const closeRepair = closeEmbedded;
     closeEmbedded = async () => {
       await consoleUpstream.close().catch(() => undefined);
+      await closeRepair?.();
     };
   }
 
@@ -336,6 +341,16 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
 
     if ((method === 'GET' || method === 'HEAD') && (urlPath === '/' || urlPath === '/index.html')) {
       sendWorkspacePage(req, res);
+      return;
+    }
+
+    if (liveTargetUrl && (urlPath === '/api/uc01' || urlPath.startsWith('/api/uc01/') || urlPath === '/api/uc06/review')) {
+      proxyRequest(liveTargetUrl, req, res, undefined, proxyToken, false, proxyTimeoutMs);
+      return;
+    }
+
+    if (options.live && !options.hostPath && !options.targetUrl && (urlPath === '/api/experiments' || urlPath.startsWith('/api/experiments/'))) {
+      sendJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
       return;
     }
 
