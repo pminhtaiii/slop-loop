@@ -2,8 +2,11 @@
  * Shared Gemini API helper and `.env` loader for `workspace-ui --live`.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
 import { DEFAULT_GEMINI_ENDPOINT_BASE, DEFAULT_GEMINI_MODEL_ID } from './question-provider-gemini.ts';
 
 export interface LiveGeminiConfig {
@@ -71,6 +74,7 @@ export async function callGeminiJson<T extends Record<string, unknown>>(options:
   readonly prompt: string;
   readonly systemInstruction?: string;
   readonly maxOutputTokens?: number;
+  readonly thinkingBudget?: number;
   readonly timeoutMs?: number;
   readonly fetch?: typeof globalThis.fetch;
 }): Promise<GeminiJsonResult<T> | GeminiJsonFailure> {
@@ -83,6 +87,7 @@ export async function callGeminiJson<T extends Record<string, unknown>>(options:
       responseMimeType: 'application/json',
       maxOutputTokens: options.maxOutputTokens ?? 2048,
       temperature: 0.2,
+      ...(options.thinkingBudget !== undefined ? { thinkingConfig: { thinkingBudget: options.thinkingBudget } } : {}),
     },
   };
 
@@ -155,4 +160,37 @@ export async function callGeminiJson<T extends Record<string, unknown>>(options:
     model: options.config.modelId,
     usage: { inputTokens, outputTokens, totalTokens },
   };
+}
+
+/**
+ * Materializes git-tracked files into a clean temporary mirror when a workspace
+ * contains untracked build/tool directories (e.g. `dist/`, `.agent-work/`) that
+ * exceed UC-01/UC-02 raw directory snapshot scan limits.
+ */
+export function buildTrackedWorkspaceMirror(repoRoot: string): string | undefined {
+  let rawFiles = '';
+  try {
+    rawFiles = execFileSync('git', ['ls-files', '-z'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return undefined;
+  }
+  const files = rawFiles.split('\0').filter(Boolean);
+  if (files.length === 0) return undefined;
+  const repoDigest = createHash('sha256').update(repoRoot).digest('hex').slice(0, 16);
+  const mirrorRoot = join(tmpdir(), 'slop-loop-live-mirror', repoDigest);
+  rmSync(mirrorRoot, { recursive: true, force: true });
+  mkdirSync(mirrorRoot, { recursive: true });
+  for (const rel of files) {
+    const src = resolve(repoRoot, rel);
+    if (!existsSync(src)) continue;
+    const dst = resolve(mirrorRoot, rel);
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+  }
+  return mirrorRoot;
 }

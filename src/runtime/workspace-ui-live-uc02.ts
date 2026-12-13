@@ -22,7 +22,7 @@ import type { QuestionService, QuestionServiceResult } from './question-service-
 import { createQuestionSourceRegistry } from './question-source.ts';
 import { createQuestionWorkspaceSnapshotOwner } from './question-workspace-snapshot.ts';
 import { createWorkspaceRegistration } from '../cli/question-cli-shared.ts';
-import { resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
+import { buildTrackedWorkspaceMirror, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
 
 export type LiveUc02Artifacts = NonNullable<QuestionHostOptions['artifacts']>;
 
@@ -226,15 +226,34 @@ export async function createLiveUc02Upstream(options: {
           }
 
           const policyDigest = 'sha256:' + createHash('sha256').update('workspace-ui-live-uc02-policy').digest('hex');
-          const fsPort = new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' });
+          let activeWorkspace = workspace;
+          let fsPort = new WorkspaceFilesystemPort({ root: activeWorkspace, provenance: 'real' });
           owner = createQuestionWorkspaceSnapshotOwner({ repositoryId, workspaceId: 'workspace-ui-live', policyDigest, filesystem: fsPort });
-          let currentBinding: RepositoryBindingV1 = await owner.inspectBinding();
+          let currentBinding: RepositoryBindingV1;
+          try {
+            currentBinding = await owner.inspectBinding();
+          } catch (error) {
+            if (error instanceof Error && error.message === 'WORKSPACE_SNAPSHOT_SCAN-LIMIT') {
+              const mirrorRoot = buildTrackedWorkspaceMirror(options.repoRoot);
+              if (mirrorRoot) {
+                owner.revoke();
+                activeWorkspace = await realpath(mirrorRoot);
+                fsPort = new WorkspaceFilesystemPort({ root: activeWorkspace, provenance: 'real' });
+                owner = createQuestionWorkspaceSnapshotOwner({ repositoryId, workspaceId: 'workspace-ui-live', policyDigest, filesystem: fsPort });
+                currentBinding = await owner.inspectBinding();
+              } else {
+                throw error;
+              }
+            } else {
+              throw error;
+            }
+          }
 
           const registry = createQuestionSourceRegistry({
             repositories: [
               createWorkspaceRegistration({
                 repositoryId,
-                workspaceRoot: workspace,
+                workspaceRoot: activeWorkspace,
                 filesystem: fsPort,
                 bindingPort: owner.bindingPort,
                 snapshotPort: owner.snapshotPort,
@@ -248,7 +267,7 @@ export async function createLiveUc02Upstream(options: {
             sourceRegistry: registry,
             repositoryIds: [repositoryId],
             indexRoot: realIndexRoot,
-            targetRoots: [workspace],
+            targetRoots: [activeWorkspace],
             refreshProfile: profile,
             provider: provider.value,
             tier: hostTier,
@@ -257,7 +276,7 @@ export async function createLiveUc02Upstream(options: {
 
           const store = await createQuestionStore({
             root: realStoreRoot,
-            targetRoots: [workspace],
+            targetRoots: [activeWorkspace],
             quotas: { maxRecords: 200, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 },
           });
 
