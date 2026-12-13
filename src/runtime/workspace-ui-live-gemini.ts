@@ -50,10 +50,10 @@ export function loadWorkspaceEnv(repoRoot: string, targetEnv: Record<string, str
 }
 
 export function resolveLiveGeminiConfig(env: Readonly<Record<string, string | undefined>> = process.env): LiveGeminiConfig | undefined {
-  const apiKey = (env['GEMINI_API_KEY'] ?? env['GOOGLE_API_KEY'] ?? '').trim();
+  const apiKey = env['GEMINI_API_KEY']?.trim() || env['GOOGLE_API_KEY']?.trim() || '';
   if (!apiKey) return undefined;
-  const modelId = (env['GEMINI_MODEL_ID'] ?? '').trim() || DEFAULT_GEMINI_MODEL_ID;
-  const endpointBase = (env['GEMINI_ENDPOINT_BASE'] ?? '').trim() || DEFAULT_GEMINI_ENDPOINT_BASE;
+  const modelId = env['GEMINI_MODEL_ID']?.trim() || DEFAULT_GEMINI_MODEL_ID;
+  const endpointBase = env['GEMINI_ENDPOINT_BASE']?.trim() || DEFAULT_GEMINI_ENDPOINT_BASE;
   return { apiKey, modelId, endpointBase };
 }
 
@@ -66,11 +66,12 @@ function stripJsonFences(text: string): string {
     .trim();
 }
 
-export async function callGeminiJson<T>(options: {
+export async function callGeminiJson<T extends Record<string, unknown>>(options: {
   readonly config: LiveGeminiConfig;
   readonly prompt: string;
   readonly systemInstruction?: string;
   readonly maxOutputTokens?: number;
+  readonly timeoutMs?: number;
   readonly fetch?: typeof globalThis.fetch;
 }): Promise<GeminiJsonResult<T> | GeminiJsonFailure> {
   const fetcher = options.fetch ?? globalThis.fetch;
@@ -94,6 +95,7 @@ export async function callGeminiJson<T>(options: {
         'x-goog-api-key': options.config.apiKey,
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 60_000),
     });
   } catch (error) {
     return {
@@ -131,12 +133,16 @@ export async function callGeminiJson<T>(options: {
     return { ok: false, reasonCode: 'GEMINI_EMPTY_RESPONSE', message: 'Gemini returned no text content.' };
   }
 
-  let data: T;
+  let decoded: unknown;
   try {
-    data = JSON.parse(stripJsonFences(text)) as T;
+    decoded = JSON.parse(stripJsonFences(text)) as unknown;
   } catch {
     return { ok: false, reasonCode: 'GEMINI_OUTPUT_NOT_JSON', message: 'Gemini model output could not be parsed as JSON.' };
   }
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+    return { ok: false, reasonCode: 'GEMINI_OUTPUT_INVALID_OBJECT', message: 'Gemini model output must be a JSON object.' };
+  }
+  const data = decoded as T;
 
   const usageMeta = (parsedPayload['usageMetadata'] ?? {}) as Record<string, unknown>;
   const inputTokens = typeof usageMeta['promptTokenCount'] === 'number' ? usageMeta['promptTokenCount'] : 0;

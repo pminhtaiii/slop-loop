@@ -46,7 +46,7 @@ function listTrackedFiles(repoRoot: string): readonly string[] {
   }
 }
 
-interface LiveRepairPlan {
+interface LiveRepairPlan extends Record<string, unknown> {
   readonly diagnosis?: string;
   readonly targetFiles?: readonly string[];
   readonly patchSummary?: string;
@@ -212,7 +212,7 @@ export async function createLiveConsoleUpstream(options: {
       const tokensConsumed = ai.usage.totalTokens;
       const costUsd = Number(((tokensConsumed / 1_000_000) * 0.25).toFixed(6));
       return {
-        outcome: 'implemented-unverified',
+        outcome: 'incomplete',
         state,
         usage: { tokensConsumed, costUsd },
         milestones,

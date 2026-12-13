@@ -343,52 +343,56 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
   });
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(options.port, '127.0.0.1', () => {
-      server.off('error', rejectListen);
-      resolveListen();
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(options.port, '127.0.0.1', () => {
+        server.off('error', rejectListen);
+        resolveListen();
+      });
     });
-  });
 
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') {
-    server.close();
-    await closeEmbedded?.();
-    throw new Error('SERVER_ADDRESS_UNAVAILABLE');
-  }
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('SERVER_ADDRESS_UNAVAILABLE');
+    }
 
-  const host = '127.0.0.1';
-  const url = `http://${host}:${addr.port}`;
+    const host = '127.0.0.1';
+    const url = `http://${host}:${addr.port}`;
 
-  if (options.live) {
-    const uc02Upstream = await createLiveUc02Upstream({
-      repoRoot,
-      storeRoot,
-      operatorToken: proxyToken,
-      allowedOrigins: [url, `http://localhost:${addr.port}`],
-      env: liveEnv,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-    uc02TargetUrl = uc02Upstream.url;
-    const prevClose = closeEmbedded;
-    closeEmbedded = async () => {
-      await uc02Upstream.close().catch(() => undefined);
-      if (prevClose) await prevClose();
+    if (options.live) {
+      const uc02Upstream = await createLiveUc02Upstream({
+        repoRoot,
+        storeRoot,
+        operatorToken: proxyToken,
+        allowedOrigins: [url, `http://localhost:${addr.port}`],
+        env: liveEnv,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      });
+      uc02TargetUrl = uc02Upstream.url;
+      const prevClose = closeEmbedded;
+      closeEmbedded = async () => {
+        await uc02Upstream.close().catch(() => undefined);
+        if (prevClose) await prevClose();
+      };
+    }
+
+    return {
+      host,
+      port: addr.port,
+      url,
+      targetUrl: resolvedTarget,
+      ...(options.live ? { operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token', geminiConfigured: Boolean(resolveLiveGeminiConfig(liveEnv)) } : {}),
+      close: async () => {
+        await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+        if (closeEmbedded) await closeEmbedded();
+      },
     };
+  } catch (error) {
+    await new Promise<void>(resolveClose => server.close(() => resolveClose())).catch(() => undefined);
+    await closeEmbedded?.().catch(() => undefined);
+    throw error;
   }
-
-  return {
-    host,
-    port: addr.port,
-    url,
-    targetUrl: resolvedTarget,
-    ...(options.live ? { operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token', geminiConfigured: Boolean(resolveLiveGeminiConfig(liveEnv)) } : {}),
-    close: async () => {
-      await new Promise<void>(resolveClose => server.close(() => resolveClose()));
-      if (closeEmbedded) await closeEmbedded();
-    },
-  };
 }
 
 function isDirectExecution(): boolean {

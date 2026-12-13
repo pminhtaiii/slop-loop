@@ -45,8 +45,11 @@ function createGeminiUc01ModelAdapter(options: { readonly env?: Readonly<Record<
       if (!res.ok) {
         return { kind: 'failure', status: 'uncertain', reasonCode: res.reasonCode, eventRef: 'uc01-model' };
       }
-      const inputTokens = Math.min(500, Math.max(0, Math.trunc(res.usage.inputTokens)));
-      const outputTokens = Math.min(250, Math.max(0, Math.trunc(res.usage.outputTokens)));
+      if (res.usage.inputTokens > 500 || res.usage.outputTokens > 250) {
+        return { kind: 'failure', status: 'uncertain', reasonCode: 'provider-budget-exceeded', eventRef: 'uc01-model' };
+      }
+      const inputTokens = Math.max(0, Math.trunc(res.usage.inputTokens));
+      const outputTokens = Math.max(0, Math.trunc(res.usage.outputTokens));
       const totalTokens = inputTokens + outputTokens;
       const usage: Usage = {
         inputTokens,
@@ -83,20 +86,21 @@ export function createLiveUc01Port(options: {
   });
 }
 
-function runGitText(repoRoot: string, args: readonly string[]): string {
+function runGitText(repoRoot: string, args: readonly string[]): { readonly ok: true; readonly text: string } | { readonly ok: false } {
   try {
-    return execFileSync('git', args, {
+    const text = execFileSync('git', args, {
       cwd: repoRoot,
       encoding: 'utf8',
       maxBuffer: MAX_REVIEW_DIFF_BYTES * 2,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    return { ok: true, text };
   } catch {
-    return '';
+    return { ok: false };
   }
 }
 
-interface RawReviewOutput {
+interface RawReviewOutput extends Record<string, unknown> {
   readonly status?: unknown;
   readonly findings?: unknown;
 }
@@ -121,13 +125,25 @@ export function createLiveUc06Port(options: { readonly repoRoot: string; readonl
             return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_GIT_RANGE' };
           }
           source = `git diff ${rawRange}`;
-          diffText = runGitText(options.repoRoot, ['diff', rawRange]);
+          const diffRes = runGitText(options.repoRoot, ['diff', rawRange]);
+          if (!diffRes.ok) {
+            return { ok: false, status: 'blocked', reasonCode: 'GIT_DIFF_FAILED' };
+          }
+          diffText = diffRes.text;
         } else {
           source = 'git diff HEAD';
-          diffText = runGitText(options.repoRoot, ['diff', 'HEAD']) || runGitText(options.repoRoot, ['diff']);
+          const headDiff = runGitText(options.repoRoot, ['diff', 'HEAD']);
+          const workDiff = headDiff.ok ? headDiff : runGitText(options.repoRoot, ['diff']);
+          if (!workDiff.ok) {
+            return { ok: false, status: 'blocked', reasonCode: 'GIT_DIFF_FAILED' };
+          }
+          diffText = workDiff.text;
           if (!diffText.trim()) {
-            const status = runGitText(options.repoRoot, ['status', '--short']).trim();
-            diffText = status ? `No unified diff; git status:\n${status}` : '';
+            const status = runGitText(options.repoRoot, ['status', '--short']);
+            if (!status.ok) {
+              return { ok: false, status: 'blocked', reasonCode: 'GIT_STATUS_FAILED' };
+            }
+            diffText = status.text.trim() ? `No unified diff; git status:\n${status.text.trim()}` : '';
           }
         }
       }
@@ -146,13 +162,16 @@ export function createLiveUc06Port(options: { readonly repoRoot: string; readonl
         };
       }
 
-      const clippedDiff = diffText.slice(0, MAX_REVIEW_DIFF_BYTES);
+      if (Buffer.byteLength(diffText, 'utf8') > MAX_REVIEW_DIFF_BYTES) {
+        return { ok: false, status: 'invalid-input', reasonCode: 'DIFF_TOO_LARGE' };
+      }
+
       const prompt = [
         'You are a senior code reviewer. Review the following diff and return ONLY a JSON object:',
         '{"status":"accepted"|"changes-requested","findings":[{"file":"path/to/file","line":1,"side":"new"|"old","severity":"error"|"warn"|"info","message":"concise actionable finding"}]}',
         'If there are no blocking or noteworthy issues, return {"status":"accepted","findings":[]}.',
         criteria ? `Additional review focus: ${criteria}` : '',
-        `Diff:\n${clippedDiff}`,
+        `Diff:\n${diffText}`,
       ]
         .filter(Boolean)
         .join('\n\n');

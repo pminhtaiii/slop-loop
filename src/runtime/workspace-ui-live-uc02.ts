@@ -92,108 +92,134 @@ export async function createLiveUc02Upstream(options: {
 
   let initPromise: Promise<{ readonly service: QuestionService; readonly close: () => Promise<void> } | { readonly error: string }> | undefined;
   let initialized: { readonly service: QuestionService; readonly close: () => Promise<void> } | undefined;
+  let closed = false;
 
   async function ensureInner(): Promise<{ readonly service: QuestionService } | { readonly error: string }> {
+    if (closed) return { error: 'UPSTREAM_CLOSED' };
     const gemini = resolveLiveGeminiConfig(env);
     if (!gemini) return { error: 'GEMINI_API_KEY_MISSING' };
     if (initialized) return initialized;
     if (!initPromise) {
-      initPromise = (async () => {
-        const workspace = await realpath(options.repoRoot);
-        await mkdir(stateDir, { recursive: true });
-        const realStateDir = await realpath(stateDir);
-        const realIndexRoot = join(realStateDir, 'index');
-        const realStoreRoot = join(realStateDir, 'store');
-        await mkdir(realIndexRoot, { recursive: true });
+      const pending = (async () => {
+        let owner: ReturnType<typeof createQuestionWorkspaceSnapshotOwner> | undefined;
+        let baseHost: Awaited<ReturnType<typeof createQuestionHost>> | undefined;
+        let service: QuestionService | undefined;
+        try {
+          const workspace = await realpath(options.repoRoot);
+          await mkdir(stateDir, { recursive: true });
+          const realStateDir = await realpath(stateDir);
+          const realIndexRoot = join(realStateDir, 'index');
+          const realStoreRoot = join(realStateDir, 'store');
+          await mkdir(realIndexRoot, { recursive: true });
 
-        const rateLimiter = createQuestionRateLimiter({ rpdStorePath: join(realStateDir, 'rpd-state.json') });
-        const provider = createGeminiQuestionProvider({
-          mode: 'controlled',
-          apiKey: gemini.apiKey,
-          modelId: gemini.modelId,
-          maxResponseBytes: 65_536,
-          rateLimiter,
-          fetch: options.fetch ?? globalThis.fetch,
-        });
-        if (!provider.ok) {
-          initPromise = undefined;
-          return { error: provider.reasonCode };
-        }
+          const rateLimiter = createQuestionRateLimiter({ rpdStorePath: join(realStateDir, 'rpd-state.json') });
+          const provider = createGeminiQuestionProvider({
+            mode: 'controlled',
+            apiKey: gemini.apiKey,
+            modelId: gemini.modelId,
+            endpointBase: gemini.endpointBase,
+            maxResponseBytes: 65_536,
+            rateLimiter,
+            fetch: options.fetch ?? globalThis.fetch,
+          });
+          if (!provider.ok) {
+            return { error: provider.reasonCode };
+          }
 
-        const profile = QUESTION_PRODUCT_PROFILES[QUESTION_DEFAULT_PROFILE_ID];
-        if (!profile) {
-          initPromise = undefined;
-          return { error: 'QUESTION_PROFILE_MISSING' };
-        }
+          const profile = QUESTION_PRODUCT_PROFILES[QUESTION_DEFAULT_PROFILE_ID];
+          if (!profile) {
+            return { error: 'QUESTION_PROFILE_MISSING' };
+          }
 
-        const policyDigest = 'sha256:' + createHash('sha256').update('workspace-ui-live-uc02-policy').digest('hex');
-        const fsPort = new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' });
-        const owner = createQuestionWorkspaceSnapshotOwner({ repositoryId, workspaceId: 'workspace-ui-live', policyDigest, filesystem: fsPort });
-        let currentBinding: RepositoryBindingV1 = await owner.inspectBinding();
+          const policyDigest = 'sha256:' + createHash('sha256').update('workspace-ui-live-uc02-policy').digest('hex');
+          const fsPort = new WorkspaceFilesystemPort({ root: workspace, provenance: 'real' });
+          owner = createQuestionWorkspaceSnapshotOwner({ repositoryId, workspaceId: 'workspace-ui-live', policyDigest, filesystem: fsPort });
+          let currentBinding: RepositoryBindingV1 = await owner.inspectBinding();
 
-        const registry = createQuestionSourceRegistry({
-          repositories: [
-            createWorkspaceRegistration({
-              repositoryId,
-              workspaceRoot: workspace,
-              filesystem: fsPort,
-              bindingPort: owner.bindingPort,
-              snapshotPort: owner.snapshotPort,
-              capabilityId: 'workspace-ui-live',
-              currentBinding: () => currentBinding,
-            }),
-          ],
-        });
+          const registry = createQuestionSourceRegistry({
+            repositories: [
+              createWorkspaceRegistration({
+                repositoryId,
+                workspaceRoot: workspace,
+                filesystem: fsPort,
+                bindingPort: owner.bindingPort,
+                snapshotPort: owner.snapshotPort,
+                capabilityId: 'workspace-ui-live',
+                currentBinding: () => currentBinding,
+              }),
+            ],
+          });
 
-        const baseHost = await createQuestionHost({
-          sourceRegistry: registry,
-          repositoryIds: [repositoryId],
-          indexRoot: realIndexRoot,
-          targetRoots: [workspace],
-          refreshProfile: profile,
-          provider: provider.value,
-          tier: 'controlled',
-          embedding: createLightweightEmbeddingPort(),
-          reranker: createLightweightRerankerPort(),
-        });
+          baseHost = await createQuestionHost({
+            sourceRegistry: registry,
+            repositoryIds: [repositoryId],
+            indexRoot: realIndexRoot,
+            targetRoots: [workspace],
+            refreshProfile: profile,
+            provider: provider.value,
+            tier: 'controlled',
+            embedding: createLightweightEmbeddingPort(),
+            reranker: createLightweightRerankerPort(),
+          });
 
-        const store = await createQuestionStore({
-          root: realStoreRoot,
-          targetRoots: [workspace],
-          quotas: { maxRecords: 200, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 },
-        });
+          const store = await createQuestionStore({
+            root: realStoreRoot,
+            targetRoots: [workspace],
+            quotas: { maxRecords: 200, maxRecordBytes: 2_000_000, maxTotalBytes: 20_000_000 },
+          });
 
-        const service = createQuestionService({
-          host: {
-            ...baseHost,
-            async run(request, control) {
-              currentBinding = await owner.inspectBinding();
-              return baseHost.run(request, control);
+          const activeHost = baseHost;
+          const activeOwner = owner;
+          service = createQuestionService({
+            host: {
+              ...activeHost,
+              async run(request, control) {
+                currentBinding = await activeOwner.inspectBinding();
+                return activeHost.run(request, control);
+              },
             },
-          },
-          store,
-          profiles: { [QUESTION_DEFAULT_PROFILE_ID]: profile },
-          maxOperationsPerSession: 32,
-          maxTasksPerSession: 32,
-          maxOperationMs: profile.runtime.maxElapsedMsTask,
-        });
+            store,
+            profiles: { [QUESTION_DEFAULT_PROFILE_ID]: profile },
+            maxOperationsPerSession: 32,
+            maxTasksPerSession: 32,
+            maxOperationMs: profile.runtime.maxElapsedMsTask,
+          });
 
-        const bundle = {
-          service,
-          close: async () => {
-            await service.drain().catch(() => undefined);
-            await service.close().catch(() => undefined);
-            await baseHost.close().catch(() => undefined);
-            owner.revoke();
-          },
-        };
-        initialized = bundle;
-        return bundle;
+          const activeService = service;
+          const bundle = {
+            service: activeService,
+            close: async () => {
+              await activeService.drain().catch(() => undefined);
+              await activeService.close().catch(() => undefined);
+              await activeHost.close().catch(() => undefined);
+              activeOwner.revoke();
+            },
+          };
+          if (closed) {
+            await bundle.close();
+            return { error: 'UPSTREAM_CLOSED' };
+          }
+          initialized = bundle;
+          return bundle;
+        } catch (error) {
+          await service?.drain().catch(() => undefined);
+          await service?.close().catch(() => undefined);
+          await baseHost?.close().catch(() => undefined);
+          owner?.revoke();
+          throw error;
+        }
       })();
+      initPromise = pending;
     }
-    const res = await initPromise;
-    if ('error' in res) initPromise = undefined;
-    return res;
+    const pending = initPromise;
+    try {
+      const res = await pending;
+      if ('error' in res && initPromise === pending) initPromise = undefined;
+      return res;
+    } catch (error) {
+      if (initPromise === pending) initPromise = undefined;
+      throw error;
+    }
   }
 
   const lazyService: QuestionService = {
@@ -230,7 +256,14 @@ export async function createLiveUc02Upstream(options: {
       if (initialized) await initialized.service.drain();
     },
     async close() {
-      if (initialized) await initialized.close();
+      closed = true;
+      if (initPromise) {
+        await initPromise.catch(() => undefined);
+      }
+      if (initialized) {
+        await initialized.close();
+        initialized = undefined;
+      }
     },
   };
 
