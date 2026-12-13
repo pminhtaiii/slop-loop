@@ -11,6 +11,8 @@ export const WORKSPACE_UI_ROUTES = {
   comparisons: { method: 'POST', path: '/api/comparisons' },
   review: { method: 'POST', path: '/api/uc06/review' },
   status: { method: 'GET', path: '/api/uc04/status' },
+  files: { method: 'GET', path: '/api/uc04/files' },
+  artifact: { method: 'GET', path: '/api/artifacts/:id' },
   recover: { method: 'POST', path: '/api/uc04/recover' },
   taskAction: { method: 'POST', path: '/api/uc04/tasks/:taskId/:action' },
   questionOperation: { method: 'GET', path: '/api/uc02/operations/:operationId' },

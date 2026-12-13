@@ -23,6 +23,8 @@ test('build-free client route requests retain methods, escaped paths and bodies'
       await recoverUc04Review({ binding: { taskId: "task", workspaceId: "workspace", repositoryId: "repo", headRevisionDigest: "head", diffDigest: "diff" }, authority: { owner: "owner" } });
       await runUc04TaskAction("task /?", "resume");
       await routeApi("questionTurn", { sessionId: "session/1", taskId: "task?2" }, { question: "why" });
+      await routeApi("files", { path: "docs/a & b.md" });
+      await routeApi("artifact", { id: "a/b" });
     })()
   `, {
     localStorage: storage, sessionStorage: storage,
@@ -38,6 +40,8 @@ test('build-free client route requests retain methods, escaped paths and bodies'
     { path: '/api/uc04/tasks/task%20%2F%3F/resume', method: 'POST', body: '{}' },
     { path: '/api/uc04/status', method: 'GET', body: undefined },
     { path: '/api/uc02/sessions/session%2F1/tasks/task%3F2/turns', method: 'POST', body: '{"question":"why"}' },
+    { path: '/api/uc04/files?path=docs%2Fa%20%26%20b.md', method: 'GET', body: undefined },
+    { path: '/api/artifacts/a%2Fb', method: 'GET', body: undefined },
   ]);
 });
 
