@@ -33,13 +33,16 @@ export function matchWorkspaceRoute(method: string, path: string): { readonly na
     const pattern = route.path.split('/');
     if (pattern.length !== segments.length) continue;
     const params: Record<string, string> = {};
-    if (!pattern.every((segment, index) => {
-      const value = segments[index] ?? '';
-      if (!segment.startsWith(':')) return segment === value;
-      if (!value) return false;
-      params[segment.slice(1)] = value;
-      return true;
-    })) continue;
+    if (
+      !pattern.every((segment, index) => {
+        const value = segments[index] ?? '';
+        if (!segment.startsWith(':')) return segment === value;
+        if (!value) return false;
+        params[segment.slice(1)] = value;
+        return true;
+      })
+    )
+      continue;
     if (name === 'taskAction' && !['pause', 'resume', 'compact'].includes(params['action'] ?? '')) continue;
     // Object.entries keeps the keys of this module-owned constant.
     return { name: name as WorkspaceRouteName, params };

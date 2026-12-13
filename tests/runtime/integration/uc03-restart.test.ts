@@ -11,6 +11,7 @@ import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-wo
 import { createControlledDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import { LIFECYCLE_PROTOCOL, openLifecycleJournal, prepareLifecycleClosure, sealLifecycleJournal } from '../../../src/foundation/docker-lifecycle-records.ts';
 import type { DockerProfile, LifecycleJournal } from '../../../src/foundation/docker-workspace-types.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-file-store.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import {
   beginWorkspaceOperation,
@@ -79,9 +80,9 @@ async function cut(root: string, point: string, held: boolean) {
     await lifecycle.createAnchor(scope);
   });
   let operation: Expected;
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   const barrier = () => paused({ type: 'barrier', pid: process.pid, operation, point, held });
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     await write.call(this, path, value);
     const name = basename(path);
     if (point === 'before-terminal' && name === 'docker-lifecycle.json' && Object.values(p.read().containers).some(c => c.kind !== 'anchor' && c.state === 'removed')) await barrier();

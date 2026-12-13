@@ -148,16 +148,19 @@ test('migrated state adapters reject hand-built claim status while trusted and u
       assert.equal(result.fatalErrorCount, 0);
       assert.equal(ESLint.getErrorResults([result]).length, 1);
     }
-    const [allowed] = await eslint.lintText('export function read(context: { currentClaimStatus: string }): string { const { currentClaimStatus } = context; return currentClaimStatus; }', { filePath });
+    const [allowed] = await eslint.lintText('export function read(context: { currentClaimStatus: string }): string { const { currentClaimStatus } = context; return currentClaimStatus; }', {
+      filePath,
+    });
     assert.equal(allowed.errorCount, 0, `${filePath}: reading status should remain allowed`);
   }
-  for (const filePath of [
-    'src/persistence/adapters/trusted-context.ts',
-    'src/contracts/foundation/v02/outcome.ts',
-  ]) {
+  for (const filePath of ['src/persistence/adapters/trusted-context.ts', 'src/contracts/foundation/v02/outcome.ts']) {
     for (const property of properties) {
       const [result] = await eslint.lintText(`export const currentClaimStatus = "attempting"; export const context = { ${property} };`, { filePath });
-      assert.equal(result.messages.some(message => message.ruleId === 'no-restricted-syntax'), false, `${filePath}: ${property} should remain allowed`);
+      assert.equal(
+        result.messages.some(message => message.ruleId === 'no-restricted-syntax'),
+        false,
+        `${filePath}: ${property} should remain allowed`,
+      );
       assert.equal(result.fatalErrorCount, 0);
     }
   }

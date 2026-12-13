@@ -1,6 +1,13 @@
 /** Builds validation contexts from stored evidence; callers retain operation eligibility checks. */
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
-import type { AttemptOutcomeReceiptV02, AttemptOutcomeValidationContextV02, AttemptReconciliationReceiptV02, AttemptReconciliationValidationContextV02, SafeReferenceV02, TaskState } from '../../contracts/foundation/uc03.ts';
+import type {
+  AttemptOutcomeReceiptV02,
+  AttemptOutcomeValidationContextV02,
+  AttemptReconciliationReceiptV02,
+  AttemptReconciliationValidationContextV02,
+  SafeReferenceV02,
+  TaskState,
+} from '../../contracts/foundation/uc03.ts';
 import type { ControlRecordV02, FenceProofV02, RecoveryEvidenceV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
 
 type TrustedClaim = Pick<StoredClaimV02, 'context' | 'receipt' | 'attemptId' | 'dispatchConfirmed'> & { readonly status: StoredClaimV02['status'] | 'outcome-recorded' };

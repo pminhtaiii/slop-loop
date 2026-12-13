@@ -103,7 +103,15 @@ export class DockerOwnedLifecycle {
     liveActivityScope(lifecycles.has(this), this.#held, this.#active, this.#active ? scopes.get(this.#active) : undefined, this, this.#recipient.generation),
   );
 
-  constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, journal: DockerLifecycleJournal, profile: DockerProfile, initial: boolean) {
+  constructor(
+    host: PinnedDockerHost,
+    store: DurableStore,
+    binding: WorkspaceAuthorityBinding,
+    recipient: WorkspaceRecipientHandle,
+    journal: DockerLifecycleJournal,
+    profile: DockerProfile,
+    initial: boolean,
+  ) {
     this.#host = host;
     this.#store = store;
     this.#binding = structuredClone(binding);

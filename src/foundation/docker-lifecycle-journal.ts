@@ -89,7 +89,10 @@ export class DockerLifecycleJournal {
       const run = <R>(use: () => Promise<R>): Promise<R> => {
         check();
         const result = pending.then(use);
-        pending = result.then(() => undefined, () => undefined);
+        pending = result.then(
+          () => undefined,
+          () => undefined,
+        );
         return result;
       };
       try {
@@ -175,7 +178,11 @@ export class DockerLifecycleJournal {
       },
       prune: async () => {
         if (prepared === null) throw new Error('LIFECYCLE_CLOSURE_UNPREPARED');
-        await this.commitClosure(prepared, captured);
+        try {
+          await this.commitClosure(prepared, captured);
+        } catch (error) {
+          throw error instanceof LifecycleJournalWriteError ? error.cause : error;
+        }
       },
     };
   }

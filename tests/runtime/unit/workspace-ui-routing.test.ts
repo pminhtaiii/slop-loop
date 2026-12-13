@@ -17,7 +17,9 @@ test('build-free client route requests retain methods, escaped paths and bodies'
   assert.doesNotThrow(() => new Script(script), 'the full inline browser script parses without a build');
   const requests: { path: string; method: string; body?: string }[] = [];
   const storage = { getItem: () => null };
-  await runInNewContext(WORKSPACE_UI_SCRIPT + `
+  await runInNewContext(
+    WORKSPACE_UI_SCRIPT +
+      `
     (async function () {
       await runUc06Review("criteria", "HEAD~1");
       await recoverUc04Review({ binding: { taskId: "task", workspaceId: "workspace", repositoryId: "repo", headRevisionDigest: "head", diffDigest: "diff" }, authority: { owner: "owner" } });
@@ -26,23 +28,34 @@ test('build-free client route requests retain methods, escaped paths and bodies'
       await routeApi("files", { path: "docs/a & b.md" });
       await routeApi("artifact", { id: "a/b" });
     })()
-  `, {
-    localStorage: storage, sessionStorage: storage,
-    document: { getElementById: () => null }, renderAll: () => undefined,
-    fetch: async (path: string, options: { method: string; body?: string }) => {
-      requests.push({ path, ...options });
-      return { ok: true, json: async () => ({ ok: true, result: {} }) };
+  `,
+    {
+      localStorage: storage,
+      sessionStorage: storage,
+      document: { getElementById: () => null },
+      renderAll: () => undefined,
+      fetch: async (path: string, options: { method: string; body?: string }) => {
+        requests.push({ path, ...options });
+        return { ok: true, json: async () => ({ ok: true, result: {} }) };
+      },
     },
-  });
-  assert.deepEqual(requests.map(({ path, method, body }) => ({ path, method, body })), [
-    { path: '/api/uc06/review', method: 'POST', body: '{"criteria":"criteria","gitRange":"HEAD~1"}' },
-    { path: '/api/uc04/recover', method: 'POST', body: '{"taskId":"task","workspaceId":"workspace","repositoryId":"repo","headRevisionDigest":"head","diffDigest":"diff","expectedAuthority":{"owner":"owner"}}' },
-    { path: '/api/uc04/tasks/task%20%2F%3F/resume', method: 'POST', body: '{}' },
-    { path: '/api/uc04/status', method: 'GET', body: undefined },
-    { path: '/api/uc02/sessions/session%2F1/tasks/task%3F2/turns', method: 'POST', body: '{"question":"why"}' },
-    { path: '/api/uc04/files?path=docs%2Fa%20%26%20b.md', method: 'GET', body: undefined },
-    { path: '/api/artifacts/a%2Fb', method: 'GET', body: undefined },
-  ]);
+  );
+  assert.deepEqual(
+    requests.map(({ path, method, body }) => ({ path, method, body })),
+    [
+      { path: '/api/uc06/review', method: 'POST', body: '{"criteria":"criteria","gitRange":"HEAD~1"}' },
+      {
+        path: '/api/uc04/recover',
+        method: 'POST',
+        body: '{"taskId":"task","workspaceId":"workspace","repositoryId":"repo","headRevisionDigest":"head","diffDigest":"diff","expectedAuthority":{"owner":"owner"}}',
+      },
+      { path: '/api/uc04/tasks/task%20%2F%3F/resume', method: 'POST', body: '{}' },
+      { path: '/api/uc04/status', method: 'GET', body: undefined },
+      { path: '/api/uc02/sessions/session%2F1/tasks/task%3F2/turns', method: 'POST', body: '{"question":"why"}' },
+      { path: '/api/uc04/files?path=docs%2Fa%20%26%20b.md', method: 'GET', body: undefined },
+      { path: '/api/artifacts/a%2Fb', method: 'GET', body: undefined },
+    ],
+  );
 });
 
 test('standalone routing retains local review refusal and unconfigured upstream errors', async () => {
@@ -50,7 +63,10 @@ test('standalone routing retains local review refusal and unconfigured upstream 
   try {
     const review = await fetch(ui.url + '/api/uc06/review', { method: 'POST', headers: { 'x-operator-token': token, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(review.status, 503);
-    assert.deepEqual(await review.json(), { ok: false, error: { code: 'REVIEW_ROUTE_UNCONFIGURED', message: 'Run review through an admitted UC-03 workflow. This workspace has no bound reviewer authority, accounting or verification context.' } });
+    assert.deepEqual(await review.json(), {
+      ok: false,
+      error: { code: 'REVIEW_ROUTE_UNCONFIGURED', message: 'Run review through an admitted UC-03 workflow. This workspace has no bound reviewer authority, accounting or verification context.' },
+    });
     for (const [path, status, body] of [
       ['/api/catalog', 503, { ok: false, error: { code: 'UPSTREAM_UNCONFIGURED', message: 'UC-03 console target not configured; use UC-06 Review or UC-04 Recovery.' } }],
       ['/api/uc02/sessions', 503, { ok: false, error: 'UPSTREAM_UNCONFIGURED' }],

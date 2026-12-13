@@ -412,7 +412,11 @@ export async function replayDockerLifecycleTerminal(
   try {
     records = await DockerLifecycleJournal.open(store, trustedHost, binding);
   } catch (error) {
-    if (error instanceof Error && ['LIFECYCLE_JOURNAL_HOST_MISMATCH', 'LIFECYCLE_JOURNAL_FOREIGN_STORE', 'LIFECYCLE_JOURNAL_INVALID_BINDING', 'LIFECYCLE_JOURNAL_INVALID_RESOURCES'].includes(error.message)) return refused('foreign-binding');
+    if (
+      error instanceof Error &&
+      ['LIFECYCLE_JOURNAL_HOST_MISMATCH', 'LIFECYCLE_JOURNAL_FOREIGN_STORE', 'LIFECYCLE_JOURNAL_INVALID_BINDING', 'LIFECYCLE_JOURNAL_INVALID_RESOURCES'].includes(error.message)
+    )
+      return refused('foreign-binding');
     throw error;
   }
   const read = await records.read();

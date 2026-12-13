@@ -19,7 +19,9 @@ function git(root, args) {
 export function checkRepository(root, base) {
   const revision = base ?? git(root, ['merge-base', 'HEAD', `origin/${process.env.GITHUB_BASE_REF || 'development'}`]).trim();
   const basePaths = git(root, ['ls-tree', '-rz', '--name-only', revision]).split('\0').filter(Boolean);
-  const paths = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(path => path && existsSync(resolve(root, path)));
+  const paths = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    .split('\0')
+    .filter(path => path && existsSync(resolve(root, path)));
   const diagnostics = [];
   const exceptions = baselinePaths.flatMap((baselinePath, index) => {
     const entries = readBaseline(readFileSync(resolve(root, baselinePath), 'utf8'));

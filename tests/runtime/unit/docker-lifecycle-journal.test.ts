@@ -21,14 +21,33 @@ const key = { kind: 'docker-lifecycle' } as const;
 
 function binding(): WorkspaceAuthorityBinding {
   return {
-    taskId: 'task-journal', runId: 'run-journal', workspaceId: 'workspace-journal', repositoryId: 'repository', workingRoot: digest,
-    image: digest, platform: 'linux/amd64', w1: digest, criteria: digest, check: digest, config: digest, limits: digest, profile: digest,
-    daemon: { endpoint, identity: daemonIdentity }, resources: { repoVolumeId: 'repo-original', scratchVolumeId: 'scratch-original' },
+    taskId: 'task-journal',
+    runId: 'run-journal',
+    workspaceId: 'workspace-journal',
+    repositoryId: 'repository',
+    workingRoot: digest,
+    image: digest,
+    platform: 'linux/amd64',
+    w1: digest,
+    criteria: digest,
+    check: digest,
+    config: digest,
+    limits: digest,
+    profile: digest,
+    daemon: { endpoint, identity: daemonIdentity },
+    resources: { repoVolumeId: 'repo-original', scratchVolumeId: 'scratch-original' },
   };
 }
 
 function controlledHost(namespace = 'journal-test') {
-  return createControlledDockerHost({ endpoint, daemonIdentity, namespace, spawn: async () => { throw new Error('NO_DOCKER_CALL_EXPECTED'); } });
+  return createControlledDockerHost({
+    endpoint,
+    daemonIdentity,
+    namespace,
+    spawn: async () => {
+      throw new Error('NO_DOCKER_CALL_EXPECTED');
+    },
+  });
 }
 
 function settled(): LifecycleJournal {
@@ -65,14 +84,18 @@ test('existing seals keep exact layout and digest, round-trip and survive reopen
   const pinned = pinnedHostOf(host);
   assert.ok(pinned);
   const bound = computeCanonicalSha256({
-    protocol: LIFECYCLE_PROTOCOL, store: await fs.realpath(store.baseDir), binding: workspace,
+    protocol: LIFECYCLE_PROTOCOL,
+    store: await fs.realpath(store.baseDir),
+    binding: workspace,
     host: { endpoint, daemon: daemonIdentity, namespace: pinned.namespace, tier: pinned.tier, lifetime: pinned.lifetime },
   });
   assert.equal(journal.bindingDigest, bound);
   assert.equal(records.recordPath(workspace.taskId, key), join(store.claimDir, workspace.taskId, 'v02', 'docker-lifecycle.json'));
   await records.write(workspace.taskId, key, sealLifecycleJournal(bound, 'controlled', settled()));
   assert.deepEqual(await observed(journal), settled());
-  await journal.mutate(value => { value.volumes['view-workspace-journal-one'] = { role: 'view', state: 'created', operationId: 'op-view' }; });
+  await journal.mutate(value => {
+    value.volumes['view-workspace-journal-one'] = { role: 'view', state: 'created', operationId: 'op-view' };
+  });
   const reopened = await DockerLifecycleJournal.open(new DurableStore(store.baseDir), host, workspace);
   assert.deepEqual(await observed(reopened), await observed(journal));
 });
@@ -81,7 +104,10 @@ test('missing provisioning can initialize explicitly; activity and recovery reta
   const { journal } = await fixture();
   assert.deepEqual(await journal.read(), { status: 'missing' });
   assert.equal(await journal.prepareClosure('op-original'), null);
-  await assert.rejects(journal.mutate(() => undefined), /UNAVAILABLE/u);
+  await assert.rejects(
+    journal.mutate(() => undefined),
+    /UNAVAILABLE/u,
+  );
   assert.deepEqual(await journal.read(), { status: 'missing' });
   assert.deepEqual(await journal.mutate(() => undefined, { initializeMissing: true }), { volumes: {}, containers: {}, anchor: null });
   assert.deepEqual(await observed(journal), { volumes: {}, containers: {}, anchor: null });
@@ -108,7 +134,10 @@ test('host, store and workspace binding differences refuse existing evidence wit
   ]) {
     assert.deepEqual(await changed.read(), { status: 'invalid' });
     assert.equal(await changed.prepareClosure('op-original'), null);
-    await assert.rejects(changed.mutate(() => undefined, { initializeMissing: true }), /INVALID/u);
+    await assert.rejects(
+      changed.mutate(() => undefined, { initializeMissing: true }),
+      /INVALID/u,
+    );
   }
   await assert.rejects(DockerLifecycleJournal.open(store, host, { ...workspace, daemon: { endpoint, identity: 'foreign-daemon' } }), /HOST_MISMATCH/u);
   await assert.rejects(DockerLifecycleJournal.open(store, { tier: 'controlled' }, workspace), /INVALID_BINDING/u);
@@ -127,7 +156,11 @@ test('altered digests, malformed seals and resource substitution never initializ
   wrongResources.volumes['repo-foreign'] = original;
   delete wrongResources.volumes['repo-original'];
   for (const invalid of [
-    null, {}, { ...valid, checksum: digest }, { ...valid, tier: 'isolated' }, { ...valid, protocol: 'other' },
+    null,
+    {},
+    { ...valid, checksum: digest },
+    { ...valid, tier: 'isolated' },
+    { ...valid, protocol: 'other' },
     sealLifecycleJournal(journal.bindingDigest, 'controlled', { ...settled(), anchor: 'missing' }),
     sealLifecycleJournal(journal.bindingDigest, 'controlled', wrongResources),
   ]) {
@@ -135,25 +168,54 @@ test('altered digests, malformed seals and resource substitution never initializ
     assert.deepEqual(await journal.read(), { status: 'invalid' });
     assert.equal(await journal.prepareClosure('op-original'), null);
     let called = false;
-    await assert.rejects(journal.mutate(() => { called = true; }, { initializeMissing: true }), /INVALID/u);
+    await assert.rejects(
+      journal.mutate(
+        () => {
+          called = true;
+        },
+        { initializeMissing: true },
+      ),
+      /INVALID/u,
+    );
     assert.equal(called, false);
     assert.deepEqual(await records.read(workspace.taskId, key), { value: invalid });
   }
   await writeFile(records.recordPath(workspace.taskId, key), '{torn');
   assert.deepEqual(await journal.read(), { status: 'invalid' });
-  await assert.rejects(journal.mutate(() => undefined, { initializeMissing: true }), /INVALID/u);
+  await assert.rejects(
+    journal.mutate(() => undefined, { initializeMissing: true }),
+    /INVALID/u,
+  );
   assert.equal(await readFile(records.recordPath(workspace.taskId, key), 'utf8'), '{torn');
 });
 
 test('invalid proposed content and drift refuse without changing the last valid state', async () => {
   const { journal } = await fixture();
   await journal.mutate(value => Object.assign(value, settled()), { initializeMissing: true });
-  await assert.rejects(journal.mutate(value => { value.anchor = 'missing'; }), /INVALID/u);
+  await assert.rejects(
+    journal.mutate(value => {
+      value.anchor = 'missing';
+    }),
+    /INVALID/u,
+  );
   assert.deepEqual(await observed(journal), settled());
   let called = false;
-  await assert.rejects(journal.mutate(() => { called = true; }, { expectedDigest: digest }), /DRIFT/u);
+  await assert.rejects(
+    journal.mutate(
+      () => {
+        called = true;
+      },
+      { expectedDigest: digest },
+    ),
+    /DRIFT/u,
+  );
   assert.equal(called, false);
-  await assert.rejects(journal.mutate(() => { throw new Error('CALLBACK_REFUSAL'); }), /CALLBACK_REFUSAL/u);
+  await assert.rejects(
+    journal.mutate(() => {
+      throw new Error('CALLBACK_REFUSAL');
+    }),
+    /CALLBACK_REFUSAL/u,
+  );
   assert.deepEqual(await observed(journal), settled());
 });
 
@@ -163,27 +225,38 @@ test('scoped operations reuse a held task lock, serialize siblings, and expire a
   await journal.locked(async locked => {
     borrowed = locked;
     await locked.mutate(() => undefined, { initializeMissing: true });
-    await Promise.all(['one', 'two'].map(name => locked.mutate(value => {
-      value.volumes[`view-workspace-journal-${name}`] = { role: 'view', operationId: 'op-view', state: 'created' };
-    })));
+    await Promise.all(
+      ['one', 'two'].map(name =>
+        locked.mutate(value => {
+          value.volumes[`view-workspace-journal-${name}`] = { role: 'view', operationId: 'op-view', state: 'created' };
+        }),
+      ),
+    );
   });
   const expired = borrowed;
   assert.ok(expired);
   assert.throws(() => expired.read(), /LOCK_CLOSED/u);
   const other = await DockerLifecycleJournal.open(new DurableStore(store.baseDir), host, workspace);
-  await Promise.all([journal, other].map((writer, i) => writer.mutate(value => {
-    value.volumes[`view-workspace-journal-extra${i}`] = { role: 'view', operationId: 'op-view', state: 'created' };
-  })));
+  await Promise.all(
+    [journal, other].map((writer, i) =>
+      writer.mutate(value => {
+        value.volumes[`view-workspace-journal-extra${i}`] = { role: 'view', operationId: 'op-view', state: 'created' };
+      }),
+    ),
+  );
   assert.equal(Object.keys((await observed(journal)).volumes).length, 4);
 });
 
 test('closure retains terminal evidence, prunes once and refuses intervening drift', async () => {
   const { journal } = await fixture();
-  await journal.mutate(value => {
-    Object.assign(value, settled());
-    value.containers['closed-helper'] = { kind: 'helper', operationId: 'op-helper', intent: digest, id: 'c'.repeat(64), state: 'removed', exitCode: 0 };
-    value.volumes['view-workspace-journal-other'] = { role: 'view', operationId: 'op-other', state: 'removed' };
-  }, { initializeMissing: true });
+  await journal.mutate(
+    value => {
+      Object.assign(value, settled());
+      value.containers['closed-helper'] = { kind: 'helper', operationId: 'op-helper', intent: digest, id: 'c'.repeat(64), state: 'removed', exitCode: 0 };
+      value.volumes['view-workspace-journal-other'] = { role: 'view', operationId: 'op-other', state: 'removed' };
+    },
+    { initializeMissing: true },
+  );
   const closure = journal.createClosure('op-helper');
   await assert.rejects(closure.prune(), /UNPREPARED/u);
   const original = await closure.close();
@@ -196,7 +269,9 @@ test('closure retains terminal evidence, prunes once and refuses intervening dri
   await closure.prune();
   const prepared = await journal.prepareClosure('op-original');
   assert.ok(prepared);
-  await journal.mutate(value => { value.volumes['view-workspace-journal-drift'] = { role: 'view', operationId: 'op-drift', state: 'created' }; });
+  await journal.mutate(value => {
+    value.volumes['view-workspace-journal-drift'] = { role: 'view', operationId: 'op-drift', state: 'created' };
+  });
   const before = await observed(journal);
   await assert.rejects(journal.commitClosure(prepared), /DRIFT/u);
   assert.deepEqual(await observed(journal), before);
@@ -217,21 +292,31 @@ test('interrupted publication exposes only the last complete record and remains 
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(journal.mutate(value => { value.volumes['view-workspace-journal-new'] = { role: 'view', operationId: 'op-new', state: 'created' }; }), error => {
-      assert.ok(error instanceof LifecycleJournalWriteError);
-      assert.match(String(error.cause), /INTERRUPTED_BEFORE_RENAME/u);
-      return true;
-    });
+    await assert.rejects(
+      journal.mutate(value => {
+        value.volumes['view-workspace-journal-new'] = { role: 'view', operationId: 'op-new', state: 'created' };
+      }),
+      error => {
+        assert.ok(error instanceof LifecycleJournalWriteError);
+        assert.match(String(error.cause), /INTERRUPTED_BEFORE_RENAME/u);
+        return true;
+      },
+    );
   } finally {
     rename.mock.restore();
     syncBuiltinESMExports();
   }
   assert.ok(staged.includes('view-workspace-journal-new'));
   assert.equal(await readFile(path, 'utf8'), before);
-  assert.equal((await readdir(join(store.claimDir, workspace.taskId, 'v02'))).some(name => name.startsWith('.tmp-')), false);
+  assert.equal(
+    (await readdir(join(store.claimDir, workspace.taskId, 'v02'))).some(name => name.startsWith('.tmp-')),
+    false,
+  );
   // A process interruption can leave staging bytes behind; only the logical record is visible.
   await writeFile(join(store.claimDir, workspace.taskId, 'v02', '.tmp-interrupted'), staged.slice(0, 30));
   assert.deepEqual(await observed(await DockerLifecycleJournal.open(store, host, workspace)), settled());
-  await journal.mutate(value => { value.volumes['view-workspace-journal-final'] = { role: 'view', operationId: 'op-final', state: 'created' }; });
+  await journal.mutate(value => {
+    value.volumes['view-workspace-journal-final'] = { role: 'view', operationId: 'op-final', state: 'created' };
+  });
   assert.ok((await observed(journal)).volumes['view-workspace-journal-final']);
 });

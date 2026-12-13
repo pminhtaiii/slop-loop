@@ -41,12 +41,10 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
     return null;
   const body = { expectedRevision: record['expectedRevision'], outcome: record['outcome'], producerPid };
   if (record['intentDigest'] !== computeCanonicalSha256(body)) return null;
-  const checked = validateRepositoryActionOutcomeReceiptV02(record['outcome'], outcomeContext(
-    claim,
-    attempt,
-    { stateVersion: attempt.receipt.postBeginTaskStateVersion },
-    { controlVersion: attempt.receipt.postBeginControlVersion, epoch: attempt.receipt.epoch },
-  ));
+  const checked = validateRepositoryActionOutcomeReceiptV02(
+    record['outcome'],
+    outcomeContext(claim, attempt, { stateVersion: attempt.receipt.postBeginTaskStateVersion }, { controlVersion: attempt.receipt.postBeginControlVersion, epoch: attempt.receipt.epoch }),
+  );
   if (!checked.ok || checked.value.outcome !== 'uncertain' || checked.value.attemptId !== attemptId) return null;
   return {
     admission: claim.context,

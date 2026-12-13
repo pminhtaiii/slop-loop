@@ -112,7 +112,7 @@ export function checkQuestionSessionRun(
   const policyStop = checked ? policy?.(checked) : undefined;
   const outcome = budgetStop ?? (policyStop ? { kind: 'failed' as const, reasonCode: policyStop } : undefined);
   if (checked && !outcome) return Object.freeze({ ...checked, sourceReferences: checked.sourceReferences ?? [] });
-  if (!checked) ledger.cancel();
+  if (!checked && budget.status === 'open') ledger.cancel();
   return Object.freeze({
     result: Object.freeze({
       schemaVersion: 'repository-question/1',

@@ -214,12 +214,15 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
     const matches = [...outcomes.values()].filter(row => row.attemptId === attempt.receipt.attemptId);
     if (matches.length !== 1 || control.controlVersion <= attempt.receipt.postBeginControlVersion || control.epoch < claim.receipt.epoch) return null;
     if (
-      !validateAttemptOutcomeReceiptV02(outcome, outcomeContext(
-        claim,
-        attempt,
-        { stateVersion: attempt.receipt.postBeginTaskStateVersion },
-        { controlVersion: attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0), epoch: claim.receipt.epoch },
-      )).ok
+      !validateAttemptOutcomeReceiptV02(
+        outcome,
+        outcomeContext(
+          claim,
+          attempt,
+          { stateVersion: attempt.receipt.postBeginTaskStateVersion },
+          { controlVersion: attempt.receipt.postBeginControlVersion + (isConfirmedDispatch(claim, attempt) ? 1 : 0), epoch: claim.receipt.epoch },
+        ),
+      ).ok
     )
       return null;
     const reconciliation = claim.settlement && reconciliations.get(claim.settlement.reconciliationId);

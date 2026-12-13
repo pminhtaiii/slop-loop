@@ -122,12 +122,7 @@ const UNKNOWN: JournalOperationLookupResultV02 = Object.freeze({ outcome: 'unkno
  * moved the stored claim on afterwards.
  */
 function outcomeValid(outcome: AttemptOutcomeReceiptV02, claim: StoredClaimV02, attempt: StoredAttemptV02): boolean {
-  const context = outcomeContext(
-    claim,
-    attempt,
-    { stateVersion: attempt.receipt.postBeginTaskStateVersion },
-    { controlVersion: attempt.receipt.postBeginControlVersion, epoch: claim.receipt.epoch },
-  );
+  const context = outcomeContext(claim, attempt, { stateVersion: attempt.receipt.postBeginTaskStateVersion }, { controlVersion: attempt.receipt.postBeginControlVersion, epoch: claim.receipt.epoch });
   return validateAttemptOutcomeReceiptV02(outcome, context).ok;
 }
 
