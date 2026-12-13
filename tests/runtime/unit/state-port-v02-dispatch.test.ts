@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -704,11 +705,10 @@ test('D4-COMPAT: patch settlement, evidence invalidation, open lookup, fencing, 
     assert.equal((await memory.confirmDispatch(confirmReq)).outcome, 'dispatched');
     assert.equal((await durable.confirmDispatch(confirmReq)).outcome, 'dispatched');
 
-    const rawStore = new StatePortStore(store, patchCtx.taskId);
-    const postBeginTask = await rawStore.readTask(patchCtx.taskId);
+    const postBeginTask = await durable.loadTask(patchCtx.taskId);
     assert.ok(postBeginTask);
     memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Repair' });
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Repair' });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
 
     const mOut = createTestRepositoryOutcomeReceiptV02(mClaim, mAttempt, patchCtx, { outcome: 'observed' });
     const dOut = createTestRepositoryOutcomeReceiptV02(dClaim, dAttempt, patchCtx, { outcome: 'observed' });
@@ -723,7 +723,7 @@ test('D4-COMPAT: patch settlement, evidence invalidation, open lookup, fencing, 
     const observedRev = dOut.observedResultRevisionDigest;
     assert.ok(observedRev);
     memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev } }]);
     const controlVersion = memory.getJournalSnapshot().controlVersion;
     const recon = createTestObservedReconciliationReceiptV02(dOut, dClaim, dAttempt, patchCtx, {
       expectedCurrentTaskStateVersion: postBeginTask.stateVersion,

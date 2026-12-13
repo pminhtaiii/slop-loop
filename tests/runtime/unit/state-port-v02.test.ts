@@ -431,7 +431,7 @@ test('durable v0.2 state port: readOpenOutcome recovers uncertain and observed-u
     const claim = await port.claim(patchCtx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: patchCtx.actionDigest }));
     const rawStore = new StatePortStore(store, patchCtx.taskId);
-    const postBeginTask = await rawStore.readTask(patchCtx.taskId);
+    const postBeginTask = await port.loadTask(patchCtx.taskId);
     assert.ok(postBeginTask);
     // Stage a mismatched task node so recordOutcome persists observed-unsettled.
     await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);

@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * UC-03 delivery candidate binding regression tests (issue #221 item 1).
  * Verifies stageCompletionReceipt binds facts to expected Review head and candidate identity under task lock,
@@ -11,7 +12,6 @@ import test from 'node:test';
 import { computeCanonicalSha256, type BugTask, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import { createTestBugTask, createTestTaskState } from '../support/uc03/state-fixtures.ts';
 
 const TASK_ID = 'task-binding-001';
@@ -117,7 +117,7 @@ test('Item 1: stageCompletionReceipt refuses under task lock when current stateV
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: null },
     });
     // Task is at stateVersion 10
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Call stageCompletionReceipt expecting Review head 9 (mismatch with 10)
     const staged = await port.stageCompletionReceipt(completionFacts, {
@@ -145,7 +145,7 @@ test('Item 1: delivery candidate digest mismatch refuses commit and leaves persi
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: null },
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Stage facts specifically for deliverCandidate
     const staged = await port.stageCompletionReceipt(completionFacts, {
@@ -189,7 +189,7 @@ test('Item 1: matching Review->Deliver transition commits and consumes facts lea
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: null },
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     const staged = await port.stageCompletionReceipt(completionFacts, {
       expectedReviewHead: 10,
@@ -228,7 +228,7 @@ test('Item 1: caller-supplied trustedTransitions prototype table is preserved an
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: null },
       trustedTransitions: callerTransitions as never,
     });
-    await new StatePortStore(store).writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     const staged = await port.stageCompletionReceipt(completionFacts, {
       expectedReviewHead: 10,

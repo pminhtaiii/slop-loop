@@ -647,14 +647,13 @@ test('R3 L47 durable: reconcileObservedOutcome uses claim.taskSnapshot.repositor
       initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
       evidenceStores: { baselineBaseDir: storeDir, reviewBaseDir: storeDir },
     });
-    const stateStore = new StatePortStore(store);
     const seeded = createTestAdmissionTaskStateV02(ctx);
     await port.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, reviewR0Ref.reference] }, 0);
     const claim = await port.claim(ctx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
 
     // Simulate pre-outcome task drift so recordOutcome records observed-unsettled without pruning.
-    const currentTask = await stateStore.readTask(ctx.taskId);
+    const currentTask = await port.loadTask(ctx.taskId);
     assert.ok(currentTask);
     await seedStatePortV02(store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...currentTask, node: 'Repair' } }]);
 

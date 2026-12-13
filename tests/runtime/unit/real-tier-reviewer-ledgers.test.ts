@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { TaskState } from '../../../src/contracts/foundation/uc03.ts';
@@ -225,7 +226,8 @@ for (const scenario of ['dual-task-iteration', 'optional-run-iteration', 'later-
       reportRefusal: reason => reasons.push(reason),
     });
     assert.ok(admission);
-    if (scenario === 'later-missing-ledger') await f.stateStore.writeTask(TASK.taskId, { ...state, budgetLedgers: ledgers.filter(l => !(l.scope === 'run' && l.kind === 'tokens')) });
+    if (scenario === 'later-missing-ledger')
+      await seedStatePortV02(f.store, TASK.taskId, [{ record: { kind: 'task' }, value: { ...state, budgetLedgers: ledgers.filter(l => !(l.scope === 'run' && l.kind === 'tokens')) } }]);
     if (scenario === 'later-paused-owner') await f.port.setTaskControl(TASK.taskId, 'paused', 'ledger-control');
     const before = await f.port.loadTask(TASK.taskId);
     const journal = structuredClone(f.port.getJournalSnapshot(TASK.taskId));

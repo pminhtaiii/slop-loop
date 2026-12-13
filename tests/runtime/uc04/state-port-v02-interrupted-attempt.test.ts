@@ -1,3 +1,4 @@
+import { seedStatePortV02, withStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -207,13 +208,12 @@ if (!process.argv.includes('--interrupted-child')) {
       const storage = new StatePortStore(port.store);
       const claimPath = port.store.getClaimPath(query.taskId, query.claimId);
       const attemptPath = storage.statePath(query.taskId, `attempt-${query.attemptId}.json`);
-      const taskPath = storage.statePath(query.taskId, 'task.json');
       const originalClaim = readFileSync(claimPath, 'utf8');
       const originalAttempt = readFileSync(attemptPath, 'utf8');
-      const originalTask = readFileSync(taskPath, 'utf8');
       const storedClaim = JSON.parse(originalClaim);
       const storedAttempt = JSON.parse(originalAttempt);
-      const storedTask = JSON.parse(originalTask);
+      const storedTask = await port.loadTask(query.taskId);
+      assert.ok(storedTask);
       const corruptions: readonly [string, string][] = [
         [claimPath, '{'],
         [claimPath, JSON.stringify({ ...storedClaim, context: { ...storedClaim.context, actionDigest: `sha256:${'f'.repeat(64)}` } })],
@@ -223,9 +223,6 @@ if (!process.argv.includes('--interrupted-child')) {
           attemptPath,
           JSON.stringify({ ...storedAttempt, receipt: { ...storedAttempt.receipt, executorIdentity: { ...storedAttempt.receipt.executorIdentity, payloadDigest: `sha256:${'f'.repeat(64)}` } } }),
         ],
-        [taskPath, JSON.stringify({ ...storedTask, runId: 'new-run' })],
-        [taskPath, JSON.stringify({ ...storedTask, budgetLedgers: [] })],
-        [taskPath, JSON.stringify({ ...storedTask, stateVersion: storedTask.stateVersion + 1 })],
         [storage.statePath(query.taskId, 'outcome-unreadable.json'), '{'],
         [storage.statePath(query.taskId, `link-outcome-${query.attemptId}.json`), JSON.stringify({ schemaVersion: 1, claimId: claim.claimId, attemptId: attempt.attemptId, receiptId: 'missing' })],
       ];
@@ -236,8 +233,18 @@ if (!process.argv.includes('--interrupted-child')) {
         assert.deepEqual(dataHashes(root), before);
         writeFileSync(claimPath, originalClaim);
         writeFileSync(attemptPath, originalAttempt);
-        writeFileSync(taskPath, originalTask);
-        if (![claimPath, attemptPath, taskPath].includes(path)) rmSync(path);
+        if (![claimPath, attemptPath].includes(path)) rmSync(path);
+      }
+      for (const value of [
+        { ...storedTask, runId: 'new-run' },
+        { ...storedTask, budgetLedgers: [] },
+        { ...storedTask, stateVersion: storedTask.stateVersion + 1 },
+      ]) {
+        await seedStatePortV02(port.store, query.taskId, [{ record: { kind: 'task' }, value }]);
+        const before = dataHashes(root);
+        assert.equal(await port.readInterruptedAttempt(query), null);
+        assert.deepEqual(dataHashes(root), before);
+        await seedStatePortV02(port.store, query.taskId, [{ record: { kind: 'task' }, value: storedTask }]);
       }
       const receipt = createTestRepositoryOutcomeReceiptV02(claim, attempt, context, { outcome: 'uncertain' });
       await port.recordOutcome(receipt);
@@ -364,15 +371,18 @@ if (!process.argv.includes('--interrupted-child')) {
     const root = mkdtempSync(join(tmpdir(), 'uc04-interrupted-'));
     try {
       const { port, query } = await fixture(root);
-      const storage = new StatePortStore(port.store);
-      await storage.locked(query.taskId, async () => {
+      let expiredSeed: (() => Promise<void>) | undefined;
+      await withStatePortSeedV02(port.store, query.taskId, async fixture => {
+        expiredSeed = () => fixture.seed([]);
         const before = dataHashes(root);
         await assert.rejects(() => port.readInterruptedAttempt(query), /busy \/ already locked/);
         assert.deepEqual(dataHashes(root), before);
         const task = await port.loadTask(query.taskId);
         assert.ok(task);
-        await storage.writeTask(query.taskId, { ...task, runId: 'new-run' });
+        await fixture.seed([{ record: { kind: 'task' }, value: { ...task, runId: 'new-run' } }]);
       });
+      assert.ok(expiredSeed);
+      await assert.rejects(expiredSeed, /lock scope has ended/);
       const before = dataHashes(root);
       assert.equal(await port.readInterruptedAttempt(query), null);
       assert.deepEqual(dataHashes(root), before);

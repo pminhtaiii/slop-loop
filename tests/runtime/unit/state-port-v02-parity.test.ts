@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Differential harness: the durable UC-03 v0.2 state port must produce the same authoritative
  * results as the in-memory behavioural oracle for the same operation sequence.
@@ -153,7 +154,13 @@ test('trusted context: confirmation before claim status persistence permits outc
         memoryRecords(pair.memory).attempts.set(attempt.attemptId, structuredClone(confirmed));
         await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${attempt.attemptId}.json`), confirmed);
       } else {
-        const request = { claimId: claim.claimId, attemptId: attempt.attemptId, payloadDigest: context.actionDigest, expectedControlVersion: attempt.postBeginControlVersion, expectedEpoch: attempt.epoch };
+        const request = {
+          claimId: claim.claimId,
+          attemptId: attempt.attemptId,
+          payloadDigest: context.actionDigest,
+          expectedControlVersion: attempt.postBeginControlVersion,
+          expectedEpoch: attempt.epoch,
+        };
         assert.equal((await pair.memory.confirmDispatch(request)).outcome, 'dispatched');
         assert.equal((await pair.durable.confirmDispatch(request)).outcome, 'dispatched');
       }
@@ -179,8 +186,12 @@ test('trusted context: confirmation before claim status persistence permits outc
         const task = await port.loadTask(context.taskId);
         assert.ok(task);
         const receipt = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, context, {
-          disposition: 'observed-and-accounted', effectEvidenceRef: effect, accountingEvidenceRefs: accounting, evidenceRefs: [effect, ...accounting],
-          expectedCurrentTaskStateVersion: task.stateVersion, expectedCurrentControlVersion: controlVersion,
+          disposition: 'observed-and-accounted',
+          effectEvidenceRef: effect,
+          accountingEvidenceRefs: accounting,
+          evidenceRefs: [effect, ...accounting],
+          expectedCurrentTaskStateVersion: task.stateVersion,
+          expectedCurrentControlVersion: controlVersion,
         });
         assert.deepEqual(await port.reconcileUncertain(receipt), { outcome: 'settled', receiptId: receipt.reconciliationId });
         assert.equal(await port.readOpenOutcome(attempt.attemptId), null);
@@ -208,9 +219,8 @@ test('trusted context: missing, unrelated and stale attempts supply no confirmat
         await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${changed.attemptId}.json`), unbound);
       }
       const initial = createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain' });
-      const outcome = kind === 'stale'
-        ? createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain', versions: { ...initial.versions, epoch: attempt.epoch + 1 } })
-        : initial;
+      const outcome =
+        kind === 'stale' ? createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain', versions: { ...initial.versions, epoch: attempt.epoch + 1 } }) : initial;
       for (const port of [pair.memory, pair.durable]) {
         const before = port === pair.memory ? pair.memory.getJournalSnapshot() : snapshotOf(pair);
         const task = await port.loadTask(context.taskId);
@@ -230,10 +240,14 @@ test('trusted context: missing, unrelated and stale attempts supply no confirmat
       const task = await pair.memory.loadTask(context.taskId);
       assert.ok(task);
       const valid = createTestUncertainReconciliationReceiptV02(validOutcome, claim, attempt, context, {
-        disposition: 'proven-not-dispatched', fencedRecipientIdentity: memoryFence.recipientIdentity,
-        fencingGeneration: memoryFence.fencingGeneration, fencingProof: memoryFence.proofRef,
-        adapterEvidenceRefs: memoryFence.adapterEvidenceRefs, evidenceRefs: [...memoryFence.adapterEvidenceRefs, memoryFence.proofRef],
-        expectedCurrentTaskStateVersion: task.stateVersion, expectedCurrentControlVersion: pair.memory.getJournalSnapshot().controlVersion,
+        disposition: 'proven-not-dispatched',
+        fencedRecipientIdentity: memoryFence.recipientIdentity,
+        fencingGeneration: memoryFence.fencingGeneration,
+        fencingProof: memoryFence.proofRef,
+        adapterEvidenceRefs: memoryFence.adapterEvidenceRefs,
+        evidenceRefs: [...memoryFence.adapterEvidenceRefs, memoryFence.proofRef],
+        expectedCurrentTaskStateVersion: task.stateVersion,
+        expectedCurrentControlVersion: pair.memory.getJournalSnapshot().controlVersion,
       });
       const invalid = createTestUncertainReconciliationReceiptV02(validOutcome, claim, attempt, context, {
         ...valid,
@@ -654,7 +668,7 @@ test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcom
     const dPrior = await durable.loadTask(patchCtx.taskId);
     assert.ok(mPrior && dPrior);
     memory.getUnderlying().internalSetTask({ ...mPrior, node: 'Repair' });
-    await new StatePortStore(store).writeTask(patchCtx.taskId, { ...dPrior, node: 'Repair' });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...dPrior, node: 'Repair' } }]);
 
     const mOut = createTestRepositoryOutcomeReceiptV02(mClaim, mAtt, patchCtx);
     const dOut = createTestRepositoryOutcomeReceiptV02(dClaim, dAtt, patchCtx);
@@ -664,7 +678,7 @@ test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcom
     const observedRev = mOut.observedResultRevisionDigest;
     assert.ok(observedRev);
     memory.getUnderlying().internalSetTask({ ...mPrior, repositoryRevisionDigest: observedRev });
-    await new StatePortStore(store).writeTask(patchCtx.taskId, { ...dPrior, repositoryRevisionDigest: observedRev });
+    await seedStatePortV02(store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...dPrior, repositoryRevisionDigest: observedRev } }]);
 
     const mRecon = createTestObservedReconciliationReceiptV02(mOut, mClaim, mAtt, patchCtx, {
       expectedCurrentTaskStateVersion: mPrior.stateVersion,
@@ -763,11 +777,10 @@ test('parity: readOpenOutcome returns identical observed-unsettled lookups until
     const memoryAttempt = await memory.beginAttempt(memoryClaim.claimId, executor);
     const durableAttempt = await durable.beginAttempt(durableClaim.claimId, executor);
 
-    const rawStore = new StatePortStore(store, patchCtx.taskId);
-    const postBeginTask = await rawStore.readTask(patchCtx.taskId);
+    const postBeginTask = await durable.loadTask(patchCtx.taskId);
     assert.ok(postBeginTask);
     memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Repair' });
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Repair' });
+    await seedStatePortV02(durable.store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
 
     const memoryOutcome = createTestRepositoryOutcomeReceiptV02(memoryClaim, memoryAttempt, patchCtx, { outcome: 'observed' });
     const durableOutcome = createTestRepositoryOutcomeReceiptV02(durableClaim, durableAttempt, patchCtx, { outcome: 'observed' });
@@ -783,7 +796,7 @@ test('parity: readOpenOutcome returns identical observed-unsettled lookups until
     assert.deepEqual(durableLookup, memoryLookup, 'both ports must return identical observed-unsettled lookups');
 
     memory.getUnderlying().internalSetTask({ ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
-    await rawStore.writeTask(patchCtx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev });
+    await seedStatePortV02(durable.store, patchCtx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observedRev } }]);
     const controlVersion = memory.getJournalSnapshot().controlVersion;
     assert.equal(
       (

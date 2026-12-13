@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * T040 exact-operation lookup: `uc04-journal:` refs resolve from the durable claim/attempt journal
  * alone — committed with the exact persisted state and receipts, absent, or unknown. Every row is
@@ -284,14 +285,13 @@ async function settleUncertain(port: DurableStatePortV02, claim: ClaimReceiptV02
 
 /** Drives a real observed-unsettled settlement of a repair patch: same-version drift records it unsettled, then reconcile settles. */
 async function settleObserved(port: DurableStatePortV02, claim: ClaimReceiptV02, ctx: RepositoryAdmissionContextV02): Promise<AttemptReconciliationReceiptV02> {
-  const state = new StatePortStore(port.store);
   const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
   const atAttempt = (await port.loadTask(ctx.taskId)) as TaskState;
-  await state.writeTask(ctx.taskId, { ...atAttempt, node: 'Verify' });
+  await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...atAttempt, node: 'Verify' } }]);
   const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
   assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'recorded-unsettled', receiptId: outcome.receiptId });
   assert.ok(outcome.observedResultRevisionDigest, 'a repair patch outcome carries its observed revision');
-  await state.writeTask(ctx.taskId, { ...atAttempt, repositoryRevisionDigest: outcome.observedResultRevisionDigest });
+  await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...atAttempt, repositoryRevisionDigest: outcome.observedResultRevisionDigest } }]);
   const control = port.getJournalSnapshot(ctx.taskId) as { controlVersion: number };
   const reconciliation = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, ctx, {
     expectedCurrentTaskStateVersion: atAttempt.stateVersion,
@@ -476,7 +476,7 @@ test('operation lookup: a committed replan operation record resolves with its sn
         ledger.scope === 'task' && ledger.kind === 'replan' ? { ...ledger, reservations: [{ ...charge, amount: 1 }], version: ledger.version + 1 } : ledger,
       ),
     };
-    await state.writeTask(context.taskId, charged);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: charged }]);
     const recordPath = journalOperationPath(state, context.taskId, operationId);
     const record = {
       taskId: context.taskId,
@@ -499,16 +499,16 @@ test('operation lookup: a committed replan operation record resolves with its sn
 
     // Later progress keeps the charge, so the same record still proves its own transition.
     const progressed: TaskState = { ...charged, stateVersion: charged.stateVersion + 1, node: 'AwaitFeedback', nextAction: 'await-human-direction' };
-    await state.writeTask(context.taskId, progressed);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: progressed }]);
     const afterProgress = await lookup.lookupOperation(journalOperationRef(operationId));
     assert.equal(afterProgress.outcome, 'committed', 'normal progress does not destroy the commit proof');
     if (afterProgress.outcome === 'committed') assert.deepEqual(afterProgress.state, charged, 'the snapshot stays the committed one');
 
     // The live task losing the charge is the same-version impostor: another proposal committed instead.
-    await state.writeTask(context.taskId, { ...progressed, budgetLedgers: task.budgetLedgers });
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: { ...progressed, budgetLedgers: task.budgetLedgers } }]);
     assert.deepEqual(await lookup.lookupOperation(journalOperationRef(operationId)), { outcome: 'unknown' }, 'a version alone never proves whose transition landed');
 
-    await state.writeTask(context.taskId, charged);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: charged }]);
     // A digest that does not name the snapshot is not a coherent record.
     await state.writeJson(recordPath, { ...record, stateDigest: computeCanonicalSha256({ ...charged, nextAction: 'some-other-action' }) });
     assert.deepEqual(await lookup.lookupOperation(journalOperationRef(operationId)), { outcome: 'unknown' });
@@ -550,9 +550,9 @@ test('operation lookup: a snapshot or charge borrowed from another task never pr
     assert.ok(validateTaskState(theirs).ok, 'the second-task fixture is a valid task state');
     const operationId = journalOperationId(context.taskId, charge.keyedId);
     const recordPath = journalOperationPath(state, context.taskId, operationId);
-    await state.writeTask(context.taskId, mine);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: mine }]);
     // The other task must be real: it carries the borrowed snapshot's own charge.
-    await state.writeJson(state.statePath(otherTaskId, 'task.json'), theirs);
+    await seedStatePortV02(port.store, otherTaskId, [{ record: { kind: 'task' }, value: theirs }]);
 
     const lookup = createJournalOperationLookup(port);
     const valid = {
@@ -567,14 +567,14 @@ test('operation lookup: a snapshot or charge borrowed from another task never pr
     assert.equal((await lookup.lookupOperation(journalOperationRef(operationId))).outcome, 'committed', 'the control row must stay committed');
 
     // A task-B snapshot inside a task-A record, with task A carrying the matching charge.
-    await state.writeTask(context.taskId, theirs);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: theirs }]);
     await state.writeJson(recordPath, { ...valid, state: theirs, stateDigest: computeCanonicalSha256(theirs), stateVersion: theirs.stateVersion });
     assert.deepEqual(await lookup.lookupOperation(journalOperationRef(operationId)), { outcome: 'unknown' }, 'a nested snapshot for another task is not this record’s commit');
-    assert.deepEqual(await state.readJson(state.statePath(context.taskId, 'task.json')), theirs, 'a refused lookup writes nothing');
+    assert.deepEqual(await port.loadTask(context.taskId), theirs, 'a refused lookup writes nothing');
 
     // Task A's own state, but the borrowed charge and receipts of another operation.
     const borrowed = chargeOf(task, otherCharge);
-    await state.writeTask(context.taskId, borrowed);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: borrowed }]);
     await state.writeJson(recordPath, {
       ...valid,
       stateVersion: borrowed.stateVersion,
@@ -586,7 +586,7 @@ test('operation lookup: a snapshot or charge borrowed from another task never pr
     assert.deepEqual(await lookup.lookupOperation(journalOperationRef(operationId)), { outcome: 'unknown' }, 'a self-consistent charge for another operation is not this one’s proof');
 
     // The receipts must name the same charge the snapshot holds.
-    await state.writeTask(context.taskId, mine);
+    await seedStatePortV02(port.store, context.taskId, [{ record: { kind: 'task' }, value: mine }]);
     await state.writeJson(recordPath, { ...valid, receipts: ['replan-reservation-other', 'replan-transition-001'] });
     assert.deepEqual(await lookup.lookupOperation(journalOperationRef(operationId)), { outcome: 'unknown' }, 'receipts that do not name the charge prove nothing');
 
