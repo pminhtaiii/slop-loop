@@ -41,6 +41,12 @@ const SYSTEM_PROMPT =
   'Paths are canonical repository-relative paths. ' +
   'No other fields.';
 
+const PATCH_FORMAT_GUIDANCE =
+  '\nFor this patch turn, propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef; omit evidenceRefs from propose-patch. ' +
+  'Use numeric hunk coordinates and counts including context lines; prefix each context line with a space. ' +
+  'The example is format only, not the requested change.\n' +
+  'Unified diff example (format only):\n--- a/src/example.py\n+++ b/src/example.py\n@@ -1,2 +1,2 @@\n def value():\n-    return 1\n+    return 2\nEnd example.';
+
 /**
  * The one rule both pinning sites share: an absolute http(s) URL with no credentials, query or
  * fragment whose path ends in `/messages`; `http:` only when the operator acknowledged the risk.
@@ -150,7 +156,8 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (request.role === 'coder' && request.purpose === 'propose-repair' && payload.state.reviewFindings !== undefined && !reviewFindingsAreSafe(payload.state.reviewFindings)) {
     return { ok: false, reason: 'REVIEW_FINDINGS_INVALID: review findings exceed bounds or contain unsafe content' };
   }
-  const system = request.role === 'reviewer' ? REVIEW_SYSTEM_TEXT : SYSTEM_PROMPT;
+  let system = request.role === 'reviewer' ? REVIEW_SYSTEM_TEXT : SYSTEM_PROMPT;
+  if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
