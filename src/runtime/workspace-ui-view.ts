@@ -389,6 +389,8 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
       if (prevB) baseSel.value = prevB;
       if (prevC) candSel.value = prevC;
     }
+    var cmpBtn = byId("btn-run-compare");
+    if (cmpBtn) cmpBtn.disabled = state.runs.length < 2;
 
     var cmpOut = byId("cmp-out");
     if (cmpOut) renderCompareOutput(cmpOut);
