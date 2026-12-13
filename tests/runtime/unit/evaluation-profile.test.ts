@@ -14,6 +14,8 @@ import {
 } from '../../../src/runtime/evaluation-profile.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { Denied, endpointOf } from '../../../src/runtime/evaluation-profile-primitives.ts';
+import { bugInputFromComposer } from '../../../src/runtime/workspace-ui-bug-input.ts';
+import { WORKSPACE_UI_EVENTS_SCRIPT } from '../../../src/runtime/workspace-ui-events.ts';
 
 const digest = (seed: string): string => sha256Text(seed);
 const limits: EvaluationLimits = {
@@ -320,4 +322,44 @@ test('source binding requires an admitted profile', () => {
   const host = { ...hostFor(profile.value), profile: { ...profile.value } };
   const result = bindEvaluationSource({ kind: 'catalog', caseIds: ['case-001'] }, host);
   assert.equal(result.ok ? '' : result.reasonCode, 'NOT_ADMITTED');
+});
+
+describe('workspace Fix Bug composer source', () => {
+  const bind = (bugInput: unknown) => {
+    const profile = admittedProfile();
+    assert.ok(profile.ok);
+    return bindEvaluationSource({ kind: 'bug', repositoryId: 'repo-configured', checkSetId: 'checks-configured', bugInput }, hostFor(profile.value));
+  };
+
+  it('binds a complete composer submission under the runtime bug keys', () => {
+    const bugInput = bugInputFromComposer('normalize() drops the last item\nSeen on lists longer than 3.', 'src/util', 'pytest -q tests/test_normalize.py', 'normalize() keeps every item');
+    assert.deepEqual(bugInput, {
+      goal: 'normalize() drops the last item',
+      observedBehavior: 'normalize() drops the last item\nSeen on lists longer than 3.\n\nTarget: src/util',
+      expectedBehavior: 'normalize() keeps every item',
+      reproduction: 'pytest -q tests/test_normalize.py',
+    });
+    const result = bind(bugInput);
+    assert.ok(result.ok, result.ok ? '' : result.reasonCode);
+    assert.equal(result.value.kind, 'bug');
+    assert.ok(result.value.kind === 'bug');
+    assert.deepEqual(
+      result.value.questions.map(q => q.questionId),
+      ['q-acceptance-criteria'],
+    );
+  });
+
+  it('leaves a blank command for intake questions instead of inventing one', () => {
+    const result = bind(bugInputFromComposer('crash on empty input', '', '  ', 'returns an empty list'));
+    assert.ok(result.ok && result.value.kind === 'bug');
+    assert.deepEqual(
+      result.value.questions.map(q => q.questionId),
+      ['q-reproduction', 'q-acceptance-criteria'],
+    );
+  });
+
+  it('is the mapping the browser script submits', () => {
+    assert.ok(WORKSPACE_UI_EVENTS_SCRIPT.includes(bugInputFromComposer.toString()));
+    assert.doesNotMatch(WORKSPACE_UI_EVENTS_SCRIPT, /failingCommand|summary:/u);
+  });
 });
