@@ -81,11 +81,12 @@ export async function createLiveConsoleUpstream(options: {
   };
 
   const geminiAtBoot = resolveLiveGeminiConfig(env);
-  const profile = admitEvaluationProfile({
-    endpoint: geminiAtBoot?.endpointBase ?? 'https://generativelanguage.googleapis.com/v1beta/models',
+  const endpointOrigin = geminiAtBoot?.endpointBase ? new URL(geminiAtBoot.endpointBase).origin : 'https://generativelanguage.googleapis.com';
+  const admittedProfile = admitEvaluationProfile({
+    endpoint: `${endpointOrigin}/v1beta/messages`,
     model: geminiAtBoot?.modelId ?? 'gemini-3.5-flash-lite',
     mode: 'nonstreaming',
-    credentialRef: 'env:GEMINI_API_KEY',
+    credentialRef: 'host-gemini-key',
     codeDigest: sha256Text('workspace-ui-live-code'),
     configDigest: sha256Text('workspace-ui-live-config'),
     imageDigest: `sha256:${sha256Text('workspace-ui-live-image')}`,
@@ -109,6 +110,10 @@ export async function createLiveConsoleUpstream(options: {
     },
     catalog: [entry],
   });
+  if (!admittedProfile.ok) {
+    throw new Error(`LIVE_PROFILE_NOT_ADMITTED: ${admittedProfile.reasonCode}`);
+  }
+  const profile = admittedProfile.value;
 
   const controlState = new Map<string, { taskVersion: number; controlVersion: number }>();
   const control: ServiceControl = {
