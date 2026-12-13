@@ -3,6 +3,7 @@ import type { QuestionBudgetPricingV1 } from '../questions/budget.ts';
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import { ANTHROPIC_VERSION, pinnedEndpointUrl } from '../foundation/deepseek-transport-request.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { parseQueryDecision } from '../questions/query-rewrite.ts';
 import { validateQuestionDecision, validateQuestionIdentity } from '../contracts/questions/validation.ts';
 import type { QuestionUsageV1 } from '../contracts/questions/contracts.ts';
 
@@ -88,7 +89,7 @@ async function boundedBody(response: Response, maxBytes: number, isClosed: () =>
   }
 }
 
-function parseMessage(raw: unknown, returnedModelId: string): Readonly<{ decision: unknown; usage: QuestionUsageV1 }> {
+function parseMessage(raw: unknown, returnedModelId: string, rewrite: boolean): Readonly<{ decision: unknown; usage: QuestionUsageV1 }> {
   if (!record(raw) || raw['type'] !== 'message' || raw['model'] !== returnedModelId || !record(raw['usage'])) return unknownResponse();
   const usage = raw['usage'];
   const cacheRead = usage['cache_read_input_tokens'];
@@ -108,6 +109,7 @@ function parseMessage(raw: unknown, returnedModelId: string): Readonly<{ decisio
   } catch {
     return { decision: null, usage: complete };
   }
+  if (rewrite) return { decision: parseQueryDecision(proposed) ?? null, usage: complete };
   const decision = validateQuestionDecision(proposed);
   return Object.freeze({ decision: decision.ok ? decision.value : null, usage: complete });
 }
@@ -250,7 +252,7 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
         const text = await boundedBody(response, maxResponseBytes, closed, abort, interrupted);
         if (closed()) return unknownResponse(control.signal.aborted ? 'cancelled' : 'timeout');
         const raw: unknown = JSON.parse(text);
-        const parsed = parseMessage(raw, returnedModelId);
+        const parsed = parseMessage(raw, returnedModelId, (JSON.parse(request.serialized) as { phase?: string }).phase === 'rewrite');
         return closed() ? unknownResponse(control.signal.aborted ? 'cancelled' : 'timeout') : parsed;
       } catch {
         return unknownResponse(control.signal.aborted ? 'cancelled' : abort.signal.aborted || !control.hasTime() || Date.now() >= deadline ? 'timeout' : 'provider-error');

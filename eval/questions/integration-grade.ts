@@ -84,10 +84,13 @@ export function gradeQuestionIntegration(caseId: string, observation: unknown): 
     checks['actualHostEffects'] = Number(before['fetchCalls']) > 0 && Number(before['passageEmbeds']) > 0 && Number(before['queryEmbeds']) > 0 && Number(before['rerankCalls']) > 0;
     checks['accounting'] = Number(consumed(first)['billableTokens']) > 0 && budget(first)['accountingStatus'] === 'settled';
     if (id === 'session-lifecycle') {
-      const judged = inspectQuestionLifecycle(o['lifecycle'], first);
+      const paired = Object.hasOwn(before, 'rewriteCalls') || Object.hasOwn(after, 'rewriteCalls');
+      const judged = inspectQuestionLifecycle(o['lifecycle'], first, paired ? (after['lastRewriteTokens'] as number) : undefined);
       Object.assign(checks, judged.checks);
       accounted = judged.budget;
-      checks['controlsNoProvider'] = Number(after['fetchCalls']) === Number(before['fetchCalls']) + 2;
+      checks['controlsNoProvider'] =
+        Number(after['fetchCalls']) === Number(before['fetchCalls']) + (paired ? 4 : 2) &&
+        (!paired || (before['rewriteCalls'] === 1 && after['rewriteCalls'] === 3 && Number.isSafeInteger(after['lastRewriteTokens'])));
     }
     if (id === 'clarification') checks['clarification'] = firstResult['kind'] === 'awaiting-clarification';
     else checks['answer'] = validIntegrationAnswer(firstResult, o['issued']);

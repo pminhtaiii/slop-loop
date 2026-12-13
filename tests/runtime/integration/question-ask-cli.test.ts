@@ -1,3 +1,4 @@
+import { controlledRewrite } from '../support/questions/rewrite-wire.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -44,6 +45,8 @@ test('question-ask CLI supports single-turn cited Q&A on uncommitted files witho
       }),
       fetch: async (url, init) => {
         if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 210 });
+        const rewrite = controlledRewrite(init, 210);
+        if (rewrite) return rewrite;
         const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
         const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string }[] } };
         const evId = envelope.evidence.spans[0]?.evidenceId ?? '';
@@ -77,8 +80,8 @@ test('question-ask CLI supports single-turn cited Q&A on uncommitted files witho
     assert.equal(joined.includes('Outcome: answered'), true, joined);
     assert.match(joined, /Inference: multiply returns the product/);
     assert.equal(joined.includes('math.py:1-2'), true, joined);
-    assert.equal(joined.includes('rateLimitWaitMs=60001'), true, joined);
-    assert.equal(joined.includes('calls=1 inputTokens=210 outputTokens=25'), true, joined);
+    assert.equal(joined.includes('rateLimitWaitMs=120002'), true, joined);
+    assert.equal(joined.includes('calls=2 inputTokens=420 outputTokens=35'), true, joined);
     assert.equal(joined.includes('Remaining Budget: modelCalls='), true, joined);
     assert.equal(/elapsedMs=\d+/u.test(joined), true, joined);
     assert.equal(joined.includes(fakeKey), false);
@@ -135,6 +138,8 @@ test('question-ask REPL handles clarification continuation and /rebind after unc
       }),
       fetch: async (url, init) => {
         if (String(url).endsWith(':countTokens')) return Response.json({ totalTokens: 200 });
+        const rewrite = controlledRewrite(init, 200);
+        if (rewrite) return rewrite;
         genCall += 1;
         const body = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
         const envelope = JSON.parse(body.contents[0].parts[0].text) as { evidence: { spans: { evidenceId: string; excerpt: string }[] } };

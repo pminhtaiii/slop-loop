@@ -18,6 +18,9 @@ import type { QuestionRepositoryOperationControl, TrustedFilesystemPort } from '
 export const CONTROLLED_HOST_CONFIG_IDENTITY = 'controlled-question-host/1';
 export const hostDigest = (value: string): string => 'sha256:' + createHash('sha256').update(value).digest('hex');
 export interface ControlledHostFixtureOptions {
+  readonly rewrite?: (envelope: Record<string, unknown>) => unknown;
+  readonly onQuery?: (query: string) => void;
+  readonly onWire?: (wire: Record<string, unknown>) => void;
   readonly root?: string;
   readonly decision?: (envelope: Record<string, unknown>) => unknown | Promise<unknown>;
   readonly onFetch?: () => void;
@@ -40,7 +43,17 @@ export interface ControlledQuestionHostFixture {
   readonly profile: QuestionBudgetProfileV1;
   readonly provider: QuestionHostOptions['provider'];
   revoke(): void;
-  counts(): { fetchCalls: number; passageEmbeds: number; queryEmbeds: number; rerankCalls: number; released: number; passageCounts: number; queryCounts: number };
+  counts(): {
+    rewriteCalls: number;
+    lastRewriteTokens: number;
+    fetchCalls: number;
+    passageEmbeds: number;
+    queryEmbeds: number;
+    rerankCalls: number;
+    released: number;
+    passageCounts: number;
+    queryCounts: number;
+  };
   dispose(): Promise<void>;
 }
 
@@ -79,6 +92,8 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
       admissionLimits: { maxFiles: 20, maxBytes: 100000, maxElapsedMs: 5000 },
     };
     let revoked = false,
+      rewriteCalls = 0,
+      lastRewriteTokens = 0,
       fetchCalls = 0,
       passageEmbeds = 0,
       queryEmbeds = 0,
@@ -167,7 +182,10 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
       ...embedding,
       async embed(input: Parameters<typeof embedding.embed>[0], signal?: AbortSignal) {
         if (input.kind === 'passage') actualPassages++;
-        else actualQueries++;
+        else {
+          actualQueries++;
+          options.onQuery?.(input.text);
+        }
         return embedding.embed(input, signal);
       },
     };
@@ -196,13 +214,20 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
         options.onFetch?.();
         const wire = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
         const envelope = JSON.parse(wire.messages[0]?.content ?? '{}') as Record<string, unknown>;
-        const decision = options.decision ? await options.decision(envelope) : fixtureAnswer(envelope);
+        options.onWire?.(envelope);
+        const usage = { input_tokens: 90, output_tokens: 10 };
+        if (envelope['phase'] === 'rewrite') {
+          rewriteCalls++;
+          lastRewriteTokens = usage.input_tokens + usage.output_tokens;
+        }
+        const decision =
+          envelope['phase'] === 'rewrite' ? (options.rewrite ? await options.rewrite(envelope) : { kind: 'unchanged' }) : options.decision ? await options.decision(envelope) : fixtureAnswer(envelope);
         return Response.json({
           type: 'message',
           model: 'controlled-model',
           content: [{ type: 'text', text: JSON.stringify(decision) }],
           stop_reason: 'end_turn',
-          usage: { input_tokens: 90, output_tokens: 10 },
+          usage,
         });
       },
     });
@@ -236,7 +261,17 @@ export async function createControlledQuestionHostFixture(options: ControlledHos
       revoke() {
         revoked = true;
       },
-      counts: () => ({ fetchCalls, passageEmbeds: actualPassages, queryEmbeds: actualQueries, rerankCalls, released, passageCounts: passageEmbeds, queryCounts: queryEmbeds }),
+      counts: () => ({
+        rewriteCalls,
+        lastRewriteTokens,
+        fetchCalls,
+        passageEmbeds: actualPassages,
+        queryEmbeds: actualQueries,
+        rerankCalls,
+        released,
+        passageCounts: passageEmbeds,
+        queryCounts: queryEmbeds,
+      }),
       async dispose() {
         try {
           await host.close();

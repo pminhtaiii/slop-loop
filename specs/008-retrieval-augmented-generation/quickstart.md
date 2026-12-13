@@ -90,3 +90,7 @@ Invoke the library driver only through admitted host composition, with approved 
 2. Run function-location, cross-file, run/config, absent-feature and edited-source cases; inspect automatically validated citations and independent semantic grades.
 3. Stop and restart the host with the same snapshot; verify zero corpus embedding calls. Edit/add/delete paths, restart/refresh, and verify only added/changed files embed. Interrupt before index commit and verify stale data is never served as current.
 4. Run the pinned actual embedding profile and verify Recall@5 by the evaluation contract. Report any unavailable or not-run gate explicitly.
+
+## Post-acceptance conversation revision (2026-12-13)
+
+Run node --test tests/runtime/integration/question-conversation.test.ts and node --test dist/tests/runtime/integration/question-conversation.test.js with controlled transport. Inspect fresh and dependent questions, change topic, return and clarify. Confirm the original request occurs once, only current evidence is visible, rewrite and answer settle (rewrite alone for early clarification) and restart performs no dispatch.

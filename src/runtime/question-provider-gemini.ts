@@ -4,6 +4,7 @@ import { validateQuestionIdentity } from '../contracts/questions/validation.ts';
 import type { QuestionBudgetExecutionContextV1, QuestionBudgetPricingV1 } from '../questions/budget.ts';
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
+import { REWRITE_SCHEMA } from '../questions/query-rewrite.ts';
 import { getQuestionDecisionJsonSchema, QUESTION_DECISION_SCHEMA_VERSION, type QuestionDecisionJsonSchema } from '../questions/decision-schema.ts';
 import { getGeminiQuestionDecisionSchema, GEMINI_DECISION_GRAMMAR_VERSION } from './question-provider-gemini-schema.ts';
 import {
@@ -101,7 +102,7 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
       temperature: 0 as const,
       maxOutputTokens: parsed['maxOutputTokens'],
       responseMimeType: 'application/json' as const,
-      responseJsonSchema: getGeminiQuestionDecisionSchema(record(parsed['tools']) && Object.hasOwn(parsed['tools'], 'absence')),
+      responseJsonSchema: parsed['phase'] === 'rewrite' ? REWRITE_SCHEMA : getGeminiQuestionDecisionSchema(record(parsed['tools']) && Object.hasOwn(parsed['tools'], 'absence')),
       thinkingConfig: thinkingConfigForGeminiModel(modelId),
     }),
   });
@@ -304,9 +305,15 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       }
       try {
         const raw: unknown = JSON.parse(fetched.text);
-        const parsed = parseGeminiResponse(raw, modelId, options.returnedModelId, (code, message) => {
-          emitGeminiDiagnostic(options.onDiagnostic, { stage: 'response-parse', modelId, httpStatus: fetched.status, code, message: sanitizeGeminiMessage(message, apiKey) });
-        });
+        const parsed = parseGeminiResponse(
+          raw,
+          modelId,
+          options.returnedModelId,
+          (code, message) => {
+            emitGeminiDiagnostic(options.onDiagnostic, { stage: 'response-parse', modelId, httpStatus: fetched.status, code, message: sanitizeGeminiMessage(message, apiKey) });
+          },
+          (JSON.parse(request.serialized) as { phase?: string }).phase === 'rewrite',
+        );
         if (parsed.usage.status === 'complete') {
           rateLimiter.recordActualTokens(request.inputTokens + request.maxOutputTokens, parsed.usage.inputTokens + parsed.usage.outputTokens);
         }

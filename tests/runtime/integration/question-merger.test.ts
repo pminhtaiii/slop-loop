@@ -104,11 +104,11 @@ test('merger: pending clarification survives service reconstruction, stale conti
     const clarification = value(await first.operation(String(receipt['operationId'])));
     const result = clarification['result'] as { kind: string; clarification: { clarificationId: string } };
     assert.equal(result.kind, 'awaiting-clarification');
-    assert.equal(fixture.counts().fetchCalls, 1);
+    assert.equal(fixture.counts().fetchCalls, 2);
     const before = value(await second.session(sessionId));
     assert.equal((before['projection'] as { pendingClarification: string }).pendingClarification, 'Which recovery mechanism?');
     assert.deepEqual(value(await second.command(request)), receipt);
-    assert.equal(fixture.counts().fetchCalls, 1);
+    assert.equal(fixture.counts().fetchCalls, 2);
     const stale = await second.command({
       kind: 'continue-task',
       sessionId,
@@ -118,7 +118,7 @@ test('merger: pending clarification survives service reconstruction, stale conti
     });
     assert.equal(stale.ok, false);
     assert.deepEqual(value(await second.session(sessionId)), before);
-    assert.equal(fixture.counts().fetchCalls, 1);
+    assert.equal(fixture.counts().fetchCalls, 2);
     clarify = false;
     const stored = await (await createQuestionStore(storeOptions)).load(sessionId);
     assert.ok(stored);
@@ -151,8 +151,8 @@ test('merger: pending clarification survives service reconstruction, stale conti
     const answer = value(await second.operation(String(follow['operationId'])));
     assert.equal((answer['result'] as { kind: string }).kind, 'answered');
     assert.equal(answer['taskId'], receipt['taskId']);
-    assert.equal((answer['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 200);
-    assert.equal(fixture.counts().fetchCalls, 2);
+    assert.equal((answer['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 400);
+    assert.equal(fixture.counts().fetchCalls, 4);
     assert.notEqual(answer['turnId'], clarification['turnId']);
     const original = value(await second.operation(String(receipt['operationId'])));
     assert.equal(original['turnId'], clarification['turnId'], 'polling an earlier operation must retain its own turn identity');
@@ -302,9 +302,9 @@ test('merger: accounting-owner reconciliation rejects wrong bindings without wri
     const fetchCalls = fixture.counts().fetchCalls;
     assert.equal(value(await reconcileQuestionServiceAccounting({ store, host: fixture.host }, bound))['accountingStatus'], 'settled');
     const settled = value(await service.operation(op.operationId));
-    assert.equal((settled['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 92);
+    assert.equal((settled['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 192);
     assert.equal(value(await reconcileQuestionServiceAccounting({ store, host: fixture.host }, bound))['accountingStatus'], 'settled');
-    assert.equal((value(await service.operation(op.operationId))['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 92);
+    assert.equal((value(await service.operation(op.operationId))['budget'] as { consumed: { billableTokens: number } }).consumed.billableTokens, 192);
     assert.equal(fixture.counts().fetchCalls, fetchCalls);
   } finally {
     await service.close();

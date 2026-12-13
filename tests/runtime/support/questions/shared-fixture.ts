@@ -336,7 +336,7 @@ export async function createComposedQuestionEvaluationFixture(): Promise<Compose
         providerCalls++;
         const wire = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
         const envelope = JSON.parse(wire.messages[0]?.content ?? '{}') as Record<string, unknown>;
-        const decision = publicDecision(selectedCase.getStore() ?? 'exact-01', envelope);
+        const decision = envelope['phase'] === 'rewrite' ? { kind: 'unchanged' } : publicDecision(selectedCase.getStore() ?? 'exact-01', envelope);
         return Response.json({
           type: 'message',
           model: 'controlled-eval-model',

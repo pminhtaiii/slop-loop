@@ -1,5 +1,6 @@
 /** HTTP transport, response parsing, thinkingConfig, and sanitized diagnostics for Gemini provider. */
 import type { QuestionIdentityV1, QuestionUsageV1 } from '../contracts/questions/contracts.ts';
+import { parseQueryDecision } from '../questions/query-rewrite.ts';
 import { validateQuestionDecision, validateQuestionIdentity } from '../contracts/questions/validation.ts';
 
 export type GeminiThinkingConfig = Readonly<{ thinkingLevel: 'MINIMAL' }> | Readonly<{ thinkingBudget: 0 }>;
@@ -280,6 +281,7 @@ export function parseGeminiResponse(
   modelId: string,
   returnedModelId?: string,
   onParseIssue?: (code: string, message: string) => void,
+  rewrite = false,
 ): Readonly<{ decision: unknown; usage: QuestionUsageV1 }> {
   if (!isRecord(raw)) {
     onParseIssue?.('response-shape-invalid', 'Response JSON is not an object');
@@ -342,6 +344,7 @@ export function parseGeminiResponse(
     onParseIssue?.('invalid-json', 'Candidate response text is not valid JSON');
     return { decision: null, usage: complete };
   }
+  if (rewrite) return { decision: parseQueryDecision(proposed) ?? null, usage: complete };
   const checked = validateQuestionDecision(proposed);
   if (!checked.ok) {
     // Validator paths/codes are host-defined; never log raw model fields or response text.

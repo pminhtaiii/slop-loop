@@ -15,7 +15,7 @@ import { budgetRecordDigest, captureQuestionBudget } from '../questions/budget-r
 import { createQuestionIndex } from '../questions/index.ts';
 import { createQuestionInvestigation } from '../questions/graph.ts';
 import { budgetStop, questionStop, repositoryStop } from '../questions/graph-investigation.ts';
-import { composeQuestionModelText, prepareQuestionContinuation } from '../questions/graph-continuation.ts';
+import { prepareQuestionContinuation } from '../questions/graph-continuation.ts';
 import { computeQuestionModelPromptDigest, QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
 import { safeSessionText } from '../questions/session-projection.ts';
 import { trackRepositoryWork } from '../questions/retrieval-control.ts';
@@ -197,7 +197,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     if (!safeSessionText(request.question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return stopped(identity.value, 'invalid-decision');
     const continuation = { context: request.context, sourceReferences: request.sourceReferences };
     const prepared = prepareQuestionContinuation(continuation, identity.value, profile.value);
-    if (!prepared || Buffer.byteLength(composeQuestionModelText(request.question, prepared.context)) > QUESTION_MODEL_QUESTION_MAX_BYTES) return stopped(identity.value, 'context-limit');
+    if (!prepared) return stopped(identity.value, 'context-limit');
     const source = await sources.admit(
       { repositoryId: identity.value.binding.repositoryId, identity: identity.value, profile: profile.value, indexProfile: refreshProfile, budget: request.budget },
       control,
