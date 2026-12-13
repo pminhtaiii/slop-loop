@@ -3,10 +3,13 @@
  * Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
 
-export const WORKSPACE_UI_SCRIPT = String.raw`
+import { WORKSPACE_UI_ACTIONS_SCRIPT } from './workspace-ui-actions.ts';
+
+const WORKSPACE_UI_CORE_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
+  var UC_HIST_KEY = "slop_workspace_uc_history";
   var META_KEY = "slop_workspace_run_meta";
   var BG_KEY = "slop_workspace_bg";
   var DIM_KEY = "slop_workspace_dim";
@@ -16,31 +19,31 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   var WF_INFO = {
     fix: {
       title: "What Python bug should we fix?",
-      sub: "Investigates the repository, proposes a repair plan for your approval, patches files, and verifies tests.",
-      placeholder: "Describe the Python bug, expected behavior, and constraints...",
+      sub: "Investigates the repository, proposes a repair plan for approval, patches files, and verifies tests.",
+      placeholder: "Describe the Python bug, expected behavior, and constraints... (type @ to mention a file)",
       btn: "Run Agent"
     },
     triage: {
       title: "Triage a GitHub Issue",
       sub: "Evaluates issue clarity, identifies missing reproduction details, and recommends triage labels.",
       placeholder: "Paste the issue title and body to triage...",
-      btn: "Preview Triage"
+      btn: "Run Triage"
     },
     rag: {
       title: "Ask Questions About the Codebase",
-      sub: "Searches the Python repository semantically and by exact symbol with verified file and line citations.",
+      sub: "Searches the repository semantically and by symbol with verified file and line citations.",
       placeholder: "Ask how a module, class, or function works...",
-      btn: "Preview Query"
+      btn: "Ask Agent"
     },
     review: {
       title: "Review a Verified Repair",
-      sub: "Reviews run after verification in the repair workflow. This workspace can inspect saved reviews; direct review is unavailable.",
-      placeholder: "Start a repair workflow to request an admitted review.",
-      btn: "Check Review Availability"
+      sub: "Runs admitted post-verification reviews or inspects saved review observations from local storage.",
+      placeholder: "Optional review criteria, or paste a unified diff...",
+      btn: "Check Review"
     },
     recovery: {
-      title: "Local Tasks & Saved Reviews",
-      sub: "Inspect this workspace's local tasks and saved review observations. These controls do not pause or resume console experiments.",
+      title: "Saved Sessions & Local Evidence",
+      sub: "Inspect durable task checkpoints and saved review observations stored in this workspace.",
       placeholder: "",
       btn: "Refresh"
     }
@@ -52,7 +55,10 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     bgUrl: localStorage.getItem(BG_KEY) || "",
     bgDim: Number(localStorage.getItem(DIM_KEY) || "72"),
     bgBlur: Number(localStorage.getItem(BLUR_KEY) || "12"),
+    bgFileName: "",
     workflow: "fix",
+    drafts: { fix: "", triage: "", rag: "", review: "", recovery: "" },
+    hostMode: "checking",
     profileId: "uc03-controlled",
     modelName: "Controlled",
     repositoryIds: [],
@@ -70,8 +76,18 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     checkSetIds: [],
     catalog: [],
     runs: [],
+    ucHistory: (function () {
+      try {
+        var arr = JSON.parse(localStorage.getItem("slop_workspace_uc_history") || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (_) { return []; }
+    })(),
     activeId: null,
+    activeUcHistId: null,
     rightTab: "metrics",
+    fileSearch: "",
+    filePreview: null,
+    artifactPreviews: {},
     inspectorOpen: false,
     tokenOpen: false,
     themeOpen: false,
@@ -94,9 +110,11 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     uc02PendingOpId: null,
     uc02Loading: false,
     uc02Result: null,
+    uc02LastQuestion: "",
     uc01Seq: 0,
     uc01Loading: false,
     uc01Result: null,
+    uc01LastIssue: "",
     error: null,
     pollTimer: null
   };
@@ -140,12 +158,14 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     var dimEl = byId("bg-dim");
     var dimVal = byId("bg-dim-val");
     var blurVal = byId("bg-blur-val");
+    var fileLabel = byId("bg-file-name");
     if (layer) layer.style.backgroundImage = state.bgUrl ? "url(" + state.bgUrl + ")" : "none";
     document.body.classList.toggle("has-bg", Boolean(state.bgUrl));
     if (dimEl) dimEl.style.opacity = String(state.bgDim / 100);
     document.documentElement.style.setProperty("--glass-blur", state.bgBlur + "px");
     if (dimVal) dimVal.textContent = state.bgDim + "%";
     if (blurVal) blurVal.textContent = state.bgBlur + "px";
+    if (fileLabel) fileLabel.textContent = state.bgFileName || (state.bgUrl ? "Custom image active" : "No image selected");
   }
 
   function authHeaders(jsonBody) {
@@ -165,8 +185,12 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
       return { ok: false, error: "Invalid JSON response (" + res.status + ")" };
     });
     if (!res.ok || data.ok === false) {
+      var code = (data.error && data.error.code) || (typeof data.error === "string" ? data.error : "");
       var msg = (data.error && data.error.message) || (typeof data.error === "string" ? data.error : "") || data.message || ("HTTP " + res.status);
-      throw new Error(msg);
+      var err = new Error(msg);
+      err.status = res.status;
+      err.code = code;
+      throw err;
     }
     return data.result !== undefined ? data.result : data;
   }
@@ -174,9 +198,29 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
   function setStatus(text, tone) {
     var pill = byId("conn-pill");
     if (!pill) return;
-    var show = tone === "err" || tone === "warn";
     pill.textContent = text;
-    pill.className = "pill" + (tone ? " " + tone : "") + (show ? "" : " hidden");
+    pill.className = "btn sm" + (tone ? " " + tone : "");
+  }
+
+  function isAuthFailure(err) {
+    if (!err) return false;
+    return err.status === 401 || err.code === "OPERATOR_TOKEN_REQUIRED" || String(err.message).indexOf("TOKEN") !== -1 || String(err.message).indexOf("admission refused") !== -1;
+  }
+
+  function isUpstreamUnavailable(err) {
+    if (!err) return false;
+    return err.status === 503 || err.code === "UPSTREAM_UNCONFIGURED" || err.code === "REVIEW_ROUTE_UNCONFIGURED";
+  }
+
+  function formatFriendlyError(err) {
+    if (!err) return null;
+    if (err.code === "UPSTREAM_UNCONFIGURED") {
+      return "Live agent execution is unavailable in standalone mode (--standalone). Start the UI with --host <config> or --target <url> to enable Fix Bug, Triage Issue, and Ask Codebase, or use Saved Sessions for local inspection.";
+    }
+    if (err.code === "REVIEW_ROUTE_UNCONFIGURED") {
+      return "Direct review dispatch is unavailable in standalone mode. Connect an admitted UC-03 host (--host / --target), or inspect saved review evidence in Saved Sessions.";
+    }
+    return err.message;
   }
 
   function runIdOf(r) {
@@ -250,303 +294,72 @@ export const WORKSPACE_UI_SCRIPT = String.raw`
     renderAll();
   }
 
-  function upsertRun(run) {
-    var id = runIdOf(run);
-    if (!id) return;
-    var found = false;
-    for (var i = 0; i < state.runs.length; i++) {
-      if (runIdOf(state.runs[i]) === id) {
-        state.runs[i] = Object.assign({}, state.runs[i], run);
-        found = true;
-        break;
-      }
-    }
-    if (!found) state.runs.unshift(run);
-    saveRunIds();
+  function saveUcHistory() {
+    try { localStorage.setItem(UC_HIST_KEY, JSON.stringify(state.ucHistory.slice(0, 20))); } catch (_) {}
   }
 
-  function isTerminal(status) {
-    return status === "completed" || status === "failed" || status === "incomplete" || status === "implemented-unverified";
-  }
-
-  function applyWorkspaceMeta(info) {
-    if (!info || typeof info !== "object") return;
-    if (typeof info.currentBranch === "string" && info.currentBranch) {
-      state.currentBranch = info.currentBranch;
-    }
-    if (Array.isArray(info.branches) && info.branches.length) {
-      state.branches = info.branches;
-      if (state.branches.indexOf(state.selectedBranch) === -1) {
-        state.selectedBranch = state.currentBranch && state.branches.indexOf(state.currentBranch) !== -1 ? state.currentBranch : state.branches[0];
-      }
-    }
-    if (Array.isArray(info.files) && info.files.length) {
-      state.workspaceFiles = info.files;
-    }
-  }
-
-  async function loadCatalog() {
-    try {
-      var res = await api("GET", "/api/catalog");
-      if (res.profileId) state.profileId = res.profileId;
-      if (res.model || res.requestedModel) state.modelName = res.model || res.requestedModel;
-      state.repositoryIds = Array.isArray(res.repositoryIds) ? res.repositoryIds : [];
-      state.checkSetIds = Array.isArray(res.checkSetIds) ? res.checkSetIds : [];
-      state.catalog = Array.isArray(res.cases) ? res.cases : [];
-      state.error = null;
-      setStatus("Connected", "ok");
-      try {
-        var saved = JSON.parse(sessionStorage.getItem(RUNS_KEY) || "null");
-        if (saved && Array.isArray(saved.ids) && !state.runs.length) {
-          state.runs = saved.ids.map(function (id) { return { id: id, status: "loading" }; });
-          state.activeId = saved.activeId || saved.ids[0] || null;
-        }
-      } catch (_) {}
-      api("GET", "/api/uc04/status").then(function (ucInfo) {
-        applyWorkspaceMeta(ucInfo);
-        renderAll();
-      }).catch(function () {});
-      renderAll();
-      if (state.activeId) await refreshActive();
-    } catch (err) {
-      try {
-        var ucRes = await api("GET", "/api/uc04/status");
-        applyWorkspaceMeta(ucRes);
-        state.error = null;
-        setStatus("Ready", "ok");
-      } catch (_) {
-        state.error = err.message;
-        if (!state.token || err.status === 401 || String(err.message).indexOf("TOKEN") !== -1 || String(err.message).indexOf("admission refused") !== -1) {
-          state.tokenOpen = true;
-        }
-        setStatus("Offline", "err");
-      }
-      renderAll();
-    }
-  }
-
-  async function refreshActive() {
-    if (!state.activeId) return;
-    try {
-      var res = await api("GET", "/api/experiments/" + encodeURIComponent(state.activeId));
-      var detail = res.experiment || res;
-      if (detail.status === "waiting-approval") {
-        try {
-          detail._approval = await api("GET", "/api/experiments/" + encodeURIComponent(state.activeId) + "/approval");
-        } catch (_) {}
-      }
-      upsertRun(detail);
-      if (isTerminal(detail.status)) {
-        var detailId = runIdOf(detail);
-        for (var i = 0; i < state.runs.length; i++) {
-          if (runIdOf(state.runs[i]) === detailId) {
-            if (state.runs[i]._startedAtMs && !state.runs[i]._latencyMs) {
-              state.runs[i]._latencyMs = Math.max(1, Date.now() - state.runs[i]._startedAtMs);
-            }
-            break;
-          }
-        }
-      }
-      setStatus(detail.status === "completed" ? "Completed" : "Connected", "ok");
-      renderAll();
-      if (!isTerminal(detail.status)) schedulePoll();
-    } catch (err) {
-      state.error = err.message;
-      renderAll();
-    }
-  }
-
-  function schedulePoll() {
-    if (state.pollTimer) clearTimeout(state.pollTimer);
-    state.pollTimer = setTimeout(refreshActive, 1500);
-  }
-
-  async function launchRun(source, label) {
-    try {
-      state.workflow = "fix";
-      state.previewMsg = null;
-      state.inspectorOpen = true;
-      setStatus("Running...", "warn");
-      var created = await api("POST", "/api/experiments", {
-        profileId: state.profileId,
-        idempotencyKey: nextKey(),
-        source: source
-      });
-      var exp = created.experiment || created;
-      exp._startedAtMs = Date.now();
-      if (label) exp._sourceLabel = label;
-      upsertRun(exp);
-      state.activeId = runIdOf(exp);
-      state.error = null;
-      renderAll();
-      await refreshActive();
-    } catch (err) {
-      state.error = err.message;
-      if (!state.token || err.status === 401 || String(err.message).indexOf("TOKEN") !== -1 || String(err.message).indexOf("admission refused") !== -1) state.tokenOpen = true;
-      setStatus("Error", "err");
-      renderAll();
-    }
-  }
-
-  async function resumeAndContinue(run, decisionRef, kind) {
-    var id = runIdOf(run);
-    var fresh = await api("GET", "/api/experiments/" + encodeURIComponent(id));
-    var freshExp = fresh.experiment || fresh;
-    var ctrl = freshExp.control || {};
-    var dirBody = {
-      idempotencyKey: nextKey(),
-      kind: kind || "resume",
-      expectedTaskVersion: typeof ctrl.taskVersion === "number" ? ctrl.taskVersion : 1,
-      expectedControlVersion: typeof ctrl.controlVersion === "number" ? ctrl.controlVersion : 0
+  function recordUcHistory(workflow, title, data) {
+    if (!title && !data) return;
+    var item = {
+      id: "uc-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      workflow: workflow,
+      title: String(title || workflow).slice(0, 60),
+      status: (data && data.status) || "done",
+      at: new Date().toISOString(),
+      data: data
     };
-    if (decisionRef) dirBody.decisionRef = decisionRef;
-    var dirRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/directions", dirBody);
-    if (dirRes && dirRes.experiment) upsertRun(dirRes.experiment);
-    if ((kind || "resume") === "resume" && dirRes && dirRes.receipt && dirRes.receipt.receiptRef) {
-      var contRes = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/continue", {
-        idempotencyKey: nextKey(),
-        expectedVersion: (dirRes.experiment && dirRes.experiment.version) || (freshExp.version + 1),
-        directionRef: dirRes.receipt.receiptRef
-      });
-      if (contRes && contRes.experiment) upsertRun(contRes.experiment);
-    }
-    state.error = null;
-    await refreshActive();
+    state.ucHistory.unshift(item);
+    state.ucHistory = state.ucHistory.slice(0, 20);
+    state.activeUcHistId = item.id;
+    saveUcHistory();
   }
 
-  async function submitDecision(run, choice) {
-    try {
-      var id = runIdOf(run);
-      var app = run._approval || {};
-      var decision = choice === "approved" || choice === "approve" ? "approve" : "reject";
-      setStatus("Submitting...", "warn");
-      var decided = await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/decision", {
-        idempotencyKey: nextKey(),
-        presentationDigest: app.presentationDigest || "",
-        expectedVersion: app.presentationVersion || app.version || 1,
-        decision: decision
-      });
-      await resumeAndContinue(run, decided && decided.eventRef, decision === "approve" ? "resume" : "end");
-    } catch (err) {
-      state.error = err.message;
-      setStatus("Error", "err");
-      await refreshActive();
-    }
+  function deleteUcHistory(id) {
+    state.ucHistory = state.ucHistory.filter(function (h) { return h.id !== id; });
+    if (state.activeUcHistId === id) state.activeUcHistId = null;
+    saveUcHistory();
+    renderHistory();
   }
 
-  async function submitAnswer(run, answerText) {
+  async function previewFile(filePath, targetLine) {
+    var cleanPath = String(filePath || "").replace(/\\/g, "/").trim();
+    if (!cleanPath) return;
+    state.rightTab = "files";
+    state.inspectorOpen = true;
+    state.filePreview = { path: cleanPath, loading: true, targetLine: targetLine || 0, lines: [], lineCount: 0, error: null };
+    renderRightPane();
     try {
-      var id = runIdOf(run);
-      var q = run.workflowClarification || (run.submission && run.submission.questions && run.submission.questions[0]) || {};
-      await api("POST", "/api/experiments/" + encodeURIComponent(id) + "/answers", {
-        questionId: q.questionId || "q1",
-        questionDigest: q.questionDigest || "",
-        experimentVersion: run.version || 1,
-        answers: [answerText],
-        idempotencyKey: nextKey()
-      });
-      await refreshActive();
+      var res = await api("GET", "/api/uc04/files?path=" + encodeURIComponent(cleanPath));
+      state.filePreview = {
+        path: res.path || cleanPath,
+        loading: false,
+        targetLine: targetLine || 0,
+        lines: Array.isArray(res.lines) ? res.lines : [],
+        lineCount: res.lineCount || 0,
+        truncated: Boolean(res.truncated),
+        error: null
+      };
     } catch (err) {
-      state.error = err.message;
-      renderAll();
+      state.filePreview = { path: cleanPath, loading: false, targetLine: targetLine || 0, lines: [], lineCount: 0, error: err.message };
     }
+    renderRightPane();
+    var hl = document.querySelector(".code-line.hl");
+    if (hl && hl.scrollIntoView) hl.scrollIntoView({ block: "center" });
   }
 
-  async function runCompare() {
-    var baseEl = byId("cmp-base");
-    var candEl = byId("cmp-cand");
-    if (!baseEl || !candEl || !baseEl.value || !candEl.value) return;
+  async function inspectArtifact(artifactId) {
+    if (!artifactId) return;
+    state.artifactPreviews[artifactId] = { loading: true, text: "", error: null };
+    renderFeed();
     try {
-      state.compareResult = await api("POST", "/api/comparisons", {
-        idempotencyKey: nextKey(),
-        baselineId: baseEl.value,
-        candidateId: candEl.value,
-        policy: "strict"
-      });
-      renderRightPane();
+      var res = await api("GET", "/api/artifacts/" + encodeURIComponent(artifactId));
+      var txt = (res.mediaType ? res.mediaType + "\n" : "") + (res.text || JSON.stringify(res, null, 2));
+      state.artifactPreviews[artifactId] = { loading: false, text: txt, error: null };
     } catch (err) {
-      state.compareResult = { error: err.message };
-      renderRightPane();
+      state.artifactPreviews[artifactId] = { loading: false, text: "", error: err.message };
     }
-  }
-
-  async function runUc06Review(promptText, gitRange) {
-    if (state.reviewLoading) return;
-    var reqSeq = ++state.reviewSeq;
-    state.reviewLoading = true;
-    state.reviewResult = null;
-    state.error = null;
-    setStatus("Reviewing...", "warn");
-    renderAll();
-    try {
-      var trimmed = (promptText || "").trim();
-      var looksLikeDiff = trimmed.indexOf("diff --git ") === 0 || (trimmed.indexOf("--- ") !== -1 && trimmed.indexOf("+++ ") !== -1 && trimmed.indexOf("@@ ") !== -1);
-      var chosenRange = (gitRange || "").trim() || (state.selectedBranch && state.selectedBranch !== "workspace" && state.selectedBranch !== state.currentBranch ? state.selectedBranch : undefined);
-      var payload = looksLikeDiff
-        ? { diff: trimmed }
-        : { criteria: trimmed || undefined, gitRange: chosenRange };
-      var res = await api("POST", "/api/uc06/review", payload);
-      if (reqSeq !== state.reviewSeq) return;
-      state.reviewResult = res;
-      setStatus("Review Done", "ok");
-    } catch (err) {
-      if (reqSeq !== state.reviewSeq) return;
-      state.error = err.message;
-      setStatus("Error", "err");
-    } finally {
-      if (reqSeq === state.reviewSeq) {
-        state.reviewLoading = false;
-        renderAll();
-      }
-    }
-  }
-
-  async function loadUc04Status() {
-    var seq = ++state.uc04StatusSeq;
-    state.error = null;
-    try {
-      var res = await api("GET", "/api/uc04/status");
-      if (seq !== state.uc04StatusSeq) return;
-      state.uc04Status = res;
-      setStatus("Connected", "ok");
-    } catch (err) {
-      if (seq !== state.uc04StatusSeq) return;
-      state.error = err.message;
-    }
-    renderAll();
-  }
-
-  async function recoverUc04Review(rec) {
-    state.error = null;
-    state.uc04RecoverResult = null;
-    try {
-      state.uc04RecoverResult = await api("POST", "/api/uc04/recover", {
-        taskId: rec.binding.taskId,
-        workspaceId: rec.binding.workspaceId,
-        repositoryId: rec.binding.repositoryId,
-        headRevisionDigest: rec.binding.headRevisionDigest,
-        diffDigest: rec.binding.diffDigest,
-        expectedAuthority: rec.authority
-      });
-    } catch (err) {
-      state.error = err.message;
-    }
-    renderAll();
-  }
-
-  async function runUc04TaskAction(taskId, action) {
-    var seq = ++state.uc04ActionSeq;
-    state.error = null;
-    state.uc04TaskActionResult = null;
-    try {
-      var res = await api("POST", "/api/uc04/tasks/" + encodeURIComponent(taskId) + "/" + action, {});
-      if (seq !== state.uc04ActionSeq) return;
-      state.uc04TaskActionResult = res;
-      await loadUc04Status();
-    } catch (err) {
-      if (seq !== state.uc04ActionSeq) return;
-      state.error = err.message;
-      renderAll();
-    }
+    renderFeed();
   }
 `;
+
+export const WORKSPACE_UI_SCRIPT = `${WORKSPACE_UI_CORE_SCRIPT}\n${WORKSPACE_UI_ACTIONS_SCRIPT}`;
