@@ -47,16 +47,24 @@ export function resolveLiveUc02Artifacts(options: {
   const ov = options.overrides ?? {};
   const embedDir = (ov.embedDir ?? env['UC02_EMBED_DIR'] ?? '').trim();
   const embedDigest = (ov.embedDigest ?? env['UC02_EMBED_DIGEST'] ?? '').trim();
+  const rawEmbedVariant = (ov.embedVariant ?? env['UC02_EMBED_VARIANT'] ?? '').trim();
   const rerankDir = (ov.rerankDir ?? env['UC02_RERANK_DIR'] ?? '').trim();
   const rerankDigest = (ov.rerankDigest ?? env['UC02_RERANK_DIGEST'] ?? '').trim();
+  const rawRerankVariant = (ov.rerankVariant ?? env['UC02_RERANK_VARIANT'] ?? '').trim();
+  const rawOnnxPath = (ov.rerankOnnxPath ?? env['UC02_RERANK_ONNX_PATH'] ?? '').trim();
 
-  const anySet = Boolean(embedDir || embedDigest || rerankDir || rerankDigest);
+  const anySet = Boolean(embedDir || embedDigest || rawEmbedVariant || rerankDir || rerankDigest || rawRerankVariant || rawOnnxPath);
   if (!anySet) return { mode: 'fallback' };
   if (!embedDir || !embedDigest || !rerankDir || !rerankDigest) {
     return { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' };
   }
+  if (!/^[0-9a-f]{64}$/u.test(embedDigest)) {
+    return { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_DIGEST' };
+  }
+  if (!/^[0-9a-f]{64}$/u.test(rerankDigest)) {
+    return { mode: 'invalid', reasonCode: 'UC02_INVALID_RERANK_DIGEST' };
+  }
 
-  const rawEmbedVariant = (ov.embedVariant ?? env['UC02_EMBED_VARIANT'] ?? '').trim();
   let embedVariant: LocalQuestionEmbeddingVariant | undefined;
   if (rawEmbedVariant) {
     if (rawEmbedVariant !== 'multilingual-e5-small' && rawEmbedVariant !== 'multilingual-e5-base') {
@@ -65,7 +73,6 @@ export function resolveLiveUc02Artifacts(options: {
     embedVariant = rawEmbedVariant;
   }
 
-  const rawRerankVariant = (ov.rerankVariant ?? env['UC02_RERANK_VARIANT'] ?? '').trim();
   let rerankVariant: LocalQuestionRerankerVariant | undefined;
   if (rawRerankVariant) {
     if (rawRerankVariant !== 'jina-reranker-v2-base-multilingual' && rawRerankVariant !== 'bge-reranker-v2-m3') {
@@ -74,7 +81,6 @@ export function resolveLiveUc02Artifacts(options: {
     rerankVariant = rawRerankVariant;
   }
 
-  const rawOnnxPath = (ov.rerankOnnxPath ?? env['UC02_RERANK_ONNX_PATH'] ?? '').trim();
   let rerankOnnxPath: LocalQuestionRerankerOnnxPath | undefined;
   if (rawOnnxPath) {
     if (rawOnnxPath !== 'onnx/model_quantized.onnx' && rawOnnxPath !== 'onnx/model_int8.onnx') {

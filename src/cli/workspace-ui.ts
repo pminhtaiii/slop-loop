@@ -110,7 +110,13 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
   const uc02Artifacts: LiveUc02ArtifactOverrides | undefined =
-    embedDir || embedDigest || embedVariant || rerankDir || rerankDigest || rerankVariant || rerankOnnxPath
+    embedDir !== undefined ||
+    embedDigest !== undefined ||
+    embedVariant !== undefined ||
+    rerankDir !== undefined ||
+    rerankDigest !== undefined ||
+    rerankVariant !== undefined ||
+    rerankOnnxPath !== undefined
       ? { embedDir, embedDigest, embedVariant, rerankDir, rerankDigest, rerankVariant, rerankOnnxPath }
       : undefined;
   return {

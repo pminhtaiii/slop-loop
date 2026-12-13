@@ -30,14 +30,28 @@ describe('workspace-ui --live mode', () => {
     assert.equal(parsed.port, 4173);
     assert.equal(parsed.uc02Artifacts?.embedDir, './models/e5');
     assert.equal(parsed.uc02Artifacts?.rerankVariant, 'jina-reranker-v2-base-multilingual');
+    const emptyOperand = parseWorkspaceUiArgs(['--live', '--embed-dir', '']);
+    assert.equal(emptyOperand.uc02Artifacts?.embedDir, '');
     assert.throws(() => parseWorkspaceUiArgs(['--live', '--standalone']), /CONFLICTING_TARGET_AND_HOST/u);
   });
 
-  it('resolves UC-02 ONNX host artifacts from env, refuses partial config, and falls back when unset', () => {
+  it('resolves UC-02 ONNX host artifacts from env, refuses partial/invalid config, and falls back when unset', () => {
     const root = join(tmpdir(), 'uc02-art-root');
     assert.equal(resolveLiveUc02Artifacts({ repoRoot: root, env: {} }).mode, 'fallback');
     const partial = resolveLiveUc02Artifacts({ repoRoot: root, env: { UC02_EMBED_DIR: './models/e5' } });
     assert.deepEqual(partial, { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' });
+    const onlyVariant = resolveLiveUc02Artifacts({ repoRoot: root, env: { UC02_EMBED_VARIANT: 'unknown' } });
+    assert.deepEqual(onlyVariant, { mode: 'invalid', reasonCode: 'UC02_INCOMPLETE_ARTIFACTS' });
+    const badDigest = resolveLiveUc02Artifacts({
+      repoRoot: root,
+      env: {
+        UC02_EMBED_DIR: './models/e5',
+        UC02_EMBED_DIGEST: 'not-a-digest',
+        UC02_RERANK_DIR: './models/jina',
+        UC02_RERANK_DIGEST: 'b'.repeat(64),
+      },
+    });
+    assert.deepEqual(badDigest, { mode: 'invalid', reasonCode: 'UC02_INVALID_EMBED_DIGEST' });
 
     const badVar = resolveLiveUc02Artifacts({
       repoRoot: root,
