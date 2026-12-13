@@ -61,9 +61,7 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   const prior = await store.readTask(state.taskId);
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
-    const controlPath = store.statePath(state.taskId, 'control.json');
-    const persistedControl = await store.readText(controlPath);
-    if (persistedControl !== null) await store.readControl(state.taskId, DEFAULT_CONTROL);
+    if (await store.hasControl(state.taskId)) await store.readControl(state.taskId, DEFAULT_CONTROL);
     else if (options.controlSeed?.activeAuthorityRef !== null && options.controlSeed?.activeAuthorityRef !== undefined) {
       const control = validateControlRecord(options.controlSeed);
       // Persist the host's explicit authority before task visibility; default seeds grant no authority.
@@ -72,7 +70,7 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
     const ledgers = structuredClone(state.budgetLedgers ?? []);
     const saved: TaskState = { ...state, budgetLedgers: ledgers };
     await store.writeTask(state.taskId, saved);
-    await store.writeJson(store.statePath(state.taskId, 'checkpoint.json'), saved);
+    await store.writeCheckpoint(state.taskId, saved);
     return structuredClone(saved);
   }
   if (expectedVersion !== prior.stateVersion || state.stateVersion !== expectedVersion + 1) {
@@ -232,18 +230,18 @@ export async function checkpoint(options: TaskOperationOptions, state: TaskState
     if (!equal(snapshot.budgetLedgers, prior.budgetLedgers)) throw new Error('Stale checkpoint accounting');
     if (snapshot.stateVersion === prior.stateVersion) {
       if (!equal(snapshot, prior)) throw new Error('Conflicting same-version checkpoint');
-      await store.writeJson(store.statePath(taskId, 'checkpoint.json'), prior);
+      await store.writeCheckpoint(taskId, prior);
       return;
     }
     const saved = await applyTransition(options, validated.value, prior.stateVersion);
-    await store.writeJson(store.statePath(taskId, 'checkpoint.json'), saved);
+    await store.writeCheckpoint(taskId, saved);
   });
 }
 
 export async function recover(options: TaskOperationOptions, taskId: string): Promise<TaskState> {
   const { store } = options;
   if (!isSafeStorageId(taskId)) throw new Error('Invalid recovery task id');
-  const checkpointState = await store.readJson<TaskState>(store.statePath(taskId, 'checkpoint.json'));
+  const checkpointState = await store.readCheckpoint(taskId);
   if (!checkpointState) throw new Error(`No checkpoint found for task ${taskId}`);
   const current = await store.readTask(taskId);
   const recovered: TaskState = { ...checkpointState, ...(current?.budgetLedgers?.length ? { budgetLedgers: current.budgetLedgers } : {}) };
