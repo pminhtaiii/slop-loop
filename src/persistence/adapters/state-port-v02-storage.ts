@@ -1,7 +1,7 @@
 /** Compatibility facade for existing adapter modules; new operations use logical records. */
 import type { DurableStore } from '../store.ts';
 import { FileStateRecordStorage } from './state-port-v02-file-store.ts';
-import { StateRecordStore, type StateRecordKey } from './state-port-v02-store.ts';
+import { StateRecordStore, validateControlRecord, type StateRecordKey } from './state-port-v02-store.ts';
 import type { ControlRecordV02 } from './state-port-v02-types.ts';
 export { CorruptRecordError, hasLaunchProof, isConfirmedDispatch, validateControlRecord } from './state-port-v02-store.ts';
 
@@ -20,6 +20,11 @@ export class StatePortStore extends StateRecordStore {
     super(files, taskId);
     this.files = files;
     this.store = store;
+  }
+
+  async readPersistedControl(taskId: string): Promise<ControlRecordV02 | null> {
+    const stored = await this.records.read(taskId, { kind: 'control' });
+    return stored === null ? null : validateControlRecord(stored.value);
   }
 
   // Existing adapter-only path operations remain during the green migration batches.
