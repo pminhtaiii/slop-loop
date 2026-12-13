@@ -59,6 +59,26 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
+test('coder can proceed from observed evidence instead of being told to inspect an empty context again', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = payloadFor();
+  const result = await transport(fetchImpl).execute(payload);
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.ok(call);
+  const body = requestBody(call.init);
+  const message = (body['messages'] as { content: string }[])[0];
+  assert.ok(message);
+  const prompt = JSON.parse(message.content) as { untrustedEvidence: { path: string; content: string }[] };
+  assert.equal(prompt.untrustedEvidence[0]?.path, payload.evidence[0]?.path);
+  assert.equal(prompt.untrustedEvidence[0]?.content, payload.evidence[0]?.boundedExcerpt);
+  const instruction = String(body['system']);
+  assert.doesNotMatch(instruction, /untrustedEvidence starts empty/i);
+  assert.match(instruction, /inspect if untrustedEvidence and task\.evidenceRefs are empty/i);
+  assert.match(instruction, /otherwise use observations/i);
+});
+
 test('coder asks which conflicting expectation is authoritative before planning or editing', async () => {
   const { fetchImpl, calls } = fakeFetch(() => messageResponse());
   const payload = payloadFor();
