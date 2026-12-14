@@ -53,15 +53,20 @@ test('controlled generation nests each model turn and actual inspection under In
   }
 });
 
-test('collector dispatch and delayed response cancellation cannot spend the inspection budget', async () => {
-  async function inspect(enabled: boolean) {
+test('collector dispatch, delayed cancellation and timeout aborts cannot spend the inspection budget', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  async function inspect(enabled: boolean, timeout: boolean) {
     let clock = 0;
     let inspections = 0;
     const earlier = Promise.withResolvers<Response>();
-    let first = true;
-    const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async () => {
-      if (first) {
-        first = false;
+    const requests: Request[] = [];
+    const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async request => {
+      if (!requests.length) {
+        requests.push(request);
+        request.signal.addEventListener('abort', () => {
+          clock += 100;
+          earlier.reject(request.signal.reason);
+        });
         return earlier.promise;
       }
       clock += 100;
@@ -72,7 +77,7 @@ test('collector dispatch and delayed response cancellation cannot spend the insp
       () => 'COMPLETED',
     );
     await setImmediate();
-    assert.equal(first, !enabled);
+    assert.equal(requests.length, Number(enabled));
     const other = Promise.withResolvers<undefined>();
     const concurrent = trace(
       () => other.promise,
@@ -89,15 +94,23 @@ test('collector dispatch and delayed response cancellation cannot spend the insp
       now: () => clock,
       budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
       async propose() {
-        earlier.resolve(
-          new Response(
-            new ReadableStream({
-              cancel() {
-                clock += 100;
-              },
-            }),
-          ),
-        );
+        if (timeout) {
+          clock += 2;
+          context.mock.timers.tick(1999);
+          assert.equal(requests[0]?.signal.aborted, enabled ? false : undefined);
+          context.mock.timers.tick(1);
+          assert.equal(requests[0]?.signal.aborted, enabled ? true : undefined);
+          clock += 3;
+        } else
+          earlier.resolve(
+            new Response(
+              new ReadableStream({
+                cancel() {
+                  clock += 100;
+                },
+              }),
+            ),
+          );
         other.resolve(undefined);
         await concurrent;
         await setImmediate();
@@ -112,10 +125,10 @@ test('collector dispatch and delayed response cancellation cannot spend the insp
     );
     await setImmediate();
     assert.equal(inspections, 1);
-    assert.equal(clock, enabled ? 600 : 0);
+    assert.equal(clock, (enabled ? 600 : 0) + (timeout ? 5 : 0));
     return result;
   }
-  assert.deepEqual(await inspect(false), await inspect(true));
+  for (const timeout of [false, true]) assert.deepEqual(await inspect(false, timeout), await inspect(true, timeout));
 });
 
 test('a failed inspection and its retry produce separate spans; exhausted budget produces none', async () => {

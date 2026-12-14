@@ -17,6 +17,26 @@ interface Attempt {
   active: boolean;
 }
 const attempts = new AsyncLocalStorage<Attempt>();
+const activeTimers = new Set<{ now: () => number; started: number }>();
+
+export function startAgentTimer(now: () => number): () => number {
+  const timer = { now, started: now() };
+  activeTimers.add(timer);
+  return () => {
+    activeTimers.delete(timer);
+    return Math.max(0, now() - timer.started);
+  };
+}
+
+function abortExport(controller: AbortController): void {
+  const paused = Array.from(activeTimers, timer => ({ timer, before: timer.now() }));
+  try {
+    controller.abort();
+  } finally {
+    for (const { timer, before } of paused) timer.started += Math.max(0, timer.now() - before);
+  }
+}
+
 let activeEvaluations = 0;
 let idle: PromiseWithResolvers<undefined> | undefined;
 const steps = new AsyncLocalStorage<{ attempt: Attempt; span: Span; active: boolean }>();
@@ -129,7 +149,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     } while (activeEvaluations);
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
-      controller.abort();
+      abortExport(controller);
     }, 2000);
     deadline.unref?.();
     try {

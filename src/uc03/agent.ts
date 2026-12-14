@@ -26,7 +26,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
-import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
+import { startAgentTimer, traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { parseCoderProposal } from './agent-proposal.ts';
 import type {
   CoderAgent,
@@ -113,7 +113,6 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResult => ({ outcome: 'invalid', reason, counters: snapshot() });
-  const elapsed = (started: number): number => Math.max(0, now() - started);
 
   return {
     get counters() {
@@ -128,7 +127,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
-      const started = now();
+      const proposalElapsed = startAgentTimer(now);
       let result: ModelPortResult;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -137,10 +136,10 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         result = await traceAgentCall('coder', () => options.propose(state, evidence, request));
       } catch {
         counters.modelOutputFailures += 1;
-        counters.activeMs += elapsed(started);
+        counters.activeMs += proposalElapsed();
         return invalid('MODEL_ERROR');
       }
-      counters.activeMs += elapsed(started);
+      counters.activeMs += proposalElapsed();
       if (result?.outcome !== 'observed') {
         counters.modelOutputFailures += 1;
         return invalid(`MODEL_${String(result?.outcome ?? 'invalid').toUpperCase()}`);
@@ -166,15 +165,15 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         return { outcome: 'proposal', proposal, counters: snapshot() };
       }
 
-      const dispatchStarted = now();
+      const dispatchElapsed = startAgentTimer(now);
       let dispatched: Dispatch;
       try {
         dispatched = await dispatchInspect(task, options.repository, proposal);
       } catch {
-        counters.activeMs += elapsed(dispatchStarted);
+        counters.activeMs += dispatchElapsed();
         return invalid('TOOL_ERROR');
       }
-      counters.activeMs += elapsed(dispatchStarted);
+      counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
       return { outcome: 'proposal', proposal, tool: dispatched.tool, counters: snapshot() };
     },
@@ -242,7 +241,6 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResultV02 => ({ outcome: 'invalid', reason, counters: snapshot() });
-  const elapsed = (started: number): number => Math.max(0, now() - started);
 
   return {
     get counters() {
@@ -266,7 +264,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const { admission } = input;
-      const started = now();
+      const proposalElapsed = startAgentTimer(now);
       let result: Awaited<ReturnType<ModelPortV02['propose']>>;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -275,10 +273,10 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         result = await options.model.propose(state, evidence, admission.request, admission.context);
       } catch {
         counters.modelOutputFailures += 1;
-        counters.activeMs += elapsed(started);
+        counters.activeMs += proposalElapsed();
         return invalid('MODEL_ERROR');
       }
-      counters.activeMs += elapsed(started);
+      counters.activeMs += proposalElapsed();
       if (result?.outcome === 'uncertain') {
         // Never replayed: the provider may have settled the reservation already.
         return { outcome: 'unavailable', reason: `MODEL_UNCERTAIN:${result.reason ?? 'UNKNOWN'}`, counters: snapshot() };
@@ -307,15 +305,15 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         return { outcome: 'proposal', proposal: parsed.value, counters: snapshot() };
       }
 
-      const dispatchStarted = now();
+      const dispatchElapsed = startAgentTimer(now);
       let dispatched: DispatchV02;
       try {
         dispatched = await dispatchInspectV02(task, options, input, parsed.value);
       } catch {
-        counters.activeMs += elapsed(dispatchStarted);
+        counters.activeMs += dispatchElapsed();
         return invalid('TOOL_ERROR');
       }
-      counters.activeMs += elapsed(dispatchStarted);
+      counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
       return { outcome: 'proposal', proposal: parsed.value, tool: dispatched.tool, counters: snapshot() };
     },

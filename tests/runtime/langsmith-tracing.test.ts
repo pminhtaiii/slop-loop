@@ -40,7 +40,8 @@ test('a resolved private link stays unpublished if another evaluation starts bef
   assert.equal(link.url, `https://smith.langchain.com${path}`);
 });
 
-test('a streamed private lookup waits until the next evaluation finishes before assembly and parsing', async context => {
+test('a streamed private lookup waits until the next evaluation finishes before consuming the second chunk', async () => {
+  let pulls = 0;
   const body = Promise.withResolvers<Uint8Array>();
   const link: { url?: string } = {};
   let id = '';
@@ -48,14 +49,18 @@ test('a streamed private lookup waits until the next evaluation finishes before 
     if (request.method === 'POST') return new Response();
     id = new URL(request.url).pathname.split('/').at(-1) ?? '';
     return new Response(
-      new ReadableStream({
-        async start(controller) {
-          const bytes = await body.promise;
-          controller.enqueue(bytes.subarray(0, 10));
-          controller.enqueue(bytes.subarray(10));
-          controller.close();
+      new ReadableStream(
+        {
+          async pull(controller) {
+            pulls++;
+            const bytes = await body.promise;
+            if (pulls === 1) return controller.enqueue(bytes.subarray(0, 10));
+            controller.enqueue(bytes.subarray(10));
+            controller.close();
+          },
         },
-      }),
+        { highWaterMark: 0 },
+      ),
     );
   });
   const done = () => 'COMPLETED';
@@ -64,19 +69,15 @@ test('a streamed private lookup waits until the next evaluation finishes before 
   assert.ok(id);
   const path = `/o/${id}/projects/p/${id}/r/${id}`;
   const payload = JSON.stringify({ id, app_path: path });
-  const concat = context.mock.method(Buffer, 'concat');
-  const assembled = () => concat.mock.calls.some(call => call.result?.toString() === payload);
-  const parse = context.mock.method(JSON, 'parse');
-  const parsed = () => parse.mock.calls.some(call => call.arguments[0] === payload);
+  assert.equal(pulls, 1);
   await createLangSmithTracer({})(async () => {
     body.resolve(new TextEncoder().encode(payload));
     await setImmediate();
-    assert.equal(assembled(), false);
-    assert.equal(parsed(), false);
+    assert.equal(pulls, 1);
     assert.equal(link.url, undefined);
   }, done);
   await setImmediate();
-  assert.equal(parsed(), true);
+  assert.equal(pulls, 2);
   assert.equal(link.url, `https://smith.langchain.com${path}`);
 });
 
