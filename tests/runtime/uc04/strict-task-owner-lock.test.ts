@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import test from 'node:test';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { withStrictTaskLock } from '../../../src/persistence/adapters/state-port-v02-task-lock.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { withStrictTaskLock } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 
 const OLD = new Date('2001-01-01T00:00:00Z');

@@ -25,8 +25,8 @@ import type { TrustedOperatorIdentity } from '../../../src/contracts/approvals/c
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { decisionDir, taskDir } from '../../../src/persistence/adapters/approval-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { approvedPlanCoderAdmission } from '../../../src/runtime/real-tier-coder-admission.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';

@@ -7,7 +7,7 @@ import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-worksp
 import { LIFECYCLE_PROTOCOL, openLifecycleJournal, lifecycleSettled } from '../../../src/foundation/docker-lifecycle-records.ts';
 import { readWorkspaceObservation, executorOwner, validBinding, type WorkspaceAuthorityBinding } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 import { safeDataV02 } from '../../../src/approvals/control-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { originalRealTierWorkspaceOwner, realTierWorkspaceBinding } from '../../../src/runtime/real-tier-workspace-owner.ts';
 import { pinnedHostOf, type PinnedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import { callPinnedHost } from '../../../src/foundation/docker-spawn.ts';

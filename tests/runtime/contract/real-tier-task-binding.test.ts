@@ -31,7 +31,7 @@ import { retainedDiffSource } from '../../../src/runtime/real-tier-task-producer
 import { seedLedgers } from '../../../src/runtime/real-tier-task-seed.ts';
 import { prepareAssembly } from '../../../src/cli/evaluate-host.ts';
 import type { HostConfiguration } from '../../../src/cli/evaluate-host.ts';
-import { providerSpecs, repositoryResourceSpecs, stageReservation } from '../../../src/persistence/adapters/state-port-v02-ledgers.ts';
+import { providerSpecs, repositoryResourceSpecs, stageReservation } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { trustedExpectedContext } from '../../../src/uc03/graph-validation.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';

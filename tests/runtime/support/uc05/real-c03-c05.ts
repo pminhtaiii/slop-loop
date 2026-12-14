@@ -25,7 +25,7 @@ import { createRealTierOwners, realTierApprovalProfile } from '../../../../src/r
 import { seedTaskState } from '../../../../src/runtime/real-tier-task-seed.ts';
 import { createTestAdmissionTaskStateV02, createTestProviderAdmissionContextV02, createTestProviderRequest, createTestRepositoryAdmissionContextV02 } from '../uc03/state-fixtures.ts';
 import { DurableStatePortV02 } from '../../../../src/persistence/adapters/state-port-v02.ts';
-import { authorityFor } from '../../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { authorityFor } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { seedLedgers } from '../../../../src/runtime/real-tier-task-seed.ts';
 import { counters } from './real-domain.ts';
 import { listUc05CaseFixtures } from './fixtures.ts';

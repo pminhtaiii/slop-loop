@@ -9,12 +9,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recoverDurableInterruptedProviderAttempt } from '../../../../src/foundation/durable-recovery-handoffs.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { createDeepSeekTransport } from '../../../../src/foundation/deepseek-transport.ts';
 import { HostModelPortV02 } from '../../../../src/foundation/model-v02.ts';
 import { createRuntimeReviewer } from '../../../../src/foundation/reviewer.ts';
 import type { InterruptedProviderRecoveryResultV02 } from '../../../../src/foundation/durable-interrupted-provider-recovery.ts';
-import type { InterruptedAttemptObservationV02 } from '../../../../src/persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import type { InterruptedAttemptObservationV02 } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import type { BudgetLedger } from '../../../../src/contracts/foundation/uc03.ts';
 import { fixture, openOwner, queryFor, type Fixture, type Role } from './provider-reservation-restart-child.ts';
 

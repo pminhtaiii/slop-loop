@@ -16,11 +16,11 @@ import type {
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { confirmDispatch as durableConfirmDispatch } from '../../../src/persistence/adapters/state-port-v02-dispatch.ts';
-import { readClaimState } from '../../../src/persistence/adapters/state-port-v02-journal.ts';
-import { reconcileUncertain as durableReconcileUncertain } from '../../../src/persistence/adapters/state-port-v02-reconcile.ts';
-import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { confirmDispatch as durableConfirmDispatch } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { readClaimState } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { reconcileUncertain as durableReconcileUncertain } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {
   createTestAdmissionTaskStateV02,

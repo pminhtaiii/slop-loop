@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { MemoryStateRecords } from '../support/memory-state-records.ts';
-import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import { createTestTaskState, createTestProviderUsage, createTestLedgers } from '../support/uc03/state-fixtures.ts';

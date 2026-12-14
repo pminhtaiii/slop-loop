@@ -11,8 +11,8 @@ import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-wo
 import { createControlledDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import { LIFECYCLE_PROTOCOL, openLifecycleJournal, prepareLifecycleClosure, sealLifecycleJournal } from '../../../src/foundation/docker-lifecycle-records.ts';
 import type { DockerProfile, LifecycleJournal } from '../../../src/foundation/docker-workspace-types.ts';
-import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-file-store.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   beginWorkspaceOperation,
   endWorkspaceOperation,

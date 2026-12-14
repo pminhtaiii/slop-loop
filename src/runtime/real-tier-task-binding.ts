@@ -21,8 +21,8 @@ import { requireRealTierWorkspaceOwner, realTierWorkspaceBinding } from './real-
 import type { BugTask, PolicyAuthorityRefV02, TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { attachRealTierWorkspace, bindRealTierWorkspace, RequiredFileProtectedContentError } from './real-tier-workspace.ts';
-import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
-import { stateReadPolicyDigest } from '../persistence/adapters/state-port-v02-read-fence.ts';
+import type { ExecutionProfileV02 } from '../persistence/adapters/state-operations.ts';
+import { stateReadPolicyDigest } from '../persistence/adapters/state-operations.ts';
 import type { UC03GraphConfigV02, UC03GraphPortsV02 } from '../uc03/graph-types-v02.ts';
 import { createHostActionContext } from './host-action-context.ts';
 import type { RealContextSource } from '../approvals/real-context-provider.ts';

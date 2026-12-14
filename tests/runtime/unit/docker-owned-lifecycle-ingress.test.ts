@@ -7,7 +7,7 @@ import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../../../src
 import { createControlledDockerHost, startAndWaitPinned, pinnedHostOf } from '../../../src/foundation/docker-spawn.ts';
 import type { StructuredSpawn, StructuredSpawnResult, StructuredSpawnOptions } from '../../../src/foundation/docker-controller.ts';
 import { openLifecycleJournal, sealLifecycleJournal, type DockerProfile, type LifecycleJournal } from '../../../src/foundation/docker-workspace-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { initializeWorkspaceAuthority, readWorkspaceAuthority, type WorkspaceAuthorityBinding } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import { FIXTURE_IMAGE, BINDING, openStore, seedFixture, removeFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 const ENDPOINT = 'unix:///run/uc03-controlled/docker.sock';

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { readStatePortSeedV02, seedStatePortV02, snapshotStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
-import type { StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   createTestAdmissionTaskStateV02,
   createTestExecutorIdentityV02,

@@ -16,8 +16,8 @@ import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, validateWorkspaceLifecycleHostConfig, type TrustedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
 import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-workspace-activity.ts';
-import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-file-store.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { checksum } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 import {
   beginWorkspaceOperation,

@@ -8,7 +8,7 @@ import type { RealTierEnvironment } from '../../../../src/runtime/real-tier-prof
 import { recoverRealTierWorkspaceOwner } from '../../../../src/runtime/real-tier-workspace-owner.ts';
 import { createVolumeSpawn, controlledDockerHost } from '../docker-volume-spawn.ts';
 import { DurableApprovalStore } from '../../../../src/persistence/adapters/approval-store-adapter.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { realTierWorkspaceBinding } from '../../../../src/runtime/real-tier-workspace-owner.ts';
 import { pinnedHostOf, declareControlledWorkspaceSpawn } from '../../../../src/foundation/docker-workspace-host.ts';
 import { freezeWorkspaceAuthority, issueWorkspaceSuccessor } from '../../../../src/persistence/adapters/workspace-operation-authority.ts';

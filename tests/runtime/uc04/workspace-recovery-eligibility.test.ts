@@ -9,7 +9,7 @@ import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
 import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approval-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { initialOwner, successor, type WorkspaceOwner } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 import {
   createWorkspaceRecoveryReader,
@@ -29,8 +29,8 @@ import {
   type WorkspaceAuthorityBinding,
   type WorkspaceOperationHandle,
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
-import { planDigest } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { approvalContextOf, bindIssuedDecision, bindingIdentityDigest } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { planDigest } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { approvalContextOf, bindIssuedDecision, bindingIdentityDigest } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { withWorkingCopyRecord, workingCopyRoot, type WorkingCopyRecord } from '../../../src/runtime/real-tier-working-copy.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -44,7 +44,7 @@ import {
 } from '../support/uc03/state-fixtures.ts';
 import { durableHashes, FIXTURE_IMAGE } from '../support/uc03/workspace-operation-authority-child.ts';
 import { readStatePortSeedV02, seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
-import type { StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 
 const hash = computeCanonicalSha256;
 const operator = { actorId: 'operator', channelRef: 'channel', provenance: 'real' as const };

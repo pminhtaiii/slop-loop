@@ -7,8 +7,8 @@ import { computeCanonicalSha256, computeCheckSetDigest, type BudgetLedger, type 
 import type { TrustedOperatorIdentity } from '../../../../src/contracts/approvals/contracts.ts';
 import { DurableStore } from '../../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { bindIssuedDecision } from '../../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { bindIssuedDecision } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { buildDockerCommandView } from '../../../../src/foundation/docker-view-builder.ts';
 import { computeFileDigest } from '../../../../src/foundation/docker-workspace.ts';
 import type { RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';

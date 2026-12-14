@@ -50,20 +50,20 @@ import {
 } from '../../../../src/contracts/foundation/uc03.ts';
 import type { PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
-import { type SettlementInvalidationV02 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { type SettlementInvalidationV02 } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
 import { authorityRefV02 } from '../../../../src/approvals/control-v02.ts';
-import { DEFAULT_CONTROL, type ControlRecordV02, type StoredClaimV02 } from '../../../../src/persistence/adapters/state-port-v02-types.ts';
-import { equal } from '../../../../src/persistence/adapters/state-port-v02-admission.ts';
-import * as claims from '../../../../src/persistence/adapters/state-port-v02-claims.ts';
-import * as dispatch from '../../../../src/persistence/adapters/state-port-v02-dispatch.ts';
-import * as reconcile from '../../../../src/persistence/adapters/state-port-v02-reconcile.ts';
-import * as control from '../../../../src/persistence/adapters/state-port-v02-control.ts';
-import * as journal from '../../../../src/persistence/adapters/state-port-v02-journal.ts';
-import * as taskOperations from '../../../../src/persistence/adapters/state-port-v02-task.ts';
-import type { TaskOperationOptions } from '../../../../src/persistence/adapters/state-port-v02-task.ts';
-import { publishAuthority } from '../../../../src/persistence/adapters/state-port-v02-authority.ts';
-import { readInvalidatedEvidence, readSettlementInvalidation } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { DEFAULT_CONTROL, type ControlRecordV02, type StoredClaimV02 } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { equal } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { claims } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { dispatch } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { reconcile } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { control } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { journal } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { taskOperations } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import type { TaskOperationOptions } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { publishAuthority } from '../../../../src/persistence/adapters/state-port-test-support.ts';
+import { readInvalidatedEvidence, readSettlementInvalidation } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { MemoryStateRecords } from '../memory-state-records.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {

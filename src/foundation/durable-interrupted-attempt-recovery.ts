@@ -1,6 +1,6 @@
 /** Conservative patch recovery records missing knowledge; it never executes or settles an effect. */
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
-import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../persistence/adapters/state-operations.ts';
 import { createPatchOutcomeReceipt } from './repository-outcome.ts';
 
 export interface InterruptedPatchRecoveryResultV02 {

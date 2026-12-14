@@ -6,7 +6,7 @@ import test from 'node:test';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { WorkspaceOwnerStore, type WorkspaceOwnerExpectation } from '../../../src/persistence/adapters/workspace-owner-store.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';

@@ -1,6 +1,6 @@
 /** Conservative provider recovery over selected durable owner facts; never resumes execution. */
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
-import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../persistence/adapters/state-operations.ts';
 import { inspectPossibleLaunchEvidence } from '../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { buildProviderOutcomeReceipt } from './model-v02-dispatch.ts';
 

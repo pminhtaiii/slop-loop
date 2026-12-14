@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
+import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { seedStatePortV02, readStatePortSeedV02, snapshotStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
-import type { StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {
   createTestAdmissionTaskStateV02,

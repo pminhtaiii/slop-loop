@@ -33,7 +33,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 import { computeContextDigest } from '../../../src/foundation/model.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { bindRealTierTask, executionProfileOf, type RealTierBoundTask } from '../../../src/runtime/real-tier-task-binding.ts';
-import { deriveTrustedContext } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { deriveTrustedContext } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
 import { createCommandOutcomeReceipt, normalizeCommandResult, type NormalizedCommandResultV02 } from '../../../src/foundation/repository-command-outcome.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';

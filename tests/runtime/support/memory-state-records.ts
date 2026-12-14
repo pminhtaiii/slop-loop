@@ -1,9 +1,9 @@
 /** Test-only seeds and observations over the same record storage used by shared state transitions. */
 import { join } from 'node:path';
-import { MemoryStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-memory.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { StateRecordKey } from '../../../src/persistence/adapters/state-port-v02-store.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { MemoryStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { StateRecordKey } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { computeCanonicalSha256, type SafeReferenceV02 } from '../../../src/contracts/foundation/uc03.ts';
 import type { BaselineEvidenceCandidate } from '../../../src/uc03/investigation-types.ts';
 import type { MemoryReviewObservationInputV02 } from './uc03/memory-state.ts';
