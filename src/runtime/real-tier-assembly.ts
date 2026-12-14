@@ -8,7 +8,7 @@ import type { HostProduction } from '../cli/evaluate-host.ts';
 import { DEEPSEEK_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
 import { createRuntimeReviewer, type RuntimeReviewer } from '../foundation/reviewer.ts';
 import { HostModelPortV02, type DispatchAuthorityFacts } from '../foundation/model-v02.ts';
-import { authorityFor, equal } from '../persistence/adapters/state-port-v02-admission.ts';
+import { authorityFor, equal } from '../persistence/adapters/state-operations.ts';
 import { createRunUsageLimiter, type RunUsageLimiter } from '../foundation/run-usage-limit.ts';
 import { createDeepSeekTransport } from '../foundation/deepseek-transport.ts';
 import type { StructuredCommandExecutor } from '../foundation/docker-command-executor.ts';

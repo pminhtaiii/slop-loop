@@ -15,9 +15,9 @@ import { computeCanonicalSha256, validateOpenOutcomeLookupV02, type OpenOutcomeL
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02, NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { fenceClaimRecipient } from '../../../src/persistence/adapters/state-port-v02-control.ts';
-import { readOpenOutcome } from '../../../src/persistence/adapters/state-port-v02-journal.ts';
-import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { fenceClaimRecipient } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { readOpenOutcome } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   createTestAdmissionTaskStateV02,
   createTestExecutorIdentityV02,
@@ -283,7 +283,7 @@ test('durable v0.2 state port: derived patch settlement invalidation persists ac
   const { existsSync } = await import('node:fs');
   const { createRealTierOwners } = await import('../../../src/runtime/real-tier-owners.ts');
   const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
-  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-test-support.ts');
   const { createTestRepositoryAdmissionContextV02, createTestReviewObservationFixtureV02 } = await import('../support/uc03/state-fixtures.ts');
 
   const stateRoot = mkdtempSync(join(tmpdir(), 'uc03-real-tier-ev-rev-'));
@@ -590,7 +590,7 @@ test('R2-LOCK-TEST: lock setup rejection propagates promptly inside cleanup scop
 test('D4-COMPAT durable: adapter reopen preserves confirmation, replay, patch settlement, receipt binding, and unconfirmed non-proof semantics', async () => {
   const { createRealTierOwners } = await import('../../../src/runtime/real-tier-owners.ts');
   const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
-  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-test-support.ts');
   const { validateRepositoryExecutionReceiptV02 } = await import('../../../src/contracts/foundation/uc03.ts');
   const { createTestReviewObservationFixtureV02 } = await import('../support/uc03/state-fixtures.ts');
 

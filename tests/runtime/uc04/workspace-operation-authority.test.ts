@@ -27,7 +27,7 @@ import {
   type WorkspaceOperationHandle,
   type WorkspaceRecipientHandle,
 } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
 import {
   verifyRound2Observation,

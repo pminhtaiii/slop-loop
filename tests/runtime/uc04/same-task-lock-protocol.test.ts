@@ -11,8 +11,8 @@ import test from 'node:test';
 import { computeCanonicalSha256, type FixPlan } from '../../../src/contracts/foundation/uc03.ts';
 import type { GuardedReadControlObservation } from '../../../src/foundation/guarded-read-capability.ts';
 import { createMaterialReplanPort } from '../../../src/persistence/adapters/material-replan-port.ts';
-import { createStateReadFence } from '../../../src/persistence/adapters/state-port-v02-read-fence.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { createStateReadFence } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { ApprovalRequestRecord, DecisionEvent } from '../../../src/contracts/approvals/contracts.ts';
 import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
-import { createStateReadFence } from '../../../src/persistence/adapters/state-port-v02-read-fence.ts';
+import { createStateReadFence } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { seedTaskState, seedLedgers } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -23,9 +23,9 @@ import { createApprovalService } from '../../../src/approvals/service.ts';
 import { computeActionDigest } from '../../../src/contracts/foundation/uc03.ts';
 import { createGuardedReadCapability } from '../../../src/foundation/guarded-read-capability.ts';
 import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approval-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
-import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '../../../src/runtime/real-tier-approval-control.ts';
 import {
   createTestAdmissionTaskStateV02 as buildAdmissionTaskState,
@@ -1144,7 +1144,7 @@ test('C07 real RepositoryCommandReceiver records indeterminate execution as unce
   const { createDurableAttemptStartRecoveryHandoff, createDurableUnattemptedClaimClosureHandoff, createRefusingPatchRecoveryHandoff } =
     await import('../../../src/foundation/durable-recovery-handoffs.ts');
   const { createRepositoryReceiverV02 } = await import('../../../src/foundation/repository-tools.ts');
-  const { createStateReadFence, stateReadPolicyDigest } = await import('../../../src/persistence/adapters/state-port-v02-read-fence.ts');
+  const { createStateReadFence, stateReadPolicyDigest } = await import('../../../src/persistence/adapters/state-port-test-support.ts');
   const { admissionCommandView } = await import('../../../src/foundation/repository-admission.ts');
   const { computeCanonicalSha256, computeCheckSetDigest } = await import('../../../src/contracts/foundation/uc03.ts');
   const { evaluatePolicyV02 } = await import('../../../src/approvals/policy.ts');

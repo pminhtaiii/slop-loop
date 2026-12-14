@@ -9,7 +9,7 @@ import { DockerLifecycleJournal, LifecycleJournalWriteError, type LockedLifecycl
 import { LIFECYCLE_PROTOCOL, sealLifecycleJournal } from '../../../src/foundation/docker-lifecycle-records.ts';
 import { createControlledDockerHost, pinnedHostOf } from '../../../src/foundation/docker-workspace-host.ts';
 import type { LifecycleJournal } from '../../../src/foundation/docker-workspace-types.ts';
-import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-file-store.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import type { WorkspaceAuthorityBinding } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 

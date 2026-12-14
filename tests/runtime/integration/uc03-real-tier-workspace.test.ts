@@ -15,7 +15,7 @@ import { controlledDockerHost, createVolumeSpawn } from '../support/docker-volum
 import type { TrustedDockerHost } from '../../../src/foundation/docker-spawn.ts';
 import { bindRealTierWorkspace, mirrorRealTierWorkspace, measureRealTierAdmittedTree, RequiredFileProtectedContentError } from '../../../src/runtime/real-tier-workspace.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { ControlledRepositoryTools } from '../../../src/foundation/repository-tools.ts';
 import { createRefusingPatchRecoveryHandoff } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';

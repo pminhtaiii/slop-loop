@@ -12,7 +12,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { buildReviewerSnapshot, createRuntimeReviewer } from '../../../src/foundation/reviewer.ts';
 import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import { authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import { createFixtureAdmissionContext, createFixtureBugTask, createFixtureProviderRequest, createFixtureSourceEvidence, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';

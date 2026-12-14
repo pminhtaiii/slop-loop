@@ -16,7 +16,7 @@ import type { CommandViewV02 } from '../../../src/contracts/foundation/uc03/v02/
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import type { CommandViewOwnerBindingParams, IssuedCommandView } from '../../../src/foundation/docker-view-builder.ts';
 import { admissionCommandView } from '../../../src/foundation/repository-admission.ts';
-import type { ExecutionProfileV02 } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import type { ExecutionProfileV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 
 /** The one test file the hostile command targets; the diagnostic admission names it as its test path. */
 const HOSTILE_TEST_PATH = 'tests/test_malicious.py';

@@ -8,7 +8,7 @@ import { computeContextDigest } from '../../../../src/foundation/model.ts';
 import { HostModelPortV02 } from '../../../../src/foundation/model-v02.ts';
 import { buildReviewerSnapshot, createRuntimeReviewer } from '../../../../src/foundation/reviewer.ts';
 import { DurableStatePortV02 } from '../../../../src/persistence/adapters/state-port-v02.ts';
-import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../../../../src/persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import type { InterruptedAttemptObservationV02, InterruptedAttemptQueryV02 } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../../src/persistence/store.ts';
 import { createFixtureSourceEvidence } from './port-fixtures.ts';
 import { createTestAdmissionTaskStateV02, createTestProviderAdmissionContextV02, createTestProviderRequest } from './state-fixtures.ts';

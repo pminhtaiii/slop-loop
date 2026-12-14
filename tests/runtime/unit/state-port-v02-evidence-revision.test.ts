@@ -16,8 +16,8 @@ import { computeCanonicalSha256, type RepositoryAdmissionContextV02, type SafeRe
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewSafeReference } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {

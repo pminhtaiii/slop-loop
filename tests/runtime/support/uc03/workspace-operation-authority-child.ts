@@ -13,7 +13,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalSha256 } from '../../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../../src/foundation/docker-workspace-policy.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   activateWorkspaceRecipient,
   beginWorkspaceOperation,

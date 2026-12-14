@@ -23,9 +23,9 @@ import {
 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
-import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { confirmDispatch as durableConfirmDispatch } from '../../../src/persistence/adapters/state-port-v02-dispatch.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { confirmDispatch as durableConfirmDispatch } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {

@@ -11,9 +11,9 @@ import { computeCanonicalSha256, type SafeReferenceV02, type TaskState } from '.
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { ControlRecordV02, RecoveryEvidenceV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { ControlRecordV02, RecoveryEvidenceV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';

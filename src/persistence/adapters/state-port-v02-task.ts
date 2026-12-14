@@ -39,7 +39,7 @@ export async function loadTask(options: TaskOperationOptions, taskId: string): P
   return options.store.readTask(taskId);
 }
 
-export async function transition(options: TaskOperationOptions, state: TaskState, expectedVersion: number): Promise<TaskState> {
+export function validatedTransitionState(state: TaskState): TaskState {
   let snapshot: TaskState;
   try {
     snapshot = structuredClone(state);
@@ -49,8 +49,12 @@ export async function transition(options: TaskOperationOptions, state: TaskState
   const validated = validateTaskState(snapshot);
   if (!validated.ok) throw new Error(`Invalid transition state: ${validated.errors.map(error => error.message).join(', ')}`);
   if (!isSafeStorageId(snapshot.taskId)) throw new Error('Invalid transition task id');
-  const taskId = snapshot.taskId;
-  return options.store.locked(taskId, async () => applyTransition(options, validated.value, expectedVersion));
+  return validated.value;
+}
+
+export async function transition(options: TaskOperationOptions, state: TaskState, expectedVersion: number): Promise<TaskState> {
+  const snapshot = validatedTransitionState(state);
+  return options.store.locked(snapshot.taskId, async () => applyTransition(options, snapshot, expectedVersion));
 }
 
 /**
@@ -63,7 +67,7 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
     if (await store.hasControl(state.taskId)) await store.readControl(state.taskId, DEFAULT_CONTROL);
-    else if (options.controlSeed && (options.controlSeed.activeAuthorityRef !== null || options.controlSeed.mode !== 'runnable')) {
+    else if (options.controlSeed && options.controlSeed.activeAuthorityRef !== null) {
       const control = validateControlRecord(options.controlSeed);
       // Persist the host's explicit authority before task visibility; default seeds grant no authority.
       await store.writeControl(state.taskId, control);

@@ -7,8 +7,8 @@ import test from 'node:test';
 import type { ClaimReceiptV02 } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import type { StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
-import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { seedStatePortV02, readStatePortSeedV02, snapshotStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 import { createTestAdmissionTaskStateV02, createTestExecutorIdentityV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
 

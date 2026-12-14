@@ -1,4 +1,4 @@
-/** Compatibility facade for existing adapter modules; new operations use logical records. */
+/** Adapter-private record storage and locking; callers use the public port or isolated test support. */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -42,7 +42,7 @@ export class StatePortStore extends StateRecordStore {
     this.files = files;
   }
 
-  // Existing adapter-only path operations remain during the green migration batches.
+  // Journal replay and companion adapters share this owner's paths and task lock.
   taskDir(taskId: string): string {
     return this.files.taskDir(taskId);
   }

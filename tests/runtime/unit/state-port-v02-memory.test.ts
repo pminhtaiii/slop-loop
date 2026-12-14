@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { MemoryStateRecords } from '../support/memory-state-records.ts';
-import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import { createTestTaskState, createTestProviderUsage, createTestLedgers } from '../support/uc03/state-fixtures.ts';
@@ -13,11 +13,22 @@ test('first creation retains a pause and refuses switching the bound task', asyn
   await port.transition(state, 0);
   const snapshot = port.getJournalSnapshot();
   assert.equal(snapshot.mode, 'paused');
+  assert.ok(journalSnapshotV02(snapshot));
+  const seeded = new MemoryStatePortV02({ initialMode: 'paused', initialTaskState: state });
+  assert.deepEqual(seeded.getJournalSnapshot(), snapshot);
   assert.ok(state.taskContext);
   const other = { ...state, taskId: 'other', taskContext: { ...state.taskContext, taskId: 'other' } };
   await assert.rejects(port.transition(other, 0), /configured task/u);
   assert.equal(await port.loadTask(other.taskId), null);
   assert.deepEqual(port.getJournalSnapshot(), snapshot);
+});
+
+test('delayed creation preserves the configured runnable control counters', async () => {
+  const port = new MemoryStatePortV02({ initialControlVersion: 7, initialEpoch: 3 });
+  const before = port.getJournalSnapshot();
+  await port.transition(createTestTaskState(), 0);
+  assert.deepEqual(port.getJournalSnapshot(), before);
+  assert.ok(journalSnapshotV02(before));
 });
 
 test('published maximum-length policy IDs remain readable without widening ordinary identifiers', async () => {
@@ -37,6 +48,11 @@ test('legacy accounting retains pre-task ledgers and commits bundles and reconci
   const empty = new MemoryStatePortV02({ currentTaskId: taskId, currentRunId: runId, initialLedgers: createTestLedgers() });
   await empty.getUnderlying().reserve('task', 'tokens', 500, 'pre');
   assert.ok(empty.getLedgers().some(ledger => ledger.reservations.some(row => row.keyedId === 'pre')));
+  await assert.rejects(empty.transition(initialTaskState, 0), /Stale creation accounting/u);
+  assert.equal(await empty.loadTask(taskId), null);
+  const current = empty.getLedgers();
+  const created = await empty.transition({ ...initialTaskState, budgetLedgers: current }, 0);
+  assert.deepEqual(created.budgetLedgers, current);
   const usage = createTestProviderUsage();
   const port = new MemoryStatePortV02({ initialTaskState, reconciliationUsage: { bundle: usage } });
   const legacy = port.getUnderlying();

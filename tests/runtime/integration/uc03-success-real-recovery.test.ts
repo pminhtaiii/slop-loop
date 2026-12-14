@@ -20,7 +20,7 @@ import test from 'node:test';
 import { computeCanonicalSha256, type RepositoryAdmissionContextV02, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
+import { journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import type { BaselineEvidenceCandidate } from '../../../src/uc03/investigation-types.ts';
 import {

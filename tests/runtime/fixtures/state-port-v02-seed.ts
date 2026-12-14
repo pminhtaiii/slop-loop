@@ -1,12 +1,12 @@
 /** Test-only fixture entry. Production ports expose transitions, never seeding or raw record paths. */
 import type { TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import type { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { readdir, readFile, unlink } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { atomicWrite, type DurableStore } from '../../../src/persistence/store.ts';
-import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-file-store.ts';
-import type { StateRecordKey } from '../../../src/persistence/adapters/state-port-v02-store.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { StateRecordKey } from '../../../src/persistence/adapters/state-port-test-support.ts';
 
 export type StatePortSeedRecord = {
   readonly record: StateRecordKey;
@@ -18,11 +18,7 @@ export async function seedStatePortV02(store: DurableStore, taskId: string, reco
 }
 
 /** Keeps seeding inside one real task lock; an escaped fixture refuses after release. */
-export async function withStatePortSeedV02<T>(
-  store: DurableStore,
-  taskId: string,
-  operation: (fixture: { seed(records: readonly StatePortSeedRecord[]): Promise<void> }) => Promise<T>,
-): Promise<T> {
+export async function withStatePortSeedV02<T>(store: DurableStore, taskId: string, operation: (fixture: { seed(records: readonly StatePortSeedRecord[]): Promise<void> }) => Promise<T>): Promise<T> {
   const storage = new FileStateRecordStorage(store);
   return storage.locked(taskId, async () => {
     let active = true;
@@ -44,11 +40,7 @@ export async function withStatePortSeedV02<T>(
 }
 
 /** Intercepts only this port's task writes and restores its exact property on success or failure. */
-export async function withStatePortWriteFaultV02<T>(
-  port: DurableStatePortV02,
-  beforeWrite: (taskId: string, task: TaskState) => void | Promise<void>,
-  operation: () => Promise<T>,
-): Promise<T> {
+export async function withStatePortWriteFaultV02<T>(port: DurableStatePortV02, beforeWrite: (taskId: string, task: TaskState) => void | Promise<void>, operation: () => Promise<T>): Promise<T> {
   // The concrete port owns an authentic store; keep this test-only coupling here.
   const storage = (port as unknown as { statePort: StatePortStore }).statePort;
   if (!StatePortStore.isAuthentic(storage)) throw new Error('Expected authentic state port store');
@@ -68,7 +60,7 @@ export async function withStatePortWriteFaultV02<T>(
 
 export async function readStatePortSeedV02<T>(store: DurableStore, taskId: string, record: StateRecordKey): Promise<T | null> {
   const stored = await new FileStateRecordStorage(store).read(taskId, record);
-  return stored === null ? null : stored.value as T;
+  return stored === null ? null : (stored.value as T);
 }
 
 /** Byte snapshots let refusal checks catch partial writes, including new records. */

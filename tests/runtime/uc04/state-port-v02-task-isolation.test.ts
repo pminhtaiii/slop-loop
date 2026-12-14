@@ -18,8 +18,8 @@ import test from 'node:test';
 import { type RepositoryAdmissionContextV02, type RunCommandAction, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02, NEUTRAL_ATTEMPT_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   createTestAction,
   createTestAdmissionTaskStateV02,

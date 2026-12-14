@@ -12,7 +12,7 @@ import { createQuiescentApprovalActivity, createRealTierInFlightTracker } from '
 import { executionProfileOf } from '../../../../src/runtime/real-tier-execution-profile.ts';
 import { buildBoundCapabilities } from '../../../../src/runtime/real-tier-task-producers.ts';
 import { recoverRealTierWorkspaceOwner } from '../../../../src/runtime/real-tier-workspace-owner.ts';
-import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-v02-read-fence.ts';
+import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { approvePlan, createDomain, type RealDomain } from './real-domain.ts';
 import type { UC03RepositoryAdmission } from '../../../../src/uc03/graph-types.ts';
 

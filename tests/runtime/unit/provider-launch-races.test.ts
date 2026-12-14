@@ -10,8 +10,8 @@ import { createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foun
 import { computeContextDigest, type HostModelTransport } from '../../../src/foundation/model.ts';
 import { buildProviderOutcomeReceipt, HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { DurableStatePortV02, NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { CorruptRecordError, StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import { createFixtureSourceEvidence } from '../support/uc03/port-fixtures.ts';

@@ -9,8 +9,8 @@ import type { ApprovalBinding, PolicyAuthorityRefV02, TaskState } from '../../..
 import type { TrustedOperatorIdentity } from '../../../src/contracts/approvals/contracts.ts';
 import { atomicWrite, DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { DECISION_BINDINGS_FILE, bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DECISION_BINDINGS_FILE, bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
 import { decisionDir, taskDir } from '../../../src/persistence/adapters/approval-types.ts';

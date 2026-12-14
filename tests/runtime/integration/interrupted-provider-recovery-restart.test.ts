@@ -11,11 +11,11 @@ import type { AttemptOutcomeReceiptV02 } from '../../../src/contracts/foundation
 import { buildProviderOutcomeReceipt } from '../../../src/foundation/model-v02-dispatch.ts';
 import { recoverDurableInterruptedPatchAttempt } from '../../../src/foundation/durable-recovery-handoffs.ts';
 import type { InterruptedProviderRecoveryResultV02 } from '../../../src/foundation/durable-interrupted-provider-recovery.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { recoverDurableInterruptedProviderAttempt } from '../../../src/foundation/durable-interrupted-provider-recovery.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import type { InterruptedAttemptQueryV02 } from '../../../src/persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import { authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { InterruptedAttemptQueryV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { createTestExecutorIdentityV02 } from '../support/uc03/state-fixtures.ts';
 import { fixture, openOwner, queryFor, USAGE, type Fixture } from '../support/uc03/provider-reservation-restart-child.ts';

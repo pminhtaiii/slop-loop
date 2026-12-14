@@ -9,9 +9,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { BudgetLedger, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { InterruptedAttemptObservationV02 } from '../../../src/persistence/adapters/state-port-v02-interrupted-attempt.ts';
+import { authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { InterruptedAttemptObservationV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { fixture, openOwner, queryFor, type Cut, type Fixture, type Role } from '../support/uc03/provider-reservation-restart-child.ts';
 

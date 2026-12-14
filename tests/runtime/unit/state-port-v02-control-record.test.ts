@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DurableStore } from '../../../src/persistence/store.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-test-support.ts';
 
 const taskId = 'task-control';
 

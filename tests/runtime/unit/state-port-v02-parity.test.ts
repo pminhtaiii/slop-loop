@@ -18,8 +18,8 @@ import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/u
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { AttemptOutcomeReceiptV02, AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import type { FenceProofV02, StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { FenceProofV02, StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import type { MemoryFenceProofV02, MemoryJournalSnapshotV02 } from '../support/uc03/memory-state.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -449,7 +449,7 @@ test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcom
   const { computeCanonicalSha256 } = await import('../../../src/contracts/foundation/uc03.ts');
   const { createBaselineEvidenceStore } = await import('../../../src/persistence/adapters/baseline-evidence-store.ts');
   const { DurableReviewEvidenceStore } = await import('../../../src/persistence/adapters/review-evidence-store.ts');
-  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts');
+  const { reviewSafeReference } = await import('../../../src/persistence/adapters/state-port-test-support.ts');
   const {
     createTestBaselineEvidenceCandidateV02,
     createTestObservedReconciliationReceiptV02,
