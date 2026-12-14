@@ -73,7 +73,7 @@ export class MemoryStateRecordStorage implements MemoryStateRecordIO {
       const name = child.split(sep)[0];
       if (name && child !== '..' && !child.startsWith(`..${sep}`)) names.add(name);
     }
-    return [...names].sort();
+    return [...names];
   }
 
   async taskIds(): Promise<readonly string[]> {

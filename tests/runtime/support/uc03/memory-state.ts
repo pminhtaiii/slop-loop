@@ -1014,6 +1014,27 @@ export class MemoryStatePortV02 implements StatePortV02 {
   getUnderlying(): MemoryStatePort {
     return this.underlying;
   }
+  async reserveReplanAndTransition(
+    prior: TaskState,
+    next: TaskState,
+    proposalId: string,
+    configurationId: string,
+  ): Promise<{ investigated: TaskState; reservationId: string; trustedReplan: NonNullable<StateTransitionOptions['trusted']> }> {
+    return this.records.store.locked(prior.taskId, async () => {
+      const current = await this.records.store.readTask(prior.taskId);
+      if (!current || computeCanonicalSha256(current) !== computeCanonicalSha256(prior)) throw new StateConflictError('Stale replan state');
+      const staged = new MemoryStatePort({ initialTaskState: current });
+      const reservationId = await staged.reserve('task', 'replan', 1, proposalId);
+      const trustedReplan = {
+        replanReservation: { proposalId, taskId: prior.taskId, configurationId, priorCount: prior.replanCount, nextCount: next.replanCount, reservationId },
+      };
+      const result = validateStateTransition(current, { ...next, budgetLedgers: staged.getLedgers() }, { trusted: trustedReplan });
+      if (!result.ok) throw new StateConflictError('Invalid material replan transition');
+      const investigated = result.value;
+      await this.records.store.writeTask(prior.taskId, investigated);
+      return { investigated, reservationId, trustedReplan };
+    });
+  }
   /** Test-only seed owner; never exported by a production state port. */
   getRecordStorage(): MemoryStateRecords {
     return this.records;
