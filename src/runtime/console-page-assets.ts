@@ -1,6 +1,6 @@
 /** Static document assets for the local operator page, interpolated by console-page.ts. */
 
-import { privateTraceUrl } from './langsmith-links.ts';
+import { selectionScript } from './console-page-selection.ts';
 
 /** Client script; same-origin only, no HTML sinks. */
 export const SCRIPT = `
@@ -9,7 +9,6 @@ export const SCRIPT = `
   var token = '';
   var keys = { experiment: null, decision: null, answer: null, group: null, direction: null, continuation: null, comparison: null };
   var pollTimer = null;
-  var currentId = null;
   var profile = document.body.getAttribute('data-profile');
 
   function byId(id) { return document.getElementById(id); }
@@ -162,16 +161,7 @@ export const SCRIPT = `
     return out.concat(formatMilestones(view), formatReport(view)).join('\\n');
   }
 
-  var currentVersion = -1;
-  var attempt = 0;
-  var sequence = 0;
-  var rendered = 0;
-  function renderTrace(url) {
-    var link = byId('private-trace');
-    link.hidden = typeof url !== 'string' || !${privateTraceUrl}.test(url);
-    if (!link.hidden) link.href = url;
-    else if (link.href) link.removeAttribute('href');
-  }
+  ${selectionScript}
 
   function renderExperiment(view) {
     if (view.id === currentId && view.version < currentVersion) return;
@@ -289,17 +279,6 @@ export const SCRIPT = `
     }, function () { show('catalog', 'catalog unavailable'); });
   });
 
-  function onExp() {
-    var epoch = attempt, request = ++sequence;
-    return function (out) {
-      var view = out && out.status === 200 && out.data && out.data.result && out.data.result.experiment;
-      if (!view || epoch !== attempt) return;
-      if (request <= rendered && (view.id !== currentId || view.version <= currentVersion)) return;
-      rendered = Math.max(rendered, request);
-      renderExperiment(view);
-    };
-  }
-
   onClick('submit-experiment', function () {
     attempt += 1;
     renderTrace();
@@ -360,7 +339,7 @@ export const SCRIPT = `
   onClick('submit-direction', function () {
     send(byId('submit-direction'), 'direction', experimentPath('/directions'), function (key) {
       return { idempotencyKey: key, kind: byId('direction-kind').value, expectedTaskVersion: num('direction-task-version'), expectedControlVersion: num('direction-control-version'), decisionRef: val('direction-decision-ref') || undefined, feedback: val('direction-feedback') || undefined };
-    }).then(onExp());
+    }).then(onExp(val('experiment-id')));
   });
 
   onClick('submit-continue', function () {

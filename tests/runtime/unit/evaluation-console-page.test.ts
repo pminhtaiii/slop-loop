@@ -402,6 +402,27 @@ for (const race of ['cross-load', 'equal-version', 'old-poll', 'two-polls', 'dir
   });
 }
 
+for (const startFirst of [true, false])
+  test(`direction during start cannot restore the old selection (start first: ${startFirst})`, async () => {
+    const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const previous = viewOf({ traceUrl: `https://smith.langchain.com/o/${uuid}/projects/p/${uuid}/r/${uuid}` });
+    const start = Promise.withResolvers<unknown>();
+    const direction = Promise.withResolvers<unknown>();
+    const responses = [{ ok: true, result: previous }, start.promise, direction.promise];
+    const browser = bootPage(() => responses.shift());
+    await browser.loadExperiment();
+    browser.el('submit-experiment').handlers.click?.(EVENT);
+    browser.el('submit-direction').handlers.click?.(EVENT);
+    const finishStart = () => start.resolve({ ok: true, result: { experiment: viewOf({ id: 'exp-2' }) } });
+    const finishDirection = () => direction.resolve({ ok: true, result: { experiment: previous } });
+    for (const finish of startFirst ? [finishStart, finishDirection] : [finishDirection, finishStart]) {
+      finish();
+      await browser.settle();
+      assert.equal(browser.el('private-trace').href, undefined);
+    }
+    assert.equal(browser.el('experiment-id').value, 'exp-2');
+  });
+
 test('page executes: a delayed refresh cannot restore the prior trace during continuation', async () => {
   const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const traceUrl = `https://smith.langchain.com/o/${uuid}/projects/p/${uuid}/r/${uuid}`;

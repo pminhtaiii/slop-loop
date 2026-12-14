@@ -3,7 +3,7 @@ import test from 'node:test';
 import { parseMetadata, parseRun } from './support/langsmith-runs.ts';
 import { setImmediate } from 'node:timers/promises';
 import { SanitizedTelemetry } from '../../src/foundation/telemetry.ts';
-import { createLangSmithTracer } from '../../src/runtime/langsmith-tracing.ts';
+import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
 
 const settings = {
   EVALUATION_LANGSMITH_TRACING: 'true',
@@ -11,6 +11,54 @@ const settings = {
   EVALUATION_LANGSMITH_PROJECT: 'Repair_01-test',
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
+
+test('standalone tracing isolates nested usage and restores the enclosing step after success and failure', async () => {
+  const capture = (project: string, bodies: Promise<string>[]) =>
+    createLangSmithTracer({ ...settings, EVALUATION_LANGSMITH_PROJECT: project }, async request => {
+      bodies.push(request.text());
+      return new Response();
+    });
+  const outerBodies: Promise<string>[] = [];
+  const innerBodies: Promise<string>[] = [];
+  const outer = capture('outer', outerBodies);
+  const inner = capture('inner', innerBodies);
+  const done = () => 'COMPLETED';
+  const call = (inputTokens: number) => traceAgentCall('coder', async () => ({ outcome: 'observed', observedUsage: { inputTokens } }));
+  await outer(
+    () =>
+      traceAgentStep(
+        'Investigate',
+        async () => {
+          await inner(() => call(12));
+          await call(1);
+          await assert.rejects(
+            inner(async () => {
+              await call(13);
+              throw new Error('failed');
+            }),
+            /failed/,
+          );
+          await call(2);
+        },
+        done,
+      ),
+    done,
+  );
+  await setImmediate();
+  assert.deepEqual(
+    (await Promise.all(innerBodies)).map(body => parseMetadata(body).name),
+    ['evaluation', 'evaluation'],
+  );
+  const runs = (await Promise.all(outerBodies)).map(parseRun);
+  assert.deepEqual(
+    runs.map(run => run.name),
+    ['coder', 'coder', 'Investigate', 'evaluation'],
+  );
+  assert.deepEqual(
+    runs.slice(0, 2).map(run => run.outputs),
+    [1, 2].map(inputTokens => ({ outcome: 'success', inputTokens })),
+  );
+});
 
 test('only explicit valid host settings enable export alongside local telemetry', async () => {
   const ambient = {

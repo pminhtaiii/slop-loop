@@ -17,6 +17,8 @@ interface Attempt {
   active: boolean;
 }
 const attempts = new AsyncLocalStorage<Attempt>();
+let activeEvaluations = 0;
+let idle: PromiseWithResolvers<undefined> | undefined;
 const steps = new AsyncLocalStorage<{ attempt: Attempt; span: Span; active: boolean }>();
 
 function outcomeOf(value: string): Outcome {
@@ -105,11 +107,13 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
   }
   const outstanding = new Set<AbortController>();
   const runs = 'https://api.smith.langchain.com/runs';
-  const request = async (ready: Promise<void>, metadata?: object, linkId?: string) => {
+  const request = async (metadata?: object, linkId?: string) => {
     if (outstanding.size >= 64) return false;
     const controller = new AbortController();
     outstanding.add(controller);
-    await ready;
+    do {
+      await idle?.promise;
+    } while (idle);
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
       controller.abort();
@@ -136,7 +140,6 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
   };
   return async (operation, classify, link) => {
     const root = createSpan();
-    const ready = Promise.withResolvers<undefined>();
     const send: ExportSpan = async (span, outcome, name, root, parent, result) => {
       const metadata = {
         id: span.id,
@@ -150,21 +153,25 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
         inputs: {},
         outputs: summary(name, outcome, result),
       };
-      return request(ready.promise, metadata).then(accepted => accepted === true);
+      return request(metadata).then(accepted => accepted === true);
     };
     const attempt = { root, send, previous: root.start, active: true };
     let outcome: Outcome = 'failure';
+    if (classify && ++activeEvaluations === 1) idle = Promise.withResolvers<undefined>();
     try {
-      const result = classify ? await attempts.run(attempt, operation) : await operation();
+      const result = classify ? await attempts.run(attempt, operation) : await attempts.exit(operation);
       outcome = classify ? outcomeOf(classify(result)) : 'success';
       return result;
     } finally {
       attempt.active = false;
-      ready.resolve(undefined);
+      if (classify && --activeEvaluations === 0) {
+        idle?.resolve(undefined);
+        idle = undefined;
+      }
       void send(root, outcome, 'evaluation', classify ? root : undefined)
         .then(async accepted => {
           if (!accepted || !link) return;
-          const url = await request(ready.promise, undefined, root.id);
+          const url = await request(undefined, root.id);
           if (typeof url === 'string') link.url = url;
         })
         .catch(() => undefined);

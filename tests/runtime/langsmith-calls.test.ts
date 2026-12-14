@@ -61,6 +61,8 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
       clock += 100;
       return new Response();
     });
+    const other = Promise.withResolvers<undefined>();
+    const concurrent = trace(() => other.promise, () => 'COMPLETED');
     const repository = new FakeRepositoryPort();
     repository.listDir = async () => {
       inspections++;
@@ -72,6 +74,9 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
       now: () => clock,
       budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
       async propose() {
+        other.resolve(undefined);
+        await concurrent;
+        await setImmediate();
         const content = JSON.stringify({ kind: 'inspect', operation: 'list_dir', proposalId: 'inspect', args: { path: 'src' } });
         return { outcome: 'observed', result: { proposal: { proposalId: 'inspect', content }, observedUsage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } } };
       },
@@ -83,7 +88,7 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
     );
     await setImmediate();
     assert.equal(inspections, 1);
-    assert.equal(clock, enabled ? 400 : 0);
+    assert.equal(clock, enabled ? 500 : 0);
     return result;
   }
   assert.deepEqual(await inspect(false), await inspect(true));
