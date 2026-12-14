@@ -26,6 +26,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { parseCoderProposal } from './agent-proposal.ts';
 import type {
   CoderAgent,
@@ -53,17 +54,17 @@ type Dispatch = { readonly ok: true; readonly tool: CoderToolResult } | { readon
 
 async function dispatchInspect(task: BugTask, repository: RepositoryPort, proposal: Extract<CoderProposal, { kind: 'inspect' }>): Promise<Dispatch> {
   if (proposal.operation === 'list_dir') {
-    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await repository.listDir(proposal.args.path) } };
+    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await traceAgentCall('list-dir', () => repository.listDir(proposal.args.path)) } };
   }
   if (proposal.operation === 'read_file') {
-    return { ok: true, tool: { kind: 'read-file', evidence: await repository.readFile(proposal.args.path) } };
+    return { ok: true, tool: { kind: 'read-file', evidence: await traceAgentCall('read-file', () => repository.readFile(proposal.args.path)) } };
   }
   if (proposal.operation === 'search_code') {
-    return { ok: true, tool: { kind: 'search-code', evidence: await repository.searchCode(proposal.args.query) } };
+    return { ok: true, tool: { kind: 'search-code', evidence: await traceAgentCall('search-code', () => repository.searchCode(proposal.args.query)) } };
   }
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
   if (check === undefined) return { ok: false, reason: 'CHECK_NOT_CONFIGURED' };
-  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await repository.runTests(check) } };
+  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await traceAgentCall('run-check', () => repository.runTests(check)) } };
 }
 
 /** Host-side binding to the exact observed state; returns a safe refusal code or null. */
@@ -133,7 +134,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
-        result = await options.propose(state, evidence, request);
+        result = await traceAgentCall('coder', () => options.propose(state, evidence, request));
       } catch {
         counters.modelOutputFailures += 1;
         counters.activeMs += elapsed(started);
@@ -272,7 +273,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       counters.modelCalls += 1;
       try {
         // The model boundary alone claims, begins the attempt and records the outcome.
-        result = await options.model.propose(state, evidence, admission.request, admission.context);
+        result = await traceAgentCall('coder', () => options.model.propose(state, evidence, admission.request, admission.context));
       } catch {
         counters.modelOutputFailures += 1;
         counters.activeMs += elapsed(started);
@@ -329,17 +330,20 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   const guard = options.guardedRead;
   if (proposal.operation === 'list_dir') {
     const path = proposal.args.path;
-    const entries = guard ? await guard.mediateRead({ kind: 'list', targetPath: path, execute: () => repository.listDir(path) }) : await repository.listDir(path);
+    const execute = () => traceAgentCall('list-dir', () => repository.listDir(path));
+    const entries = guard ? await guard.mediateRead({ kind: 'list', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'list-dir', path, entries } };
   }
   if (proposal.operation === 'read_file') {
     const path = proposal.args.path;
-    const evidence = guard ? await guard.mediateRead({ kind: 'read', targetPath: path, execute: () => repository.readFile(path) }) : await repository.readFile(path);
+    const execute = () => traceAgentCall('read-file', () => repository.readFile(path));
+    const evidence = guard ? await guard.mediateRead({ kind: 'read', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'read-file', evidence } };
   }
   if (proposal.operation === 'search_code') {
     const query = proposal.args.query;
-    const evidence = guard ? await guard.mediateRead({ kind: 'search', query, execute: () => repository.searchCode(query) }) : await repository.searchCode(query);
+    const execute = () => traceAgentCall('search-code', () => repository.searchCode(query));
+    const evidence = guard ? await guard.mediateRead({ kind: 'search', query, execute }) : await execute();
     return { ok: true, tool: { kind: 'search-code', evidence } };
   }
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
@@ -347,7 +351,7 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   // No owner admission for this exact action means no dispatch at all: the repository is not touched.
   const context = await options.admissionContextForCheck?.({ check, action: checkAction(check, input.admission.request), currentState: input.state });
   if (context === undefined) return { ok: false, reason: 'CHECK_ADMISSION_REQUIRED' };
-  const raw = await repository.runTests(check, context);
+  const raw = await traceAgentCall('run-check', () => repository.runTests(check, context));
   // Repository adapters may return richer records; only the canonical check-result fields may leave.
   const validated = validateCheckResult({
     checkId: raw.checkId,

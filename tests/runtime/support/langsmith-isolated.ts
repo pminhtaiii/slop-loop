@@ -121,6 +121,7 @@ interface Run {
   parent_run_id?: string;
   dotted_order: string;
   name: string;
+  run_type: string;
   start_time: string;
   end_time: string;
   outputs: { outcome: string };
@@ -141,10 +142,10 @@ async function inspect(request: Request): Promise<Run> {
     trace_id: run.trace_id,
     dotted_order: run.dotted_order,
     ...(run.parent_run_id ? { parent_run_id: run.parent_run_id } : {}),
-    run_type: 'chain',
+    run_type: run.name === 'coder' ? 'llm' : run.name === 'read-file' ? 'tool' : 'chain',
     session_name: 'controlled',
     inputs: {},
-    outputs: { outcome: run.outputs.outcome },
+    outputs: run.name === 'coder' ? { outcome: 'success', inputTokens: 1, outputTokens: 1, billableTokens: 2 } : { outcome: run.outputs.outcome },
     start_time: run.start_time,
     end_time: run.end_time,
   });
@@ -169,17 +170,34 @@ try {
     const children = runs.filter(run => run.parent_run_id === root.id);
     let previous = root.dotted_order;
     for (const child of children) {
+      assert.equal(child.run_type, 'chain');
       assert.equal(child.trace_id, root.id);
       assert.ok(child.dotted_order.startsWith(`${root.dotted_order}.`) && child.dotted_order > previous);
       assert.ok(root.start_time <= child.start_time && child.end_time <= root.end_time);
       previous = child.dotted_order;
+      const calls = runs.filter(run => run.parent_run_id === child.id);
+      const expected = child.name === 'Investigate' && child.outputs.outcome === 'success' ? ['coder', 'read-file', 'coder'] : child.name === 'Patch' ? ['coder'] : [];
+      assert.deepEqual(
+        calls.map(call => call.name),
+        expected,
+      );
+      let last = child.dotted_order;
+      for (const call of calls) {
+        assert.equal(call.trace_id, root.id);
+        assert.equal(call.outputs.outcome, 'success');
+        assert.ok(call.dotted_order.startsWith(`${child.dotted_order}.`) && call.dotted_order > last);
+        assert.ok(child.start_time <= call.start_time && call.end_time <= child.end_time);
+        last = call.dotted_order;
+      }
     }
     assert.equal(children.at(-1)?.outputs.outcome, root.outputs.outcome);
     for (const child of children.slice(0, -1)) assert.equal(child.outputs.outcome, 'success');
     return `${root.outputs.outcome}:${children.map(child => child.name).join('/')}`;
   });
   for (const run of runs) {
-    assert.ok(roots.some(root => root.id === (run.parent_run_id ?? run.id)));
+    const parent = runs.find(candidate => candidate.id === run.parent_run_id);
+    if (run.run_type === 'chain') assert.ok(roots.some(root => root.id === (run.parent_run_id ?? run.id)));
+    else assert.ok(parent?.run_type === 'chain' && parent.parent_run_id === run.trace_id);
     const segment = run.dotted_order.split('.').at(-1);
     assert.equal(segment?.slice(0, 18), run.start_time.replace(/[-:.Z]/g, ''));
     assert.equal(segment?.slice(21), `Z${run.id}`);

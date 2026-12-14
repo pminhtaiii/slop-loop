@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
+import { prepareControlledUC03Host } from '../../src/runtime/uc03-host-bootstrap.ts';
+import { createCoderAgent } from '../../src/uc03/agent.ts';
+import { runControlledUC03GraphV02 } from '../../src/uc03/graph-v02.ts';
+import { controlledGeneratedPlanFixture } from './support/uc03/controlled-host-journey.ts';
+import { FakeRepositoryPort } from './support/uc03/fake-repository.ts';
+import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState } from './support/uc03/port-fixtures.ts';
+
+interface Run {
+  id: string;
+  trace_id: string;
+  parent_run_id?: string;
+  dotted_order: string;
+  name: string;
+  run_type: string;
+  start_time: string;
+  end_time: string;
+  outputs: unknown;
+}
+
+function collector() {
+  const bodies: Promise<string>[] = [];
+  const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: 'true', EVALUATION_LANGSMITH_API_KEY: 'canary', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async request => {
+    bodies.push(request.text());
+    return new Response();
+  });
+  return {
+    trace,
+    async runs() {
+      const serialized = await Promise.all(bodies);
+      assert.doesNotMatch(serialized.join(''), /canary|calculator|stack|proposal|costUsd|req-coder/);
+      return serialized.map(body => JSON.parse(body) as Run);
+    },
+  };
+}
+
+test('controlled generation nests each model turn and actual inspection under Investigate only', async () => {
+  const { trace, runs } = collector();
+  const fixture = await controlledGeneratedPlanFixture();
+  const host = prepareControlledUC03Host(fixture.host.inputs);
+  assert.equal(host.status, 'controlled-ready');
+  const result = await trace(
+    () => runControlledUC03GraphV02(fixture.task, host.ports, host.config),
+    value => value.outcome,
+  );
+  assert.equal(result.outcome, 'pending-approval');
+  assert.deepEqual(fixture.modelCalls, ['coder:propose-plan', 'coder:propose-plan']);
+  assert.equal(fixture.coderAdmissionEvidence[1]?.[0]?.path, 'src/calculator.py');
+  const all = await runs();
+  const step = all.find(run => run.name === 'Investigate');
+  assert.ok(step);
+  const children = all.filter(run => run.run_type !== 'chain');
+  assert.deepEqual(
+    children.map(run => [run.name, run.run_type]),
+    [
+      ['coder', 'llm'],
+      ['read-file', 'tool'],
+      ['coder', 'llm'],
+    ],
+  );
+  assert.equal(new Set(all.map(run => run.id)).size, all.length);
+  const model = { outcome: 'success', inputTokens: 1, outputTokens: 1, billableTokens: 2 };
+  assert.deepEqual(
+    children.map(child => child.outputs),
+    [model, { outcome: 'success' }, model],
+  );
+  let previous = step.dotted_order;
+  for (const child of children) {
+    assert.equal(child.parent_run_id, step.id);
+    assert.equal(child.trace_id, step.trace_id);
+    assert.ok(child.dotted_order.startsWith(`${step.dotted_order}.`) && child.dotted_order > previous);
+    assert.ok(step.start_time <= child.start_time && child.start_time <= child.end_time && child.end_time <= step.end_time);
+    previous = child.dotted_order;
+  }
+});
+
+test('a failed inspection and its retry produce separate spans; exhausted budget produces none', async () => {
+  const { trace, runs } = collector();
+  const repository = new FakeRepositoryPort();
+  const calls: string[] = [];
+  const entries = ['canary'];
+  repository.listDir = async () => {
+    calls.push('list-dir');
+    if (calls.length === 2) throw new Error('canary');
+    return entries;
+  };
+  const agent = createCoderAgent({
+    repository,
+    budget: { maxModelCalls: 2, maxActiveMs: 60000, maxRepairs: 1, maxReplans: 1 },
+    async propose() {
+      calls.push('coder');
+      const content = JSON.stringify({ kind: 'inspect', operation: 'list_dir', proposalId: 'canary', args: { path: 'src' } });
+      return { outcome: 'observed', result: { proposal: { proposalId: 'canary', content }, observedUsage: { inputTokens: 4, outputTokens: 2, costUsd: 0 } } };
+    },
+  });
+  const turn = () => agent.turn(createFixtureBugTask(), createFixtureTaskState({ node: 'Investigate' }), [], createFixtureProviderRequest());
+  await trace(
+    () =>
+      traceAgentStep(
+        'Investigate',
+        async () => {
+          const first = await turn();
+          assert.ok(first.outcome === 'invalid' && first.reason === 'TOOL_ERROR');
+          const retry = await turn();
+          assert.ok(retry.outcome === 'proposal' && retry.tool?.kind === 'list-dir');
+          assert.equal(retry.tool.entries, entries);
+          const refused = await turn();
+          assert.ok(refused.outcome === 'invalid' && refused.reason === 'MODEL_CALL_BUDGET_EXHAUSTED');
+        },
+        () => 'COMPLETED',
+      ),
+    () => 'COMPLETED',
+  );
+  const all = await runs();
+  const children = all.filter(run => run.run_type !== 'chain');
+  assert.deepEqual(calls, ['coder', 'list-dir', 'coder', 'list-dir']);
+  assert.deepEqual(
+    children.map(child => child.name),
+    calls,
+  );
+  assert.equal(new Set(children.map(child => child.id)).size, 4);
+  const model = { outcome: 'success', inputTokens: 4, outputTokens: 2 };
+  assert.deepEqual(
+    children.map(child => child.outputs),
+    [model, { outcome: 'failure' }, model, { outcome: 'success' }],
+  );
+});
+
+test('timed calls preserve errors and values while exporting only safe observed counts and outcomes', async () => {
+  const { trace, runs } = collector();
+  const error = new Error('canary');
+  const responses = [
+    { outcome: 'observed', observedUsage: { inputTokens: 0, outputTokens: 8, billableTokens: 10, costUsd: 3 }, result: 'canary' },
+    { outcome: 'observed', observedUsage: { inputTokens: -1, outputTokens: 1.2, billableTokens: Number.MAX_SAFE_INTEGER + 1 } },
+    { outcome: 'observed', observedUsage: { inputTokens: '4', outputTokens: 7, billableTokens: Infinity } },
+    { outcome: 'observed' },
+    { outcome: 'uncertain', reason: 'canary' },
+  ];
+  await trace(
+    async () => {
+      await traceAgentStep(
+        'Repair',
+        async () => {
+          for (const name of ['coder', 'read-file'] as const) {
+            await assert.rejects(
+              traceAgentCall(name, async () => {
+                await setTimeout(5);
+                throw error;
+              }),
+              thrown => thrown === error,
+            );
+          }
+          for (const response of responses) assert.equal(await traceAgentCall('coder', async () => response), response);
+          const failed = { outcome: 'fail', outputExcerpt: 'canary' };
+          assert.equal(await traceAgentCall('run-check', async () => failed), failed);
+        },
+        () => 'COMPLETED',
+      );
+      await traceAgentCall('coder', async () => responses[0]);
+    },
+    () => 'COMPLETED',
+  );
+  const all = await runs();
+  const calls = all.filter(run => run.run_type !== 'chain');
+  assert.ok(calls.slice(0, 2).every(run => run.start_time < run.end_time));
+  assert.equal(new Set(calls.map(run => run.id)).size, 8);
+  assert.deepEqual(
+    calls.map(run => run.outputs),
+    [
+      { outcome: 'failure' },
+      { outcome: 'failure' },
+      { outcome: 'success', inputTokens: 0, outputTokens: 8, billableTokens: 10 },
+      { outcome: 'success' },
+      { outcome: 'success', outputTokens: 7 },
+      { outcome: 'success' },
+      { outcome: 'failure' },
+      { outcome: 'failure' },
+    ],
+  );
+});

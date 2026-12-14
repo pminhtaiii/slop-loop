@@ -5,7 +5,10 @@ import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
 type Outcome = 'success' | 'failure' | 'paused';
 type Trace = <Result>(operation: () => Promise<Result>, outcomeOf?: (result: Result) => string) => Promise<Result>;
 type Span = Readonly<{ id: string; start: number; order: string }>;
-type ExportSpan = (span: Span, outcome: Outcome, name: 'evaluation' | TaskNode, root?: Span) => Promise<void>;
+const CALLS = ['coder', 'list-dir', 'read-file', 'search-code', 'run-check'] as const;
+type Call = (typeof CALLS)[number];
+type SpanName = 'evaluation' | TaskNode | Call;
+type ExportSpan = (span: Span, outcome: Outcome, name: SpanName, root?: Span, parent?: Span, result?: unknown) => Promise<void>;
 interface Attempt {
   readonly root: Span;
   readonly send: ExportSpan;
@@ -13,6 +16,7 @@ interface Attempt {
   active: boolean;
 }
 const attempts = new AsyncLocalStorage<Attempt>();
+const steps = new AsyncLocalStorage<{ attempt: Attempt; span: Span; active: boolean }>();
 
 function outcomeOf(value: string): Outcome {
   if (value === 'pending-approval' || value === 'needs-info') return 'paused';
@@ -22,23 +26,60 @@ function outcomeOf(value: string): Outcome {
 export async function traceAgentStep<Result>(name: TaskNode, operation: () => Promise<Result>, classify: (result: Result) => string): Promise<Result> {
   const attempt = attempts.getStore();
   if (!attempt?.active || !TASK_NODES.includes(name)) return operation();
-  const child = createSpan(attempt.previous);
+  const child = createSpan(attempt.previous, attempt.root);
   attempt.previous = child.start;
+  const step = { attempt, span: child, active: true };
   let outcome: Outcome = 'failure';
   try {
-    const result = await operation();
+    const result = await steps.run(step, operation);
     outcome = outcomeOf(classify(result));
     return result;
   } finally {
-    void attempt.send(child, outcome, name, attempt.root).catch(() => undefined);
+    step.active = false;
+    void attempt.send(child, outcome, name, attempt.root, attempt.root).catch(() => undefined);
   }
 }
 
-function createSpan(previous = 0): Span {
+export async function traceAgentCall<Result>(name: Call, operation: () => Promise<Result>): Promise<Result> {
+  const step = steps.getStore();
+  const attempt = attempts.getStore();
+  if (!attempt?.active || !step?.active || step.attempt !== attempt || !CALLS.includes(name)) return operation();
+  const child = createSpan(attempt.previous, step.span);
+  attempt.previous = child.start;
+  let outcome: Outcome = 'failure';
+  let result: Result | undefined;
+  try {
+    result = await operation();
+    outcome = 'success';
+    return result;
+  } finally {
+    void attempt.send(child, outcome, name, attempt.root, step.span, result).catch(() => undefined);
+  }
+}
+
+function field(record: unknown, key: string): unknown {
+  return record && typeof record === 'object' ? Object.getOwnPropertyDescriptor(record, key)?.value : undefined;
+}
+
+function summary(name: SpanName, outcome: Outcome, result: unknown) {
+  if (name === 'run-check') return { outcome: field(result, 'outcome') === 'pass' ? 'success' : 'failure' };
+  if (name !== 'coder') return { outcome };
+  const observed = field(result, 'outcome') === 'observed';
+  const usage = field(result, 'observedUsage') ?? (observed ? field(field(result, 'result'), 'observedUsage') : undefined);
+  const counts: Record<string, number> = {};
+  for (const key of ['inputTokens', 'outputTokens', 'billableTokens']) {
+    const count = field(usage, key);
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) counts[key] = count;
+  }
+  return { outcome: observed ? 'success' : 'failure', ...counts };
+}
+
+function createSpan(previous = 0, parent?: Span): Span {
   const id = randomUUID();
   const start = Math.max(Date.now() * 1000, previous + 1);
   const timestamp = new Date(Math.floor(start / 1000)).toISOString().replace(/[-:.Z]/g, '');
-  return { id, start, order: `${timestamp}${String(start % 1000).padStart(3, '0')}Z${id}` };
+  const segment = `${timestamp}${String(start % 1000).padStart(3, '0')}Z${id}`;
+  return { id, start, order: parent ? `${parent.order}.${segment}` : segment };
 }
 
 export function createLangSmithTracer(settings: Readonly<Record<string, string | undefined>>, transport: (request: Request) => Promise<Response> = fetch): Trace {
@@ -48,7 +89,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     return operation => attempts.exit(operation);
   }
   const outstanding = new Set<AbortController>();
-  const send: ExportSpan = async (span, outcome, name, root) => {
+  const send: ExportSpan = async (span, outcome, name, root, parent, result) => {
     if (outstanding.size >= 64) return;
     const controller = new AbortController();
     const request = new Request('https://api.smith.langchain.com/runs', {
@@ -59,14 +100,14 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
       body: JSON.stringify({
         id: span.id,
         name,
-        ...(root && { trace_id: root.id, dotted_order: root === span ? span.order : `${root.order}.${span.order}` }),
-        ...(root && root !== span && { parent_run_id: root.id }),
-        run_type: 'chain',
+        ...(root && { trace_id: root.id, dotted_order: span.order }),
+        ...(parent && { parent_run_id: parent.id }),
+        run_type: name === 'coder' ? 'llm' : parent && parent !== root ? 'tool' : 'chain',
         session_name: project,
         start_time: new Date(Math.floor(span.start / 1000)).toISOString(),
         end_time: new Date(Math.max(Math.floor(span.start / 1000), Date.now())).toISOString(),
         inputs: {},
-        outputs: { outcome },
+        outputs: summary(name, outcome, result),
       }),
     });
     const deadline = setTimeout(() => {
