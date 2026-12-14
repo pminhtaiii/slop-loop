@@ -56,7 +56,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     return ok(bound.value);
   };
 
-  const execute = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null): Promise<EvaluationGraphResult> => {
+  const runGraph = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null): Promise<EvaluationGraphResult> => {
     const ports = deps.graph.portsFor(Object.freeze({ experimentId: experiment.id, source: experiment.startedSource }));
     return deps.graph.run(
       Object.freeze({
@@ -68,6 +68,11 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
         answers: Object.freeze([...experiment.answers]),
       }),
     );
+  };
+
+  const execute = (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null) => {
+    const run = () => runGraph(experiment, direction);
+    return deps.trace ? deps.trace(run, result => result.outcome) : run();
   };
 
   const applyResult = (experiment: ExperimentRecord, result: EvaluationGraphResult): void => {

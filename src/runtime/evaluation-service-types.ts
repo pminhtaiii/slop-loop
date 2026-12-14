@@ -2,6 +2,7 @@ import type { BoundSource, CaseBinding, EvaluationProfile, IntakeQuestion } from
 import type { CatalogEntry } from './evaluation-profile.ts';
 import { sha256Text } from '../uc01/contracts.ts';
 import type { WorkflowEvaluationReport } from '../../eval/uc03/types.ts';
+import type { createLangSmithTracer } from './langsmith-tracing.ts';
 import type { MilestoneView, MilestoneViewOutcome } from './evaluation-milestone-view.ts';
 
 export type { MilestoneView, MilestoneViewOutcome };
@@ -60,6 +61,7 @@ export interface EvaluationGraph {
 }
 
 export interface EvaluationServiceDeps {
+  readonly trace?: ReturnType<typeof createLangSmithTracer>;
   readonly profile: EvaluationProfile | unknown;
   readonly catalog: readonly CatalogEntry[];
   readonly repositoryIds: readonly string[];
