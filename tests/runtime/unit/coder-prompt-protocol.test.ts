@@ -31,7 +31,7 @@ function assertCoderSystemProtocol(text: string): void {
   for (const kind of Object.keys(VARIANT_FIELDS)) {
     assert.equal(text.includes(`{"kind":"${kind}","proposalId":string,`), true, `schema for ${kind} must carry proposalId`);
   }
-  assert.equal(text.includes('reply with an inspect first'), true, 'missing inspect-first instruction in system text');
+  assert.equal(text.includes('Inspect if untrustedEvidence and task.evidenceRefs are empty'), true, 'missing conditional initial inspection in system text');
   assert.equal(text.includes('must exactly equal the path of an item in untrustedEvidence or an entry of task.evidenceRefs'), true, 'missing evidenceRefs-equals-path rule in system text');
   assert.equal(text.includes('Never list the root'), true, 'missing root-listing prohibition in system text');
   assert.equal(text.includes('canonical repository-relative paths'), true, 'missing relative-path rule in system text');
@@ -80,7 +80,7 @@ test('coder prompt protocol includes all kinds, variant fields, proposalId, and 
     ...Object.keys(VARIANT_FIELDS),
     ...Object.values(VARIANT_FIELDS).flat(),
     ...INSPECT_OPERATIONS,
-    'reply with an inspect first',
+    'Inspect if untrustedEvidence and task.evidenceRefs are empty',
     'must exactly equal the path of an item in untrustedEvidence or an entry of task.evidenceRefs',
     'canonical repository-relative paths',
     'Never list the root',

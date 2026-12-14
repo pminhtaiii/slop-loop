@@ -4,6 +4,7 @@ import type { ProviderRequest } from '../../../src/contracts/foundation/uc03.ts'
 import { buildTransportPayload, executeTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
 import { createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
 import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
+import { parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
 import { createFixtureProviderRequest, createFixtureSourceEvidence, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
 
 const ENDPOINT = 'https://api.deepseek.com/anthropic/v1/messages';
@@ -59,6 +60,26 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
+test('coder can proceed from observed evidence instead of being told to inspect an empty context again', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = payloadFor();
+  const result = await transport(fetchImpl).execute(payload);
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.ok(call);
+  const body = requestBody(call.init);
+  const message = (body['messages'] as { content: string }[])[0];
+  assert.ok(message);
+  const prompt = JSON.parse(message.content) as { untrustedEvidence: { path: string; content: string }[] };
+  assert.equal(prompt.untrustedEvidence[0]?.path, payload.evidence[0]?.path);
+  assert.equal(prompt.untrustedEvidence[0]?.content, payload.evidence[0]?.boundedExcerpt);
+  const instruction = String(body['system']);
+  assert.doesNotMatch(instruction, /untrustedEvidence starts empty/i);
+  assert.match(instruction, /inspect if untrustedEvidence and task\.evidenceRefs are empty/i);
+  assert.match(instruction, /otherwise use observations/i);
+});
+
 test('coder asks which conflicting expectation is authoritative before planning or editing', async () => {
   const { fetchImpl, calls } = fakeFetch(() => messageResponse());
   const payload = payloadFor();
@@ -86,6 +107,22 @@ test('coder asks which conflicting expectation is authoritative before planning 
     purpose: payload.request.purpose,
     contextDigest: payload.request.contextDigest,
   });
+});
+
+test('patch turns receive exact patch fields and a valid numeric unified hunk example', async () => {
+  for (const purpose of ['propose-patch', 'propose-repair']) {
+    const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+    const result = await transport(fetchImpl).execute(payloadFor({ purpose, maxInputTokens: 6000, maxBillableTokens: 8000 }));
+    assert.equal('proposal' in result, true);
+    const call = calls[0];
+    assert.ok(call);
+    const instruction = String(requestBody(call.init)['system']);
+    assert.match(instruction, /propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef/);
+    assert.match(instruction, /omit evidenceRefs from propose-patch/);
+    const example = /Unified diff example \(format only\):\n([\s\S]+?)\nEnd example\./u.exec(instruction)?.[1];
+    assert.ok(example, 'model receives an explicit format example');
+    assert.deepEqual(parseUnifiedDiff(example + '\n'), { 'src/example.py': { oldLines: [2], newLines: [2] } });
+  }
 });
 
 test('refuses every endpoint but a pinned absolute messages URL', () => {

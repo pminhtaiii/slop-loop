@@ -95,9 +95,10 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       var res = await routeApi("experiment", { id: state.activeId });
       var detail = res.experiment || res;
       if (detail.status === "waiting-approval") {
+        detail._approval = null;
         try {
           detail._approval = await routeApi("approval", { id: state.activeId });
-        } catch (_) {}
+        } catch (err) { state.error = formatFriendlyError(err); }
       }
       upsertRun(detail);
       if (isTerminal(detail.status)) {
@@ -118,7 +119,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       if (err && err.status === 404 && state.activeId) {
         state.runs = state.runs.filter(function (r) { return runIdOf(r) !== state.activeId; });
         state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
-        persistRuns();
+        saveRunIds();
       } else {
         state.error = formatFriendlyError(err);
       }
@@ -165,21 +166,25 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     }
   }
 
-  async function resumeAndContinue(run, decisionRef, kind) {
+  async function resumeAndContinue(run, decisionRef, kind, feedback) {
     var id = runIdOf(run);
     var fresh = await routeApi("experiment", { id: id });
     var freshExp = fresh.experiment || fresh;
     var ctrl = freshExp.control || {};
+    if (!Number.isSafeInteger(ctrl.taskVersion) || ctrl.taskVersion < 1 || !Number.isSafeInteger(ctrl.controlVersion) || ctrl.controlVersion < 0) {
+      throw new Error("Current task control is unavailable; reload before continuing.");
+    }
     var dirBody = {
       idempotencyKey: nextKey(),
       kind: kind || "resume",
-      expectedTaskVersion: typeof ctrl.taskVersion === "number" ? ctrl.taskVersion : 1,
-      expectedControlVersion: typeof ctrl.controlVersion === "number" ? ctrl.controlVersion : 0
+      expectedTaskVersion: ctrl.taskVersion,
+      expectedControlVersion: ctrl.controlVersion
     };
     if (decisionRef) dirBody.decisionRef = decisionRef;
+    if (feedback) dirBody.feedback = feedback;
     var dirRes = await routeApi("directions", { id: id }, dirBody);
     if (dirRes && dirRes.experiment) upsertRun(dirRes.experiment);
-    if ((kind || "resume") === "resume" && dirRes && dirRes.receipt && dirRes.receipt.receiptRef) {
+    if ((kind || "resume") !== "end" && dirRes && dirRes.receipt && dirRes.receipt.receiptRef) {
       var contRes = await routeApi("continue", { id: id }, {
         idempotencyKey: nextKey(),
         expectedVersion: (dirRes.experiment && dirRes.experiment.version) || (freshExp.version + 1),
@@ -195,15 +200,25 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     try {
       var id = runIdOf(run);
       var app = run._approval || {};
+      var presentation = app.presentation || app;
+      var digest = presentation.presentationDigest;
+      var version = presentation.requestVersion || app.presentationVersion || app.version;
+      if (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(digest) || !Number.isSafeInteger(version) || version < 1) {
+        throw new Error("Reload the current approval before deciding.");
+      }
       var decision = choice === "approved" || choice === "approve" ? "approve" : "reject";
       setStatus("Submitting...", "warn");
       var decided = await routeApi("decision", { id: id }, {
         idempotencyKey: nextKey(),
-        presentationDigest: app.presentationDigest || "",
-        expectedVersion: app.presentationVersion || app.version || 1,
+        presentationDigest: digest,
+        expectedVersion: version,
         decision: decision
       });
-      await resumeAndContinue(run, decided && decided.eventRef, decision === "approve" ? "resume" : "end");
+      if (decision === "approve" && decided.outcome === "ok" && decided.eventRef) {
+        await resumeAndContinue(run, decided.eventRef, "resume");
+      } else {
+        await refreshActive();
+      }
     } catch (err) {
       state.error = formatFriendlyError(err);
       setStatus("Error", "err");

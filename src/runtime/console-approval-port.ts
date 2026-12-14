@@ -73,11 +73,31 @@ export function createConsoleApprovalPort(service: ApprovalService, resolveTask:
       const taskId = await taskOf(experimentId);
       if (taskId === undefined) return fail('not-found', 'UNKNOWN_EXPERIMENT');
       try {
-        const { decisionId } = await service.list(taskId);
-        if (decisionId === null) return fail('not-found', 'NO_PENDING_APPROVAL');
+        const { control, decisionId } = await service.list(taskId);
+        if (decisionId === null) return ok({ taskId, control, binding: null, presentation: null });
         const view = await service.show(taskId, decisionId);
+        const summary = view.presentation;
+        const pageCount = summary.page.pageCount;
+        if (!Number.isSafeInteger(pageCount) || pageCount < 1 || summary.page.truncated) return fail('blocked', 'APPROVAL_INSPECTION_UNAVAILABLE');
+        // The owner has already enforced its profile's page and byte limits.
+        const pages: string[] = [];
+        for (let page = 1; page <= pageCount; page++) {
+          const inspected = await service.inspect(taskId, decisionId, page);
+          if (inspected.presentationDigest !== summary.presentationDigest || inspected.page !== page || inspected.pageCount !== pageCount || typeof inspected.content !== 'string') {
+            return fail('conflict', 'APPROVAL_INSPECTION_CHANGED');
+          }
+          pages.push(inspected.content);
+        }
+        const current = await service.show(taskId, decisionId);
+        if (
+          current.control.version !== view.control.version ||
+          current.presentation.presentationDigest !== summary.presentationDigest ||
+          current.presentation.requestVersion !== summary.requestVersion
+        ) {
+          return fail('conflict', 'APPROVAL_INSPECTION_CHANGED');
+        }
         presented.set(experimentId, decisionId);
-        return ok({ taskId, ...view });
+        return ok({ taskId, ...current, inspection: { presentationDigest: summary.presentationDigest, pages } });
       } catch (error) {
         return refusal(error);
       }
