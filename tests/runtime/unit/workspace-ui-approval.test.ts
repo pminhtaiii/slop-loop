@@ -91,6 +91,7 @@ type Reply = (request: Request) => { readonly status?: number; readonly result: 
 async function browser(
   reply: Reply,
   restore = true,
+  now: () => number = Date.now,
 ): Promise<{ readonly ids: Map<string, Element>; readonly requests: Request[]; readonly stored: ReadonlyMap<string, string>; readonly button: (label: string) => Element }> {
   const html = renderWorkspaceUiHtml();
   const ids = new Map([...html.matchAll(/id="([^"]+)"/gu)].map(match => [required(match[1]), new Element()]));
@@ -130,6 +131,11 @@ async function browser(
     sessionStorage: storage,
     setTimeout: (): number => 1,
     clearTimeout: (): undefined => undefined,
+    Date: class extends Date {
+      static override now(): number {
+        return now();
+      }
+    },
     console,
     fetch: async (path: string, init: { readonly method: string; readonly body?: string }): Promise<Response> => {
       const request = { path, method: init.method, body: init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined };
@@ -208,6 +214,35 @@ test('Missing expected behavior opens the required options and focuses the field
     ui.requests.some(request => request.method === 'POST'),
     false,
   );
+});
+
+test('Studio run latency includes time spent creating the experiment', async () => {
+  let nowMs = 1000;
+  const ui = await browser(
+    request => {
+      if (request.method === 'POST' && request.path === '/api/experiments') {
+        nowMs += 80_000;
+        return { result: { experiment: { experimentId: 'exp-slow-create', status: 'running', milestones: [] } } };
+      }
+      nowMs += 250;
+      return { result: { experimentId: 'exp-slow-create', status: 'completed', milestones: [] } };
+    },
+    false,
+    () => nowMs,
+  );
+  for (const [id, value] of Object.entries({
+    'main-prompt': 'Handle division by zero',
+    'bug-observed': 'ZeroDivisionError',
+    'bug-expected': 'Raise CalculationError',
+    'bug-acceptance': 'divide(10, 0) raises CalculationError',
+    'bug-cmd': 'pytest',
+  }))
+    required(ui.ids.get(id)).value = value;
+
+  required(ui.ids.get('btn-send')).click();
+  await settle();
+
+  assert.equal(required(ui.ids.get('m-latency')).textContent, '80.25s');
 });
 
 const DIGEST = 'sha256:' + 'a'.repeat(64);

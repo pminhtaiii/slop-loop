@@ -138,13 +138,14 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       state.previewMsg = null;
       state.inspectorOpen = true;
       setStatus("Running...", "warn");
+      var startedAtMs = Date.now();
       var created = await routeApi("experiments", {}, {
         profileId: state.profileId,
         idempotencyKey: nextKey(),
         source: source
       });
       var exp = created.experiment || created;
-      exp._startedAtMs = Date.now();
+      exp._startedAtMs = startedAtMs;
       if (label) exp._sourceLabel = label;
       upsertRun(exp);
       state.activeId = runIdOf(exp);
