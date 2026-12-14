@@ -56,6 +56,8 @@ test('controlled generation nests each model turn and actual inspection under In
   assert.deepEqual(
     children.map(run => [run.name, run.run_type]),
     [
+      ['run-command', 'tool'],
+      ['run-command', 'tool'],
       ['coder', 'llm'],
       ['read-file', 'tool'],
       ['coder', 'llm'],
@@ -65,7 +67,7 @@ test('controlled generation nests each model turn and actual inspection under In
   const model = { outcome: 'success', inputTokens: 1, outputTokens: 1, billableTokens: 2 };
   assert.deepEqual(
     children.map(child => child.outputs),
-    [model, { outcome: 'success' }, model],
+    [{ outcome: 'failure' }, { outcome: 'success' }, model, { outcome: 'success' }, model],
   );
   let previous = step.dotted_order;
   for (const child of children) {
