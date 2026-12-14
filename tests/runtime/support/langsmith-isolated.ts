@@ -160,10 +160,13 @@ try {
   await Promise.all([first.resume(), second.start()]);
   await Promise.all(pending);
   await setImmediate();
-  const runs = await Promise.all(requests.map(inspect));
+  const runs = await Promise.all(requests.filter(request => request.method !== 'GET').map(inspect));
   assert.equal(new Set(runs.map(run => run.id)).size, runs.length);
   const roots = runs.filter(run => run.name === 'evaluation');
   assert.equal(roots.length, enabled ? 4 : 0);
+  const lookups = requests.filter(request => request.method === 'GET');
+  assert.deepEqual(lookups.map(request => request.url).sort(), roots.map(root => `https://api.smith.langchain.com/runs/${root.id}`).sort());
+  for (const request of lookups) assert.deepEqual(Object.fromEntries(request.headers), { 'x-api-key': 'controlled-fake' });
   const paths = roots.map(root => {
     assert.equal(root.parent_run_id, undefined);
     assert.equal(root.id, root.trace_id);

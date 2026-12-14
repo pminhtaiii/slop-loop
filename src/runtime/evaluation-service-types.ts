@@ -102,6 +102,7 @@ export interface AnswerRecord {
 }
 
 export interface ExperimentView {
+  readonly traceUrl?: string;
   readonly id: string;
   readonly version: number;
   readonly status: ServiceStatus;
@@ -144,6 +145,7 @@ export const TERMINAL = new Set<ServiceStatus>(['completed', 'incomplete', 'impl
 const QUESTION_KEYS = ['questionId', 'text'] as const;
 
 export interface ExperimentRecord {
+  traceLink?: { url?: string };
   readonly id: string;
   readonly scope: 'catalog' | 'exploratory';
   readonly bindings: readonly CaseBinding[];
@@ -244,6 +246,7 @@ export function viewOf(record_: ExperimentRecord): ExperimentView {
     usage: record_.usage,
     workflowClarification: record_.workflowClarification,
     workflowReport: record_.workflowReport,
+    ...(record_.traceLink?.url && { traceUrl: record_.traceLink.url }),
     milestones: record_.milestones,
     answers: Object.freeze([...record_.answers]),
     directions: Object.freeze(record_.directions.map(receipt => receipt.receiptRef)),

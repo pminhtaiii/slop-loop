@@ -72,7 +72,9 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
 
   const execute = (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null) => {
     const run = () => runGraph(experiment, direction);
-    return deps.trace ? deps.trace(run, result => result.outcome) : run();
+    if (!deps.trace) return run();
+    experiment.traceLink = {};
+    return deps.trace(run, result => result.outcome, experiment.traceLink);
   };
 
   const applyResult = (experiment: ExperimentRecord, result: EvaluationGraphResult): void => {

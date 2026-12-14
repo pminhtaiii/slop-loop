@@ -1,22 +1,6 @@
 /** Static document assets for the local operator page, interpolated by console-page.ts. */
 
-export const STYLE = `
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-body { margin: 0 auto; max-width: 72rem; padding: 1rem; line-height: 1.4; }
-section { border: 1px solid #8884; border-radius: .5rem; padding: .75rem 1rem; margin: 1rem 0; }
-label { display: block; margin: .4rem 0 .15rem; font-weight: 600; }
-input, select, textarea, button { font: inherit; max-width: 100%; }
-input:not([type=radio]):not([type=checkbox]), textarea, select { width: 100%; box-sizing: border-box; }
-textarea { min-height: 3rem; }
-button { margin: .5rem .5rem .5rem 0; padding: .35rem .9rem; }
-fieldset { border: 0; margin: 0; padding: 0; }
-legend { font-weight: 700; }
-pre { white-space: pre-wrap; word-break: break-word; background: #8881; padding: .5rem; border-radius: .35rem; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
-dt { font-weight: 700; }
-dd { margin: 0; word-break: break-word; }
-.hint { font-weight: 400; font-size: .85em; opacity: .8; }
-`;
+import { privateTraceUrl } from './langsmith-links.ts';
 
 /** Client script; same-origin only, no HTML sinks. */
 export const SCRIPT = `
@@ -178,7 +162,18 @@ export const SCRIPT = `
     return out.concat(formatMilestones(view), formatReport(view)).join('\\n');
   }
 
+  var currentVersion = -1;
+  function renderTrace(url) {
+    var link = byId('private-trace');
+    link.hidden = typeof url !== 'string' || !${privateTraceUrl}.test(url);
+    if (!link.hidden) link.href = url;
+    else if (link.href) link.removeAttribute('href');
+  }
+
   function renderExperiment(view) {
+    if (view.id === currentId && view.version < currentVersion) return;
+    currentVersion = view.version;
+    renderTrace(view.traceUrl);
     currentId = view.id;
     byId('experiment-id').value = view.id;
     var ctrl = ctrlOf(view);
@@ -269,9 +264,10 @@ export const SCRIPT = `
     stopPolling();
     byId('poll-state').textContent = 'polling';
     pollTimer = setInterval(function () {
-      if (!currentId || !token) return;
+      if (!currentId || !token || byId('submit-continue').disabled) return;
+      var requestedId = currentId;
       api('GET', '/api/experiments/' + encodeURIComponent(currentId), null).then(function (out) {
-        if (out.status === 200) renderExperiment(out.data.result);
+        if (out.status === 200 && requestedId === currentId && !byId('submit-continue').disabled) renderExperiment(out.data.result);
       }, function () {});
     }, 1000);
   }
@@ -314,6 +310,7 @@ export const SCRIPT = `
   });
 
   onClick('load-experiment', function () {
+    renderTrace();
     api('GET', '/api/experiments/' + encodeURIComponent(val('experiment-id')), null).then(function (out) {
       if (out.data && out.data.ok) renderExperiment(out.data.result); else show('experiment', describe(out));
     }, function () { show('experiment', 'unavailable'); });
@@ -350,6 +347,7 @@ export const SCRIPT = `
   });
 
   onClick('submit-continue', function () {
+    renderTrace();
     send(byId('submit-continue'), 'continuation', experimentPath('/continue'), function (key) {
       return { idempotencyKey: key, directionRef: val('continue-direction-ref'), expectedVersion: num('continue-version') };
     }).then(onExp);
