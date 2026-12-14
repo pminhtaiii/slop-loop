@@ -1,4 +1,5 @@
 .env
+/.slop-loop/store/
 node_modules/
 .agent-work/
 .scratch/
