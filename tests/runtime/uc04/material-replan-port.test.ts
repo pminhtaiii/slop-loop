@@ -429,6 +429,8 @@ test('material replan: a held control head denies before mutation', async () => 
 test('material replan: a task seeded paused with no control head is refused before mutation', async () => {
   const c = await openCase({ initialControl: { mode: 'paused', holdRef: 'pause-seed-0001' } });
   try {
+    const bound = new DurableStatePortV02({ store: c.port.store, taskId: c.state.taskId });
+    assert.equal(await bound.readPersistedControl(), null);
     const records = operationRecords(c.port, c.state.taskId);
     const result = await c.replan.accept(requestOf(c.state, candidateOf(c.state.plan as FixPlan)));
     assert.equal(result.outcome, 'denied', 'the configured seed governs a task that never wrote a control head');

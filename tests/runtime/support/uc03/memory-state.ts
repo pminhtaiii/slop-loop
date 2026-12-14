@@ -849,9 +849,26 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
       this.internalSetTask(initial);
       records.seed(initial.taskId, [
         { record: { kind: 'checkpoint' }, value: initial },
-        { record: { kind: 'control' }, value: this.controlSeed },
+        { record: { kind: 'control' }, value: this.initialControl(initial) },
       ]);
     }
+  }
+
+  private initialControl(state: TaskState): ControlRecordV02 {
+    const { holdRef, mode, controlVersion, epoch } = this.controlSeed;
+    if (!holdRef) return this.controlSeed;
+    const holdEventDigest = computeCanonicalSha256({
+      schemaVersion: 'uc04-control-event/0.2-draft',
+      eventRef: holdRef,
+      taskId: state.taskId,
+      runId: state.runId,
+      taskStateVersion: state.stateVersion,
+      eventKind: mode === 'rejected' ? 'denial' : 'pause',
+      mode,
+      controlVersion,
+      epoch,
+    });
+    return { ...this.controlSeed, holdEventDigest };
   }
 
   getTaskId(): string | undefined {
@@ -911,7 +928,15 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
     }
     this.creating = !this.currentTaskId;
     try {
-      const saved = await taskOperations.transition(this.taskOptions(), state, expectedVersion);
+      const snapshot = taskOperations.validatedTransitionState(state);
+      const { store } = this.records;
+      const saved = await store.locked(snapshot.taskId, async () => {
+        if (expectedVersion === 0 && snapshot.stateVersion === 1 && !(await store.readTask(snapshot.taskId))) {
+          if (this.ledgers.size && !equal(snapshot.budgetLedgers, this.getLedgers())) throw new StateConflictError('Stale creation accounting');
+          if (!(await store.hasControl(snapshot.taskId))) await store.writeControl(snapshot.taskId, this.initialControl(snapshot));
+        }
+        return taskOperations.applyTransition(this.taskOptions(), snapshot, expectedVersion);
+      });
       this.currentTaskId = saved.taskId;
       this.currentRunId = saved.runId;
       return saved;
