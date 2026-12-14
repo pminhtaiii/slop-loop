@@ -117,7 +117,7 @@ test('verification plans literal searches without taking paths or tool instructi
   assert.equal(decisions.correctProposal('$', incomplete), false);
   assert.equal(new Research('Verify').correctProposal('$', { kind: 'assessment', proposal: proposal(initial()) }), false);
   const valid = proposal(initial());
-  const unsupported = { ...valid, assertions: [...valid.assertions, { id: 'extra', basis: 'inference', evidenceIds: [] }] };
+  const unsupported = { ...valid, assertions: [...valid.assertions, { id: 'extra', text: 'The session was lost.', basis: 'inference', evidenceIds: [] }] };
   const correction = new Research('Verify');
   assert.equal(correction.correctProposal('$', { kind: 'assessment', proposal: unsupported }), true);
   assert.equal(correction.correctProposal('$', { kind: 'assessment', proposal: unsupported }), false);

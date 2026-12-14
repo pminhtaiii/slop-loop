@@ -97,7 +97,12 @@ export class UC01AccountingAdapter {
   /** Initializes UC01AccountingAdapter with BudgetTracker and optional DurableStore. */
   constructor(budgetTracker: BudgetTracker, durableStore?: DurableStore, repoRoot?: string, now: () => number = Date.now) {
     this.budgetTracker = budgetTracker;
-    this.taskCaps = new Map(budgetTracker.getLedgers().filter(item => item.scope === 'task').map(item => [item.kind, item.limit]));
+    this.taskCaps = new Map(
+      budgetTracker
+        .getLedgers()
+        .filter(item => item.scope === 'task')
+        .map(item => [item.kind, item.limit]),
+    );
     this.durableStore = durableStore;
     this.repoRoot = repoRoot ?? process.cwd();
     this.now = now;

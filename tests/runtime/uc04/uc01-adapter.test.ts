@@ -53,17 +53,30 @@ test('UC01 adapters refresh shared reservations before later reserve and settlem
 test('restored triage reservations cannot spend beyond a stricter current token or cost limit', async () => {
   const root = mkdtempSync(join(tmpdir(), 'uc01-legacy-'));
   const store = new DurableStore(root);
-  const adapter = (tokens: number, cost: number) => new UC01AccountingAdapter(new BudgetTracker(
-    (['tokens', 'cost'] as const).map(kind => ({
-      scope: 'task', kind, limit: kind === 'tokens' ? tokens : cost, consumed: 0, reservations: [], configurationId: 'legacy', version: 1,
-    })),
-  ), store);
+  const adapter = (tokens: number, cost: number) =>
+    new UC01AccountingAdapter(
+      new BudgetTracker(
+        (['tokens', 'cost'] as const).map(kind => ({
+          scope: 'task',
+          kind,
+          limit: kind === 'tokens' ? tokens : cost,
+          consumed: 0,
+          reservations: [],
+          configurationId: 'legacy',
+          version: 1,
+        })),
+      ),
+      store,
+    );
   const ctx = { taskId: 'legacy-task', runId: 'run', requestId: 'old', accountingRef: 'ledger' };
   const amount = { inputTokens: 320000, outputTokens: 63000, totalTokens: 383000, costUnits: 4500, pricingId: 'legacy' };
   try {
     assert.ok((await adapter(500000, 1000000).reserve(ctx, amount)).ok);
     const prior = await store.loadBudgetJournal(ctx.taskId);
-    for (const [tokens, cost] of [[1001, 1], [1, 77]] as const) {
+    for (const [tokens, cost] of [
+      [1001, 1],
+      [1, 77],
+    ] as const) {
       const next = { inputTokens: tokens, outputTokens: 0, totalTokens: tokens, costUnits: cost, pricingId: 'legacy' };
       assert.equal((await adapter(384000, 4576).reserve({ ...ctx, requestId: 'new' }, next)).ok, false);
       assert.deepEqual(await store.loadBudgetJournal(ctx.taskId), prior);

@@ -1,6 +1,22 @@
 import type { Admission, AssessmentDependencies, OperationContext } from './assessment-ports.ts';
 export type { Admission, AssessmentDependencies, AssessmentPorts, ModelRequest, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
-import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded, modelTimeout, validateReservation, Research, evidenceWindow } from './assessment-protocol.ts';
+import {
+  Stopped,
+  stop,
+  record,
+  id,
+  canonical,
+  sharedFailure,
+  failed,
+  checkSettlement,
+  observedUsage,
+  clock,
+  bounded,
+  modelTimeout,
+  validateReservation,
+  Research,
+  evidenceWindow,
+} from './assessment-protocol.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
 import { validateSourceEvidence } from '../contracts/foundation/uc03.ts';
 import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Evidence, type Invocation, type Outcome } from './contracts.ts';
@@ -207,7 +223,14 @@ export class IssueAssessor {
       while (true) {
         if (modelCalls >= context.limits.modelCalls) stop('exhausted', 'call-budget-exhausted');
         if (real && (['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const).some(key => consumed[key] + ceiling[key] > context.limits[key])) stop('exhausted', 'usage-budget-exhausted');
-        const payload = { ...(real ? { progress: research.progress(context.limits, consumed, modelCalls, toolCalls, evidenceItems, deadline - clock(now)) } : {}), role: 'triage' as const, invocation: modelInput, evidence: evidenceWindow(evidence), priorQuestions: intake.value.priorQuestions, catalog: context.catalog };
+        const payload = {
+          ...(real ? { progress: research.progress(context.limits, consumed, modelCalls, toolCalls, evidenceItems, deadline - clock(now)) } : {}),
+          role: 'triage' as const,
+          invocation: modelInput,
+          evidence: evidenceWindow(evidence),
+          priorQuestions: intake.value.priorQuestions,
+          catalog: context.catalog,
+        };
         const { operation, admission } = await guarded('model', payload);
         const reserved = await call(operation, () => ports.reserve(operation, admission, ceiling));
         sharedFailure(reserved);

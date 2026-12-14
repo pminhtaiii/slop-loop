@@ -235,7 +235,8 @@ export class Research {
     if (/^\$\.proposal\.severity\.(?:functionality|affectedUsers|workaround)\.summary$/u.test(path)) {
       this.feedback = 'Provide nonempty text in all three summary fields, even for unknown dimensions.';
     } else if (path === '$' && missingReferences(raw)) {
-      this.feedback = 'Every decision needs a valid assertion ID. Every fact and inference must cite supporting evidence. Remove unsupported conclusions, or use basis unknown with evidenceIds:[] for uncertainty.';
+      this.feedback =
+        'Every decision needs a valid assertion ID. Every fact and inference must cite supporting evidence. Remove unsupported conclusions, or use basis unknown with evidenceIds:[] for uncertainty.';
     } else return false;
     this.requestedCorrection = true;
     return true;
@@ -284,8 +285,7 @@ export class Research {
 }
 
 function missingReferences(raw: unknown): boolean {
-  const field = (value: unknown, key: string): unknown =>
-    value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+  const field = (value: unknown, key: string): unknown => (value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined);
   const proposal = field(raw, 'proposal');
   const assertions = field(proposal, 'assertions');
   if (!Array.isArray(assertions)) return false;

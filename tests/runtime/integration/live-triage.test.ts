@@ -8,8 +8,10 @@ import { captureRepositorySnapshot, DEFAULT_UC01_LIMITS, DEFAULT_UC01_CEILING } 
 
 test('production triage preserves context capacity independently of the call count', () => {
   const limits = DEFAULT_UC01_LIMITS;
-  assert.deepEqual([limits.modelCalls, limits.toolCalls, limits.totalTokens, limits.wallTimeMs, limits.perCallTimeoutMs, limits.evidenceItems, limits.searchResults],
-    [96, 96, 384000, 1500000, 120000, 128, 16]);
+  assert.deepEqual(
+    [limits.modelCalls, limits.toolCalls, limits.totalTokens, limits.wallTimeMs, limits.perCallTimeoutMs, limits.evidenceItems, limits.searchResults],
+    [96, 96, 384000, 1500000, 120000, 128, 16],
+  );
   assert.ok(DEFAULT_UC01_CEILING.inputTokens >= 16384);
   assert.ok(DEFAULT_UC01_CEILING.outputTokens >= 4096);
   assert.equal(limits.inputTokens + limits.outputTokens, limits.totalTokens);
