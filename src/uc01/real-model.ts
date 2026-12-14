@@ -1,6 +1,6 @@
 import type { AssessmentPorts, ModelRequest } from './assessment-ports.ts';
 import type { Usage } from './contracts.ts';
-import { deriveModelEvidence } from './model-evidence.ts';
+import { deriveModelEvidence } from '../triage/model-evidence.ts';
 import { priceUsage, type Pricing } from './production-profile.ts';
 
 const DEFAULT_OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/messages';

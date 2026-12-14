@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveModelEvidence } from '../../../src/uc01/model-evidence.ts';
+import { deriveModelEvidence } from '../../../src/triage/model-evidence.ts';
 import {
   validateCatalog,
   validateIntake,
