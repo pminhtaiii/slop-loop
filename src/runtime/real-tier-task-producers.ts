@@ -340,8 +340,10 @@ export async function buildBoundCapabilities(
       admissionContext: request => patchAdmission(assembly, task, owners, filesystem, request),
       retainedPatch: retainedPatchFor(owners),
       // The unbound reviewer admission and the owner completion context are the two seams #212 adds.
-      reviewerAdmission: ({ task: requested, state, diff, evidence }) =>
-        computeCanonicalSha256(requested) === computeCanonicalSha256(task) ? realTierReviewerAdmission(assembly, task, owners.statePort, { task, state, diff, evidence: evidence ?? [] }) : undefined,
+      reviewerAdmission: ({ task: requested, state, diff, reviewContext, evidence }) =>
+        computeCanonicalSha256(requested) === computeCanonicalSha256(task)
+          ? realTierReviewerAdmission(assembly, task, owners.statePort, { task, state, diff, evidence: evidence ?? [], ...(reviewContext === undefined ? {} : { reviewContext }) })
+          : undefined,
       completionContextFor: realTierCompletionContext(assembly, task, owners.statePort, repositoryPort),
     },
     hostPorts: { repositoryPort, executionGuard, configPort: configPort as UC03GraphPortsV02['configPort'] },

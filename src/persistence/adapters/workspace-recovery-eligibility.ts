@@ -110,7 +110,7 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
     if (name.startsWith('workspace-')) continue;
     if (
       !['docker-lifecycle.json', 'task.json', 'checkpoint.json', 'control.json', 'authority-publications.json', 'verification-decisions.json'].includes(name) &&
-      !/^(operation-|attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-)/u.test(name)
+      !/^(operation-|attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-|patch-intent-)/u.test(name)
     )
       return null;
     const path = store.statePath(taskId, name);

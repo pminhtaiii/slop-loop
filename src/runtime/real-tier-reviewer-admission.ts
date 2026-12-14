@@ -13,6 +13,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BugTask, ProviderRequest, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
+import type { ReviewContextV1 } from '../contracts/review.ts';
 import { reviewerContextDigest } from '../foundation/reviewer.ts';
 import { microUsd } from '../foundation/deepseek-transport-request.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
@@ -44,6 +45,7 @@ export interface ReviewerAdmissionRequest {
   readonly state: TaskState;
   readonly diff: { readonly diff: string; readonly diffDigest: string; readonly changedFiles: readonly string[] };
   readonly evidence: readonly SourceEvidence[];
+  readonly reviewContext?: ReviewContextV1 | undefined;
   /** Reports one fixed refusal code; observer exceptions propagate. Admission reports nothing. */
   readonly reportRefusal?: (reason: ReviewerAdmissionRefusal) => void;
 }
@@ -67,7 +69,7 @@ async function resolveReviewerAdmission(
   assembly: RealTierAssembly,
   task: BugTask,
   port: DurableStatePortV02,
-  { task: requestedTask, state, diff, evidence, reportRefusal }: ReviewerAdmissionRequest,
+  { task: requestedTask, state, diff, evidence, reviewContext, reportRefusal }: ReviewerAdmissionRequest,
 ): Promise<UC03ReviewerAdmission | undefined> {
   const refuse = (reason: ReviewerAdmissionRefusal): undefined => {
     reportRefusal?.(reason);
@@ -89,11 +91,18 @@ async function resolveReviewerAdmission(
   const maxReviewerIterations = Math.min(assembly.profile.limits.reviewerIterations, task.budgetLimits.maxReviewIterations);
   if (!Number.isSafeInteger(maxReviewerIterations) || maxReviewerIterations <= 0 || !Number.isSafeInteger(iterationRoom) || iterationRoom <= 0) return refuse('reviewer-iteration-unavailable');
   // The reviewer request is minted over exactly the evidence projection the Review node dispatches.
-  const contextDigest = reviewerContextDigest(task, diff.diff, evidence, state.repositoryRevisionDigest, {
-    runId: state.runId,
-    expectedTaskStateVersion: state.stateVersion,
-    clarification: state.clarification,
-  });
+  const contextDigest = reviewerContextDigest(
+    task,
+    diff.diff,
+    evidence,
+    state.repositoryRevisionDigest,
+    {
+      runId: state.runId,
+      expectedTaskStateVersion: state.stateVersion,
+      clarification: state.clarification,
+    },
+    reviewContext,
+  );
   if (contextDigest === null) return refuse('context-unavailable');
   const { limits, pricing, runLimits } = assembly.profile;
   const costLedgers = current.budgetLedgers.filter(ledger => ledger.kind === 'cost');

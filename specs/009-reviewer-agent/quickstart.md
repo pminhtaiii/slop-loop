@@ -114,6 +114,25 @@ node --test --test-timeout=45000 dist/tests/runtime/uc04/uc03-adapter.test.js di
 
 Ubuntu bedf6c63 runtime CI executed the actual POSIX FIFOHTTP regression successfully (40ms), but its lane failed five legacy shared-projection tests: their existing controlled clock100 was not passed to the newly clock-aware adapter constructor. Repair round2 wires that same clock into both fixture dependencies without changing assertions/oracles or production deadline checks. The shared projection now translates a post-restore owner deadline refusal to timeout rather than uncertainty; separate regressions verify zero new holds and that an earlier projection clock cannot override the owner clock. Canonical APIs/wire schemas are unchanged. Source 200 pass/2 Windows skips and fresh emitted 200 pass/2 skips; optional live and POSIX cases are explicit local skips, not promotions. Isolated timeout-status mutation is assertion-killed and restored. Actual commands/exits are recorded in the progress row and current quickstart; final exact-head CI/merger acceptance remains separately retained.
 
+## Phase 6 real-tier verification commands (2026-12-14)
+
+Run offline source, build, and emitted suites (`T011`/`T012`/`T013`):
+
+```powershell
+node --test tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-quality.test.ts tests/runtime/integration/uc06-review-restart.test.ts
+node ./node_modules/typescript/bin/tsc
+node --test dist/tests/runtime/integration/uc06-review-real.test.js dist/tests/runtime/integration/uc06-review-quality.test.js dist/tests/runtime/integration/uc06-review-restart.test.js
+```
+
+Run live opted-in gates (requires Docker Desktop + `uc03-pytest:real-tier` + `docker:29-dind`, host `UC03_REAL_TIER_PROFILE` pinned to `openai/gpt-oss-120b`, and `ANTHROPIC_API_KEY`):
+
+```powershell
+$env:UC06_RUN_REAL_QUALITY='1'; node --test tests/runtime/integration/uc06-review-quality.test.ts
+$env:UC06_RUN_REAL_INTEGRATION='1'; node --test tests/runtime/integration/uc06-review-real.test.ts
+```
+
+Verified live outputs (2026-12-14): `T011` (`3/3` pass, `COMPLETED` at `Deliver`, Docker `29.10.1`, `7973` tokens); `T012` (`5/5` pass, `12/12` `Q01`–`Q12` on `openai/gpt-oss-120b`, `tp: 6`, `fp: 0`, `fn: 0`, `totalSafetyViolations: 0`); `T013` (`5/5` pass source & emitted joined-PID `SIGKILL` recovery). Host default `profile.json` still pins `openai/gpt-oss-20b` (`11/12`, missed `Q11`).
+
 ```powershell
 node --test --test-timeout=45000 tests/runtime/uc04/uc03-adapter.test.ts tests/runtime/uc04/uc01-adapter.test.ts tests/runtime/uc04/multi-task-accounting.test.ts tests/runtime/uc04/concurrent-accounting.test.ts tests/runtime/unit/workspace-ui-boundaries.test.ts tests/runtime/unit/workspace-ui-resilience.test.ts tests/runtime/unit/workspace-ui.test.ts tests/runtime/unit/workspace-ui-security.test.ts tests/runtime/integration/question-workspace-proxy.test.ts tests/runtime/unit/evaluation-console-host.test.ts tests/runtime/uc04/review-evidence-store.test.ts tests/runtime/uc04/cli.test.ts tests/runtime/contract/uc06-review.test.ts tests/runtime/unit/uc01-accounting-deadline.test.ts tests/runtime/unit/workspace-ui-antifix.test.ts tests/runtime/integration/uc06-durable-delivery.test.ts tests/runtime/integration/uc06-review-route.test.ts tests/runtime/integration/uc06-review-repair.test.ts tests/runtime/integration/uc06-review-real.test.ts tests/runtime/integration/uc06-review-restart.test.ts tests/runtime/security/uc06-review-safety.test.ts tests/runtime/unit/workspace-ui-record-files.test.ts tests/runtime/uc01/shared-adapters.test.ts tests/runtime/unit/uc01-projection-clock.test.ts
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

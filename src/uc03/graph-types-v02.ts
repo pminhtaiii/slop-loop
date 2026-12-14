@@ -230,6 +230,23 @@ export function isUnspentFirstReview(state: TaskState): boolean {
   );
 }
 
+/** Proves each prior review iteration already produced a persisted review or repaired patch with remaining budget. */
+export function isUnspentReviewRound(state: TaskState): boolean {
+  const parsed = validateTaskState(state);
+  if (!parsed.ok || parsed.value.node !== 'Review') return false;
+  const completedReviews = parsed.value.reviewRefs?.length ?? 0;
+  if (completedReviews === 0 && parsed.value.latestReviewRef) return false;
+  if (completedReviews > 0 && (!parsed.value.latestReviewRef || !parsed.value.reviewRefs?.includes(parsed.value.latestReviewRef))) return false;
+  const rows = parsed.value.budgetLedgers?.filter(row => row.kind === 'iteration' || row.kind === 'review_iteration') ?? [];
+  const repair = parsed.value.budgetLedgers?.find(row => row.scope === 'task' && row.kind === 'repair');
+  const repairCount = repair?.consumed ?? 0;
+  return (
+    rows.filter(row => row.scope === 'task').length === 1 &&
+    rows.filter(row => row.scope === 'run').length <= 1 &&
+    rows.every(row => row.reservations.length === 0 && row.consumed < row.limit && (row.consumed === completedReviews || (completedReviews === 0 && repairCount >= 1 && row.consumed < repairCount)))
+  );
+}
+
 /**
  * The intersection of the v0.1 and v0.2 dependency sets. `repositoryPort` is the narrowed member:
  * `runTests`/`applyPatch`/`runCommand` take an extra owner admission in v0.2, so only `inspectDiff`

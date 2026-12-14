@@ -19,7 +19,7 @@ import { validDiffInfo, requiredChecksPassed } from './graph-validation.ts';
 import type { UC03GraphState } from './graph-state.ts';
 import type { UC03GraphConfig, UC03GraphPorts, UC03ReviewerAdmissionRequest } from './graph-types.ts';
 import type { CompletionPredicateInput } from './verification-types.ts';
-import { admitReviewMaterial, isUnspentFirstReview } from './graph-types-v02.ts';
+import { admitReviewMaterial, isUnspentReviewRound } from './graph-types-v02.ts';
 
 export function boundReviewEnabled(config: UC03GraphConfig | undefined): boolean {
   return !!config && (config.reviewContext !== undefined || config.reviewEvidence !== undefined || config.reviewPrompt !== undefined);
@@ -66,7 +66,7 @@ export async function persistBoundReview(
   if (
     !authority ||
     authority.taskStateVersion !== before.taskStateVersion ||
-    authority.controlVersion !== before.controlVersion + 3 ||
+    (authority.controlVersion !== before.controlVersion + 3 && authority.controlVersion !== before.controlVersion + 4) ||
     authority.epoch !== before.epoch ||
     authority.decisionAuthorityGeneration !== before.decisionAuthorityGeneration ||
     authority.planDecisionRef !== before.planDecisionRef ||
@@ -145,7 +145,7 @@ export async function loadBoundReview(
     recovered = validateRecoverReviewObservationResult(await config.reviewEvidence?.recoverObservation(request), request);
   }
   if (!recovered.ok) return undefined;
-  if (recovered.value.outcome === 'missing' && classifyFirst && isUnspentFirstReview(current)) {
+  if (recovered.value.outcome === 'missing' && classifyFirst && isUnspentReviewRound(current)) {
     const after = await owner?.loadTask(task.taskId),
       afterAuthority = after && (await currentReviewAuthority(owner, task, after));
     return after && afterAuthority && hash(after) === hash(current) && hash(afterAuthority) === hash(authority) ? 'fresh' : undefined;
