@@ -18,6 +18,7 @@ import type {
 import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { isSafeStorageId } from '../store.ts';
 import { equal } from './state-port-v02-admission.ts';
+import { publicationSnapshot } from './state-port-v02-authority.ts';
 import { canRecoverUnlinkedClaimControl, inspectAttemptOutcomeFiles, isFaultCUnclosedControl } from './state-port-v02-outcome-replay.ts';
 import { CorruptRecordError, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
@@ -293,10 +294,6 @@ export async function readOpenOutcome(store: StatePortStore, initialControl: Con
  *
  * Synchronous on purpose: RepositoryTaskControlReadPortV02 is called between filesystem
  * reads as the read hold, so a cached copy would let a mid-read pause go unseen.
- *
- * shortcut: no publication or control-event log is persisted, so authorityPublications is
- * empty and controlEventRefs holds only the current holdRef. Add both when a real closure
- * path needs them.
  */
 export function getJournalSnapshot(options: JournalOptions, taskId: string): ReturnType<typeof projectJournal> | null {
   return isSafeStorageId(taskId) ? projectJournal(options, taskId) : null;
@@ -351,7 +348,7 @@ function projectJournal(options: JournalOptions, taskId: string) {
       receiptDigest: receipt.reconciliationDigest,
     })),
     closures: all<ClaimClosureReceiptV02>('closure-').map(receipt => ({ receiptId: receipt.receiptId, claimId: receipt.claimId, receiptDigest: receipt.receiptDigest })),
-    authorityPublications: [],
+    authorityPublications: publicationSnapshot(store, taskId),
     controlEventRefs: control.holdRef ? [control.holdRef] : [],
     fenceProofs: fences.map(proof => ({
       claimId: proof.claimId,

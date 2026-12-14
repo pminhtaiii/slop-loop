@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { MemoryStateRecords } from '../support/uc03/memory-state-records.ts';
+import { MemoryStateRecords } from '../support/memory-state-records.ts';
 import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 
 test('memory control records are isolated, reject malformed values and never create task files', async () => {

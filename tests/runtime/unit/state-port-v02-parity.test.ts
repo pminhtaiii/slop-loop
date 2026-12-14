@@ -1,4 +1,4 @@
-import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
+import { readStatePortSeedV02, seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Differential harness: the durable UC-03 v0.2 state port must produce the same authoritative
  * results as the in-memory behavioural oracle for the same operation sequence.
@@ -16,10 +16,9 @@ import test from 'node:test';
 import { journalSnapshotV02 } from '../../../src/approvals/control-v02.ts';
 import { computeAttemptOutcomeDigest } from '../../../src/contracts/foundation/uc03/v02/attempt.ts';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
-import type { AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
+import type { AttemptOutcomeReceiptV02, AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
 import type { FenceProofV02, StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import type { MemoryFenceProofV02, MemoryJournalSnapshotV02 } from '../support/uc03/memory-state.ts';
@@ -52,7 +51,6 @@ function seedTask(): TaskState {
 interface Pair {
   readonly memory: MemoryStatePortV02;
   readonly durable: DurableStatePortV02;
-  readonly records: StatePortStore;
 }
 
 async function withBoth(body: (pair: Pair) => Promise<void>): Promise<void> {
@@ -71,7 +69,7 @@ async function withBoth(body: (pair: Pair) => Promise<void>): Promise<void> {
       initialControl: { controlVersion: context.expectedControlVersion, epoch: context.expectedEpoch, activeAuthorityRef: context.policyAuthorityRef },
     });
     await durable.transition(seedTask(), 0);
-    await body({ memory, durable, records: new StatePortStore(store) });
+    await body({ memory, durable });
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
@@ -142,11 +140,11 @@ test('trusted context: confirmation before claim status persistence permits outc
       const attempt = await pair.memory.beginAttempt(claim.claimId, executor);
       assert.deepEqual(await pair.durable.beginAttempt(claim.claimId, executor), attempt);
       if (early) {
-        const stored = await pair.records.readAttempt(context.taskId, attempt.attemptId);
+        const stored = await readStatePortSeedV02<StoredAttemptV02>(pair.durable.store, context.taskId, { kind: 'attempt', id: attempt.attemptId });
         assert.ok(stored);
         const confirmed = { ...stored, status: 'dispatched' as const, dispatchConfirmed: true as const };
         pair.memory.getRecordStorage().seed(context.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: confirmed }]);
-        await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${attempt.attemptId}.json`), confirmed);
+        await seedStatePortV02(pair.durable.store, context.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: confirmed }]);
       } else {
         const request = {
           claimId: claim.claimId,
@@ -210,7 +208,7 @@ test('trusted context: missing, unrelated and stale attempts supply no confirmat
       if (kind === 'unrelated') {
         const unbound: StoredAttemptV02 = { receipt: changed, claimId: claim.claimId, status: 'dispatched', dispatchConfirmed: true };
         pair.memory.getRecordStorage().seed(context.taskId, [{ record: { kind: 'attempt', id: changed.attemptId }, value: unbound }]);
-        await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${changed.attemptId}.json`), unbound);
+        await seedStatePortV02(pair.durable.store, context.taskId, [{ record: { kind: 'attempt', id: changed.attemptId }, value: unbound }]);
       }
       const initial = createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain' });
       const outcome =
@@ -357,7 +355,7 @@ test('parity: an over-cap observed provider outcome settles to the same capped l
     await store.init();
     const durable = new DurableStatePortV02({ store, initialControl });
     await durable.transition(seed, 0);
-    await new StatePortStore(store).writeControl(providerContext.taskId, durable.controlSeed);
+    await seedStatePortV02(store, providerContext.taskId, [{ record: { kind: 'control' }, value: durable.controlSeed }]);
 
     const executor = createTestExecutorIdentityV02({ payloadDigest: actorPayloadDigest(providerContext) });
     const memoryClaim = await memory.claim(providerContext);
@@ -381,7 +379,7 @@ test('parity: an over-cap observed provider outcome settles to the same capped l
       assert.equal(tokens?.consumed, limit, `${scope} tokens settle at the ledger limit, never above it`);
       assert.equal(tokens?.reservations.length, 0);
     }
-    const stored = await new StatePortStore(store).readOutcome(providerContext.taskId, memoryOutcome.receiptId);
+    const stored = await readStatePortSeedV02<AttemptOutcomeReceiptV02>(store, providerContext.taskId, { kind: 'outcome', id: memoryOutcome.receiptId });
     assert.deepEqual(stored?.subjectKind === 'provider-request' ? stored.observedUsage : undefined, overCap, 'the durable journal keeps the full observed usage');
 
     // The exhausted ledger refuses the next reservation identically on both ports.

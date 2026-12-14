@@ -1,18 +1,22 @@
 /** Test-only seeds and observations over the same record storage used by shared state transitions. */
 import { join } from 'node:path';
-import { MemoryStateRecordStorage } from '../../../../src/persistence/adapters/state-port-v02-memory.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { StateRecordKey } from '../../../../src/persistence/adapters/state-port-v02-store.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { computeCanonicalSha256, type SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03.ts';
-import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
-import type { MemoryReviewObservationInputV02 } from './memory-state.ts';
+import { MemoryStateRecordStorage } from '../../../src/persistence/adapters/state-port-v02-memory.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import type { StateRecordKey } from '../../../src/persistence/adapters/state-port-v02-store.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewCandidateKey, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
+import { computeCanonicalSha256, type SafeReferenceV02 } from '../../../src/contracts/foundation/uc03.ts';
+import type { BaselineEvidenceCandidate } from '../../../src/uc03/investigation-types.ts';
+import type { MemoryReviewObservationInputV02 } from './uc03/memory-state.ts';
 
 export type MemoryStateRecordKey = StateRecordKey | { readonly kind: 'state'; readonly name: string };
 
 export class MemoryStateRecords {
   readonly storage = new MemoryStateRecordStorage();
-  readonly store = new StatePortStore(this.storage);
+  readonly store: StatePortStore;
+
+  constructor(taskId?: string) {
+    this.store = new StatePortStore(this.storage, taskId);
+  }
   readonly evidenceStores = { baselineBaseDir: 'memory-evidence', reviewBaseDir: 'memory-evidence' };
 
   private path(taskId: string, record: MemoryStateRecordKey): string {

@@ -3,7 +3,7 @@ import type { PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/co
 import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
 import { type SettlementInvalidationV02 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
 import type { BaselineEvidenceCandidate } from '../../../../src/uc03/investigation-types.ts';
-import { authorityRefV02, journalSnapshotV02 } from '../../../../src/approvals/control-v02.ts';
+import { authorityRefV02 } from '../../../../src/approvals/control-v02.ts';
 import { DEFAULT_CONTROL, type ControlRecordV02, type StoredClaimV02 } from '../../../../src/persistence/adapters/state-port-v02-types.ts';
 import { equal } from '../../../../src/persistence/adapters/state-port-v02-admission.ts';
 import * as claims from '../../../../src/persistence/adapters/state-port-v02-claims.ts';
@@ -15,7 +15,7 @@ import * as taskOperations from '../../../../src/persistence/adapters/state-port
 import type { TaskOperationOptions } from '../../../../src/persistence/adapters/state-port-v02-task.ts';
 import { publishAuthority } from '../../../../src/persistence/adapters/state-port-v02-authority.ts';
 import { readInvalidatedEvidence, readSettlementInvalidation } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { MemoryStateRecords } from './memory-state-records.ts';
+import { MemoryStateRecords } from '../memory-state-records.ts';
 
 function bindingMatchesContext(binding: ApprovalBinding, context: CompleteApprovalBindingContextV02): boolean {
   return (
@@ -773,31 +773,40 @@ export interface MemoryStatePortV02Options extends MemoryStatePortOptions {
 
 /** Keeps legacy StatePort callers on the same records as the v02 operations. */
 class RecordBackedMemoryStatePort extends MemoryStatePort {
+  readonly controlSeed: ControlRecordV02;
   private readonly records: MemoryStateRecords;
   private readonly options: MemoryStatePortOptions | undefined;
   private readonly trusted: TaskOperationOptions['trustedTransitions'];
 
-  constructor(records: MemoryStateRecords, options?: MemoryStatePortOptions) {
+  constructor(records: MemoryStateRecords, options?: MemoryStatePortV02Options) {
     super(options);
+    const mode = options?.initialMode ?? 'runnable';
+    this.controlSeed = {
+      ...DEFAULT_CONTROL, mode, controlVersion: options?.initialControlVersion ?? 1,
+      epoch: options?.initialEpoch ?? 1, activeAuthorityRef: structuredClone(options?.initialAuthorityRef ?? null),
+      holdRef: mode === 'runnable' ? null : 'initial-hold',
+    };
     this.records = records;
     this.options = options;
     this.trusted = structuredClone(options?.transitionContexts ?? {});
     if (options?.initialTaskState) {
       const initial = { ...options.initialTaskState, budgetLedgers: super.getLedgers() };
       this.internalSetTask(initial);
-      records.seed(initial.taskId, [{ record: { kind: 'checkpoint' }, value: initial }]);
+      records.seed(initial.taskId, [
+        { record: { kind: 'checkpoint' }, value: initial },
+        { record: { kind: 'control' }, value: this.controlSeed },
+      ]);
     }
   }
 
   getTaskId(): string | undefined { return this.currentTaskId; }
 
   private taskOptions(state?: TaskState): TaskOperationOptions {
-    if (state && this.options?.transitionContextFor) {
-      const trusted = this.options.transitionContextFor(structuredClone(state));
-      if (trusted === undefined) Reflect.deleteProperty(this.trusted, state.stateVersion);
-      else this.trusted[state.stateVersion] = structuredClone(trusted);
-    }
-    return { store: this.records.store, trustedTransitions: this.trusted };
+    const options = { store: this.records.store, trustedTransitions: this.trusted, controlSeed: this.controlSeed };
+    if (!state || !this.options?.transitionContextFor) return options;
+    const trusted = this.options.transitionContextFor(structuredClone(state));
+    if (trusted === undefined && !(state.node === 'Deliver' && state.outcome === 'COMPLETED')) return options;
+    return { ...options, trustedTransitions: { ...this.trusted, [state.stateVersion]: structuredClone(trusted) } };
   }
 
   override internalSetTask(state: TaskState): void {
@@ -863,7 +872,7 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
 export class MemoryStatePortV02 implements StatePortV02 {
   readonly provenance: PortProvenance = 'mock';
   readonly executionGuardApiVersion = '0.2.0' as const;
-  private readonly records = new MemoryStateRecords();
+  private readonly records: MemoryStateRecords;
   private readonly underlying: RecordBackedMemoryStatePort;
   private readonly neutral: boolean;
   private readonly verificationApprovalVerifier: ContextualApprovalVerifierV02 | undefined;
@@ -877,19 +886,10 @@ export class MemoryStatePortV02 implements StatePortV02 {
   }>();
 
   constructor(options?: MemoryStatePortV02Options) {
+    this.records = new MemoryStateRecords(options?.initialTaskState?.taskId);
     this.underlying = new RecordBackedMemoryStatePort(this.records, options);
     this.neutral = options?.neutral ?? false;
     this.verificationApprovalVerifier = options?.verificationApprovalVerifier;
-    const taskId = this.underlying.getTaskId();
-    if (taskId) {
-      const mode = options?.initialMode ?? 'runnable';
-      this.records.seed(taskId, [{ record: { kind: 'control' }, value: {
-        ...DEFAULT_CONTROL, mode, controlVersion: options?.initialControlVersion ?? 0,
-        epoch: options?.initialEpoch ?? 0, activeAuthorityRef: options?.initialAuthorityRef ?? null,
-        holdRef: mode === 'runnable' ? null : 'initial-hold',
-        holdEventDigest: null,
-      } }]);
-    }
     for (const candidate of options?.initialBaselineEvidence ?? []) this.seedBaselineEvidence(candidate);
     for (const item of options?.initialReviewObservations ?? []) this.seedReviewObservation(item);
   }
@@ -944,9 +944,9 @@ export class MemoryStatePortV02 implements StatePortV02 {
 
   getJournalSnapshot(): MemoryJournalSnapshotV02 {
     const raw = this.taskId ? journal.getJournalSnapshot({ store: this.records.store, initialControl: DEFAULT_CONTROL }, this.taskId) : null;
-    if (raw && journalSnapshotV02(raw)) return raw;
+    if (raw) return raw;
     if (this.taskId) throw new Error('Invalid memory journal snapshot');
-    return { ...DEFAULT_CONTROL, claims: [], attempts: [], outcomes: [], reconciliations: [], closures: [],
+    return { ...structuredClone(this.underlying.controlSeed), claims: [], attempts: [], outcomes: [], reconciliations: [], closures: [],
       authorityPublications: [], controlEventRefs: [], fenceProofs: [], recoveryEvidencePredecessorReceiptIds: [], fencedIncarnations: [] };
   }
 

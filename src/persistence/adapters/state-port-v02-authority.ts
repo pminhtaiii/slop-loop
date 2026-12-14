@@ -92,6 +92,14 @@ function parsePublications(value: unknown): StoredPublicationV02[] | null {
   return parsed;
 }
 
+export function publicationSnapshot(store: StatePortStore, taskId: string): Pick<AuthorityPublicationReceiptV02, 'publicationId' | 'publicationDigest' | 'generation'>[] {
+  const text = store.readTextSync(store.statePath(taskId, PUBLICATIONS_FILE));
+  if (text === null) return [];
+  const rows = parsePublications(JSON.parse(text));
+  if (!rows) throw new CorruptRecordError('Invalid authority publication record');
+  return rows.map(({ publicationId, publicationDigest, generation }) => ({ publicationId, publicationDigest, generation }));
+}
+
 async function readPublications(store: StatePortStore, taskId: string): Promise<StoredPublicationV02[] | null> {
   const stored = await store.readJson<unknown>(store.statePath(taskId, PUBLICATIONS_FILE));
   // `readJson` already treats a present file decoding to null as corruption, so null here is absence.

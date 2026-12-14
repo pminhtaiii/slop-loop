@@ -1059,6 +1059,7 @@ test('Journal R3: uncertain diagnostic patch requires its exact predecessor, evi
     digest: computeCanonicalSha256({
       schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
       predecessorReceiptId: uncertain.receiptId,
+      effectConfirmation: true,
       observedRevisionDigest,
       invalidatedEvidence,
       accountingEvidenceRefs,
@@ -1813,7 +1814,7 @@ test('Journal R2: observed command recovery settles same-version drift without c
   assert.equal((await port.reconcileObservedOutcome(incompatibleRecovery)).outcome, 'conflict');
   assert.deepEqual(await snapshot(), beforeIncompatibleRecovery, 'incompatible current task state refuses without effects');
 
-  port.getUnderlying().internalSetTask({ ...beforeRecord, node: afterAttempt.node });
+  port.getUnderlying().internalSetTask({ ...afterRecord.task, node: afterAttempt.node });
   assert.equal(await port.setTaskControl(context.taskId, 'paused', 'pause-command-recovery-r2'), true);
   const compatibleRecovery = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, context, {
     reconciliationId: 'recon-command-compatible-r2',
@@ -2006,6 +2007,7 @@ test('Journal R2: uncertain initial Patch recovery requires a persisted fence an
     digest: computeCanonicalSha256({
       schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
       predecessorReceiptId: uncertain.receiptId,
+      effectConfirmation: true,
       observedRevisionDigest,
       invalidatedEvidence,
       accountingEvidenceRefs,
