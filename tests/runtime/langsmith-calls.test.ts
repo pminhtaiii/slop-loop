@@ -62,7 +62,10 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
       return new Response();
     });
     const other = Promise.withResolvers<undefined>();
-    const concurrent = trace(() => other.promise, () => 'COMPLETED');
+    const concurrent = trace(
+      () => other.promise,
+      () => 'COMPLETED',
+    );
     const repository = new FakeRepositoryPort();
     repository.listDir = async () => {
       inspections++;
