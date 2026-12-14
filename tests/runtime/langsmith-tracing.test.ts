@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { SanitizedTelemetry } from '../../src/foundation/telemetry.ts';
+import { createLangSmithTracer } from '../../src/runtime/langsmith-tracing.ts';
+
+const settings = {
+  EVALUATION_LANGSMITH_TRACING: 'true',
+  EVALUATION_LANGSMITH_API_KEY: 'fake-key',
+  EVALUATION_LANGSMITH_PROJECT: 'Repair_01-test',
+  LANGSMITH_ENDPOINT: 'https://ignored.invalid',
+};
+
+test('only explicit valid host settings enable export alongside local telemetry', async () => {
+  const ambient = {
+    LANGSMITH_TRACING: 'true', LANGCHAIN_TRACING_V2: 'true',
+    LANGSMITH_API_KEY: 'ambient', LANGSMITH_PROJECT: 'ambient',
+  };
+  const local = new SanitizedTelemetry();
+  let requests = 0;
+  const configurations = [
+    {}, ambient,
+    ...[undefined, 'false', 'TRUE'].map(value => ({ ...settings, EVALUATION_LANGSMITH_TRACING: value })),
+    ...[undefined, '  ', 'key\ninvalid'].map(value => ({ ...settings, EVALUATION_LANGSMITH_API_KEY: value })),
+    ...[undefined, '', 'a/b', 'x'.repeat(65), 'a ', 'é'].map(value => ({ ...settings, EVALUATION_LANGSMITH_PROJECT: value })),
+  ];
+  for (const [index, config] of configurations.entries()) {
+    const trace = createLangSmithTracer(config, async () => {
+      requests++;
+      return new Response();
+    });
+    await trace(() => local.emitActivity({
+      eventId: `evt-${index}`, taskId: 'task-001', runId: 'run-001', timestamp: new Date().toISOString(),
+      node: 'Investigate', actionType: 'run_tests', outcome: 'pass', durationMs: 1, evidenceRefs: [],
+    }));
+  }
+  assert.equal(local.getEvents().length, configurations.length);
+  assert.equal(requests, 0);
+});
+
+test('a completed run sends only generated metadata to the fixed collector', async () => {
+  const requests: Request[] = [];
+  const environment = { ...process.env };
+  const trace = createLangSmithTracer(settings, async request => {
+    requests.push(request);
+    return new Response();
+  });
+  const result = { prompt: 'private', toJSON() { throw new Error('must not serialize'); } };
+  const before = Date.now();
+  assert.equal(await trace(async () => result), result);
+  const after = Date.now();
+  assert.deepEqual({ ...process.env }, environment);
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.ok(request);
+  assert.equal(request.url, 'https://api.smith.langchain.com/runs');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.redirect, 'error');
+  assert.deepEqual(Object.fromEntries(request.headers), {
+    'content-type': 'application/json', 'x-api-key': 'fake-key',
+  });
+  const body = await request.text();
+  assert.ok(!body.includes('fake-key'));
+  const run = JSON.parse(body) as { id: string; start_time: string; end_time: string };
+  assert.match(run.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const start = Date.parse(run.start_time);
+  const end = Date.parse(run.end_time);
+  assert.ok(before <= start && start <= end && end <= after);
+  assert.deepEqual(run, {
+    id: run.id, name: 'evaluation', run_type: 'chain', session_name: 'Repair_01-test',
+    start_time: new Date(start).toISOString(), end_time: new Date(end).toISOString(),
+    inputs: {}, outputs: { outcome: 'success' },
+  });
+});
+
+test('a collector rejection does not replace the operation result or escape unhandled', async () => {
+  let attempts = 0;
+  const trace = createLangSmithTracer(settings, async () => {
+    attempts++;
+    throw new Error('collector rejected');
+  });
+  const result = { accepted: true };
+  assert.equal(await trace(async () => result), result);
+  await setImmediate();
+  assert.equal(attempts, 1);
+});
