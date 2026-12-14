@@ -188,6 +188,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
         .then(async accepted => {
           if (!accepted || !link) return;
           const url = await request(undefined, root.id);
+          while (activeEvaluations) await idle?.promise;
           if (typeof url === 'string') link.url = url;
         })
         .catch(() => undefined);

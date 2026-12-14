@@ -15,6 +15,31 @@ const settings = {
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
 
+test('a resolved private link stays unpublished if another evaluation starts before delivery', async () => {
+  const link: { url?: string } = {};
+  const lookup = Promise.withResolvers<{ id: string; stream: ReadableStreamDefaultController<Uint8Array> }>();
+  const trace = createLangSmithTracer(settings, async request => {
+    if (request.method === 'POST') return new Response();
+    const id = new URL(request.url).pathname.split('/').at(-1) ?? '';
+    return new Response(new ReadableStream<Uint8Array>({ start: stream => lookup.resolve({ id, stream }) }));
+  });
+  const done = () => 'COMPLETED';
+  await trace(async () => undefined, done, link);
+  const { id, stream } = await lookup.promise;
+  const path = `/o/${id}/projects/p/${id}/r/${id}`;
+  stream.enqueue(Buffer.from(JSON.stringify({ id, app_path: path })));
+  await setImmediate();
+  stream.close();
+  await Promise.resolve();
+  await createLangSmithTracer({})(async () => {
+    assert.equal(link.url, undefined);
+    await setImmediate();
+    assert.equal(link.url, undefined);
+  }, done);
+  await setImmediate();
+  assert.equal(link.url, `https://smith.langchain.com${path}`);
+});
+
 test('a streamed private lookup waits until the next evaluation finishes before assembly and parsing', async context => {
   const body = Promise.withResolvers<Uint8Array>();
   const link: { url?: string } = {};
