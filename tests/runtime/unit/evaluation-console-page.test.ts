@@ -374,26 +374,28 @@ function viewOf(over: Record<string, unknown> = {}) {
 }
 const viewResponder = (view: unknown) => () => ({ ok: true, result: view });
 
-for (const race of ['cross-load', 'equal-version', 'old-poll', 'two-polls']) {
+for (const race of ['cross-load', 'equal-version', 'old-poll', 'two-polls', 'direction-cross-load', 'direction-equal-version', 'direction-poll']) {
   test('page ignores an older experiment response: ' + race, async () => {
     const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
     const traceUrl = `https://smith.langchain.com/o/${uuid}/projects/p/${uuid}/r/${uuid}`;
     const delayed = Promise.withResolvers<unknown>();
-    const id = race === 'cross-load' ? 'exp-2' : 'exp-1';
+    const direction = race.startsWith('direction-');
+    const id = race.endsWith('cross-load') ? 'exp-2' : 'exp-1';
     const responses = [{ ok: true, result: viewOf() }, delayed.promise, { ok: true, result: viewOf({ id, traceUrl }) }];
     const browser = bootPage(() => responses.shift());
     browser.el('operator-token').value = 'controlled';
     await browser.loadExperiment();
     browser.el('toggle-poll').handlers.click?.(EVENT);
     const load = () => browser.el('load-experiment').handlers.click?.(EVENT);
-    if (race.includes('poll')) browser.tick();
+    if (direction) browser.el('submit-direction').handlers.click?.(EVENT);
+    else if (race.includes('poll')) browser.tick();
     else load();
     browser.el('experiment-id').value = id;
-    if (race === 'two-polls') browser.tick();
+    if (race === 'two-polls' || race === 'direction-poll') browser.tick();
     else load();
     await browser.settle();
     assert.equal(browser.el('private-trace').href, traceUrl);
-    delayed.resolve({ ok: true, result: viewOf() });
+    delayed.resolve({ ok: true, result: direction ? { experiment: viewOf() } : viewOf() });
     await browser.settle();
     assert.equal(browser.el('experiment-id').value, id);
     assert.equal(browser.el('private-trace').href, traceUrl);

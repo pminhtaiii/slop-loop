@@ -289,8 +289,15 @@ export const SCRIPT = `
     }, function () { show('catalog', 'catalog unavailable'); });
   });
 
-  function onExp(out) {
-    if (out && out.status === 200 && out.data && out.data.result && out.data.result.experiment) renderExperiment(out.data.result.experiment);
+  function onExp() {
+    var epoch = attempt, request = ++sequence;
+    return function (out) {
+      var view = out && out.status === 200 && out.data && out.data.result && out.data.result.experiment;
+      if (!view || epoch !== attempt) return;
+      if (request <= rendered && (view.id !== currentId || view.version <= currentVersion)) return;
+      rendered = Math.max(rendered, request);
+      renderExperiment(view);
+    };
   }
 
   onClick('submit-experiment', function () {
@@ -307,7 +314,7 @@ export const SCRIPT = `
         };
       }
       return { profileId: profile, idempotencyKey: key, source: { kind: 'catalog', caseIds: lines(byId('case-ids').value) } };
-    }).then(onExp);
+    }).then(onExp());
   });
 
   function refresh(poll) {
@@ -353,7 +360,7 @@ export const SCRIPT = `
   onClick('submit-direction', function () {
     send(byId('submit-direction'), 'direction', experimentPath('/directions'), function (key) {
       return { idempotencyKey: key, kind: byId('direction-kind').value, expectedTaskVersion: num('direction-task-version'), expectedControlVersion: num('direction-control-version'), decisionRef: val('direction-decision-ref') || undefined, feedback: val('direction-feedback') || undefined };
-    }).then(onExp);
+    }).then(onExp());
   });
 
   onClick('submit-continue', function () {
@@ -361,7 +368,7 @@ export const SCRIPT = `
     renderTrace();
     send(byId('submit-continue'), 'continuation', experimentPath('/continue'), function (key) {
       return { idempotencyKey: key, directionRef: val('continue-direction-ref'), expectedVersion: num('continue-version') };
-    }).then(onExp);
+    }).then(onExp());
   });
 
   onClick('load-artifact', function () {
