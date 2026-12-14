@@ -35,7 +35,8 @@ export const WORKSPACE_UI_COMPONENTS_STYLE = `
   margin-bottom: 6px; font-size: 11.5px; color: var(--muted); flex-wrap: wrap;
 }
 .msg-title { font-weight: 600; color: var(--text); font-size: 13.5px; margin-bottom: 4px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+.mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, "Segoe UI", ui-monospace, monospace; font-size: 11.5px; }
+.crumb-meta { opacity: 0.7; font-size: 11px; }
 .inline-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px;
   padding: 1px 5px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border);

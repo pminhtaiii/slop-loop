@@ -20,21 +20,33 @@ const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
     });
   }
 
+  function makeCopyBtn(textToCopy, label) {
+    var copyBtn = el("button", "hist-act", label || "Copy");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(textToCopy || "")).then(function () {
+          copyBtn.textContent = "Copied";
+          setTimeout(function () { copyBtn.textContent = label || "Copy"; }, 1200);
+        }).catch(function () {});
+      }
+    });
+    return copyBtn;
+  }
+
+  function makeDigestRow(parent, digest) {
+    var digRow = el("div", "msg-head crumb-meta");
+    digRow.appendChild(el("span", "crumb mono", "digest: " + digest));
+    digRow.appendChild(makeCopyBtn(digest, "Copy"));
+    parent.appendChild(digRow);
+  }
+
   function makeCodeBlock(codeText, lang) {
     var wrap = el("div", "code-wrap");
     var bar = el("div", "code-bar");
     bar.appendChild(el("span", "mono", lang || "code"));
-    var copyBtn = el("button", "hist-act", "Copy");
-    copyBtn.type = "button";
-    copyBtn.addEventListener("click", function () {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(codeText).then(function () {
-          copyBtn.textContent = "Copied";
-          setTimeout(function () { copyBtn.textContent = "Copy"; }, 1200);
-        }).catch(function () {});
-      }
-    });
-    bar.appendChild(copyBtn);
+    bar.appendChild(makeCopyBtn(codeText, "Copy"));
     wrap.appendChild(bar);
     wrap.appendChild(el("pre", "codebox", codeText));
     return wrap;

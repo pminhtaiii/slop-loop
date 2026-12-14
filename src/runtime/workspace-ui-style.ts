@@ -61,8 +61,8 @@ export const WORKSPACE_UI_BASE_STYLE = `
   --surface: #ffffff;
   --surface-2: #eff1ec;
   --surface-3: #e3e6de;
-  --border: #dde0d8;
-  --border-strong: #c4c9be;
+  --border: #cdd3c7;
+  --border-strong: #adb5a5;
   --text: #141619;
   --muted: #5b636e;
   --accent: #141619;

@@ -230,7 +230,10 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
         var cCard = el("div", "citation-card" + (filePath ? " clickable" : ""));
         var lineSuffix = startLine ? (":" + startLine + (endLine && endLine !== startLine ? "-" + endLine : "")) : "";
         var loc = (filePath || "file") + lineSuffix;
-        cCard.appendChild(el("div", "mono", loc));
+        var cRow = el("div", "msg-head");
+        cRow.appendChild(el("span", "mono", loc));
+        cRow.appendChild(makeCopyBtn(loc, "Copy"));
+        cCard.appendChild(cRow);
         if (c.symbol || c.excerpt || c.snippet || c.evidenceId) {
           cCard.appendChild(el("div", "crumb", c.symbol || c.excerpt || c.snippet || c.evidenceId));
         }
@@ -335,12 +338,17 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var severity = assessment.severity && assessment.severity.value;
     var destination = assessment.destination && assessment.destination.value;
     var grid = el("div", "kv-grid");
-    if (res.triageId || res.id) grid.appendChild(kvItem("Triage ID", String(res.triageId || res.id)));
     if (classification) grid.appendChild(kvItem("Classification", String(classification)));
     if (severity) grid.appendChild(kvItem("Severity", String(severity)));
     if (destination) grid.appendChild(kvItem("Destination", String(destination)));
     if (res.clarity || res.clarityScore !== undefined) grid.appendChild(kvItem("Clarity", String(res.clarity || res.clarityScore)));
     if (grid.childNodes.length) card.appendChild(grid);
+    if (res.triageId || res.id) {
+      var tid = el("div", "crumb mono", "Triage ID: " + String(res.triageId || res.id));
+      tid.style.opacity = "0.7";
+      tid.style.fontSize = "11px";
+      card.appendChild(tid);
+    }
 
     var summary = outcome.safeMessage || res.summary || res.rationale || res.reason;
     if (summary) {

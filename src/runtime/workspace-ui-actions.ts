@@ -135,6 +135,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
   async function launchRun(source, label) {
     try {
       state.workflow = "fix";
+      state.bugOptionsOpen = false;
       state.previewMsg = null;
       state.inspectorOpen = true;
       setStatus("Running...", "warn");
@@ -215,6 +216,9 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
         decision: decision
       });
       if (decision === "approve" && decided.outcome === "ok" && decided.eventRef) {
+        upsertRun(Object.assign({}, run, { status: "running", _approval: null }));
+        setStatus("Running...", "warn");
+        renderAll();
         await resumeAndContinue(run, decided.eventRef, "resume");
       } else {
         await refreshActive();
