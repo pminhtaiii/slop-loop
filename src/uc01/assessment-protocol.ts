@@ -125,6 +125,20 @@ export function checkSettlement(settled: unknown, accountingRef: string, usage: 
   }
 }
 
+export function modelTimeout(attempted: boolean, returned: unknown): unknown {
+  // The adapter can reject before fetch, just before the assessor's post-call clock check.
+  if (!attempted) return { kind: 'failure', status: 'timeout', reasonCode: 'deadline-exceeded', eventRef: 'uc01-model' };
+  if (returned !== undefined) {
+    try {
+      const failure = record(returned, ['kind', 'status', 'reasonCode', 'eventRef']);
+      if (failure.kind === 'failure' && failure.status === 'timeout' && failure.reasonCode === 'deadline-exceeded' && failure.eventRef === 'uc01-model') return failure;
+    } catch {
+      // A late, malformed response cannot establish that dispatch was skipped.
+    }
+  }
+  return { kind: 'failure', status: 'uncertain', reasonCode: 'provider-timeout', eventRef: 'uc01-model' };
+}
+
 export function clock(now: () => number): number {
   const result = now();
   if (!Number.isSafeInteger(result) || result < 0) stop('invalid-input', 'invalid-clock');

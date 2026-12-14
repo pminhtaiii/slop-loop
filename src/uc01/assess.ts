@@ -1,6 +1,6 @@
 import type { Admission, AssessmentDependencies, OperationContext } from './assessment-ports.ts';
 export type { Admission, AssessmentDependencies, AssessmentPorts, ModelRequest, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
-import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded } from './assessment-protocol.ts';
+import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded, modelTimeout } from './assessment-protocol.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
 import { validateSourceEvidence } from '../contracts/foundation/uc03.ts';
 import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Evidence, type Invocation, type Outcome } from './contracts.ts';
@@ -169,17 +169,16 @@ export class IssueAssessor {
         const reservationRef = id(reservation.reservationRef);
         let raw: unknown;
         let attempted = false;
+        let returned: unknown;
         try {
-          raw = await call(operation, () => {
+          raw = await call(operation, async () => {
             attempted = true;
             modelCalls += 1;
-            return ports.proposeAssessment(operation, admission, { ...payload, reservationRef });
+            returned = await ports.proposeAssessment(operation, admission, { ...payload, reservationRef });
+            return returned;
           });
         } catch (error) {
-          if (error instanceof Stopped && error.status === 'timeout') {
-            const reasonCode = attempted ? 'provider-timeout' : 'deadline-exceeded';
-            raw = { kind: 'failure', status: attempted ? 'uncertain' : 'timeout', reasonCode, eventRef: 'uc01-model' };
-          }
+          raw = error instanceof Stopped && error.status === 'timeout' ? modelTimeout(attempted, returned) : undefined;
         }
         const usage = observedUsage(raw, reservationRef, ceiling, real ? production : undefined);
         let settled: unknown;

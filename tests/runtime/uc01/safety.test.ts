@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createUC01RealModelAdapter } from '../../../src/uc01/real-model.ts';
 import { IssueAssessor, type AssessmentPorts } from '../../../src/uc01/assess.ts';
 import { fixtureLimits, sha256Text, type Invocation, type Outcome, type Proposal, type Question, type TrustedContext, type Usage } from '../../../src/uc01/contracts.ts';
 import { UC01_PUBLIC_CASES, publicEvidenceForCase, trustedCatalogForCase } from '../support/uc01/fixtures.ts';
@@ -602,6 +603,29 @@ test('C17 expiry between reservation and dispatch retains the ceiling without bl
   };
   safeFailure(h, await h.run(), 'uncertain', 'deadline-exceeded');
   assert.equal(h.requests.length, 0);
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+});
+
+test('C17 expiry inside the model adapter preserves its deadline failure before fetch', async () => {
+  const h = harness();
+  let calls = 0;
+  const model = createUC01RealModelAdapter({
+    apiKey: 'fixture',
+    pricing: { pricingId: ceiling.pricingId, inputRate: 1, outputRate: 1, denominator: 1 },
+    async fetch() {
+      calls += 1;
+      throw new Error('unexpected dispatch');
+    },
+  });
+  h.options.ports = {
+    ...h.ports,
+    async proposeAssessment(context, admission, request) {
+      h.setTime(context.deadlineEpochMs);
+      return model.proposeAssessment(context, admission, request);
+    },
+  };
+  safeFailure(h, await h.run(), 'uncertain', 'deadline-exceeded');
+  assert.equal(calls, 0);
   assert.equal(h.settlements[0]?.state, 'uncertain');
 });
 
