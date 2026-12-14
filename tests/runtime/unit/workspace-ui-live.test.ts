@@ -137,7 +137,7 @@ describe('workspace-ui --live mode', () => {
           };
       return new Response(
         JSON.stringify({
-          candidates: [{ content: { parts: [{ text: JSON.stringify(replyObj) }] } }],
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(replyObj) }] } }],
           usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 18, totalTokenCount: 30 },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -175,6 +175,21 @@ describe('workspace-ui --live mode', () => {
       assert.equal(revJson.result.status, 'changes-requested');
       assert.equal(revJson.result.findings[0]?.file, 'a.ts');
 
+      const triageRes = await fetch(`${srv.url}/api/uc01/triage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-operator-token': token, origin: srv.url },
+        body: JSON.stringify({
+          idempotencyKey: 'live-uc01-1',
+          repositoryId: 'workspace',
+          issue: { title: 'Bug', body: 'Broken on startup' },
+        }),
+      });
+      const body = (await triageRes.json()) as { result: { triageId: string; version: number; outcome: { assessment: { provenance: string } } } };
+      assert.equal(triageRes.status, 200, JSON.stringify(body));
+      assert.equal(body.result.version, 1);
+      assert.equal(body.result.outcome.assessment.provenance, 'mock');
+      const restored = await fetch(srv.url + '/api/uc01/triage/' + body.result.triageId, { headers: { 'x-operator-token': token } });
+      assert.equal(restored.status, 200);
       const sessRes = await fetch(`${srv.url}/api/uc02/sessions`, {
         method: 'POST',
         headers: {
@@ -186,18 +201,6 @@ describe('workspace-ui --live mode', () => {
         body: '{}',
       });
       assert.equal(sessRes.status, 201);
-
-      const triageRes = await fetch(`${srv.url}/api/uc01/triage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-operator-token': token, origin: srv.url },
-        body: JSON.stringify({
-          idempotencyKey: 'live-uc01-1',
-          repositoryId: 'workspace',
-          issue: { title: 'Bug', body: 'Broken on startup' },
-        }),
-      });
-      assert.notEqual(triageRes.status, 409);
-      assert.notEqual(triageRes.status, 503);
     } finally {
       await srv.close();
       rmSync(root, { recursive: true, force: true });

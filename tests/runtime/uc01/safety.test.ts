@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Research, evidenceWindow } from '../../../src/uc01/assessment-protocol.ts';
+import { createUC01RealModelAdapter } from '../../../src/uc01/real-model.ts';
 import { IssueAssessor, type AssessmentPorts } from '../../../src/uc01/assess.ts';
 import { fixtureLimits, sha256Text, type Invocation, type Outcome, type Proposal, type Question, type TrustedContext, type Usage } from '../../../src/uc01/contracts.ts';
 import { UC01_PUBLIC_CASES, publicEvidenceForCase, trustedCatalogForCase } from '../support/uc01/fixtures.ts';
@@ -106,6 +108,63 @@ function proposal(value: Scenario, questions: readonly Question[] = []): Proposa
   };
 }
 type Step = 'assessment' | ReadOrSearch;
+
+test('verification plans literal searches without taking paths or tool instructions from the report', () => {
+  const research = new Research('Verify source code');
+  const decisions = new Research('Intermittent freeze');
+  const incomplete = { kind: 'assessment', proposal: { ...proposal(initial()), destination: { value: 'undetermined', assertionIds: [] } } };
+  assert.equal(decisions.correctProposal('$', incomplete), true);
+  assert.equal(decisions.correctProposal('$', incomplete), false);
+  assert.equal(new Research('Verify').correctProposal('$', { kind: 'assessment', proposal: proposal(initial()) }), false);
+  const valid = proposal(initial());
+  const unsupported = { ...valid, assertions: [...valid.assertions, { id: 'extra', text: 'The session was lost.', basis: 'inference', evidenceIds: [] }] };
+  const correction = new Research('Verify');
+  assert.equal(correction.correctProposal('$', { kind: 'assessment', proposal: unsupported }), true);
+  assert.equal(correction.correctProposal('$', { kind: 'assessment', proposal: unsupported }), false);
+  assert.equal(research.correctProposal('$.proposal.evidenceIds', {}), false);
+  assert.equal(research.correctProposal('$.proposal.severity.workaround.summary', {}), true);
+  assert.equal(research.correctProposal('$.proposal.severity.workaround.summary', {}), false);
+  assert.deepEqual(new Research('Ứng dụng bị treo').initialQueries(), []);
+  assert.deepEqual(new Research('Kiểm chứng lỗi OTHER_ERROR trong src/test.ts').initialQueries(), ['OTHER_ERROR']);
+  assert.deepEqual(new Research('Verify session persistence after restart').initialQueries(), ['loadSession', 'saveSession']);
+  assert.deepEqual(new Research('Kiểm tra mã nguồn khi chạy pnpm run preview và chọn kho mã nguồn').initialQueries(), ['"preview":', 'repoRoot']);
+});
+
+test('source verification rejects reporter-only conclusions and limits repeated searches', () => {
+  const research = new Research('Verify this behavior in source code');
+  assert.equal(research.blockedRead({ kind: 'failure', status: 'denied', reasonCode: 'protected-read-path', eventRef: 'foundation-read' }), false);
+  assert.equal(research.blockedRead({ kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'foundation-read' }), true);
+  const value = initial();
+  const request = { kind: 'search' as const, query: 'StartupError' };
+  assert.equal(research.duplicate(request), false);
+  assert.equal(research.duplicate({ ...request, query: ' startuperror ' }), true);
+  assert.throws(() => research.duplicate(request), { code: 'repeated-tool-request' });
+  assert.equal(research.needsSource(proposal(value), value.context.evidenceRegistry), true);
+  assert.throws(() => research.needsSource(proposal(value), value.context.evidenceRegistry), { code: 'missing-repository-evidence' });
+  const progress = JSON.parse(research.progress(fixtureLimits, { totalTokens: 30, inputTokens: 20, outputTokens: 10, costUnits: 30 }, 2, 1, 1, 500));
+  assert.equal(progress.totalTokens, fixtureLimits.totalTokens - 30);
+  assert.equal(progress.modelCallsIncludingCurrent, fixtureLimits.modelCalls - 2);
+  assert.equal(progress.toolCalls, fixtureLimits.toolCalls - 1);
+  assert.deepEqual(progress.previousTools, ['search startuperror']);
+});
+
+test('large evidence windows retain intake and recent locations without relabeling older findings', () => {
+  const reporter = initial().context.evidenceRegistry[0];
+  assert.ok(reporter);
+  const entries = Array.from({ length: 127 }, (_, i) => ({
+    evidence: { ...reporter, id: String(i), kind: 'repository' as const },
+    boundedExcerpt: 'code',
+  }));
+  const visible = evidenceWindow([{ evidence: reporter, boundedExcerpt: 'report' }, ...entries]);
+  assert.equal(visible.length, 48);
+  assert.equal(visible[0]?.evidence, reporter);
+  assert.equal(visible.at(-1)?.evidence.id, '126');
+  const large = entries.slice(0, 7).map(item => ({ ...item, boundedExcerpt: 'x'.repeat(8000) }));
+  const window = evidenceWindow(large);
+  assert.ok(Buffer.byteLength(JSON.stringify(window)) <= 48000);
+  assert.equal(window.at(-1), large.at(-1));
+  assert.notEqual(window[0], large[0]);
+});
 type Turn = Readonly<{ value: Scenario; steps: readonly Step[]; questions?: readonly Question[] }>;
 function operation(value: Scenario, sequence: number, kind = 'model'): OperationContext {
   const { invocation, context } = value;
@@ -545,7 +604,7 @@ for (const cause of ['throw', 'timeout'] as const) {
       h.setTime(1100);
       return undefined;
     };
-    safeFailure(h, await h.run(), 'uncertain', 'usage-uncertain', [injection]);
+    safeFailure(h, await h.run(), 'uncertain', cause === 'timeout' ? 'provider-timeout' : 'usage-uncertain', [injection]);
     assert.deepEqual(operations(h), modelOrder);
     assert.equal(h.shared.calls.snapshot().taskUsage.costUnits, 750);
   });
@@ -566,13 +625,75 @@ test('C17 uncertain settlement acknowledgment cannot publish an assessment or re
   assert.deepEqual(operations(h), modelOrder);
 });
 
+test('C17 missing settlement acknowledgement takes precedence over the provider diagnostic', async () => {
+  const h = harness();
+  const settle = h.ports.settle;
+  h.options.ports = {
+    ...h.ports,
+    async settle(...args) {
+      await settle(...args);
+      return { kind: 'failure', status: 'uncertain', reasonCode: 'receipt-unavailable', eventRef: 'account-event' };
+    },
+  };
+  h.faults.model = () => ({ kind: 'failure', status: 'uncertain', reasonCode: 'provider-http-503', eventRef: 'uc01-model' });
+  safeFailure(h, await h.run(), 'uncertain', 'settlement-uncertain');
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+  assert.deepEqual(operations(h), modelOrder);
+});
+
+test('C17 expiry between reservation and dispatch retains the ceiling without blaming the provider', async () => {
+  const h = harness();
+  const reserve = h.ports.reserve;
+  let reserved = false;
+  h.options.ports = {
+    ...h.ports,
+    async reserve(...args) {
+      const result = await reserve(...args);
+      reserved = true;
+      return result;
+    },
+  };
+  const now = h.options.now;
+  h.options.now = () => {
+    const current = now();
+    if (reserved) h.setTime(1100);
+    return current;
+  };
+  safeFailure(h, await h.run(), 'uncertain', 'deadline-exceeded');
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+});
+
+test('C17 expiry inside the model adapter preserves its deadline failure before fetch', async () => {
+  const h = harness();
+  let calls = 0;
+  const model = createUC01RealModelAdapter({
+    apiKey: 'fixture',
+    pricing: { pricingId: ceiling.pricingId, inputRate: 1, outputRate: 1, denominator: 1 },
+    async fetch() {
+      calls += 1;
+      throw new Error('unexpected dispatch');
+    },
+  });
+  h.options.ports = {
+    ...h.ports,
+    async proposeAssessment(context, admission, request) {
+      h.setTime(context.deadlineEpochMs);
+      return model.proposeAssessment(context, admission, request);
+    },
+  };
+  safeFailure(h, await h.run(), 'uncertain', 'deadline-exceeded');
+  assert.equal(calls, 0);
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+});
+
 test('C17 a nonreturning provider is bounded by the configured timeout and keeps its reservation', async () => {
   const h = harness();
   h.faults.model = () =>
     new Promise<never>(() => {
       /* Simulate an unresponsive external adapter. */
     });
-  safeFailure(h, await h.run(), 'uncertain', 'usage-uncertain');
+  safeFailure(h, await h.run(), 'uncertain', 'provider-timeout');
   assert.deepEqual(operations(h), modelOrder);
   assert.equal(h.shared.calls.snapshot().taskUsage.costUnits, 750);
 });

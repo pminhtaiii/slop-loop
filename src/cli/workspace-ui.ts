@@ -367,7 +367,8 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       case 'proxy': {
         const auxiliary = liveTargetUrl && (urlPath === '/api/uc01' || urlPath.startsWith('/api/uc01/') || urlPath === '/api/uc06/review') ? liveTargetUrl : undefined;
         const internalTarget = isUc02 ? uc02TargetUrl : auxiliary;
-        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs, Boolean(isUc02 && internalTarget));
+        const timeout = urlPath.startsWith('/api/uc01/') && options.proxyTimeoutMs === undefined ? 1_680_000 : proxyTimeoutMs;
+        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, timeout, Boolean(isUc02 && internalTarget));
 
         return;
       }

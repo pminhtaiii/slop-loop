@@ -21,7 +21,15 @@ export type OperationContext = Readonly<{
 }>;
 export type Admission = Readonly<{ kind: 'admitted'; admissionRef: string; requestId: string; contextDigest: string }>;
 export type ReserveCeiling = Readonly<{ inputTokens: number; outputTokens: number; totalTokens: number; costUnits: number; pricingId: string }>;
-export type ModelRequest = Readonly<{ role: 'triage'; invocation: Invocation; evidence: readonly ModelEvidence[]; priorQuestions: readonly Question[]; catalog: Catalog; reservationRef: string }>;
+export type ModelRequest = Readonly<{
+  role: 'triage';
+  progress?: string;
+  invocation: Invocation;
+  evidence: readonly ModelEvidence[];
+  priorQuestions: readonly Question[];
+  catalog: Catalog;
+  reservationRef: string;
+}>;
 export type SafeEvent = Readonly<{
   eventId: string;
   type: string;

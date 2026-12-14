@@ -1,7 +1,9 @@
 /** Live UC-01/UC-06 auxiliary routes. Repair and consent require an admitted host. */
 import { createConsoleServer } from './console-server.ts';
 import { fail } from './evaluation-service.ts';
-import { createLiveUc01Port, createLiveUc06Port } from './workspace-ui-live-triage-review.ts';
+import { createUc01HttpService } from './uc01-http.ts';
+import { resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
+import { createLiveUc06Port } from './workspace-ui-live-triage-review.ts';
 
 export interface LiveConsoleUpstream {
   readonly url: string;
@@ -16,7 +18,9 @@ export async function createLiveConsoleUpstream(options: {
   readonly fetch?: typeof globalThis.fetch;
 }): Promise<LiveConsoleUpstream> {
   const env = options.env ?? process.env;
-  const uc01 = createLiveUc01Port({
+  const uc01 = createUc01HttpService({
+    repositoryId: 'workspace',
+    gemini: resolveLiveGeminiConfig({ ...env, GEMINI_MODEL_ID: env['GEMINI_MODEL_ID']?.trim() || env['GEMINI_MODEL'] }),
     repoRoot: options.repoRoot,
     storeRoot: options.storeRoot,
     env,
