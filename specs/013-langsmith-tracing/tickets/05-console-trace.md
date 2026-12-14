@@ -4,9 +4,9 @@
 
 **Blocked by:** 03, 04
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] Drive controlled console evaluation and refresh. Verify the rendered private link identifies the correct root with agent, model and tool descendants. Reject malformed, foreign and mismatched URLs. No stale link on resume or late completion.
-- [ ] Keep the latest valid private root link when a child send fails. Omit the link separately for disabled tracing, root rejection and failed URL resolution. Never issue public-share requests or claim complete delivery. Compare console outcomes and effects with tracing off.
-- [ ] Repeat 02 whole-host traffic interception through the console with model and tool canaries. Assert no raw canaries or credentials in content, diagnostics, responses or markup. With a sentinel host key capture at least one controlled repository launch at the child boundary. Assert the key name and value are absent from the child environment and arguments; no live repository execution.
-- [ ] Supply opt-in synthetic send and fresh-process retrieval checks. Record project retrieval and matching hierarchy separately; leave live acceptance pending without credentials or successful retrieval.
+- [x] Drive controlled console evaluation and refresh. Verify the rendered private link identifies the correct root with agent, model and tool descendants. Reject malformed, foreign and mismatched URLs. No stale link on resume or late completion.
+- [x] Keep the latest valid private root link when a child send fails. Omit the link separately for disabled tracing, root rejection and failed URL resolution. Never issue public-share requests or claim complete delivery. Compare console outcomes and effects with tracing off.
+- [x] Repeat 02 whole-host traffic interception through the console with model and tool canaries. Assert no raw canaries or credentials in content, diagnostics, responses or markup. With a sentinel host key capture at least one controlled repository launch at the child boundary. Assert the key name and value are absent from the child environment and arguments; no live repository execution.
+- [x] Supply opt-in synthetic send and fresh-process retrieval checks. Record project retrieval and matching hierarchy separately; leave live acceptance pending without credentials or successful retrieval.
