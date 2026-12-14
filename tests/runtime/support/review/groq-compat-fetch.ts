@@ -126,9 +126,13 @@ export function createPacedGroqCompatFetch(baseFetch: typeof globalThis.fetch = 
     if (target !== GROQ_MESSAGES_URL) {
       return baseFetch(input, init);
     }
-    const headers = new Headers(init?.headers);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const apiKey = headers.get('x-api-key') ?? '';
-    const parsed = JSON.parse(typeof init?.body === 'string' ? init.body : String(init?.body ?? '{}')) as AnthropicPayload;
+    const rawBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : String(init?.body ?? '{}'));
+    if (typeof rawBody !== 'object' || rawBody === null || Array.isArray(rawBody)) {
+      return new Response(JSON.stringify({ error: { message: 'Expected JSON object payload' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }
+    const parsed = rawBody as AnthropicPayload;
 
     const isReviewerPrompt = typeof parsed.system === 'string' && parsed.system.includes('"status":"accepted"|"findings"');
     const wantsJsonObject = !isReviewerPrompt && typeof parsed.system === 'string' && parsed.system.toLowerCase().includes('json');
@@ -163,7 +167,8 @@ export function createPacedGroqCompatFetch(baseFetch: typeof globalThis.fetch = 
       const errorText = await upstream.text();
       return new Response(errorText, { status: upstream.status, headers: { 'content-type': 'application/json' } });
     }
-    const raw = (await upstream.json()) as GroqChoiceResponse;
+    const rawJson: unknown = await upstream.json();
+    const raw: GroqChoiceResponse = typeof rawJson === 'object' && rawJson !== null && !Array.isArray(rawJson) ? (rawJson as GroqChoiceResponse) : {};
     const text = raw.choices?.[0]?.message?.content ?? '';
     const stopReason = raw.choices?.[0]?.finish_reason === 'length' ? 'max_tokens' : 'end_turn';
     const wrapped = {

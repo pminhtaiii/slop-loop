@@ -7,9 +7,9 @@
  * evaluator. It is iteration-bounded by the task's remaining review-iteration room and the profile's
  * `reviewerIterations`, and returns `undefined` for any state, purpose or budget it does not cover.
  *
- * It is the unbound review path only: no review context, evidence bundle or prompt is attached here
- * (UC-06's bound review stays gated at `src/uc03/graph-v02.ts`), so the request is minted over the
- * same empty evidence projection the Review node dispatches.
+ * Supports both the unbound review path (when `reviewContext` is omitted, minting over the empty
+ * evidence projection) and UC-06 bound review (`reviewContext` + `evidence` forwarded into
+ * `reviewerContextDigest`).
  */
 import { randomUUID } from 'node:crypto';
 import type { BugTask, ProviderRequest, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';

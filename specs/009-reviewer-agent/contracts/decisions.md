@@ -144,7 +144,7 @@ Under explicit user authorization on 2026-12-11 acting across the shared console
 - Wired Workspace UI `Ask Codebase` (`/api/uc02/*`) and `Triage Issue` (`/api/uc01/triage`) workflows.
 - Upgraded `tests/runtime/uc04/integration.test.ts` (T013) and `tests/runtime/integration/uc06-review-restart.test.ts` (T013) with real OS subprocess `SIGKILL` recovery over `DurableStatePortV02` and `DurableStore` budget journals/pauses.
 - Added `evals/issues/` (`FEAT-01`..`FEAT-03`, `setup-issues.mjs`, `grade-issues.mjs`) for UC-04 hidden-test evaluation.
-- Live OpenRouter model execution (`uc06-review-real.test.ts` / `uc06-review-quality.test.ts`) remains gated on `OPENROUTER_API_KEY` and `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` at runtime.
+- Live OpenRouter model execution (`uc06-review-real.test.ts` / `uc06-review-quality.test.ts`) was gated on `OPENROUTER_API_KEY` and `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` in this 2026-12-11 snapshot (superseded on 2026-12-14 below by `UC06_RUN_REAL_INTEGRATION=1` / `UC06_RUN_REAL_QUALITY=1`, `UC03_REAL_TIER_PROFILE`, and `ANTHROPIC_API_KEY`).
 
 ## 2026-12-14 Phase 6 T011–T013 real-tier acceptance
 

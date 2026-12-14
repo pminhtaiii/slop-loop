@@ -3,11 +3,13 @@
  * Binds `prepareReviewContext`, `DurableReviewEvidenceStore`, and `DEEPSEEK_REVIEW_PROMPT` onto an
  * already-bound real-tier UC-03 task (`DurableStatePortV02`, `DurableApprovalStore`, `BaselineEvidenceStore`).
  */
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeCanonicalSha256 as hash, type BugTask, type TaskState, type VerificationResult } from '../../../../src/contracts/foundation/uc03.ts';
 import type { ReviewEvidencePortV1, ReviewProfileV1 } from '../../../../src/contracts/review.ts';
 import { DEEPSEEK_REVIEW_PROMPT } from '../../../../src/foundation/deepseek-review-profile.ts';
+import type { ConsoleApprovalPort } from '../../../../src/runtime/console-server.ts';
 import { loadVerifiedPatchAncestry } from '../../../../src/uc03/graph-patch-ancestry.ts';
 import { createVerificationApprovalContext } from '../../../../src/uc03/post-patch-verification-authority.ts';
 import type { UC03GraphConfigV02 } from '../../../../src/uc03/graph-types-v02.ts';
@@ -18,9 +20,9 @@ import type { RealTierBoundTask } from '../../../../src/runtime/real-tier-task-b
 
 export const BOUND_REVIEW_PROMPT = Object.freeze({ ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16_384, maxResponseBytes: 131_072 });
 
-export function createBoundReviewProfile(requiredConventionPaths: readonly string[] = ['CONVENTIONS.md']): ReviewProfileV1 {
+export function createBoundReviewProfile(requiredConventionPaths: readonly string[] = ['CONVENTIONS.md'], profileId = 'uc06-real-tier-review-profile'): ReviewProfileV1 {
   return Object.freeze({
-    profileId: 'uc06-real-tier-review-profile',
+    profileId,
     profileVersion: '1',
     promptVersion: BOUND_REVIEW_PROMPT.version,
     promptDigest: BOUND_REVIEW_PROMPT.digest,
@@ -35,6 +37,22 @@ export function createBoundReviewProfile(requiredConventionPaths: readonly strin
     maxOutputBytes: BOUND_REVIEW_PROMPT.maxOutputBytes,
     maxResponseBytes: BOUND_REVIEW_PROMPT.maxResponseBytes,
   });
+}
+
+export async function approveConsole(consolePort: ConsoleApprovalPort, experimentId: string): Promise<string> {
+  const shown = await consolePort.presentation(experimentId);
+  assert.equal(shown.ok, true, JSON.stringify(shown));
+  if (!shown.ok) throw new Error('presentation failed');
+  const view = shown.value as { readonly presentation: { readonly presentationDigest: string; readonly requestVersion: number; readonly decisionId: string } };
+  const decided = await consolePort.decide({
+    experimentId,
+    presentationDigest: view.presentation.presentationDigest,
+    expectedVersion: view.presentation.requestVersion,
+    decision: 'approve',
+    idempotencyKey: `key-${view.presentation.decisionId}`,
+  });
+  assert.equal(decided.ok, true, JSON.stringify(decided));
+  return view.presentation.decisionId;
 }
 
 /**
@@ -132,12 +150,9 @@ export function attachRealBoundReviewConfig(options: BoundReviewConfigOptions): 
       if (!originalDecision) return undefined;
 
       const originalAuth = ancestry.admission.context.policyAuthorityRef;
-      const reviewBase: Record<string, unknown> = { ...current };
-      if (phase === 'completion' && current.node === 'Deliver') {
-        delete reviewBase['outcome'];
-      }
-      const reviewState: TaskState =
-        phase === 'completion' && current.node === 'Deliver' ? { ...(reviewBase as unknown as TaskState), node: 'Review', activeDecisionId: current.plan.decisionRef } : current;
+      const { outcome: _omitted, ...withoutOutcome } = current;
+      void _omitted;
+      const reviewState: TaskState = phase === 'completion' && current.node === 'Deliver' ? { ...withoutOutcome, node: 'Review', activeDecisionId: current.plan.decisionRef } : current;
       const cc = createVerificationApprovalContext(task, reviewState, snapshot.policyIdentity, snapshot.decisionAuthorityGeneration, currentDecision);
       const hc = createVerificationApprovalContext(task, originalState, originalAuth, originalAuth.decisionAuthorityGeneration, originalDecision, 'historical-patch');
       if (!cc || !hc) return undefined;

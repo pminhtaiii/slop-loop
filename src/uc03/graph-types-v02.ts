@@ -218,32 +218,26 @@ export function admitReviewMaterial(
   return parsed.ok ? deepFreeze({ context: parsed.value, evidence: prepared.evidence }) : undefined;
 }
 
-/** Current owner ledgers can prove only a first task review; later missing history stays closed. */
-export function isUnspentFirstReview(state: TaskState): boolean {
-  const parsed = validateTaskState(state);
-  if (!parsed.ok || parsed.value.node !== 'Review' || parsed.value.latestReviewRef || parsed.value.reviewRefs?.length) return false;
-  const rows = parsed.value.budgetLedgers?.filter(row => row.kind === 'iteration' || row.kind === 'review_iteration') ?? [];
-  return (
-    rows.filter(row => row.scope === 'task').length === 1 &&
-    rows.filter(row => row.scope === 'run').length <= 1 &&
-    rows.every(row => row.consumed === 0 && row.reservations.length === 0 && row.limit > 0)
-  );
-}
-
-/** Proves each prior review iteration already produced a persisted review or repaired patch with remaining budget. */
+/** Proves every prior review iteration already produced a persisted review record with remaining budget and zero pending reservations. */
 export function isUnspentReviewRound(state: TaskState): boolean {
   const parsed = validateTaskState(state);
   if (!parsed.ok || parsed.value.node !== 'Review') return false;
-  const completedReviews = parsed.value.reviewRefs?.length ?? 0;
+  const reviewRefs = parsed.value.reviewRefs ?? [];
+  const completedReviews = reviewRefs.length;
+  if (new Set(reviewRefs).size !== completedReviews) return false;
   if (completedReviews === 0 && parsed.value.latestReviewRef) return false;
-  if (completedReviews > 0 && (!parsed.value.latestReviewRef || !parsed.value.reviewRefs?.includes(parsed.value.latestReviewRef))) return false;
-  const rows = parsed.value.budgetLedgers?.filter(row => row.kind === 'iteration' || row.kind === 'review_iteration') ?? [];
+  if (completedReviews > 0 && (!parsed.value.latestReviewRef || !reviewRefs.includes(parsed.value.latestReviewRef))) return false;
   const repair = parsed.value.budgetLedgers?.find(row => row.scope === 'task' && row.kind === 'repair');
-  const repairCount = repair?.consumed ?? 0;
+  if (repair && repair.reservations.length > 0) return false;
+  // `repair.ts` clears `reviewRefs` when entering Repair, while `graph-review.ts` retains each persisted
+  // `review-<requestId>` ref in `evidenceRefs`; `Verify -> Repair` never adds one.
+  const persistedReviewRefs = parsed.value.evidenceRefs?.filter(ref => ref.startsWith('review-')).length ?? 0;
+  const priorCompletedReviews = completedReviews > 0 ? completedReviews : persistedReviewRefs;
+  const rows = parsed.value.budgetLedgers?.filter(row => row.kind === 'iteration' || row.kind === 'review_iteration') ?? [];
   return (
     rows.filter(row => row.scope === 'task').length === 1 &&
     rows.filter(row => row.scope === 'run').length <= 1 &&
-    rows.every(row => row.reservations.length === 0 && row.consumed < row.limit && (row.consumed === completedReviews || (completedReviews === 0 && repairCount >= 1 && row.consumed < repairCount)))
+    rows.every(row => row.reservations.length === 0 && row.consumed < row.limit && row.consumed === priorCompletedReviews)
   );
 }
 

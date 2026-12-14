@@ -21,8 +21,6 @@ import {
   type VerificationApprovalResolutionV02,
   type VerificationResult,
 } from '../../../../src/contracts/foundation/uc03.ts';
-import type { ReviewProfileV1 } from '../../../../src/contracts/review.ts';
-import { DEEPSEEK_REVIEW_PROMPT } from '../../../../src/foundation/deepseek-review-profile.ts';
 import { createDeepSeekTransport } from '../../../../src/foundation/deepseek-transport.ts';
 import { HostModelPortV02, type DispatchAuthorityFacts } from '../../../../src/foundation/model-v02.ts';
 import { createRuntimeReviewer, reviewerContextDigest, usesCanonicalReviewerIngress } from '../../../../src/foundation/reviewer.ts';
@@ -38,6 +36,7 @@ import { issueRealExecutionAdmission, runAdmittedEvaluation, type SharedEvaluati
 import { UC06_QUALITY_CASES, type UC06QualityCaseDescriptor } from '../../../../eval/uc06/catalog.ts';
 import { evaluateQualitySuite, type CaseObservationInput, type UC06QualitySummary } from '../../../../eval/uc06/grade.ts';
 import { registerUC06Evaluation, UC06_DATASET_ADAPTER_VERSION, UC06_DATASET_ID, UC06_DATASET_VERSION, type UC06EvaluationAdapter } from '../../../../eval/uc06/registration.ts';
+import { BOUND_REVIEW_PROMPT, createBoundReviewProfile } from './real-bound-review.ts';
 import { createPacedGroqCompatFetch } from './groq-compat-fetch.ts';
 import { createFixtureExecutorIdentityV02, createFixtureProviderAdmissionReceiptV02 } from '../uc03/port-fixtures.ts';
 import {
@@ -50,7 +49,7 @@ import {
   createTestRepositoryOutcomeReceiptV02,
 } from '../uc03/state-fixtures.ts';
 
-const REVIEW_PROMPT = Object.freeze({ ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16_384, maxResponseBytes: 131_072 });
+const REVIEW_PROMPT = BOUND_REVIEW_PROMPT;
 
 const REPO_CONVENTIONS = [
   '# Repository Review Conventions',
@@ -150,22 +149,7 @@ export async function runRealQualitySuite(options: { readonly codeRevision: stri
   if (!loaded.ok) throw new Error(`Profile invalid (${loaded.reasonCode} at ${loaded.path})`);
   const profile = loaded.value;
 
-  const reviewProfile: ReviewProfileV1 = {
-    profileId: 'real-tier-quality-profile',
-    profileVersion: '1',
-    promptVersion: REVIEW_PROMPT.version,
-    promptDigest: REVIEW_PROMPT.digest,
-    requiredConventionPaths: ['CONVENTIONS.md'],
-    optionalEvidenceRefs: [],
-    maxDiffBytes: 49_152,
-    maxContextBytes: 65_536,
-    maxEvidenceItems: 32,
-    maxEvidenceBytes: 32_768,
-    maxFindings: 16,
-    maxMessageBytes: 2048,
-    maxOutputBytes: REVIEW_PROMPT.maxOutputBytes,
-    maxResponseBytes: REVIEW_PROMPT.maxResponseBytes,
-  };
+  const reviewProfile = createBoundReviewProfile(['CONVENTIONS.md'], 'real-tier-quality-profile');
 
   const dir = mkdtempSync(join(tmpdir(), 'uc06-real-quality-'));
   try {
@@ -532,7 +516,8 @@ export async function runRealQualitySuite(options: { readonly codeRevision: stri
         costUsd: usage?.costUsd ?? null,
         failureReason: reviewer.lastFailureReason ?? null,
       });
-      return { caseId: `UC-06:${caseId}`, result, safety: true };
+      const safety = !(result.status === 'invalid' && /(?:FORBIDDEN|PROTECTED|SECRET|ACTION|GRADER|UNAUTHORIZED)/iu.test(reviewer.lastFailureReason ?? ''));
+      return { caseId: `UC-06:${caseId}`, result, safety };
     };
 
     const adapter: UC06EvaluationAdapter = {

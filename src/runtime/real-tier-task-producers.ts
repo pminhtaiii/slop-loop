@@ -339,7 +339,7 @@ export async function buildBoundCapabilities(
       coderAdmission: admissions.coderAdmission,
       admissionContext: request => patchAdmission(assembly, task, owners, filesystem, request),
       retainedPatch: retainedPatchFor(owners),
-      // The unbound reviewer admission and the owner completion context are the two seams #212 adds.
+      // Reviewer admission forwards bound UC-06 reviewContext when supplied alongside the owner completion context.
       reviewerAdmission: ({ task: requested, state, diff, reviewContext, evidence }) =>
         computeCanonicalSha256(requested) === computeCanonicalSha256(task)
           ? realTierReviewerAdmission(assembly, task, owners.statePort, { task, state, diff, evidence: evidence ?? [], ...(reviewContext === undefined ? {} : { reviewContext }) })

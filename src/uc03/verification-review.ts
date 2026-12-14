@@ -63,6 +63,7 @@ export async function persistBoundReview(
   if (!boundReviewPortReady(config)) return undefined;
   const authority = await currentReviewAuthority(config.trustedExpectedContext?.statePort, task, state),
     before = prepared.context.authority;
+  // Single review attempt advances controlVersion by +3 (claim, beginAttempt, recordOutcome) or +4 when transport invokes confirmDispatch.
   if (
     !authority ||
     authority.taskStateVersion !== before.taskStateVersion ||

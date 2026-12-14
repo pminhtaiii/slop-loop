@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'n
 import { join } from 'node:path';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest, type ReviewResult } from '../../../../src/contracts/foundation/uc03.ts';
 import type { PersistReviewObservationRequestV1, ReviewEvidencePortV1 } from '../../../../src/contracts/review.ts';
-import type { ConsoleApprovalPort } from '../../../../src/runtime/console-server.ts';
 import { pauseTask } from '../../../../src/persistence/task-control.ts';
 import { createDurableReviewEvidenceStore } from '../../../../src/persistence/adapters/review-evidence-store.ts';
 import { currentReviewAuthority } from '../../../../src/uc03/verification-review-authority.ts';
@@ -22,7 +21,7 @@ import { runUC03GraphV02 } from '../../../../src/uc03/graph-v02.ts';
 import { UC03_PRODUCTION_COMPONENTS_V02 } from '../../../../src/uc03/graph-types-v02.ts';
 import { sha256Text } from '../../../../src/uc01/contracts.ts';
 import { createVolumeSpawn } from '../docker-volume-spawn.ts';
-import { attachRealBoundReviewConfig, BOUND_REVIEW_PROMPT, reconstructVerificationResults } from './real-bound-review.ts';
+import { attachRealBoundReviewConfig, approveConsole, BOUND_REVIEW_PROMPT, reconstructVerificationResults } from './real-bound-review.ts';
 
 const SOURCE = 'def divide(a, b):\n    return a / b\n';
 const TEST_SOURCE = 'def test_divide_zero():\n    assert False\n';
@@ -230,22 +229,6 @@ function writeAndKill(payload: Record<string, unknown>): never {
   throw new Error('UNREACHABLE_AFTER_SIGKILL');
 }
 
-async function approveConsole(consolePort: ConsoleApprovalPort) {
-  const shown = await consolePort.presentation('R18-CASE');
-  assert.equal(shown.ok, true, JSON.stringify(shown));
-  if (!shown.ok) throw new Error('presentation failed');
-  const view = shown.value as { readonly presentation: { readonly presentationDigest: string; readonly requestVersion: number; readonly decisionId: string } };
-  const decided = await consolePort.decide({
-    experimentId: 'R18-CASE',
-    presentationDigest: view.presentation.presentationDigest,
-    expectedVersion: view.presentation.requestVersion,
-    decision: 'approve',
-    idempotencyKey: `key-${view.presentation.decisionId}`,
-  });
-  assert.equal(decided.ok, true, JSON.stringify(decided));
-  return view.presentation.decisionId;
-}
-
 export async function runRestartChild(mode: string, coordFile: string): Promise<void> {
   const coord = JSON.parse(readFileSync(coordFile, 'utf8')) as RestartCoord;
   let approvedPlanRef = 'placeholder';
@@ -312,7 +295,7 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
           providerCallsInPid2: srv.calls.length,
         })}\n`,
       );
-      process.exit(0);
+      return;
     }
 
     if (mode === 'recover-pre-persist') {
@@ -347,7 +330,12 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
             criteriaDigest: hash(restored.task.acceptanceCriteria),
             checkSetDigest: computeCheckSetDigest(restored.task.requiredChecks),
             expectedTestFiles: ['tests/test_calculator.py'],
-            executionGuard: undefined as never,
+            executionGuard: {
+              provenance: 'real' as const,
+              validateAndExecute: async () => {
+                throw new Error('NO_EXECUTION_IN_RECOVERY_LOOKUP');
+              },
+            },
             statePort: owners.statePort,
           },
           reviewEvidence: evidenceStore,
@@ -366,7 +354,7 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
         1,
         `${JSON.stringify({ pid: process.pid, status: 'RECOVERED_PRE_PERSIST', directRecoverOutcome: discovery.outcome, outcome, providerCallsInPid2: srv.calls.length, ledgers, preCrashLedgers: meta.ledgers })}\n`,
       );
-      process.exit(0);
+      return;
     }
 
     const bound = await bindRealTierTask(assembly, { caseId: 'R18-CASE', pins, identity, workingCopyRoot: coord.workingCopyRoot, retainedRoot: coord.retainedRoot });
@@ -391,12 +379,12 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
       const paused = await runUC03GraphV02(bound.task, bound.ports, baseConfig);
       assert.equal(paused.outcome, 'pending-approval');
       approvedPlanRef = paused.state?.plan?.decisionRef ?? '';
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
 
       const verified = await runUC03GraphV02(bound.task, bound.ports, baseConfig, paused.state ?? undefined);
       assert.equal(verified.outcome, 'pending-approval');
       assert.equal(verified.state?.node, 'Verify');
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
 
       let crashMeta: Record<string, unknown> | undefined;
       const crashProxy: ReviewEvidencePortV1 = {
@@ -468,13 +456,37 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
         },
       };
       const cfg = attachRealBoundReviewConfig({ assembly, bound, owners, reviewEvidence: trackingStore, sourcePaths: ['src/calculator.py'], baseConfig });
-      const checks = reconstructVerificationResults(bound.task, taskStateOnly, (await bound.ports.repositoryPort.inspectDiff(bound.task.initialRevisionDigest)).diffDigest, owners);
+      const inspectDiffResult = await bound.ports.repositoryPort.inspectDiff(bound.task.initialRevisionDigest);
+      const checks = reconstructVerificationResults(bound.task, taskStateOnly, inspectDiffResult.diffDigest, owners);
+      const savedReq = JSON.parse(readFileSync(join(coord.root, 'last-req.json'), 'utf8')) as PersistReviewObservationRequestV1;
       const result = await runUC03GraphV02(
         bound.task,
         bound.ports,
         {
           ...cfg,
-          trustedTransitionContext: { completion: { checks } as unknown as NonNullable<NonNullable<typeof cfg.trustedTransitionContext>['completion']> },
+          trustedTransitionContext: {
+            completion: {
+              taskId: bound.task.taskId,
+              runId: taskStateOnly.runId,
+              repositoryRevisionDigest: taskStateOnly.repositoryRevisionDigest,
+              diffDigest: inspectDiffResult.diffDigest,
+              checkSetDigest: computeCheckSetDigest(bound.task.requiredChecks),
+              baselineRef: taskStateOnly.plan?.baselineRef ?? '',
+              criteriaDigest: hash(bound.task.acceptanceCriteria),
+              authorizedDiffDigest: inspectDiffResult.diffDigest,
+              protectedTestsDigest: taskStateOnly.repositoryRevisionDigest,
+              originalProtectedTestsDigest: bound.task.initialRevisionDigest,
+              checks,
+              review: {
+                reviewId: savedReq.observation.reviewId ?? taskStateOnly.latestReviewRef ?? '',
+                status: 'accepted',
+                repositoryRevisionDigest: taskStateOnly.repositoryRevisionDigest,
+                diffDigest: inspectDiffResult.diffDigest,
+                checkSetDigest: computeCheckSetDigest(bound.task.requiredChecks),
+                roleConfigId: BOUND_REVIEW_PROMPT.version,
+              },
+            },
+          },
           reviewerAdmission: () => {
             throw new Error('NO_PROVIDER_REPLAY_ON_RESTART');
           },
@@ -482,7 +494,6 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
         taskStateOnly,
       );
       const after = await owners.statePort.loadTask(bound.task.taskId);
-      const savedReq = JSON.parse(readFileSync(join(coord.root, 'last-req.json'), 'utf8')) as PersistReviewObservationRequestV1;
       const replayAck = await evidenceStore.persistObservation(savedReq);
       const ledgers = (after?.budgetLedgers ?? [])
         .filter(l => ['tokens', 'cost', 'iteration'].includes(l.kind))
@@ -492,15 +503,15 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
         1,
         `${JSON.stringify({ pid: process.pid, status: 'RECOVERED_DELIVERED', outcome: result.outcome, reasons: result.reasons, node: after?.node, isComplete: result.finalReport?.isComplete ?? false, callsUsed, firstCall: callsUsed[0], providerCallsInPid2: srv.calls.length, replayAck, ledgers, journalClaims, latestReviewRef: after?.latestReviewRef ?? null })}\n`,
       );
-      process.exit(0);
+      return;
     }
 
     if (mode === 'crash-pre-persist') {
       const paused = await runUC03GraphV02(bound.task, bound.ports, baseConfig);
       approvedPlanRef = paused.state?.plan?.decisionRef ?? '';
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
       const verified = await runUC03GraphV02(bound.task, bound.ports, baseConfig, paused.state ?? undefined);
-      approvedPlanRef = await approveConsole(owners.console);
+      approvedPlanRef = await approveConsole(owners.console, 'R18-CASE');
       // Commit candidate 1 accepted observation first, then loop to Repair -> Verify -> candidate 2 -> crash BEFORE persist
       let round = 0;
       const prePersistProxy: ReviewEvidencePortV1 = {
@@ -524,7 +535,7 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
           ? res1
           : await runUC03GraphV02(bound.task, bound.ports, cfg, (await owners.statePort.loadTask(bound.task.taskId)) ?? res1.state ?? undefined);
       assert.equal(ver2.outcome, 'pending-approval', JSON.stringify({ res1: res1.reasons, ver2: ver2.reasons, node: ver2.state?.node }));
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
       const finalTry = await runUC03GraphV02(bound.task, bound.ports, cfg, ver2.state ?? undefined);
       const curState = await owners.statePort.loadTask(bound.task.taskId);
       const iterRows = curState?.budgetLedgers?.filter(r => r.kind === 'iteration' || r.kind === 'review_iteration');
@@ -539,12 +550,12 @@ export async function runRestartChild(mode: string, coordFile: string): Promise<
       const paused = await runUC03GraphV02(bound.task, bound.ports, baseConfig);
       assert.equal(paused.outcome, 'pending-approval');
       approvedPlanRef = paused.state?.plan?.decisionRef ?? '';
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
 
       const verified = await runUC03GraphV02(bound.task, bound.ports, baseConfig, paused.state ?? undefined);
       assert.equal(verified.outcome, 'pending-approval');
       assert.equal(verified.state?.node, 'Verify');
-      await approveConsole(owners.console);
+      await approveConsole(owners.console, 'R18-CASE');
 
       const cfg = attachRealBoundReviewConfig({ assembly, bound, owners, reviewEvidence: evidenceStore, sourcePaths: ['src/calculator.py'], baseConfig });
       const after502 = await runUC03GraphV02(bound.task, bound.ports, cfg, verified.state ?? undefined);

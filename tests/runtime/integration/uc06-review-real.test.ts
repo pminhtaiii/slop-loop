@@ -23,7 +23,6 @@ import { createWorkspaceProvisioner, provisionWorkspace, type WorkspaceProvision
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { reviewerContextDigest } from '../../../src/foundation/reviewer.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
-import type { ConsoleApprovalPort } from '../../../src/runtime/console-server.ts';
 import { gitHead } from '../../../src/runtime/git-head.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
 import { resolveRealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
@@ -35,7 +34,7 @@ import { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createGroqCompatFetch } from '../support/review/groq-compat-fetch.ts';
-import { attachRealBoundReviewConfig } from '../support/review/real-bound-review.ts';
+import { attachRealBoundReviewConfig, approveConsole } from '../support/review/real-bound-review.ts';
 import { judgeC16Report } from './uc03-success-real-c16.ts';
 
 const SOURCE = 'def divide(a, b):\n    return a / b\n';
@@ -49,22 +48,6 @@ const CONVENTIONS = [
 const PATCH_V1 = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,2 +1,4 @@\n def divide(a, b):\n+    if b == 0:\n+        raise ValueError("divisor")\n     return a / b\n';
 const PATCH_V2 =
   '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1,4 +1,4 @@\n def divide(a, b):\n     if b == 0:\n-        raise ValueError("divisor")\n+        raise ValueError("divisor must be non-zero")\n     return a / b\n';
-
-async function approveConsole(consolePort: ConsoleApprovalPort, caseId: string) {
-  const shown = await consolePort.presentation(caseId);
-  assert.equal(shown.ok, true, JSON.stringify(shown));
-  if (!shown.ok) throw new Error('presentation failed');
-  const view = shown.value as { readonly presentation: { readonly presentationDigest: string; readonly requestVersion: number; readonly decisionId: string } };
-  const decided = await consolePort.decide({
-    experimentId: caseId,
-    presentationDigest: view.presentation.presentationDigest,
-    expectedVersion: view.presentation.requestVersion,
-    decision: 'approve',
-    idempotencyKey: `key-${view.presentation.decisionId}`,
-  });
-  assert.equal(decided.ok, true, JSON.stringify(decided));
-  return view.presentation.decisionId;
-}
 
 async function seedPythonCase(root: string, caseId: string) {
   const repositoryRoot = join(root, 'repository');
