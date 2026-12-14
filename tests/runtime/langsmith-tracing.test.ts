@@ -15,7 +15,7 @@ const settings = {
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
 
-test('a streamed private lookup waits until the next evaluation finishes before parsing', async context => {
+test('a streamed private lookup waits until the next evaluation finishes before assembly and parsing', async context => {
   const body = Promise.withResolvers<Uint8Array>();
   const link: { url?: string } = {};
   let id = '';
@@ -25,7 +25,9 @@ test('a streamed private lookup waits until the next evaluation finishes before 
     return new Response(
       new ReadableStream({
         async start(controller) {
-          controller.enqueue(await body.promise);
+          const bytes = await body.promise;
+          controller.enqueue(bytes.subarray(0, 10));
+          controller.enqueue(bytes.subarray(10));
           controller.close();
         },
       }),
@@ -37,11 +39,14 @@ test('a streamed private lookup waits until the next evaluation finishes before 
   assert.ok(id);
   const path = `/o/${id}/projects/p/${id}/r/${id}`;
   const payload = JSON.stringify({ id, app_path: path });
+  const concat = context.mock.method(Buffer, 'concat');
+  const assembled = () => concat.mock.calls.some(call => call.result?.toString() === payload);
   const parse = context.mock.method(JSON, 'parse');
   const parsed = () => parse.mock.calls.some(call => call.arguments[0] === payload);
   await createLangSmithTracer({})(async () => {
     body.resolve(new TextEncoder().encode(payload));
     await setImmediate();
+    assert.equal(assembled(), false);
     assert.equal(parsed(), false);
     assert.equal(link.url, undefined);
   }, done);

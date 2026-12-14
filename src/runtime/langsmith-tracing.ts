@@ -141,11 +141,16 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
       });
       const response = await transport(message);
       while (activeEvaluations) await idle?.promise;
-      if (linkId && response.ok && !controller.signal.aborted) {
-        const bytes = await response.arrayBuffer();
+      if (linkId && response.ok && response.body && !controller.signal.aborted) {
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of response.body) {
+          while (activeEvaluations) await idle?.promise;
+          if (controller.signal.aborted) return false;
+          chunks.push(chunk);
+        }
         while (activeEvaluations) await idle?.promise;
         if (controller.signal.aborted) return false;
-        const run: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        const run: unknown = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
         return resolveTraceUrl(run, linkId);
       }
       await response.body?.cancel();
