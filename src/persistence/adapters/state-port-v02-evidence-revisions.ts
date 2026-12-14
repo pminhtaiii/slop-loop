@@ -9,10 +9,9 @@
  * `TaskState.evidenceRefs`.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { validateTaskState, type BudgetLedger, type SafeReferenceV02, type TaskState } from '../../contracts/foundation/uc03.ts';
-import { DurableStore, isSafeStorageId } from '../store.ts';
+import { isSafeStorageId } from '../store.ts';
 import { equal, observedPatchTaskState } from './state-port-v02-admission.ts';
 import {
   asBaselineCandidate,
@@ -125,10 +124,7 @@ export async function scanSupersededInvalidationIntent(
       const reviewRoot = join(evidenceStores.reviewBaseDir, 'review-evidence');
       const removedObsDigests = new Set<string>();
       const listJson = async (dir: string): Promise<string[]> => {
-        const names = await readdir(dir).catch((err: unknown) => {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-          throw err;
-        });
+        const names = await store.listNames(dir);
         return names.filter(name => isSafeTargetFile(name)).sort();
       };
 
@@ -220,31 +216,18 @@ export async function commitInvalidationIntent(options: {
     for (const target of intent.targets) {
       const filePath = resolveInvalidationTargetPath(target, task, evidenceStores);
       if (!filePath) throw new CorruptRecordError(`Missing store base directory for invalidation target in claim ${claimId}`);
-      if (target.kind === 'baseline') {
-        const baseDir = resolve(evidenceStores?.baselineBaseDir ?? '');
-        const lockStore = baseDir === resolve(store.store.baseDir) ? store.store : new DurableStore(baseDir);
-        if (lockStore !== store.store) await mkdir(lockStore.lockDir, { recursive: true });
-        await lockStore.withLock(`uc04-baseline-${target.key}`, async () => {
-          if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
-            throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
-          }
-          await rm(filePath, { force: true });
-        });
-      } else if (target.kind === 'review-discovery') {
-        const baseDir = resolve(evidenceStores?.reviewBaseDir ?? '');
-        const lockStore = baseDir === resolve(store.store.baseDir) ? store.store : new DurableStore(baseDir);
-        if (lockStore !== store.store) await mkdir(lockStore.lockDir, { recursive: true });
-        await lockStore.withLockRetry(reviewDiscoveryLockId(target.file), async () => {
-          if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
-            throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
-          }
-          await rm(filePath, { force: true });
-        });
-      } else {
+      const removeVerified = async (): Promise<void> => {
         if (!(await verifyInvalidationTargetOnDisk(store, target, task, intent, evidenceStores))) {
           throw new CorruptRecordError(`Refused unsafe invalidation target for claim ${claimId}`);
         }
-        await rm(filePath, { force: true });
+        await store.remove(filePath);
+      };
+      if (target.kind === 'baseline') {
+        await store.withEvidenceLock(resolve(evidenceStores?.baselineBaseDir ?? ''), `uc04-baseline-${target.key}`, removeVerified);
+      } else if (target.kind === 'review-discovery') {
+        await store.withEvidenceLock(resolve(evidenceStores?.reviewBaseDir ?? ''), reviewDiscoveryLockId(target.file), removeVerified, true);
+      } else {
+        await removeVerified();
       }
     }
     const record: SettlementInvalidationV02 = {

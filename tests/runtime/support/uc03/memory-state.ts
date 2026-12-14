@@ -944,8 +944,7 @@ export class MemoryStatePortV02 implements StatePortV02 {
 
   getJournalSnapshot(): MemoryJournalSnapshotV02 {
     const raw = this.taskId ? journal.getJournalSnapshot({ store: this.records.store, initialControl: DEFAULT_CONTROL }, this.taskId) : null;
-    const parsed = journalSnapshotV02(raw);
-    if (parsed) return parsed;
+    if (raw && journalSnapshotV02(raw)) return raw;
     if (this.taskId) throw new Error('Invalid memory journal snapshot');
     return { ...DEFAULT_CONTROL, claims: [], attempts: [], outcomes: [], reconciliations: [], closures: [],
       authorityPublications: [], controlEventRefs: [], fenceProofs: [], recoveryEvidencePredecessorReceiptIds: [], fencedIncarnations: [] };

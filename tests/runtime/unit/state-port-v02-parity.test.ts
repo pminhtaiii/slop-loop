@@ -20,7 +20,7 @@ import type { AttemptReceiptV02, ClaimReceiptV02, RepositoryAdmissionContextV02,
 import { DurableStatePortV02, NEUTRAL_CLAIM_RECEIPT_V02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
 import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { FenceProofV02, StoredAttemptV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { FenceProofV02, StoredAttemptV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import type { MemoryFenceProofV02, MemoryJournalSnapshotV02 } from '../support/uc03/memory-state.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -133,12 +133,6 @@ function assertFenceParity(memory: MemoryFenceProofV02 | null, durable: FencePro
   assert.equal(durable.adapterEvidenceRefs[0]?.digest, memory.adapterEvidenceRefs[0]?.digest);
 }
 
-// Interrupted fixtures replace records only; assertions below exercise the public port methods.
-function memoryRecords(memory: MemoryStatePortV02): { readonly claims: Map<string, StoredClaimV02>; readonly attempts: Map<string, StoredAttemptV02> } {
-  // The fake owns these maps, and this fixture changes only the shared stored-record fields.
-  return memory as unknown as { readonly claims: Map<string, StoredClaimV02>; readonly attempts: Map<string, StoredAttemptV02> };
-}
-
 test('trusted context: confirmation before claim status persistence permits outcome and reconciliation without another attempt', async () => {
   for (const early of [false, true]) {
     await withBoth(async pair => {
@@ -151,7 +145,7 @@ test('trusted context: confirmation before claim status persistence permits outc
         const stored = await pair.records.readAttempt(context.taskId, attempt.attemptId);
         assert.ok(stored);
         const confirmed = { ...stored, status: 'dispatched' as const, dispatchConfirmed: true as const };
-        memoryRecords(pair.memory).attempts.set(attempt.attemptId, structuredClone(confirmed));
+        pair.memory.getRecordStorage().seed(context.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: confirmed }]);
         await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${attempt.attemptId}.json`), confirmed);
       } else {
         const request = {
@@ -215,7 +209,7 @@ test('trusted context: missing, unrelated and stale attempts supply no confirmat
       const changed = kind === 'stale' ? attempt : { ...attempt, attemptId: `${kind}-attempt` };
       if (kind === 'unrelated') {
         const unbound: StoredAttemptV02 = { receipt: changed, claimId: claim.claimId, status: 'dispatched', dispatchConfirmed: true };
-        memoryRecords(pair.memory).attempts.set(changed.attemptId, structuredClone(unbound));
+        pair.memory.getRecordStorage().seed(context.taskId, [{ record: { kind: 'attempt', id: changed.attemptId }, value: unbound }]);
         await pair.records.writeJson(pair.records.statePath(context.taskId, `attempt-${changed.attemptId}.json`), unbound);
       }
       const initial = createTestRepositoryOutcomeReceiptV02(claim, changed, context, { outcome: 'uncertain' });
@@ -570,13 +564,14 @@ test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcom
 
     const targetRev = 'sha256:4444444444444444444444444444444444444444444444444444444444444444';
     const acct = [{ reference: 'acct-parity-ev', digest: computeCanonicalSha256('acct-parity-ev') }];
-    const mEv = {
-      predecessorReceiptId: mUnc.receiptId,
+    const recovery = (predecessorReceiptId: string, confirmed: boolean) => ({
+      predecessorReceiptId,
       effectEvidenceRef: {
         reference: 'eff-parity-ev',
         digest: computeCanonicalSha256({
           schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
-          predecessorReceiptId: mUnc.receiptId,
+          predecessorReceiptId,
+          ...(confirmed ? { effectConfirmation: true } : {}),
           observedRevisionDigest: targetRev,
           invalidatedEvidence: [],
           accountingEvidenceRefs: acct,
@@ -585,24 +580,11 @@ test('parity: R3 L47 patch settlement via recordOutcome, reconcileObservedOutcom
       accountingEvidenceRefs: acct,
       observedRevisionDigest: targetRev,
       invalidatedEvidence: [],
-    };
-    const dEv = {
-      predecessorReceiptId: dUnc.receiptId,
-      effectEvidenceRef: {
-        reference: 'eff-parity-ev',
-        digest: computeCanonicalSha256({
-          schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
-          predecessorReceiptId: dUnc.receiptId,
-          effectConfirmation: true,
-          observedRevisionDigest: targetRev,
-          invalidatedEvidence: [],
-          accountingEvidenceRefs: acct,
-        }),
-      },
-      accountingEvidenceRefs: acct,
-      observedRevisionDigest: targetRev,
-      invalidatedEvidence: [],
-    };
+    });
+    assert.equal(await memory.publishRecoveryEvidence(recovery(mUnc.receiptId, false)), false);
+    assert.equal(await durable.publishRecoveryEvidence(patchCtx.taskId, recovery(dUnc.receiptId, false)), false);
+    const mEv = recovery(mUnc.receiptId, true);
+    const dEv = recovery(dUnc.receiptId, true);
     assert.equal(await memory.publishRecoveryEvidence(mEv), true);
     assert.equal(await durable.publishRecoveryEvidence(patchCtx.taskId, dEv), true);
     const mTask = await memory.loadTask(patchCtx.taskId);
