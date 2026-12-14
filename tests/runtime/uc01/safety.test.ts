@@ -582,6 +582,29 @@ test('C17 missing settlement acknowledgement takes precedence over the provider 
   assert.deepEqual(operations(h), modelOrder);
 });
 
+test('C17 expiry between reservation and dispatch retains the ceiling without blaming the provider', async () => {
+  const h = harness();
+  const reserve = h.ports.reserve;
+  let reserved = false;
+  h.options.ports = {
+    ...h.ports,
+    async reserve(...args) {
+      const result = await reserve(...args);
+      reserved = true;
+      return result;
+    },
+  };
+  const now = h.options.now;
+  h.options.now = () => {
+    const current = now();
+    if (reserved) h.setTime(1100);
+    return current;
+  };
+  safeFailure(h, await h.run(), 'uncertain', 'deadline-exceeded');
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+});
+
 test('C17 a nonreturning provider is bounded by the configured timeout and keeps its reservation', async () => {
   const h = harness();
   h.faults.model = () =>

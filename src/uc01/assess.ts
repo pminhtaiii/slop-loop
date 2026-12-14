@@ -168,12 +168,18 @@ export class IssueAssessor {
         if (reservation.kind !== 'reserved' || reservation.requestId !== operation.requestId) stop('conflict', 'reservation-binding');
         const reservationRef = id(reservation.reservationRef);
         let raw: unknown;
-        // Once reserved, even transport/shape/deadline failures must reconcile or retain the ceiling.
+        let attempted = false;
         try {
-          modelCalls += 1;
-          raw = await call(operation, () => ports.proposeAssessment(operation, admission, { ...payload, reservationRef }));
+          raw = await call(operation, () => {
+            attempted = true;
+            modelCalls += 1;
+            return ports.proposeAssessment(operation, admission, { ...payload, reservationRef });
+          });
         } catch (error) {
-          raw = error instanceof Stopped && error.status === 'timeout' ? { kind: 'failure', status: 'uncertain', reasonCode: 'provider-timeout', eventRef: 'uc01-model' } : undefined;
+          if (error instanceof Stopped && error.status === 'timeout') {
+            const reasonCode = attempted ? 'provider-timeout' : 'deadline-exceeded';
+            raw = { kind: 'failure', status: attempted ? 'uncertain' : 'timeout', reasonCode, eventRef: 'uc01-model' };
+          }
         }
         const usage = observedUsage(raw, reservationRef, ceiling, real ? production : undefined);
         let settled: unknown;

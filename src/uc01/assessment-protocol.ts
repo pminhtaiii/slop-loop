@@ -111,10 +111,10 @@ export function checkSettlement(settled: unknown, accountingRef: string, usage: 
       const failure = record(raw, ['kind', 'status', 'reasonCode', 'eventRef']);
       if (
         failure.kind === 'failure' &&
-        failure.status === 'uncertain' &&
         failure.eventRef === 'uc01-model' &&
         typeof failure.reasonCode === 'string' &&
-        /^provider-(?:http-[45][0-9]{2}|request-failed|output-too-large|timeout)$/u.test(failure.reasonCode)
+        ((failure.status === 'timeout' && failure.reasonCode === 'deadline-exceeded') ||
+          (failure.status === 'uncertain' && /^provider-(?:http-[45][0-9]{2}|request-failed|output-too-large|timeout)$/u.test(failure.reasonCode)))
       ) {
         reason = failure.reasonCode;
       }
