@@ -75,7 +75,7 @@ export class StatePortStore extends StateRecordStore {
 
   readJsonSync<T>(path: string): T | null {
     const text = this.readTextSync(path);
-    return text === null ? null : JSON.parse(text) as T;
+    return text === null ? null : (JSON.parse(text) as T);
   }
 
   listNamesSync(path: string): string[] {

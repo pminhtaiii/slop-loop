@@ -1,4 +1,53 @@
-import { type StatePort, type StatePortV02, type AdmissionContextV02, type ClaimReceiptV02, type AttemptReceiptV02, type AttemptOutcomeReceiptV02, type AttemptReconciliationReceiptV02, type ClaimClosureReceiptV02, type OutcomeRecordResultV02, type ReconciliationResultV02, type ClaimClosureResultV02, type ExecutorIdentityV02, type StateTransitionOptions, type TaskState, type ApprovalBinding, type ContextualApprovalVerifierV02, type VerificationApprovalContextV02, type VerificationApprovalResolutionV02, type CompleteApprovalBindingContextV02, type VerificationAuthoritySnapshotV02, type VerificationPolicyIdentityV02, type RecordVerificationApprovalRequestV02, type RecordVerificationApprovalResultV02, type SettledPatchAncestryRequestV02, type SettledPatchAncestryV02, type OpenOutcomeLookupV02, type ProviderUsage, type ReservationBundle, type ReservationBundleItem, type PortProvenance, type BudgetLedger, type ProviderRequest, BudgetExhaustionError, BudgetConflictError, validateTaskState, validateStateTransition, validateBudgetLedger, validateReservationBundle, validateProviderUsage, computeCanonicalSha256, validateApprovalBinding, isVerificationApprovalContextV02, isVerificationApprovalResolutionV02, isRecordVerificationApprovalRequestV02, isVerificationAuthoritySnapshotV02, type DispatchConfirmationRequestV02, type DispatchConfirmationResultV02, NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02 } from '../../../../src/contracts/foundation/uc03.ts';
+import {
+  type StatePort,
+  type StatePortV02,
+  type AdmissionContextV02,
+  type ClaimReceiptV02,
+  type AttemptReceiptV02,
+  type AttemptOutcomeReceiptV02,
+  type AttemptReconciliationReceiptV02,
+  type ClaimClosureReceiptV02,
+  type OutcomeRecordResultV02,
+  type ReconciliationResultV02,
+  type ClaimClosureResultV02,
+  type ExecutorIdentityV02,
+  type StateTransitionOptions,
+  type TaskState,
+  type ApprovalBinding,
+  type ContextualApprovalVerifierV02,
+  type VerificationApprovalContextV02,
+  type VerificationApprovalResolutionV02,
+  type CompleteApprovalBindingContextV02,
+  type VerificationAuthoritySnapshotV02,
+  type VerificationPolicyIdentityV02,
+  type RecordVerificationApprovalRequestV02,
+  type RecordVerificationApprovalResultV02,
+  type SettledPatchAncestryRequestV02,
+  type SettledPatchAncestryV02,
+  type OpenOutcomeLookupV02,
+  type ProviderUsage,
+  type ReservationBundle,
+  type ReservationBundleItem,
+  type PortProvenance,
+  type BudgetLedger,
+  type ProviderRequest,
+  BudgetExhaustionError,
+  BudgetConflictError,
+  validateTaskState,
+  validateStateTransition,
+  validateBudgetLedger,
+  validateReservationBundle,
+  validateProviderUsage,
+  computeCanonicalSha256,
+  validateApprovalBinding,
+  isVerificationApprovalContextV02,
+  isVerificationApprovalResolutionV02,
+  isRecordVerificationApprovalRequestV02,
+  isVerificationAuthoritySnapshotV02,
+  type DispatchConfirmationRequestV02,
+  type DispatchConfirmationResultV02,
+  NEUTRAL_DISPATCH_CONFIRMATION_RESULT_V02,
+} from '../../../../src/contracts/foundation/uc03.ts';
 import type { PolicyAuthorityRefV02, SafeReferenceV02 } from '../../../../src/contracts/foundation/uc03/v02/ports.ts';
 import type { ReviewObservationV1 } from '../../../../src/contracts/review.ts';
 import { type SettlementInvalidationV02 } from '../../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
@@ -770,7 +819,6 @@ export interface MemoryStatePortV02Options extends MemoryStatePortOptions {
   readonly initialReviewObservations?: readonly MemoryReviewObservationInputV02[] | undefined;
 }
 
-
 /** Keeps legacy StatePort callers on the same records as the v02 operations. */
 class RecordBackedMemoryStatePort extends MemoryStatePort {
   readonly controlSeed: ControlRecordV02;
@@ -782,8 +830,11 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
     super(options);
     const mode = options?.initialMode ?? 'runnable';
     this.controlSeed = {
-      ...DEFAULT_CONTROL, mode, controlVersion: options?.initialControlVersion ?? 1,
-      epoch: options?.initialEpoch ?? 1, activeAuthorityRef: structuredClone(options?.initialAuthorityRef ?? null),
+      ...DEFAULT_CONTROL,
+      mode,
+      controlVersion: options?.initialControlVersion ?? 1,
+      epoch: options?.initialEpoch ?? 1,
+      activeAuthorityRef: structuredClone(options?.initialAuthorityRef ?? null),
       holdRef: mode === 'runnable' ? null : 'initial-hold',
     };
     this.records = records;
@@ -799,7 +850,9 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
     }
   }
 
-  getTaskId(): string | undefined { return this.currentTaskId; }
+  getTaskId(): string | undefined {
+    return this.currentTaskId;
+  }
 
   private taskOptions(state?: TaskState): TaskOperationOptions {
     const options = { store: this.records.store, trustedTransitions: this.trusted, controlSeed: this.controlSeed };
@@ -818,10 +871,14 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
   override internalSetLedger(ledger: BudgetLedger): void {
     const taskId = this.currentTaskId;
     const task = taskId ? this.records.read<TaskState>(taskId, { kind: 'task' }) : null;
-    if (!task) { super.internalSetLedger(ledger); return; }
+    if (!task) {
+      super.internalSetLedger(ledger);
+      return;
+    }
     const ledgers = [...(task.budgetLedgers ?? [])];
     const index = ledgers.findIndex(item => item.scope === ledger.scope && item.kind === ledger.kind);
-    if (index < 0) ledgers.push(ledger); else ledgers[index] = ledger;
+    if (index < 0) ledgers.push(ledger);
+    else ledgers[index] = ledger;
     this.internalSetTask({ ...task, budgetLedgers: ledgers });
   }
 
@@ -835,21 +892,29 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
   }
 
   override getReservationIds(): Readonly<Record<string, string>> {
-    return Object.fromEntries(this.getLedgers().flatMap(ledger => {
-      const reservation = ledger.reservations.at(-1);
-      return reservation ? [[`ledger-${ledger.scope}-${ledger.kind}`, reservation.reservationId]] : [];
-    }));
+    return Object.fromEntries(
+      this.getLedgers().flatMap(ledger => {
+        const reservation = ledger.reservations.at(-1);
+        return reservation ? [[`ledger-${ledger.scope}-${ledger.kind}`, reservation.reservationId]] : [];
+      }),
+    );
   }
 
-  override loadTask(taskId: string): Promise<TaskState | null> { return this.records.store.readTask(taskId); }
+  override loadTask(taskId: string): Promise<TaskState | null> {
+    return this.records.store.readTask(taskId);
+  }
   override async transition(state: TaskState, expectedVersion: number): Promise<TaskState> {
     const saved = await taskOperations.transition(this.taskOptions(state), state, expectedVersion);
     this.currentTaskId = saved.taskId;
     this.currentRunId = saved.runId;
     return saved;
   }
-  override checkpoint(state: TaskState): Promise<void> { return taskOperations.checkpoint(this.taskOptions(state), state); }
-  override recover(taskId: string): Promise<TaskState> { return taskOperations.recover(this.taskOptions(), taskId); }
+  override checkpoint(state: TaskState): Promise<void> {
+    return taskOperations.checkpoint(this.taskOptions(state), state);
+  }
+  override recover(taskId: string): Promise<TaskState> {
+    return taskOperations.recover(this.taskOptions(), taskId);
+  }
 
   private async legacyAccounting<T>(operation: () => Promise<T>): Promise<T> {
     const taskId = this.currentTaskId;
@@ -876,14 +941,20 @@ export class MemoryStatePortV02 implements StatePortV02 {
   private readonly underlying: RecordBackedMemoryStatePort;
   private readonly neutral: boolean;
   private readonly verificationApprovalVerifier: ContextualApprovalVerifierV02 | undefined;
-  private readonly verificationApprovalOperations = new Map<string, {
-    readonly scope: VerificationApprovalReplayScopeV02;
-    readonly operation: Promise<RecordVerificationApprovalResultV02>;
-  }>();
-  private readonly verificationApprovalResults = new Map<string, {
-    readonly scope: VerificationApprovalReplayScopeV02;
-    readonly result: RecordVerificationApprovalResultV02;
-  }>();
+  private readonly verificationApprovalOperations = new Map<
+    string,
+    {
+      readonly scope: VerificationApprovalReplayScopeV02;
+      readonly operation: Promise<RecordVerificationApprovalResultV02>;
+    }
+  >();
+  private readonly verificationApprovalResults = new Map<
+    string,
+    {
+      readonly scope: VerificationApprovalReplayScopeV02;
+      readonly result: RecordVerificationApprovalResultV02;
+    }
+  >();
 
   constructor(options?: MemoryStatePortV02Options) {
     this.records = new MemoryStateRecords(options?.initialTaskState?.taskId);
@@ -894,18 +965,36 @@ export class MemoryStatePortV02 implements StatePortV02 {
     for (const item of options?.initialReviewObservations ?? []) this.seedReviewObservation(item);
   }
 
-  private get taskId(): string | undefined { return this.underlying.getTaskId(); }
+  private get taskId(): string | undefined {
+    return this.underlying.getTaskId();
+  }
   private get controlHead(): ControlRecordV02 {
     return (this.taskId ? this.records.read<ControlRecordV02>(this.taskId, { kind: 'control' }) : null) ?? DEFAULT_CONTROL;
   }
-  private get currentControlVersion(): number { return this.controlHead.controlVersion; }
-  private get currentEpoch(): number { return this.controlHead.epoch; }
-  private get mode(): MemoryTaskControlModeV02 { return this.controlHead.mode; }
-  private get holdRef(): string | null { return this.controlHead.holdRef; }
-  private get activeAuthorityRef(): PolicyAuthorityRefV02 | null { return this.controlHead.activeAuthorityRef; }
-  private get activeClaimId(): string | null { return this.controlHead.activeClaimId; }
-  private equal(left: unknown, right: unknown): boolean { return equal(left, right); }
-  private validAuthority(ref: PolicyAuthorityRefV02): boolean { return authorityRefV02(ref) !== null; }
+  private get currentControlVersion(): number {
+    return this.controlHead.controlVersion;
+  }
+  private get currentEpoch(): number {
+    return this.controlHead.epoch;
+  }
+  private get mode(): MemoryTaskControlModeV02 {
+    return this.controlHead.mode;
+  }
+  private get holdRef(): string | null {
+    return this.controlHead.holdRef;
+  }
+  private get activeAuthorityRef(): PolicyAuthorityRefV02 | null {
+    return this.controlHead.activeAuthorityRef;
+  }
+  private get activeClaimId(): string | null {
+    return this.controlHead.activeClaimId;
+  }
+  private equal(left: unknown, right: unknown): boolean {
+    return equal(left, right);
+  }
+  private validAuthority(ref: PolicyAuthorityRefV02): boolean {
+    return authorityRefV02(ref) !== null;
+  }
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     return this.taskId ? this.records.store.locked(this.taskId, operation) : operation();
@@ -922,32 +1011,73 @@ export class MemoryStatePortV02 implements StatePortV02 {
     return claims;
   }
 
-  getUnderlying(): MemoryStatePort { return this.underlying; }
+  getUnderlying(): MemoryStatePort {
+    return this.underlying;
+  }
   /** Test-only seed owner; never exported by a production state port. */
-  getRecordStorage(): MemoryStateRecords { return this.records; }
-  seedBaselineEvidence(content: BaselineEvidenceCandidate): SafeReferenceV02 { return this.records.seedBaselineEvidence(content); }
-  seedReviewObservation(input: MemoryReviewObservationInputV02): SafeReferenceV02 { return this.records.seedReviewObservation(input); }
-  hasBaselineEvidence(taskId: string, workspaceId: string, repositoryId: string): boolean { return this.records.hasBaselineEvidence(taskId, workspaceId, repositoryId); }
-  hasReviewObservation(digest: string): boolean { return this.records.hasReviewObservation(digest); }
+  getRecordStorage(): MemoryStateRecords {
+    return this.records;
+  }
+  seedBaselineEvidence(content: BaselineEvidenceCandidate): SafeReferenceV02 {
+    return this.records.seedBaselineEvidence(content);
+  }
+  seedReviewObservation(input: MemoryReviewObservationInputV02): SafeReferenceV02 {
+    return this.records.seedReviewObservation(input);
+  }
+  hasBaselineEvidence(taskId: string, workspaceId: string, repositoryId: string): boolean {
+    return this.records.hasBaselineEvidence(taskId, workspaceId, repositoryId);
+  }
+  hasReviewObservation(digest: string): boolean {
+    return this.records.hasReviewObservation(digest);
+  }
   recoverReviewObservation(taskId: string, workspaceId: string, repositoryId: string, revision: string, diff: string): string | null {
     return this.records.recoverReviewObservation(taskId, workspaceId, repositoryId, revision, diff);
   }
-  hasReviewIdempotencyKey(key: string): boolean { return this.records.hasReviewIdempotencyKey(key); }
-  getLedgers(): readonly BudgetLedger[] { return this.underlying.getLedgers(); }
-  getLedgerIdentities(): readonly string[] { return this.underlying.getLedgerIdentities(); }
-  getReservationIds(): Readonly<Record<string, string>> { return this.underlying.getReservationIds(); }
-  getStoredRequests(): readonly ProviderRequest[] { return this.underlying.getStoredRequests(); }
-  loadTask(taskId: string): Promise<TaskState | null> { return this.underlying.loadTask(taskId); }
-  transition(state: TaskState, expectedVersion: number): Promise<TaskState> { return this.underlying.transition(state, expectedVersion); }
-  checkpoint(state: TaskState): Promise<void> { return this.underlying.checkpoint(state); }
-  recover(taskId: string): Promise<TaskState> { return this.underlying.recover(taskId); }
+  hasReviewIdempotencyKey(key: string): boolean {
+    return this.records.hasReviewIdempotencyKey(key);
+  }
+  getLedgers(): readonly BudgetLedger[] {
+    return this.underlying.getLedgers();
+  }
+  getLedgerIdentities(): readonly string[] {
+    return this.underlying.getLedgerIdentities();
+  }
+  getReservationIds(): Readonly<Record<string, string>> {
+    return this.underlying.getReservationIds();
+  }
+  getStoredRequests(): readonly ProviderRequest[] {
+    return this.underlying.getStoredRequests();
+  }
+  loadTask(taskId: string): Promise<TaskState | null> {
+    return this.underlying.loadTask(taskId);
+  }
+  transition(state: TaskState, expectedVersion: number): Promise<TaskState> {
+    return this.underlying.transition(state, expectedVersion);
+  }
+  checkpoint(state: TaskState): Promise<void> {
+    return this.underlying.checkpoint(state);
+  }
+  recover(taskId: string): Promise<TaskState> {
+    return this.underlying.recover(taskId);
+  }
 
   getJournalSnapshot(): MemoryJournalSnapshotV02 {
     const raw = this.taskId ? journal.getJournalSnapshot({ store: this.records.store, initialControl: DEFAULT_CONTROL }, this.taskId) : null;
     if (raw) return raw;
     if (this.taskId) throw new Error('Invalid memory journal snapshot');
-    return { ...structuredClone(this.underlying.controlSeed), claims: [], attempts: [], outcomes: [], reconciliations: [], closures: [],
-      authorityPublications: [], controlEventRefs: [], fenceProofs: [], recoveryEvidencePredecessorReceiptIds: [], fencedIncarnations: [] };
+    return {
+      ...structuredClone(this.underlying.controlSeed),
+      claims: [],
+      attempts: [],
+      outcomes: [],
+      reconciliations: [],
+      closures: [],
+      authorityPublications: [],
+      controlEventRefs: [],
+      fenceProofs: [],
+      recoveryEvidencePredecessorReceiptIds: [],
+      fencedIncarnations: [],
+    };
   }
 
   publishAuthority(options: { readonly authorityRef: PolicyAuthorityRefV02; readonly effectiveAt?: string }): Promise<MemoryAuthorityPublicationReceiptV02> {
@@ -992,8 +1122,12 @@ export class MemoryStatePortV02 implements StatePortV02 {
   readOpenOutcome(attemptId: string): Promise<OpenOutcomeLookupV02 | null> {
     return this.neutral ? Promise.resolve(null) : journal.readOpenOutcome(this.records.store, DEFAULT_CONTROL, attemptId);
   }
-  readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> { return readInvalidatedEvidence(this.records.store, claimId); }
-  readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> { return readSettlementInvalidation(this.records.store, claimId); }
+  readInvalidatedEvidence(claimId: string): Promise<readonly SafeReferenceV02[]> {
+    return readInvalidatedEvidence(this.records.store, claimId);
+  }
+  readSettlementInvalidation(claimId: string): Promise<SettlementInvalidationV02 | null> {
+    return readSettlementInvalidation(this.records.store, claimId);
+  }
 
   readVerificationAuthoritySnapshot(taskId: string): Promise<VerificationAuthoritySnapshotV02 | null> {
     return this.exclusive(async () => {
@@ -1001,9 +1135,17 @@ export class MemoryStatePortV02 implements StatePortV02 {
       const authority = this.activeAuthorityRef;
       if (this.neutral || !task || !authority || !this.validAuthority(authority) || !task.repositoryRevisionDigest) return null;
       const snapshot: VerificationAuthoritySnapshotV02 = {
-        taskId: task.taskId, runId: task.runId, stateVersion: task.stateVersion, repositoryRevisionDigest: task.repositoryRevisionDigest,
-        controlVersion: this.currentControlVersion, epoch: this.currentEpoch, decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
-        policyIdentity: this.policyIdentity(authority), controlMode: this.mode, holdRef: this.holdRef, activeClaimId: this.activeClaimId,
+        taskId: task.taskId,
+        runId: task.runId,
+        stateVersion: task.stateVersion,
+        repositoryRevisionDigest: task.repositoryRevisionDigest,
+        controlVersion: this.currentControlVersion,
+        epoch: this.currentEpoch,
+        decisionAuthorityGeneration: authority.decisionAuthorityGeneration,
+        policyIdentity: this.policyIdentity(authority),
+        controlMode: this.mode,
+        holdRef: this.holdRef,
+        activeClaimId: this.activeClaimId,
       };
       return isVerificationAuthoritySnapshotV02(snapshot) ? structuredClone(snapshot) : null;
     });
@@ -1101,11 +1243,20 @@ export class MemoryStatePortV02 implements StatePortV02 {
         const holdRef = `verification-rejected-${request.requestIdentity.slice('sha256:'.length)}`;
         const head = this.controlHead;
         await this.records.store.writeControl(latest.state.taskId, {
-          ...head, mode: 'rejected', holdRef, controlVersion: head.controlVersion + 1,
+          ...head,
+          mode: 'rejected',
+          holdRef,
+          controlVersion: head.controlVersion + 1,
           holdEventDigest: computeCanonicalSha256({
-            schemaVersion: 'uc04-control-event/0.2-draft', eventRef: holdRef,
-            taskId: latest.state.taskId, runId: latest.state.runId, taskStateVersion: latest.state.stateVersion,
-            eventKind: 'denial', mode: 'rejected', controlVersion: head.controlVersion + 1, epoch: head.epoch,
+            schemaVersion: 'uc04-control-event/0.2-draft',
+            eventRef: holdRef,
+            taskId: latest.state.taskId,
+            runId: latest.state.runId,
+            taskStateVersion: latest.state.stateVersion,
+            eventKind: 'denial',
+            mode: 'rejected',
+            controlVersion: head.controlVersion + 1,
+            epoch: head.epoch,
           }),
         });
         return this.approvalResult('rejected', request, latest.state);
@@ -1275,5 +1426,4 @@ export class MemoryStatePortV02 implements StatePortV02 {
       issuerKeyRef: authority.issuerKeyRef,
     };
   }
-
 }

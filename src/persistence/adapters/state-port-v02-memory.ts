@@ -88,7 +88,9 @@ export class MemoryStateRecordStorage implements MemoryStateRecordIO {
     if (!isSafeStorageId(taskId)) throw new Error('Invalid state task identity');
     const prior = this.tails.get(taskId) ?? Promise.resolve();
     let release!: () => void;
-    const tail = new Promise<void>(resolve => { release = resolve; });
+    const tail = new Promise<void>(resolve => {
+      release = resolve;
+    });
     this.tails.set(taskId, tail);
     await prior;
     try {
