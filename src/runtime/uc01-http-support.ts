@@ -20,19 +20,19 @@ export {
 } from './uc01-http-store.ts';
 
 export const DEFAULT_UC01_LIMITS: Limits = Object.freeze({
-  modelCalls: 4,
-  toolCalls: 6,
-  evidenceItems: 16,
-  searchResults: 8,
+  modelCalls: 96,
+  toolCalls: 96,
+  evidenceItems: 128,
+  searchResults: 16,
   questions: 4,
-  inputTokens: 65536,
-  outputTokens: 16384,
-  totalTokens: 81920,
-  costUnits: 100000,
-  inputBytes: 131072,
-  outputBytes: 65536,
-  wallTimeMs: 180000,
-  perCallTimeoutMs: 60000,
+  inputTokens: 320000,
+  outputTokens: 64000,
+  totalTokens: 384000,
+  costUnits: 4576, // 4480 at full usage plus at most one rounding unit per call.
+  inputBytes: 8388608,
+  outputBytes: 2097152,
+  wallTimeMs: 1500000,
+  perCallTimeoutMs: 120000,
 });
 
 export const DEFAULT_UC01_PRICING: Pricing = Object.freeze({
@@ -43,9 +43,9 @@ export const DEFAULT_UC01_PRICING: Pricing = Object.freeze({
 });
 
 function productionCeiling() {
-  const { modelCalls, inputTokens, outputTokens } = DEFAULT_UC01_LIMITS;
-  const input = inputTokens / modelCalls;
-  const output = outputTokens / modelCalls;
+  // Reconcile each reservation before the next call. The task limits still apply.
+  const input = 65536;
+  const output = 8192;
   const costUnits = priceUsage(DEFAULT_UC01_PRICING, input, output);
   if (costUnits === undefined) throw new Error('Invalid UC-01 pricing');
   return Object.freeze({ inputTokens: input, outputTokens: output, totalTokens: input + output, costUnits, pricingId: DEFAULT_UC01_PRICING.pricingId });

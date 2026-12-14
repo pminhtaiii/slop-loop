@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readd
 import { join, relative, resolve, sep } from 'node:path';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
-import type { AssessmentPorts } from './assessment-ports.ts';
+import type { AssessmentPorts, OperationContext } from './assessment-ports.ts';
 import { sha256Text, type Evidence, type Invocation } from './contracts.ts';
 import type { ExcerptAdmission } from './intake.ts';
 import { projectFoundationFinding } from './shared-adapters.ts';
@@ -13,6 +13,7 @@ const MAX_LOCATOR_FILE_BYTES = 256 * 1024;
 const MAX_SEARCH_FILES = 200;
 
 export interface UC01RealRepositoryOptions {
+  readonly report?: string | undefined;
   readonly repoRoot: string;
   readonly repositoryId: string;
   readonly snapshotDigest: string;
@@ -151,7 +152,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
     rawText: string,
     startLine: number,
     endLine: number,
-    resultCount: number,
+    limits: OperationContext['limits'],
     maxBytes: number,
     explicitFileDigest?: string,
     targetExcerptStore: Map<string, string> = excerptStore,
@@ -177,7 +178,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
         path: relPath,
         revisionDigest: options.snapshotDigest,
         boundedExcerpt,
-        resultCount,
+        resultCount: 1,
         truncated,
       },
       {
@@ -187,7 +188,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
           path: relPath,
           fileDigest,
           startLine,
-          endLine,
+          endLine: truncated ? startLine + boundedExcerpt.split(/\r?\n/u).length - 1 : endLine,
         },
         safeExcerptRef,
         excerptDigest: sha256Text(boundedExcerpt),
@@ -196,21 +197,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
       {
         repositoryId: options.repositoryId,
         repositorySnapshotDigest: options.snapshotDigest,
-        limits: {
-          modelCalls: 4,
-          toolCalls: 6,
-          evidenceItems: 16,
-          searchResults: 8,
-          questions: 4,
-          inputTokens: 8192,
-          outputTokens: 4096,
-          totalTokens: 12288,
-          costUnits: 100000,
-          inputBytes: maxBytes,
-          outputBytes: maxBytes,
-          wallTimeMs: 30000,
-          perCallTimeoutMs: 10000,
-        },
+        limits: { ...limits, inputBytes: maxBytes },
       },
     );
   };
@@ -248,7 +235,12 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
       }
       const lines = opened.content.split(/\r?\n/u);
       const maxBytes = Math.min(context.limits.inputBytes, MAX_READ_BYTES);
-      const finding = buildFinding(opened.realRel, opened.content, 1, Math.max(1, lines.length), 1, maxBytes, fileDigest);
+      // Prefer a contiguous window around a reported diagnostic. Never redact or splice source lines.
+      const symbols = options.report?.match(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/gu)?.slice(0, 8) ?? [];
+      const index = lines.findIndex(line => symbols.some(symbol => line.includes(symbol)));
+      const start = index < 0 ? 0 : Math.max(0, index - 3);
+      const text = index < 0 ? opened.content : lines.slice(start, index + 3).join('\n');
+      const finding = buildFinding(opened.realRel, text, start + 1, start + text.split(/\r?\n/u).length, context.limits, maxBytes, fileDigest);
       if (finding && typeof finding === 'object' && 'kind' in finding && (finding as { kind: unknown }).kind === 'failure') {
         return finding;
       }
@@ -266,9 +258,9 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
       let truncated = Boolean(options.snapshotHasOmittedFiles);
       if (options.snapshotManifest) {
         // Keep the scan bounded, but prefer source and root files over generated metadata and documentation.
-        const rank = (path: string): number => (path.startsWith('src/') ? 1 : path.includes('/') ? 2 : 0);
+        const rank = (path: string): number => (!path.includes('/') ? 0 : path.startsWith('src/cli/') ? 1 : path.startsWith('src/') ? 2 : 3);
         for (const key of [...options.snapshotManifest.keys()].sort((a, b) => rank(a) - rank(b))) {
-          if (files.length >= MAX_SEARCH_FILES) {
+          if (files.length >= (options.verifySnapshot ? 2000 : MAX_SEARCH_FILES)) {
             truncated = true;
             break;
           }
@@ -302,7 +294,9 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
           }
         }
         const lines = opened.content.split(/\r?\n/u);
-        const idx = lines.findIndex(line => line.toLowerCase().includes(needle));
+        // Prefer definitions to imports and interface declarations.
+        const definition = lines.findIndex(line => line.toLowerCase().includes(needle + ' ='));
+        const idx = definition >= 0 ? definition : lines.findIndex(line => line.toLowerCase().includes(needle));
         if (idx === -1) continue;
         if (findings.length >= maxResults) {
           truncated = true;
@@ -357,7 +351,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
           truncated = true;
           continue;
         }
-        const finding = buildFinding(opened.realRel, snippet, startLine, endLine, 1, maxBytes, fileDigest, stagedExcerpts);
+        const finding = buildFinding(opened.realRel, snippet, startLine, endLine, context.limits, maxBytes, fileDigest, stagedExcerpts);
         if (finding && typeof finding === 'object' && !('kind' in finding && (finding as { kind: unknown }).kind === 'failure')) {
           findings.push(finding);
         } else {

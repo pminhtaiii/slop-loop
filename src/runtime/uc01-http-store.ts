@@ -85,7 +85,7 @@ export function resolveUc01ModelAdapter(
   const adapter = createUC01RealModelAdapter({
     ...resolved,
     pricing: options.fetch ? { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 } : defaultPricing,
-    maxInputTokens: ceiling.inputTokens,
+    maxInputTokens: options.fetch ? 16384 : ceiling.inputTokens,
     maxOutputTokens: options.fetch ? 250 : ceiling.outputTokens,
     fetch: options.fetch,
   });

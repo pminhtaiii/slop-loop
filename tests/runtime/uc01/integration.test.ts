@@ -127,6 +127,14 @@ test('T012 real repository adapter reads bounded evidence and blocks protected/e
     assert.equal(result.findings[0]?.location.startLine, 2);
     assert.match(result.findings[0]?.source.boundedExcerpt ?? '', /port > 65535/u);
     assert.doesNotMatch(JSON.stringify(result), /sensitive/u);
+    const focused = createUC01RealRepositoryAdapter({
+      repoRoot: fx.repoRoot, repositoryId: op.repositoryId, snapshotDigest: fx.snapshotDigest, snapshotManifest: manifest, report: 'Verify INVALID_PORT',
+    });
+    const read = (await focused.readEvidence(op, adm, 'src/cli.ts')) as typeof readOk;
+    assert.equal(read.kind, 'read');
+    assert.match(JSON.stringify(read), /port > 65535/u);
+    assert.doesNotMatch(JSON.stringify(read), /sensitive/u);
+    assert.equal((await bounded.readEvidence(op, adm, 'src/cli.ts') as { kind: string }).kind, 'failure');
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

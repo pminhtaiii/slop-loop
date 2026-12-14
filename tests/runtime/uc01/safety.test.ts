@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Research, evidenceWindow } from '../../../src/uc01/assessment-protocol.ts';
 import { createUC01RealModelAdapter } from '../../../src/uc01/real-model.ts';
 import { IssueAssessor, type AssessmentPorts } from '../../../src/uc01/assess.ts';
 import { fixtureLimits, sha256Text, type Invocation, type Outcome, type Proposal, type Question, type TrustedContext, type Usage } from '../../../src/uc01/contracts.ts';
@@ -107,6 +108,44 @@ function proposal(value: Scenario, questions: readonly Question[] = []): Proposa
   };
 }
 type Step = 'assessment' | ReadOrSearch;
+
+test('verification plans literal searches without taking paths or tool instructions from the report', () => {
+  assert.deepEqual(new Research('Ứng dụng bị treo').initialQueries(), []);
+  assert.deepEqual(new Research('Kiểm chứng lỗi OTHER_ERROR trong src/test.ts').initialQueries(), ['OTHER_ERROR']);
+  assert.deepEqual(new Research('Verify session persistence after restart').initialQueries(), ['loadSession', 'saveSession']);
+  assert.deepEqual(new Research('Kiểm tra mã nguồn khi chạy pnpm run preview và chọn kho mã nguồn').initialQueries(), ['"preview":', 'repoRoot']);
+});
+
+test('source verification rejects reporter-only conclusions and limits repeated searches', () => {
+  const research = new Research('Verify this behavior in source code');
+  assert.equal(research.blockedRead({ kind: 'failure', status: 'denied', reasonCode: 'protected-read-path', eventRef: 'foundation-read' }), false);
+  assert.equal(research.blockedRead({ kind: 'failure', status: 'denied', reasonCode: 'protected-content', eventRef: 'foundation-read' }), true);
+  const value = initial();
+  const request = { kind: 'search' as const, query: 'StartupError' };
+  assert.equal(research.duplicate(request), false);
+  assert.equal(research.duplicate({ ...request, query: ' startuperror ' }), true);
+  assert.throws(() => research.duplicate(request), { code: 'repeated-tool-request' });
+  assert.equal(research.needsSource(proposal(value), value.context.evidenceRegistry), true);
+  assert.throws(() => research.needsSource(proposal(value), value.context.evidenceRegistry), { code: 'missing-repository-evidence' });
+  const progress = JSON.parse(research.progress(fixtureLimits, { totalTokens: 30, inputTokens: 20, outputTokens: 10, costUnits: 30 }, 2, 1, 1, 500));
+  assert.equal(progress.totalTokens, fixtureLimits.totalTokens - 30);
+  assert.equal(progress.modelCallsIncludingCurrent, fixtureLimits.modelCalls - 2);
+  assert.equal(progress.toolCalls, fixtureLimits.toolCalls - 1);
+  assert.deepEqual(progress.previousTools, ['search startuperror']);
+});
+
+test('large evidence windows retain intake and recent locations without relabeling older findings', () => {
+  const reporter = initial().context.evidenceRegistry[0];
+  assert.ok(reporter);
+  const entries = Array.from({ length: 127 }, (_, i) => ({
+    evidence: { ...reporter, id: String(i), kind: 'repository' as const },
+    boundedExcerpt: 'code',
+  }));
+  const visible = evidenceWindow([{ evidence: reporter, boundedExcerpt: 'report' }, ...entries]);
+  assert.equal(visible.length, 48);
+  assert.equal(visible[0]?.evidence, reporter);
+  assert.equal(visible.at(-1)?.evidence.id, '126');
+});
 type Turn = Readonly<{ value: Scenario; steps: readonly Step[]; questions?: readonly Question[] }>;
 function operation(value: Scenario, sequence: number, kind = 'model'): OperationContext {
   const { invocation, context } = value;

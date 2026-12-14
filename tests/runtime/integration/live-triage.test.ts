@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
-import { captureRepositorySnapshot } from '../../../src/runtime/uc01-http-support.ts';
+import { captureRepositorySnapshot, DEFAULT_UC01_LIMITS, DEFAULT_UC01_CEILING } from '../../../src/runtime/uc01-http-support.ts';
+
+test('production triage preserves context capacity independently of the call count', () => {
+  const limits = DEFAULT_UC01_LIMITS;
+  assert.deepEqual([limits.modelCalls, limits.toolCalls, limits.totalTokens, limits.wallTimeMs, limits.perCallTimeoutMs, limits.evidenceItems, limits.searchResults],
+    [96, 96, 384000, 1500000, 120000, 128, 16]);
+  assert.ok(DEFAULT_UC01_CEILING.inputTokens >= 16384);
+  assert.ok(DEFAULT_UC01_CEILING.outputTokens >= 4096);
+  assert.equal(limits.inputTokens + limits.outputTokens, limits.totalTokens);
+});
 
 function assessment(id: string, clarify = false) {
   const impact = { summary: clarify ? 'Unknown' : 'Startup blocked', known: !clarify, evidenceIds: clarify ? [] : [id] };
@@ -37,6 +46,7 @@ test('live triage binds answers to the original report, verifies search results 
   const transport: typeof fetch = async (_url, init) => {
     const req = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
     const prompt = req.contents[0].parts[0].text;
+    assert.match(prompt, /Remaining budget:/u);
     assert.match(String(init?.body), /"thinkingLevel":"LOW"/u);
     endpoints.push(String(_url));
     prompts.push(prompt);
@@ -99,6 +109,8 @@ test('live triage binds answers to the original report, verifies search results 
   assert.equal(second.citations[0]?.repository.path, 'boot.py');
   assert.match(prompts[2] ?? '', /It broke yesterday/u);
   assert.match(prompts[2] ?? '', /All users get StartupError/u);
+  assert.doesNotMatch(prompts[2] ?? '', /safeExcerptRef|fileDigest|snapshotDigest/u);
+  assert.match(prompts[2] ?? '', /"path":"boot.py","startLine":1/u);
   assert.deepEqual((await request(path + '/answers', answer)).result, second);
   await request(path + '/answers', { ...answer, idempotencyKey: 'stale' }, 409);
   assert.equal(prompts.length, 3);

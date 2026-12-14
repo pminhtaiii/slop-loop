@@ -1,13 +1,13 @@
 import type { Admission, AssessmentDependencies, OperationContext } from './assessment-ports.ts';
 export type { Admission, AssessmentDependencies, AssessmentPorts, ModelRequest, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
-import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded, modelTimeout } from './assessment-protocol.ts';
+import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded, modelTimeout, validateReservation, Research, evidenceWindow } from './assessment-protocol.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
 import { validateSourceEvidence } from '../contracts/foundation/uc03.ts';
 import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Evidence, type Invocation, type Outcome } from './contracts.ts';
 import { IntakeBinder, type ModelEvidence } from './intake.ts';
 import { bindClarification, projectClarification } from './clarify.ts';
 import { projectRecommendation } from './recommend.ts';
-import { matchesProductionProfile, priceUsage } from './production-profile.ts';
+import { matchesProductionProfile } from './production-profile.ts';
 
 /** Controlled assessment, clarification and configured recommendation without workflow dispatch. */
 export class IssueAssessor {
@@ -49,24 +49,8 @@ export class IssueAssessor {
         if (!production || !matchesProductionProfile(production, context) || ports.provenance !== 'real' || context.evidenceRegistry.some(entry => entry.provenance !== 'real'))
           stop('denied', 'production-profile-required');
       } else if (this.dependencies.profileId !== 'uc01-fixture-v1' || ports.provenance !== 'mock' || canonical(context.limits) !== canonical(fixtureLimits)) stop('denied', 'fixture-profile-required');
-      const configured = record(ceiling, ['inputTokens', 'outputTokens', 'totalTokens', 'costUnits', 'pricingId']);
-      if (real) {
-        if (
-          !production ||
-          ceiling.pricingId !== production.pricing.pricingId ||
-          ceiling.totalTokens !== ceiling.inputTokens + ceiling.outputTokens ||
-          (['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const).some(key => !Number.isSafeInteger(ceiling[key]) || ceiling[key] <= 0 || ceiling[key] > context.limits[key]) ||
-          priceUsage(production.pricing, ceiling.inputTokens, ceiling.outputTokens) !== ceiling.costUnits
-        )
-          stop('invalid-input', 'invalid-reservation-profile');
-      } else if (
-        configured.inputTokens !== 500 ||
-        configured.outputTokens !== 250 ||
-        configured.totalTokens !== 750 ||
-        configured.costUnits !== 750 ||
-        configured.pricingId !== 'uc01-fixture-token-units-v1'
-      )
-        stop('invalid-input', 'invalid-reservation-profile');
+      validateReservation(ceiling, context.limits, real, production);
+      const research = new Research(input.issue.originalReport);
       const evidence: ModelEvidence[] = [];
       const consumed = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0 };
       const researchUncertainties: string[] = [];
@@ -157,10 +141,74 @@ export class IssueAssessor {
         if (receipt.kind !== 'admitted' || receipt.requestId !== requestId || receipt.contextDigest !== sha256Text(canonical(operation))) stop('conflict', 'admission-binding');
         return { operation, admission: { kind: 'admitted', admissionRef: id(receipt.admissionRef), requestId, contextDigest: String(receipt.contextDigest) } };
       };
+      const retrieve = async (request: { kind: 'read'; path: string } | { kind: 'search'; query: string }): Promise<void> => {
+        if (toolCalls >= context.limits.toolCalls) stop('exhausted', 'call-budget-exhausted');
+        if (request.kind === 'read' && isProtectedPathRef(request.path)) stop('denied', 'protected-read-path');
+        if (real && research.duplicate(request)) return;
+        const action = request.kind === 'read' ? { path: request.path } : { query: request.query };
+        const tool = await guarded(request.kind, action);
+        toolCalls += 1;
+        const retrieved = await call(tool.operation, () =>
+          request.kind === 'read' ? ports.readEvidence(tool.operation, tool.admission, request.path) : ports.searchEvidence(tool.operation, tool.admission, request.query),
+        );
+        if (real && request.kind === 'read' && research.blockedRead(retrieved)) {
+          researchUncertainties.push('A protected source excerpt was withheld.');
+          return;
+        }
+        sharedFailure(retrieved);
+        countBytes(retrieved, 'output');
+        const toolResult = record(retrieved, request.kind === 'read' ? ['kind', 'finding'] : ['kind', 'findings', 'truncated']);
+        if (toolResult.kind !== request.kind) stop('error', 'invalid-shared-output');
+        const findings: unknown = request.kind === 'read' ? [toolResult.finding] : toolResult.findings;
+        if (!Array.isArray(findings) || findings.length > context.limits.searchResults || (request.kind === 'search' && typeof toolResult.truncated !== 'boolean'))
+          stop('error', 'invalid-shared-output');
+        if (request.kind === 'search' && (!findings.length || toolResult.truncated)) researchUncertainties.push('Search was empty or truncated; it cannot establish absence.');
+        if (evidence.length + findings.length > context.limits.evidenceItems) stop('exhausted', 'evidence-budget-exhausted');
+        for (const finding of findings) {
+          const item = record(finding, ['source', 'location', 'safeExcerptRef', 'provenance']);
+          const source = record(item.source, ['path', 'revisionDigest', 'boundedExcerpt', 'resultCount', 'truncated']);
+          const parsedSource = validateSourceEvidence(source);
+          if (
+            !parsedSource.ok ||
+            !source.resultCount ||
+            item.provenance !== ports.provenance ||
+            source.revisionDigest !== context.repositorySnapshotDigest ||
+            (request.kind === 'read' && source.path !== request.path)
+          )
+            stop('error', 'invalid-repository-evidence');
+          if (source.truncated) researchUncertainties.push('A source excerpt is truncated; uninspected content remains unknown.');
+          const location = record(item.location, ['repositoryId', 'snapshotDigest', 'path', 'fileDigest', 'startLine', 'endLine']);
+          if (location.path !== source.path || location.snapshotDigest !== source.revisionDigest) stop('conflict', 'evidence-snapshot-conflict');
+          let evidenceId = `${input.invocationId}:evidence:${evidence.length + 1}`;
+          while (evidence.some(entry => entry.evidence.id === evidenceId)) evidenceId += '-next';
+          const candidate = {
+            id: evidenceId,
+            kind: 'repository',
+            sourceRef: `${tool.operation.requestId}:${evidence.length + 1}`,
+            contentDigest: sha256Text(parsedSource.value.boundedExcerpt),
+            safeExcerptRef: id(item.safeExcerptRef),
+            provenance: ports.provenance,
+            repository: location,
+          };
+          const extended = validateIntake(input, { ...currentContext, evidenceRegistry: [...evidenceWindow(evidence, 47).map(item => item.evidence), candidate] });
+          if (!extended.ok) stop('error', 'invalid-repository-evidence');
+          const added = extended.value.context.evidenceRegistry.at(-1);
+          if (!added) stop('error', 'invalid-repository-evidence');
+          const admitted = binder.admit(added, context.limits.inputBytes);
+          if (!admitted.ok) stop('denied', 'evidence-not-admitted');
+          currentContext = extended.value.context;
+          registry = currentContext.evidenceRegistry;
+          evidence.push(admitted.value);
+          evidenceItems = evidence.length;
+        }
+      };
+      if (real) {
+        for (const query of research.initialQueries().slice(0, context.limits.toolCalls)) await retrieve({ kind: 'search', query });
+      }
       while (true) {
         if (modelCalls >= context.limits.modelCalls) stop('exhausted', 'call-budget-exhausted');
         if (real && (['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const).some(key => consumed[key] + ceiling[key] > context.limits[key])) stop('exhausted', 'usage-budget-exhausted');
-        const payload = { role: 'triage' as const, invocation: modelInput, evidence: [...evidence], priorQuestions: intake.value.priorQuestions, catalog: context.catalog };
+        const payload = { ...(real ? { progress: research.progress(context.limits, consumed, modelCalls, toolCalls, evidenceItems, deadline - clock(now)) } : {}), role: 'triage' as const, invocation: modelInput, evidence: evidenceWindow(evidence), priorQuestions: intake.value.priorQuestions, catalog: context.catalog };
         const { operation, admission } = await guarded('model', payload);
         const reserved = await call(operation, () => ports.reserve(operation, admission, ceiling));
         sharedFailure(reserved);
@@ -199,6 +247,7 @@ export class IssueAssessor {
           stop('error', 'invalid-model-output');
         }
         if (response.value.kind === 'assessment') {
+          if (real && research.needsSource(response.value.proposal, currentContext.evidenceRegistry)) continue;
           const clarified = projectClarification(response.value.proposal, intake.value, currentContext);
           if (!clarified.ok) stop(clarified.reasonCode === 'question-budget-exhausted' ? 'exhausted' : 'error', clarified.reasonCode);
           const projected = projectRecommendation(clarified.value, currentContext);
@@ -234,61 +283,7 @@ export class IssueAssessor {
           if (!checked.ok) stop('error', 'invalid-model-output');
           break;
         }
-        if (toolCalls >= context.limits.toolCalls) stop('exhausted', 'call-budget-exhausted');
-        const request = response.value.request;
-        if (request.kind === 'read' && isProtectedPathRef(request.path)) stop('denied', 'protected-read-path');
-        const action = request.kind === 'read' ? { path: request.path } : { query: request.query };
-        const tool = await guarded(request.kind, action);
-        toolCalls += 1;
-        const retrieved = await call(tool.operation, () =>
-          request.kind === 'read' ? ports.readEvidence(tool.operation, tool.admission, request.path) : ports.searchEvidence(tool.operation, tool.admission, request.query),
-        );
-        sharedFailure(retrieved);
-        countBytes(retrieved, 'output');
-        const toolResult = record(retrieved, request.kind === 'read' ? ['kind', 'finding'] : ['kind', 'findings', 'truncated']);
-        if (toolResult.kind !== request.kind) stop('error', 'invalid-shared-output');
-        const findings: unknown = request.kind === 'read' ? [toolResult.finding] : toolResult.findings;
-        if (!Array.isArray(findings) || findings.length > context.limits.searchResults || (request.kind === 'search' && typeof toolResult.truncated !== 'boolean'))
-          stop('error', 'invalid-shared-output');
-        if (request.kind === 'search' && (!findings.length || toolResult.truncated)) researchUncertainties.push('Search was empty or truncated; it cannot establish absence.');
-        if (evidence.length + findings.length > context.limits.evidenceItems) stop('exhausted', 'evidence-budget-exhausted');
-        for (const finding of findings) {
-          const item = record(finding, ['source', 'location', 'safeExcerptRef', 'provenance']);
-          const source = record(item.source, ['path', 'revisionDigest', 'boundedExcerpt', 'resultCount', 'truncated']);
-          const parsedSource = validateSourceEvidence(source);
-          if (
-            !parsedSource.ok ||
-            !source.resultCount ||
-            item.provenance !== ports.provenance ||
-            source.revisionDigest !== context.repositorySnapshotDigest ||
-            (request.kind === 'read' && source.path !== request.path)
-          )
-            stop('error', 'invalid-repository-evidence');
-          if (source.truncated) researchUncertainties.push('A source excerpt is truncated; uninspected content remains unknown.');
-          const location = record(item.location, ['repositoryId', 'snapshotDigest', 'path', 'fileDigest', 'startLine', 'endLine']);
-          if (location.path !== source.path || location.snapshotDigest !== source.revisionDigest) stop('conflict', 'evidence-snapshot-conflict');
-          let evidenceId = `${input.invocationId}:evidence:${evidence.length + 1}`;
-          while (evidence.some(entry => entry.evidence.id === evidenceId)) evidenceId += '-next';
-          const candidate = {
-            id: evidenceId,
-            kind: 'repository',
-            sourceRef: `${tool.operation.requestId}:${evidence.length + 1}`,
-            contentDigest: sha256Text(parsedSource.value.boundedExcerpt),
-            safeExcerptRef: id(item.safeExcerptRef),
-            provenance: ports.provenance,
-            repository: location,
-          };
-          const extended = validateIntake(input, { ...currentContext, evidenceRegistry: [...currentContext.evidenceRegistry, candidate] });
-          if (!extended.ok) stop('error', 'invalid-repository-evidence');
-          const added = extended.value.context.evidenceRegistry.at(-1);
-          if (!added) stop('error', 'invalid-repository-evidence');
-          const admitted = binder.admit(added, context.limits.inputBytes);
-          if (!admitted.ok) stop('denied', 'evidence-not-admitted');
-          currentContext = extended.value.context;
-          registry = currentContext.evidenceRegistry;
-          evidence.push(admitted.value);
-          evidenceItems = evidence.length;
-        }
+        await retrieve(response.value.request);
       }
     } catch (error) {
       result = error instanceof Stopped ? failed(error.status, error.code) : failed('error', 'shared-operation-failed');

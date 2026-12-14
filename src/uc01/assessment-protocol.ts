@@ -1,5 +1,6 @@
 import { isProtectedPayload } from '../foundation/telemetry.ts';
-import type { Failure, Outcome, Usage } from './contracts.ts';
+import type { Failure, Outcome, Usage, Limits, Evidence, Proposal } from './contracts.ts';
+import type { ModelEvidence } from './intake.ts';
 import type { ReserveCeiling } from './assess.ts';
 import { priceUsage, type ProductionProfile } from './production-profile.ts';
 
@@ -156,5 +157,114 @@ export async function bounded(call: () => Promise<unknown>, timeoutMs: number): 
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export function validateReservation(ceiling: ReserveCeiling, limits: Limits, real: boolean, production?: ProductionProfile): void {
+  const configured = record(ceiling, ['inputTokens', 'outputTokens', 'totalTokens', 'costUnits', 'pricingId']);
+  if (real) {
+    if (
+      !production ||
+      ceiling.pricingId !== production.pricing.pricingId ||
+      ceiling.totalTokens !== ceiling.inputTokens + ceiling.outputTokens ||
+      (['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const).some(key => !Number.isSafeInteger(ceiling[key]) || ceiling[key] <= 0 || ceiling[key] > limits[key]) ||
+      priceUsage(production.pricing, ceiling.inputTokens, ceiling.outputTokens) !== ceiling.costUnits
+    )
+      stop('invalid-input', 'invalid-reservation-profile');
+  } else if (
+    configured.inputTokens !== 500 ||
+    configured.outputTokens !== 250 ||
+    configured.totalTokens !== 750 ||
+    configured.costUnits !== 750 ||
+    configured.pricingId !== 'uc01-fixture-token-units-v1'
+  )
+    stop('invalid-input', 'invalid-reservation-profile');
+}
+
+// Keep the intake and the most recent findings within the wire contract's 48-entry registry.
+// All admitted items still count toward the cumulative budget.
+export function evidenceWindow(items: readonly ModelEvidence[], capacity = 48): ModelEvidence[] {
+  const kept = [...items];
+  while (kept.length > capacity || Buffer.byteLength(JSON.stringify(kept)) > 48000) {
+    const oldest = kept.findIndex(item => item.evidence.kind === 'repository');
+    if (oldest < 0 || oldest === kept.length - 1) break;
+    kept.splice(oldest, 1);
+  }
+  return kept;
+}
+
+export class Research {
+  private readonly actions = new Set<string>();
+  private readonly verification: boolean;
+  private readonly report: string;
+  private feedback = '';
+  private corrected = false;
+  private narrowed = false;
+  private repeated = false;
+  constructor(report: string) {
+    this.report = report;
+    this.verification = /mã nguồn|kiểm chứng|xác minh|source code|verify|\bsrc\//iu.test(report);
+  }
+
+  // Seed only literal searches. These hints confer no authority or evidence.
+  initialQueries(): string[] {
+    if (!this.verification) return [];
+    const symbol = this.report.match(/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/u)?.[0];
+    if (symbol && symbol.length <= 80 && !isProtectedPayload(symbol)) return [symbol];
+    if (/phiên|\bsessions?\b/iu.test(this.report) && /khởi động lại|restart|persist/iu.test(this.report)) return ['loadSession', 'saveSession'];
+    const script = this.report.match(/\b(?:pnpm|npm) run ([\w:-]{1,64})/u)?.[1];
+    const hints = script ? ['"' + script + '":'] : [];
+    if (/kho mã nguồn|\brepositor(?:y|ies)\b/iu.test(this.report)) hints.push('repoRoot');
+    return hints;
+  }
+
+  blockedRead(value: unknown): boolean {
+    if (this.narrowed || !value || typeof value !== 'object' || Object.getOwnPropertyDescriptor(value, 'kind')?.value !== 'failure') return false;
+    const failure = record(value, ['kind', 'status', 'reasonCode', 'eventRef']);
+    if (failure.status !== 'denied' || failure.reasonCode !== 'protected-content' || failure.eventRef !== 'foundation-read') return false;
+    this.narrowed = true;
+    this.feedback = 'Read withheld. Use existing evidence or search a narrow public implementation symbol. Do not repeat the read.';
+    return true;
+  }
+
+  progress(limits: Limits, usage: Pick<Limits, 'inputTokens' | 'outputTokens' | 'totalTokens' | 'costUnits'>, calls: number, tools: number, items: number, ms: number): string {
+    return JSON.stringify({
+      modelCallsIncludingCurrent: limits.modelCalls - calls,
+      toolCalls: limits.toolCalls - tools,
+      evidenceItems: limits.evidenceItems - items,
+      totalTokens: limits.totalTokens - usage.totalTokens,
+      inputTokens: limits.inputTokens - usage.inputTokens,
+      outputTokens: limits.outputTokens - usage.outputTokens,
+      costUnits: limits.costUnits - usage.costUnits,
+      ms,
+      sourceVerificationRequested: this.verification,
+      previousTools: [...this.actions],
+      feedback: this.feedback,
+    });
+  }
+
+  duplicate(request: { kind: 'read'; path: string } | { kind: 'search'; query: string }): boolean {
+    const key = request.kind === 'read' ? 'read ' + request.path : 'search ' + request.query.trim().toLowerCase();
+    if (this.actions.has(key)) {
+      if (this.repeated) stop('exhausted', 'repeated-tool-request');
+      this.repeated = true;
+      this.feedback = 'Repeated tool. Assess using available evidence or state uncertainty.';
+      return true;
+    }
+    this.repeated = false;
+    this.actions.add(key);
+    this.feedback = '';
+    return false;
+  }
+
+  needsSource(proposal: Proposal, registry: readonly Evidence[]): boolean {
+    if (!this.verification && !(this.actions.size && proposal.classification.value === 'feature')) return false;
+    const ids = new Set(registry.filter(item => item.kind === 'repository').map(item => item.id));
+    if (proposal.assertions.some(assertion => assertion.evidenceIds.some(id => ids.has(id)))) return false;
+    if (proposal.questions.length && proposal.uncertainties.length && proposal.destination.value === 'undetermined' && (!this.verification || !ids.size)) return false;
+    if (this.corrected) stop('error', 'missing-repository-evidence');
+    this.corrected = true;
+    this.feedback = ids.size ? 'Explain the current code and cite its repository evidence ID in assertions and evidenceIds.' : 'Search implementation code before concluding.';
+    return true;
   }
 }

@@ -143,6 +143,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       ceiling,
       repoRoot: options.repoRoot,
       storeRoot: options.storeRoot,
+      report: invocation.issue.originalReport,
       modelAdapter: resolvedModel.adapter,
       policyOptions: options.policyOptions,
       excerptStore,
