@@ -53,14 +53,26 @@ test('controlled generation nests each model turn and actual inspection under In
   }
 });
 
-test('synchronous collector cost cannot spend the inspection budget', async () => {
+test('collector dispatch and delayed response cancellation cannot spend the inspection budget', async () => {
   async function inspect(enabled: boolean) {
     let clock = 0;
     let inspections = 0;
+    const earlier = Promise.withResolvers<Response>();
+    let first = true;
     const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async () => {
+      if (first) {
+        first = false;
+        return earlier.promise;
+      }
       clock += 100;
       return new Response();
     });
+    await trace(
+      async () => undefined,
+      () => 'COMPLETED',
+    );
+    await setImmediate();
+    assert.equal(first, !enabled);
     const other = Promise.withResolvers<undefined>();
     const concurrent = trace(
       () => other.promise,
@@ -77,6 +89,15 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
       now: () => clock,
       budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
       async propose() {
+        earlier.resolve(
+          new Response(
+            new ReadableStream({
+              cancel() {
+                clock += 100;
+              },
+            }),
+          ),
+        );
         other.resolve(undefined);
         await concurrent;
         await setImmediate();
@@ -91,7 +112,7 @@ test('synchronous collector cost cannot spend the inspection budget', async () =
     );
     await setImmediate();
     assert.equal(inspections, 1);
-    assert.equal(clock, enabled ? 500 : 0);
+    assert.equal(clock, enabled ? 600 : 0);
     return result;
   }
   assert.deepEqual(await inspect(false), await inspect(true));

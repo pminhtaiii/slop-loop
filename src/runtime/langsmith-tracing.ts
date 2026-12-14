@@ -21,6 +21,19 @@ let activeEvaluations = 0;
 let idle: PromiseWithResolvers<undefined> | undefined;
 const steps = new AsyncLocalStorage<{ attempt: Attempt; span: Span; active: boolean }>();
 
+async function runEvaluation<Result>(attempt: Attempt | undefined, operation: () => Promise<Result>): Promise<Result> {
+  if (++activeEvaluations === 1) idle = Promise.withResolvers<undefined>();
+  try {
+    return await (attempt ? attempts.run(attempt, operation) : attempts.exit(operation));
+  } finally {
+    if (attempt) attempt.active = false;
+    if (--activeEvaluations === 0) {
+      idle?.resolve(undefined);
+      idle = undefined;
+    }
+  }
+}
+
 function outcomeOf(value: string): Outcome {
   if (value === 'pending-approval' || value === 'needs-info') return 'paused';
   return value === 'COMPLETED' ? 'success' : 'failure';
@@ -103,7 +116,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
   const key = settings.EVALUATION_LANGSMITH_API_KEY?.trim();
   const project = settings.EVALUATION_LANGSMITH_PROJECT;
   if (settings.EVALUATION_LANGSMITH_TRACING !== 'true' || !key || !/^[!-~]+$/.test(key) || !project || !/^[A-Za-z0-9_-]{1,64}$/.test(project)) {
-    return operation => attempts.exit(operation);
+    return (operation, classify) => (classify ? runEvaluation(undefined, operation) : attempts.exit(operation));
   }
   const outstanding = new Set<AbortController>();
   const runs = 'https://api.smith.langchain.com/runs';
@@ -113,7 +126,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     outstanding.add(controller);
     do {
       await idle?.promise;
-    } while (idle);
+    } while (activeEvaluations);
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
       controller.abort();
@@ -127,8 +140,10 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
         headers: linkId ? { 'x-api-key': key } : { 'content-type': 'application/json', 'x-api-key': key },
       });
       const response = await transport(message);
+      while (activeEvaluations) await idle?.promise;
       if (linkId && response.ok && !controller.signal.aborted) {
         const run: unknown = await response.json();
+        while (activeEvaluations) await idle?.promise;
         return !controller.signal.aborted && resolveTraceUrl(run, linkId);
       }
       await response.body?.cancel();
@@ -157,17 +172,11 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     };
     const attempt = { root, send, previous: root.start, active: true };
     let outcome: Outcome = 'failure';
-    if (classify && ++activeEvaluations === 1) idle = Promise.withResolvers<undefined>();
     try {
-      const result = classify ? await attempts.run(attempt, operation) : await attempts.exit(operation);
+      const result = classify ? await runEvaluation(attempt, operation) : await attempts.exit(operation);
       outcome = classify ? outcomeOf(classify(result)) : 'success';
       return result;
     } finally {
-      attempt.active = false;
-      if (classify && --activeEvaluations === 0) {
-        idle?.resolve(undefined);
-        idle = undefined;
-      }
       void send(root, outcome, 'evaluation', classify ? root : undefined)
         .then(async accepted => {
           if (!accepted || !link) return;

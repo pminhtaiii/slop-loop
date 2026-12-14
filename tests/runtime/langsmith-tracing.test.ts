@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseMetadata, parseRun } from './support/langsmith-runs.ts';
+import { rm } from 'node:fs/promises';
+import { collector, parseMetadata, parseRun } from './support/langsmith-runs.ts';
+import { composeControlledConsole } from './support/uc03/controlled-console-journey.ts';
+import { createEvaluationService } from '../../src/runtime/evaluation-service.ts';
 import { setImmediate } from 'node:timers/promises';
 import { SanitizedTelemetry } from '../../src/foundation/telemetry.ts';
 import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
@@ -11,6 +14,56 @@ const settings = {
   EVALUATION_LANGSMITH_PROJECT: 'Repair_01-test',
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
+
+test('omitted and disabled service tracing isolate graph usage and restore the caller on success and rejection', async context => {
+  const { assembly, files } = await composeControlledConsole();
+  context.after(() => rm(files, { recursive: true, force: true }));
+  const done = () => 'COMPLETED';
+  const call = (inputTokens: number) => traceAgentCall('coder', async () => ({ outcome: 'observed', observedUsage: { inputTokens } }));
+  for (const configuration of [{}, { trace: createLangSmithTracer({}) }]) {
+    for (const reject of [false, true]) {
+      const outer = collector();
+      const service = createEvaluationService({
+        ...assembly,
+        ...configuration,
+        graph: {
+          portsFor: () => ({}),
+          run: () =>
+            traceAgentStep(
+              'Investigate',
+              async () => {
+                await call(12);
+                if (reject) throw new Error('graph failed');
+                return { outcome: 'COMPLETED', state: null };
+              },
+              done,
+            ),
+        },
+      });
+      await outer.trace(
+        () =>
+          traceAgentStep(
+            'Repair',
+            async () => {
+              const result = service.startExperiment({ profileId: assembly.profile.profileId, idempotencyKey: 'start-key', source: { kind: 'catalog', caseIds: ['C01'] } });
+              if (reject) await assert.rejects(result, /graph failed/);
+              else assert.ok((await result).ok);
+              await call(1);
+            },
+            done,
+          ),
+        done,
+      );
+      await setImmediate();
+      const runs = await outer.runs();
+      assert.deepEqual(
+        runs.map(run => run.name),
+        ['coder', 'Repair', 'evaluation'],
+      );
+      assert.deepEqual(runs[0]?.outputs, { outcome: 'success', inputTokens: 1 });
+    }
+  }
+});
 
 test('standalone tracing isolates nested usage and restores the enclosing step after success and failure', async () => {
   const capture = (project: string, bodies: Promise<string>[]) =>
