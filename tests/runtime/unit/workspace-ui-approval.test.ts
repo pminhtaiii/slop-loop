@@ -87,15 +87,28 @@ interface Request {
   readonly path: string;
   readonly body: Record<string, unknown> | undefined;
 }
-type Reply = (request: Request) => { readonly status?: number; readonly result: unknown };
+interface ResponseBody {
+  readonly status?: number;
+  readonly result: unknown;
+}
+type Reply = (request: Request) => ResponseBody | Promise<ResponseBody>;
 async function browser(
   reply: Reply,
   restore = true,
   now: () => number = Date.now,
-): Promise<{ readonly ids: Map<string, Element>; readonly requests: Request[]; readonly stored: ReadonlyMap<string, string>; readonly button: (label: string) => Element }> {
+): Promise<{
+  readonly ids: Map<string, Element>;
+  readonly requests: Request[];
+  readonly stored: ReadonlyMap<string, string>;
+  readonly button: (label: string) => Element;
+  readonly advance: (ms: number) => Promise<void>;
+}> {
   const html = renderWorkspaceUiHtml();
   const ids = new Map([...html.matchAll(/id="([^"]+)"/gu)].map(match => [required(match[1]), new Element()]));
   const requests: Request[] = [];
+  let timerMs = 0;
+  let nextTimerId = 0;
+  const timers = new Map<number, { readonly at: number; readonly callback: () => void }>();
   const stored = new Map<string, string>([['slop_workspace_token', 'controlled-ui-token']]);
   if (restore) stored.set('slop_workspace_runs', JSON.stringify({ ids: ['exp-1'], activeId: 'exp-1' }));
   const storage = {
@@ -129,8 +142,14 @@ async function browser(
     navigator: { platform: 'Windows' },
     localStorage: storage,
     sessionStorage: storage,
-    setTimeout: (): number => 1,
-    clearTimeout: (): undefined => undefined,
+    setTimeout: (callback: () => void, delay: number): number => {
+      const id = ++nextTimerId;
+      timers.set(id, { at: timerMs + delay, callback });
+      return id;
+    },
+    clearTimeout: (id: number): void => {
+      timers.delete(id);
+    },
     Date: class extends Date {
       static override now(): number {
         return now();
@@ -145,7 +164,7 @@ async function browser(
           ? { result: { profileId: 'profile-1', repositoryIds: ['repo-admitted-only'], checkSetIds: ['checks-admitted-only'], cases: [] } }
           : path === '/api/uc04/status'
             ? { result: {} }
-            : reply(request);
+            : await reply(request);
       return new Response(JSON.stringify({ ok: (response.status ?? 200) < 400, ...(response.status && response.status >= 400 ? { error: response.result } : { result: response.result }) }), {
         status: response.status ?? 200,
       });
@@ -158,7 +177,16 @@ async function browser(
     assert.ok(found, `Missing button ${label}`);
     return found;
   };
-  return { ids, requests, stored, button };
+  const advance = async (ms: number): Promise<void> => {
+    timerMs += ms;
+    const due = [...timers].filter(([, timer]) => timer.at <= timerMs);
+    for (const [id, timer] of due) {
+      timers.delete(id);
+      timer.callback();
+    }
+    await settle();
+  };
+  return { ids, requests, stored, button, advance };
 }
 async function settle(): Promise<void> {
   for (let index = 0; index < 6; index++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -269,6 +297,190 @@ const waiting = {
     { kind: 'plan_proposed', outcome: 'info' },
   ],
 };
+
+test('A transient experiment read failure withdraws consent and recovers on normal polling', async () => {
+  let unavailable = false;
+  const freshDigest = 'sha256:' + 'b'.repeat(64);
+  let owner = approval();
+  const ui = await browser(request => {
+    if (request.path.endsWith('/approval')) return { result: owner };
+    return unavailable ? { status: 500, result: 'SERVICE_ERROR' } : { result: waiting };
+  });
+  assert.equal(ui.button('Approve Action').disabled, false);
+
+  unavailable = true;
+  await ui.advance(1500);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /SERVICE_ERROR/);
+  assert.equal(ui.button('Approve Action').disabled, true);
+  ui.button('Approve Action').click();
+  ui.button('Reject').click();
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+
+  unavailable = false;
+  const current = approval() as Record<string, unknown>;
+  owner = {
+    ...current,
+    presentation: { requestVersion: 8, presentationDigest: freshDigest, page: { pageCount: 1 }, elements: { action: 'Fresh owner plan' } },
+    inspection: { presentationDigest: freshDigest, pages: ['fresh exact action'] },
+  };
+  const beforeRecovery = ui.requests.length;
+  await ui.advance(1499);
+  assert.equal(ui.requests.length, beforeRecovery);
+  await ui.advance(1);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /Fresh owner plan/);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('SERVICE_ERROR'), false);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes(DIGEST), false);
+  assert.equal(ui.button('Approve Action').disabled, false);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+});
+
+test('Transient experiment and approval read failures keep one normal recovery poll without mutations', async () => {
+  for (const endpoint of ['/api/experiments/exp-1', '/api/experiments/exp-1/approval']) {
+    for (const failure of [500, 503, 'network'] as const) {
+      let unavailable = false;
+      const ui = await browser(request => {
+        if (unavailable && request.path === endpoint) {
+          if (failure === 'network') throw new TypeError('Network read unavailable');
+          return { status: failure, result: 'SERVICE_ERROR' };
+        }
+        return { result: request.path.endsWith('/approval') ? approval() : waiting };
+      });
+      unavailable = true;
+      await ui.advance(1500);
+      assert.equal(ui.button('Approve Action').disabled, true);
+      assert.match(required(ui.ids.get('chat-feed')).textContent, /SERVICE_ERROR|Network read unavailable/);
+      const afterFailure = ui.requests.length;
+      await ui.advance(1499);
+      assert.equal(ui.requests.length, afterFailure);
+      await ui.advance(1);
+      assert.equal(ui.requests.length - afterFailure, endpoint.endsWith('/approval') ? 2 : 1);
+      assert.equal(ui.button('Approve Action').disabled, true);
+
+      unavailable = false;
+      await ui.advance(1500);
+      assert.equal(ui.button('Approve Action').disabled, false);
+      assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('SERVICE_ERROR'), false);
+      assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('Network read unavailable'), false);
+      assert.equal(
+        ui.requests.some(request => request.method === 'POST'),
+        false,
+      );
+    }
+  }
+});
+
+test('Forbidden experiment and approval reads withdraw consent and stop automatic retries', async () => {
+  for (const endpoint of ['/api/experiments/exp-1', '/api/experiments/exp-1/approval']) {
+    for (const status of [401, 403]) {
+      let unavailable = false;
+      const ui = await browser(request => (unavailable && request.path === endpoint ? { status, result: 'ACCESS_DENIED' } : { result: request.path.endsWith('/approval') ? approval() : waiting }));
+      unavailable = true;
+      await ui.advance(1500);
+      assert.equal(ui.button('Approve Action').disabled, true);
+      assert.match(required(ui.ids.get('chat-feed')).textContent, /ACCESS_DENIED/);
+      ui.button('Approve Action').click();
+      ui.button('Reject').click();
+      const stoppedAt = ui.requests.length;
+      await ui.advance(15_000);
+      assert.equal(ui.requests.length, stoppedAt);
+      assert.equal(
+        ui.requests.some(request => request.method === 'POST'),
+        false,
+      );
+    }
+  }
+});
+
+test('Polling recovery retains an unrelated decision failure notice', async () => {
+  let unavailable = false;
+  const ui = await browser(request => {
+    if (request.path.endsWith('/decision')) return { status: 409, result: 'DECISION_NOT_RECORDED' };
+    if (unavailable) return { status: 503, result: 'SERVICE_ERROR' };
+    return { result: request.path.endsWith('/approval') ? approval() : waiting };
+  });
+  ui.button('Approve Action').click();
+  await settle();
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /DECISION_NOT_RECORDED/);
+
+  unavailable = true;
+  await ui.advance(1500);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /SERVICE_ERROR/);
+  unavailable = false;
+  await ui.advance(1500);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /DECISION_NOT_RECORDED/);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('SERVICE_ERROR'), false);
+  assert.equal(ui.requests.filter(request => request.method === 'POST').length, 1);
+});
+
+test('A pending decision failure remains visible when it matches a recovered poll notice', async () => {
+  let unavailable = false;
+  let finishDecision: ((response: ResponseBody) => void) | undefined;
+  const decisionResponse = new Promise<ResponseBody>(resolve => {
+    finishDecision = resolve;
+  });
+  const ui = await browser(request => {
+    if (request.path.endsWith('/decision')) return decisionResponse;
+    if (unavailable) return { status: 500, result: 'SERVICE_ERROR' };
+    return { result: request.path.endsWith('/approval') ? approval() : waiting };
+  });
+  ui.button('Approve Action').click();
+  await settle();
+  unavailable = true;
+  await ui.advance(1500);
+  assert.equal(ui.button('Approve Action').disabled, true);
+
+  unavailable = false;
+  required(finishDecision)({ status: 503, result: 'SERVICE_ERROR' });
+  await settle();
+  await ui.advance(1500);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /SERVICE_ERROR/);
+  assert.equal(ui.requests.filter(request => request.method === 'POST').length, 1);
+});
+
+test('A missing experiment withdraws saved consent and stops polling without recreating a run', async () => {
+  let missing = false;
+  const ui = await browser(request => (missing ? { status: 404, result: 'UNKNOWN_EXPERIMENT' } : { result: request.path.endsWith('/approval') ? approval() : waiting }));
+  missing = true;
+  await ui.advance(1500);
+  const saved = JSON.parse(required(ui.stored.get('slop_workspace_runs'))) as { readonly ids: readonly string[]; readonly activeId: string | null };
+  assert.deepEqual(saved.ids, []);
+  assert.equal(saved.activeId, null);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes(DIGEST), false);
+  const stoppedAt = ui.requests.length;
+  await ui.advance(15_000);
+  assert.equal(ui.requests.length, stoppedAt);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+});
+
+test('A missing approval read stops polling without removing its existing experiment', async () => {
+  let unavailable = false;
+  const ui = await browser(request =>
+    unavailable && request.path.endsWith('/approval') ? { status: 404, result: 'APPROVAL_UNAVAILABLE' } : { result: request.path.endsWith('/approval') ? approval() : waiting },
+  );
+  unavailable = true;
+  await ui.advance(1500);
+  const saved = JSON.parse(required(ui.stored.get('slop_workspace_runs'))) as { readonly ids: readonly string[]; readonly activeId: string | null };
+  assert.deepEqual(saved.ids, ['exp-1']);
+  assert.equal(saved.activeId, 'exp-1');
+  assert.equal(ui.button('Approve Action').disabled, true);
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /APPROVAL_UNAVAILABLE/);
+  const stoppedAt = ui.requests.length;
+  await ui.advance(15_000);
+  assert.equal(ui.requests.length, stoppedAt);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+});
 
 test('Studio renders canonical approval and sends its exact version/digest before continuation', async () => {
   const ui = await browser(request => {

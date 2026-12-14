@@ -89,18 +89,26 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
     }
   }
 
+  // Restore an earlier action failure after a temporary read notice recovers.
+  var activePollNotice = null;
+
   async function refreshActive() {
+    if (state.pollTimer) clearTimeout(state.pollTimer);
+    state.pollTimer = null;
     if (!state.activeId) return;
+    var detail = null;
     try {
       var res = await routeApi("experiment", { id: state.activeId });
-      var detail = res.experiment || res;
+      detail = res.experiment || res;
       if (detail.status === "waiting-approval") {
         detail._approval = null;
-        try {
-          detail._approval = await routeApi("approval", { id: state.activeId });
-        } catch (err) { state.error = formatFriendlyError(err); }
+        detail._approval = await routeApi("approval", { id: state.activeId });
       }
       upsertRun(detail);
+      if (activePollNotice) {
+        if (state.error === activePollNotice.message) state.error = activePollNotice.previousError;
+        activePollNotice = null;
+      }
       if (isTerminal(detail.status)) {
         var detailId = runIdOf(detail);
         for (var i = 0; i < state.runs.length; i++) {
@@ -116,12 +124,20 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       renderAll();
       if (!isTerminal(detail.status)) schedulePoll();
     } catch (err) {
-      if (err && err.status === 404 && state.activeId) {
+      var run = activeRun();
+      if (run) run._approval = null;
+      if (err && err.status === 404 && !detail && state.activeId) {
         state.runs = state.runs.filter(function (r) { return runIdOf(r) !== state.activeId; });
         state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
         saveRunIds();
       } else {
-        state.error = formatFriendlyError(err);
+        if (!activePollNotice || state.error !== activePollNotice.message) {
+          activePollNotice = { previousError: state.error };
+        }
+        activePollNotice.message = formatFriendlyError(err);
+        state.error = activePollNotice.message;
+        setStatus("Read Failed", "err");
+        if (run && !isTerminal(run.status) && !isAuthFailure(err) && (!err.status || (err.status >= 500 && err.status < 600))) schedulePoll();
       }
       renderAll();
     }
@@ -221,6 +237,7 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
         await refreshActive();
       }
     } catch (err) {
+      activePollNotice = null;
       state.error = formatFriendlyError(err);
       setStatus("Error", "err");
       await refreshActive();
