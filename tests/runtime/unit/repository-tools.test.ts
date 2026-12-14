@@ -1398,7 +1398,7 @@ function createJournalBackedRecoveryHandoff(journal: MemoryStatePortV02, behavio
       }
       const eventRef = `pause-attempt-${input.attempt.attemptId}`;
       if (!(await journal.setTaskControl(input.admission.taskId, 'paused', eventRef))) throw new Error('journal-pause-failed');
-      const fence = await journal.fenceAttemptRecipient(input.claim.claimId, input.attempt.executorIdentity);
+      const fence = await journal.fenceAttemptRecipient(input.claim.claimId, structuredClone(input.attempt.executorIdentity));
       if (!fence) throw new Error('journal-attempt-fence-failed');
       const snapshot = journal.getJournalSnapshot();
       const task = await journal.loadTask(input.admission.taskId);
@@ -3235,7 +3235,7 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
               return { receipt: rec, validationContext: createTestReconciliationValidationContextV02(rec, input.outcome, input.claim, input.attempt, input.admission) };
             }
             assert.equal(await patch.journal.setTaskControl(input.admission.taskId, 'paused', `pause-fresh-${input.attempt.attemptId}`), true);
-            const fence = await patch.journal.fenceAttemptRecipient(input.claim.claimId, input.attempt.executorIdentity);
+            const fence = await patch.journal.fenceAttemptRecipient(input.claim.claimId, structuredClone(input.attempt.executorIdentity));
             assert.ok(fence);
             const accountingEvidenceRefs = [{ reference: `acc-${input.attempt.attemptId}`, digest: computeCanonicalSha256(`acc-${input.attempt.attemptId}`) }];
             const effectEvidenceRef = {
@@ -3243,6 +3243,7 @@ describe('ControlledRepositoryTools v0.2 Receiver (T049/T050)', () => {
               digest: computeCanonicalSha256({
                 schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
                 predecessorReceiptId: input.outcome.receiptId,
+                effectConfirmation: true,
                 observedRevisionDigest: observedRev,
                 invalidatedEvidence: [],
                 accountingEvidenceRefs,

@@ -8,8 +8,6 @@
  * lookup over the persisted claim records for the one admission bound to a decision; nothing is
  * reconstructed from memory, and an ambiguous or absent decision is `null`.
  */
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { authorityRefV02, plainRecordV02, validatePublicationV02 } from '../../approvals/control-v02.ts';
 import type { AuthorityPublicationReceiptV02 } from '../../approvals/control-v02.ts';
 import { computeCanonicalSha256, validateAdmissionV02 } from '../../contracts/foundation/uc03.ts';
@@ -92,6 +90,14 @@ function parsePublications(value: unknown): StoredPublicationV02[] | null {
     parsed.push({ publicationId, publicationDigest, authorityRef: ref, generation, ...(effectiveAt !== undefined ? { effectiveAt } : {}) });
   }
   return parsed;
+}
+
+export function publicationSnapshot(store: StatePortStore, taskId: string): Pick<AuthorityPublicationReceiptV02, 'publicationId' | 'publicationDigest' | 'generation'>[] {
+  const text = store.readTextSync(store.statePath(taskId, PUBLICATIONS_FILE));
+  if (text === null) return [];
+  const rows = parsePublications(JSON.parse(text));
+  if (!rows) throw new CorruptRecordError('Invalid authority publication record');
+  return rows.map(({ publicationId, publicationDigest, generation }) => ({ publicationId, publicationDigest, generation }));
 }
 
 async function readPublications(store: StatePortStore, taskId: string): Promise<StoredPublicationV02[] | null> {
@@ -184,10 +190,7 @@ export async function loadAdmission(options: AuthorityOperationOptions, decision
   const { store, taskId } = options;
   if (!taskId || !isSafeStorageId(taskId) || !isSafeStorageId(decisionId)) return null;
   return store.locked(taskId, async () => {
-    const names = await readdir(join(store.store.claimDir, taskId)).catch((err: unknown) => {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-      throw err;
-    });
+    const names = await store.listClaimNames(taskId);
     const matches = [];
     for (const name of names.filter(entry => entry.endsWith('.json'))) {
       // A record the validators reject is the documented `null` outcome, not an outage: like an absent

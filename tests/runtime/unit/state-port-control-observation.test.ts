@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
+
+test('working-copy control observation reads fresh persisted heads without seeding or masking corruption', async context => {
+  const root = mkdtempSync(join(tmpdir(), 'control-observation-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new DurableStore(root);
+  await store.init();
+  const taskId = 'control-observation';
+  const port = new DurableStatePortV02({ store, taskId });
+  const record = { kind: 'control' } as const;
+  await assert.rejects(new DurableStatePortV02({ store }).readPersistedControl(), /unbound/i);
+  assert.equal(await port.readPersistedControl(), null);
+  await seedStatePortV02(store, taskId, [{ record, value: port.controlSeed }]);
+  assert.deepEqual(await port.readPersistedControl(), port.controlSeed);
+  const changed = { ...port.controlSeed, controlVersion: port.controlSeed.controlVersion + 1 };
+  await seedStatePortV02(store, taskId, [{ record, value: changed }]);
+  assert.deepEqual(await port.readPersistedControl(), changed);
+  await seedStatePortV02(store, taskId, [{ record, text: '{' }]);
+  await assert.rejects(port.readPersistedControl(), SyntaxError);
+  await seedStatePortV02(store, taskId, [{ record, value: null }]);
+  await assert.rejects(port.readPersistedControl(), /Corrupted UC-03 control record/);
+  await seedStatePortV02(store, taskId, [{ record, missing: true }]);
+  assert.equal(await port.readPersistedControl(), null);
+});

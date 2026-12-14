@@ -796,7 +796,7 @@ function createMatrixRecoveryHandoff(journal: MemoryStatePortV02, readRevision: 
 
       const eventRef = `matrix-recovery-${input.attempt.attemptId}`;
       assert.equal(await journal.setTaskControl(input.admission.taskId, 'paused', eventRef), true);
-      assert.ok(await journal.fenceAttemptRecipient(input.claim.claimId, input.attempt.executorIdentity));
+      assert.ok(await journal.fenceAttemptRecipient(input.claim.claimId, structuredClone(input.attempt.executorIdentity)));
       let receipt: AttemptReconciliationReceiptV02;
       const observedRevision = readRevision();
       if (selectedEvidence === 'unavailable') throw new Error('NO_TRUSTED_RECOVERY_EVIDENCE');
@@ -812,6 +812,7 @@ function createMatrixRecoveryHandoff(journal: MemoryStatePortV02, readRevision: 
           digest: computeCanonicalSha256({
             schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
             predecessorReceiptId: input.outcome.receiptId,
+            effectConfirmation: true,
             observedRevisionDigest: observedRevision,
             invalidatedEvidence: [],
             accountingEvidenceRefs,
@@ -1649,7 +1650,6 @@ test('Section 10 Case 6: Protocol-owned version progression increments task/cont
   // to stage concurrent task-state updates without introducing a public setter.
   unrelatedJournal.getUnderlying().internalSetTask({
     ...unrelatedBefore,
-    goal: `${unrelatedBefore.goal} (concurrent owner update)`,
     stateVersion: unrelatedBefore.stateVersion + 1,
   });
   const taskAfterUnrelatedUpdate = await unrelatedJournal.loadTask(unrelatedContext.taskId);
@@ -1871,7 +1871,7 @@ test('Section 10 Case 8: Stale executor actor after fencing refuses execution', 
   assert.ok(stateAtAttempt);
   const controlBeforeRecovery = harness.journal.getJournalSnapshot().controlVersion;
   // Decision 5: single-process controlled restoration of task state for observed reconciliation in Case 8.
-  harness.journal.getUnderlying().internalSetTask(stateAtAttempt);
+  harness.journal.getUnderlying().internalSetTask({ ...stateAtAttempt, budgetLedgers: harness.journal.getLedgers() });
   const recovered = await harness.tools.recoverCommandOutcome(attempt.attemptId);
   assert.equal(recovered.outcome, 'settled', 'Recovery settles the exact observed predecessor before fencing the old actor');
   assert.equal(harness.journal.getJournalSnapshot().attempts[0]?.status, 'settled');
@@ -2366,6 +2366,7 @@ test('Section 10 Case 11: Uncertain versus observed-outcome recovery accepts onl
     digest: computeCanonicalSha256({
       schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
       predecessorReceiptId: outcomeU.receiptId,
+      effectConfirmation: true,
       observedRevisionDigest,
       invalidatedEvidence,
       accountingEvidenceRefs,
@@ -3555,7 +3556,9 @@ test('Section 10 Case 18: Observed patch plus task-state conflict reconciles fro
       const current = await incompatible.journal.loadTask(incompatible.context.taskId);
       assert.ok(current);
       // Decision 5: private internalSetTask is authorized in single-process controlled tests (Cases 6, 7, 8, 10, 18 only).
-      incompatible.journal.getUnderlying().internalSetTask({ ...current, repositoryId: 'repo-incompatible-recovery-018' });
+      assert.ok(current.taskContext);
+      const repositoryId = 'repo-incompatible-recovery-018';
+      incompatible.journal.getUnderlying().internalSetTask({ ...current, repositoryId, taskContext: { ...current.taskContext, repositoryId } });
       return effect;
     },
   });
@@ -4055,6 +4058,7 @@ test('Section 10 Case 21: Conflicting outcome receipt cannot replace U; only rec
     digest: computeCanonicalSha256({
       schemaVersion: 'uc03-observed-patch-recovery/0.2-draft',
       predecessorReceiptId: outcomeU.receiptId,
+      effectConfirmation: true,
       observedRevisionDigest,
       invalidatedEvidence,
       accountingEvidenceRefs,

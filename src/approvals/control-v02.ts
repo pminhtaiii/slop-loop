@@ -132,6 +132,12 @@ export function exactKeysV02(record: Record<string, unknown>, keys: readonly str
   return Object.keys(record).length === keys.length && keys.every(key => Object.hasOwn(record, key));
 }
 export function isIdV02(value: unknown): value is string { return typeof value === 'string' && ID.test(value); }
+function isPublicationId(value: unknown, generation: unknown): boolean {
+  if (isIdV02(value)) return true;
+  if (typeof value !== 'string' || !isPositiveVersionV02(generation)) return false;
+  const suffix = `-${generation}`;
+  return value.startsWith('pub-') && value.endsWith(suffix) && isIdV02(value.slice(4, -suffix.length));
+}
 export function isDigestV02(value: unknown): value is string { return typeof value === 'string' && SHA.test(value); }
 export function isVersionV02(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
 export function isPositiveVersionV02(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value > 0; }
@@ -245,7 +251,7 @@ export function journalSnapshotV02(input: unknown): JournalSnapshotV02 | null {
     !reconciliations.every(row => isIdV02(row['reconciliationId']) && isIdV02(row['claimId']) && isIdV02(row['attemptId']) &&
       isIdV02(row['predecessorReceiptId']) && isDigestV02(row['receiptDigest'])) ||
     !closures.every(row => isIdV02(row['receiptId']) && isIdV02(row['claimId']) && isDigestV02(row['receiptDigest'])) ||
-    !publications.every(row => isIdV02(row['publicationId']) && isDigestV02(row['publicationDigest']) && isPositiveVersionV02(row['generation'])) ||
+    !publications.every(row => isPublicationId(row['publicationId'], row['generation']) && isDigestV02(row['publicationDigest']) && isPositiveVersionV02(row['generation'])) ||
     !fences.every(row => isIdV02(row['claimId']) && safeReferenceV02(row['proofRef']) && isPositiveVersionV02(row['fencingGeneration']) && isIdV02(row['holdRef']) && isVersionV02(row['controlVersion']) && isPositiveVersionV02(row['epoch']))) return null;
   if (value['activeAuthorityRef'] !== null && !authorityRefV02(value['activeAuthorityRef'])) return null;
   return value as unknown as JournalSnapshotV02;

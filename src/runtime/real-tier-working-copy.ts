@@ -4,7 +4,6 @@ import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { computeCanonicalSha256, validateBugTask, type BugTask, type TaskState } from '../contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../foundation/host-filesystem-port.ts';
 import { atomicWrite, isSafeStorageId, type DurableStore } from '../persistence/store.ts';
-import { StatePortStore, validateControlRecord } from '../persistence/adapters/state-port-v02-storage.ts';
 import { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 
@@ -208,10 +207,13 @@ export async function inspectWorkingCopy(store: DurableStore, record: WorkingCop
   check();
   const port = new DurableStatePortV02({ store, taskId: record.ids.taskId });
   const before = await port.loadTask(record.ids.taskId);
-  const storage = new StatePortStore(store, record.ids.taskId);
   const readControl = async () => {
-    const text = await storage.readText(storage.statePath(record.ids.taskId, 'control.json'));
-    return text === null ? null : validateControlRecord(parseJson(text));
+    try {
+      return await port.readPersistedControl();
+    } catch (error) {
+      if (error instanceof SyntaxError) return fail();
+      throw error;
+    }
   };
   const control = await readControl();
   if (

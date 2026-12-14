@@ -49,7 +49,7 @@ Memory is advisory and may be stale. Confirm it against current repository evide
 
 ## Persistence boundaries
 
-The v0.2 state port uses shared trusted context for outcome and recovery checks. Approval control writes use the file adapter under the existing task lock. The lifecycle journal binds records to the store, host and workspace; the owner store serializes publication and successor checks by task. Test seeds are not runtime operations. Memory parity cannot establish restart durability.
+The v0.2 state port uses shared trusted context for outcome and recovery checks. Approval control writes use the file adapter under the existing task lock. The lifecycle journal binds records to the store, host and workspace. Workspace ownership reads the immutable working-copy mapping, releases its lock, then serializes owner publication and successor checks by task. Working-copy recovery reads persisted control through the bound port without seeding missing state. The approval fake uses instance-local records for shared claim, settlement, replay and journal operations. Test seeds are not runtime operations. Memory parity cannot establish restart durability.
 
 The local filesystem lock implementation coordinates in-process waiters in FIFO order using canonical resource paths, while exclusive lock-file creation remains the cross-process authority. Observed in-process release advances waiting callers; stalled holders retain bounded retry refusal. Owner token and inode checks still govern unlinking. Controlled concurrency tests do not establish process-kill recovery or production durability.
 

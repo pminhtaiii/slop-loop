@@ -31,6 +31,7 @@ import {
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type StateTransitionOptions } from '../../../src/contracts/foundation/uc03.ts';
 import { validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import type { UC03CompletionContextRequest, UC03TrustedCompletion } from '../../../src/uc03/graph-types.ts';
 import { isSafeStorageId } from '../../../src/persistence/store.ts';
 import { askClarification, recordClarificationAnswer } from '../../../src/uc03/clarification.ts';
@@ -368,6 +369,17 @@ test('the controlled EvaluationService drives one bound graph run through owner 
     assert.equal(persisted.node, 'Review', 'the graph resolver reads the live owner state after the review transition');
     assert.equal(persisted.stateVersion + 1, input.state.stateVersion, 'the owner context is minted for the exact proposed Deliver CAS version');
     completionContexts.set(input.state.stateVersion, structuredClone(context));
+    let available = true;
+    const queued = new MemoryStatePortV02({ initialTaskState: persisted, transitionContextFor: () => (available ? context : undefined) });
+    let pending!: ReturnType<typeof queued.transition>;
+    await queued.getRecordStorage().store.locked(persisted.taskId, async () => {
+      pending = queued.transition(input.state, persisted.stateVersion);
+      available = false;
+    });
+    await assert.rejects(pending, /State transition validation failed/u);
+    assert.deepEqual(await queued.loadTask(persisted.taskId), persisted);
+    available = true;
+    assert.equal((await queued.transition(input.state, persisted.stateVersion)).outcome, 'COMPLETED');
     return structuredClone(record);
   };
   Object.assign(readiness.config, { completionContextFor });
@@ -755,23 +767,13 @@ test('a generated material replan reaches the controlled owner transaction and w
           assert.equal(current.replanCount, request.priorReplanCount);
           assert.equal(computeCanonicalSha256(request.candidatePlan), request.candidatePlanDigest);
 
-          const reservationId = await fixture.statePort.getUnderlying().reserve('task', 'replan', 1, request.proposalId);
           const renewedDecisionId = `renewed-${sha256Text(request.proposalId).slice(0, 24)}`;
           const planWithoutDecision = {
             ...request.candidatePlan,
             planVersion: request.priorPlanVersion + 1,
             decisionRef: undefined,
           };
-          const trustedReplan = {
-            replanReservation: {
-              proposalId: request.proposalId,
-              taskId: current.taskId,
-              configurationId: fixture.task.configId,
-              priorCount: request.priorReplanCount,
-              nextCount: request.expectedNextReplanCount,
-              reservationId,
-            },
-          };
+          assert.equal(request.expectedNextReplanCount, current.replanCount + 1);
           const investigate = {
             ...current,
             stateVersion: current.stateVersion + 1,
@@ -785,8 +787,7 @@ test('a generated material replan reaches the controlled owner transaction and w
             replanCount: request.expectedNextReplanCount,
             budgetLedgers: fixture.statePort.getLedgers(),
           };
-          transitionContexts.set(investigate.stateVersion, trustedReplan);
-          const investigated = await fixture.statePort.transition(investigate, current.stateVersion);
+          const { investigated, reservationId, trustedReplan } = await fixture.statePort.reserveReplanAndTransition(current, investigate, request.proposalId, fixture.task.configId);
           const renewedPlan = { ...planWithoutDecision, decisionRef: renewedDecisionId };
           const pendingBinding: ApprovalBinding = {
             decisionId: renewedDecisionId,
@@ -1205,7 +1206,7 @@ test('the clarification pair: an ask pauses with one claim, and an answered reco
   );
 });
 
-test('a substituted clarification answer is refused at the graph tier with zero model calls', async () => {
+test('a substituted clarification answer is refused at the graph tier with zero model calls', async context => {
   // Every other substitution row in this file mutates `goal`; this one mutates the clarification
   // `answerDigest`, which is the input §8 binds the resumed coder turn to. The generic graph reason
   // does not name the cause, so the row also asserts the validator code that produced it — otherwise
@@ -1232,8 +1233,7 @@ test('a substituted clarification answer is refused at the graph tier with zero 
   const substituted = structuredClone(answered.state) as { clarification?: { answer?: { answerDigest: string } } };
   assert.ok(substituted.clarification?.answer);
   substituted.clarification.answer.answerDigest = `sha256:${'0'.repeat(64)}`;
-  // The one non-validating write on this fixture; a re-transition would be refused at the seed.
-  fixture.statePort.getUnderlying().internalSetTask(substituted as typeof answered.state);
+  const substitutedRead = context.mock.method(readiness.ports.statePort, 'loadTask', async () => structuredClone(substituted));
   const validation = validateTaskState(substituted as typeof answered.state);
   assert.ok(!validation.ok && validation.errors.some(error => error.code === 'CLARIFICATION_ANSWER_DIGEST_MISMATCH'), JSON.stringify(validation));
 
@@ -1250,7 +1250,7 @@ test('a substituted clarification answer is refused at the graph tier with zero 
 
   // Positive sibling on the same fixture: restore the correct answer and the same invoke dispatches,
   // so the zero above is the refusal and not a branch that was never reached.
-  fixture.statePort.getUnderlying().internalSetTask(answered.state);
+  substitutedRead.mock.restore();
   const resumed = await runControlledUC03GraphV02(fixture.task, readiness.ports, readiness.config);
   assert.ok(resumed.state, JSON.stringify(resumed.reasons));
   assert.ok(fixture.modelCalls.length >= 1, JSON.stringify({ modelCalls: fixture.modelCalls, reasons: resumed.reasons }));
@@ -1339,7 +1339,7 @@ test('an uncertain provider dispatch stops the run without a completion record',
   assert.equal(state?.plan, undefined, 'an uncertain dispatch must not persist a plan');
 });
 
-test('a substituted authoritative task is refused, with a positive sibling on the same fixture', async () => {
+test('a substituted authoritative task is refused, with a positive sibling on the same fixture', async context => {
   const fixture = await controlledGeneratedPlanFixture({ taskState: { node: 'NeedsInfo', nextAction: 'request-info' } });
   const readiness = prepareControlledUC03Host(fixture.host.inputs);
   assert.equal(readiness.status, 'controlled-ready');
@@ -1351,7 +1351,7 @@ test('a substituted authoritative task is refused, with a positive sibling on th
 
   const authoritative = await fixture.statePort.loadTask(fixture.task.taskId);
   assert.ok(authoritative);
-  fixture.statePort.getUnderlying().internalSetTask({ ...structuredClone(authoritative), goal: 'A substituted goal the supplied task does not carry' });
+  context.mock.method(readiness.ports.statePort, 'loadTask', async () => ({ ...structuredClone(authoritative), goal: 'A substituted goal the supplied task does not carry' }));
   const refused = await runControlledUC03GraphV02(fixture.task, readiness.ports, readiness.config);
   assert.equal(refused.outcome, 'INCOMPLETE');
   assert.ok(refused.reasons.includes('Authoritative task state does not match the supplied task'), JSON.stringify(refused.reasons));

@@ -61,11 +61,7 @@ for (const confirmation of ['recorded-dispatch', 'confirmation-before-status'] a
         } else {
           const confirmed: StoredAttemptV02 = { receipt: attempt, claimId: claim.claimId, status: 'dispatched', dispatchConfirmed: true };
           if (port === durable) await seedStatePortV02(store, context.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: confirmed }]);
-          else {
-            // Fixture-only interruption injection; observations use the public port below.
-            const records = memory as unknown as { readonly attempts: Map<string, StoredAttemptV02> };
-            records.attempts.set(attempt.attemptId, confirmed);
-          }
+          else memory.getRecordStorage().seed(context.taskId, [{ record: { kind: 'attempt', id: attempt.attemptId }, value: confirmed }]);
         }
         const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, context);
         if (port === durable) {
