@@ -142,7 +142,7 @@ async function inspect(request: Request): Promise<Run> {
     trace_id: run.trace_id,
     dotted_order: run.dotted_order,
     ...(run.parent_run_id ? { parent_run_id: run.parent_run_id } : {}),
-    run_type: run.name === 'coder' ? 'llm' : run.name === 'read-file' ? 'tool' : 'chain',
+    run_type: run.name === 'coder' ? 'llm' : ['read-file', 'run-command', 'apply-patch'].includes(run.name) ? 'tool' : 'chain',
     session_name: 'controlled',
     inputs: {},
     outputs: run.name === 'coder' ? { outcome: 'success', inputTokens: 1, outputTokens: 1, billableTokens: 2 } : { outcome: run.outputs.outcome },
@@ -176,7 +176,8 @@ try {
       assert.ok(root.start_time <= child.start_time && child.end_time <= root.end_time);
       previous = child.dotted_order;
       const calls = runs.filter(run => run.parent_run_id === child.id);
-      const expected = child.name === 'Investigate' && child.outputs.outcome === 'success' ? ['coder', 'read-file', 'coder'] : child.name === 'Patch' ? ['coder'] : [];
+      const expected =
+        child.name === 'Investigate' && child.outputs.outcome === 'success' ? ['run-command', 'run-command', 'coder', 'read-file', 'coder'] : child.name === 'Patch' ? ['coder', 'apply-patch'] : [];
       assert.deepEqual(
         calls.map(call => call.name),
         expected,
@@ -184,7 +185,7 @@ try {
       let last = child.dotted_order;
       for (const call of calls) {
         assert.equal(call.trace_id, root.id);
-        assert.equal(call.outputs.outcome, 'success');
+        assert.equal(call.outputs.outcome, call.name === 'run-command' && call === calls[0] ? 'failure' : 'success');
         assert.ok(call.dotted_order.startsWith(`${child.dotted_order}.`) && call.dotted_order > last);
         assert.ok(child.start_time <= call.start_time && call.end_time <= child.end_time);
         last = call.dotted_order;

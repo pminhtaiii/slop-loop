@@ -5,7 +5,7 @@ import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
 type Outcome = 'success' | 'failure' | 'paused';
 type Trace = <Result>(operation: () => Promise<Result>, outcomeOf?: (result: Result) => string) => Promise<Result>;
 type Span = Readonly<{ id: string; start: number; order: string }>;
-const CALLS = ['coder', 'list-dir', 'read-file', 'search-code', 'run-check'] as const;
+const CALLS = ['coder', 'list-dir', 'read-file', 'search-code', 'run-check', 'apply-patch', 'run-command', 'inspect-diff'] as const;
 type Call = (typeof CALLS)[number];
 type SpanName = 'evaluation' | TaskNode | Call;
 type ExportSpan = (span: Span, outcome: Outcome, name: SpanName, root?: Span, parent?: Span, result?: unknown) => Promise<void>;
@@ -62,6 +62,12 @@ function field(record: unknown, key: string): unknown {
 }
 
 function summary(name: SpanName, outcome: Outcome, result: unknown) {
+  if (name === 'apply-patch') return { outcome: field(result, 'applied') === true ? 'success' : 'failure' };
+  if (name === 'run-command') {
+    const status = field(result, 'outcome');
+    const passed = field(result, 'exitCode') === 0 && field(result, 'timedOut') !== true && (status === undefined || status === 'success');
+    return { outcome: passed ? 'success' : 'failure' };
+  }
   if (name === 'run-check') return { outcome: field(result, 'outcome') === 'pass' ? 'success' : 'failure' };
   if (name !== 'coder') return { outcome };
   const observed = field(result, 'outcome') === 'observed';

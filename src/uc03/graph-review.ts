@@ -12,6 +12,7 @@ import {
   type ProviderRequest,
   type StateTransitionOptions,
 } from '../contracts/foundation/uc03.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { retainReviewFindings } from '../foundation/review-findings.ts';
 import { reviewerContextDigest } from '../foundation/reviewer.ts';
 import { evaluateDeterministicCompletion } from './verification.ts';
@@ -59,7 +60,8 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
     ) {
       return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Review requires current issuer-approved D1 and owner-validated D0 patch ancestry'] };
     }
-    const diffInfo = await ports.repositoryPort.inspectDiff(state.task.initialRevisionDigest);
+    const { initialRevisionDigest } = state.task;
+    const diffInfo = await traceAgentCall('inspect-diff', () => ports.repositoryPort.inspectDiff(initialRevisionDigest));
     if (!validDiffInfo(diffInfo)) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Current repository diff response is invalid'] };
     if (!trusted) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Reviewer requires the current owner StatePortV02 boundary'] };
     if (!(await trustedOwnerStateMatches(trusted, current.state)))
