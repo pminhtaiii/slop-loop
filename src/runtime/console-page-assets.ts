@@ -164,6 +164,8 @@ export const SCRIPT = `
 
   var currentVersion = -1;
   var attempt = 0;
+  var sequence = 0;
+  var rendered = 0;
   function renderTrace(url) {
     var link = byId('private-trace');
     link.hidden = typeof url !== 'string' || !${privateTraceUrl}.test(url);
@@ -265,12 +267,7 @@ export const SCRIPT = `
     stopPolling();
     byId('poll-state').textContent = 'polling';
     pollTimer = setInterval(function () {
-      if (!currentId || !token || byId('submit-continue').disabled) return;
-      var requestedId = currentId;
-      var requestedAttempt = attempt;
-      api('GET', '/api/experiments/' + encodeURIComponent(currentId), null).then(function (out) {
-        if (out.status === 200 && requestedId === currentId && requestedAttempt === attempt) renderExperiment(out.data.result);
-      }, function () {});
+      if (currentId && token && val('experiment-id') === currentId) refresh(true);
     }, 1000);
   }
 
@@ -297,6 +294,8 @@ export const SCRIPT = `
   }
 
   onClick('submit-experiment', function () {
+    attempt += 1;
+    renderTrace();
     send(byId('submit-experiment'), 'experiment', '/api/experiments', function (key) {
       if (byId('source-kind').value === 'bug') {
         return {
@@ -311,15 +310,21 @@ export const SCRIPT = `
     }).then(onExp);
   });
 
-  onClick('load-experiment', function () {
-    if (byId('submit-continue').disabled) return;
-    var requestedAttempt = attempt;
-    renderTrace();
-    api('GET', '/api/experiments/' + encodeURIComponent(val('experiment-id')), null).then(function (out) {
-      if (requestedAttempt !== attempt) return;
-      if (out.data && out.data.ok) renderExperiment(out.data.result); else show('experiment', describe(out));
-    }, function () { if (requestedAttempt === attempt) show('experiment', 'unavailable'); });
-  });
+  function refresh(poll) {
+    if (byId('submit-continue').disabled || byId('submit-experiment').disabled) return;
+    var epoch = poll ? attempt : ++attempt;
+    var request = ++sequence;
+    if (!poll) renderTrace();
+    function current() { return epoch === attempt && request > rendered; }
+    api('GET', experimentPath(''), null).then(function (out) {
+      if (!current()) return;
+      if (out.data && out.data.ok) {
+        rendered = request;
+        renderExperiment(out.data.result);
+      } else if (!poll) show('experiment', describe(out));
+    }, function () { if (!poll && current()) show('experiment', 'unavailable'); });
+  }
+  onClick('load-experiment', function () { refresh(false); });
 
   onClick('toggle-poll', function () {
     if (pollTimer === null) startPolling(); else stopPolling();

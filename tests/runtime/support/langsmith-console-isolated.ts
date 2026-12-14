@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { Run } from './langsmith-runs.ts';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { rm } from 'node:fs/promises';
@@ -57,15 +58,7 @@ assert.doesNotMatch(JSON.stringify(launches), forbidden);
 
 const path = '/o/11111111-1111-4111-8111-111111111111/projects/p/22222222-2222-4222-8222-222222222222/r/';
 const api = 'https://api.smith.langchain.com/runs';
-interface Run {
-  id: string;
-  name: string;
-  trace_id: string;
-  parent_run_id?: string;
-  run_type: string;
-  dotted_order: string;
-  session_name: string;
-}
+const { parseRun } = await import('./langsmith-runs.ts');
 
 function page(markup: string, id: string) {
   const script = markup.match(/<script>([\s\S]+)<\/script>/)?.[1];
@@ -137,7 +130,7 @@ async function journey(mode: string) {
       const app_path = mode === 'foreign' ? `https://example.org${path}${id}` : mode === 'malformed' ? `${path}${id}?bad` : mode === 'mismatch' ? path + runs[0]?.id : path + id;
       return Response.json({ id, app_path });
     }
-    const run = (await request.clone().json()) as Run;
+    const run = parseRun(await request.clone().text());
     runs.push(run);
     const reject = mode === 'root' ? run.name === 'evaluation' : mode === 'child' && run.name === 'coder';
     return new Response(null, { status: reject ? 503 : 202 });
@@ -196,7 +189,7 @@ async function journey(mode: string) {
       assert.equal(request.url, api);
       const body = await request.text();
       assert.doesNotMatch(body, /canary|fake|calculator|pytest/i);
-      assert.equal((JSON.parse(body) as Run).session_name, 'controlled');
+      assert.equal(parseRun(body).session_name, 'controlled');
     }
     return [
       status,

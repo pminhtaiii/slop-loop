@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setTimeout } from 'node:timers/promises';
+import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
 import { prepareControlledUC03Host } from '../../src/runtime/uc03-host-bootstrap.ts';
 import { createCoderAgent } from '../../src/uc03/agent.ts';
@@ -9,33 +9,7 @@ import { controlledGeneratedPlanFixture } from './support/uc03/controlled-host-j
 import { FakeRepositoryPort } from './support/uc03/fake-repository.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState } from './support/uc03/port-fixtures.ts';
 
-interface Run {
-  id: string;
-  trace_id: string;
-  parent_run_id?: string;
-  dotted_order: string;
-  name: string;
-  run_type: string;
-  start_time: string;
-  end_time: string;
-  outputs: unknown;
-}
-
-function collector() {
-  const bodies: Promise<string>[] = [];
-  const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: 'true', EVALUATION_LANGSMITH_API_KEY: 'canary', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async request => {
-    bodies.push(request.text());
-    return new Response();
-  });
-  return {
-    trace,
-    async runs() {
-      const serialized = await Promise.all(bodies);
-      assert.doesNotMatch(serialized.join(''), /canary|calculator|stack|proposal|costUsd|req-coder/);
-      return serialized.map(body => JSON.parse(body) as Run);
-    },
-  };
-}
+import { collector } from './support/langsmith-runs.ts';
 
 test('controlled generation nests each model turn and actual inspection under Investigate only', async () => {
   const { trace, runs } = collector();
@@ -77,6 +51,42 @@ test('controlled generation nests each model turn and actual inspection under In
     assert.ok(step.start_time <= child.start_time && child.start_time <= child.end_time && child.end_time <= step.end_time);
     previous = child.dotted_order;
   }
+});
+
+test('synchronous collector cost cannot spend the inspection budget', async () => {
+  async function inspect(enabled: boolean) {
+    let clock = 0;
+    let inspections = 0;
+    const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async () => {
+      clock += 100;
+      return new Response();
+    });
+    const repository = new FakeRepositoryPort();
+    repository.listDir = async () => {
+      inspections++;
+      await setImmediate();
+      return [];
+    };
+    const agent = createCoderAgent({
+      repository,
+      now: () => clock,
+      budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
+      async propose() {
+        const content = JSON.stringify({ kind: 'inspect', operation: 'list_dir', proposalId: 'inspect', args: { path: 'src' } });
+        return { outcome: 'observed', result: { proposal: { proposalId: 'inspect', content }, observedUsage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } } };
+      },
+    });
+    const turn = () => agent.turn(createFixtureBugTask(), createFixtureTaskState({ node: 'Investigate' }), [], createFixtureProviderRequest());
+    const result = await trace(
+      () => traceAgentStep('Investigate', turn, () => 'COMPLETED'),
+      () => 'COMPLETED',
+    );
+    await setImmediate();
+    assert.equal(inspections, 1);
+    assert.equal(clock, enabled ? 400 : 0);
+    return result;
+  }
+  assert.deepEqual(await inspect(false), await inspect(true));
 });
 
 test('a failed inspection and its retry produce separate spans; exhausted budget produces none', async () => {

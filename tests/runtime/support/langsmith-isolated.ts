@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { Run } from './langsmith-runs.ts';
 import { rm } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -115,17 +116,7 @@ async function experiment(id: string) {
   };
 }
 
-interface Run {
-  id: string;
-  trace_id: string;
-  parent_run_id?: string;
-  dotted_order: string;
-  name: string;
-  run_type: string;
-  start_time: string;
-  end_time: string;
-  outputs: { outcome: string };
-}
+const { parseRun } = await import('./langsmith-runs.ts');
 
 async function inspect(request: Request): Promise<Run> {
   assert.equal(request.url, 'https://api.smith.langchain.com/runs');
@@ -133,7 +124,7 @@ async function inspect(request: Request): Promise<Run> {
   assert.deepEqual(Object.fromEntries(request.headers), { 'content-type': 'application/json', 'x-api-key': 'controlled-fake' });
   const body = await request.text();
   assert.doesNotMatch(body, /canary|fake|calculator|pytest/);
-  const run = JSON.parse(body) as Run;
+  const run = parseRun(body);
   assert.match(run.id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   assert.ok(Date.parse(run.start_time) <= Date.parse(run.end_time));
   assert.deepEqual(run, {

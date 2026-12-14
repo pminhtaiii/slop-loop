@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { parseRun } from './support/langsmith-runs.ts';
 import { fileURLToPath } from 'node:url';
 
 test('controlled console refresh, resume, outages, ambient tracing and repository child isolation', () => {
@@ -60,10 +61,7 @@ test('synthetic CLI separates accepted sends from fresh-process retrieval, proje
   }
   const sent = invoke(['send']);
   assert.equal(sent.status, 0, sent.stderr);
-  const runs = sent.stderr
-    .trim()
-    .split('\n')
-    .map(line => JSON.parse(line) as { id: string; name: string; parent_run_id?: string });
+  const runs = sent.stderr.trim().split('\n').map(parseRun);
   assert.equal(runs.length, 4);
   assert.doesNotMatch(sent.stdout + sent.stderr, /offline-fake/);
   const args = ['retrieve', ...sent.stdout.trim().split(' ')];

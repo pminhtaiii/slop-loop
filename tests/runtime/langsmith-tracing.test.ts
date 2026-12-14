@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseMetadata, parseRun } from './support/langsmith-runs.ts';
 import { setImmediate } from 'node:timers/promises';
 import { SanitizedTelemetry } from '../../src/foundation/telemetry.ts';
 import { createLangSmithTracer } from '../../src/runtime/langsmith-tracing.ts';
@@ -13,13 +14,16 @@ const settings = {
 
 test('only explicit valid host settings enable export alongside local telemetry', async () => {
   const ambient = {
-    LANGSMITH_TRACING: 'true', LANGCHAIN_TRACING_V2: 'true',
-    LANGSMITH_API_KEY: 'ambient', LANGSMITH_PROJECT: 'ambient',
+    LANGSMITH_TRACING: 'true',
+    LANGCHAIN_TRACING_V2: 'true',
+    LANGSMITH_API_KEY: 'ambient',
+    LANGSMITH_PROJECT: 'ambient',
   };
   const local = new SanitizedTelemetry();
   let requests = 0;
   const configurations = [
-    {}, ambient,
+    {},
+    ambient,
     ...[undefined, 'false', 'TRUE'].map(value => ({ ...settings, EVALUATION_LANGSMITH_TRACING: value })),
     ...[undefined, '  ', 'key\ninvalid'].map(value => ({ ...settings, EVALUATION_LANGSMITH_API_KEY: value })),
     ...[undefined, '', 'a/b', 'x'.repeat(65), 'a ', 'é'].map(value => ({ ...settings, EVALUATION_LANGSMITH_PROJECT: value })),
@@ -29,13 +33,26 @@ test('only explicit valid host settings enable export alongside local telemetry'
       requests++;
       return new Response();
     });
-    await trace(() => local.emitActivity({
-      eventId: `evt-${index}`, taskId: 'task-001', runId: 'run-001', timestamp: new Date().toISOString(),
-      node: 'Investigate', actionType: 'run_tests', outcome: 'pass', durationMs: 1, evidenceRefs: [],
-    }));
+    await trace(() =>
+      local.emitActivity({
+        eventId: `evt-${index}`,
+        taskId: 'task-001',
+        runId: 'run-001',
+        timestamp: new Date().toISOString(),
+        node: 'Investigate',
+        actionType: 'run_tests',
+        outcome: 'pass',
+        durationMs: 1,
+        evidenceRefs: [],
+      }),
+    );
   }
   assert.equal(local.getEvents().length, configurations.length);
   assert.equal(requests, 0);
+});
+
+test('captured runs reject malformed metadata before scenario assertions', () => {
+  for (const body of ['null', '{}', '{"id":1}', '{"outputs":{"outcome":[]}}']) assert.throws(() => parseRun(body));
 });
 
 test('a completed run sends only generated metadata to the fixed collector', async () => {
@@ -45,7 +62,12 @@ test('a completed run sends only generated metadata to the fixed collector', asy
     requests.push(request);
     return new Response();
   });
-  const result = { prompt: 'private', toJSON() { throw new Error('must not serialize'); } };
+  const result = {
+    prompt: 'private',
+    toJSON() {
+      throw new Error('must not serialize');
+    },
+  };
   const before = Date.now();
   assert.equal(await trace(async () => result), result);
   const after = Date.now();
@@ -57,19 +79,26 @@ test('a completed run sends only generated metadata to the fixed collector', asy
   assert.equal(request.method, 'POST');
   assert.equal(request.redirect, 'error');
   assert.deepEqual(Object.fromEntries(request.headers), {
-    'content-type': 'application/json', 'x-api-key': 'fake-key',
+    'content-type': 'application/json',
+    'x-api-key': 'fake-key',
   });
   const body = await request.text();
   assert.ok(!body.includes('fake-key'));
-  const run = JSON.parse(body) as { id: string; start_time: string; end_time: string };
+  const run = parseMetadata(body);
+  assert.throws(() => parseRun(body), /hierarchy/);
   assert.match(run.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   const start = Date.parse(run.start_time);
   const end = Date.parse(run.end_time);
   assert.ok(before <= start && start <= end && end <= after);
   assert.deepEqual(run, {
-    id: run.id, name: 'evaluation', run_type: 'chain', session_name: 'Repair_01-test',
-    start_time: new Date(start).toISOString(), end_time: new Date(end).toISOString(),
-    inputs: {}, outputs: { outcome: 'success' },
+    id: run.id,
+    name: 'evaluation',
+    run_type: 'chain',
+    session_name: 'Repair_01-test',
+    start_time: new Date(start).toISOString(),
+    end_time: new Date(end).toISOString(),
+    inputs: {},
+    outputs: { outcome: 'success' },
   });
 });
 

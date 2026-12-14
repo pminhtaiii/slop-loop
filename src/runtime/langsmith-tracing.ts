@@ -24,6 +24,7 @@ function outcomeOf(value: string): Outcome {
   return value === 'COMPLETED' ? 'success' : 'failure';
 }
 
+/** Scope actual calls to this step only during a classified attempt. Classifier and operation errors propagate. */
 export async function traceAgentStep<Result>(name: TaskNode, operation: () => Promise<Result>, classify: (result: Result) => string): Promise<Result> {
   const attempt = attempts.getStore();
   if (!attempt?.active || !TASK_NODES.includes(name)) return operation();
@@ -41,6 +42,7 @@ export async function traceAgentStep<Result>(name: TaskNode, operation: () => Pr
   }
 }
 
+/** Wrap one dispatch, not admission or replay. Outside its active step the operation runs untraced. */
 export async function traceAgentCall<Result>(name: Call, operation: () => Promise<Result>): Promise<Result> {
   const step = steps.getStore();
   const attempt = attempts.getStore();
@@ -89,6 +91,12 @@ function createSpan(previous = 0, parent?: Span): Span {
   return { id, start, order: parent ? `${parent.order}.${segment}` : segment };
 }
 
+/**
+ * Opt in with host tracing=true, a printable API key and an explicit valid project; otherwise run untraced.
+ * Supply a classifier to scope descendants; without one only a standalone root is sent.
+ * Export is detached and bounded: overflow and failures drop metadata without retrying the operation.
+ * A successful private lookup may populate the supplied attempt-specific link.url after return.
+ */
 export function createLangSmithTracer(settings: Readonly<Record<string, string | undefined>>, transport: (request: Request) => Promise<Response> = fetch): Trace {
   const key = settings.EVALUATION_LANGSMITH_API_KEY?.trim();
   const project = settings.EVALUATION_LANGSMITH_PROJECT;
@@ -97,22 +105,23 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
   }
   const outstanding = new Set<AbortController>();
   const runs = 'https://api.smith.langchain.com/runs';
-  const request = async (init: RequestInit, linkId?: string) => {
+  const request = async (ready: Promise<void>, metadata?: object, linkId?: string) => {
     if (outstanding.size >= 64) return false;
     const controller = new AbortController();
-    const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
-      ...init,
-      signal: controller.signal,
-      redirect: 'error',
-      headers: linkId ? { 'x-api-key': key } : { 'content-type': 'application/json', 'x-api-key': key },
-    });
+    outstanding.add(controller);
+    await ready;
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
       controller.abort();
     }, 2000);
     deadline.unref?.();
-    outstanding.add(controller);
     try {
+      const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
+        ...(linkId ? { method: 'GET' } : { method: 'POST', body: JSON.stringify(metadata) }),
+        signal: controller.signal,
+        redirect: 'error',
+        headers: linkId ? { 'x-api-key': key } : { 'content-type': 'application/json', 'x-api-key': key },
+      });
       const response = await transport(message);
       if (linkId && response.ok && !controller.signal.aborted) {
         const run: unknown = await response.json();
@@ -125,28 +134,24 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
       outstanding.delete(controller);
     }
   };
-  const send: ExportSpan = async (span, outcome, name, root, parent, result) => {
-    return (
-      (await request({
-        method: 'POST',
-        body: JSON.stringify({
-          id: span.id,
-          name,
-          ...(root && { trace_id: root.id, dotted_order: span.order }),
-          ...(parent && { parent_run_id: parent.id }),
-          run_type: name === 'coder' ? 'llm' : parent && parent !== root ? 'tool' : 'chain',
-          session_name: project,
-          start_time: new Date(Math.floor(span.start / 1000)).toISOString(),
-          end_time: new Date(Math.max(Math.floor(span.start / 1000), Date.now())).toISOString(),
-          inputs: {},
-          outputs: summary(name, outcome, result),
-        }),
-      })) === true
-    );
-  };
-
   return async (operation, classify, link) => {
     const root = createSpan();
+    const ready = Promise.withResolvers<undefined>();
+    const send: ExportSpan = async (span, outcome, name, root, parent, result) => {
+      const metadata = {
+        id: span.id,
+        name,
+        ...(root && { trace_id: root.id, dotted_order: span.order }),
+        ...(parent && { parent_run_id: parent.id }),
+        run_type: name === 'coder' ? 'llm' : parent && parent !== root ? 'tool' : 'chain',
+        session_name: project,
+        start_time: new Date(Math.floor(span.start / 1000)).toISOString(),
+        end_time: new Date(Math.max(Math.floor(span.start / 1000), Date.now())).toISOString(),
+        inputs: {},
+        outputs: summary(name, outcome, result),
+      };
+      return request(ready.promise, metadata).then(accepted => accepted === true);
+    };
     const attempt = { root, send, previous: root.start, active: true };
     let outcome: Outcome = 'failure';
     try {
@@ -155,10 +160,11 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
       return result;
     } finally {
       attempt.active = false;
+      ready.resolve(undefined);
       void send(root, outcome, 'evaluation', classify ? root : undefined)
         .then(async accepted => {
           if (!accepted || !link) return;
-          const url = await request({ method: 'GET' }, root.id);
+          const url = await request(ready.promise, undefined, root.id);
           if (typeof url === 'string') link.url = url;
         })
         .catch(() => undefined);

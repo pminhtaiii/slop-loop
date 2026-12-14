@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLangSmithTracer, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
+import { traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
+import { collector as collectRuns } from './support/langsmith-runs.ts';
 import { prepareControlledUC03Host } from '../../src/runtime/uc03-host-bootstrap.ts';
 import { runControlledUC03GraphV02 } from '../../src/uc03/graph-v02.ts';
 import { assertControlledPlanApprovalPatchBarrier, controlledGeneratedPlanFixture } from './support/uc03/controlled-host-journey.ts';
@@ -9,30 +10,12 @@ import { executeVerificationChecks } from '../../src/uc03/verification-checks.ts
 import { FakeRepositoryPort } from './support/uc03/fake-repository.ts';
 import { createFixtureBugTask } from './support/uc03/port-fixtures.ts';
 
-interface Run {
-  id: string;
-  name: string;
-  trace_id: string;
-  parent_run_id?: string;
-  run_type: string;
-  dotted_order: string;
-  start_time: string;
-  end_time: string;
-  outputs: unknown;
-}
-
 function collector() {
-  const bodies: Promise<string>[] = [];
-  const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: 'true', EVALUATION_LANGSMITH_API_KEY: 'canary', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, async request => {
-    bodies.push(request.text());
-    return new Response();
-  });
+  const { trace, runs: captured } = collectRuns();
   return {
     trace,
     async tools() {
-      const serialized = await Promise.all(bodies);
-      assert.doesNotMatch(serialized.join(''), /canary|calculator|pytest|stdout|stderr|executionReceipt/);
-      const runs = serialized.map(body => JSON.parse(body) as Run);
+      const runs = await captured();
       assert.equal(new Set(runs.map(run => run.id)).size, runs.length);
       return runs
         .filter(run => run.run_type === 'tool')

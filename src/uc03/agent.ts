@@ -26,6 +26,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
+import { HostModelPortV02 } from '../foundation/model-v02.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { parseCoderProposal } from './agent-proposal.ts';
 import type {
@@ -272,8 +273,8 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
-        // The model boundary alone claims, begins the attempt and records the outcome.
-        result = await traceAgentCall('coder', () => options.model.propose(state, evidence, admission.request, admission.context));
+        const propose = () => options.model.propose(state, evidence, admission.request, admission.context);
+        result = await (options.model instanceof HostModelPortV02 ? propose() : traceAgentCall('coder', propose));
       } catch {
         counters.modelOutputFailures += 1;
         counters.activeMs += elapsed(started);

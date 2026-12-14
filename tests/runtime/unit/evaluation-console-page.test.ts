@@ -265,6 +265,7 @@ function bootPage(responder: (path: string) => unknown, statusOf: (path: string)
   const calls: FetchCall[] = [];
   let seq = 0;
   let lost = false;
+  let poll: (() => void) | undefined;
   const context = {
     document: {
       body,
@@ -276,8 +277,13 @@ function bootPage(responder: (path: string) => unknown, statusOf: (path: string)
       createElement: (tag: string) => fakeEl(tag),
     },
     crypto: { randomUUID: () => `key-${(seq += 1)}` },
-    setInterval: () => 1,
-    clearInterval: () => undefined,
+    setInterval: (callback: () => void) => {
+      poll = callback;
+      return 1;
+    },
+    clearInterval: () => {
+      poll = undefined;
+    },
     fetch: (path: string, init: FetchCall['init']) => {
       calls.push({ path, init });
       if (lost) return Promise.reject(new Error('lost response'));
@@ -302,7 +308,7 @@ function bootPage(responder: (path: string) => unknown, statusOf: (path: string)
   const loseResponse = (value: boolean) => {
     lost = value;
   };
-  return { el, body, calls, settle, loadExperiment, groups, loseResponse };
+  return { el, body, calls, settle, loadExperiment, groups, loseResponse, tick: () => poll?.() };
 }
 
 /** Concatenates textContent over a fake subtree, as a reader would see it. */
@@ -367,6 +373,32 @@ function viewOf(over: Record<string, unknown> = {}) {
   };
 }
 const viewResponder = (view: unknown) => () => ({ ok: true, result: view });
+
+for (const race of ['cross-load', 'equal-version', 'old-poll', 'two-polls']) {
+  test('page ignores an older experiment response: ' + race, async () => {
+    const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const traceUrl = `https://smith.langchain.com/o/${uuid}/projects/p/${uuid}/r/${uuid}`;
+    const delayed = Promise.withResolvers<unknown>();
+    const id = race === 'cross-load' ? 'exp-2' : 'exp-1';
+    const responses = [{ ok: true, result: viewOf() }, delayed.promise, { ok: true, result: viewOf({ id, traceUrl }) }];
+    const browser = bootPage(() => responses.shift());
+    browser.el('operator-token').value = 'controlled';
+    await browser.loadExperiment();
+    browser.el('toggle-poll').handlers.click?.(EVENT);
+    const load = () => browser.el('load-experiment').handlers.click?.(EVENT);
+    if (race.includes('poll')) browser.tick();
+    else load();
+    browser.el('experiment-id').value = id;
+    if (race === 'two-polls') browser.tick();
+    else load();
+    await browser.settle();
+    assert.equal(browser.el('private-trace').href, traceUrl);
+    delayed.resolve({ ok: true, result: viewOf() });
+    await browser.settle();
+    assert.equal(browser.el('experiment-id').value, id);
+    assert.equal(browser.el('private-trace').href, traceUrl);
+  });
+}
 
 test('page executes: a delayed refresh cannot restore the prior trace during continuation', async () => {
   const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
