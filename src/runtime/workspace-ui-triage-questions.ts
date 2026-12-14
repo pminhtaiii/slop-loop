@@ -245,34 +245,36 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     hero.appendChild(card);
   }
 
-  async function triageIssue(issueText) {
-    var trimmed = (issueText || "").trim();
-    if (!trimmed || state.uc01Loading) return;
+  function triageIssue(issueText) {
+    var text = (issueText || "").trim();
+    if (!text || state.uc01Loading) return;
+    var active = activeRepoName();
+    var targetRepo = state.repositoryIds.indexOf(active) !== -1 ? active : state.repositoryIds[0];
+    var payload = {
+      idempotencyKey: "ui-triage-" + crypto.randomUUID(),
+      issue: { title: text.split("\n")[0].slice(0, 120), body: text },
+    };
+    if (targetRepo) payload.repositoryId = targetRepo;
+    return updateTriage(null, text, payload);
+  }
+
+  async function updateTriage(previous, text, payload) {
+    if (state.uc01Loading) return;
     var reqSeq = ++state.uc01Seq;
     state.selectedUcHistory = null;
     state.activeUcHistId = null;
     state.error = null;
     state.previewMsg = null;
     state.uc01Loading = true;
-    state.uc01Result = null;
-    state.uc01LastIssue = trimmed;
+    state.uc01Result = previous;
+    state.uc01LastIssue = text;
     renderAll();
     try {
-      var active = activeRepoName();
-      var targetRepo = state.repositoryIds.indexOf(active) !== -1 ? active : state.repositoryIds[0];
-      var lines = trimmed.split("\n");
-      var payload = {
-        idempotencyKey: "ui-triage-" + Date.now() + "-" + reqSeq,
-        issue: {
-          title: lines[0].slice(0, 120),
-          body: trimmed,
-        },
-      };
-      if (targetRepo) payload.repositoryId = targetRepo;
-      var res = await routeApi("triage", {}, payload);
+      var route = previous ? (payload ? "triageAnswers" : "triageSession") : "triage";
+      var res = await routeApi(route, previous ? { id: previous.triageId } : {}, payload);
       if (reqSeq !== state.uc01Seq) return;
       state.uc01Result = res;
-      recordUcHistory("triage", lines[0], res);
+      recordUcHistory("triage", text.split("\n")[0], res);
       setStatus(res.status === "needs-info" ? "Needs information" : "Triaged", "ok");
     } catch (err) {
       if (reqSeq !== state.uc01Seq) return;
@@ -288,35 +290,6 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       }
     } finally {
       if (reqSeq === state.uc01Seq) {
-        state.uc01Loading = false;
-        renderAll();
-      }
-    }
-  }
-
-  async function updateTriage(res, issueText, answer) {
-    if (state.uc01Loading) return;
-    var seq = ++state.uc01Seq;
-    state.uc01Loading = true;
-    state.error = null;
-    state.selectedUcHistory = null;
-    state.activeUcHistId = null;
-    state.uc01LastIssue = issueText;
-    state.uc01Result = res;
-    renderAll();
-    try {
-      var updated = await routeApi(answer ? "triageAnswers" : "triageSession", { id: res.triageId }, answer);
-      if (seq !== state.uc01Seq) return;
-      state.uc01Result = updated;
-      recordUcHistory("triage", issueText, updated);
-      setStatus(updated.status === "needs-info" ? "Needs information" : "Triaged", "ok");
-    } catch (err) {
-      if (seq !== state.uc01Seq) return;
-      state.error = formatFriendlyError(err);
-      if (isAuthFailure(err)) state.tokenOpen = true;
-      setStatus("Error", "err");
-    } finally {
-      if (seq === state.uc01Seq) {
         state.uc01Loading = false;
         renderAll();
       }
@@ -383,6 +356,15 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       sourceNames.set(entry.id, "[" + (index + 1) + "]");
       card.appendChild(el("div", null, "[" + (index + 1) + "] " + source));
     });
+    function citationRefs(ids) {
+      return (ids || []).map(function (id) { return sourceNames.get(id) || id; }).join(" ");
+    }
+    if (assessment.severity) {
+      [["functionality", "Functionality"], ["affectedUsers", "Affected users"], ["workaround", "Workaround"]].forEach(function (pair) {
+        var dimension = assessment.severity[pair[0]];
+        if (dimension) card.appendChild(el("div", null, pair[1] + ": " + (dimension.known ? "" : "Unknown — ") + dimension.summary + " " + citationRefs(dimension.evidenceIds)));
+      });
+    }
     if (Array.isArray(assessment.uncertainties)) assessment.uncertainties.forEach(function (item) {
       card.appendChild(el("div", null, "Unknown: " + item));
     });
@@ -392,7 +374,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       var aUl = document.createElement("ul");
       assertions.forEach(function (a) {
         var prefix = a.basis ? "[" + a.basis + "] " : "";
-        aUl.appendChild(el("li", null, prefix + (a.text || JSON.stringify(a)) + " " + (a.evidenceIds || []).map(function (id) { return sourceNames.get(id) || id; }).join(" ")));
+        aUl.appendChild(el("li", null, prefix + (a.text || JSON.stringify(a)) + " " + citationRefs(a.evidenceIds)));
       });
       card.appendChild(aUl);
     }

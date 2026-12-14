@@ -41,11 +41,11 @@ type Citation = NonNullable<TriageSessionRecord['citations']>[number];
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleUc01Port {
-  const { loadSession, saveSession, loadIdempotency, saveIdempotency, withSessionLock, claimIdempotency } = createUc01HttpStore(options.storeRoot);
+  const { loadSession, saveSession, loadIdempotency, saveIdempotency, markPending, withSessionLock, claimIdempotency } = createUc01HttpStore(options.storeRoot);
   const now = options.now ?? Date.now;
   const configuredRepoId = options.repositoryId ?? 'repo-1';
 
-  const resolveModelAdapter = () => resolveUc01ModelAdapter(options, DEFAULT_PRICING, ceiling.outputTokens);
+  const resolveModelAdapter = () => resolveUc01ModelAdapter(options, DEFAULT_PRICING, ceiling);
 
   const runAssessment = async (
     invocation: Invocation,
@@ -234,7 +234,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         }
         throw err;
       }
-      saveIdempotency(key, { state: 'pending', fingerprint, triageId, expectedVersion: 0 });
+      await markPending(key, { state: 'pending', fingerprint, triageId, expectedVersion: 0 });
       const catalog = options.catalog ?? DEFAULT_CATALOG;
       const issueId = requestedIssueId ?? `issue-${uniqueSuffix}`;
       const reportText = issueUrl ? `${title}\n\n${body}\n\nURL: ${issueUrl}` : `${title}\n\n${body}`;
@@ -380,7 +380,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
           const nextAnswers = [...rec.answers, ...mappedAnswers];
           const priorAnswerEvidence = buildPriorAnswerEvidence(rec.invocation.issue.id, rec.answers);
           const attemptId = randomUUID().slice(0, 8);
-          saveIdempotency(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
+          await markPending(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
 
           const nextInvocation: Invocation = {
             ...rec.invocation,

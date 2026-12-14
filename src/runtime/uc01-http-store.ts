@@ -69,11 +69,11 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
+import type { AssessmentPorts, ReserveCeiling } from '../uc01/assessment-ports.ts';
 export function resolveUc01ModelAdapter(
   options: Uc01HttpServiceOptions,
   defaultPricing: Pricing,
-  maxOutputTokens: number,
+  ceiling: Pick<ReserveCeiling, 'inputTokens' | 'outputTokens'>,
 ): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined {
   if (options.modelAdapter) {
     return { adapter: options.modelAdapter, isControlled: !getTrustedUC01ModelDelivery(options.modelAdapter) };
@@ -85,7 +85,8 @@ export function resolveUc01ModelAdapter(
   const adapter = createUC01RealModelAdapter({
     ...resolved,
     pricing: options.fetch ? { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 } : defaultPricing,
-    maxOutputTokens: options.fetch ? 250 : maxOutputTokens,
+    maxInputTokens: ceiling.inputTokens,
+    maxOutputTokens: options.fetch ? 250 : ceiling.outputTokens,
     fetch: options.fetch,
   });
   return { adapter, isControlled: !getTrustedUC01ModelDelivery(adapter) };
@@ -137,6 +138,7 @@ export interface Uc01HttpStore {
   readonly loadSession: (triageId: string) => TriageSessionRecord | undefined;
   readonly saveSession: (rec: TriageSessionRecord) => void;
   readonly loadIdempotency: (key: string) => IdempotencyEntry | undefined;
+  readonly markPending: (key: string, entry: IdempotencyEntry & { state: 'pending' }) => Promise<void>;
   readonly saveIdempotency: (key: string, entry: IdempotencyEntry) => void;
   readonly recoverCommittedReplay: (key: string, cached: IdempotencyEntry) => unknown;
   readonly withSessionLock: <T>(triageId: string, fn: () => Promise<T>) => Promise<T>;
@@ -177,16 +179,7 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
       } finally {
         closeSync(fd);
       }
-      // Windows readers may briefly deny replacement. Retry only the atomic rename, never dispatch.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          renameSync(tmp, file);
-          break;
-        } catch (error) {
-          if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM' || attempt >= 4) throw error;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
-        }
-      }
+      renameSync(tmp, file);
       fsyncDirBestEffort(dir);
       if (dirCreated) {
         fsyncDirBestEffort(dirname(dir));
@@ -264,6 +257,25 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
 
   const saveIdempotency = (key: string, entry: IdempotencyEntry): void => {
     atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
+  };
+
+  // Windows readers can hold a new claim open without delete sharing. Only retry
+  // replacement of this process's writable, unchanged claim, before any dispatch.
+  const markPending: Uc01HttpStore['markPending'] = async (key, entry) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        saveIdempotency(key, entry);
+        return;
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        if (process.platform !== 'win32' || failure.code !== 'EPERM' || failure.syscall !== 'rename' || attempt >= 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+        closeSync(openSync(idempotencyPath(key), 'r+'));
+        const claim = loadIdempotency(key);
+        if (claim?.state !== 'claimed' || claim.pid !== process.pid || claim.fingerprint !== entry.fingerprint || claim.triageId !== entry.triageId || claim.expectedVersion !== entry.expectedVersion)
+          throw error;
+      }
+    }
   };
 
   const isPidAlive = (pid: number): boolean => {
@@ -375,5 +387,5 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     return recovered;
   };
 
-  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock, claimIdempotency };
+  return { loadSession, saveSession, loadIdempotency, saveIdempotency, markPending, recoverCommittedReplay, withSessionLock, claimIdempotency };
 }

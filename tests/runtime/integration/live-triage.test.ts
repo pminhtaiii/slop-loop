@@ -54,8 +54,9 @@ test('live triage binds answers to the original report, verifies search results 
               : ev.some(entry => entry.evidence.kind === 'answer')
                 ? { kind: 'tool-request', request: { kind: 'search', query: 'StartupError' } }
                 : assessment(ev[0]?.evidence.id ?? '', true);
+    const candidate = { finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(reply) }] } };
     return Response.json({
-      candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(reply) }] } }],
+      candidates: mode === 'malformed' ? { 0: candidate, length: 1 } : [candidate],
       usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 12, thoughtsTokenCount: 2, totalTokenCount: mode === 'usage' ? 32 : 34 },
     });
   };
@@ -99,6 +100,7 @@ test('live triage binds answers to the original report, verifies search results 
   for (const [scenario, code] of [
     ['fake', 'invalid-model-output'],
     ['bad', 'invalid-model-output'],
+    ['malformed', 'invalid-model-output'],
     ['usage', 'usage-uncertain'],
     ['loop', 'call-budget-exhausted'],
     ['timeout', 'usage-uncertain'],
@@ -107,6 +109,8 @@ test('live triage binds answers to the original report, verifies search results 
     assert.equal((await request('', { ...report, idempotencyKey: mode }, 503)).error, code);
   }
   const count = prompts.length;
+  const large = { idempotencyKey: 'large', issue: { title: 'Crash', body: 'x'.repeat(6400) } };
+  assert.equal((await request('', large, 503)).error, 'prompt-budget-exhausted');
   assert.equal((await request('', { ...report, idempotencyKey: 'timeout' }, 503)).error, 'PENDING_RETRY_UNCERTAIN');
   assert.equal(prompts.length, count);
 });
