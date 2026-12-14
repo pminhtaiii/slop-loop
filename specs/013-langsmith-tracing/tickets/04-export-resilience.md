@@ -6,5 +6,5 @@
 
 **Status:** done
 
-- [ ] Seed canaries in payloads, nested results, errors and configuration. Inspect requests and diagnostics: none appear except the required authentication header. Redirects never forward credentials.
-- [ ] Simulate throws, rejections, 429, 500, hangs and saturation. Prove execution returns before transport settlement, original errors survive, capacity and deadline match the spec, timeout aborts requests, no retries or unhandled rejections occur and later healthy export succeeds.
+- [x] Seed canaries in payloads, nested results, errors and configuration. Inspect requests and diagnostics: none appear except the required authentication header. Redirects never forward credentials.
+- [x] Simulate throws, rejections, 429, 500, hangs and saturation. Prove execution returns before transport settlement, original errors survive, capacity and deadline match the spec, timeout aborts requests, no retries or unhandled rejections occur and later healthy export succeeds.
