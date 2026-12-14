@@ -128,9 +128,9 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
     return NEUTRAL_ATTEMPT_RECEIPT_V02;
   }
   if (!validExecutorIdentity(actor)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-  const located = await store.findClaimTask(claimId);
-  if (!located) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-  const taskId = located.taskId;
+  if (!isSafeStorageId(claimId)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
+  const taskId = store.taskId ?? (await store.findClaimTask(claimId))?.taskId;
+  if (!taskId || !isSafeStorageId(taskId)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
     const claimRecord = await store.readClaim(taskId, claimId);
@@ -147,6 +147,12 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
       actor.payloadDigest !== actorPayloadDigest(claimRecord.context)
     )
       return NEUTRAL_ATTEMPT_RECEIPT_V02;
+    for (const name of await store.listStateNames(taskId)) {
+      if (!name.startsWith('fence-') || !name.endsWith('.json')) continue;
+      const proof = await store.readFence(taskId, name.slice(6, -5));
+      if (!proof || proof.recipientIdentity.adapterIdentity !== actor.adapterIdentity) continue;
+      if (proof.recipientIdentity.processIncarnation === actor.processIncarnation || actor.fencingGeneration < proof.fencingGeneration) return NEUTRAL_ATTEMPT_RECEIPT_V02;
+    }
     const task = await store.readTask(taskId);
     if (!task || !contextMatchesTask(claimRecord.context, task, ownerExecutionProfile(executionProfile, task)) || !equal(taskSemantic(task), taskSemantic(claimRecord.taskSnapshot)))
       return NEUTRAL_ATTEMPT_RECEIPT_V02;

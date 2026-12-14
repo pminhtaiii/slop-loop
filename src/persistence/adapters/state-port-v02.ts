@@ -300,6 +300,11 @@ export class DurableStatePortV02 implements StatePortV02 {
     return this.statePort.readControlHead(taskId);
   }
 
+  async readPersistedControl(): Promise<ControlRecordV02 | null> {
+    if (!this.boundTaskId) throw new Error('CONTROL_TASK_UNBOUND');
+    return this.statePort.readPersistedControl(this.boundTaskId);
+  }
+
   /** Reads owner facts under the task lock, from the same effective head (persisted, else seed) that claims admit against. */
   async readVerificationAuthoritySnapshot(taskId: string): Promise<VerificationAuthoritySnapshotV02 | null> {
     if (taskId !== this.boundTaskId) return null;

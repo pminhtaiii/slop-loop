@@ -2,8 +2,6 @@
  * Read-side of the durable UC-03 v0.2 journal: one claim's durable facts, settled patch ancestry,
  * and the read-only journal snapshot the approval control validates against.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { validateOpenOutcomeLookupV02, validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02 } from '../../contracts/foundation/uc03.ts';
 import type {
@@ -20,6 +18,7 @@ import type {
 import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { isSafeStorageId } from '../store.ts';
 import { equal } from './state-port-v02-admission.ts';
+import { publicationSnapshot } from './state-port-v02-authority.ts';
 import { canRecoverUnlinkedClaimControl, inspectAttemptOutcomeFiles, isFaultCUnclosedControl } from './state-port-v02-outcome-replay.ts';
 import { CorruptRecordError, type StatePortStore } from './state-port-v02-storage.ts';
 import type { ControlRecordV02, FenceProofV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
@@ -52,7 +51,7 @@ export async function readClaimState(
   const attempt = claim.attemptId ? await store.readAttempt(taskId, claim.attemptId) : null;
   const fence = await store.readFence(taskId, claimId);
   let closure: ClaimClosureReceiptV02 | null = null;
-  for (const name of await readdir(dirname(store.statePath(taskId, 'x'))).catch(() => [] as string[])) {
+  for (const name of await store.listStateNames(taskId)) {
     if (!name.startsWith('closure-') || !name.endsWith('.json')) continue;
     const candidate = await store.readJson<ClaimClosureReceiptV02>(store.statePath(taskId, name));
     if (candidate?.claimId === claimId) closure = candidate;
@@ -75,13 +74,7 @@ export async function readSettledPatchAncestry(store: StatePortStore, request: S
 /** Caller owns the existing strict task lock; reads only, never repairs a tail. */
 export async function readSettledPatchAncestryLocked(store: StatePortStore, query: SettledPatchAncestryRequestV02): Promise<SettledPatchAncestryV02 | null> {
   const taskId = query.taskId;
-  let files: string[];
-  try {
-    files = await readdir(store.taskDir(taskId));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
+  const files = await store.listClaimNames(taskId);
   const matches: SettledPatchAncestryV02[] = [];
   for (const file of files.filter(item => item.endsWith('.json')).sort()) {
     const claimId = file.slice(0, -'.json'.length);
@@ -151,16 +144,10 @@ export async function resolveAttemptTaskId(store: StatePortStore, attemptId: str
   const attemptFile = `attempt-${attemptId}.json`;
   if (store.taskId !== undefined) {
     if (!isSafeStorageId(store.taskId)) return null;
-    return existsSync(store.statePath(store.taskId, attemptFile)) ? store.taskId : null;
+    return store.hasStateRecord(store.taskId, attemptFile) ? store.taskId : null;
   }
-  let taskIds: string[];
-  try {
-    taskIds = await readdir(store.store.claimDir);
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
-  }
-  const matches = taskIds.filter(id => isSafeStorageId(id) && existsSync(store.statePath(id, attemptFile)));
+  const taskIds = await store.listTaskIds();
+  const matches = taskIds.filter(id => isSafeStorageId(id) && store.hasStateRecord(id, attemptFile));
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
@@ -307,44 +294,27 @@ export async function readOpenOutcome(store: StatePortStore, initialControl: Con
  *
  * Synchronous on purpose: RepositoryTaskControlReadPortV02 is called between filesystem
  * reads as the read hold, so a cached copy would let a mid-read pause go unseen.
- *
- * shortcut: no publication or control-event log is persisted, so authorityPublications is
- * empty and controlEventRefs holds only the current holdRef. Add both when a real closure
- * path needs them.
  */
-export function getJournalSnapshot(options: JournalOptions, taskId: string): unknown {
+export function getJournalSnapshot(options: JournalOptions, taskId: string): ReturnType<typeof projectJournal> | null {
+  return isSafeStorageId(taskId) ? projectJournal(options, taskId) : null;
+}
+
+function projectJournal(options: JournalOptions, taskId: string) {
   const { store } = options;
-  if (!isSafeStorageId(taskId)) return null;
-  const read = <T>(path: string): T | null => {
-    try {
-      return JSON.parse(readFileSync(path, 'utf8')) as T;
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-  };
-  const listDir = (dir: string): string[] => {
-    try {
-      return readdirSync(dir);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw err;
-    }
-  };
-  const names = listDir(store.taskDir(taskId));
+  const names = store.listNamesSync(store.taskDir(taskId));
   // Prefixed records (attempts, outcomes, fences, ...) live under v02/, not beside the claim files.
-  const stateNames = listDir(dirname(store.statePath(taskId, 'x')));
+  const stateNames = store.listNamesSync(dirname(store.statePath(taskId, 'x')));
   const ids = (prefix: string): string[] =>
     stateNames.filter(name => name.startsWith(prefix) && name.endsWith('.json') && isSafeStorageId(name.slice(prefix.length, -'.json'.length))).map(name => name.slice(prefix.length, -'.json'.length));
   const all = <T>(prefix: string): T[] =>
     ids(prefix)
-      .map(id => read<T>(store.statePath(taskId, `${prefix}${id}.json`)))
+      .map(id => store.readJsonSync<T>(store.statePath(taskId, `${prefix}${id}.json`)))
       .filter((value): value is T => value !== null);
 
-  const control = read<ControlRecordV02>(store.statePath(taskId, 'control.json')) ?? options.initialControl;
+  const control = store.readJsonSync<ControlRecordV02>(store.statePath(taskId, 'control.json')) ?? options.initialControl;
   const claims = names
     .filter(name => name.endsWith('.json'))
-    .map(name => read<StoredClaimV02>(join(store.taskDir(taskId), name)))
+    .map(name => store.readJsonSync<StoredClaimV02>(join(store.taskDir(taskId), name)))
     .filter((claim): claim is StoredClaimV02 => claim !== null);
   const fences = all<FenceProofV02>('fence-');
 
@@ -378,7 +348,7 @@ export function getJournalSnapshot(options: JournalOptions, taskId: string): unk
       receiptDigest: receipt.reconciliationDigest,
     })),
     closures: all<ClaimClosureReceiptV02>('closure-').map(receipt => ({ receiptId: receipt.receiptId, claimId: receipt.claimId, receiptDigest: receipt.receiptDigest })),
-    authorityPublications: [],
+    authorityPublications: publicationSnapshot(store, taskId),
     controlEventRefs: control.holdRef ? [control.holdRef] : [],
     fenceProofs: fences.map(proof => ({
       claimId: proof.claimId,

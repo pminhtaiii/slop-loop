@@ -28,6 +28,7 @@ export interface TaskOperationOptions {
   /** The owner's own AwaitPlan→Patch approval, derived from the recorded human decision; absent, no patch transition. */
   readonly trustedApproval?: ((taskId: string) => Promise<NonNullable<Parameters<typeof validateStateTransition>[2]>['trusted'] | undefined>) | undefined;
   readonly controlSeed?: ControlRecordV02 | undefined;
+  readonly transitionContextFor?: ((state: TaskState) => TaskOperationOptions['trustedTransitions'][number]) | undefined;
   readonly stagedBindings?: Record<number, StagedCompletionBinding> | undefined;
   /** Persists the issued plan decision binding on an accepted AwaitPlan→Patch transition. */
   readonly commitApproval?: ((taskId: string) => Promise<boolean>) | undefined;
@@ -62,7 +63,7 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
     if (await store.hasControl(state.taskId)) await store.readControl(state.taskId, DEFAULT_CONTROL);
-    else if (options.controlSeed?.activeAuthorityRef !== null && options.controlSeed?.activeAuthorityRef !== undefined) {
+    else if (options.controlSeed && (options.controlSeed.activeAuthorityRef !== null || options.controlSeed.mode !== 'runnable')) {
       const control = validateControlRecord(options.controlSeed);
       // Persist the host's explicit authority before task visibility; default seeds grant no authority.
       await store.writeControl(state.taskId, control);
@@ -77,7 +78,9 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
     throw new Error(`CAS conflict: expected stateVersion ${prior.stateVersion + 1}, got ${state.stateVersion} (expectedVersion: ${expectedVersion})`);
   }
   if (!equal(state.budgetLedgers, prior.budgetLedgers)) throw new Error('Transition must retain current authoritative accounting');
-  const trusted = options.trustedTransitions[state.stateVersion] ?? (await derivedTrusted(options, state, prior));
+  const dynamic = options.transitionContextFor?.(structuredClone(state));
+  const requireCurrent = options.transitionContextFor && state.node === 'Deliver' && state.outcome === 'COMPLETED';
+  const trusted = dynamic !== undefined || requireCurrent ? structuredClone(dynamic) : (options.trustedTransitions[state.stateVersion] ?? (await derivedTrusted(options, state, prior)));
 
   const stagedBinding = options.stagedBindings?.[state.stateVersion];
   if (stagedBinding) {

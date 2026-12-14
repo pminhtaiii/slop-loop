@@ -6,8 +6,6 @@
  * setTaskControl/fenceClaimRecipient/fenceAttemptRecipient; fold them into the contract when it
  * grows them.
  */
-import { readdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { computeCanonicalSha256 } from '../../contracts/foundation/uc03.ts';
 import type { ExecutorIdentityV02 } from '../../contracts/foundation/uc03.ts';
 import { isSafeStorageId } from '../store.ts';
@@ -77,12 +75,7 @@ async function fenceRecipient(store: StatePortStore, claimId: string, recipient:
       if (claim.status !== 'uncertain' || !attempt || !equal(attempt.receipt.executorIdentity, recipient)) return null;
     } else if (claim.status !== 'claimed' || claim.attemptId !== undefined) return null;
     if (recipient.payloadDigest !== actorPayloadDigest(claim.context)) return null;
-    const stateDir = dirname(store.statePath(taskId, 'x'));
-    // Only a missing state directory means no prior fences; any other readdir failure must abort before the proof is written.
-    const entries = await readdir(stateDir).catch((err: unknown) => {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-      throw err;
-    });
+    const entries = await store.listStateNames(taskId);
     let priorGeneration = 0;
     for (const file of entries.filter(name => name.startsWith('fence-') && name.endsWith('.json'))) {
       const existing = await store.readJson<FenceProofV02>(store.statePath(taskId, file));

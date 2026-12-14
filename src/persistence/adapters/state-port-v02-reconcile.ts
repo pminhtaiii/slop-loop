@@ -177,7 +177,13 @@ export async function reconcileUncertain(
   }
   if (!snapshot || typeof snapshot !== 'object') return NEUTRAL_RECONCILIATION_RESULT_V02;
   const located = await store.findClaimTask(snapshot.claimId);
-  if (!located) return NEUTRAL_RECONCILIATION_RESULT_V02;
+  if (!located) {
+    if (store.taskId && isSafeStorageId(snapshot.predecessorReceiptId) && isSafeStorageId(snapshot.reconciliationId)) {
+      const prior = await store.readOutcome(store.taskId, snapshot.predecessorReceiptId);
+      if (prior && prior.claimId !== snapshot.claimId) return { outcome: 'conflict', receiptId: snapshot.reconciliationId };
+    }
+    return NEUTRAL_RECONCILIATION_RESULT_V02;
+  }
   const taskId = located.taskId;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
