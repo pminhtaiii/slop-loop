@@ -284,11 +284,14 @@ export class Research {
 }
 
 function missingAssertion(raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object') return false;
-  const proposal = Object.getOwnPropertyDescriptor(raw, 'proposal')?.value as Proposal | undefined;
-  if (!proposal || !Array.isArray(proposal.assertions)) return false;
-  const ids = new Set(proposal.assertions.map(item => item?.id));
-  return [proposal.classification, proposal.severity, proposal.destination].some(decision =>
-    Array.isArray(decision?.assertionIds) && (!decision.assertionIds.length || decision.assertionIds.some(id => !ids.has(id))),
-  );
+  const field = (value: unknown, key: string): unknown =>
+    value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+  const proposal = field(raw, 'proposal');
+  const assertions = field(proposal, 'assertions');
+  if (!Array.isArray(assertions)) return false;
+  const ids = new Set(assertions.map(item => field(item, 'id')).filter(id => typeof id === 'string'));
+  return ['classification', 'severity', 'destination'].some(key => {
+    const refs = field(field(proposal, key), 'assertionIds');
+    return Array.isArray(refs) && (!refs.length || refs.some(id => typeof id !== 'string' || !ids.has(id)));
+  });
 }
