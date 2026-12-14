@@ -400,11 +400,15 @@ export class MemoryStatePort implements StatePort {
       throw new Error(`Updated ledger validation failed: ${val.errors.map(e => e.message).join(', ')}`);
     }
 
-    this.ledgers.set(key, updatedLedger);
+    this.commitLedgers(new Map([[key, updatedLedger]]));
     const ledgerId = this.ledgerIdentities.get(key) ?? `ledger-${key}`;
     this.reservationIds[ledgerId] = reservationId;
 
     return reservationId;
+  }
+
+  protected commitLedgers(staged: ReadonlyMap<string, BudgetLedger>): void {
+    for (const [key, ledger] of staged) this.ledgers.set(key, ledger);
   }
 
   async reserveMany(
@@ -520,7 +524,7 @@ export class MemoryStatePort implements StatePort {
       throw new Error(`Generated bundle invalid: ${bundleValidation.errors.map(e => e.message).join(', ')}`);
     }
 
-    for (const [key, ledger] of staged) this.ledgers.set(key, ledger);
+    this.commitLedgers(staged);
     Object.assign(this.reservationIds, stagedIds);
     this.reservationBundles.set(requestId, bundle);
     return structuredClone(bundle);
@@ -575,7 +579,7 @@ export class MemoryStatePort implements StatePort {
       throw new Error(`No reservation found to settle for actionId: ${actionId}`);
     }
 
-    for (const [key, ledger] of staged) this.ledgers.set(key, ledger);
+    this.commitLedgers(staged);
     this.terminal.set(actionId, structuredClone(usage));
     this.uncertain.delete(actionId);
     const storedReq = this.storedRequests.get(actionId);
@@ -854,12 +858,8 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
     return this.currentTaskId;
   }
 
-  private taskOptions(state?: TaskState): TaskOperationOptions {
-    const options = { store: this.records.store, trustedTransitions: this.trusted, controlSeed: this.controlSeed };
-    if (!state || !this.options?.transitionContextFor) return options;
-    const trusted = this.options.transitionContextFor(structuredClone(state));
-    if (trusted === undefined && !(state.node === 'Deliver' && state.outcome === 'COMPLETED')) return options;
-    return { ...options, trustedTransitions: { ...this.trusted, [state.stateVersion]: structuredClone(trusted) } };
+  private taskOptions(): TaskOperationOptions {
+    return { store: this.records.store, trustedTransitions: this.trusted, controlSeed: this.controlSeed, transitionContextFor: this.options?.transitionContextFor };
   }
 
   override internalSetTask(state: TaskState): void {
@@ -903,33 +903,56 @@ class RecordBackedMemoryStatePort extends MemoryStatePort {
   override loadTask(taskId: string): Promise<TaskState | null> {
     return this.records.store.readTask(taskId);
   }
+  private creating = false;
+
   override async transition(state: TaskState, expectedVersion: number): Promise<TaskState> {
-    const saved = await taskOperations.transition(this.taskOptions(state), state, expectedVersion);
-    this.currentTaskId = saved.taskId;
-    this.currentRunId = saved.runId;
-    return saved;
+    if (this.creating || (this.currentTaskId && this.currentTaskId !== state.taskId) || (this.currentRunId && this.currentRunId !== state.runId)) {
+      throw new StateConflictError('Only the configured task/run is supported');
+    }
+    this.creating = !this.currentTaskId;
+    try {
+      const saved = await taskOperations.transition(this.taskOptions(), state, expectedVersion);
+      this.currentTaskId = saved.taskId;
+      this.currentRunId = saved.runId;
+      return saved;
+    } finally {
+      this.creating = false;
+    }
   }
   override checkpoint(state: TaskState): Promise<void> {
-    return taskOperations.checkpoint(this.taskOptions(state), state);
+    return taskOperations.checkpoint(this.taskOptions(), state);
   }
   override recover(taskId: string): Promise<TaskState> {
     return taskOperations.recover(this.taskOptions(), taskId);
+  }
+
+  protected override commitLedgers(staged: ReadonlyMap<string, BudgetLedger>): void {
+    const task = this.currentTaskId ? this.records.read<TaskState>(this.currentTaskId, { kind: 'task' }) : null;
+    if (task) this.internalSetTask({ ...task, budgetLedgers: [...new Map([...this.ledgers, ...staged]).values()] });
+    super.commitLedgers(staged);
   }
 
   private async legacyAccounting<T>(operation: () => Promise<T>): Promise<T> {
     const taskId = this.currentTaskId;
     if (!taskId) return operation();
     return this.records.store.locked(taskId, async () => {
+      const ledgers = this.getLedgers();
       this.ledgers.clear();
-      for (const ledger of this.getLedgers()) this.ledgers.set(`${ledger.scope}:${ledger.kind}`, ledger);
-      const result = await operation();
-      for (const ledger of this.ledgers.values()) this.internalSetLedger(ledger);
-      return result;
+      for (const ledger of ledgers) this.ledgers.set(`${ledger.scope}:${ledger.kind}`, ledger);
+      return operation();
     });
   }
 
   override reserve(scope: 'task' | 'run', kind: string, amount: number, actionId: string): Promise<string> {
     return this.legacyAccounting(() => super.reserve(scope, kind, amount, actionId));
+  }
+
+  override reserveMany(...args: Parameters<MemoryStatePort['reserveMany']>): Promise<ReservationBundle> {
+    return this.legacyAccounting(() => super.reserveMany(...args));
+  }
+
+  override settle(actionId: string, observed: ProviderUsage): Promise<void> {
+    return this.legacyAccounting(() => super.settle(actionId, observed));
   }
 }
 

@@ -31,6 +31,7 @@ import {
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type StateTransitionOptions } from '../../../src/contracts/foundation/uc03.ts';
 import { validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import type { UC03CompletionContextRequest, UC03TrustedCompletion } from '../../../src/uc03/graph-types.ts';
 import { isSafeStorageId } from '../../../src/persistence/store.ts';
 import { askClarification, recordClarificationAnswer } from '../../../src/uc03/clarification.ts';
@@ -368,6 +369,17 @@ test('the controlled EvaluationService drives one bound graph run through owner 
     assert.equal(persisted.node, 'Review', 'the graph resolver reads the live owner state after the review transition');
     assert.equal(persisted.stateVersion + 1, input.state.stateVersion, 'the owner context is minted for the exact proposed Deliver CAS version');
     completionContexts.set(input.state.stateVersion, structuredClone(context));
+    let available = true;
+    const queued = new MemoryStatePortV02({ initialTaskState: persisted, transitionContextFor: () => (available ? context : undefined) });
+    let pending!: ReturnType<typeof queued.transition>;
+    await queued.getRecordStorage().store.locked(persisted.taskId, async () => {
+      pending = queued.transition(input.state, persisted.stateVersion);
+      available = false;
+    });
+    await assert.rejects(pending, /State transition validation failed/u);
+    assert.deepEqual(await queued.loadTask(persisted.taskId), persisted);
+    available = true;
+    assert.equal((await queued.transition(input.state, persisted.stateVersion)).outcome, 'COMPLETED');
     return structuredClone(record);
   };
   Object.assign(readiness.config, { completionContextFor });
