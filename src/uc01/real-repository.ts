@@ -265,7 +265,9 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
       const files: string[] = [];
       let truncated = Boolean(options.snapshotHasOmittedFiles);
       if (options.snapshotManifest) {
-        for (const key of options.snapshotManifest.keys()) {
+        // Keep the scan bounded, but prefer source and root files over generated metadata and documentation.
+        const rank = (path: string): number => (path.startsWith('src/') ? 1 : path.includes('/') ? 2 : 0);
+        for (const key of [...options.snapshotManifest.keys()].sort((a, b) => rank(a) - rank(b))) {
           if (files.length >= MAX_SEARCH_FILES) {
             truncated = true;
             break;
@@ -334,12 +336,12 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
         } else {
           const windowLines: number[] = [idx];
           let totalWindowBytes = Buffer.byteLength(matchedLine, 'utf8');
-          if (idx > 0) {
-            const prevBytes = Buffer.byteLength(lines[idx - 1] ?? '', 'utf8') + 1;
+          for (let prev = idx - 1; prev >= Math.max(0, idx - 3); prev--) {
+            const prevBytes = Buffer.byteLength(lines[prev] ?? '', 'utf8') + 1;
             if (totalWindowBytes + prevBytes <= maxBytes) {
-              windowLines.unshift(idx - 1);
+              windowLines.unshift(prev);
               totalWindowBytes += prevBytes;
-            }
+            } else break;
           }
           for (let next = idx + 1; next <= Math.min(lines.length - 1, idx + 2); next += 1) {
             const nextBytes = Buffer.byteLength(lines[next] ?? '', 'utf8') + 1;

@@ -1,6 +1,6 @@
 import type { Admission, AssessmentDependencies, OperationContext } from './assessment-ports.ts';
 export type { Admission, AssessmentDependencies, AssessmentPorts, ModelRequest, OperationContext, ReserveCeiling, SafeEvent } from './assessment-ports.ts';
-import { Stopped, stop, record, id, canonical, sharedFailure, failed, observedUsage, clock, bounded } from './assessment-protocol.ts';
+import { Stopped, stop, record, id, canonical, sharedFailure, failed, checkSettlement, observedUsage, clock, bounded } from './assessment-protocol.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
 import { validateSourceEvidence } from '../contracts/foundation/uc03.ts';
 import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Evidence, type Invocation, type Outcome } from './contracts.ts';
@@ -172,8 +172,8 @@ export class IssueAssessor {
         try {
           modelCalls += 1;
           raw = await call(operation, () => ports.proposeAssessment(operation, admission, { ...payload, reservationRef }));
-        } catch {
-          raw = undefined;
+        } catch (error) {
+          raw = error instanceof Stopped && error.status === 'timeout' ? { kind: 'failure', status: 'uncertain', reasonCode: 'provider-timeout', eventRef: 'uc01-model' } : undefined;
         }
         const usage = observedUsage(raw, reservationRef, ceiling, real ? production : undefined);
         let settled: unknown;
@@ -182,15 +182,8 @@ export class IssueAssessor {
         } catch {
           stop('uncertain', 'settlement-uncertain');
         }
-        if (usage.state === 'uncertain') stop('uncertain', 'usage-uncertain');
+        checkSettlement(settled, context.accountingRef, usage, raw);
         for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const) consumed[key] += usage[key];
-        try {
-          sharedFailure(settled);
-          const settlement = record(settled, ['kind', 'accountingRef']);
-          if (settlement.kind !== 'settled' || settlement.accountingRef !== context.accountingRef) stop('uncertain', 'settlement-binding');
-        } catch {
-          stop('uncertain', 'settlement-uncertain');
-        }
         if (remaining() <= 0) stop('timeout', 'deadline-exceeded');
         const response = validateModelResponse(raw, currentContext);
         if (!response.ok) stop('error', 'invalid-model-output');

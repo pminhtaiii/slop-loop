@@ -109,6 +109,24 @@ test('T012 real repository adapter reads bounded evidence and blocks protected/e
     assert.equal(searchOk.kind, 'search');
     assert.equal(searchOk.findings.length, 1);
     assert.equal(searchOk.truncated, false);
+
+    const manifest = new Map<string, string>();
+    mkdirSync(join(fx.repoRoot, 'docs'));
+    for (let i = 0; i < 200; i++) {
+      const path = 'docs/page-' + i;
+      writeFileSync(join(fx.repoRoot, path), 'unrelated');
+      manifest.set(path, sha256Text('unrelated'));
+    }
+    const code = "const token = 'sensitive';\n\nconst port = Number(input);\nif (port > 65535) {\n  throw Error('INVALID_PORT');\n}";
+    writeFileSync(join(fx.repoRoot, 'src/cli.ts'), code);
+    manifest.set('src/cli.ts', sha256Text(code));
+    const bounded = createUC01RealRepositoryAdapter({ repoRoot: fx.repoRoot, repositoryId: op.repositoryId, snapshotDigest: fx.snapshotDigest, snapshotManifest: manifest });
+    const result = (await bounded.searchEvidence(op, adm, 'INVALID_PORT')) as { truncated: boolean; findings: { source: { boundedExcerpt: string }; location: { path: string; startLine: number } }[] };
+    assert.equal(result.truncated, true);
+    assert.equal(result.findings[0]?.location.path, 'src/cli.ts');
+    assert.equal(result.findings[0]?.location.startLine, 2);
+    assert.match(result.findings[0]?.source.boundedExcerpt ?? '', /port > 65535/u);
+    assert.doesNotMatch(JSON.stringify(result), /sensitive/u);
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

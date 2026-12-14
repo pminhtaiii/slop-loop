@@ -31,12 +31,17 @@ test('live triage binds answers to the original report, verifies search results 
   mkdirSync(join(root, '.venv'));
   writeFileSync(join(root, '.venv', 'noise.py'), 'raise StartupError()');
   assert.equal((await captureRepositorySnapshot(root, storeRoot)).digest, initial.digest);
+  const endpoints: string[] = [];
   const prompts: string[] = [];
   let mode = 'normal';
   const transport: typeof fetch = async (_url, init) => {
     const req = JSON.parse(String(init?.body)) as { contents: [{ parts: [{ text: string }] }] };
     const prompt = req.contents[0].parts[0].text;
+    assert.match(String(init?.body), /"thinkingLevel":"LOW"/u);
+    endpoints.push(String(_url));
     prompts.push(prompt);
+    if (mode === 'busy') return Response.json({ error: { message: 'private provider detail' } }, { status: 503 });
+    if (mode === 'rate') return new Response(null, { status: 429 });
     if (mode === 'timeout') {
       return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
     }
@@ -60,7 +65,7 @@ test('live triage binds answers to the original report, verifies search results 
       usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 12, thoughtsTokenCount: 2, totalTokenCount: mode === 'usage' ? 32 : 34 },
     });
   };
-  const start = () => startWorkspaceUiServer({ live: true, port: 0, repoRoot: root, storeRoot, token, env: { GOOGLE_API_KEY: 'controlled' }, fetch: transport });
+  const start = () => startWorkspaceUiServer({ live: true, port: 0, repoRoot: root, storeRoot, token, env: { GOOGLE_API_KEY: 'controlled', GEMINI_MODEL: 'gemini-3.8-flash' }, fetch: transport });
   let server = await start();
   t.after(async () => {
     await server.close();
@@ -98,12 +103,14 @@ test('live triage binds answers to the original report, verifies search results 
   await request(path + '/answers', { ...answer, idempotencyKey: 'stale' }, 409);
   assert.equal(prompts.length, 3);
   for (const [scenario, code] of [
+    ['busy', 'provider-http-503'],
+    ['rate', 'provider-http-429'],
     ['fake', 'invalid-model-output'],
     ['bad', 'invalid-model-output'],
     ['malformed', 'invalid-model-output'],
     ['usage', 'usage-uncertain'],
     ['loop', 'call-budget-exhausted'],
-    ['timeout', 'usage-uncertain'],
+    ['timeout', 'provider-timeout'],
   ] as const) {
     mode = scenario;
     assert.equal((await request('', { ...report, idempotencyKey: mode }, 503)).error, code);
@@ -112,5 +119,7 @@ test('live triage binds answers to the original report, verifies search results 
   const large = { idempotencyKey: 'large', issue: { title: 'Crash', body: 'x'.repeat(6400) } };
   assert.equal((await request('', large, 503)).error, 'prompt-budget-exhausted');
   assert.equal((await request('', { ...report, idempotencyKey: 'timeout' }, 503)).error, 'PENDING_RETRY_UNCERTAIN');
+  assert.equal((await request('', { ...report, idempotencyKey: 'busy' }, 503)).error, 'PENDING_RETRY_UNCERTAIN');
   assert.equal(prompts.length, count);
+  assert.ok(endpoints.every(url => url.endsWith('/gemini-3.8-flash:generateContent')));
 });

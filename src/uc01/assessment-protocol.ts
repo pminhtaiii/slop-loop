@@ -94,6 +94,37 @@ export function observedUsage(raw: unknown, reservationRef: string, ceiling: Res
     return uncertain;
   }
 }
+// Never forward arbitrary adapter text or turn missing usage into a settled charge.
+export function checkSettlement(settled: unknown, accountingRef: string, usage: Usage, raw: unknown): void {
+  try {
+    sharedFailure(settled);
+    const receipt = record(settled, ['kind', 'accountingRef']);
+    if (receipt.kind !== 'settled' || receipt.accountingRef !== accountingRef) stop('uncertain', 'settlement-binding');
+  } catch (error) {
+    // Both ledger implementations explicitly report retained ceilings.
+    if (usage.state !== 'uncertain' || !(error instanceof Stopped) || error.status !== 'uncertain' || !['usage-uncertain', 'usage-exceeds-or-loses-reservation'].includes(error.code))
+      stop('uncertain', 'settlement-uncertain');
+  }
+  if (usage.state === 'uncertain') {
+    let reason = 'usage-uncertain';
+    try {
+      const failure = record(raw, ['kind', 'status', 'reasonCode', 'eventRef']);
+      if (
+        failure.kind === 'failure' &&
+        failure.status === 'uncertain' &&
+        failure.eventRef === 'uc01-model' &&
+        typeof failure.reasonCode === 'string' &&
+        /^provider-(?:http-[45][0-9]{2}|request-failed|output-too-large|timeout)$/u.test(failure.reasonCode)
+      ) {
+        reason = failure.reasonCode;
+      }
+    } catch {
+      // An absent or malformed receipt has no trustworthy provider diagnostic.
+    }
+    stop('uncertain', reason);
+  }
+}
+
 export function clock(now: () => number): number {
   const result = now();
   if (!Number.isSafeInteger(result) || result < 0) stop('invalid-input', 'invalid-clock');

@@ -545,7 +545,7 @@ for (const cause of ['throw', 'timeout'] as const) {
       h.setTime(1100);
       return undefined;
     };
-    safeFailure(h, await h.run(), 'uncertain', 'usage-uncertain', [injection]);
+    safeFailure(h, await h.run(), 'uncertain', cause === 'timeout' ? 'provider-timeout' : 'usage-uncertain', [injection]);
     assert.deepEqual(operations(h), modelOrder);
     assert.equal(h.shared.calls.snapshot().taskUsage.costUnits, 750);
   });
@@ -566,13 +566,29 @@ test('C17 uncertain settlement acknowledgment cannot publish an assessment or re
   assert.deepEqual(operations(h), modelOrder);
 });
 
+test('C17 missing settlement acknowledgement takes precedence over the provider diagnostic', async () => {
+  const h = harness();
+  const settle = h.ports.settle;
+  h.options.ports = {
+    ...h.ports,
+    async settle(...args) {
+      await settle(...args);
+      return { kind: 'failure', status: 'uncertain', reasonCode: 'receipt-unavailable', eventRef: 'account-event' };
+    },
+  };
+  h.faults.model = () => ({ kind: 'failure', status: 'uncertain', reasonCode: 'provider-http-503', eventRef: 'uc01-model' });
+  safeFailure(h, await h.run(), 'uncertain', 'settlement-uncertain');
+  assert.equal(h.settlements[0]?.state, 'uncertain');
+  assert.deepEqual(operations(h), modelOrder);
+});
+
 test('C17 a nonreturning provider is bounded by the configured timeout and keeps its reservation', async () => {
   const h = harness();
   h.faults.model = () =>
     new Promise<never>(() => {
       /* Simulate an unresponsive external adapter. */
     });
-  safeFailure(h, await h.run(), 'uncertain', 'usage-uncertain');
+  safeFailure(h, await h.run(), 'uncertain', 'provider-timeout');
   assert.deepEqual(operations(h), modelOrder);
   assert.equal(h.shared.calls.snapshot().taskUsage.costUnits, 750);
 });
