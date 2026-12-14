@@ -28,7 +28,7 @@ const requests: Request[] = [];
 const pending: Promise<Response>[] = [];
 const trace = createLangSmithTracer(process.env, request => {
   requests.push(request);
-  const response = setImmediate().then(() => new Response());
+  const response = Promise.resolve(new Response());
   pending.push(response);
   return response;
 });
