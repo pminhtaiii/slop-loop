@@ -234,8 +234,8 @@ export class Research {
     if (isProtectedPayload(raw)) return false;
     if (/^\$\.proposal\.severity\.(?:functionality|affectedUsers|workaround)\.summary$/u.test(path)) {
       this.feedback = 'Provide nonempty text in all three summary fields, even for unknown dimensions.';
-    } else if (path === '$' && missingAssertion(raw)) {
-      this.feedback = 'Every decision, including undetermined, needs nonempty assertionIds referencing existing assertions. Use a separate unknown assertion with evidenceIds:[] for uncertainty.';
+    } else if (path === '$' && missingReferences(raw)) {
+      this.feedback = 'Every decision needs a valid assertion ID. Every fact and inference must cite supporting evidence. Remove unsupported conclusions, or use basis unknown with evidenceIds:[] for uncertainty.';
     } else return false;
     this.requestedCorrection = true;
     return true;
@@ -283,12 +283,17 @@ export class Research {
   }
 }
 
-function missingAssertion(raw: unknown): boolean {
+function missingReferences(raw: unknown): boolean {
   const field = (value: unknown, key: string): unknown =>
     value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
   const proposal = field(raw, 'proposal');
   const assertions = field(proposal, 'assertions');
   if (!Array.isArray(assertions)) return false;
+  for (const item of assertions) {
+    const basis = field(item, 'basis');
+    const evidence = field(item, 'evidenceIds');
+    if ((basis === 'fact' || basis === 'inference') && Array.isArray(evidence) && !evidence.length) return true;
+  }
   const ids = new Set(assertions.map(item => field(item, 'id')).filter(id => typeof id === 'string'));
   return ['classification', 'severity', 'destination'].some(key => {
     const refs = field(field(proposal, key), 'assertionIds');
