@@ -91,20 +91,32 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
 
   // Restore an earlier action failure after a temporary read notice recovers.
   var activePollNotice = null;
+  var refreshVersions = Object.create(null);
+  var nextRefreshVersion = 0;
 
   async function refreshActive() {
     if (state.pollTimer) clearTimeout(state.pollTimer);
     state.pollTimer = null;
-    if (!state.activeId) return;
+    var requestedId = state.activeId;
+    if (!requestedId) return;
+    var requestVersion = ++nextRefreshVersion;
+    var versions = refreshVersions[requestedId] || (refreshVersions[requestedId] = { requested: 0, applied: 0 });
+    versions.requested = requestVersion;
+    function isCurrentRead() {
+      return state.activeId === requestedId && versions.requested === requestVersion;
+    }
     var detail = null;
     try {
-      var res = await routeApi("experiment", { id: state.activeId });
+      var res = await routeApi("experiment", { id: requestedId });
+      if (!isCurrentRead()) return;
       detail = res.experiment || res;
       if (detail.status === "waiting-approval") {
         detail._approval = null;
-        detail._approval = await routeApi("approval", { id: state.activeId });
+        detail._approval = await routeApi("approval", { id: requestedId });
+        if (!isCurrentRead()) return;
       }
       upsertRun(detail);
+      versions.applied = requestVersion;
       if (activePollNotice) {
         if (state.error === activePollNotice.message) state.error = activePollNotice.previousError;
         activePollNotice = null;
@@ -124,10 +136,12 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       renderAll();
       if (!isTerminal(detail.status)) schedulePoll();
     } catch (err) {
-      var run = activeRun();
-      if (run) run._approval = null;
-      if (err && err.status === 404 && !detail && state.activeId) {
-        state.runs = state.runs.filter(function (r) { return runIdOf(r) !== state.activeId; });
+      var run = state.runs.find(function (r) { return runIdOf(r) === requestedId; });
+      // A failed older read cannot withdraw consent from a newer healthy read.
+      if (run && versions.applied <= requestVersion) run._approval = null;
+      if (!isCurrentRead()) return;
+      if (err && err.status === 404 && !detail) {
+        state.runs = state.runs.filter(function (r) { return runIdOf(r) !== requestedId; });
         state.activeId = state.runs[0] ? runIdOf(state.runs[0]) : null;
         saveRunIds();
       } else {

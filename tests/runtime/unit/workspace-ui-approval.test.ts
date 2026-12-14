@@ -94,7 +94,7 @@ interface ResponseBody {
 type Reply = (request: Request) => ResponseBody | Promise<ResponseBody>;
 async function browser(
   reply: Reply,
-  restore = true,
+  restore: boolean | readonly string[] = true,
   now: () => number = Date.now,
 ): Promise<{
   readonly ids: Map<string, Element>;
@@ -102,7 +102,9 @@ async function browser(
   readonly stored: ReadonlyMap<string, string>;
   readonly button: (label: string) => Element;
   readonly advance: (ms: number) => Promise<void>;
+  readonly escape: () => void;
 }> {
+  const documentEvents = new Map<string, ((event: { readonly key: string }) => void)[]>();
   const html = renderWorkspaceUiHtml();
   const ids = new Map([...html.matchAll(/id="([^"]+)"/gu)].map(match => [required(match[1]), new Element()]));
   const requests: Request[] = [];
@@ -110,7 +112,10 @@ async function browser(
   let nextTimerId = 0;
   const timers = new Map<number, { readonly at: number; readonly callback: () => void }>();
   const stored = new Map<string, string>([['slop_workspace_token', 'controlled-ui-token']]);
-  if (restore) stored.set('slop_workspace_runs', JSON.stringify({ ids: ['exp-1'], activeId: 'exp-1' }));
+  if (restore) {
+    const runIds = typeof restore === 'boolean' ? ['exp-1'] : restore;
+    stored.set('slop_workspace_runs', JSON.stringify({ ids: runIds, activeId: runIds[0] }));
+  }
   const storage = {
     getItem: (key: string): string | null => stored.get(key) ?? null,
     setItem: (key: string, value: string): void => {
@@ -130,7 +135,9 @@ async function browser(
     },
     querySelector: (): null => null,
     querySelectorAll: (): readonly Element[] => [],
-    addEventListener: (): undefined => undefined,
+    addEventListener: (name: string, listener: (event: { readonly key: string }) => void): void => {
+      documentEvents.set(name, [...(documentEvents.get(name) ?? []), listener]);
+    },
     documentElement: new Element(),
     body: new Element(),
   };
@@ -186,7 +193,7 @@ async function browser(
     }
     await settle();
   };
-  return { ids, requests, stored, button, advance };
+  return { ids, requests, stored, button, advance, escape: () => documentEvents.get('keydown')?.forEach(listener => listener({ key: 'Escape' })) };
 }
 async function settle(): Promise<void> {
   for (let index = 0; index < 6; index++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -297,6 +304,184 @@ const waiting = {
     { kind: 'plan_proposed', outcome: 'info' },
   ],
 };
+
+test('A late failed read withdraws its own consent without disturbing another selected run', async () => {
+  let deferA = false;
+  const pendingA: ((response: ResponseBody) => void)[] = [];
+  const ui = await browser(
+    request => {
+      if (request.path.endsWith('/approval')) return { result: approval() };
+      if (request.path === '/api/experiments/exp-1' && deferA) return new Promise<ResponseBody>(resolve => pendingA.push(resolve));
+      return { result: { ...waiting, id: request.path.endsWith('/exp-2') ? 'exp-2' : 'exp-1' } };
+    },
+    ['exp-1', 'exp-2'],
+  );
+  deferA = true;
+  await ui.advance(1500);
+  ui.button('exp-2loading').click();
+  await settle();
+  assert.equal(ui.button('Approve Action').disabled, false);
+  await ui.advance(500);
+  required(pendingA.shift())({ status: 503, result: 'A_READ_FAILED' });
+  await settle();
+  assert.equal(ui.button('Approve Action').disabled, false);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('A_READ_FAILED'), false);
+  const beforePoll = ui.requests.length;
+  await ui.advance(999);
+  assert.equal(ui.requests.length, beforePoll);
+  await ui.advance(1);
+  assert.equal(ui.requests.length - beforePoll, 2);
+  assert.equal(ui.requests.at(-1)?.path, '/api/experiments/exp-2/approval');
+
+  ui.button('exp-1waiting-approval').click();
+  await settle();
+  required(ui.ids.get('btn-open-theme')).click();
+  ui.escape();
+  assert.equal(ui.button('Approve Action').disabled, true);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes(DIGEST), false);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+  required(pendingA.shift())({ result: waiting });
+  await settle();
+});
+
+test('Returning to a run preserves its newer approval when an older read finishes', async () => {
+  for (const stage of ['experiment', 'approval']) {
+    for (const outcome of ['success', 'failure']) {
+      let deferOnce = false;
+      let freshA = false;
+      let finishOldRead: ((response: ResponseBody) => void) | undefined;
+      const freshDigest = 'sha256:' + 'b'.repeat(64);
+      const freshOwner = {
+        ...(approval() as Record<string, unknown>),
+        presentation: { requestVersion: 8, presentationDigest: freshDigest, page: { pageCount: 1 }, elements: { action: 'Fresh A action' } },
+        inspection: { presentationDigest: freshDigest, pages: ['fresh A exact action'] },
+      };
+      const ui = await browser(
+        request => {
+          const deferredPath = '/api/experiments/exp-1' + (stage === 'approval' ? '/approval' : '');
+          if (deferOnce && request.path === deferredPath) {
+            deferOnce = false;
+            return new Promise<ResponseBody>(resolve => {
+              finishOldRead = resolve;
+            });
+          }
+          if (request.path.endsWith('/approval')) return { result: freshA && request.path.includes('/exp-1/') ? freshOwner : approval() };
+          return { result: { ...waiting, id: request.path.endsWith('/exp-2') ? 'exp-2' : 'exp-1' } };
+        },
+        ['exp-1', 'exp-2'],
+      );
+      deferOnce = true;
+      await ui.advance(1500);
+      ui.button('exp-2loading').click();
+      await settle();
+      freshA = true;
+      ui.button('exp-1waiting-approval').click();
+      await settle();
+      assert.match(required(ui.ids.get('chat-feed')).textContent, /Fresh A action/);
+      required(finishOldRead)(outcome === 'failure' ? { status: 503, result: 'OLD_A_READ_FAILED' } : { result: stage === 'approval' ? approval() : { ...waiting, status: 'completed' } });
+      await settle();
+      assert.match(required(ui.ids.get('chat-feed')).textContent, /Fresh A action/);
+      assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('OLD_A_READ_FAILED'), false);
+      assert.equal(ui.button('Approve Action').disabled, false);
+      assert.equal(required(ui.ids.get('conn-pill')).textContent, 'Live Host');
+      assert.equal(
+        ui.requests.some(request => request.method === 'POST'),
+        false,
+      );
+    }
+  }
+});
+
+test('A late successful read cannot fetch another run approval or replace its display and poll', async () => {
+  for (const stage of ['experiment', 'approval']) {
+    let deferOnce = false;
+    let finishOldRead: ((response: ResponseBody) => void) | undefined;
+    const bDigest = 'sha256:' + 'b'.repeat(64);
+    const bOwner = {
+      ...(approval() as Record<string, unknown>),
+      presentation: { requestVersion: 8, presentationDigest: bDigest, page: { pageCount: 1 }, elements: { action: 'Current B action' } },
+      inspection: { presentationDigest: bDigest, pages: ['B exact action'] },
+    };
+    const ui = await browser(
+      request => {
+        const deferredPath = '/api/experiments/exp-1' + (stage === 'approval' ? '/approval' : '');
+        if (deferOnce && request.path === deferredPath) {
+          deferOnce = false;
+          return new Promise<ResponseBody>(resolve => {
+            finishOldRead = resolve;
+          });
+        }
+        if (request.path.endsWith('/approval')) return { result: request.path.includes('/exp-2/') ? bOwner : approval() };
+        return { result: { ...waiting, id: request.path.endsWith('/exp-2') ? 'exp-2' : 'exp-1' } };
+      },
+      ['exp-1', 'exp-2'],
+    );
+    deferOnce = true;
+    await ui.advance(1500);
+    ui.button('exp-2loading').click();
+    await settle();
+    await ui.advance(500);
+    const beforeOldResponse = ui.requests.length;
+    required(finishOldRead)({ result: stage === 'approval' ? approval() : waiting });
+    await settle();
+    assert.equal(ui.requests.length, beforeOldResponse);
+    assert.match(required(ui.ids.get('chat-feed')).textContent, /Current B action/);
+    assert.equal(required(ui.ids.get('chat-feed')).textContent.includes(DIGEST), false);
+    assert.equal(ui.button('Approve Action').disabled, false);
+    await ui.advance(999);
+    assert.equal(ui.requests.length, beforeOldResponse);
+    await ui.advance(1);
+    assert.equal(ui.requests.length - beforeOldResponse, 2);
+    assert.equal(ui.requests.at(-1)?.path, '/api/experiments/exp-2/approval');
+    assert.equal(
+      ui.requests.some(request => request.method === 'POST'),
+      false,
+    );
+  }
+});
+
+test('A late failed read cannot replace another run failure notice or recovery timer', async () => {
+  let deferA = false;
+  let failB = false;
+  let finishA: ((response: ResponseBody) => void) | undefined;
+  const ui = await browser(
+    request => {
+      if (request.path === '/api/experiments/exp-1' && deferA)
+        return new Promise<ResponseBody>(resolve => {
+          finishA = resolve;
+        });
+      if (request.path === '/api/experiments/exp-2' && failB) return { status: 503, result: 'B_READ_FAILED' };
+      if (request.path.endsWith('/approval')) return { result: approval() };
+      return { result: { ...waiting, id: request.path.endsWith('/exp-2') ? 'exp-2' : 'exp-1' } };
+    },
+    ['exp-1', 'exp-2'],
+  );
+  deferA = true;
+  await ui.advance(1500);
+  failB = true;
+  ui.button('exp-2loading').click();
+  await settle();
+  await ui.advance(500);
+  required(finishA)({ status: 503, result: 'A_READ_FAILED' });
+  await settle();
+  assert.match(required(ui.ids.get('chat-feed')).textContent, /B_READ_FAILED/);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('A_READ_FAILED'), false);
+  const beforeRecovery = ui.requests.length;
+  failB = false;
+  await ui.advance(999);
+  assert.equal(ui.requests.length, beforeRecovery);
+  await ui.advance(1);
+  assert.equal(ui.requests.length - beforeRecovery, 2);
+  assert.equal(ui.button('Approve Action').disabled, false);
+  assert.equal(required(ui.ids.get('chat-feed')).textContent.includes('B_READ_FAILED'), false);
+  assert.equal(
+    ui.requests.some(request => request.method === 'POST'),
+    false,
+  );
+});
 
 test('A transient experiment read failure withdraws consent and recovers on normal polling', async () => {
   let unavailable = false;
