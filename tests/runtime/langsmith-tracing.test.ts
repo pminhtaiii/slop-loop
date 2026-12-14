@@ -15,6 +15,41 @@ const settings = {
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
 
+test('a streamed private lookup waits until the next evaluation finishes before parsing', async context => {
+  const body = Promise.withResolvers<Uint8Array>();
+  const link: { url?: string } = {};
+  let id = '';
+  const trace = createLangSmithTracer(settings, async request => {
+    if (request.method === 'POST') return new Response();
+    id = new URL(request.url).pathname.split('/').at(-1) ?? '';
+    return new Response(
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(await body.promise);
+          controller.close();
+        },
+      }),
+    );
+  });
+  const done = () => 'COMPLETED';
+  await trace(async () => undefined, done, link);
+  await setImmediate();
+  assert.ok(id);
+  const path = `/o/${id}/projects/p/${id}/r/${id}`;
+  const payload = JSON.stringify({ id, app_path: path });
+  const parse = context.mock.method(JSON, 'parse');
+  const parsed = () => parse.mock.calls.some(call => call.arguments[0] === payload);
+  await createLangSmithTracer({})(async () => {
+    body.resolve(new TextEncoder().encode(payload));
+    await setImmediate();
+    assert.equal(parsed(), false);
+    assert.equal(link.url, undefined);
+  }, done);
+  await setImmediate();
+  assert.equal(parsed(), true);
+  assert.equal(link.url, `https://smith.langchain.com${path}`);
+});
+
 test('omitted and disabled service tracing isolate graph usage and restore the caller on success and rejection', async context => {
   const { assembly, files } = await composeControlledConsole();
   context.after(() => rm(files, { recursive: true, force: true }));
