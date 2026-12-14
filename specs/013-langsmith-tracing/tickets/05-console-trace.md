@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 - [ ] Drive controlled console evaluation and refresh. Verify the rendered private link identifies the correct root with agent, model and tool descendants. Reject malformed, foreign and mismatched URLs. No stale link on resume or late completion.
 - [ ] Keep the latest valid private root link when a child send fails. Omit the link separately for disabled tracing, root rejection and failed URL resolution. Never issue public-share requests or claim complete delivery. Compare console outcomes and effects with tracing off.

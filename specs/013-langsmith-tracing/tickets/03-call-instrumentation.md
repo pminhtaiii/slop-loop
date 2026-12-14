@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] Exercise controlled generation and repository operations in the workflow. Match every actual call including retries to a distinct timed llm or tool child of the invoking step. No call means no span.
-- [ ] Check token counts against the fixture; omit missing or invalid counts. Verify sanitized success and failure summaries, unchanged return values and identical thrown errors without exporting arguments or messages.
+- [x] Exercise controlled generation and repository operations in the workflow. Match every actual call including retries to a distinct timed llm or tool child of the invoking step. No call means no span.
+- [x] Check token counts against the fixture; omit missing or invalid counts. Verify sanitized success and failure summaries, unchanged return values and identical thrown errors without exporting arguments or messages.
