@@ -2,64 +2,27 @@
  * Live Gemini-backed UC-01 (Issue Triage) and UC-06 (Code Review) ports for `workspace-ui --live`.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AssessmentPorts, ModelRequest } from '../uc01/assessment-ports.ts';
-import type { Usage } from '../uc01/contracts.ts';
 import type { ConsoleUc01Port } from './console-server.ts';
-import { createUc01HttpService } from './uc01-http.ts';
+import { DEFAULT_UC01_CATALOG } from './uc01-http-support.ts';
 import type { ConsoleUc06Port } from './uc06-http.ts';
-import { buildTrackedWorkspaceMirror, callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
+import { callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
 
 const MAX_REVIEW_DIFF_BYTES = 48 * 1024;
 const SAFE_GIT_RANGE = /^[A-Za-z0-9._/~^-]{1,128}(?:\.\.\.?[A-Za-z0-9._/~^-]{1,128})?$/u;
 
-function buildUc01TriagePrompt(request: ModelRequest): string {
-  const classes = request.catalog.classifications.map(c => c.id).join('|');
-  const dests = request.catalog.destinations.map(d => `${d.id}(${d.acceptsClassificationIds.join(',')})`).join('|');
-  const evIds = request.evidence.map(e => e.evidence.id).join(',');
-  return [
-    `UC-01 triage. Return ONLY JSON: {"kind":"assessment","proposal":{"classification":{"value":"${classes}","assertionIds":["a1"]},"severity":{"value":"P0|P1|P2|P3","functionality":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"affectedUsers":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"workaround":{"summary":"...","known":true,"evidenceIds":["${evIds}"]},"assertionIds":["a1"]},"destination":{"value":"<dest>","assertionIds":["a2"]},"assertions":[{"id":"a1","text":"...","basis":"fact","evidenceIds":["${evIds}"]},{"id":"a2","text":"...","basis":"inference","evidenceIds":["${evIds}"]}],"uncertainties":[],"evidenceIds":["${evIds}"],"questions":[]}}`,
-    `Destinations: ${dests}`,
-    `Issue: ${request.invocation.issue.title} — ${request.invocation.issue.originalReport.slice(0, 600)}`,
-  ].join('\n');
-}
-
-function createGeminiUc01ModelAdapter(options: { readonly env?: Readonly<Record<string, string | undefined>>; readonly fetch?: typeof globalThis.fetch }): Pick<AssessmentPorts, 'proposeAssessment'> {
-  return {
-    async proposeAssessment(_context, _admission, request) {
-      const gemini = resolveLiveGeminiConfig(options.env);
-      if (!gemini) {
-        return { kind: 'failure', status: 'uncertain', reasonCode: 'GEMINI_API_KEY_MISSING', eventRef: 'uc01-model' };
-      }
-      const res = await callGeminiJson<Record<string, unknown>>({
-        config: gemini,
-        prompt: buildUc01TriagePrompt(request),
-        maxOutputTokens: 220,
-        thinkingBudget: 0,
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-      });
-      if (!res.ok) {
-        return { kind: 'failure', status: 'uncertain', reasonCode: res.reasonCode, eventRef: 'uc01-model' };
-      }
-      if (res.usage.inputTokens > 500 || res.usage.outputTokens > 250) {
-        return { kind: 'failure', status: 'uncertain', reasonCode: 'provider-budget-exceeded', eventRef: 'uc01-model' };
-      }
-      const inputTokens = Math.max(0, Math.trunc(res.usage.inputTokens));
-      const outputTokens = Math.max(0, Math.trunc(res.usage.outputTokens));
-      const totalTokens = inputTokens + outputTokens;
-      const usage: Usage = {
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        costUnits: totalTokens,
-        state: 'settled',
-        reservationRef: request.reservationRef,
-      };
-      return { ...res.data, usage };
-    },
-  };
+interface LiveUc01Proposal extends Record<string, unknown> {
+  readonly label?: string;
+  readonly classification?: string;
+  readonly severity?: string;
+  readonly destination?: string;
+  readonly summary?: string;
+  readonly rationale?: string;
+  readonly missingInfo?: readonly string[];
+  readonly questions?: readonly string[];
 }
 
 export function createLiveUc01Port(options: {
@@ -70,40 +33,95 @@ export function createLiveUc01Port(options: {
 }): ConsoleUc01Port {
   const uc01Store = join(options.storeRoot, 'uc01-live');
   mkdirSync(uc01Store, { recursive: true });
-  const buildPort = (root: string): ConsoleUc01Port =>
-    createUc01HttpService({
-      repoRoot: root,
-      storeRoot: uc01Store,
-      repositoryId: 'workspace',
-      policyOptions: { allow: () => ({ ok: true }) },
-      modelAdapter: createGeminiUc01ModelAdapter({
-        ...(options.env ? { env: options.env } : {}),
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-      }),
-      ...(options.env ? { env: options.env } : {}),
+  const sessions = new Map<string, Record<string, unknown>>();
+  const idempotency = new Map<string, Record<string, unknown>>();
+
+  async function assess(issueTitle: string, issueBody: string, answers: readonly unknown[] = []) {
+    const gemini = resolveLiveGeminiConfig(options.env);
+    if (!gemini) {
+      return { ok: false as const, status: 'blocked' as const, reasonCode: 'GEMINI_API_KEY_MISSING' };
+    }
+    const classes = DEFAULT_UC01_CATALOG.classifications.map(c => c.id).join('|');
+    const dests = DEFAULT_UC01_CATALOG.destinations.map(d => d.id).join('|');
+    const prompt = [
+      'You are the UC-01 Issue Triage classifier. Return ONLY a single JSON object:',
+      `{"label":"ready-for-agent|needs-info","classification":"${classes}","severity":"P0|P1|P2|P3","destination":"${dests}","summary":"concise triage summary","rationale":"evidence-backed reason","missingInfo":["optional missing details"],"questions":["optional follow-up questions"]}`,
+      `Issue Title: ${issueTitle.slice(0, 200)}`,
+      `Issue Body: ${issueBody.slice(0, 2000)}`,
+      ...(answers.length ? [`Prior Answers: ${JSON.stringify(answers).slice(0, 1000)}`] : []),
+    ].join('\n');
+
+    const res = await callGeminiJson<LiveUc01Proposal>({
+      config: gemini,
+      prompt,
+      maxOutputTokens: 512,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
+    if (!res.ok) {
+      return { ok: false as const, status: 'blocked' as const, reasonCode: res.reasonCode };
+    }
+    const data = res.data;
+    const totalTokens = Math.max(0, Math.trunc(res.usage.inputTokens)) + Math.max(0, Math.trunc(res.usage.outputTokens));
+    return {
+      ok: true as const,
+      value: {
+        status: 'completed',
+        evidenceTier: 'live',
+        model: gemini.modelId,
+        label: typeof data.label === 'string' ? data.label : 'ready-for-agent',
+        classification: typeof data.classification === 'string' ? data.classification : 'bug',
+        severity: typeof data.severity === 'string' ? data.severity : 'P2',
+        destination: typeof data.destination === 'string' ? data.destination : 'ready-for-agent',
+        summary: typeof data.summary === 'string' ? data.summary : 'Issue assessed.',
+        rationale: typeof data.rationale === 'string' ? data.rationale : '',
+        missingInfo: Array.isArray(data.missingInfo) ? data.missingInfo : [],
+        questions: Array.isArray(data.questions) ? data.questions : [],
+        usage: {
+          inputTokens: res.usage.inputTokens,
+          outputTokens: res.usage.outputTokens,
+          totalTokens,
+        },
+      },
+    };
+  }
 
-  let primary = buildPort(options.repoRoot);
-  let mirrored: ConsoleUc01Port | undefined;
   return {
     async startTriage(input) {
-      const res = await primary.startTriage(input);
-      if (!res.ok && res.reasonCode === 'SNAPSHOT_TOO_LARGE' && !mirrored) {
-        const mirrorRoot = buildTrackedWorkspaceMirror(options.repoRoot);
-        if (mirrorRoot) {
-          mirrored = buildPort(mirrorRoot);
-          primary = mirrored;
-          return mirrored.startTriage(input);
-        }
+      const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+      const idemKey = typeof body['idempotencyKey'] === 'string' ? body['idempotencyKey'].trim() : '';
+      const cached = idemKey ? idempotency.get(idemKey) : undefined;
+      if (cached) {
+        return { ok: true, value: cached };
       }
-      return res;
+      const issue = (body['issue'] && typeof body['issue'] === 'object' ? body['issue'] : {}) as Record<string, unknown>;
+      const title = typeof issue['title'] === 'string' ? issue['title'].trim() : '';
+      const rawBody = typeof issue['originalReport'] === 'string' ? issue['originalReport'] : typeof issue['body'] === 'string' ? issue['body'] : '';
+      if (!title && !rawBody.trim()) {
+        return { ok: false, status: 'invalid-input', reasonCode: 'INVALID_ISSUE' };
+      }
+      const assessed = await assess(title || rawBody.slice(0, 120), rawBody || title);
+      if (!assessed.ok) return assessed;
+      const sessionId = `triage-${createHash('sha256').update(randomUUID()).digest('hex').slice(0, 16)}`;
+      const record = { sessionId, ...assessed.value };
+      sessions.set(sessionId, record);
+      if (idemKey) idempotency.set(idemKey, record);
+      return { ok: true, value: record };
     },
     getTriage(id) {
-      return primary.getTriage(id);
+      const found = sessions.get(id);
+      return found ? { ok: true, value: found } : { ok: false, status: 'not-found', reasonCode: 'NOT_FOUND' };
     },
-    answerTriage(input) {
-      return primary.answerTriage(input);
+    async answerTriage(input) {
+      const body = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+      const sessionId = typeof body['sessionId'] === 'string' ? body['sessionId'] : '';
+      const existing = sessions.get(sessionId);
+      if (!existing) return { ok: false, status: 'not-found', reasonCode: 'NOT_FOUND' };
+      const answers = Array.isArray(body['answers']) ? body['answers'] : [];
+      const assessed = await assess(String(existing['summary'] ?? ''), String(existing['rationale'] ?? ''), answers);
+      if (!assessed.ok) return assessed;
+      const updated = { sessionId, ...assessed.value };
+      sessions.set(sessionId, updated);
+      return { ok: true, value: updated };
     },
   };
 }
