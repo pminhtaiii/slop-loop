@@ -12,8 +12,12 @@ export function createLangSmithTracer(
       !project || !/^[A-Za-z0-9_-]{1,64}$/.test(project)) {
     return operation => operation();
   }
+  const outstanding = new Set<AbortController>();
   const send = async (start: number, outcome: 'success' | 'failure') => {
+    if (outstanding.size >= 64) return;
+    const controller = new AbortController();
     const request = new Request('https://api.smith.langchain.com/runs', {
+      signal: controller.signal,
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', 'x-api-key': key },
@@ -28,8 +32,19 @@ export function createLangSmithTracer(
         outputs: { outcome },
       }),
     });
-    const response = await transport(request);
-    await response.body?.cancel();
+    const deadline = setTimeout(() => {
+      outstanding.delete(controller);
+      controller.abort();
+    }, 2000);
+    deadline.unref?.();
+    outstanding.add(controller);
+    try {
+      const response = await transport(request);
+      await response.body?.cancel();
+    } finally {
+      clearTimeout(deadline);
+      outstanding.delete(controller);
+    }
   };
 
   return async operation => {

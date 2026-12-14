@@ -4,7 +4,7 @@
 
 **Blocked by:** None
 
-**Status:** in-progress
+**Status:** done
 
 - [ ] Disabled, missing or invalid configuration makes no requests and preserves local telemetry. Exercise valid explicit configuration against a fake collector. Only the host-prefixed settings in the spec enable export; never copy them into SDK environment variables. Document why automatic tracing must stay off.
 - [ ] Submit a synthetic completed run via the host boundary. Assert project, UUID, timing, allowlisted fields, API destination, header-only key and redirect refusal. Never serialize caller objects.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** ready-for-agent
 
 - [ ] Run a controlled evaluation through the service. Assert one root per execution and one child per invoked agent step with matching trace, parent, ordered ancestry and valid timing.
 - [ ] Interleave two experiments, pause and resume one. Verify disjoint roots, no skipped-node spans, accurate failure or pause outcomes and no stale context after rejection. Compare results and control effects with tracing off.
