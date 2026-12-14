@@ -279,7 +279,7 @@ export class Research {
     if (proposal.questions.length && proposal.uncertainties.length && proposal.destination.value === 'undetermined' && (!this.verification || !ids.size)) return false;
     if (this.corrected) stop('error', 'missing-repository-evidence');
     this.corrected = true;
-    this.feedback = ids.size ? 'Explain the current code and cite its repository evidence ID in assertions and evidenceIds.' : 'Search implementation code before concluding.';
+    this.feedback = ids.size ? 'Explain the current code and cite its repository evidence ID in assertion evidenceIds.' : 'Search implementation code before concluding.';
     return true;
   }
 }

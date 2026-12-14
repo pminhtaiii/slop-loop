@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deriveModelEvidence } from '../../../src/uc01/model-evidence.ts';
 import {
   validateCatalog,
   validateIntake,
@@ -147,6 +148,27 @@ const context = {
   accountingRef: 'account',
   evidenceRegistry: [evidence],
 };
+
+test('model evidence summary is derived only from verified assertion and impact references', () => {
+  const trusted = { ...context, evidenceRegistry: [evidence, { ...evidence, id: 'impact' }, { ...evidence, id: 'unused' }] };
+  const { evidenceIds, ...fields } = proposal;
+  const decisions = { ...fields, severity: { ...fields.severity, workaround: { ...dimension, evidenceIds: ['impact'] } } };
+  const check = (candidate: unknown) => {
+    const result = deriveModelEvidence(candidate, new Set(trusted.evidenceRegistry.map(entry => entry.id)));
+    return result.ok ? validateModelResponse({ kind: 'assessment', proposal: result.proposal, usage }, trusted) : result;
+  };
+  for (const legacy of [{}, { evidenceIds }, { evidenceIds: ['unused', 'impact', 'impact'] }]) {
+    const result = check({ ...decisions, ...legacy });
+    assert.deepEqual(result, { ok: true, value: { kind: 'assessment', proposal: { ...decisions, evidenceIds: ['e', 'impact'] }, usage } });
+  }
+  assert.equal(validateProposal({ ...decisions, evidenceIds }, trusted).ok, false);
+  assert.equal(check({ ...decisions, evidenceIds: ['forged'] }).ok, false);
+  assert.equal(check({ ...decisions, evidenceIds: 'e' }).ok, false);
+  for (const ids of [[], ['forged'], ['e', 'e']]) {
+    assert.equal(check({ ...decisions, assertions: [{ ...proposal.assertions[0], evidenceIds: ids }] }).ok, false);
+    assert.equal(check({ ...decisions, severity: { ...decisions.severity, workaround: { ...dimension, evidenceIds: ids } } }).ok, false);
+  }
+});
 
 test('intake rejects malformed identities, limits, content digests and forged repository locators before activity', () => {
   assert.equal(validateIntake(invocation, context).ok, true);

@@ -27,7 +27,7 @@ function assessment(id: string, clarify = false) {
       severity: { value: clarify ? 'undetermined' : 'P1', assertionIds: ['a'], functionality: impact, affectedUsers: impact, workaround: impact },
       assertions: [{ id: 'a', basis: 'inference', text: clarify ? 'Unclear failure' : 'Startup needs repair', evidenceIds: [id] }],
       uncertainties: clarify ? ['Impact unknown'] : [],
-      evidenceIds: [id],
+      ...(clarify ? {} : { evidenceIds: [] }),
       questions: clarify ? [{ id: 'q', text: 'Which action fails?', affects: ['intent', 'destination'], reason: 'Determine scope' }] : [],
     },
   };
@@ -119,7 +119,7 @@ test('live triage binds answers to the original report, verifies search results 
   for (const [scenario, code] of [
     ['busy', 'provider-http-503'],
     ['rate', 'provider-http-429'],
-    ['fake', 'invalid-model-output'],
+    ['fake', 'invalid-evidence-reference'],
     ['bad', 'invalid-model-output'],
     ['malformed', 'invalid-model-output'],
     ['usage', 'usage-uncertain'],
