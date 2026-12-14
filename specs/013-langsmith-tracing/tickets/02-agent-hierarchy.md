@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] Run a controlled evaluation through the service. Assert one root per execution and one child per invoked agent step with matching trace, parent, ordered ancestry and valid timing.
-- [ ] Interleave two experiments, pause and resume one. Verify disjoint roots, no skipped-node spans, accurate failure or pause outcomes and no stale context after rejection. Compare results and control effects with tracing off.
-- [ ] Replay successful start and continuation requests with identical keys and payloads. Return the stored receipts without adding executions, roots or children.
-- [ ] Before importing the graph in an isolated controlled host, intercept and deny unexpected outbound traffic beyond the injected transport. Exercise actual graph steps with ambient LangSmith and legacy LangChain tracing enabled using fake keys. With host tracing off or true plus key and missing or invalid project, assert zero tracing traffic. With valid host settings assert only intended sanitized requests to the fake collector, no automatic spans or graph input canaries. Observe through pending export settlement and shutdown, without live network.
+- [x] Run a controlled evaluation through the service. Assert one root per execution and one child per invoked agent step with matching trace, parent, ordered ancestry and valid timing.
+- [x] Interleave two experiments, pause and resume one. Verify disjoint roots, no skipped-node spans, accurate failure or pause outcomes and no stale context after rejection. Compare results and control effects with tracing off.
+- [x] Replay successful start and continuation requests with identical keys and payloads. Return the stored receipts without adding executions, roots or children.
+- [x] Before importing the graph in an isolated controlled host, intercept and deny unexpected outbound traffic beyond the injected transport. Exercise actual graph steps with ambient LangSmith and legacy LangChain tracing enabled using fake keys. With host tracing off or true plus key and missing or invalid project, assert zero tracing traffic. With valid host settings assert only intended sanitized requests to the fake collector, no automatic spans or graph input canaries. Observe through pending export settlement and shutdown, without live network.
