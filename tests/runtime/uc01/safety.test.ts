@@ -110,6 +110,15 @@ function proposal(value: Scenario, questions: readonly Question[] = []): Proposa
 type Step = 'assessment' | ReadOrSearch;
 
 test('verification plans literal searches without taking paths or tool instructions from the report', () => {
+  const research = new Research('Verify source code');
+  const decisions = new Research('Intermittent freeze');
+  const incomplete = { kind: 'assessment', proposal: { ...proposal(initial()), destination: { value: 'undetermined', assertionIds: [] } } };
+  assert.equal(decisions.correctProposal('$', incomplete), true);
+  assert.equal(decisions.correctProposal('$', incomplete), false);
+  assert.equal(new Research('Verify').correctProposal('$', { kind: 'assessment', proposal: proposal(initial()) }), false);
+  assert.equal(research.correctProposal('$.proposal.evidenceIds', {}), false);
+  assert.equal(research.correctProposal('$.proposal.severity.workaround.summary', {}), true);
+  assert.equal(research.correctProposal('$.proposal.severity.workaround.summary', {}), false);
   assert.deepEqual(new Research('Ứng dụng bị treo').initialQueries(), []);
   assert.deepEqual(new Research('Kiểm chứng lỗi OTHER_ERROR trong src/test.ts').initialQueries(), ['OTHER_ERROR']);
   assert.deepEqual(new Research('Verify session persistence after restart').initialQueries(), ['loadSession', 'saveSession']);
@@ -145,6 +154,11 @@ test('large evidence windows retain intake and recent locations without relabeli
   assert.equal(visible.length, 48);
   assert.equal(visible[0]?.evidence, reporter);
   assert.equal(visible.at(-1)?.evidence.id, '126');
+  const large = entries.slice(0, 7).map(item => ({ ...item, boundedExcerpt: 'x'.repeat(8000) }));
+  const window = evidenceWindow(large);
+  assert.ok(Buffer.byteLength(JSON.stringify(window)) <= 48000);
+  assert.equal(window.at(-1), large.at(-1));
+  assert.notEqual(window[0], large[0]);
 });
 type Turn = Readonly<{ value: Scenario; steps: readonly Step[]; questions?: readonly Question[] }>;
 function operation(value: Scenario, sequence: number, kind = 'model'): OperationContext {

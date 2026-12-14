@@ -132,6 +132,7 @@ test('T012 real repository adapter reads bounded evidence and blocks protected/e
     });
     const read = (await focused.readEvidence(op, adm, 'src/cli.ts')) as typeof readOk;
     assert.equal(read.kind, 'read');
+    assert.equal((read.finding.source as { path: string; truncated: boolean }).truncated, true);
     assert.match(JSON.stringify(read), /port > 65535/u);
     assert.doesNotMatch(JSON.stringify(read), /sensitive/u);
     assert.equal((await bounded.readEvidence(op, adm, 'src/cli.ts') as { kind: string }).kind, 'failure');

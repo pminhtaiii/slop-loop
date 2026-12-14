@@ -105,7 +105,6 @@ export class IssueAssessor {
       evidenceItems = evidence.length;
       const { continuationRef: controlRef, ...visibleInput } = input;
       void controlRef; // The opaque storage reference remains outside provider-visible content.
-      // The wire schema permits omission; its mapped TS type represents optional fields as required undefined unions.
       const modelInput = visibleInput as Invocation;
       const countBytes = (value: unknown, direction: 'input' | 'output'): void => {
         const size = Buffer.byteLength(canonical(value));
@@ -196,9 +195,9 @@ export class IssueAssessor {
           if (!added) stop('error', 'invalid-repository-evidence');
           const admitted = binder.admit(added, context.limits.inputBytes);
           if (!admitted.ok) stop('denied', 'evidence-not-admitted');
-          currentContext = extended.value.context;
-          registry = currentContext.evidenceRegistry;
           evidence.push(admitted.value);
+          registry = evidenceWindow(evidence).map(entry => entry.evidence);
+          currentContext = { ...extended.value.context, evidenceRegistry: registry };
           evidenceItems = evidence.length;
         }
       };
@@ -239,7 +238,13 @@ export class IssueAssessor {
         for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'costUnits'] as const) consumed[key] += usage[key];
         if (remaining() <= 0) stop('timeout', 'deadline-exceeded');
         const response = validateModelResponse(raw, currentContext);
-        if (!response.ok) stop('error', 'invalid-model-output');
+        if (!response.ok) {
+          if (real && usage.state === 'settled' && research.correctProposal(response.path, raw)) {
+            countBytes(raw, 'output');
+            continue;
+          }
+          stop('error', 'invalid-model-output');
+        }
         countBytes(raw, 'output');
         if (isProtectedPayload(response.value)) stop('error', 'protected-model-output');
         if (response.value.kind === 'failure') {

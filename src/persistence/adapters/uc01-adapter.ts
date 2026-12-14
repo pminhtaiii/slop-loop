@@ -85,6 +85,7 @@ function isDeadlineExceeded(deadlineEpochMs: number | undefined, now: () => numb
 
 export class UC01AccountingAdapter {
   private readonly budgetTracker: BudgetTracker;
+  private readonly taskCaps: ReadonlyMap<string, number>;
   private readonly durableStore?: DurableStore | undefined;
   private readonly repoRoot: string;
   private readonly now: () => number;
@@ -96,6 +97,7 @@ export class UC01AccountingAdapter {
   /** Initializes UC01AccountingAdapter with BudgetTracker and optional DurableStore. */
   constructor(budgetTracker: BudgetTracker, durableStore?: DurableStore, repoRoot?: string, now: () => number = Date.now) {
     this.budgetTracker = budgetTracker;
+    this.taskCaps = new Map(budgetTracker.getLedgers().filter(item => item.scope === 'task').map(item => [item.kind, item.limit]));
     this.durableStore = durableStore;
     this.repoRoot = repoRoot ?? process.cwd();
     this.now = now;
@@ -168,8 +170,14 @@ export class UC01AccountingAdapter {
         reasonCode: 'deadline-exceeded',
       };
     }
-    const availableTokens = this.budgetTracker.getAvailable('task', 'tokens');
-    if (availableTokens < ceiling.totalTokens) {
+    // Restore preserves the journal, including its original limits. Enforce both policies under the same lock.
+    const exceedsCurrentCap = (kind: 'tokens' | 'cost', amount: number): boolean => {
+      const ledger = this.budgetTracker.getLedger('task', kind);
+      const cap = this.taskCaps.get(kind);
+      if (!ledger || cap === undefined || ledger.limit <= cap) return false;
+      return cap - ledger.consumed - ledger.reservations.reduce((sum, item) => sum + item.amount, 0) < amount;
+    };
+    if (this.budgetTracker.getAvailable('task', 'tokens') < ceiling.totalTokens || exceedsCurrentCap('tokens', ceiling.totalTokens) || exceedsCurrentCap('cost', ceiling.costUnits)) {
       return {
         ok: false,
         accountingRef: context.accountingRef,

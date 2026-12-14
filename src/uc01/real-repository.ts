@@ -156,6 +156,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
     maxBytes: number,
     explicitFileDigest?: string,
     targetExcerptStore: Map<string, string> = excerptStore,
+    partial = false,
   ): unknown => {
     const rawBuf = Buffer.from(rawText, 'utf8');
     const truncated = rawBuf.byteLength > maxBytes;
@@ -179,7 +180,7 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
         revisionDigest: options.snapshotDigest,
         boundedExcerpt,
         resultCount: 1,
-        truncated,
+        truncated: truncated || partial,
       },
       {
         location: {
@@ -240,7 +241,8 @@ export function createUC01RealRepositoryAdapter(options: UC01RealRepositoryOptio
       const index = lines.findIndex(line => symbols.some(symbol => line.includes(symbol)));
       const start = index < 0 ? 0 : Math.max(0, index - 3);
       const text = index < 0 ? opened.content : lines.slice(start, index + 3).join('\n');
-      const finding = buildFinding(opened.realRel, text, start + 1, start + text.split(/\r?\n/u).length, context.limits, maxBytes, fileDigest);
+      const end = start + text.split(/\r?\n/u).length;
+      const finding = buildFinding(opened.realRel, text, start + 1, end, context.limits, maxBytes, fileDigest, excerptStore, start > 0 || end < lines.length);
       if (finding && typeof finding === 'object' && 'kind' in finding && (finding as { kind: unknown }).kind === 'failure') {
         return finding;
       }

@@ -200,6 +200,7 @@ export class Research {
   private feedback = '';
   private corrected = false;
   private narrowed = false;
+  private requestedCorrection = false;
   private repeated = false;
   constructor(report: string) {
     this.report = report;
@@ -224,6 +225,19 @@ export class Research {
     if (failure.status !== 'denied' || failure.reasonCode !== 'protected-content' || failure.eventRef !== 'foundation-read') return false;
     this.narrowed = true;
     this.feedback = 'Read withheld. Use existing evidence or search a narrow public implementation symbol. Do not repeat the read.';
+    return true;
+  }
+
+  correctProposal(path: string, raw: unknown): boolean {
+    if (this.requestedCorrection) return false;
+    canonical(raw);
+    if (isProtectedPayload(raw)) return false;
+    if (/^\$\.proposal\.severity\.(?:functionality|affectedUsers|workaround)\.summary$/u.test(path)) {
+      this.feedback = 'Provide nonempty text in all three summary fields, even for unknown dimensions.';
+    } else if (path === '$' && missingAssertion(raw)) {
+      this.feedback = 'Every decision, including undetermined, needs nonempty assertionIds referencing existing assertions. Use a separate unknown assertion with evidenceIds:[] for uncertainty.';
+    } else return false;
+    this.requestedCorrection = true;
     return true;
   }
 
@@ -267,4 +281,14 @@ export class Research {
     this.feedback = ids.size ? 'Explain the current code and cite its repository evidence ID in assertions and evidenceIds.' : 'Search implementation code before concluding.';
     return true;
   }
+}
+
+function missingAssertion(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const proposal = Object.getOwnPropertyDescriptor(raw, 'proposal')?.value as Proposal | undefined;
+  if (!proposal || !Array.isArray(proposal.assertions)) return false;
+  const ids = new Set(proposal.assertions.map(item => item?.id));
+  return [proposal.classification, proposal.severity, proposal.destination].some(decision =>
+    Array.isArray(decision?.assertionIds) && (!decision.assertionIds.length || decision.assertionIds.some(id => !ids.has(id))),
+  );
 }
