@@ -259,21 +259,32 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
         if (!txt) return;
         var cmdEl = byId("bug-cmd");
         var repoEl = byId("bug-repo");
-        var expectedEl = byId("bug-expected");
-        var expectedVal = expectedEl ? expectedEl.value.trim() : "";
-        if (!expectedVal) {
-          setStatus("Describe the expected behavior before running.", "warn");
-          if (expectedEl) expectedEl.focus();
+        var repoVal = repoEl ? repoEl.value.trim() : "";
+        var observed = byId("bug-observed").value.trim();
+        var expected = byId("bug-expected").value.trim();
+        var criteria = byId("bug-acceptance").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        var constraints = byId("bug-constraints").value.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        if (repoVal) constraints.push("User reference (context only): " + repoVal);
+        if (!observed || !expected || !criteria.length || !cmdEl.value.trim()) {
+          state.bugOptionsOpen = true;
+          state.error = "Provide observed behavior, expected behavior, reproduction command and acceptance criteria in Options.";
+          renderAll();
+          byId(!observed ? "bug-observed" : !expected ? "bug-expected" : !criteria.length ? "bug-acceptance" : "bug-cmd").focus();
           return;
         }
-        var repoVal = repoEl ? repoEl.value.trim() : "";
-        var targetNote = repoVal || (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? state.selectedRepo : "");
         var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
         launchRun({
           kind: "bug",
           repositoryId: targetRepo,
           checkSetId: state.checkSetIds[0] || "checks-1",
-          bugInput: bugInputFromComposer(txt, targetNote, cmdEl ? cmdEl.value : "", expectedVal)
+          bugInput: {
+            goal: txt,
+            observedBehavior: observed,
+            expectedBehavior: expected,
+            reproduction: cmdEl.value.trim(),
+            acceptanceCriteria: criteria,
+            constraints: constraints
+          }
         }, repoVal ? (txt + " (" + repoVal + ")") : txt);
       });
     }

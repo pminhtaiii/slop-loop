@@ -129,15 +129,52 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
 
     if (run.status === "waiting-approval") {
       var app = run._approval || {};
+      var presentation = app.presentation || app;
+      var binding = app.binding || {};
+      var control = app.control || {};
       var appCard = el("div", "msg approval");
-      appCard.appendChild(el("div", "msg-head", "Approval Required"));
-      appCard.appendChild(el("div", "msg-title", "Action: " + (app.actionKind || "apply_patch") + " (" + (app.node || "gate") + ")"));
-      appCard.appendChild(el("div", "crumb mono", "digest: " + (app.presentationDigest || "pending")));
-      var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
-      if (diffText) renderDiffBox(appCard, diffText);
+      appCard.appendChild(el("div", "msg-head", control.mode === "rejected" ? "Rejected — waiting for your direction" : "Approval Required"));
+      if (presentation.elements) {
+        var elements = presentation.elements;
+        [["Action", "action"], ["Reason", "necessity"], ["Targets", "targets"], ["Consequences", "consequences"], ["Verification", "verificationStatus"]].forEach(function (field) {
+          var value = elements[field[1]];
+          if (value) appCard.appendChild(el("p", null, field[0] + ": " + (Array.isArray(value) ? value.join(", ") : value)));
+        });
+      } else if (control.mode !== "rejected") {
+        appCard.appendChild(el("div", "msg-title", "Action: " + (binding.actionKind || app.actionKind || "unavailable")));
+        var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
+        if (diffText) renderDiffBox(appCard, diffText);
+      }
+      if (presentation.presentationDigest) appCard.appendChild(el("div", "crumb mono", "digest: " + presentation.presentationDigest));
+      var inspection = app.inspection;
+      var inspectable = inspection && inspection.presentationDigest === presentation.presentationDigest && Array.isArray(inspection.pages) &&
+        inspection.pages.length > 0 && inspection.pages.length === (presentation.page && presentation.page.pageCount) &&
+        inspection.pages.every(function (page) { return typeof page === "string"; });
+      if (inspectable) {
+        var details = el("details");
+        details.appendChild(el("summary", null, "Inspect exact action"));
+        details.appendChild(el("pre", "codebox", inspection.pages.join("")));
+        appCard.appendChild(details);
+      }
       var row = el("div", "top-actions");
       row.style.marginTop = "10px";
-      if (app.status === "approved") {
+      if (control.mode === "rejected") {
+        var feedback = el("textarea", "field-input");
+        feedback.placeholder = "Optional instructions for revising this task";
+        feedback.setAttribute("aria-label", "Revision instructions");
+        appCard.appendChild(feedback);
+        ["resume", "revise"].forEach(function (kind) {
+          var directionBtn = el("button", "btn", kind === "resume" ? "Resume task" : "Revise task");
+          directionBtn.type = "button";
+          directionBtn.addEventListener("click", function () {
+            resumeAndContinue(run, undefined, kind, feedback.value.trim()).catch(function (err) {
+              state.error = formatFriendlyError(err);
+              renderAll();
+            });
+          });
+          row.appendChild(directionBtn);
+        });
+      } else if (binding.status === "approved" || app.status === "approved" || control.mode === "runnable") {
         var contBtn = el("button", "btn primary", "Resume & Continue");
         contBtn.type = "button";
         contBtn.addEventListener("click", function () {
@@ -150,9 +187,11 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
       } else {
         var yesBtn = el("button", "btn primary", "Approve Action");
         yesBtn.type = "button";
+        yesBtn.disabled = !inspectable || !presentation.presentationDigest || !(presentation.requestVersion || app.presentationVersion || app.version);
         yesBtn.addEventListener("click", function () { submitDecision(run, "approved"); });
         var noBtn = el("button", "btn danger", "Reject");
         noBtn.type = "button";
+        noBtn.disabled = yesBtn.disabled;
         noBtn.addEventListener("click", function () { submitDecision(run, "rejected"); });
         row.appendChild(yesBtn);
         row.appendChild(noBtn);

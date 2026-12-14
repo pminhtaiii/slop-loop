@@ -132,6 +132,24 @@ async function controlledAssembly() {
   return { fixture, entry, profile, configuration, readiness, assembly, token, counters: () => ({ routeCalls, tokenCalls, exactReady, exactCatalog }) };
 }
 
+test('catalog exposes the admitted model and configured repository and check identifiers', async () => {
+  const fixture = await controlledAssembly();
+  const assembly = { ...fixture.assembly, repositoryIds: ['repo-admitted-only'], checkSetIds: ['checks-admitted-only'] };
+  const result = await createEvaluationConsoleHost(fixture.readiness, fixture.configuration, () => assembly);
+  assert.ok(result.ok);
+  try {
+    const response = await fetch(`http://${result.host.address.host}:${result.host.address.port}/api/catalog`, { headers: { 'x-operator-token': fixture.token } });
+    assert.equal(response.status, 200);
+    const catalog = (await response.json()) as { result: { profileId: string; model: string; repositoryIds: readonly string[]; checkSetIds: readonly string[] } };
+    assert.deepEqual(catalog.result.repositoryIds, ['repo-admitted-only']);
+    assert.deepEqual(catalog.result.checkSetIds, ['checks-admitted-only']);
+    assert.equal(catalog.result.model, fixture.profile.model);
+    assert.equal(catalog.result.profileId, fixture.profile.profileId);
+  } finally {
+    await result.host.close();
+  }
+});
+
 test('one controlled graph and service back the loopback console and live report comparison', async () => {
   const fixture = await controlledAssembly();
   const started = await createEvaluationConsoleHost(fixture.readiness, fixture.configuration, () => fixture.assembly);

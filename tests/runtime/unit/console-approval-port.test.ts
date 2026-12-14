@@ -115,6 +115,56 @@ test('presentation returns the owner safe presentation for the experiment task',
   assert.equal((await port.presentation('exp-missing')).ok, false, 'an experiment with no task is refused');
 });
 
+test('presentation includes every exact owner inspection page bound to the shown digest', async t => {
+  const { service, pending } = await fixture(t);
+  const expected = await service.inspect(taskId, decisionId, 1);
+  const result = await createConsoleApprovalPort(service, () => taskId).presentation(experimentId);
+  assert.ok(result.ok);
+  const view = result.value as { inspection: { presentationDigest: string; pages: readonly string[] } };
+  assert.equal(view.inspection.presentationDigest, pending.presentationDigest);
+  assert.deepEqual(view.inspection.pages, [expected.content]);
+  assert.deepEqual(JSON.parse(view.inspection.pages.join('')), action);
+});
+
+test('presentation refuses mismatched owner inspection pages without recording consent', async t => {
+  for (const field of ['presentationDigest', 'page', 'pageCount'] as const) {
+    const { service, recorded } = await fixture(t);
+    const inspect: ApprovalService['inspect'] = async (...args) => {
+      const page = await service.inspect(...args);
+      return { ...page, [field]: field === 'presentationDigest' ? digestB : page[field] + 1 };
+    };
+    const result = await createConsoleApprovalPort({ ...service, inspect }, () => taskId).presentation(experimentId);
+    assert.equal(result.ok, false, field);
+    assert.equal(recorded(), 0);
+  }
+});
+
+test('presentation refuses an owner revision changed while inspection was being collected', async t => {
+  const { service, recorded } = await fixture(t);
+  let reads = 0;
+  const show: ApprovalService['show'] = async (...args) => {
+    const value = await service.show(...args);
+    return ++reads === 1 ? value : { ...value, control: { ...value.control, version: value.control.version + 1 } };
+  };
+  const result = await createConsoleApprovalPort({ ...service, show }, () => taskId).presentation(experimentId);
+  assert.equal(result.ok, false);
+  assert.equal(recorded(), 0);
+});
+
+for (const decision of ['approve', 'reject'] as const) {
+  test(`presentation after ${decision} returns authoritative control after a console reload`, async t => {
+    const { service, pending } = await fixture(t);
+    const port = createConsoleApprovalPort(service, () => taskId);
+    assert.equal((await port.decide(body({ presentationDigest: pending.presentationDigest, decision }))).ok, true);
+    const reloaded = createConsoleApprovalPort(service, () => taskId);
+    const shown = await reloaded.presentation(experimentId);
+    assert.equal(shown.ok, true);
+    if (!shown.ok) throw new Error('Current control was unavailable');
+    assert.deepEqual(shown.value, { taskId, control: (await service.list(taskId)).control, binding: null, presentation: null });
+    assert.equal((shown.value as { control: { mode: string } }).control.mode, decision === 'approve' ? 'runnable' : 'rejected');
+  });
+}
+
 test('decide forwards only the submitted decision and records exactly one resolution', async t => {
   const { service, recorded, pending } = await fixture(t);
   const port = createConsoleApprovalPort(service, () => taskId);

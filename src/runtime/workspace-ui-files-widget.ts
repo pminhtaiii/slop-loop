@@ -145,13 +145,20 @@ export const WORKSPACE_UI_FILES_WIDGET_SCRIPT = String.raw`
       return;
     }
     bar.classList.remove("hidden");
-    var doneCount = 0;
-    if (Array.isArray(run.milestones)) doneCount = Math.min(STAGES.length, run.milestones.length);
-    if (run.status === "completed") doneCount = STAGES.length;
+    var milestones = Array.isArray(run.milestones) ? run.milestones : [];
+    var completedKinds = ["investigation_completed", "plan_proposed", "plan_approved", "patch_applied", "verification_completed", "review_completed", "task_completed"];
+    var done = completedKinds.map(function () { return false; });
+    milestones.forEach(function (item) {
+      var stage = completedKinds.indexOf(item.kind);
+      if (stage === -1) return;
+      done[stage] = item.outcome === "success" || (item.kind === "plan_proposed" && item.outcome === "info");
+      for (var next = stage + 1; next < done.length; next++) done[next] = false;
+    });
+    var firstPending = done.indexOf(false);
     STAGES.forEach(function (name, idx) {
       var cls = "step-chip";
-      if (idx < doneCount) cls += " done";
-      else if (idx === doneCount && run.status !== "failed") cls += " active";
+      if (done[idx]) cls += " done";
+      else if (idx === firstPending && !isTerminal(run.status)) cls += " active";
       bar.appendChild(el("span", cls, (idx + 1) + ". " + name));
     });
     if (!isTerminal(run.status)) {

@@ -107,7 +107,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   if (!targetUrl && !hostPath && !standalone && !live) {
     throw new Error('MISSING_TARGET_OR_HOST');
   }
-  if ((targetUrl && hostPath) || (live && (targetUrl || hostPath || standalone))) {
+  if ((targetUrl && hostPath) || (live && standalone)) {
     throw new Error('CONFLICTING_TARGET_AND_HOST');
   }
   const uc02Artifacts: LiveUc02ArtifactOverrides | undefined =
@@ -256,6 +256,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   }
 
   let targetUrl = options.targetUrl;
+  let liveTargetUrl: string | undefined;
   let uc02TargetUrl: string | undefined;
   let closeEmbedded: (() => Promise<void>) | undefined;
   let generatedToken = false;
@@ -283,18 +284,27 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
     targetUrl = `http://${parsed.host}:${parsed.port}`;
     closeEmbedded = cliResult.close;
-  } else if (options.live) {
-    const consoleUpstream = await createLiveConsoleUpstream({
-      repoRoot,
-      storeRoot,
-      operatorToken: proxyToken,
-      env: liveEnv,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
-    });
-    targetUrl = consoleUpstream.url;
-    closeEmbedded = async () => {
-      await consoleUpstream.close().catch(() => undefined);
-    };
+  }
+  if (options.live) {
+    try {
+      const consoleUpstream = await createLiveConsoleUpstream({
+        repoRoot,
+        storeRoot,
+        operatorToken: proxyToken,
+        env: liveEnv,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      });
+      liveTargetUrl = consoleUpstream.url;
+      targetUrl ??= liveTargetUrl;
+      const closeRepair = closeEmbedded;
+      closeEmbedded = async () => {
+        await consoleUpstream.close().catch(() => undefined);
+        await closeRepair?.();
+      };
+    } catch (error) {
+      await closeEmbedded?.().catch(() => undefined);
+      throw error;
+    }
   }
 
   if (!targetUrl && !options.standalone) {
@@ -335,6 +345,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (options.live && !options.hostPath && !options.targetUrl && (urlPath === '/api/experiments' || urlPath.startsWith('/api/experiments/'))) {
+      sendJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
+      return;
+    }
+
     const destination = selectWorkspaceDestination(method, urlPath, resolvedTarget !== 'standalone');
     switch (destination.kind) {
       case 'page':
@@ -350,8 +365,10 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
           });
         return;
       case 'proxy': {
-        const internalTarget = isUc02 ? uc02TargetUrl : undefined;
-        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs, Boolean(internalTarget));
+        const auxiliary = liveTargetUrl && (urlPath === '/api/uc01' || urlPath.startsWith('/api/uc01/') || urlPath === '/api/uc06/review') ? liveTargetUrl : undefined;
+        const internalTarget = isUc02 ? uc02TargetUrl : auxiliary;
+        proxyRequest(internalTarget ?? resolvedTarget, req, res, destination.path, destination.operatorToken ? proxyToken : undefined, isUc02, proxyTimeoutMs, Boolean(isUc02 && internalTarget));
+
         return;
       }
       case 'error':
