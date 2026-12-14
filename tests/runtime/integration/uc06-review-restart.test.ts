@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -16,6 +16,7 @@ import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapt
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
 import { pauseTask } from '../../../src/persistence/task-control.ts';
+import { initRestartWorkspace, runRestartChild } from '../support/review/real-restart-harness.ts';
 
 const TASK_ID = 'task-restart-001';
 const WORKSPACE_ID = 'workspace-restart-001';
@@ -73,7 +74,9 @@ const OBSERVATION: ReviewObservationV1 = {
 };
 
 // Child Process Dispatcher
-if (process.env.RESTART_CHILD_MODE) {
+if (process.env.UC06_JOINED_RESTART_MODE) {
+  await runRestartChild(process.env.UC06_JOINED_RESTART_MODE, process.env.UC06_RESTART_COORD ?? '');
+} else if (process.env.RESTART_CHILD_MODE) {
   const mode = process.env.RESTART_CHILD_MODE;
   const storeDir = process.env.STORE_DIR ?? '';
   const store = createDurableReviewEvidenceStore(storeDir);
@@ -268,6 +271,104 @@ if (process.env.RESTART_CHILD_MODE) {
       });
       assert.equal(staleControl.outcome, 'denied');
       assert.equal(staleControl.reasonCode, 'BINDING_STALE');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function spawnJoinedRestart(mode: string, coordFile: string): Record<string, unknown> & { status: string; pid: number } {
+    const res = spawnSync(process.execPath, [import.meta.filename], {
+      env: { ...process.env, UC06_JOINED_RESTART_MODE: mode, UC06_RESTART_COORD: coordFile },
+      encoding: 'utf8',
+    });
+    if (mode.startsWith('crash-')) {
+      assert.ok(res.signal === 'SIGKILL' || (res.status !== null && res.status !== 0), `Expected crash in ${mode}: status=${res.status}, signal=${res.signal}, stderr=${res.stderr}`);
+    } else {
+      assert.equal(res.status, 0, `Expected clean exit in ${mode}: ${res.stderr}\nstdout=${res.stdout}`);
+    }
+    const lastLine = res.stdout.trim().split('\n').filter(Boolean).pop() ?? '{}';
+    const parsed = JSON.parse(lastLine) as Record<string, unknown> & { status?: string; pid?: number };
+    return { ...parsed, _stderr: res.stderr, _stdout: res.stdout, _exit: res.status, _signal: res.signal } as Record<string, unknown> & { status: string; pid: number };
+  }
+
+  test('T013 R18 joined commit-before-ACK recovery: SIGKILL before graph CAS recovers via Deliver with 0 replay and exact ledgers', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'uc06-r18-commit-'));
+    try {
+      const coord = await initRestartWorkspace(dir);
+      const coordFile = join(dir, 'coord.json');
+      writeFileSync(coordFile, JSON.stringify(coord));
+
+      const p1 = spawnJoinedRestart('crash-commit-before-ack', coordFile);
+      assert.equal(p1.status, 'COMMITTED_CRASHING', `stderr=${String(p1._stderr)} exit=${String(p1._exit)} sig=${String(p1._signal)}`);
+      assert.equal(p1.latestReviewRefAtCommit, null);
+
+      const p2 = spawnJoinedRestart('recover-commit-before-ack', coordFile);
+      assert.equal(p2.status, 'RECOVERED_DELIVERED');
+      assert.notEqual(p2.pid, p1.pid);
+      assert.notEqual(p2.pid, process.pid);
+      assert.equal(p2.firstCall, 'recover');
+      assert.equal(p2.providerCallsInPid2, 0);
+      assert.equal(p2.outcome, 'COMPLETED', `reasons=${JSON.stringify(p2.reasons)}`);
+      assert.equal(p2.node, 'Deliver');
+      assert.equal(p2.isComplete, true);
+      assert.equal((p2.replayAck as { outcome?: string }).outcome, 'acknowledged');
+      assert.equal((p2.replayAck as { ack?: { receiptId?: string } }).ack?.receiptId, p1.receiptId);
+      assert.deepEqual(p2.ledgers, p1.ledgers);
+      assert.equal(p2.journalClaims, p1.journalClaims);
+      assert.equal(p2.latestReviewRef, p1.reviewId);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('T013 R18 joined pre-persist crash: SIGKILL before candidate-2 persist returns missing with no fallback to candidate 1', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'uc06-r18-prepersist-'));
+    try {
+      const coord = await initRestartWorkspace(dir);
+      const coordFile = join(dir, 'coord.json');
+      writeFileSync(coordFile, JSON.stringify(coord));
+
+      const p1 = spawnJoinedRestart('crash-pre-persist', coordFile);
+      assert.equal(p1.status, 'PRE_PERSIST_CRASHING', `stderr=${String(p1._stderr)}`);
+      assert.equal(p1.round, 2);
+
+      const p2 = spawnJoinedRestart('recover-pre-persist', coordFile);
+      assert.equal(p2.status, 'RECOVERED_PRE_PERSIST');
+      assert.notEqual(p2.pid, p1.pid);
+      assert.equal(p2.directRecoverOutcome, 'missing');
+      assert.equal(p2.outcome, 'IMPLEMENTED_UNVERIFIED');
+      assert.equal(p2.providerCallsInPid2, 0);
+      assert.deepEqual(p2.ledgers, p2.preCrashLedgers);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('T013 R18 joined uncertain dispatch and pause hold: preserves pause, uncertain claim and reservations without replay', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'uc06-r18-uncertain-'));
+    try {
+      const coord = await initRestartWorkspace(dir);
+      const coordFile = join(dir, 'coord.json');
+      writeFileSync(coordFile, JSON.stringify(coord));
+
+      const p1 = spawnJoinedRestart('crash-uncertain-pause', coordFile);
+      assert.equal(p1.status, 'UNCERTAIN_PAUSED_CRASHING', `stderr=${String(p1._stderr)}`);
+      assert.equal(p1.controlMode, 'paused');
+      assert.equal(p1.holdRef, 'hold-uc06-restart');
+      assert.ok(Number(p1.uncertainClaims) >= 1, `Expected >=1 uncertain claim: ${JSON.stringify(p1)}`);
+      assert.ok(Number(p1.pendingReservations) >= 1, `Expected held reservations: ${JSON.stringify(p1)}`);
+
+      const p2 = spawnJoinedRestart('recover-uncertain-pause', coordFile);
+      assert.equal(p2.status, 'RECOVERED_PAUSED');
+      assert.notEqual(p2.pid, p1.pid);
+      assert.equal(p2.controlMode, 'paused');
+      assert.equal(p2.holdRef, 'hold-uc06-restart');
+      assert.equal(p2.pausePreserved, true);
+      assert.equal(p2.uncertainClaims, p1.uncertainClaims);
+      assert.equal(p2.claimsBefore, p1.journalClaims);
+      assert.equal(p2.claimsAfter, p1.journalClaims);
+      assert.equal(p2.pendingReservations, p1.pendingReservations);
+      assert.equal(p2.providerCallsInPid2, 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

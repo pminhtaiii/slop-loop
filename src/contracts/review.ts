@@ -210,7 +210,7 @@ const schemas = {
   convention: { path: 'path', revisionDigest: 'sha', contentDigest: 'sha', evidenceRef: 'id' },
   evidence: { path: 'path', revisionDigest: 'sha', contentDigest: 'sha', evidenceRef: 'id', kind: ['enum', 'requirement', 'convention', 'verification', 'source'] },
   verification: {
-    baselineRef: 'id',
+    baselineRef: 'baselineRef',
     results: [
       'array',
       { evidenceId: 'id', checkId: 'id', phase: ['enum', 'focused', 'regression', 'compatibility', 'diff'], outcome: ['enum', 'pass'], repoDigest: 'sha', diffDigest: 'sha', contentDigest: 'sha' },
