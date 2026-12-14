@@ -3,7 +3,7 @@ export type { Admission, AssessmentDependencies, AssessmentPorts, ModelRequest, 
 import { Stopped, stop, record, id, canonical, sharedFailure, failed, observedUsage, clock, bounded } from './assessment-protocol.ts';
 import { isProtectedPathRef, isProtectedPayload } from '../foundation/telemetry.ts';
 import { validateSourceEvidence } from '../contracts/foundation/uc03.ts';
-import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Invocation, type Outcome } from './contracts.ts';
+import { fixtureLimits, sha256Text, validateIntake, validateModelResponse, validateOutcome, type Assessment, type Evidence, type Invocation, type Outcome } from './contracts.ts';
 import { IntakeBinder, type ModelEvidence } from './intake.ts';
 import { bindClarification, projectClarification } from './clarify.ts';
 import { projectRecommendation } from './recommend.ts';
@@ -16,7 +16,7 @@ export class IssueAssessor {
     this.dependencies = dependencies;
   }
 
-  async assessIssue(invocation: unknown, trustedContext: unknown): Promise<Outcome> {
+  async assessIssue(invocation: unknown, trustedContext: unknown, onCitations?: (entries: readonly Evidence[]) => void): Promise<Outcome> {
     const { ports, now, ceiling } = this.dependencies;
     let start = 0;
     let modelCalls = 0;
@@ -27,6 +27,7 @@ export class IssueAssessor {
     let eventId = 'uc01-invalid-input';
     let timeout = 1000;
     let result: Outcome;
+    let registry: readonly Evidence[] = [];
     let validFinal: (outcome: Outcome) => boolean = () => true;
     let invocationDeadline: number | undefined;
     const successExpired = (outcome: Outcome): boolean => (outcome.status === 'assessed' || outcome.status === 'needs-info') && invocationDeadline !== undefined && clock(now) >= invocationDeadline;
@@ -37,6 +38,7 @@ export class IssueAssessor {
       if (!intake.ok) stop(intake.status, intake.status === 'invalid-input' && /^\$\.context\.catalog(?:\.|\[|$)/u.test(intake.path) ? 'invalid-catalog' : intake.reasonCode);
       const { invocation: input, context } = intake.value;
       let currentContext = context;
+      registry = context.evidenceRegistry;
       validFinal = outcome => validateOutcome(outcome, input, currentContext).ok;
       configRef = `${context.configId}:${context.configVersion}`;
       eventId = `${input.invocationId}:assessment-event`;
@@ -285,6 +287,7 @@ export class IssueAssessor {
           const admitted = binder.admit(added, context.limits.inputBytes);
           if (!admitted.ok) stop('denied', 'evidence-not-admitted');
           currentContext = extended.value.context;
+          registry = currentContext.evidenceRegistry;
           evidence.push(admitted.value);
           evidenceItems = evidence.length;
         }
@@ -310,6 +313,9 @@ export class IssueAssessor {
       const final = { ...result, eventRef: id(event.eventRef) };
       const valid = validFinal(final);
       if (successExpired(final)) return failed('timeout', 'deadline-exceeded', final.eventRef);
+      if (valid && (final.status === 'assessed' || final.status === 'needs-info')) {
+        onCitations?.(registry.filter(entry => final.assessment.evidenceIds.includes(entry.id)));
+      }
       return valid ? final : failed('exhausted', 'output-budget-exhausted', final.eventRef);
     } catch {
       return failed('error', 'telemetry-unavailable');

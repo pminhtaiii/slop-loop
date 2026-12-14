@@ -273,11 +273,11 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       if (reqSeq !== state.uc01Seq) return;
       state.uc01Result = res;
       recordUcHistory("triage", lines[0], res);
-      setStatus("Triaged", "ok");
+      setStatus(res.status === "needs-info" ? "Needs information" : "Triaged", "ok");
     } catch (err) {
       if (reqSeq !== state.uc01Seq) return;
       state.error = formatFriendlyError(err);
-      if (isUpstreamUnavailable(err)) {
+      if (err.code === "UPSTREAM_UNCONFIGURED") {
         state.hostMode = "standalone";
         setStatus("Local", "");
       } else if (isAuthFailure(err)) {
@@ -288,6 +288,35 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       }
     } finally {
       if (reqSeq === state.uc01Seq) {
+        state.uc01Loading = false;
+        renderAll();
+      }
+    }
+  }
+
+  async function updateTriage(res, issueText, answer) {
+    if (state.uc01Loading) return;
+    var seq = ++state.uc01Seq;
+    state.uc01Loading = true;
+    state.error = null;
+    state.selectedUcHistory = null;
+    state.activeUcHistId = null;
+    state.uc01LastIssue = issueText;
+    state.uc01Result = res;
+    renderAll();
+    try {
+      var updated = await routeApi(answer ? "triageAnswers" : "triageSession", { id: res.triageId }, answer);
+      if (seq !== state.uc01Seq) return;
+      state.uc01Result = updated;
+      recordUcHistory("triage", issueText, updated);
+      setStatus(updated.status === "needs-info" ? "Needs information" : "Triaged", "ok");
+    } catch (err) {
+      if (seq !== state.uc01Seq) return;
+      state.error = formatFriendlyError(err);
+      if (isAuthFailure(err)) state.tokenOpen = true;
+      setStatus("Error", "err");
+    } finally {
+      if (seq === state.uc01Seq) {
         state.uc01Loading = false;
         renderAll();
       }
@@ -316,7 +345,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var res = (hist ? hist.data : state.uc01Result) || {};
     var outcome = res.outcome && typeof res.outcome === "object" ? res.outcome : {};
     var assessment = outcome.assessment && typeof outcome.assessment === "object" ? outcome.assessment : (res.assessment && typeof res.assessment === "object" ? res.assessment : {});
-    var statusVal = res.status || outcome.status || "assessed";
+    var statusVal = res.status || outcome.status || "unknown";
     head.appendChild(el("span", "pill " + (statusVal === "assessed" || statusVal === "completed" || statusVal === "ready-for-agent" ? "ok" : "warn"), statusVal));
     card.appendChild(head);
 
@@ -346,13 +375,24 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       renderRichText(card, String(summary));
     }
 
+    var citations = Array.isArray(res.citations) ? res.citations : [];
+    var sourceNames = new Map();
+    citations.forEach(function (entry, index) {
+      var location = entry.repository;
+      var source = location ? location.path + ":" + location.startLine + "-" + location.endLine : entry.kind + (entry.questionId ? " " + entry.questionId : "");
+      sourceNames.set(entry.id, "[" + (index + 1) + "]");
+      card.appendChild(el("div", null, "[" + (index + 1) + "] " + source));
+    });
+    if (Array.isArray(assessment.uncertainties)) assessment.uncertainties.forEach(function (item) {
+      card.appendChild(el("div", null, "Unknown: " + item));
+    });
     var assertions = Array.isArray(assessment.assertions) ? assessment.assertions : [];
     if (assertions.length) {
       card.appendChild(el("div", "msg-title", "Findings & Assertions"));
       var aUl = document.createElement("ul");
       assertions.forEach(function (a) {
         var prefix = a.basis ? "[" + a.basis + "] " : "";
-        aUl.appendChild(el("li", null, prefix + (a.text || JSON.stringify(a))));
+        aUl.appendChild(el("li", null, prefix + (a.text || JSON.stringify(a)) + " " + (a.evidenceIds || []).map(function (id) { return sourceNames.get(id) || id; }).join(" ")));
       });
       card.appendChild(aUl);
     }
@@ -360,7 +400,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var missing = Array.isArray(assessment.questions)
       ? assessment.questions
       : (Array.isArray(res.missingInfo) ? res.missingInfo : (Array.isArray(res.questions) ? res.questions : []));
-    if (missing.length) {
+    if (missing.length && !(res.triageId && Number.isInteger(res.version) && statusVal === "needs-info")) {
       card.appendChild(el("div", "msg-title", "Missing Information / Questions"));
       var ul = document.createElement("ul");
       missing.forEach(function (q) {
@@ -369,6 +409,33 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       card.appendChild(ul);
     }
 
+    if (res.triageId && Number.isInteger(res.version)) {
+      var refresh = el("button", "btn sm", "Reload session");
+      refresh.type = "button";
+      refresh.onclick = function () { updateTriage(res, issueText); };
+      card.appendChild(refresh);
+      if (statusVal === "needs-info") missing.forEach(function (q) {
+        if (!q.id) return;
+        var label = el("label", null, q.text);
+        var input = el("textarea");
+        input.placeholder = q.reason || "Your answer";
+        label.appendChild(input);
+        card.appendChild(label);
+        var submit = el("button", "btn sm", "Submit answer");
+        submit.type = "button";
+        submit.onclick = function () {
+          var text = input.value.trim();
+          if (!text) return;
+          updateTriage(res, issueText, {
+            idempotencyKey: "ui-answer-" + crypto.randomUUID(),
+            expectedVersion: res.version,
+            questionId: q.id,
+            answers: [text]
+          });
+        };
+        card.appendChild(submit);
+      });
+    }
     renderRawJsonToggle(card, "Raw Triage JSON", res);
     hero.appendChild(card);
   }

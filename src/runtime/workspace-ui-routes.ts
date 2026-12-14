@@ -20,6 +20,8 @@ export const WORKSPACE_UI_ROUTES = {
   questionSession: { method: 'GET', path: '/api/uc02/sessions/:sessionId' },
   questionTask: { method: 'POST', path: '/api/uc02/sessions/:sessionId/tasks' },
   questionTurn: { method: 'POST', path: '/api/uc02/sessions/:sessionId/tasks/:taskId/turns' },
+  triageSession: { method: 'GET', path: '/api/uc01/triage/:id' },
+  triageAnswers: { method: 'POST', path: '/api/uc01/triage/:id/answers' },
   triage: { method: 'POST', path: '/api/uc01/triage' },
 } as const;
 
