@@ -243,14 +243,25 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
       sendBtn.addEventListener("click", function () {
         var promptEl = byId("main-prompt");
         var txt = promptEl ? promptEl.value.trim() : "";
+        function clearComposer() {
+          if (promptEl) promptEl.value = "";
+          state.drafts[state.workflow] = "";
+        }
         if (state.workflow === "review") {
           var rangeEl = byId("review-range");
+          clearComposer();
           runUc06Review(txt, rangeEl ? rangeEl.value : "");
           return;
         }
         if (state.workflow === "recovery") return void loadUc04Status();
-        if (state.workflow === "rag") return void askCodebase(txt);
-        if (state.workflow === "triage") return void triageIssue(txt);
+        if (state.workflow === "rag") {
+          clearComposer();
+          return void askCodebase(txt);
+        }
+        if (state.workflow === "triage") {
+          clearComposer();
+          return void triageIssue(txt);
+        }
         if (state.workflow !== "fix") {
           state.previewMsg = { head: "Workflow • " + state.workflow, title: "Preview", body: txt || "(empty)" };
           renderFeed();
@@ -273,6 +284,7 @@ export const WORKSPACE_UI_EVENTS_SCRIPT = String.raw`
           return;
         }
         var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
+        clearComposer();
         launchRun({
           kind: "bug",
           repositoryId: targetRepo,

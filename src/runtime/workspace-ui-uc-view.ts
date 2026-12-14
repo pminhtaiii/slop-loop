@@ -44,7 +44,10 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
     }
     summaryCard.appendChild(grid);
     if (rr.observationDigest) {
-      summaryCard.appendChild(el("div", "crumb mono", "digest: " + String(rr.observationDigest).slice(0, 28) + "..."));
+      var dig = el("div", "crumb mono", "digest: " + String(rr.observationDigest).slice(0, 20) + "...");
+      dig.style.opacity = "0.7";
+      dig.style.fontSize = "11px";
+      summaryCard.appendChild(dig);
     }
     renderRawJsonToggle(summaryCard, "Raw Review Payload", rr);
     hero.appendChild(summaryCard);
@@ -68,7 +71,10 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
       } else {
         fHead.appendChild(el("span", "mono", locText));
       }
-      fHead.appendChild(el("span", "pill " + (f.severity === "error" ? "err" : "warn"), f.severity || "info"));
+      var fRight = el("div", "top-actions");
+      fRight.appendChild(makeCopyBtn((f.file ? locText + " — " : "") + (f.message || ""), "Copy"));
+      fRight.appendChild(el("span", "pill " + (f.severity === "error" ? "err" : "warn"), f.severity || "info"));
+      fHead.appendChild(fRight);
       fCard.appendChild(fHead);
       renderRichText(fCard, f.message || "");
       hero.appendChild(fCard);
@@ -121,7 +127,7 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
         pBtn.addEventListener("click", function () { runUc04TaskAction(t.taskId, "pause"); });
         var rBtn = el("button", "btn sm" + (isPaused && !isDone ? " primary" : ""), "Resume");
         rBtn.type = "button";
-        rBtn.disabled = isDone;
+        rBtn.disabled = !isPaused || isDone;
         rBtn.addEventListener("click", function () { runUc04TaskAction(t.taskId, "resume"); });
         var cBtn = el("button", "btn sm", "Compact");
         cBtn.type = "button";
@@ -155,8 +161,16 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
     if (state.uc04TaskActionResult) {
       var actBox = el("div", "msg notice-info");
       actBox.style.marginTop = "10px";
-      actBox.appendChild(el("div", "msg-title", "Task Action: " + state.uc04TaskActionResult.taskId + " (" + state.uc04TaskActionResult.action + ")"));
-      renderRichText(actBox, state.uc04TaskActionResult.output || "Completed.");
+      var actHead = el("div", "msg-head");
+      actHead.appendChild(el("span", "msg-title", "Task Action: " + state.uc04TaskActionResult.taskId + " (" + state.uc04TaskActionResult.action + ")"));
+      var actClose = el("button", "btn sm", "Close");
+      actClose.type = "button";
+      actClose.addEventListener("click", function () { state.uc04TaskActionResult = null; renderAll(); });
+      actHead.appendChild(actClose);
+      actBox.appendChild(actHead);
+      var rawOut = String(state.uc04TaskActionResult.output || "Completed.");
+      var cleanOut = rawOut.replace(/\(Reason:\s*\{[^}]*"mode"\s*:\s*"([^"]+)"[^}]*\}\)/g, "(Reason: $1)");
+      renderRichText(actBox, cleanOut);
       recCard.appendChild(actBox);
     }
 

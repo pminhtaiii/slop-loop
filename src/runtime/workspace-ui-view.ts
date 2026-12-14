@@ -145,7 +145,7 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
         var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
         if (diffText) renderDiffBox(appCard, diffText);
       }
-      if (presentation.presentationDigest) appCard.appendChild(el("div", "crumb mono", "digest: " + presentation.presentationDigest));
+      if (presentation.presentationDigest) makeDigestRow(appCard, presentation.presentationDigest);
       var inspection = app.inspection;
       var inspectable = inspection && inspection.presentationDigest === presentation.presentationDigest && Array.isArray(inspection.pages) &&
         inspection.pages.length > 0 && inspection.pages.length === (presentation.page && presentation.page.pageCount) &&
