@@ -42,6 +42,7 @@ export interface UC01ProductionAssessorOptions {
   readonly limits: Limits;
   readonly pricing: Pricing;
   readonly ceiling: ReserveCeiling;
+  readonly report?: string | undefined;
   readonly repoRoot: string;
   readonly storeRoot: string;
   readonly modelAdapter: Pick<AssessmentPorts, 'proposeAssessment'>;
@@ -67,13 +68,14 @@ export function createUC01ProductionAssessor(options: UC01ProductionAssessorOpti
   const policy = options.policyOptions?.allow
     ? createUC01PolicyGuardAdapter({ ...options.policyOptions, ...(effectiveVerifySnapshot === undefined ? {} : { verifySnapshot: effectiveVerifySnapshot }) })
     : createUC01ProductionPolicyAdapter({ verifySnapshot: effectiveVerifySnapshot });
-  const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now: options.now });
+  const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now: options.now, maxTokensPerTask: options.limits.totalTokens, maxCostPerTask: options.limits.costUnits });
   const repository = createUC01RealRepositoryAdapter({
     repoRoot: options.repoRoot,
     repositoryId: options.binding.repositoryId,
     snapshotDigest: options.binding.repositorySnapshotDigest,
     excerptStore: options.excerptStore,
     verifySnapshot: effectiveVerifySnapshot,
+    report: options.report,
     snapshotManifest: options.snapshotManifest,
     snapshotHasOmittedFiles: options.snapshotHasOmittedFiles,
     snapshotOmittedFiles: options.snapshotOmittedFiles,

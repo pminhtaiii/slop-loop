@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import type { ServiceResult } from './evaluation-service-types.ts';
 import { createUC01RealModelAdapter, getTrustedUC01ModelDelivery, resolveUC01ProviderFromEnv } from '../uc01/real-model.ts';
 import type { Pricing } from '../uc01/production-profile.ts';
-import { sha256Text, type Catalog, type Invocation, type Outcome } from '../uc01/contracts.ts';
+import { sha256Text, type Catalog, type Evidence, type Invocation, type Outcome } from '../uc01/contracts.ts';
 import type { UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
 
 export interface IdempotencyEntry {
@@ -23,6 +23,7 @@ export interface TriageSessionRecord {
   readonly snapshotDigest: string;
   readonly catalog: Catalog;
   readonly invocation: Invocation;
+  readonly citations?: readonly Pick<Evidence, 'id' | 'kind' | 'repository' | 'questionId'>[];
   outcome: Outcome;
   readonly answers: { questionId: string; text: string; questionText?: string | undefined; assessmentId?: string | undefined }[];
   readonly lastOperationFingerprint?: string | undefined;
@@ -36,6 +37,7 @@ export interface Uc01HttpServiceOptions {
   readonly catalog?: Catalog | undefined;
   readonly modelAdapter?: Pick<AssessmentPorts, 'proposeAssessment'> | undefined;
   readonly policyOptions?: UC01PolicyGuardOptions | undefined;
+  readonly gemini?: { readonly apiKey: string; readonly endpointBase: string; readonly modelId: string } | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly now?: (() => number) | undefined;
@@ -67,23 +69,27 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
-export function resolveUc01ModelAdapter(options: Uc01HttpServiceOptions, defaultPricing: Pricing): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined {
+import type { AssessmentPorts, ReserveCeiling } from '../uc01/assessment-ports.ts';
+export function resolveUc01ModelAdapter(
+  options: Uc01HttpServiceOptions,
+  defaultPricing: Pricing,
+  ceiling: Pick<ReserveCeiling, 'inputTokens' | 'outputTokens'>,
+): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined {
   if (options.modelAdapter) {
     return { adapter: options.modelAdapter, isControlled: !getTrustedUC01ModelDelivery(options.modelAdapter) };
   }
-  const resolved = resolveUC01ProviderFromEnv(options.env ?? process.env);
+  const resolved = options.gemini
+    ? { apiKey: options.gemini.apiKey, model: options.gemini.modelId, endpoint: options.gemini.endpointBase, gemini: true }
+    : resolveUC01ProviderFromEnv(options.env ?? process.env);
   if (!resolved) return undefined;
-  return {
-    adapter: createUC01RealModelAdapter({
-      apiKey: resolved.apiKey,
-      endpoint: resolved.endpoint,
-      model: resolved.model,
-      pricing: defaultPricing,
-      fetch: options.fetch,
-    }),
-    isControlled: Boolean(options.fetch),
-  };
+  const adapter = createUC01RealModelAdapter({
+    ...resolved,
+    pricing: options.fetch ? { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 } : defaultPricing,
+    maxInputTokens: options.fetch ? 16384 : ceiling.inputTokens,
+    maxOutputTokens: options.fetch ? 250 : ceiling.outputTokens,
+    fetch: options.fetch,
+  });
+  return { adapter, isControlled: !getTrustedUC01ModelDelivery(adapter) };
 }
 
 export function buildPriorAnswerEvidence(issueId: string, answers: readonly TriageSessionRecord['answers'][number][]): readonly { id: string; sourceRef: string; content: string; digest: string }[] {
@@ -132,6 +138,7 @@ export interface Uc01HttpStore {
   readonly loadSession: (triageId: string) => TriageSessionRecord | undefined;
   readonly saveSession: (rec: TriageSessionRecord) => void;
   readonly loadIdempotency: (key: string) => IdempotencyEntry | undefined;
+  readonly markPending: (key: string, entry: IdempotencyEntry & { state: 'pending' }) => Promise<void>;
   readonly saveIdempotency: (key: string, entry: IdempotencyEntry) => void;
   readonly recoverCommittedReplay: (key: string, cached: IdempotencyEntry) => unknown;
   readonly withSessionLock: <T>(triageId: string, fn: () => Promise<T>) => Promise<T>;
@@ -252,6 +259,25 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     atomicWriteJson(idempotencyDir, idempotencyPath(key), entry);
   };
 
+  // Windows readers can hold a new claim open without delete sharing. Only retry
+  // replacement of this process's writable, unchanged claim, before any dispatch.
+  const markPending: Uc01HttpStore['markPending'] = async (key, entry) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        saveIdempotency(key, entry);
+        return;
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        if (process.platform !== 'win32' || failure.code !== 'EPERM' || failure.syscall !== 'rename' || attempt >= 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+        closeSync(openSync(idempotencyPath(key), 'r+'));
+        const claim = loadIdempotency(key);
+        if (claim?.state !== 'claimed' || claim.pid !== process.pid || claim.fingerprint !== entry.fingerprint || claim.triageId !== entry.triageId || claim.expectedVersion !== entry.expectedVersion)
+          throw error;
+      }
+    }
+  };
+
   const isPidAlive = (pid: number): boolean => {
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
@@ -361,5 +387,5 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
     return recovered;
   };
 
-  return { loadSession, saveSession, loadIdempotency, saveIdempotency, recoverCommittedReplay, withSessionLock, claimIdempotency };
+  return { loadSession, saveSession, loadIdempotency, saveIdempotency, markPending, recoverCommittedReplay, withSessionLock, claimIdempotency };
 }
