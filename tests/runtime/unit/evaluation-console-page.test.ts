@@ -182,6 +182,8 @@ interface FakeEvent {
   preventDefault(): void;
 }
 interface FakeEl {
+  hidden: boolean;
+  href?: string;
   value: string;
   textContent: string;
   disabled: boolean;
@@ -201,6 +203,9 @@ interface FakeEl {
 function fakeEl(tagName: string): FakeEl {
   let text = '';
   const el = {
+    removeAttribute(name: string) {
+      if (name === 'href') delete el.href;
+    },
     value: '',
     disabled: false,
     tagName,
@@ -362,6 +367,34 @@ function viewOf(over: Record<string, unknown> = {}) {
   };
 }
 const viewResponder = (view: unknown) => () => ({ ok: true, result: view });
+
+test('page executes: a delayed refresh cannot restore the prior trace during continuation', async () => {
+  const uuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const traceUrl = `https://smith.langchain.com/o/${uuid}/projects/p/${uuid}/r/${uuid}`;
+  const previous = { ok: true, result: viewOf({ traceUrl }) };
+  const refresh = Promise.withResolvers<unknown>();
+  const continuation = Promise.withResolvers<unknown>();
+  let initial = true;
+  const browser = bootPage(path => {
+    if (path.endsWith('/continue')) return continuation.promise;
+    return initial ? previous : refresh.promise;
+  });
+  await browser.loadExperiment();
+  const link = browser.el('private-trace');
+  assert.equal(link.href, traceUrl);
+  initial = false;
+  browser.el('load-experiment').handlers.click?.(EVENT);
+  browser.el('submit-continue').handlers.click?.(EVENT);
+  refresh.resolve(previous);
+  await browser.settle();
+  assert.ok(browser.el('submit-continue').disabled);
+  assert.ok(link.hidden);
+  assert.equal(link.href, undefined);
+  const next = traceUrl.replace(/a$/, 'b');
+  continuation.resolve({ ok: true, result: { experiment: viewOf({ version: 4, traceUrl: next }) } });
+  await browser.settle();
+  assert.equal(link.href, next);
+});
 
 test('page executes: a valid controlled report is projected as separate bounded lines', async () => {
   const text = await bootPage(viewResponder(viewOf())).loadExperiment();

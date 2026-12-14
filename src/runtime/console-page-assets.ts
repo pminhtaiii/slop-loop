@@ -163,6 +163,7 @@ export const SCRIPT = `
   }
 
   var currentVersion = -1;
+  var attempt = 0;
   function renderTrace(url) {
     var link = byId('private-trace');
     link.hidden = typeof url !== 'string' || !${privateTraceUrl}.test(url);
@@ -266,8 +267,9 @@ export const SCRIPT = `
     pollTimer = setInterval(function () {
       if (!currentId || !token || byId('submit-continue').disabled) return;
       var requestedId = currentId;
+      var requestedAttempt = attempt;
       api('GET', '/api/experiments/' + encodeURIComponent(currentId), null).then(function (out) {
-        if (out.status === 200 && requestedId === currentId && !byId('submit-continue').disabled) renderExperiment(out.data.result);
+        if (out.status === 200 && requestedId === currentId && requestedAttempt === attempt) renderExperiment(out.data.result);
       }, function () {});
     }, 1000);
   }
@@ -310,10 +312,13 @@ export const SCRIPT = `
   });
 
   onClick('load-experiment', function () {
+    if (byId('submit-continue').disabled) return;
+    var requestedAttempt = attempt;
     renderTrace();
     api('GET', '/api/experiments/' + encodeURIComponent(val('experiment-id')), null).then(function (out) {
+      if (requestedAttempt !== attempt) return;
       if (out.data && out.data.ok) renderExperiment(out.data.result); else show('experiment', describe(out));
-    }, function () { show('experiment', 'unavailable'); });
+    }, function () { if (requestedAttempt === attempt) show('experiment', 'unavailable'); });
   });
 
   onClick('toggle-poll', function () {
@@ -347,6 +352,7 @@ export const SCRIPT = `
   });
 
   onClick('submit-continue', function () {
+    attempt += 1;
     renderTrace();
     send(byId('submit-continue'), 'continuation', experimentPath('/continue'), function (key) {
       return { idempotencyKey: key, directionRef: val('continue-direction-ref'), expectedVersion: num('continue-version') };
