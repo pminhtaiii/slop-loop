@@ -117,10 +117,67 @@ try {
     await check('needs-info retains selected task', "document.body.innerText.includes('triage-browser')&&document.getElementById('triage-question').value==='q-scope'");
     await evaluate("document.getElementById('conv-prompt-input').focus()");
     await check('composer is keyboard focusable', "document.activeElement.id==='conv-prompt-input'");
+    if (loss === 'inspection-submit') {
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await wait('window.readDelayed');
+      await evaluate(
+        "var p=document.getElementById('conv-prompt-input');p.value='Premature answer';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))",
+      );
+      await check(
+        'current task inspection prevents a new submission',
+        'window.testEffects===1&&document.getElementById("conv-submit-btn").disabled&&document.getElementById("conv-prompt-input").disabled',
+      );
+      await evaluate('window.releaseRead()');
+      await wait('!document.getElementById("conv-submit-btn").disabled');
+      await evaluate("document.getElementById('conv-prompt-input').focus()");
+    }
     await evaluate(
       "var p=document.getElementById('conv-prompt-input');p.value='All bookings; approved execute repair';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()",
     );
-    if (loss === 'delayed-read') {
+    if (loss.startsWith('terminal-')) {
+      await wait('window.receiptDelayed');
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await wait('window.readDelayed');
+      await evaluate("window.releaseReceipt();fetch('/test/release-answer',{method:'POST'})");
+      await wait('window.testReceipts===2');
+      await wait('window.testTerminals===2');
+      // The terminal activity is visible, but the owner snapshot read still holds its old version.
+      await check('terminal delivery during inspection cannot dispatch or unlock an answer', 'window.testEffects===2&&window.testReads===2&&document.getElementById("conv-submit-btn").disabled');
+      if (loss === 'terminal-context') {
+        await evaluate("document.getElementById('test-fresh').click();window.releaseRead()");
+        await delay(150);
+        await check(
+          'a retired thread terminal cannot schedule a result read',
+          'window.testReads===2&&window.testEffects===2&&document.getElementById("status").textContent==="Fresh thread"&&!document.getElementById("conv-submit-btn").disabled',
+        );
+        writeFileSync(
+          reportPath,
+          JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics: await evaluate('({width:innerWidth,effects:window.testEffects,reads:window.testReads})') }, null, 2),
+        );
+        process.stdout.write(JSON.stringify({ width, passed: assertions.length }) + '\n');
+        // This lane ends at thread retirement; the other lanes finish the same-task conversation.
+      }
+      if (loss !== 'terminal-context') {
+        await evaluate('window.releaseRead()');
+        await wait("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').disabled");
+        if (loss === 'terminal-failure') {
+          await wait('window.resultReadFailed');
+          await delay(200);
+          await check(
+            'a failed deferred result read stays unknown without polling or POST replay',
+            'window.testReads===3&&window.testEffects===2&&document.getElementById("conv-submit-btn").disabled&&document.body.innerText.includes("Current assessment could not be read")',
+          );
+          await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+        } else {
+          await delay(150);
+          await check(
+            'terminal result is read once after inspection without another click',
+            'window.testReads===3&&window.testEffects===2&&document.body.innerText.includes("Is a workaround available?")&&!document.getElementById("conv-submit-btn").disabled',
+          );
+        }
+      }
+    } else if (loss === 'delayed-read') {
       await wait('window.receiptDelayed');
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1)");
       await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
@@ -178,52 +235,58 @@ try {
       await wait("document.body.innerText.includes('Submission outcome unknown')");
       await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
     }
-    await wait("document.body.innerText.includes('Is a workaround available?')&&!document.getElementById('conv-submit-btn').disabled");
-    await check(
-      'second clarification selects the current authoritative question',
-      "document.getElementById('triage-question').value==='q-workaround'&&document.getElementById('triage-question').options.length===1",
-    );
-    await check('second clarification preserves composer focus', "document.activeElement.id==='conv-prompt-input'");
-    await evaluate("var p=document.getElementById('conv-prompt-input');p.value='No workaround';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()");
-    if (loss === 'delayed-success' || loss === 'delayed-error') {
-      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.posts===3&&o.version===2)");
-      await wait('window.testReceipts===2');
-      await wait("document.body.innerText.includes('Answer: No workaround')");
-      await evaluate('window.releaseReceipt()');
-      await delay(150);
+    if (loss !== 'terminal-context') {
+      await wait("document.body.innerText.includes('Is a workaround available?')&&!document.getElementById('conv-submit-btn').disabled");
       await check(
-        'late prior receipt cannot replace the newer accepted answer or report its failure',
-        'document.getElementById("conv-submit-btn").disabled&&!document.body.innerText.includes("Submission outcome unknown")&&window.testEffects===3',
+        'second clarification selects the current authoritative question',
+        "document.getElementById('triage-question').value==='q-workaround'&&document.getElementById('triage-question').options.length===1",
       );
-      await evaluate("fetch('/test/release-answer',{method:'POST'})");
+      await check('second clarification preserves composer focus', "document.activeElement.id==='conv-prompt-input'");
+      await evaluate("var p=document.getElementById('conv-prompt-input');p.value='No workaround';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()");
+      if (loss === 'delayed-success' || loss === 'delayed-error') {
+        await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.posts===3&&o.version===2)");
+        await wait('window.testReceipts===2');
+        await wait("document.body.innerText.includes('Answer: No workaround')");
+        await evaluate('window.releaseReceipt()');
+        await delay(150);
+        await check(
+          'late prior receipt cannot replace the newer accepted answer or report its failure',
+          'document.getElementById("conv-submit-btn").disabled&&!document.body.innerText.includes("Submission outcome unknown")&&window.testEffects===3',
+        );
+        await evaluate("fetch('/test/release-answer',{method:'POST'})");
+      }
+      await wait("document.body.innerText.includes('Severity: P1')");
+      await check(
+        'answer and recommendation stay in chronological thread',
+        "document.body.innerText.indexOf('Information needed')<document.body.innerText.indexOf('Answer: All bookings')&&document.body.innerText.indexOf('Answer: All bookings')<document.body.innerText.indexOf('Severity: P1')",
+      );
+      await check(
+        'impact and admitted references are visible',
+        "document.body.innerText.includes('Impact assessment')&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('uc03-repair')",
+      );
+      await check('controlled owner and withholding remain explicit', "document.body.innerText.includes('Controlled owner data')&&document.body.innerText.includes('Excerpt withheld')");
+      await evaluate("document.querySelector('.conv-artifact summary').click()");
+      await check('excerpt disclosure is keyboard accessible', "document.querySelector('.conv-artifact').open===true");
+      await check('safe text never executes markup', "!window.injected&&document.querySelectorAll('#conv-thread img,#conv-thread script').length===0");
+      await check('no body overflow at chosen width', 'document.documentElement.scrollWidth<=window.innerWidth');
+      await check('no raw secret enters rendered page', "!document.body.innerText.includes('SECRET_SENTINEL_PROVIDER')");
+      await check(
+        'terminal task cannot restart or imply consent',
+        "document.getElementById('conv-submit-btn').disabled&&!Array.from(document.querySelectorAll('button')).some(b=>/^approve|^repair|^execute/i.test(b.textContent))",
+      );
+      await check('same task appears after explicit reconciliation', "Array.from(document.querySelectorAll('.conv-card')).filter(e=>e.textContent.includes('Task: triage-browser')).length===1");
+      const metrics = await evaluate('({width:innerWidth,bodyWidth:document.documentElement.scrollWidth,effects:window.testEffects,reads:window.testReads})');
+      assert.equal(metrics.effects, loss === 'refused-answer' ? 4 : 3, 'one start and two accepted answers plus any explicit refused attempt');
+      assert.equal(
+        metrics.reads,
+        ['lost-answer-held', 'terminal-failure'].includes(loss) ? 5 : ['refused-answer', 'delayed-read', 'terminal-inspection', 'inspection-submit'].includes(loss) ? 4 : 3,
+        'only admitted result reads and explicit reconciliation; no polling',
+      );
+      const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      writeFileSync(resolve(reportPath.replace(/\.json$/, '.png')), Buffer.from(screenshot.data, 'base64'));
+      writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics }, null, 2));
+      process.stdout.write(JSON.stringify({ width, passed: assertions.length, metrics }) + '\n');
     }
-    await wait("document.body.innerText.includes('Severity: P1')");
-    await check(
-      'answer and recommendation stay in chronological thread',
-      "document.body.innerText.indexOf('Information needed')<document.body.innerText.indexOf('Answer: All bookings')&&document.body.innerText.indexOf('Answer: All bookings')<document.body.innerText.indexOf('Severity: P1')",
-    );
-    await check(
-      'impact and admitted references are visible',
-      "document.body.innerText.includes('Impact assessment')&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('uc03-repair')",
-    );
-    await check('controlled owner and withholding remain explicit', "document.body.innerText.includes('Controlled owner data')&&document.body.innerText.includes('Excerpt withheld')");
-    await evaluate("document.querySelector('.conv-artifact summary').click()");
-    await check('excerpt disclosure is keyboard accessible', "document.querySelector('.conv-artifact').open===true");
-    await check('safe text never executes markup', "!window.injected&&document.querySelectorAll('#conv-thread img,#conv-thread script').length===0");
-    await check('no body overflow at chosen width', 'document.documentElement.scrollWidth<=window.innerWidth');
-    await check('no raw secret enters rendered page', "!document.body.innerText.includes('SECRET_SENTINEL_PROVIDER')");
-    await check(
-      'terminal task cannot restart or imply consent',
-      "document.getElementById('conv-submit-btn').disabled&&!Array.from(document.querySelectorAll('button')).some(b=>/^approve|^repair|^execute/i.test(b.textContent))",
-    );
-    await check('same task appears after explicit reconciliation', "Array.from(document.querySelectorAll('.conv-card')).filter(e=>e.textContent.includes('Task: triage-browser')).length===1");
-    const metrics = await evaluate('({width:innerWidth,bodyWidth:document.documentElement.scrollWidth,effects:window.testEffects,reads:window.testReads})');
-    assert.equal(metrics.effects, loss === 'refused-answer' ? 4 : 3, 'one start and two accepted answers plus any explicit refused attempt');
-    assert.equal(metrics.reads, loss === 'lost-answer-held' ? 5 : ['refused-answer', 'delayed-read'].includes(loss) ? 4 : 3, 'only admitted result reads and explicit reconciliation; no polling');
-    const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-    writeFileSync(resolve(reportPath.replace(/\.json$/, '.png')), Buffer.from(screenshot.data, 'base64'));
-    writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics }, null, 2));
-    process.stdout.write(JSON.stringify({ width, passed: assertions.length, metrics }) + '\n');
   }
 } catch (error) {
   writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, loss, assertions, failure: String(error) }, null, 2));

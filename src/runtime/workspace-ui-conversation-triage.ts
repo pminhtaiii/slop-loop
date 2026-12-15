@@ -40,10 +40,10 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
       if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Answer the current question':'Describe the reported behavior';prompt.required=true;
         if(rebuild||prompt.getAttribute('data-triage-mode')!==mode){prompt.value=mode==='answer'?t.answer:t.draft;prompt.setAttribute('data-triage-mode',mode);}
         prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else t.draft=prompt.value;};
-        prompt.disabled=!!t.pending || t.blocked || !!(t.current && mode==='start');
+        prompt.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');
       }
-      if(button){button.textContent=mode==='answer'?'Send answer':'Assess issue';button.disabled=!!t.pending || t.blocked || !!(t.current && mode==='start');}
-      Array.prototype.forEach.call(host.querySelectorAll('input,select'),function(input){input.disabled=!!t.pending||t.blocked||!!(t.current&&mode==='start');});
+      if(button){button.textContent=mode==='answer'?'Send answer':'Assess issue';button.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');}
+      Array.prototype.forEach.call(host.querySelectorAll('input,select'),function(input){input.disabled=!!t.pending||t.fetching||t.blocked||!!(t.current&&mode==='start');});
       if(!t.pending&&(rebuild||t.focusId)){var focused=ctx.byId(t.focusId||focusedId);if(focused&&!focused.disabled)focused.focus();t.focusId=null;}
     }
     function assessment(ctx, thread, result) {
@@ -68,7 +68,9 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
       });
     }
     async function finish(ctx,t,entry) {
-      if(t.fetching || !isActive(ctx,t) || t.attempt!==entry || t.pending!==entry.activityId)return;
+      if(!isActive(ctx,t) || t.attempt!==entry || t.pending!==entry.activityId)return;
+      // A terminal observed during inspection still needs its one authoritative result read.
+      if(t.fetching){if(t.inspecting)t.deferredResult=entry;return;}
       t.fetching=true;
       try {
         var response=await ctx.apiCall('conversationTriageOperation',{id:entry.activityId});
@@ -108,18 +110,18 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
             // A read owns only the attempt, admission phase and task snapshot it inspected.
             var readPending=t.pending;var readCurrent=t.current;var readAttempt=t.attempt;
             function ownsRead(){return isActive(ctx,t)&&t.pending===readPending&&t.current===readCurrent&&t.attempt===readAttempt;}
-            t.fetching=true;
+            t.fetching=true;t.inspecting=true;ctx.renderAll();
             try{var current=await ctx.apiCall('conversationTriageSession',{id:readCurrent.triageId});if(!ownsRead())return;
               // The prior task snapshot can remain readable while an answer is still running.
               if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Submission outcome unknown. The owner has not advanced the task. Reload explicitly after inspecting the owner; no automatic retry.';return;}
               t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
             catch(_){if(ownsRead()){t.blocked=true;ctx.state.error='Current task unavailable; actions remain disabled.';}}
-            finally{t.fetching=false;if(isActive(ctx,t))ctx.renderAll();}
+            finally{t.fetching=false;t.inspecting=false;var deferred=t.deferredResult;t.deferredResult=null;if(deferred)void finish(ctx,t,deferred);if(isActive(ctx,t))ctx.renderAll();}
           };actions.appendChild(reload);
         }
       },
       submit:async function(ctx){
-        var t=model(ctx);if(t.pending||t.blocked||ctx.state.streamBroken)return;
+        var t=model(ctx);if(t.pending||t.fetching||t.blocked||ctx.state.streamBroken)return;
         var answering=!!(t.current&&t.current.status==='needs-info');var prompt=ctx.byId('conv-prompt-input');var value=prompt?prompt.value.trim():'';
         if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Repository, title and issue description are required.';ctx.renderAll();return;}
         if(t.current&&!answering)return;
