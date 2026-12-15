@@ -1,6 +1,8 @@
+import { runInNewContext } from 'node:vm';
+import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
@@ -28,6 +30,9 @@ it('binds live triage, previews and continuation to one canonical root', async t
   assert.notEqual(first.id, resolveTriageTarget(host, store, b).id);
   for (const bad of [' ', dir, store, join(a, 'missing'), join(a, 'app.ts')]) assert.throws(() => resolveTriageTarget(host, store, bad), /repo-root/);
   assert.throws(() => parseWorkspaceUiArgs(['--live', '--repo-root']));
+  const link = join(host, 'alias');
+  symlinkSync(a, link, 'junction');
+  await assert.rejects(startWorkspaceUiServer({ live: true, port: 0, repoRoot: host, triageRoot: a, storeRoot: join(link, 'future-store') }), /overlaps/);
   const token = 'target-test-token-123456';
   const headers = { 'x-operator-token': token, 'content-type': 'application/json' };
   // A target .env must never configure the live provider.
@@ -108,4 +113,22 @@ it('binds live triage, previews and continuation to one canonical root', async t
   }
   assert.deepEqual(readdirSync(a).sort(), ['.env', 'app.ts']);
   assert.equal(readFileSync(join(a, 'app.ts'), 'utf8'), 'export const marker = "FIRST_ONLY";');
+});
+
+it('keeps shared workflow history visible while isolating triage across launches', () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v) };
+  function launch(id: string, command = '') {
+    return runInNewContext(WORKSPACE_UI_SCRIPT + '\n' + command + ';state.ucHistory.map(h=>h.title).sort().join(",")', {
+      triageTarget: { id },
+      localStorage: storage,
+      sessionStorage: storage,
+      document: { getElementById: () => null },
+    });
+  }
+  launch('workspace', 'recordUcHistory("triage","local",{});recordUcHistory("rag","question",{})');
+  assert.equal(launch('A', 'recordUcHistory("triage","first",{});recordUcHistory("review","review",{})'), 'first,question,review');
+  assert.equal(launch('B'), 'question,review');
+  assert.equal(launch('workspace'), 'local,question,review');
+  assert.equal(launch('A'), 'first,question,review');
 });

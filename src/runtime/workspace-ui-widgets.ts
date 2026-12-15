@@ -13,7 +13,7 @@ const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
         details.appendChild(el("summary", "mono", label));
         details.appendChild(el("pre", "mono", entry.preview.split(/\r?\n/).map(function(line,i){return (location.startLine+i)+"  "+line;}).join("\n")));
         card.appendChild(details);
-      } else card.appendChild(el("div", null, label));
+      } else card.appendChild(el("div", null, label + (location ? " · Reload session for preview" : "")));
   }
 
   function appendInlineRich(parent, text) {

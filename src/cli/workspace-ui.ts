@@ -5,6 +5,7 @@
  */
 
 import { resolveTriageTarget, type TriageTarget } from '../runtime/workspace-ui-target.ts';
+import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -259,7 +260,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
   const repoRoot = options.repoRoot ?? process.cwd();
   const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
-  const target = options.live ? resolveTriageTarget(repoRoot, storeRoot, options.triageRoot) : undefined;
+  const target = options.live ? resolveTriageTarget(repoRoot, await resolveCanonicalPath(storeRoot), options.triageRoot) : undefined;
   const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
   if (options.live && !options.env) {
     loadWorkspaceEnv(repoRoot, liveEnv);

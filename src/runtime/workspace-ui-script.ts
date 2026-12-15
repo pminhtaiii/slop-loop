@@ -17,7 +17,25 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
-  var UC_HIST_KEY = "slop_workspace_uc_history" + (typeof triageTarget !== "undefined" && triageTarget ? ":" + triageTarget.id : "");
+  var UC_HIST_KEY = "slop_workspace_uc_history";
+  var externalTriage = typeof triageTarget !== "undefined" && triageTarget && triageTarget.id !== "workspace";
+  var triageKey = externalTriage ? UC_HIST_KEY + ":" + triageTarget.id : UC_HIST_KEY;
+
+  function readHistory(key) {
+    try {
+      var arr = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) { return []; }
+  }
+
+  function isTriage(item) { return item.workflow === "triage"; }
+  function isShared(item) { return !isTriage(item); }
+  function loadHistory() {
+    var shared = readHistory(UC_HIST_KEY);
+    if (!externalTriage) return shared;
+    return shared.filter(isShared).concat(readHistory(triageKey).filter(isTriage))
+      .sort(function(a,b){ return Date.parse(b.at) - Date.parse(a.at); });
+  }
   var META_KEY = "slop_workspace_run_meta";
   var BG_KEY = "slop_workspace_bg";
   var DIM_KEY = "slop_workspace_dim";
@@ -84,12 +102,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     checkSetIds: [],
     catalog: [],
     runs: [],
-    ucHistory: (function () {
-      try {
-        var arr = JSON.parse(localStorage.getItem(UC_HIST_KEY) || "[]");
-        return Array.isArray(arr) ? arr : [];
-      } catch (_) { return []; }
-    })(),
+    ucHistory: loadHistory(),
     activeId: null,
     activeUcHistId: null,
     selectedUcHistory: null,
@@ -304,8 +317,18 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     renderAll();
   }
 
-  function saveUcHistory() {
-    try { localStorage.setItem(UC_HIST_KEY, JSON.stringify(state.ucHistory.slice(0, 20), function(key,value){ return key === "preview" ? undefined : value; })); } catch (_) {}
+  function saveUcHistory(workflow) {
+    try {
+      var items = state.ucHistory;
+      var key = UC_HIST_KEY;
+      if (externalTriage && workflow === "triage") {
+        key = triageKey;
+        items = items.filter(isTriage);
+      } else if (externalTriage) {
+        items = items.filter(isShared).concat(readHistory(key).filter(isTriage));
+      }
+      localStorage.setItem(key, JSON.stringify(items, function(k,v){ return k === "preview" && this.repository ? undefined : v; }));
+    } catch (_) {}
   }
 
   function recordUcHistory(workflow, title, data) {
@@ -319,18 +342,20 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
       data: data
     };
     state.ucHistory.unshift(item);
-    state.ucHistory = state.ucHistory.slice(0, 20);
+    var same = state.ucHistory.filter(function(h){return !externalTriage || isTriage(h) === isTriage(item);});
+    if (same.length > 20) state.ucHistory.splice(state.ucHistory.indexOf(same[20]),1);
     state.activeUcHistId = item.id;
-    saveUcHistory();
+    saveUcHistory(workflow);
   }
 
   function deleteUcHistory(id) {
+    var removed = state.ucHistory.find(function(h){return h.id === id;});
     state.ucHistory = state.ucHistory.filter(function (h) { return h.id !== id; });
     if (state.activeUcHistId === id) {
       state.activeUcHistId = null;
       state.selectedUcHistory = null;
     }
-    saveUcHistory();
+    if(removed) saveUcHistory(removed.workflow);
     renderAll();
   }
 

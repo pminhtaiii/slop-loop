@@ -22,7 +22,7 @@ export function resolveTriageTarget(harness: string, store: string, input?: stri
     if (!statSync(root).isDirectory()) throw new Error('not a directory');
     opendirSync(root).closeSync();
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
     throw new Error('Invalid --repo-root: ' + (code === 'ENOENT' ? 'directory does not exist' : code ? 'directory inaccessible' : 'not a directory'));
   }
   if (root === host) return { root, id: 'workspace', name: basename(host) };
