@@ -3,14 +3,18 @@ import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 type WorkspaceDestination =
   | { readonly kind: 'page' | 'local' }
+  | { readonly kind: 'conversation'; readonly workflow: 'questions' | 'repair' }
   | { readonly kind: 'proxy'; readonly path?: string; readonly operatorToken: boolean }
   | { readonly kind: 'error'; readonly status: number; readonly code: string; readonly message: string };
 
 export function selectWorkspaceDestination(method: string, path: string, hasTarget: boolean): WorkspaceDestination {
   if ((method === 'GET' || method === 'HEAD') && (path === '/' || path === '/index.html')) return { kind: 'page' };
+  if ((method === 'GET' || method === 'HEAD') && (path === '/conversation' || path === '/conversation/questions' || path === '/conversation/repair')) {
+    return { kind: 'conversation', workflow: path === '/conversation/repair' ? 'repair' : 'questions' };
+  }
   const route = matchWorkspaceRoute(method, path);
   if (route?.name === 'review' && hasTarget) return { kind: 'proxy', operatorToken: true };
-  if (path.startsWith('/api/uc06/') || path.startsWith('/api/uc04/')) return { kind: 'local' };
+  if (path.startsWith('/api/uc06/') || path.startsWith('/api/uc04/') || path.startsWith('/api/activity/') || path.startsWith('/api/conversations/')) return { kind: 'local' };
   if (path === '/classic') {
     if (method !== 'GET' && method !== 'HEAD') return { kind: 'error', status: 405, code: 'METHOD_NOT_ALLOWED', message: 'Classic document navigation accepts GET or HEAD.' };
     if (!hasTarget) return { kind: 'error', status: 404, code: 'CLASSIC_UNAVAILABLE', message: 'Classic console requires --target or --host.' };

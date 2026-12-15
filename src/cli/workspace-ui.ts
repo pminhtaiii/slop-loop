@@ -6,11 +6,12 @@
 
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
+import { createWorkspaceActivityRegistry, type WorkspaceActivityRegistry } from '../runtime/workspace-ui-activity.ts';
+import { renderConversationUiHtml, type InitialConversationWorkflow } from '../runtime/workspace-ui-conversation-html.ts';
 import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
 import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
@@ -19,6 +20,9 @@ import { createLiveUc02Upstream, type LiveUc02ArtifactOverrides } from '../runti
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
+import { proxyRequest, requireProxyTimeout, sendQuestionError, sendWorkspaceJsonError, tryDispatchConversationApi } from '../runtime/workspace-ui-proxy.ts';
+
+export { proxyRequest };
 
 export interface WorkspaceUiCliArgs {
   readonly targetUrl?: string | undefined;
@@ -32,6 +36,8 @@ export interface WorkspaceUiCliArgs {
   readonly port: number;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
+  readonly uc02TargetUrl?: string | undefined;
+  readonly activityRegistry?: WorkspaceActivityRegistry | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
@@ -41,6 +47,7 @@ export interface WorkspaceUiServer {
   readonly port: number;
   readonly url: string;
   readonly targetUrl: string;
+  readonly activityRegistry: WorkspaceActivityRegistry;
   readonly operatorTokenHint?: string | undefined;
   readonly geminiConfigured?: boolean | undefined;
   readonly uc02RetrievalMode?: 'host-onnx' | 'fallback-lexical' | undefined;
@@ -139,106 +146,9 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   };
 }
 
-function sendJsonError(res: ServerResponse, status: number, code: string, message: string): void {
-  if (res.headersSent) return;
-  const body = JSON.stringify({ ok: false, error: { code, message } });
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  });
-  res.end(body);
-}
+// Helpers extracted to workspace-ui-proxy.ts to keep CLI entry concise.
 
-function sendUc02Error(res: ServerResponse, status: number, code: string): void {
-  if (res.headersSent) return;
-  const body = JSON.stringify({ ok: false, error: code });
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  });
-  res.end(body);
-}
-
-const PROXY_UPSTREAM_TIMEOUT_MS = 960_000;
-function requireProxyTimeout(value: number = PROXY_UPSTREAM_TIMEOUT_MS): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) throw new Error('INVALID_PROXY_TIMEOUT');
-  return value;
-}
-
-export function proxyRequest(
-  targetOrigin: string,
-  req: IncomingMessage,
-  res: ServerResponse,
-  overridePath?: string,
-  proxyToken?: string,
-  uc02Errors = false,
-  timeoutMs = PROXY_UPSTREAM_TIMEOUT_MS,
-  preserveOrigin = false,
-): void {
-  const configuredTimeout = requireProxyTimeout(timeoutMs);
-  const target = new URL(targetOrigin);
-  const incomingPath = overridePath ?? req.url ?? '/';
-  const requester = target.protocol === 'https:' ? httpsRequest : httpRequest;
-
-  const headers: Record<string, string | string[] | undefined> = { ...req.headers };
-  delete headers['host'];
-  headers['host'] = target.host;
-  if (!preserveOrigin && headers['origin'] !== undefined) {
-    headers['origin'] = target.origin;
-  }
-  if (proxyToken) {
-    headers['x-operator-token'] = proxyToken;
-  } else {
-    delete headers['x-operator-token'];
-  }
-
-  const fail = (): void => {
-    if (res.destroyed || res.writableEnded) return;
-    if (res.headersSent) res.destroy();
-    else if (uc02Errors) sendUc02Error(res, 502, 'UPSTREAM_UNREACHABLE');
-    else sendJsonError(res, 502, 'UPSTREAM_UNREACHABLE', 'The configured console could not complete the request.');
-  };
-  const upstream = requester(
-    {
-      protocol: target.protocol,
-      hostname: target.hostname,
-      port: target.port || (target.protocol === 'https:' ? 443 : 80),
-      method: req.method ?? 'GET',
-      path: incomingPath,
-      headers,
-    },
-    upstreamRes => {
-      upstreamRes.on('error', fail);
-      upstreamRes.on('aborted', fail);
-      upstreamRes.on('close', () => {
-        if (!upstreamRes.complete) fail();
-      });
-      if (res.destroyed) {
-        upstreamRes.destroy();
-        return;
-      }
-      const outHeaders: Record<string, string | string[] | undefined> = { ...upstreamRes.headers };
-      delete outHeaders['transfer-encoding'];
-      res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
-      upstreamRes.pipe(res);
-    },
-  );
-
-  upstream.setTimeout(configuredTimeout, () => upstream.destroy(new Error('UPSTREAM_TIMEOUT')));
-  upstream.on('error', fail);
-  req.on('aborted', () => upstream.destroy());
-  res.on('close', () => {
-    if (!res.writableFinished) upstream.destroy();
-  });
-
-  req.pipe(upstream);
-}
-
-function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
-  const html = renderWorkspaceUiHtml();
+function sendHtmlPage(req: IncomingMessage, res: ServerResponse, html: string): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': WORKSPACE_UI_CSP,
@@ -251,6 +161,10 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
     return;
   }
   res.end(html);
+}
+
+function sendConversationPage(req: IncomingMessage, res: ServerResponse, workflow: InitialConversationWorkflow): void {
+  sendHtmlPage(req, res, renderConversationUiHtml(workflow));
 }
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
@@ -268,8 +182,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
 
   let targetUrl = options.targetUrl;
   let liveTargetUrl: string | undefined;
-  let uc02TargetUrl: string | undefined;
+  let uc02TargetUrl: string | undefined = options.uc02TargetUrl;
   let closeEmbedded: (() => Promise<void>) | undefined;
+  const activityRegistry = options.activityRegistry ?? createWorkspaceActivityRegistry();
   let generatedToken = false;
   const rawToken = options.token ?? liveEnv['UC03_CONSOLE_OPERATOR_TOKEN'];
   const proxyToken = options.live && !rawToken ? ((generatedToken = true), randomBytes(16).toString('hex')) : requireWorkspaceOperatorToken(rawToken);
@@ -336,45 +251,64 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     const isUc02 = urlPath === '/api/uc02' || urlPath.startsWith('/api/uc02/');
     const headerRefusal = questionHeaderRefusal(req, port);
     if (headerRefusal) {
-      if (isUc02) sendUc02Error(res, headerRefusal.status, headerRefusal.code);
-      else sendJsonError(res, headerRefusal.status, headerRefusal.code, 'Request headers do not match the bound workspace server.');
+      if (isUc02) sendQuestionError(res, headerRefusal.status, headerRefusal.code);
+      else sendWorkspaceJsonError(res, headerRefusal.status, headerRefusal.code, 'Request headers do not match the bound workspace server.');
       return;
     }
     if (isUc02) {
       const refusal = questionProxyRefusal(req, port);
       if (refusal) {
-        sendUc02Error(res, refusal.status, refusal.code);
+        sendQuestionError(res, refusal.status, refusal.code);
         return;
       }
     }
     if (urlPath.startsWith('/api/') || urlPath === '/classic') {
       const refusal = urlPath === '/classic' ? workspaceOriginRefusal(req) : workspaceApiRefusal(req, proxyToken);
       if (refusal) {
-        if (isUc02) sendUc02Error(res, refusal.status, refusal.code);
-        else sendJsonError(res, refusal.status, refusal.code, 'Workspace request admission refused.');
+        if (isUc02) sendQuestionError(res, refusal.status, refusal.code);
+        else sendWorkspaceJsonError(res, refusal.status, refusal.code, 'Workspace request admission refused.');
         return;
       }
     }
 
     if (options.live && !options.hostPath && !options.targetUrl && (urlPath === '/api/experiments' || urlPath.startsWith('/api/experiments/'))) {
-      sendJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
+      sendWorkspaceJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
       return;
     }
 
     const destination = selectWorkspaceDestination(method, urlPath, resolvedTarget !== 'standalone');
     switch (destination.kind) {
       case 'page':
-        sendWorkspacePage(req, res);
+        sendHtmlPage(req, res, renderWorkspaceUiHtml());
         return;
-      case 'local':
+      case 'conversation':
+        sendConversationPage(req, res, destination.workflow);
+        return;
+      case 'local': {
+        if (
+          tryDispatchConversationApi({
+            req,
+            res,
+            urlPath,
+            proxyToken,
+            activityRegistry,
+            getUc02TargetUrl: () => uc02TargetUrl,
+            getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
+            isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),
+            fetch: options.fetch,
+          })
+        ) {
+          return;
+        }
         void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
           .then(handled => {
-            if (!handled) sendJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
+            if (!handled) sendWorkspaceJsonError(res, 404, 'NOT_FOUND', `Route not found: ${urlPath}`);
           })
           .catch(() => {
-            sendJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
+            sendWorkspaceJsonError(res, 500, 'INTERNAL_ERROR', 'The workspace operation could not be completed.');
           });
         return;
+      }
       case 'proxy': {
         const auxiliary = liveTargetUrl && (urlPath === '/api/uc01' || urlPath.startsWith('/api/uc01/') || urlPath === '/api/uc06/review') ? liveTargetUrl : undefined;
         const internalTarget = isUc02 ? uc02TargetUrl : auxiliary;
@@ -384,8 +318,8 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         return;
       }
       case 'error':
-        if (isUc02) sendUc02Error(res, destination.status, destination.code);
-        else sendJsonError(res, destination.status, destination.code, destination.message);
+        if (isUc02) sendQuestionError(res, destination.status, destination.code);
+        else sendWorkspaceJsonError(res, destination.status, destination.code, destination.message);
         return;
     }
   });
@@ -432,6 +366,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       port: addr.port,
       url,
       targetUrl: resolvedTarget,
+      activityRegistry,
       ...(options.live
         ? {
             operatorTokenHint: generatedToken ? proxyToken : 'from UC03_CONSOLE_OPERATOR_TOKEN/--token',
@@ -440,6 +375,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
           }
         : {}),
       close: async () => {
+        activityRegistry.closeAll();
         await new Promise<void>(resolveClose => server.close(() => resolveClose()));
         if (closeEmbedded) await closeEmbedded();
       },
