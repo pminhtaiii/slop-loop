@@ -231,6 +231,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
                 },
               );
 
+          if(ctx.state.workflow!=="questions")return;
           var activityId = startRes && startRes.activityId;
           if (!activityId) throw new Error("Missing activityId from server.");
           if (startRes.sessionId) q.sessionId = startRes.sessionId;

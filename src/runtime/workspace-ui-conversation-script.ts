@@ -132,8 +132,8 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return null;
     if (rawObj.activityId !== expectedActivityId) return null;
     if (typeof rawObj.sequence !== "number" || !Number.isInteger(rawObj.sequence) || rawObj.sequence < 1) return null;
-    if (typeof rawObj.workflow !== "string" || typeof rawObj.stage !== "string" || typeof rawObj.summary !== "string") return null;
-    if (!VALID_KINDS[rawObj.kind]) return null;
+    if (rawObj.workflow !== state.workflow || typeof rawObj.stage !== "string" || typeof rawObj.summary !== "string") return null;
+    if (!Object.hasOwn(VALID_KINDS, rawObj.kind)) return null;
     return rawObj;
   }
 
@@ -179,8 +179,8 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     }
 
     function failStream(msg, unavailable) {
-      clearSilence();
       if (myGen !== streamGeneration) return;
+      clearSilence();
       state.streamBroken = true;
       state.pendingSubmit = false;
       state.error = msg;
@@ -191,7 +191,8 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     }
 
     function scheduleReconnect() {
-      if (myGen !== streamGeneration) return;
+      if (myGen !== streamGeneration || retryTimer) return;
+      clearSilence();
       var rec = state.activities[activityId];
       if (rec && rec.terminal) return;
       if (retries >= RETRY_DELAYS_MS.length) {
@@ -202,6 +203,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
       setStatus("Reconnecting...");
       renderAll();
       retryTimer = setTimeout(function () {
+        retryTimer = null;
         if (myGen === streamGeneration) void runAttempt();
       }, delay);
     }
@@ -218,7 +220,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
         var streamRoute = routeUrl("activityStream", { id: activityId });
         armSilence(ctrl);
         var res = await fetch(streamRoute.path, { method: "GET", headers: hdrs, signal: ctrl.signal });
-        if (myGen !== streamGeneration) { clearSilence(); return; }
+        if (myGen !== streamGeneration) { return; }
         if (!res.ok) {
           clearSilence();
           if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410 || res.status === 400) {
@@ -241,16 +243,16 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
         function flushBlock() {
           if (!curData.length) { curId = null; return "ok"; }
           var rawText = curData.join("\n");
+          var frameId = curId;
           curId = null;
           curData = [];
           var obj = null;
           try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
           var valid = validateEventPayload(obj, activityId);
-          if (!valid) return "malformed";
+          if (!valid || String(valid.sequence) !== frameId) return "malformed";
           var status = appendActivityEvent(activityId, valid);
           if (status === "gap") return "gap";
           if (status === "ok") {
-            retries = 0;
             if (handlers && handlers.onEvent) handlers.onEvent(valid);
             renderAll();
           }
@@ -259,7 +261,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
 
         for (;;) {
           var next = await reader.read();
-          if (myGen !== streamGeneration) { clearSilence(); try { await reader.cancel(); } catch (_) {} return; }
+          if (myGen !== streamGeneration) { try { await reader.cancel(); } catch (_) {} return; }
           if (next.done) {
             buffer += decoder.decode();
             break;
@@ -275,6 +277,13 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
               if (outcome === "malformed") {
                 try { await reader.cancel(); } catch (_) {}
                 failStream("Malformed activity event received; pending actions disabled.", false);
+                return;
+              }
+              if (state.activities[activityId].terminal) {
+                clearSilence();
+                void reader.cancel().catch(function(){});
+                if (handlers && handlers.onTerminal) handlers.onTerminal(state.activities[activityId]);
+                renderAll();
                 return;
               }
               if (outcome === "gap") {
@@ -300,17 +309,11 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
           failStream("Truncated SSE frame received; pending actions disabled.", false);
           return;
         }
-        var currentRec = state.activities[activityId];
-        if (currentRec && currentRec.terminal) {
-          if (handlers && handlers.onTerminal) handlers.onTerminal(currentRec);
-          renderAll();
-          return;
-        }
         // EOF without terminal frame is an interruption, never inferred success.
         scheduleReconnect();
       } catch (err) {
-        clearSilence();
         if (myGen !== streamGeneration) return;
+        clearSilence();
         scheduleReconnect();
       }
     }
@@ -340,6 +343,10 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     if (wf === state.workflow) return;
     detachStream();
     state.workflow = wf;
+    state.repair.approval = null;
+    state.questions.pendingActivityId = null;
+    state.repair.decisionSubmitting = false;
+    state.repair.answerSubmitting = false;
     state.error = null;
     state.streamBroken = false;
     state.pendingSubmit = false;
@@ -385,6 +392,32 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   }
 
 ${CONVERSATION_QUESTIONS_SCRIPT}
+  async function confirmPresentation(ctx, id, displayed) {
+    var current = await ctx.apiCall("repairApprovalRead", {id:id});
+    if (ctx.state.workflow !== "repair" || ctx.state.repair.experimentId !== id ||
+        ctx.state.repair.approval !== displayed || ctx.state.streamBroken ||
+        current.control.version !== displayed.control.version || current.control.mode !== "waiting" ||
+        JSON.stringify(current.presentation) !== JSON.stringify(displayed.presentation) ||
+        JSON.stringify(current.inspection) !== JSON.stringify(displayed.inspection)) {
+      throw new Error("Approval changed. Reload and inspect the current action.");
+    }
+  }
+  function consentErr(st,app,exp){
+    var DIG_RE=/^sha256:[a-f0-9]{64}$/,hasT=function(v){return typeof v==="string"&&v.trim().length>0;};
+    if(st.streamBroken||st.repair.decisionSubmitting)return"Stream broken or pending";
+    if(exp&&exp.status!=="waiting-approval")return"No pending approval";
+    if(!app||typeof app!=="object")return"No approval loaded";
+    var c=app.control,p=app.presentation,ins=app.inspection;
+    if(!c||c.mode!=="waiting"||!Number.isSafeInteger(c.version)||c.version<0)return"Control not waiting";
+    if(!p||typeof p.presentationDigest!=="string"||!DIG_RE.test(p.presentationDigest))return"Invalid digest";
+    if(!Number.isSafeInteger(p.requestVersion)||p.requestVersion<1)return"Invalid request version";
+    var cnt=p.page&&p.page.pageCount,el=p.elements;
+    if(!Number.isSafeInteger(cnt)||cnt<1||(p.page&&p.page.truncated))return"Invalid page count";
+    var tOk=el&&((Array.isArray(el.targets)&&el.targets.length&&el.targets.every(hasT))||hasT(el.targets));
+    if(!el||!hasT(el.action)||!hasT(el.necessity)||!tOk||!hasT(el.consequences)||!hasT(el.verificationStatus))return"Missing summary elements";
+    if(!ins||ins.presentationDigest!==p.presentationDigest||!Array.isArray(ins.pages)||ins.pages.length!==cnt||!ins.pages.every(hasT))return"Inspection missing or mismatched";
+    return"";
+  }
 ${CONVERSATION_REPAIR_SCRIPT}
 
   function bindUi() {
@@ -403,6 +436,9 @@ ${CONVERSATION_REPAIR_SCRIPT}
       tokenBtn.addEventListener("click", function () {
         memToken = (tokenInput.value || "").trim();
         tokenInput.value = "";
+        state.error = null;
+        state.repair.catalogLoaded = false;
+        if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctxInit);
         setStatus(memToken ? "Token Set" : "No Token");
         renderAll();
       });
@@ -416,8 +452,8 @@ ${CONVERSATION_REPAIR_SCRIPT}
         if (handler && handler.submit) void handler.submit(ctx);
       });
     }
-    if (state.workflow === "repair" && sliceHandlers.repair && sliceHandlers.repair.initFromQuery) {
-      var ctxInit = { state: state, h: h, clearEl: clearEl, apiCall: apiCall, connectActivityStream: connectActivityStream, renderActivityDetails: renderActivityDetails, renderAll: renderAll, setStatus: setStatus, byId: byId };
+    var ctxInit = { state: state, h: h, clearEl: clearEl, apiCall: apiCall, connectActivityStream: connectActivityStream, renderActivityDetails: renderActivityDetails, renderAll: renderAll, setStatus: setStatus, byId: byId };
+    if (memToken && state.workflow === "repair") {
       sliceHandlers.repair.initFromQuery(ctxInit);
     }
     renderAll();

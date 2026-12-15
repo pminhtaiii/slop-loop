@@ -33,7 +33,7 @@ export interface QuestionService {
   listSessions(input: { readonly cursor?: string; readonly limit: number }): Promise<QuestionServiceResult>;
   session(sessionId: string): Promise<QuestionServiceResult>;
   task(sessionId: string, taskId: string, input: { readonly cursor?: string; readonly limit: number }): Promise<QuestionServiceResult>;
-  operation(operationId: string): Promise<QuestionServiceResult>;
+  operation(operationId: string, wait?: boolean): Promise<QuestionServiceResult>;
   /** Host supervision waits for accepted in-process work. This never resumes restored interrupted operations. */
   drain(): Promise<void>;
   close(): Promise<void>;

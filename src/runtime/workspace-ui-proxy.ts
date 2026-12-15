@@ -133,7 +133,7 @@ export function tryDispatchConversationApi(opts: ConversationDispatchOptions): b
       sendWorkspaceJsonError(res, 400, 'INVALID_ACTIVITY_ID', 'Invalid activity ID.');
       return true;
     }
-    activityRegistry.stream(req, res, decodeURIComponent(activityId), callerScope);
+    activityRegistry.stream(req, res, activityId, callerScope);
     return true;
   }
   if (urlPath === '/api/conversations/questions' || urlPath.startsWith('/api/conversations/questions/')) {

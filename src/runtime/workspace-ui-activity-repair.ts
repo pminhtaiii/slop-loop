@@ -6,8 +6,6 @@ import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const MAX_BODY = 64 * 1024;
 const TIMEOUT_MS = 120_000;
-const POLL_MS = 50;
-const MAX_POLLS = 1200;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 const SHA_RE = /^sha256:[a-f0-9]{64}$/u;
@@ -164,6 +162,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     try {
       const r = await (ctx.fetch ?? globalThis.fetch)(`${o}${p}`, {
         method: m,
+        redirect: 'error',
         headers: { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) },
         signal: AbortSignal.timeout(ctx.timeoutMs ?? TIMEOUT_MS),
         ...(m === 'POST' ? { body: JSON.stringify(b ?? {}) } : {}),
@@ -214,12 +213,11 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     }
   }
 
-  async function pollSettled(aid: string, init: Obj, fcInit = false) {
+  async function projectResult(aid: string, init: Obj, fcInit = false) {
     const tr = { idx: 0, fc: fcInit, diff: false };
     let cur = init;
     project(aid, cur, tr);
-    for (let i = 0; cur['status'] === 'running' && i < MAX_POLLS; i += 1) {
-      await new Promise<void>(r => setTimeout(r, POLL_MS));
+    if (cur['status'] === 'running') {
       const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
       if (b === undefined) return;
       const next = expOf(b);
@@ -227,7 +225,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       cur = next;
       project(aid, cur, tr);
     }
-    if (cur['status'] === 'running') return void fail(aid, 'POLL_TIMEOUT', 'Poll timeout.');
+    if (cur['status'] === 'running') return void emit(aid, 'waiting', 'running', 'Still running. Reload owner state.', String(cur['id']));
     const eid = String(cur['id']),
       st = typeof cur['status'] === 'string' ? cur['status'] : 'incomplete',
       ver = intOf(cur['version'], 0),
@@ -247,30 +245,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
     const exp = b === undefined ? undefined : expOf(b);
     if (b !== undefined && !exp) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
-    if (exp) await pollSettled(aid, exp, true);
-  }
-
-  async function resumeApp(aid: string, eid: string, decRef: string, pfx: string) {
-    const f = await callUp('GET', `/api/experiments/${encodeURIComponent(eid)}`);
-    if (!f.ok || f.status >= 400) {
-      if (f.ok && f.status === 404) return void emit(aid, 'completed', 'approval_recorded', 'Approved.', eid, 'APPROVED');
-      const e = upErr(f);
-      return void fail(aid, e.c, e.m, eid);
-    }
-    const ctrl = expOf(f.body)?.['control'],
-      tv = isObj(ctrl) ? intOf(ctrl['taskVersion'], 1) : undefined,
-      cv = isObj(ctrl) ? intOf(ctrl['controlVersion'], 0) : undefined;
-    if (tv === undefined || cv === undefined) return void emit(aid, 'completed', 'approval_recorded', 'Approved.', eid, 'APPROVED');
-    const db = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/directions`, {
-      idempotencyKey: `${pfx}-dir`,
-      kind: 'resume',
-      expectedTaskVersion: tv,
-      expectedControlVersion: cv,
-      decisionRef: decRef,
-    });
-    const dr = db === undefined ? undefined : unwrap(db);
-    if (db !== undefined && !dr) return void fail(aid, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.', eid);
-    if (dr) await contDir(aid, eid, dr, pfx);
+    if (exp) await projectResult(aid, exp, true);
   }
 
   async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined, eid?: string) {
@@ -284,7 +259,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return { v, id: slot.activityId };
   }
 
-  return { emit, fail, callUp, callOk, pollSettled, contDir, resumeApp, admit };
+  return { emit, fail, callUp, callOk, projectResult, contDir, admit };
 }
 
 export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {
@@ -303,7 +278,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       const b = await ops.callOk(a.id, 'POST', '/api/experiments', { ...(a.v.profileId ? { profileId: a.v.profileId } : {}), idempotencyKey: a.v.idempotencyKey, source: a.v.source });
       const exp = b === undefined ? undefined : expOf(b);
       if (b !== undefined && !exp) return void ops.fail(a.id, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid response.');
-      if (exp) await ops.pollSettled(a.id, exp);
+      if (exp) await ops.projectResult(a.id, exp);
     })();
     return true;
   }
@@ -344,9 +319,8 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       const s = out === 'stale' || out === 'conflict' || out === 'paused' ? 409 : 503;
       return rej(op.id, s, codeOf(r?.['safeReasonCode'], out === 'uncertain' ? 'DECISION_UNCERTAIN' : 'DECISION_NOT_CONFIRMED'), 'Not confirmed.');
     }
-    ops.emit(op.id, 'progress', 'approval_recorded', 'Approved.', rawId);
+    ops.emit(op.id, 'waiting', 'approval_recorded', 'Approved. Choose whether to continue.', rawId, 'APPROVED');
     okRes(res, { activityId: op.id, decision: r });
-    void ops.resumeApp(op.id, rawId, ref, op.v.idempotencyKey);
     return true;
   }
 
@@ -371,7 +345,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     if (!exp) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
     okRes(res, { activityId: op.id, experiment: exp });
     ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
-    await ops.pollSettled(op.id, exp);
+    await ops.projectResult(op.id, exp);
     return true;
   }
   return false;

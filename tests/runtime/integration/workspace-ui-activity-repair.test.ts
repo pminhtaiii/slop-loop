@@ -134,7 +134,7 @@ test('POST /api/conversations/repairs validates input and checks capacity before
   assert.equal(upstreamCalls.length, 0);
 });
 
-test('POST /api/conversations/repairs streams incremental SSE before held upstream, polls server-side, scrubs secrets, and enforces caller isolation', async t => {
+test('POST /api/conversations/repairs streams incremental SSE before held upstream, reads owner once, scrubs secrets, and enforces caller isolation', async t => {
   const upstreamCalls: UpstreamCall[] = [];
   let releasePost!: () => void;
   const postHeld = new Promise<void>(resolve => {
@@ -260,7 +260,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
   assert.equal(appRes.status, 200);
 });
 
-test('decision validates consent, forwards approve -> directions -> continue with distinct activityId, and never repeats stale/uncertain/disconnected effects', async t => {
+test('decision validates consent, requires explicit continuation after approval with distinct activityId, and never repeats stale/uncertain/disconnected effects', async t => {
   const upstreamCalls: UpstreamCall[] = [];
   let mode: 'ok' | 'stale' | 'uncertain' | 'disconnect' = 'ok';
   let continuePoll = 0;
@@ -376,7 +376,7 @@ test('decision validates consent, forwards approve -> directions -> continue wit
   assert.equal(discRes.status, 502);
   assert.equal(upstreamCalls.length - callsBeforeDisconnect, 1);
 
-  // Approved decision proceeds through directions -> continue -> Patch -> Verify -> Review -> Deliver.
+  // Approval alone must leave the experiment stopped.
   mode = 'ok';
   const okRes = await fetch(ui.url + '/api/conversations/repairs/exp-1/decision', {
     method: 'POST',
@@ -388,9 +388,24 @@ test('decision validates consent, forwards approve -> directions -> continue wit
   const okEvents = await readSseEvents(`${ui.url}/api/activity/${okJson.result.activityId}`, { 'x-operator-token': TOKEN, origin: ui.url });
   assert.deepEqual(
     okEvents.map(e => e.stage),
-    ['admitted', 'approval_recorded', 'patch_applied', 'verify', 'review', 'deliver', 'deliver'],
+    ['admitted', 'approval_recorded'],
   );
-  assert.equal(okEvents.at(-1)?.kind, 'completed');
+  assert.equal(okEvents.at(-1)?.kind, 'waiting');
+  assert.equal(upstreamCalls.filter(c => c.path.endsWith('/directions') || c.path.endsWith('/continue')).length, 0);
+  await fetch(ui.url + '/api/conversations/repairs/exp-1', { headers: hdrs });
+  const next = await fetch(ui.url + '/api/conversations/repairs/exp-1/continue', {
+    method: 'POST',
+    headers: hdrs,
+    body: JSON.stringify({ kind: 'resume', expectedTaskVersion: 2, expectedControlVersion: 4, decisionRef: 'evt-approve-1', idempotencyKey: 'next' }),
+  });
+  const body = (await next.json()) as { result: { activityId: string } };
+  assert.notEqual(body.result.activityId, okJson.result.activityId);
+  const events = await readSseEvents(ui.url + '/api/activity/' + body.result.activityId, hdrs);
+  assert.deepEqual(
+    events.map(e => e.stage),
+    ['admitted', 'direction_recorded', 'patch_applied', 'verify', 'review', 'deliver', 'deliver'],
+  );
+  assert.equal(events.at(-1)?.kind, 'completed');
   assert.equal(upstreamCalls.filter(c => c.path.endsWith('/directions')).length, 1);
   assert.equal(upstreamCalls.filter(c => c.path.endsWith('/continue')).length, 1);
 });

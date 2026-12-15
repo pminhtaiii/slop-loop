@@ -1,4 +1,4 @@
-/** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, server polling, and sanitization. */
+/** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -123,9 +123,12 @@ async function uc02(r: Runner, path: string, method: 'GET' | 'POST' = 'GET', bod
   const headers: Record<string, string> = {
     'x-operator-token': r.ctx.operatorToken,
     origin,
+    ...(path.startsWith('/api/uc02/operations/') ? { 'x-studio-wait': 'completion' } : {}),
     ...(method === 'POST' ? { 'content-type': 'application/json', 'idempotency-key': idem ?? `ui-q-${randomUUID()}` } : {}),
   };
-  const res = await r.fetchFn(`${origin}${path}`, { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}) }).catch(() => null);
+  const res = await r
+    .fetchFn(`${origin}${path}`, { method, headers, redirect: 'error', signal: AbortSignal.timeout(120_000), ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}) })
+    .catch(() => null);
   if (!res) return { ok: false, status: 502, code: 'UPSTREAM_UNREACHABLE' };
   const parsed: unknown = await res.json().catch(() => null);
   if (!res.ok) {
@@ -184,26 +187,15 @@ function failOp(r: Runner, actId: string, t: Tracked, st: number, code: string, 
   });
 }
 
-async function pollAndFinish(r: Runner, actId: string, t: Tracked, sid: string, taskId: string, opRes: Record<string, unknown>): Promise<void> {
+async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string, taskId: string, opRes: Record<string, unknown>): Promise<void> {
   let op = opRes;
   const opId = str(op['operationId']);
   if (opId) {
     t.opId = opId;
-    const deadline = Date.now() + 120_000;
-    let lastStage = '';
-    for (let n = 1; Date.now() < deadline; n++) {
-      const p = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
-      if (!p.ok || !rec(p.result)) return failOp(r, actId, t, p.status, p.code ?? 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
-      op = p.result;
-      const st = str(op['status']) ?? '';
-      if (!IN_FLIGHT.has(st)) break;
-      const stage = st === 'running' ? 'searching-repository' : 'operation-queued';
-      if (stage !== lastStage || n % 20 === 0) {
-        lastStage = stage;
-        emit(r, actId, 'progress', stage, st === 'running' ? 'Searching spans.' : 'Queued.', { counts: { pollCount: n }, optionalFields: { sessionId: sid, taskId } });
-      }
-      await new Promise(resolve => setTimeout(resolve, n < 15 ? 30 : 150));
-    }
+    emit(r, actId, 'progress', 'retrieval-started', 'Question accepted. Waiting for retrieval.', { optionalFields: { sessionId: sid, taskId } });
+    const p = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
+    if (!p.ok || !rec(p.result)) return failOp(r, actId, t, p.status, p.code ?? 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
+    op = p.result;
     if (IN_FLIGHT.has(str(op['status']) ?? '')) return failOp(r, actId, t, 504, 'OPERATION_TIMEOUT', sid, taskId);
   }
   const st = str(op['status']) ?? 'failed';
@@ -235,7 +227,7 @@ async function runWork(
   expTurn?: string | null,
   clar?: string,
 ): Promise<void> {
-  emit(r, actId, 'progress', 'retrieval-started', 'Starting retrieval.');
+  emit(r, actId, 'progress', 'submitting', 'Submitting question.');
   const call = async (path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, key?: string, tid: string | null = null) => {
     const res = await uc02(r, path, method, body, key);
     if (res.ok && rec(res.result)) return res.result;
@@ -274,7 +266,7 @@ async function runWork(
     if (!st) return;
     t.taskId = str(st['taskId']) ?? 't-1';
     t.ver = posInt(st['sessionVersion'], t.ver);
-    return pollAndFinish(r, actId, t, activeSid, t.taskId, st);
+    return finishQuestion(r, actId, t, activeSid, t.taskId, st);
   }
   const clarId = clar ?? t.clarId ?? undefined;
   const posted = await call(
@@ -286,7 +278,7 @@ async function runWork(
   );
   if (!posted) return;
   t.ver = posInt(posted['sessionVersion'], t.ver);
-  await pollAndFinish(r, actId, t, activeSid, taskId, posted);
+  await finishQuestion(r, actId, t, activeSid, taskId, posted);
 }
 
 async function handleGetSession(req: IncomingMessage, res: ServerResponse, rawId: string, scope: string, r: Runner): Promise<boolean> {

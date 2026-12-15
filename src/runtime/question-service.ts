@@ -70,7 +70,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
   validateQuestionServiceOptions(options, profiles);
   const ownerId = randomUUID(),
     live = new Map<string, LiveSession>(),
-    pending = new Set<Promise<void>>(),
+    pending = new Map<string, Promise<void>>(),
     admissions = new Set<Promise<unknown>>(),
     controllers = new Map<string, { readonly controller: AbortController; readonly sessionId: string; readonly taskId: string | null }>(),
     admitting = new Set<string>();
@@ -246,8 +246,8 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         void run(entry, op.operationId, op.kind, admission, op.leaseExpiresAt).finally(resolve);
       });
     });
-    pending.add(job);
-    void job.finally(() => pending.delete(job));
+    pending.set(op.operationId, job);
+    void job.finally(() => pending.delete(op.operationId));
   }
   async function admitCommand(request: QuestionCommand): Promise<QuestionServiceResult> {
     if (closing) return failure('blocked', 'SERVICE_CLOSED');
@@ -355,15 +355,15 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         evidenceTier: host.tier === 'host' ? 'host-unverified' : 'controlled',
       }),
     command,
-    ...createQuestionServiceReads(store, host, observe),
+    ...createQuestionServiceReads(store, host, observe, pending),
     async drain() {
-      while (pending.size) await Promise.allSettled([...pending]);
+      while (pending.size) await Promise.allSettled([...pending.values()]);
     },
     async close() {
       closing = true;
       for (const { controller } of controllers.values()) controller.abort();
       while (admissions.size || pending.size) {
-        await Promise.allSettled([...admissions, ...pending]);
+        await Promise.allSettled([...admissions, ...pending.values()]);
         for (const { controller } of controllers.values()) controller.abort();
       }
       await host.close();

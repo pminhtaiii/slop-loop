@@ -290,7 +290,16 @@ test('workspace UI mounts /conversation without changing default /, enforces aut
     const convRes = await fetch(ui.url + '/conversation');
     assert.equal(convRes.status, 200);
     const convText = await convRes.text();
-    assert.match(convText, /slop-loop — Conversational Agent Studio/u);
+    assert.match(convText, /Verified review/u);
+    for (const workflow of ['questions', 'repair']) {
+      const path = '/conversation/' + workflow;
+      assert.ok(convText.includes(path));
+      const page = await fetch(ui.url + path);
+      assert.equal(page.status, 200);
+      const text = await page.text();
+      assert.ok(text.includes('data-initial-wf="' + workflow + '"'));
+      assert.ok(!text.includes(token));
+    }
     assert.equal(convText.includes(token), false);
 
     // Unauthenticated or wrong-origin activity reads fail before accessing history.

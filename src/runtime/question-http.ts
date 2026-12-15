@@ -178,7 +178,7 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
         return;
       }
       if (resource === 'operations' && parts.length === 2) {
-        serviceResult(res, await service.operation(part(1)));
+        serviceResult(res, await service.operation(part(1), req.headers['x-studio-wait'] === 'completion'));
         return;
       }
       if (resource === 'sessions' && parts.length === 2) {

@@ -7,6 +7,7 @@ export function createQuestionServiceReads(
   store: QuestionStore,
   host: QuestionRuntimeHost,
   observe: (id: string) => Promise<{ record: StoredQuestionSession; version: number } | null>,
+  pending?: ReadonlyMap<string, Promise<void>>,
 ): Pick<QuestionService, 'listSessions' | 'session' | 'task' | 'operation'> {
   const failure = (status: Extract<QuestionServiceResult, { ok: false }>['status'], reasonCode: string): QuestionServiceResult => ({ ok: false, status, reasonCode });
   const success = (value: unknown): QuestionServiceResult => ({ ok: true, value, httpStatus: 200 });
@@ -63,7 +64,8 @@ export function createQuestionServiceReads(
         return failure('blocked', 'STATE_UNAVAILABLE');
       }
     },
-    async operation(id) {
+    async operation(id, wait) {
+      if (wait) await pending?.get(id);
       try {
         const match = /^op_(s_[a-f0-9]{32})__[a-f0-9-]{36}$/u.exec(id);
         if (!match) return failure('not-found', 'OPERATION_NOT_FOUND');

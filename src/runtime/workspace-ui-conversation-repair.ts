@@ -4,7 +4,7 @@
  * and authoritative owner reads without polling or client-side authority synthesis.
  */
 export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
-  var ID_RE=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,DIG_RE=/^sha256:[a-f0-9]{64}$/,seq=0;
+  var ID_RE=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,seq=0;
   var ST=["Investigate","Plan","Approve","Patch","Verify","Review","Deliver"];
   var KN=["investigation_completed","plan_proposed","plan_approved","patch_applied","verification_completed","review_completed","task_completed"];
   var key=function(p){return p+"-"+Date.now()+"-"+(++seq);};
@@ -21,21 +21,6 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
     ms.forEach(function(m){if(!m||typeof m!=="object")return;var i=KN.indexOf(m.kind);if(i===-1)return;if(m.kind==="patch_applied"){if(d[4]||f[4])vc=true;if(d[5]||f[5])rc=true;}d[i]=m.outcome==="success"||(m.kind==="plan_proposed"&&m.outcome==="info");f[i]=m.outcome==="failure";if(m.kind==="verification_completed")vc=false;if(m.kind==="review_completed")rc=false;for(var n=i+1;n<d.length;n++){d[n]=false;f[n]=false;}});
     return{ms:ms,d:d,f:f,vc:vc,rc:rc};
   }
-  function consentErr(st,app,exp){
-    if(st.streamBroken||st.repair.decisionSubmitting)return"Stream broken or pending";
-    if(exp&&exp.status!=="waiting-approval")return"No pending approval";
-    if(!app||typeof app!=="object")return"No approval loaded";
-    var c=app.control,p=app.presentation,ins=app.inspection;
-    if(!c||c.mode!=="waiting"||!Number.isSafeInteger(c.version)||c.version<0)return"Control not waiting";
-    if(!p||typeof p.presentationDigest!=="string"||!DIG_RE.test(p.presentationDigest))return"Invalid digest";
-    if(!Number.isSafeInteger(p.requestVersion)||p.requestVersion<1)return"Invalid request version";
-    var cnt=p.page&&p.page.pageCount,el=p.elements;
-    if(!Number.isSafeInteger(cnt)||cnt<1||(p.page&&p.page.truncated))return"Invalid page count";
-    var tOk=el&&((Array.isArray(el.targets)&&el.targets.length&&el.targets.every(hasT))||hasT(el.targets));
-    if(!el||!hasT(el.action)||!hasT(el.necessity)||!tOk||!hasT(el.consequences)||!hasT(el.verificationStatus))return"Missing summary elements";
-    if(!ins||ins.presentationDigest!==p.presentationDigest||!Array.isArray(ins.pages)||ins.pages.length!==cnt||!ins.pages.every(hasT))return"Inspection missing or mismatched";
-    return"";
-  }
   async function loadCatalog(ctx){
     var r=ctx.state.repair;if(r.catalogLoaded)return;r.catalogLoaded=true;
     try{var cat=await ctx.apiCall("catalog",{});r.catalog=cat;r.hostMissing=false;[["targetRepo","repositoryIds","conv-repair-repo"],["checkSetId","checkSetIds","conv-repair-checkset"]].forEach(function(cfg){var a=cat&&cat[cfg[1]];if(!r[cfg[0]]&&Array.isArray(a)&&a.length){r[cfg[0]]=a[0];var el=ctx.byId(cfg[2]);if(el&&!el.value)el.value=a[0];}});ctx.renderAll();}
@@ -45,7 +30,7 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
     var r=ctx.state.repair,id=expId||r.experimentId,exp=null;initMeta(r);if(!id)return;
     try{var er=await ctx.apiCall("repairStateRefresh",{id:id});exp=er&&er.experiment?er.experiment:er;if(exp&&typeof exp==="object"){r.experiment=exp;r.experimentId=exp.id||id;r.hostMissing=false;if(typeof exp.version==="number"&&exp.version>r.maxExpVer)r.maxExpVer=exp.version;}}
     catch(e){if(e&&e.code==="REAL_REPAIR_HOST_REQUIRED"){r.hostMissing=true;r.approval=null;ctx.state.error=errOf(e,"Host required");ctx.setStatus("Host Required");return void ctx.renderAll();}if(!e||e.status!==404)ctx.state.error=errOf(e,"Refresh failed");}
-    if(!exp||exp.status==="waiting-approval"||(r.approval&&r.approval.control&&r.approval.control.mode==="waiting")){try{r.approval=await ctx.apiCall("repairApprovalRead",{id:id});}catch(e2){r.approval=null;if(!exp||exp.status==="waiting-approval")ctx.state.error=errOf(e2,"Approval unavailable");}}
+    if(r.decisionRef||!exp||exp.status==="waiting-approval"||(r.approval&&r.approval.control&&r.approval.control.mode==="waiting")){try{r.approval=await ctx.apiCall("repairApprovalRead",{id:id});}catch(e2){r.approval=null;if(!exp||exp.status==="waiting-approval")ctx.state.error=errOf(e2,"Approval unavailable");}}
     else if(r.approval&&r.approval.control&&r.approval.control.mode==="waiting")r.approval=null;
     ctx.state.streamBroken=false;ctx.setStatus(exp?exp.status:(r.approval&&r.approval.control?r.approval.control.mode:"Loaded"));ctx.renderAll();
   }
@@ -59,11 +44,11 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
   }
   async function postAct(ctx,route,params,body,flag,relErr){
     var r=ctx.state.repair;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Submitting...");ctx.renderAll();
-    try{var res=await ctx.apiCall(route,params,body);if(r.pendingActivityId)r.resolvedIds[r.pendingActivityId]=true;r.pendingActivityId=res.activityId;r.activityIds.push(res.activityId);ctx.connectActivityStream(res.activityId,hooks(ctx,res.activityId));return true;}
-    catch(e){r[flag]=false;ctx.state.error=errOf(e,"Refused");ctx.setStatus("Refused");if(relErr&&r.experimentId)await reloadState(ctx,r.experimentId);else ctx.renderAll();return false;}
+    try{if(route==="repairDecisionAsync")await confirmPresentation(ctx,params.id,r.approval);var res=await ctx.apiCall(route,params,body);if(ctx.state.workflow!=="repair")return false;if(route==="repairDecisionAsync"){r.decisionRef=body.decision==="approve"&&res.decision&&res.decision.eventRef;r.approval=null;}if(r.pendingActivityId)r.resolvedIds[r.pendingActivityId]=true;r.pendingActivityId=res.activityId;r.activityIds.push(res.activityId);ctx.connectActivityStream(res.activityId,hooks(ctx,res.activityId));return true;}
+    catch(e){r[flag]=false;if(relErr)r.approval=null;ctx.state.error=errOf(e,"Refused");ctx.setStatus("Refused");ctx.renderAll();return false;}
   }
   function ensureFields(ctx){
-    var box=ctx.byId("conv-slice-fields"),sb=ctx.byId("conv-submit-btn"),r=ctx.state.repair;if(sb)sb.disabled=Boolean(ctx.state.pendingSubmit);if(!box)return;box.classList.remove("hidden");if(box.getAttribute("data-repair-mounted")==="1")return;ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
+    var box=ctx.byId("conv-slice-fields"),sb=ctx.byId("conv-submit-btn"),r=ctx.state.repair;if(sb)sb.disabled=Boolean(ctx.state.pendingSubmit);if(!box)return;box.classList.remove("hidden");if(ctx.byId("conv-repair-repo"))return;ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
     [["repo","Admitted repository","targetRepo","Repository ID"],["checkset","Check set ID","checkSetId","Check set ID"],["observed","Observed behavior","observedText","Observed (required)"],["expected","Expected behavior","expectedText","Expected (required)"],["check","Failing check command","failingCheck","Check command"],["acceptance","Acceptance criteria","acceptanceText","Acceptance (optional)"],["ref","Reference context only","referenceText","Ref URL/path"]].forEach(function(d){var i=mk("input","conv-input");i.id="conv-repair-"+d[0];i.type="text";i.placeholder=d[3];i.setAttribute("aria-label",d[1]);i.value=r[d[2]]||"";i.addEventListener("input",function(){r[d[2]]=i.value;});box.appendChild(i);});
   }
   function renderApproval(thread,ctx,exp){
@@ -71,10 +56,10 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
     add(card,[add(h("div","conv-actions"),[h("strong",null,"UC-05 Approval & Control"),btn(ctx,null,"Reload owner state",false,function(){void reloadState(ctx,r.experimentId);})])]);
     if(r.supersededAlert){var sup=h("div","conv-card error");sup.setAttribute("role","alert");card.appendChild(add(sup,[h("p",null,r.supersededAlert)]));}
     var ctrl=app&&app.control;
-    if(ctrl&&ctrl.mode==="rejected"){
+    if(ctrl&&(ctrl.mode==="rejected"||((ctrl.mode==="runnable"||ctrl.mode==="approved")&&r.decisionRef))){
       var fb=mk("textarea","conv-input");fb.placeholder="Revision instructions (optional)";fb.setAttribute("aria-label","Revision instructions");fb.value=r.reviseFeedback||"";fb.addEventListener("input",function(){r.reviseFeedback=fb.value;});
       var dr=h("div","conv-actions");
-      [["resume","primary","Resume task"],["revise",null,"Revise task"]].forEach(function(c){dr.appendChild(btn(ctx,c[1],c[2],r.decisionSubmitting,function(){var ec=exp&&exp.control;if(!ec||!Number.isSafeInteger(ec.taskVersion)||ec.taskVersion<1||!Number.isSafeInteger(ec.controlVersion)||ec.controlVersion<0){ctx.state.error="Control versions unavailable; reload first.";return void ctx.renderAll();}var b={kind:c[0],expectedTaskVersion:ec.taskVersion,expectedControlVersion:ec.controlVersion,idempotencyKey:key("dir")};if(hasT(fb.value))b.feedback=fb.value.trim();void postAct(ctx,"repairContinueAsync",{id:r.experimentId},b,"decisionSubmitting",false);}));});
+      [["resume","primary","Resume task"],["revise",null,"Revise task"]].forEach(function(c){dr.appendChild(btn(ctx,c[1],c[2],r.decisionSubmitting,function(){var ec=exp&&exp.control;if(!ec||!Number.isSafeInteger(ec.taskVersion)||ec.taskVersion<1||!Number.isSafeInteger(ec.controlVersion)||ec.controlVersion<0){ctx.state.error="Control versions unavailable; reload first.";return void ctx.renderAll();}var b={kind:c[0],expectedTaskVersion:ec.taskVersion,expectedControlVersion:ec.controlVersion,idempotencyKey:key("dir")};if(r.decisionRef&&c[0]==="resume")b.decisionRef=r.decisionRef;if(hasT(fb.value))b.feedback=fb.value.trim();void postAct(ctx,"repairContinueAsync",{id:r.experimentId},b,"decisionSubmitting",false);}));});
       return void thread.appendChild(add(card,[h("p","bad-text","Rejected — held until explicit direction."),fb,dr]));
     }
     var pres=app&&app.presentation;
@@ -110,7 +95,7 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
         thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Current Checks & Review"),h("p",st.f[4]?"bad-text":st.d[4]?"ok-text":"muted","Checks: "+(st.vc?"Cleared by newer patch":st.f[4]?"Verification failed":st.d[4]?"Verification passed":"Pending")),h("p",st.f[5]?"bad-text":st.d[5]?"ok-text":"muted","Review: "+(st.rc?"Cleared by newer patch":st.f[5]?"Review failed":st.d[5]?"Review completed":"Withheld / unavailable")),rep&&Array.isArray(rep.limitations)&&rep.limitations.length?h("p","muted","Withheld: "+rep.limitations.join("; ")):null]));
         if(exp.status==="waiting-info"){var q=(exp.workflowClarification&&exp.workflowClarification.questions&&exp.workflowClarification.questions[0])?{questionId:exp.workflowClarification.questionId,questionDigest:exp.workflowClarification.questionDigest,text:exp.workflowClarification.questions[0].text}:(exp.submission&&exp.submission.questions&&exp.submission.questions[0])||null;if(q){var qi=mk("input","conv-input");qi.placeholder="Type answer...";qi.setAttribute("aria-label","Clarification answer");qi.value=r.clarificationDraft||"";qi.addEventListener("input",function(){r.clarificationDraft=qi.value;});thread.appendChild(add(h("div","conv-card approval"),[h("strong",null,"Clarification Needed"),h("p",null,q.text),qi,btn(ctx,"primary",r.answerSubmitting?"Submitting...":"Submit Answer",r.answerSubmitting,function(){if(hasT(qi.value)&&!r.answerSubmitting){r.clarificationDraft="";void postAct(ctx,"repairAnswerAsync",{id:r.experimentId},{questionId:q.questionId,questionDigest:q.questionDigest,experimentVersion:exp.version||1,answers:[qi.value.trim()],idempotencyKey:key("ans")},"answerSubmitting",false);}})]));}}
       }
-      if(r.experimentId&&(r.approval||(exp&&exp.status==="waiting-approval")||r.supersededAlert))renderApproval(thread,ctx,exp);
+      if(r.experimentId)renderApproval(thread,ctx,exp);
       if(exp&&(exp.workflowReport||["completed","failed","incomplete","implemented-unverified"].indexOf(exp.status)!==-1)){var rp=exp.workflowReport||{};thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Final Outcome: "+exp.status),Array.isArray(rp.failureReasons)&&rp.failureReasons.length?h("p","bad-text","Failures: "+rp.failureReasons.join("; ")):null,rp.safeNextAction?h("p","muted","Next: "+rp.safeNextAction):null]));}
     },
     submit:async function(ctx){
@@ -123,7 +108,7 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
       var repro=val(byId("conv-repair-check"),r.failingCheck),acc=val(byId("conv-repair-acceptance"),r.acceptanceText),ref=val(byId("conv-repair-ref"),r.referenceText);
       var bug={goal:goal,observedBehavior:obs,expectedBehavior:ex,reproduction:repro,acceptanceCriteria:acc?acc.split(/[;\r\n]+/).map(function(s){return s.trim();}).filter(Boolean):[]};
       if(ref)bug.constraints=["User reference (context only): "+ref];
-      ctx.state.pendingSubmit=true;r.experimentId=null;r.experiment=null;r.approval=null;r.maxExpVer=0;
+      ctx.state.pendingSubmit=true;r.decisionRef=null;r.experimentId=null;r.experiment=null;r.approval=null;r.maxExpVer=0;
       r.submittedBug={repositoryId:repo,checkSetId:cs,goal:goal,observedBehavior:obs,expectedBehavior:ex,reproduction:repro};
       var payload={source:{kind:"bug",repositoryId:repo,checkSetId:cs,bugInput:bug},idempotencyKey:key("start")};
       if(r.catalog&&r.catalog.profileId)payload.profileId=r.catalog.profileId;
