@@ -79,12 +79,17 @@ export async function runCli(args: string[], storeInstance?: DurableStore, optio
         if (options?.expectedPauseRevision !== undefined && options.expectedPauseRevision !== (existingPause?.revision ?? null)) {
           return { exitCode: 1, output: 'Task control changed. Inspect again.' };
         }
-        const pauseRec = await pauseTask(store, {
-          taskId,
-          expectedRevision: existingPause?.revision ?? 1,
-          pauseKey: `pause-${randomUUID()}`,
-          operatorRef: 'operator-cli',
-        });
+        const pauseRec = await pauseTask(
+          store,
+          {
+            taskId,
+            expectedRevision: existingPause?.revision ?? 1,
+            pauseKey: `pause-${randomUUID()}`,
+            operatorRef: 'operator-cli',
+          },
+          [],
+          existingPause ? 'present' : 'absent',
+        );
 
         // Update fresh task state status to paused preserving any intermediate step progress
         const freshState = (await store.loadTaskState(taskId)) ?? state;

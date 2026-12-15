@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectReview, recheckReview, type ReviewHost } from '../../../src/runtime/studio-uc06.ts';
+import { inspectReview, recheckReview, type ReviewHost } from '../../../src/runtime/studio-review.ts';
 
 const input = { taskId: 'task-1', version: 'v2' };
 

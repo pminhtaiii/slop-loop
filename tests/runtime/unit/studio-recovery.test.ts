@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { UC04_SCHEMA_VERSION, type TaskState } from '../../../src/persistence/contracts.ts';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { pauseTask } from '../../../src/persistence/task-control.ts';
 import { runCli } from '../../../src/persistence/cli.ts';
 import { captureWorkspaceBaseline } from '../../../src/persistence/recovery.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
-import { createRecoveryOwner } from '../../../src/runtime/studio-uc04.ts';
+import { createRecoveryOwner } from '../../../src/runtime/studio-recovery.ts';
 
 const taskId = 'task-1';
 
@@ -187,4 +188,24 @@ test('Studio rejects foreign and stale tasks and rechecks authority before retur
   assert.equal((await (await start('foreign'))()).failed, true);
   await rm(storeRoot, { recursive: true, force: true });
   assert.deepEqual((await result()).actions, []);
+});
+
+test('a competing first pause keeps its outstanding attempts when Studio loses the lock race', async t => {
+  const { store } = await fixture(t);
+  const load = store.loadPauseRecord.bind(store);
+  t.mock.method(
+    store,
+    'loadPauseRecord',
+    async () => {
+      const observed = await load(taskId);
+      await pauseTask(store, { taskId, expectedRevision: 1, operatorRef: 'other', pauseKey: 'other-pause' }, ['in-flight']);
+      return observed;
+    },
+    { times: 1 },
+  );
+  const result = await runCli(['pause', taskId], store, { expectedPauseRevision: null });
+  assert.equal(result.exitCode, 1);
+  const latest = await load(taskId);
+  assert.equal(latest?.pauseKey, 'other-pause');
+  assert.deepEqual(latest?.outstandingAttemptRefs, ['in-flight']);
 });

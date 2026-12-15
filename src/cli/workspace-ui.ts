@@ -23,9 +23,9 @@ import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
 
 import { createStudioActivity, type StudioOwners } from '../runtime/studio-activity.ts';
-import { createRecoveryOwner } from '../runtime/studio-uc04.ts';
+import { createRecoveryOwner } from '../runtime/studio-recovery.ts';
 import { conversationPage } from '../runtime/studio-conversation.ts';
-import { inspectReview, type ReviewHost } from '../runtime/studio-uc06.ts';
+import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
 
 export interface WorkspaceUiCliArgs {
   readonly studio?: { recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
