@@ -257,9 +257,12 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         request.signal.addEventListener('abort', async () => {
           clock += 20;
           await Promise.resolve();
-          clock += 80;
+          clock += 40;
           reject(request.signal.reason);
         });
+      }).finally(async () => {
+        await Promise.resolve();
+        clock += 40;
       });
     });
     await trace(async () => undefined);

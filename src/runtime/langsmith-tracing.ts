@@ -37,8 +37,8 @@ function sampleCleanup(pausing: boolean): void {
   }
 }
 
-// A deferred abort listener can resume during a later turn.
-let hasAborted = false;
+// A deferred transport callback can resume during a later turn.
+let hasExported = false;
 const cleanupCallbacks = createHook({
   before: () => sampleCleanup(true),
   after: () => sampleCleanup(false),
@@ -47,7 +47,7 @@ const cleanupCallbacks = createHook({
 export function startAgentTimer(now: () => number): () => number {
   const timer = { started: now(), sample: AsyncLocalStorage.bind(now) };
   activeTimers.add(timer);
-  if (hasAborted) cleanupCallbacks.enable();
+  if (hasExported) cleanupCallbacks.enable();
   return () => {
     activeTimers.delete(timer);
     if (!activeTimers.size) cleanupCallbacks.disable();
@@ -56,8 +56,6 @@ export function startAgentTimer(now: () => number): () => number {
 }
 
 function abortExport(controller: AbortController): void {
-  hasAborted = true;
-  if (activeTimers.size) cleanupCallbacks.enable();
   cleanup.run(true, () => {
     sampleCleanup(true);
     try {
@@ -183,33 +181,38 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
       abortExport(controller);
     }, 2000);
     deadline.unref?.();
-    try {
-      const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
-        ...(linkId ? { method: 'GET' } : { method: 'POST', body: JSON.stringify(metadata) }),
-        signal: controller.signal,
-        redirect: 'error',
-        headers: linkId ? { 'x-api-key': key } : { 'content-type': 'application/json', 'x-api-key': key },
-      });
-      const response = await transport(message);
-      while (activeEvaluations) await idle?.promise;
-      if (linkId && response.ok && response.body && !controller.signal.aborted) {
-        const chunks: Uint8Array[] = [];
-        for await (const chunk of response.body) {
+    // Transport and body continuations inherit their registration context, even on abort.
+    hasExported = true;
+    if (activeTimers.size) cleanupCallbacks.enable();
+    return cleanup.run(true, async () => {
+      try {
+        const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
+          ...(linkId ? { method: 'GET' } : { method: 'POST', body: JSON.stringify(metadata) }),
+          signal: controller.signal,
+          redirect: 'error',
+          headers: linkId ? { 'x-api-key': key } : { 'content-type': 'application/json', 'x-api-key': key },
+        });
+        const response = await transport(message);
+        while (activeEvaluations) await idle?.promise;
+        if (linkId && response.ok && response.body && !controller.signal.aborted) {
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of response.body) {
+            while (activeEvaluations) await idle?.promise;
+            if (controller.signal.aborted) return false;
+            chunks.push(chunk);
+          }
           while (activeEvaluations) await idle?.promise;
           if (controller.signal.aborted) return false;
-          chunks.push(chunk);
+          const run: unknown = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+          return resolveTraceUrl(run, linkId);
         }
-        while (activeEvaluations) await idle?.promise;
-        if (controller.signal.aborted) return false;
-        const run: unknown = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
-        return resolveTraceUrl(run, linkId);
+        await response.body?.cancel();
+        return response.ok && !controller.signal.aborted;
+      } finally {
+        clearTimeout(deadline);
+        outstanding.delete(controller);
       }
-      await response.body?.cancel();
-      return response.ok && !controller.signal.aborted;
-    } finally {
-      clearTimeout(deadline);
-      outstanding.delete(controller);
-    }
+    });
   };
   return async (operation, classify, link) => {
     const root = createSpan();
