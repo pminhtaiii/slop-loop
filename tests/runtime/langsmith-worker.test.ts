@@ -35,7 +35,7 @@ test('a real worker exports sanitized metadata and resolves the private root wit
   assert.ok(link.url?.endsWith(`/r/${accepted[0]}`));
 });
 
-import { EventEmitterAsyncResource } from 'node:events';
+import { EventEmitterAsyncResource, once } from 'node:events';
 import { createCoderAgent, createCoderAgentV02 } from '../../src/uc03/agent.ts';
 import { FakeRepositoryPort } from './support/uc03/fake-repository.ts';
 import { createFixtureProviderRequest, createFixtureTaskState } from './support/uc03/port-fixtures.ts';
@@ -66,6 +66,16 @@ for (const modern of [false, true])
           },
         },
       );
+      if (enabled && genuine) {
+        // Startup can consume the first export's deadline. Establish readiness
+        // independently before submitting the model-pool setup operation.
+        const ready = Promise.withResolvers<unknown>();
+        process.once('worker', worker => {
+          void once(worker, 'message', { signal: AbortSignal.timeout(30000) }).then(([message]) => ready.resolve(message), ready.reject);
+        });
+        await trace(async () => undefined);
+        assert.equal(await ready.promise, 'ready');
+      }
       await trace(async () => undefined);
       const repository = new FakeRepositoryPort();
       repository.listDir = async () => {
@@ -183,8 +193,16 @@ test('worker transport rejection and worker exit preserve workflow values and th
 
 test('an outstanding worker cannot keep process shutdown waiting', () => {
   const moduleUrl = new URL(import.meta.url.endsWith('.ts') ? '../../src/runtime/langsmith-tracing.ts' : '../../src/runtime/langsmith-tracing.js', import.meta.url);
-  const script = `const {createLangSmithTracer}=await import(${JSON.stringify(moduleUrl.href)}); await createLangSmithTracer(${JSON.stringify({ ...settings, EVALUATION_LANGSMITH_API_KEY: 'hang' })}, {workerUrl:new URL(${JSON.stringify(workerUrl.href)})})(async()=>1);`;
-  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', timeout: 3000, env: {} });
+  // Measure shutdown after imports and submission. The watchdog itself must not keep the child alive.
+  const script = `
+    const { createLangSmithTracer } = await import(${JSON.stringify(moduleUrl.href)});
+    const trace = createLangSmithTracer(${JSON.stringify({ ...settings, EVALUATION_LANGSMITH_API_KEY: 'hang' })}, { workerUrl: new URL(${JSON.stringify(workerUrl.href)}) });
+    await trace(async () => 1);
+    setTimeout(() => process.exit(1), 3000).unref();
+    process.stdout.write('submitted');
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', timeout: 30000, env: {} });
   assert.equal(child.status, 0, child.stderr || child.error?.message);
+  assert.equal(child.stdout, 'submitted');
   assert.equal(child.stderr, '');
 });

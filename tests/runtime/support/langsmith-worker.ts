@@ -1,3 +1,4 @@
+import { parentPort } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { serveLangSmithWorker } from '../../../src/runtime/langsmith-worker.ts';
@@ -52,3 +53,5 @@ serveLangSmithWorker(async request => {
   const id = new URL(request.url).pathname.split('/').at(-1);
   return Response.json({ id, app_path: `/o/${id}/projects/p/${id}/r/${id}` });
 });
+
+parentPort?.postMessage('ready');
