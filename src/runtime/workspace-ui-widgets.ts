@@ -6,6 +6,16 @@
 import { WORKSPACE_UI_FILES_WIDGET_SCRIPT } from './workspace-ui-files-widget.ts';
 
 const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
+  function appendTriageCitation(card,entry,label) {
+      var location = entry.repository;
+      if (location && typeof entry.preview === "string" && entry.preview) {
+        var details = el("details");
+        details.appendChild(el("summary", "mono", label));
+        details.appendChild(el("pre", "mono", entry.preview.split(/\r?\n/).map(function(line,i){return (location.startLine+i)+"  "+line;}).join("\n")));
+        card.appendChild(details);
+      } else card.appendChild(el("div", null, label + (location ? " · Reload session for preview" : "")));
+  }
+
   function appendInlineRich(parent, text) {
     var parts = String(text).split(/(\`[^\`]+\`|\*\*[^*]+\*\*)/g);
     parts.forEach(function (part) {
@@ -143,6 +153,16 @@ const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
     var branchMenu = byId("branch-menu");
     var list = byId("repo-list");
     var branchList = byId("branch-list");
+    var bound = state.workflow === "triage" && typeof triageTarget !== "undefined" && triageTarget;
+    if(btn) btn.disabled = Boolean(bound);
+    if(branchBtn) branchBtn.disabled = Boolean(bound);
+    if(bound) {
+      if(btn) btn.textContent = bound.name;
+      if(branchBtn) branchBtn.textContent = "local snapshot";
+      if(menu) menu.classList.add("hidden");
+      if(branchMenu) branchMenu.classList.add("hidden");
+      return;
+    }
     var current = activeRepoName();
     if (btn) btn.textContent = current + " ▾";
     if (branchBtn) branchBtn.textContent = "branch: " + state.selectedBranch + " ▾";

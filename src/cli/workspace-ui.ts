@@ -4,6 +4,8 @@
  * to an existing console-server (`--target`) or an embedded one (`--host`).
  */
 
+import { resolveTriageTarget, type TriageTarget } from '../runtime/workspace-ui-target.ts';
+import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -30,6 +32,8 @@ export interface WorkspaceUiCliArgs {
   /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
   readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
+  readonly harnessRoot?: string;
+  readonly triageRoot?: string;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
@@ -72,9 +76,9 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
-    } else if (arg === '--repo-root' && i + 1 < args.length) {
-      const value = args[++i]?.trim();
-      if (!value) throw new Error('INVALID_REPO_ROOT');
+    } else if (arg === '--repo-root') {
+      const value = args[++i];
+      if (repoRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('INVALID_REPO_ROOT: expected one --repo-root directory');
       repoRoot = value;
     } else if (arg === '--standalone') {
       standalone = true;
@@ -133,7 +137,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     live,
     token,
     port,
-    ...(repoRoot !== undefined ? { repoRoot } : {}),
+    ...(repoRoot !== undefined ? { repoRoot, harnessRoot: process.cwd() } : {}),
     ...(uc02Artifacts ? { uc02Artifacts } : {}),
     ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),
   };
@@ -237,8 +241,8 @@ export function proxyRequest(
   req.pipe(upstream);
 }
 
-function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
-  const html = renderWorkspaceUiHtml();
+function sendWorkspacePage(req: IncomingMessage, res: ServerResponse, target?: TriageTarget): void {
+  const html = renderWorkspaceUiHtml(target);
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': WORKSPACE_UI_CSP,
@@ -255,15 +259,17 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  const repoRoot = options.repoRoot !== undefined ? resolve(process.cwd(), options.repoRoot) : process.cwd();
+  // Programmatic callers historically supplied the harness through repoRoot.
+  const harness = resolve(options.harnessRoot ?? options.repoRoot ?? process.cwd());
+  const repoRoot = resolve(options.harnessRoot ?? process.cwd(), options.repoRoot ?? '.');
   if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('INVALID_REPO_ROOT');
   }
   const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
+  const target = options.live ? resolveTriageTarget(harness, await resolveCanonicalPath(storeRoot), options.triageRoot ?? repoRoot) : undefined;
   const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
   if (options.live && !options.env) {
-    loadWorkspaceEnv(repoRoot, liveEnv);
-    if (repoRoot !== process.cwd()) loadWorkspaceEnv(process.cwd(), liveEnv);
+    loadWorkspaceEnv(harness, liveEnv);
   }
 
   let targetUrl = options.targetUrl;
@@ -299,6 +305,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   if (options.live) {
     try {
       const consoleUpstream = await createLiveConsoleUpstream({
+        target,
         repoRoot,
         storeRoot,
         operatorToken: proxyToken,
@@ -364,7 +371,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     const destination = selectWorkspaceDestination(method, urlPath, resolvedTarget !== 'standalone');
     switch (destination.kind) {
       case 'page':
-        sendWorkspacePage(req, res);
+        sendWorkspacePage(req, res, target);
         return;
       case 'local':
         void tryHandleWorkspaceUc04Uc06Api(req, res, urlPath, ucCtx)
