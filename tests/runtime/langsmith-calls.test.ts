@@ -248,19 +248,34 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
   const admission = await host.config.coderAdmission?.(input);
   assert.ok(admission);
   const admitted = { ...input, admission };
-  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch' | 'settlement') {
+  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch' | 'settlement' | 'reuse', queued = false) {
     const scope = new AsyncLocalStorage<number>();
     const pool = new EventEmitterAsyncResource({ name: 'shared-pool' });
+    const cancel = Promise.withResolvers<undefined>();
+    if (queued) void cancel.promise.then(() => pool.emit('cancel'));
+    let reusablePool: EventEmitterAsyncResource | undefined;
+    const getReusablePool = () => (reusablePool ??= new EventEmitterAsyncResource({ name: 'reusable-pool' }));
     const settlement = Promise.withResolvers<Response>();
     let reads = 0;
     let clock = 0;
     let inspections = 0;
     let signal: AbortSignal | undefined;
+    const modelWork = Promise.withResolvers<undefined>();
+    void modelWork.promise.then(() => {
+      clock += 3;
+    });
     const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, request => {
       signal = request.signal;
       if (phase === 'settlement') return settlement.promise;
+      if (phase === 'reuse') {
+        getReusablePool();
+        return Promise.resolve(new Response());
+      }
       return new Promise<Response>((_, reject) => {
-        request.signal.addEventListener('abort', () => pool.emit('cancel'));
+        request.signal.addEventListener('abort', () => {
+          if (queued) cancel.resolve(undefined);
+          else pool.emit('cancel');
+        });
         pool.once('cancel', async () => {
           clock += 20;
           await Promise.resolve();
@@ -292,7 +307,7 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         context.mock.timers.tick(1);
         assert.equal(signal?.aborted, enabled ? true : undefined);
       });
-      clock += 3;
+      modelWork.resolve(undefined);
       await setImmediate();
     }
     const repository = new FakeRepositoryPort();
@@ -315,6 +330,13 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     };
     async function propose() {
       if (phase === 'proposal') await expire();
+      if (phase === 'reuse') {
+        const shared = getReusablePool();
+        shared.once('model-work', () => {
+          clock += 10;
+        });
+        shared.emit('model-work');
+      }
       if (phase === 'settlement') {
         settlement.resolve(new Response());
         await setImmediate();
@@ -327,6 +349,13 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     const turn = () => (modern ? current.turn(admitted) : legacy.turn(input.task, input.state, [], createFixtureProviderRequest()));
     const results = await scope.run(1, async () => [await turn(), await turn()]);
     pool.emitDestroy();
+    reusablePool?.emitDestroy();
+    if (phase === 'reuse') {
+      assert.equal(results[0]?.counters.activeMs, 10);
+      assert.ok(results[0]?.outcome === 'invalid' && results[0].reason === 'ACTIVE_TIME_BUDGET_EXHAUSTED');
+      assert.equal(inspections, 0);
+      return results;
+    }
     if (phase === 'settlement') {
       assert.equal(reads, 8);
       assert.equal(results[1]?.counters.activeMs, 4);
@@ -340,4 +369,15 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     return results;
   }
   for (const modern of [false, true]) for (const phase of ['proposal', 'dispatch', 'settlement'] as const) assert.deepEqual(await run(true, modern, phase), await run(false, modern, phase));
+  for (const modern of [false, true]) {
+    const coder = modern ? 'V02' : 'legacy';
+    for (const phase of ['proposal', 'dispatch'] as const) {
+      await context.test(`${coder} preserves the inspection budget during queued ${phase} cancellation`, async () => {
+        assert.deepEqual(await run(true, modern, phase, true), await run(false, modern, phase, true));
+      });
+    }
+    await context.test(`${coder} charges shared pool work after export settles`, async () => {
+      assert.deepEqual(await run(true, modern, 'reuse'), await run(false, modern, 'reuse'));
+    });
+  }
 });

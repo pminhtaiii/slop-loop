@@ -1,5 +1,6 @@
-import { AsyncLocalStorage, createHook, executionAsyncResource } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource, createHook, executionAsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { promiseHooks } from 'node:v8';
 import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
 import { resolveTraceUrl } from './langsmith-links.ts';
 
@@ -18,8 +19,23 @@ interface Attempt {
 }
 const attempts = new AsyncLocalStorage<Attempt>();
 const activeTimers = new Set<{ sample: () => number; started: number; paused?: number | undefined }>();
-const transportResources = new WeakSet<object>();
-let transportDepth = 0;
+interface Transport {
+  active: boolean;
+  cancelling: boolean;
+}
+interface TransportScope {
+  transport: Transport;
+  callback: number | Promise<unknown> | undefined;
+  previous: TransportScope | undefined;
+}
+interface Settlement {
+  transport?: Transport;
+}
+const transportResources = new WeakMap<object, Transport>();
+const transportPromises = new WeakMap<Promise<unknown>, Transport>();
+const pendingSettlements = new WeakMap<Promise<unknown>, Settlement>();
+const reactionSources = new WeakMap<Promise<unknown>, Settlement>();
+let transportScope: TransportScope | undefined;
 
 function sampleCleanup(pausing: boolean): void {
   for (const timer of activeTimers) {
@@ -34,36 +50,69 @@ function sampleCleanup(pausing: boolean): void {
   }
 }
 
-function enterTransport(): void {
-  if (++transportDepth === 1) sampleCleanup(true);
+function enterTransport(transport: Transport, callback?: number | Promise<unknown>): TransportScope {
+  const previous = transportScope;
+  const scope = { transport, callback, previous };
+  transportScope = scope;
+  if (!previous) sampleCleanup(true);
+  return scope;
 }
 
-function leaveTransport(): void {
-  if (transportDepth === 1) sampleCleanup(false);
-  transportDepth--;
+function leaveTransport(scope: TransportScope): void {
+  if (!scope.previous) sampleCleanup(false);
+  transportScope = scope.previous;
 }
 
-// A shared pool can restore its own async context during cancellation. Track
-// resources created on the transport stack, never the shared pool itself.
 const cleanupCallbacks = createHook({
-  init(_id, _type, _trigger, resource) {
-    if (transportDepth) transportResources.add(resource);
+  init(_id, type, _trigger, resource) {
+    // Manually entered resources, such as shared emitters, run in their caller's transport scope.
+    if (type !== 'PROMISE' && !(resource instanceof AsyncResource) && transportScope?.transport.active) transportResources.set(resource, transportScope.transport);
   },
-  before() {
-    if (transportResources.has(executionAsyncResource())) enterTransport();
+  before(id) {
+    const transport = transportResources.get(executionAsyncResource());
+    if (transport?.active) enterTransport(transport, id);
   },
-  after() {
-    if (transportResources.has(executionAsyncResource())) leaveTransport();
+  after(id) {
+    if (transportScope?.callback === id) leaveTransport(transportScope);
   },
 });
 
-function runTransport<T>(operation: () => T): T {
+// Observe registration before the first request: abort can resolve a promise
+// whose worker was already waiting. Share only its settlement token with
+// pre-registered reactions, without retaining the promise or its ancestry.
+promiseHooks.createHook({
+  init(promise, parent) {
+    if (transportScope?.transport.active) transportPromises.set(promise, transportScope.transport);
+    if (!parent) return;
+    const pending = pendingSettlements.get(parent);
+    const source = pending ?? {};
+    if (!pending) pendingSettlements.set(parent, source);
+    reactionSources.set(promise, source);
+  },
+  settled(promise) {
+    const source = pendingSettlements.get(promise);
+    if (!source) return;
+    pendingSettlements.delete(promise);
+    const transport = transportScope?.transport;
+    if (transport?.active && transport.cancelling) source.transport = transport;
+  },
+  before(promise) {
+    const registered = transportPromises.get(promise);
+    const transport = registered?.active ? registered : reactionSources.get(promise)?.transport;
+    if (transport?.active) enterTransport(transport, promise);
+  },
+  after(promise) {
+    if (transportScope?.callback === promise) leaveTransport(transportScope);
+  },
+});
+
+function runTransport<T>(transport: Transport, operation: () => T): T {
   cleanupCallbacks.enable();
-  enterTransport();
+  const scope = enterTransport(transport);
   try {
     return operation();
   } finally {
-    leaveTransport();
+    leaveTransport(scope);
   }
 }
 
@@ -190,12 +239,14 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     do {
       await idle?.promise;
     } while (activeEvaluations);
+    const transportWork: Transport = { active: true, cancelling: false };
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
-      runTransport(() => controller.abort());
+      transportWork.cancelling = true;
+      runTransport(transportWork, () => controller.abort());
     }, 2000);
     deadline.unref?.();
-    return runTransport(async () => {
+    return runTransport(transportWork, async () => {
       try {
         const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
           ...(linkId ? { method: 'GET' } : { method: 'POST', body: JSON.stringify(metadata) }),
@@ -220,6 +271,7 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
         await response.body?.cancel();
         return response.ok && !controller.signal.aborted;
       } finally {
+        transportWork.active = false;
         clearTimeout(deadline);
         outstanding.delete(controller);
       }
