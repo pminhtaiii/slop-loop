@@ -9,8 +9,8 @@ export const WORKSPACE_UI_COMPONENTS_STYLE = `
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
   font-family: inherit; font-size: 13px; outline: none;
 }
-.composer textarea { background: transparent; border: none; padding: 2px 0; resize: vertical; min-height: 60px; }
-.composer textarea:focus, .field-input:focus { border-color: var(--info); }
+.composer > textarea { background: transparent; border: none; padding: 2px 0; resize: vertical; min-height: 60px; }
+.composer > textarea:focus, .field-input:focus { border-color: var(--info); }
 .composer-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chip-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
 .chip-btn {

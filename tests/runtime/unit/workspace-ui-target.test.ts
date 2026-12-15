@@ -86,7 +86,7 @@ it('binds live triage, previews and continuation to one canonical root', async t
       usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 18, totalTokenCount: 30 },
     });
   };
-  const start = (root: string) => startWorkspaceUiServer({ ...parseWorkspaceUiArgs(['--live', '--repo-root', root]), port: 0, token, repoRoot: host, storeRoot: store, fetch: mock });
+  const start = (root: string) => startWorkspaceUiServer({ ...parseWorkspaceUiArgs(['--live', '--repo-root', root]), port: 0, token, harnessRoot: host, storeRoot: store, fetch: mock });
   const post = (url: string, path: string, data: unknown) => fetch(url + '/api/uc01/triage' + path, { method: 'POST', headers: { ...headers, origin: url }, body: JSON.stringify(data) });
   const payload = { repositoryId: first.id, idempotencyKey: 'same-key', issue: { title: 'Bug', body: 'Broken on startup' } };
   const one = await start(relative(host, a));

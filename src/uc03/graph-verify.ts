@@ -1,4 +1,5 @@
 import { computeCanonicalSha256, computeCheckSetDigest, parseApprovalBinding, type TaskState, type VerificationAuthoritySnapshotV02 } from '../contracts/foundation/uc03.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { executeVerificationChecks } from './verification.ts';
 import type { UC03GraphConfig, UC03GraphPorts } from './graph-types.ts';
 import type { UC03GraphNode, UC03GraphState } from './graph-state.ts';
@@ -144,7 +145,7 @@ export function createVerifyNode(ports: UC03GraphPorts, config?: UC03GraphConfig
     if (!d1 || verifiedState.activeDecisionId !== d1 || !(await currentPlanApprovalIsCurrent(task, verifiedState, owner, d1))) {
       return { state: verifiedState, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Current verification approval is not issuer-approved at the active owner generation'] };
     }
-    const diffInfo = await ports.repositoryPort.inspectDiff(task.initialRevisionDigest);
+    const diffInfo = await traceAgentCall('inspect-diff', () => ports.repositoryPort.inspectDiff(task.initialRevisionDigest));
     if (!validDiffInfo(diffInfo)) return { state: verifiedState, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Current repository diff response is invalid'] };
     if (!trusted.admissionContextForCheck) {
       return { state: verifiedState, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Verification requires owner-issued current check admissions'] };

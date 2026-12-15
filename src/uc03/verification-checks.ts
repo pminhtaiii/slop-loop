@@ -1,3 +1,4 @@
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateTaskState, validateVerificationResult } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
 import type { BugTask, RepositoryAdmissionContextV02, RepositoryPort, RepositoryPortV02, StatePortV02, TaskState, VerificationResult } from '../contracts/foundation/uc03.ts';
@@ -222,7 +223,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
           }
         }
       } else {
-        checkResult = await (repository as RepositoryPort).runTests(check);
+        checkResult = await traceAgentCall('run-check', () => (repository as RepositoryPort).runTests(check));
         if (
           checkResult &&
           typeof checkResult === 'object' &&

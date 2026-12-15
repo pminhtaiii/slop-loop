@@ -43,12 +43,6 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
       grid.appendChild(kvItem("Checkpoint", rr.persistence.ack.receiptId + " (v" + rr.persistence.ack.storeRecordVersion + ")"));
     }
     summaryCard.appendChild(grid);
-    if (rr.observationDigest) {
-      var dig = el("div", "crumb mono", "digest: " + String(rr.observationDigest).slice(0, 20) + "...");
-      dig.style.opacity = "0.7";
-      dig.style.fontSize = "11px";
-      summaryCard.appendChild(dig);
-    }
     renderRawJsonToggle(summaryCard, "Raw Review Payload", rr);
     hero.appendChild(summaryCard);
 
@@ -169,7 +163,9 @@ const WORKSPACE_UI_UC04_UC06_SCRIPT = String.raw`
       actHead.appendChild(actClose);
       actBox.appendChild(actHead);
       var rawOut = String(state.uc04TaskActionResult.output || "Completed.");
-      var cleanOut = rawOut.replace(/\(Reason:\s*\{[^}]*"mode"\s*:\s*"([^"]+)"[^}]*\}\)/g, "(Reason: $1)");
+      var cleanOut = rawOut
+        .replace(/\(Reason:\s*\{[^}]*"mode"\s*:\s*"([^"]+)"[^}]*\}\)/g, "(Reason: $1)")
+        .replace(/\s*Key:\s*(?:pause|resume|compact)-[a-z0-9-]+/gi, "");
       renderRichText(actBox, cleanOut);
       recCard.appendChild(actBox);
     }

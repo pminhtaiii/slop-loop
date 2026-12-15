@@ -7,6 +7,7 @@
 import { resolveTriageTarget, type TriageTarget } from '../runtime/workspace-ui-target.ts';
 import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { resolve } from 'node:path';
@@ -31,6 +32,7 @@ export interface WorkspaceUiCliArgs {
   /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
   readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
+  readonly harnessRoot?: string;
   readonly triageRoot?: string;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
@@ -56,7 +58,6 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let hostPath: string | undefined;
   let standalone = false;
   let live = false;
-  let triageRoot: string | undefined;
   let token: string | undefined;
   let embedDir: string | undefined;
   let embedDigest: string | undefined;
@@ -66,6 +67,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let rerankVariant: string | undefined;
   let rerankOnnxPath: string | undefined;
   let proxyTimeoutMs: number | undefined;
+  let repoRoot: string | undefined;
   let port = DEFAULT_PORT;
 
   for (let i = 0; i < args.length; i++) {
@@ -74,12 +76,12 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
-    } else if (arg === '--standalone') {
-      standalone = true;
     } else if (arg === '--repo-root') {
       const value = args[++i];
-      if (triageRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('Expected one --repo-root directory');
-      triageRoot = value;
+      if (repoRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('INVALID_REPO_ROOT: expected one --repo-root directory');
+      repoRoot = value;
+    } else if (arg === '--standalone') {
+      standalone = true;
     } else if (arg === '--live') {
       live = true;
     } else if (arg === '--token' && i + 1 < args.length) {
@@ -112,7 +114,6 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     }
   }
 
-  if (triageRoot !== undefined && !live) throw new Error('--repo-root requires --live');
   if (!targetUrl && !hostPath && !standalone && !live) {
     throw new Error('MISSING_TARGET_OR_HOST');
   }
@@ -130,13 +131,13 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       ? { embedDir, embedDigest, embedVariant, rerankDir, rerankDigest, rerankVariant, rerankOnnxPath }
       : undefined;
   return {
-    ...(triageRoot === undefined ? {} : { triageRoot }),
     targetUrl,
     hostPath,
     standalone,
     live,
     token,
     port,
+    ...(repoRoot !== undefined ? { repoRoot, harnessRoot: process.cwd() } : {}),
     ...(uc02Artifacts ? { uc02Artifacts } : {}),
     ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),
   };
@@ -258,12 +259,17 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse, target?: T
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  const repoRoot = options.repoRoot ?? process.cwd();
+  // Programmatic callers historically supplied the harness through repoRoot.
+  const harness = resolve(options.harnessRoot ?? options.repoRoot ?? process.cwd());
+  const repoRoot = resolve(options.harnessRoot ?? process.cwd(), options.repoRoot ?? '.');
+  if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('INVALID_REPO_ROOT');
+  }
   const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
-  const target = options.live ? resolveTriageTarget(repoRoot, await resolveCanonicalPath(storeRoot), options.triageRoot) : undefined;
+  const target = options.live ? resolveTriageTarget(harness, await resolveCanonicalPath(storeRoot), options.triageRoot ?? repoRoot) : undefined;
   const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
   if (options.live && !options.env) {
-    loadWorkspaceEnv(repoRoot, liveEnv);
+    loadWorkspaceEnv(harness, liveEnv);
   }
 
   let targetUrl = options.targetUrl;

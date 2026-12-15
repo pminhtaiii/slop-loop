@@ -1,5 +1,8 @@
 import { ApprovalServiceError } from '../approvals/service-data.ts';
 import { END, START, StateGraph } from '@langchain/langgraph';
+import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import { traceAgentStep } from '../runtime/langsmith-tracing.ts';
 import { isAdmittedForProduction, type BugTask, type TaskState } from '../contracts/foundation/uc03.ts';
 import { createInvestigateNode, createPatchNode, createRepairNode } from './graph-nodes.ts';
 import { createVerifyNode } from './graph-verify.ts';
@@ -31,6 +34,23 @@ export type { UC03ExecutionEvidence, UC03GraphConfig, UC03GraphPorts, UC03GraphS
 
 const WORKFLOW_NODES = ['Investigate', 'AwaitPlan', 'AwaitFeedback', 'Patch', 'Verify', 'Review', 'Repair', 'Deliver', 'Incomplete'] as const;
 
+class DisabledLangChainTracer extends BaseCallbackHandler {
+  readonly name = 'langchain_tracer';
+
+  getRunTreeWithTracingConfig(): undefined {
+    return undefined;
+  }
+}
+
+function step(name: 'Validate' | (typeof WORKFLOW_NODES)[number], node: UC03GraphNode): UC03GraphNode {
+  return state =>
+    traceAgentStep(
+      name,
+      () => node(state),
+      update => update.terminalOutcome ?? 'COMPLETED',
+    );
+}
+
 function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
   const nodes = {
     startTask: async (state: TaskState) => {
@@ -57,9 +77,7 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
     Repair: createRepairNode(ports, config),
     Deliver: createDeliverNode(ports, config),
     Incomplete: createIncompleteNode(ports, config),
-  };
-  const workflow = new StateGraph(UC03StateAnnotation)
-    .addNode('Validate', async (state: UC03GraphState) => {
+    Validate: async (state: UC03GraphState): ReturnType<UC03GraphNode> => {
       if (!state.task) return { terminalOutcome: 'INCOMPLETE' as const, reasons: ['Missing required task'] };
       const validation = await validateGraphInput(state.task, state.state, ports.statePort);
       if (!validation.ok) {
@@ -94,16 +112,19 @@ function createWorkflowApp(ports: UC03GraphPorts, config?: UC03GraphConfig) {
       }
       const milestones = starting ? nodes.taskStarted(authoritative, state.milestones ?? []) : state.milestones;
       return { state: authoritative, milestones };
-    })
-    .addNode('Investigate', nodes.Investigate)
-    .addNode('AwaitPlan', nodes.AwaitPlan)
-    .addNode('AwaitFeedback', nodes.AwaitFeedback)
-    .addNode('Patch', nodes.Patch)
-    .addNode('Verify', nodes.Verify)
-    .addNode('Review', nodes.Review)
-    .addNode('Repair', nodes.Repair)
-    .addNode('Deliver', nodes.Deliver)
-    .addNode('Incomplete', nodes.Incomplete);
+    },
+  };
+  const workflow = new StateGraph(UC03StateAnnotation)
+    .addNode('Validate', step('Validate', nodes.Validate))
+    .addNode('Investigate', step('Investigate', nodes.Investigate))
+    .addNode('AwaitPlan', step('AwaitPlan', nodes.AwaitPlan))
+    .addNode('AwaitFeedback', step('AwaitFeedback', nodes.AwaitFeedback))
+    .addNode('Patch', step('Patch', nodes.Patch))
+    .addNode('Verify', step('Verify', nodes.Verify))
+    .addNode('Review', step('Review', nodes.Review))
+    .addNode('Repair', step('Repair', nodes.Repair))
+    .addNode('Deliver', step('Deliver', nodes.Deliver))
+    .addNode('Incomplete', step('Incomplete', nodes.Incomplete));
 
   workflow.addEdge(START, 'Validate');
   workflow.addConditionalEdges('Validate', (state: UC03GraphState) => {
@@ -236,7 +257,15 @@ export async function runUC03Graph(task: BugTask, ports: UC03GraphPorts, config?
 
   const app = buildUC03Graph(ports, config);
   try {
-    const output = await app.invoke({ task, state: initialState, reasons: [], milestones: [] }, { recursionLimit: graphRecursionLimit(config?.recursionLimit) });
+    const output = await AsyncLocalStorageProviderSingleton.getInstance().run(undefined, () =>
+      app.invoke(
+        { task, state: initialState, reasons: [], milestones: [] },
+        {
+          callbacks: [new DisabledLangChainTracer()],
+          recursionLimit: graphRecursionLimit(config?.recursionLimit),
+        },
+      ),
+    );
     const reportOutcome = output.finalReport?.outcome;
     const outcome = reportOutcome ?? output.terminalOutcome ?? output.state?.outcome ?? 'INCOMPLETE';
     return attachUC03ExecutionEvidence(

@@ -1,3 +1,4 @@
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { validateRepositoryExecutionReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import { validateRepositoryClaimV02 } from './repository-claim-lifecycle.ts';
 import { normalizeCommandResult } from './repository-command-outcome.ts';
@@ -380,9 +381,9 @@ export class AuthoritativeExecutionGuard<TPorts extends ExecutionGuardPorts | Ex
     try {
       let res: unknown;
       if (action.kind === 'apply_patch') {
-        res = await this.ports.repositoryPort.applyPatch(action as ApplyPatchAction, context);
+        res = await traceAgentCall('apply-patch', () => this.ports.repositoryPort.applyPatch(action as ApplyPatchAction, context));
       } else if (action.kind === 'run_command') {
-        res = await this.ports.repositoryPort.runCommand(action as RunCommandAction, context);
+        res = await traceAgentCall('run-command', () => this.ports.repositoryPort.runCommand(action as RunCommandAction, context));
       } else {
         return {
           outcome: 'denied',

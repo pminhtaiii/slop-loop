@@ -71,6 +71,13 @@ describe('Workspace UI CLI argument parser', () => {
     assert.equal(parsed.port, 4173);
   });
 
+  it('parses --repo-root and rejects empty or missing directory', async () => {
+    const parsed = parseWorkspaceUiArgs(['--live', '--repo-root', '../other-repo']);
+    assert.equal(parsed.repoRoot, '../other-repo');
+    assert.throws(() => parseWorkspaceUiArgs(['--live', '--repo-root', '   ']), /INVALID_REPO_ROOT/);
+    await assert.rejects(() => startWorkspaceUiServer({ standalone: true, port: 0, repoRoot: join(tmpdir(), `missing-repo-${Date.now()}`) }), /INVALID_REPO_ROOT/);
+  });
+
   it('rejects missing, conflicting, or invalid arguments', () => {
     assert.throws(() => parseWorkspaceUiArgs([]), /MISSING_TARGET_OR_HOST/);
     assert.throws(() => parseWorkspaceUiArgs(['--target', 'http://127.0.0.1:1', '--host', 'h.json']), /CONFLICTING_TARGET_AND_HOST/);

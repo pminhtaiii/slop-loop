@@ -7,7 +7,25 @@
  * string cannot become markup.
  */
 
-import { SCRIPT, STYLE } from './console-page-assets.ts';
+import { SCRIPT } from './console-page-assets.ts';
+
+const STYLE = `
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0 auto; max-width: 72rem; padding: 1rem; line-height: 1.4; }
+section { border: 1px solid #8884; border-radius: .5rem; padding: .75rem 1rem; margin: 1rem 0; }
+label { display: block; margin: .4rem 0 .15rem; font-weight: 600; }
+input, select, textarea, button { font: inherit; max-width: 100%; }
+input:not([type=radio]):not([type=checkbox]), textarea, select { width: 100%; box-sizing: border-box; }
+textarea { min-height: 3rem; }
+button { margin: .5rem .5rem .5rem 0; padding: .35rem .9rem; }
+fieldset { border: 0; margin: 0; padding: 0; }
+legend { font-weight: 700; }
+pre { white-space: pre-wrap; word-break: break-word; background: #8881; padding: .5rem; border-radius: .35rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
+dt { font-weight: 700; }
+dd { margin: 0; word-break: break-word; }
+.hint { font-weight: 400; font-size: .85em; opacity: .8; }
+`;
 
 const PROFILE_ID = 'uc03-runtime-evaluation-v1';
 
@@ -102,6 +120,7 @@ export function renderConsolePage(): string {
 <button type="button" id="toggle-poll">Toggle polling</button>
 <span id="poll-state" role="status">paused</span>
 <pre id="experiment" tabindex="0">not loaded</pre>
+<a id="private-trace" hidden target="_blank" rel="noopener noreferrer">Private LangSmith trace (delivery may be partial)</a>
 </section>
 
 <section aria-labelledby="approval-heading">

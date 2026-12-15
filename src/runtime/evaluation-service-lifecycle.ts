@@ -3,6 +3,7 @@ import { deepFreeze } from '../contracts/foundation/uc03/v02/admission/snapshot.
 import { sha256Text } from '../uc01/contracts.ts';
 import { bindEvaluationSource, isAdmittedEvaluationProfile, type BoundSource, type EvaluationProfile } from './evaluation-profile.ts';
 import { appendMilestoneViews } from './evaluation-milestone-view.ts';
+import { createLangSmithTracer } from './langsmith-tracing.ts';
 import {
   bindingsExplained,
   fail,
@@ -33,6 +34,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     throw new Error('Invalid evaluation service dependencies');
   }
   const now = deps.now ?? (() => new Date().toISOString());
+  const trace = deps.trace ?? createLangSmithTracer({});
   const nextId = deps.ids ?? (() => `exp-${randomUUID()}`);
   const host = { profile: deps.profile as EvaluationProfile, catalog: deps.catalog, repositoryIds: deps.repositoryIds, checkSetIds: deps.checkSetIds };
   const experiments = new Map<string, ExperimentRecord>();
@@ -56,7 +58,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     return ok(bound.value);
   };
 
-  const execute = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null): Promise<EvaluationGraphResult> => {
+  const runGraph = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null): Promise<EvaluationGraphResult> => {
     const ports = deps.graph.portsFor(Object.freeze({ experimentId: experiment.id, source: experiment.startedSource }));
     return deps.graph.run(
       Object.freeze({
@@ -68,6 +70,12 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
         answers: Object.freeze([...experiment.answers]),
       }),
     );
+  };
+
+  const execute = (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null) => {
+    const run = () => runGraph(experiment, direction);
+    experiment.traceLink = {};
+    return trace(run, result => result.outcome, experiment.traceLink);
   };
 
   const applyResult = (experiment: ExperimentRecord, result: EvaluationGraphResult): void => {

@@ -1,3 +1,4 @@
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { safeSnapshot } from '../contracts/foundation/uc03/v02/admission/snapshot.ts';
 import { validateProviderRequestOutcomeReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import { providerClaim, providerAttempt, sameProviderActor } from './provider-admission.ts';
@@ -249,7 +250,8 @@ export class HostModelPortV02 implements ModelPortV02 {
     // Dispatched transport execution
     const tracker =
       typeof this.options.statePort.confirmDispatch === 'function' ? createDispatchConfirmationTracker(this.options.statePort, claim, attempt, executorIdentity.payloadDigest) : undefined;
-    const transportRes = await executeTransport(this.options.transport, payload, snapshotRequest, tracker ? { confirmLaunch: () => tracker.confirmLaunch() } : undefined);
+    const execute = () => executeTransport(this.options.transport, payload, snapshotRequest, tracker ? { confirmLaunch: () => tracker.confirmLaunch() } : undefined);
+    const transportRes = await (snapshotRequest.role === 'coder' ? traceAgentCall('coder', execute) : execute());
     await tracker?.closeAndSettle();
 
     const usage = 'observedUsage' in transportRes ? transportRes.observedUsage : undefined;
