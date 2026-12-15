@@ -10,8 +10,10 @@ const WORKSPACE_UI_FEED_SCRIPT = String.raw`
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
-    hero.appendChild(el("h1", "hero-title", wf.title));
-    hero.appendChild(el("p", "hero-sub", wf.sub));
+    if (state.workflow !== "triage" || !hasActiveUcResult()) {
+      hero.appendChild(el("h1", "hero-title", wf.title));
+      hero.appendChild(el("p", "hero-sub", wf.sub));
+    }
 
     renderUc06Section(hero);
     renderUc04Section(hero);
