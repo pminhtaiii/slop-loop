@@ -562,6 +562,7 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     revisionDigest: computeCanonicalSha256('rev'),
     policyDigest: computeCanonicalSha256('pol'),
   };
+  const answer = Promise.withResolvers<boolean>();
   let hostRuns = 0;
   const host: QuestionRuntimeHost = {
     repositoryIds: ['repo'],
@@ -572,7 +573,9 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     binding: id => (id === 'repo' ? binding : undefined),
     configurationDigest: profile => computeCanonicalSha256({ profile, model: 'scripted' }),
     close: async () => undefined,
-    async run(request) {
+    async run(request, _control, onRetrieval) {
+      onRetrieval?.();
+      await answer.promise;
       hostRuns += 1;
       const reserved = request.budget.reserveModelCall(10);
       assert.ok(reserved.ok);
@@ -609,12 +612,16 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     });
     assert.equal(ask.status, 202);
     const askJson = (await ask.json()) as { result: { activityId: string; sessionId: string } };
-    const sse = await readSseFull(`${ui.url}/api/activity/${encodeURIComponent(askJson.result.activityId)}`, {
-      'x-operator-token': token,
-      Origin: ui.url,
-    });
-    assert.equal(sse.status, 200);
-    assert.match(sse.text, /"kind":"completed"/u);
+    const stream = await fetch(`${ui.url}/api/activity/${askJson.result.activityId}`, { headers: hdrs, signal: AbortSignal.timeout(30_000) });
+    assert.equal(stream.status, 200);
+    assert.ok(stream.body);
+    let events = '';
+    for await (const chunk of stream.body) {
+      events += new TextDecoder().decode(chunk);
+      if (events.includes('"stage":"retrieval-started"')) answer.resolve(true);
+    }
+    assert.match(events, /"stage":"retrieval-started"/u);
+    assert.match(events, /"kind":"completed"/u);
 
     const ref = await fetch(`${ui.url}/api/conversations/questions/${encodeURIComponent(askJson.result.sessionId)}`, {
       headers: { 'x-operator-token': token, Origin: ui.url },
@@ -665,6 +672,7 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
       const eRes = await fetch(`http://127.0.0.1:${eAddr.port}/api/activity/${firstId}`);
       assert.equal(eRes.status, 404);
     } finally {
+      answer.resolve(true);
       await new Promise<void>(resolve => evictedServer.close(() => resolve()));
     }
   } finally {
@@ -674,4 +682,63 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     await qHttp.close();
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('session refresh stays bound to the active receipt through transient errors and delayed turns', async t => {
+  const token = 'studio-controlled-token';
+  const targetUrl = 'http://127.0.0.1:8123';
+  await assert.rejects(startWorkspaceUiServer({ token, port: 0, targetUrl, uc02TargetUrl: 'bad-url' }), /INVALID_UC02_TARGET_URL/u);
+  const session = { sessionId: 'session', taskId: 'task', sessionVersion: 2 };
+  const hold = Promise.withResolvers<boolean>();
+  let mode = 'malformed';
+  const ui = await startWorkspaceUiServer({
+    standalone: true,
+    port: 0,
+    token,
+    uc02TargetUrl: targetUrl,
+    fetch: input => {
+      const path = new URL(String(input)).pathname;
+      const ok = (result: unknown) => Promise.resolve(Response.json({ ok: true, result }));
+      if (mode === 'throw') throw new Error('worker interrupted');
+      if (path.endsWith('/sessions')) return ok(mode === 'malformed' ? {} : session);
+      if (path.endsWith('/tasks')) return ok({ ...session, operationId: 'first' });
+      if (path.endsWith('/turns')) return hold.promise.then(() => Response.json({ result: { ...session, operationId: 'second' } }));
+      if (path.includes('/operations/'))
+        return ok({ ...session, sessionId: mode === 'foreign' ? 'elsewhere' : 'session', operationId: path.split('/').at(-1), status: 'completed', result: { answer: path.split('/').at(-1) } });
+      if (mode === 'temporary') return Promise.resolve(Response.json({ error: 'UNAVAILABLE' }, { status: 503 }));
+      return ok(session);
+    },
+  });
+  t.after(async () => {
+    hold.resolve(true);
+    await ui.close();
+  });
+  const headers = { 'x-operator-token': token, Origin: ui.url, 'content-type': 'application/json' };
+  const base = ui.url + '/api/conversations/questions';
+  const post = async (path = '') => {
+    const response = await fetch(base + path, { method: 'POST', headers, body: JSON.stringify({ question: 'What?', repositoryId: 'repo' }) });
+    assert.equal(response.status, 202);
+    const data = (await response.json()) as { result: { activityId: string } };
+    return ui.url + '/api/activity/' + data.result.activityId;
+  };
+  assert.equal((await fetch(base + '/unknown', { headers })).status, 403);
+  assert.match((await readSseFull(await post(), headers)).text, /INVALID_UPSTREAM_RESPONSE/u);
+  mode = 'throw';
+  assert.match((await readSseFull(await post(), headers)).text, /UPSTREAM_ERROR/u);
+  mode = 'ok';
+  assert.match((await readSseFull(await post(), headers)).text, /"kind":"completed"/u);
+  const refresh = () => fetch(base + '/session?opId=first', { headers });
+  mode = 'temporary';
+  assert.equal((await refresh()).status, 502);
+  mode = 'foreign';
+  assert.equal((await refresh()).status, 502);
+  mode = 'ok';
+  assert.match(await (await refresh()).text(), /"answer":"first"/u);
+  const stream = await post('/session/tasks/task/turns');
+  const pending = await (await refresh()).text();
+  assert.match(pending, /"status":"running"/u);
+  assert.doesNotMatch(pending, /first/u);
+  hold.resolve(true);
+  assert.match((await readSseFull(stream, headers)).text, /"kind":"completed"/u);
+  assert.match(await (await refresh()).text(), /"answer":"second"/u);
 });

@@ -169,6 +169,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   let targetUrl = options.targetUrl;
   let liveTargetUrl: string | undefined;
   let uc02TargetUrl: string | undefined = options.uc02TargetUrl;
+  if (uc02TargetUrl !== undefined && (!URL.canParse(uc02TargetUrl) || !['http:', 'https:'].includes(new URL(uc02TargetUrl).protocol))) throw new Error('INVALID_UC02_TARGET_URL');
   let closeEmbedded: (() => Promise<void>) | undefined;
   const activityRegistry = options.activityRegistry ?? createWorkspaceActivityRegistry();
   let generatedToken = false;

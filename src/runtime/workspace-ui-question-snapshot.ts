@@ -1,0 +1,66 @@
+import { sanitizeActivityText } from './workspace-ui-activity.ts';
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const SAFE_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
+const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const idOr = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_ID.test(v) ? v : fb);
+const codeOf = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_CODE.test(v) ? v : fb);
+const posInt = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : fb);
+function scrub(raw: string, tok: string, max = 1000, multi = false): string {
+  const s = tok.length >= 6 ? raw.replaceAll(tok, '[redacted]') : raw;
+  if (!multi) return sanitizeActivityText(s, max);
+  const out = s
+    .replaceAll('\r\n', '\n')
+    .split('\n')
+    .map(l => sanitizeActivityText(l, max))
+    .join('\n')
+    .trim();
+  return out.length <= max ? out : `${out.slice(0, Math.max(0, max - 1))}…`;
+}
+
+const scrubPath = (raw: string, tok: string): string => (/^(?:[A-Za-z]:\\|\/)/u.test(scrub(raw, tok, 240)) ? '[path]' : scrub(raw, tok, 240));
+
+export function buildSnap(
+  sid: string,
+  ver: number,
+  expired: boolean,
+  taskId: string | null,
+  turnId: string | null,
+  status: string,
+  d: Record<string, unknown> | null,
+  tok: string,
+): Record<string, unknown> & { kind: string | null; claims: unknown[]; citations: unknown[]; limitations: string[]; clarification: { clarificationId: string } | null } {
+  const arr = (k: string): unknown[] => (d && Array.isArray(d[k]) ? d[k] : []);
+  const sc = (v: unknown, m = 1000, nl = false): string | undefined => (typeof v === 'string' ? scrub(v, tok, m, nl) : undefined);
+  const kind = d ? codeOf(d['kind'], '') || null : null;
+  const claims = arr('claims').flatMap((c, i) =>
+    rec(c) && typeof c['text'] === 'string'
+      ? [{ claimId: idOr(c['claimId'], `c-${i + 1}`), text: scrub(c['text'], tok, 1200), kind: c['kind'] === 'inference' ? ('inference' as const) : ('observation' as const) }]
+      : [],
+  );
+  const citations = arr('citations').flatMap(c => {
+    if (!rec(c)) return [];
+    const p = str(c['path']) ?? str(c['file']) ?? '';
+    if (!p) return [];
+    const rng = rec(c['range']) ? c['range'] : c;
+    const s = posInt(Number(rng['startLine'] ?? c['startLine'] ?? c['line'] ?? 1), 1);
+    const e = Math.max(s, posInt(Number(rng['endLine'] ?? c['endLine'] ?? s), s));
+    const ex = sc(c['excerpt'] ?? c['snippet'], 1200, true);
+    const sym = sc(c['symbol'], 160);
+    const evId = idOr(c['evidenceId'], '');
+    return [{ ...(evId ? { evidenceId: evId } : {}), path: scrubPath(p, tok), startLine: s, endLine: e, ...(sym ? { symbol: sym } : {}), ...(ex ? { excerpt: ex } : {}) }];
+  });
+  const limitations = arr('limitations').flatMap(v => (typeof v === 'string' ? [scrub(v, tok, 500)] : []));
+  const rc = d && rec(d['clarification']) && typeof d['clarification']['question'] === 'string' ? d['clarification'] : null;
+  const clarExp = rc ? sc(rc['explanation'], 600) : undefined;
+  const clarification = rc
+    ? {
+        clarificationId: idOr(rc['clarificationId'], 'clarification-1'),
+        round: posInt(rc['round'], 1),
+        question: scrub(String(rc['question']), tok, 600),
+        ...(clarExp ? { explanation: clarExp } : {}),
+      }
+    : null;
+  const answer = claims.length ? claims.map(c => c.text).join('\n\n') : (d && (sc(d['answer'], 2000) || sc(d['explanation'], 800) || sc(d['message'], 400))) || clarification?.question || '';
+  return { sessionId: sid, sessionVersion: ver, expired, taskId, turnId, status, kind, answer, claims, citations, limitations, clarification };
+}

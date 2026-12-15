@@ -72,8 +72,15 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     live = new Map<string, LiveSession>(),
     pending = new Map<string, Promise<void>>(),
     admissions = new Set<Promise<unknown>>(),
-    controllers = new Map<string, { readonly controller: AbortController; readonly sessionId: string; readonly taskId: string | null }>(),
+    controllers = new Map<
+      string,
+      { readonly retrieval: ReturnType<typeof Promise.withResolvers<undefined>>; readonly controller: AbortController; readonly sessionId: string; readonly taskId: string | null }
+    >(),
     admitting = new Set<string>();
+  const runHost: QuestionRuntimeHost['run'] = (request, bounded) => {
+    const job = [...controllers.values()].find(item => item.sessionId === request.identity.sessionId && item.taskId === request.identity.taskId);
+    return host.run(request, bounded, () => job?.retrieval.resolve(undefined));
+  };
   let closing = false;
   const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + options.maxOperationMs });
   async function read(id: string): Promise<{ record: StoredQuestionSession; version: number } | null> {
@@ -129,7 +136,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     const created = openSession({
       sessionId: record.sessionId,
       pricing: host.pricing,
-      run: host.run.bind(host),
+      run: runHost,
       durability: {
         restore: record.core,
         persist: async core => {
@@ -160,7 +167,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
     if (closing) return failure('blocked', 'SERVICE_CLOSED');
     if (old) return old.record.creation.digest === digest ? success(old.record.creation.receipt, 201) : failure('conflict', 'IDEMPOTENCY_CONFLICT');
     if (!serviceRecord(command.input) || Object.keys(command.input).length) return failure('invalid-input', 'INVALID_SESSION_INPUT');
-    const session = openSession({ sessionId: id, pricing: host.pricing, run: host.run.bind(host) });
+    const session = openSession({ sessionId: id, pricing: host.pricing, run: runHost });
     if (!session.ok) return failure('blocked', 'HOST_UNAVAILABLE');
     const core = captureQuestionSession(session.value);
     if (!core) return failure('blocked', 'STATE_UNAVAILABLE');
@@ -239,7 +246,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
   function schedule(entry: LiveSession, op: QuestionOperationRecord, admission: QuestionCommandAdmission): void {
     entry.active++;
     const controller = new AbortController();
-    controllers.set(op.operationId, { controller, sessionId: entry.record.sessionId, taskId: op.taskId });
+    controllers.set(op.operationId, { retrieval: Promise.withResolvers<undefined>(), controller, sessionId: entry.record.sessionId, taskId: op.taskId });
     if (closing) controller.abort();
     const job = new Promise<void>(resolve => {
       setImmediate(() => {
@@ -355,7 +362,7 @@ export function createQuestionService(options: QuestionServiceOptions): Question
         evidenceTier: host.tier === 'host' ? 'host-unverified' : 'controlled',
       }),
     command,
-    ...createQuestionServiceReads(store, host, observe, pending),
+    ...createQuestionServiceReads(store, host, observe, pending, id => controllers.get(id)?.retrieval.promise),
     async drain() {
       while (pending.size) await Promise.allSettled([...pending.values()]);
     },

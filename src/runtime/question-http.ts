@@ -178,7 +178,19 @@ export async function createQuestionHttpServer(options: QuestionHttpServerOption
         return;
       }
       if (resource === 'operations' && parts.length === 2) {
-        serviceResult(res, await service.operation(part(1), req.headers['x-studio-wait'] === 'completion'));
+        const result = await service.operation(part(1), req.headers['x-studio-wait'] === 'completion', () => {
+          if (res.destroyed) return;
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'cache-control': 'no-store',
+            'x-studio-stage': 'retrieval-started',
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'no-referrer',
+          });
+          res.flushHeaders();
+        });
+        if (res.headersSent) res.end(JSON.stringify(result.ok ? { ok: true, result: result.value } : { ok: false, error: result.reasonCode }));
+        else serviceResult(res, result);
         return;
       }
       if (resource === 'sessions' && parts.length === 2) {

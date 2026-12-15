@@ -23,7 +23,7 @@ try {
       status,
       version: 2,
       control: { taskVersion: 1, controlVersion: mismatch || mode !== 'waiting' ? 3 : 2 },
-      submission: { questions: [{ questionId: 'clarify', questionDigest: digest, text: 'Which behavior?' }] },
+      workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] },
       milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [],
     });
     const host = createServer(async (req, res) => {
@@ -40,6 +40,7 @@ try {
         await gate.promise;
         return send({
           ...session,
+          operationId: 'op' + turns,
           status: 'completed',
           result: { kind: 'answered', claims: [{ text: 'Controlled answer ' + turns }], citations: [{ path: 'src/a.py', range: { startLine: 2, endLine: 4 }, excerpt: 'return value' }] },
         });
@@ -51,6 +52,9 @@ try {
         return send({ experiment: experiment() });
       }
       if (path === '/api/experiments/exp/answers') {
+        let body = '';
+        for await (const part of req) body += part;
+        assert.deepEqual(JSON.parse(body).answers, ['Round up', 'Calendar']);
         status = 'waiting-approval';
         return send({ experiment: experiment() });
       }
@@ -95,15 +99,42 @@ try {
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
     };
+    async function switchDuringAdmission(path, workflow, other) {
+      const received = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route(
+        path,
+        async route => {
+          const response = await route.fetch();
+          received.resolve();
+          await release.promise;
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await page.click('#conv-submit-btn');
+      await received.promise;
+      await page.click('[data-conv-wf=' + other + ']');
+      const admitted = page.waitForResponse(response => response.url().endsWith(path.slice(2)));
+      release.resolve();
+      await admitted;
+      await page.click('[data-conv-wf=' + workflow + ']');
+    }
     try {
       await open('/conversation/questions');
       for (let i = 1; i <= 2; i++) {
         await page.fill('#conv-prompt-input', 'Question ' + i);
-        await page.click('#conv-submit-btn');
         if (i === 1) {
+          await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
           await page.getByText(/retrieval-started/).waitFor();
           assert.equal(await page.getByText('Controlled answer 1').count(), 0);
           gate.resolve();
+        } else {
+          await page.route('**/api/conversations/questions/session', route => route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } }), { times: 1 });
+          await page.click('#conv-submit-btn');
+          await page.getByText('Refresh session state').waitFor();
+          assert.ok(await page.locator('#conv-submit-btn').isDisabled());
+          await page.getByText('Refresh session state').click();
         }
         await page.getByText('Controlled answer ' + i).waitFor();
       }
@@ -131,12 +162,15 @@ try {
       await page.fill('#conv-prompt-input', 'Fix calculation');
       await page.fill('#conv-repair-observed', 'Incorrect');
       await page.fill('#conv-repair-expected', 'Correct');
-      await page.click('#conv-submit-btn');
-      await page.getByLabel('Clarification answer').fill('Round up');
+      await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
+      await page.getByLabel('Clarification answer 1').fill('Round up');
+      await page.getByText('Submit Answer').click();
+      await page.getByLabel('Clarification answer 2').fill('Calendar');
       await page.getByText('Submit Answer').click();
       await approve.click();
       await page.getByText(/Approved. Resume separately/).waitFor();
       assert.equal(continued, 0);
+      await open('/conversation/repair?experimentId=exp');
       await page.getByText('Resume task').click();
       await page.getByText('Final Outcome: completed').waitFor();
       await page.getByText('Checks: Verification passed').waitFor();

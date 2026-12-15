@@ -285,9 +285,9 @@ export async function createLiveUc02Upstream(options: {
           service = createQuestionService({
             host: {
               ...activeHost,
-              async run(request, control) {
+              async run(request, control, onRetrieval) {
                 currentBinding = await activeOwner.inspectBinding();
-                return activeHost.run(request, control);
+                return activeHost.run(request, control, onRetrieval);
               },
             },
             store,
@@ -359,10 +359,10 @@ export async function createLiveUc02Upstream(options: {
       if ('error' in inner) return { ok: false, status: 'blocked', reasonCode: inner.error };
       return inner.service.task(sessionId, taskId, input);
     },
-    async operation(operationId) {
+    async operation(operationId, wait, onRetrieval) {
       const inner = await ensureInner();
       if ('error' in inner) return { ok: false, status: 'blocked', reasonCode: inner.error };
-      return inner.service.operation(operationId);
+      return inner.service.operation(operationId, wait, onRetrieval);
     },
     async drain() {
       if (initialized) await initialized.service.drain();

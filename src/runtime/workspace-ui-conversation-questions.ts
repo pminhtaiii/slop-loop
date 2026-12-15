@@ -72,30 +72,37 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
     async function refreshSession(ctx) {
       var q = ctx.state.questions;
-      if (!q.sessionId) return;
+      if (!q.sessionId || q.admitting) return;
+      var session = q.sessionId, generation = ++q.generation;
+      function current() { return ctx.state.workflow === "questions" && q.generation === generation && q.sessionId === session; }
+      ctx.state.pendingSubmit = true;
       try {
         var snap = await ctx.apiCall("questionSessionRefresh", { sessionId: q.sessionId });
-        if (snap && typeof snap === "object") {
-          if (["accepted","queued","running"].includes(snap.status)) {
-            ctx.state.streamBroken = true;
-            ctx.setStatus("Still running");
-            return ctx.renderAll();
-          }
-          q.sessionId = snap.sessionId || q.sessionId;
-          if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
-          if (snap.taskId) q.taskId = snap.taskId;
-          if (snap.turnId !== undefined) q.turnId = snap.turnId;
-          q.clarificationId = snap.clarification && snap.clarification.clarificationId ? snap.clarification.clarificationId : null;
-          q.expired = Boolean(snap.expired);
-          q.lastResult = snap;
-          var lastTurn = q.turns.length ? q.turns[q.turns.length - 1] : null;
-          if (lastTurn && !lastTurn.result) lastTurn.result = snap;
+        if (!current()) return;
+        if (!snap || typeof snap !== "object" || !snap.status) throw new Error("Invalid question state.");
+        if (["accepted","queued","running"].includes(snap.status)) {
+          ctx.state.pendingSubmit = false;
+          ctx.state.streamBroken = true;
+          ctx.setStatus("Still running");
+          return ctx.renderAll();
         }
+        q.sessionId = snap.sessionId || q.sessionId;
+        if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
+        if (snap.taskId) q.taskId = snap.taskId;
+        if (snap.turnId !== undefined) q.turnId = snap.turnId;
+        q.clarificationId = snap.clarification && snap.clarification.clarificationId ? snap.clarification.clarificationId : null;
+        q.expired = Boolean(snap.expired);
+        q.lastResult = snap;
+        var lastTurn = q.turns.length ? q.turns[q.turns.length - 1] : null;
+        if (lastTurn && !lastTurn.result && !lastTurn.failed) { lastTurn.result = snap; lastTurn.error = null; }
         ctx.state.streamBroken = false;
         ctx.state.error = null;
         ctx.state.pendingSubmit = false;
-        ctx.setStatus(q.expired ? "Session Expired" : "Ready");
+        ctx.setStatus(q.expired ? "Session Expired" : lastTurn && lastTurn.failed ? "Failed" : snap.clarification ? "Clarification Needed" : "Answered");
       } catch (err) {
+        if (!current()) return;
+        ctx.state.pendingSubmit = false;
+        ctx.state.streamBroken = true;
         ctx.state.error = (err && err.message) || "Refresh failed.";
       }
       ctx.renderAll();
@@ -103,6 +110,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
     function startFreshDraft(ctx) {
       var q = ctx.state.questions;
+      ++q.generation;
       var draft = q.freshDraft || q.draft || "";
       q.sessionId = null;
       q.sessionVersion = 0;
@@ -156,7 +164,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           thread.appendChild(card);
         });
 
-        if (ctx.state.streamBroken) {
+        if (ctx.state.streamBroken && !q.admitting) {
           var recCard = ctx.h("div", "conv-card error");
           recCard.setAttribute("role", "status");
           recCard.appendChild(ctx.h("strong", null, "Actions paused"));
@@ -209,6 +217,8 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
         ctx.state.pendingSubmit = true;
         ctx.state.error = null;
+        q.admitting = true;
+        ++q.generation;
         q.freshDraft = text;
         if (promptInput) promptInput.value = "";
         ctx.setStatus("Submitting...");
@@ -236,82 +246,61 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
                 },
               );
 
-          if(ctx.state.workflow!=="questions")return;
+          q.admitting = false;
           var activityId = startRes && startRes.activityId;
           if (!activityId) throw new Error("Missing activityId from server.");
           if (startRes.sessionId) q.sessionId = startRes.sessionId;
           if (startRes.taskId && startRes.taskId !== "pending") q.taskId = startRes.taskId;
           q.pendingActivityId = activityId;
 
-          var turn = { question: text, activityId: activityId, result: null, error: null, refreshed: false };
+          var turn = { question: text, activityId: activityId, result: null, error: null, failed: false };
           q.turns.push(turn);
-          ctx.setStatus("Submitted");
-          ctx.renderAll();
+          q.attach = function () {
+            q.attach = null;
+            ctx.state.pendingSubmit = true;
+            ctx.setStatus("Submitted");
+            ctx.renderAll();
 
-          ctx.connectActivityStream(activityId, {
-            onEvent: function (ev) {
-              if (ev.details) {
-                if (typeof ev.details.sessionId === "string") q.sessionId = ev.details.sessionId;
-                if (typeof ev.details.taskId === "string") q.taskId = ev.details.taskId;
-                if (typeof ev.details.turnId === "string") q.turnId = ev.details.turnId;
-                if (typeof ev.details.sessionVersion === "number") q.sessionVersion = ev.details.sessionVersion;
-                if (ev.details.expired === true) q.expired = true;
-              }
-              if (ev.kind === "failed") {
-                if (ev.outcomeCode === "SESSION_EXPIRED") q.expired = true;
-                turn.error = ev.summary || "Question failed.";
-              }
-            },
-            onTerminal: async function (rec) {
-              q.pendingActivityId = null;
-              ctx.state.pendingSubmit = false;
-              var lastEv = rec && rec.events && rec.events.length ? rec.events[rec.events.length - 1] : null;
-              if (lastEv && lastEv.kind === "failed") {
-                if (lastEv.outcomeCode === "SESSION_EXPIRED" || (lastEv.details && lastEv.details.expired === true)) {
-                  q.expired = true;
-                  turn.error = "Session expired.";
-                  ctx.setStatus("Session Expired");
-                } else {
-                  turn.error = lastEv.summary || "Question failed.";
-                  ctx.setStatus("Failed");
+            ctx.connectActivityStream(activityId, {
+              onEvent: function (ev) {
+                if (ev.details) {
+                  if (typeof ev.details.sessionId === "string") q.sessionId = ev.details.sessionId;
+                  if (typeof ev.details.taskId === "string") q.taskId = ev.details.taskId;
+                  if (typeof ev.details.turnId === "string") q.turnId = ev.details.turnId;
+                  if (typeof ev.details.sessionVersion === "number") q.sessionVersion = ev.details.sessionVersion;
+                  if (ev.details.expired === true) q.expired = true;
                 }
-              }
-              if (!turn.refreshed && q.sessionId) {
-                turn.refreshed = true;
-                try {
-                  var snap = await ctx.apiCall("questionSessionRefresh", { sessionId: q.sessionId });
-                  if (snap && typeof snap === "object") {
-                    q.sessionId = snap.sessionId || q.sessionId;
-                    if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
-                    if (snap.taskId) q.taskId = snap.taskId;
-                    if (snap.turnId !== undefined) q.turnId = snap.turnId;
-                    q.clarificationId = snap.clarification && snap.clarification.clarificationId ? snap.clarification.clarificationId : null;
-                    if (snap.expired) {
-                      q.expired = true;
-                      ctx.setStatus("Session Expired");
-                    } else if (snap.kind === "awaiting-clarification") {
-                      ctx.setStatus("Clarification Needed");
-                    } else if (!lastEv || lastEv.kind !== "failed") {
-                      ctx.setStatus("Answered");
-                    }
-                    if (!turn.error) turn.result = snap;
-                    q.lastResult = snap;
-                  }
-                } catch (refErr) {
-                  turn.error = (refErr && refErr.message) || "Could not refresh question result.";
-                  ctx.state.error = turn.error;
+                if (ev.kind === "failed") {
+                  if (ev.outcomeCode === "SESSION_EXPIRED") q.expired = true;
+                  turn.failed = true;
+                  turn.error = ev.summary || "Question failed.";
                 }
-              }
-              ctx.renderAll();
-            },
-            onFailure: function (msg) {
-              q.pendingActivityId = null;
-              ctx.state.pendingSubmit = false;
-              turn.error = msg;
-              ctx.renderAll();
-            },
-          });
+              },
+              onTerminal: async function () {
+                q.pendingActivityId = null;
+                if (q.expired || !q.sessionId) {
+                  ctx.state.pendingSubmit = false;
+                  ctx.setStatus(q.expired ? "Session Expired" : "Failed");
+                  return;
+                }
+                await refreshSession(ctx);
+              },
+              onFailure: function (msg) {
+                q.pendingActivityId = null;
+                ctx.state.pendingSubmit = false;
+                turn.error = msg;
+                ctx.renderAll();
+              },
+            });
+          };
+          if (ctx.state.workflow === "questions") q.attach();
         } catch (err) {
+          q.admitting = false;
+          if (ctx.state.workflow !== "questions") {
+            q.blocked = !err.status || err.status >= 500;
+            q.error = q.blocked ? "Outcome unknown. Inspect session state." : err.message;
+            return;
+          }
           ctx.state.pendingSubmit = false;
           q.pendingActivityId = null;
           ctx.state.streamBroken = !err.status || err.status >= 500;

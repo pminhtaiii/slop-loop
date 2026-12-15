@@ -27,6 +27,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     pendingSubmit: false,
     activities: {},
     questions: {
+      generation: 0,
       sessionId: null,
       sessionVersion: 0,
       taskId: null,
@@ -39,6 +40,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
       lastResult: null,
     },
     repair: {
+      generation: 0,
       experimentId: null,
       experiment: null,
       approval: null,
@@ -343,14 +345,17 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     if (wf === state.workflow) return;
     detachStream();
     state[state.workflow].blocked = state.streamBroken || state.pendingSubmit || Boolean(state[state.workflow].busy);
+    state[state.workflow].error = state.error;
+    ++state[state.workflow].generation;
     state.workflow = wf;
     state.repair.approval = null;
     state.questions.pendingActivityId = null;
     state.repair.decisionSubmitting = false;
     state.repair.answerSubmitting = false;
-    state.error = null;
+    state.error = state[wf].error || null;
     state.streamBroken = Boolean(state[wf].blocked);
-    state.pendingSubmit = false;
+    state.pendingSubmit = Boolean(state[wf].admitting);
+    if (state[wf].attach) state[wf].attach();
     renderAll();
   }
 
