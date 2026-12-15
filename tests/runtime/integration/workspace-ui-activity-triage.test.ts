@@ -275,3 +275,114 @@ test('provider timeout preserves unknown outcome without automatic resubmission'
     await h.close();
   }
 });
+
+async function boundaryHarness(owner: ReturnType<typeof createServer>) {
+  await new Promise<void>(resolve => owner.listen(0, '127.0.0.1', resolve));
+  const address = owner.address();
+  assert(address && typeof address !== 'string');
+  const activity = createWorkspaceActivityRegistry();
+  const handler = createConversationTriageRoutes({ activity, operatorToken: 'operator', getUc01TargetUrl: () => `http://127.0.0.1:${address.port}` });
+  const server = createServer(async (req, res) => {
+    if (req.url?.startsWith('/api/activity/')) activity.stream(req, res, req.url.slice('/api/activity/'.length), 'operator');
+    else await handler(req, res, req.url ?? '/', 'operator');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const ui = server.address();
+  assert(ui && typeof ui !== 'string');
+  const base = `http://127.0.0.1:${ui.port}`;
+  const get = (path: string) => fetch(base + path, { headers: { 'x-operator-token': 'operator' } });
+  const post = async (path: string, body: unknown) => {
+    const response = await fetch(base + path, { method: 'POST', headers: { 'x-operator-token': 'operator', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(response.status, 202);
+    const data = (await response.json()) as { result: { activityId: string } };
+    await (await get('/api/activity/' + data.result.activityId)).text();
+    return get('/api/conversations/triage/operations/' + data.result.activityId);
+  };
+  return {
+    get,
+    post,
+    close: async () => {
+      activity.closeAll();
+      server.closeAllConnections();
+      owner.closeAllConnections();
+      await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => owner.close(() => resolve()))]);
+    },
+  };
+}
+const boundaryStart = { idempotencyKey: 'start', repositoryId: 'booking', issue: { title: 'Booking failed', body: 'Private reporter body' } };
+
+test('an owner redirect cannot forward credentials or report content to an unadmitted destination', async () => {
+  const received: { token: unknown; body: string }[] = [];
+  const destination = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    received.push({ token: req.headers['x-operator-token'], body: Buffer.concat(chunks).toString() });
+    res.end(JSON.stringify({ ok: true, result: { triageId: 'redirected', version: 1, status: 'timeout' } }));
+  });
+  await new Promise<void>(resolve => destination.listen(0, '127.0.0.1', resolve));
+  const address = destination.address();
+  assert(address && typeof address !== 'string');
+  const owner = createServer((_req, res) => {
+    res.writeHead(307, { location: `http://127.0.0.1:${address.port}/unadmitted` });
+    res.end();
+  });
+  const h = await boundaryHarness(owner);
+  try {
+    const response = await h.post('/api/conversations/triage', boundaryStart);
+    const data = (await response.json()) as { result: { result: Record<string, unknown> } };
+    assert.deepEqual(received, [], 'redirect destination must receive zero requests, credentials and bodies');
+    assert.equal(data.result.result['status'], 'uncertain');
+    assert.equal(data.result.result['triageId'], undefined);
+  } finally {
+    await h.close();
+    destination.closeAllConnections();
+    await new Promise<void>(resolve => destination.close(() => resolve()));
+  }
+});
+
+for (const mismatch of ['task', 'version'] as const)
+  test(`an answer refuses an owner result with a foreign ${mismatch} without enabling continuation`, async () => {
+    let answerSent = false;
+    const reads: string[] = [];
+    const owner = createServer((req, res) => {
+      if (req.method === 'POST' && req.url?.endsWith('/answers')) answerSent = true;
+      if (req.method === 'GET') reads.push(req.url ?? '');
+      const result = { triageId: answerSent && mismatch === 'task' ? 'triage-foreign' : 'triage-known', version: answerSent ? (mismatch === 'version' ? 9 : 2) : 1, status: 'timeout' };
+      res.end(JSON.stringify({ ok: true, result }));
+    });
+    const h = await boundaryHarness(owner);
+    try {
+      await h.post('/api/conversations/triage', boundaryStart);
+      const response = await h.post('/api/conversations/triage/triage-known/answers', { idempotencyKey: 'answer', expectedVersion: 1, questionId: 'q1', answers: ['Scope confirmed'] });
+      const data = (await response.json()) as { result: { result: Record<string, unknown> } };
+      assert.equal(data.result.result['status'], 'uncertain');
+      assert.equal(data.result.result['triageId'], undefined, 'unbound result must not enable a foreign task or version');
+      assert.equal((await h.get('/api/conversations/triage/triage-foreign')).status, 404);
+      assert(!reads.some(path => path.includes('triage-foreign')), 'foreign evidence is never read');
+    } finally {
+      await h.close();
+    }
+  });
+
+test('known task and operation reads refuse foreign identity while explicit task reads retain latest state', async () => {
+  let taskId = 'triage-known';
+  let version = 1;
+  const owner = createServer((_req, res) => res.end(JSON.stringify({ ok: true, result: { triageId: taskId, version, status: 'timeout' } })));
+  const h = await boundaryHarness(owner);
+  try {
+    const first = await h.post('/api/conversations/triage', boundaryStart);
+    const firstUrl = first.url;
+    taskId = 'triage-foreign';
+    assert.equal((await h.get('/api/conversations/triage/triage-known')).status, 409);
+    assert.equal((await fetch(firstUrl, { headers: { 'x-operator-token': 'operator' } })).status, 409);
+    assert.equal((await h.get('/api/conversations/triage/triage-foreign')).status, 404);
+    taskId = 'triage-known';
+    version = 2;
+    const latest = await h.get('/api/conversations/triage/triage-known');
+    assert.equal(latest.status, 200);
+    assert.equal(((await latest.json()) as { result: { version: number } }).result.version, 2);
+    assert.equal((await fetch(firstUrl, { headers: { 'x-operator-token': 'operator' } })).status, 409);
+  } finally {
+    await h.close();
+  }
+});

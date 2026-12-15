@@ -11,7 +11,7 @@ import { CONVERSATION_UI_STYLE } from '../../../src/runtime/workspace-ui-convers
 import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
 
 // Controlled sibling shell mounts the production triage hook. The actual shared shell is wired by its owner.
-function page(): string {
+function page(loss: string): string {
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${CONVERSATION_UI_STYLE}</style></head><body>
   <aside class="conv-sidebar"><strong>slop-loop</strong><nav class="conv-nav"><button id="test-triage">Triage issue</button><button id="test-other">Controlled sibling</button></nav><p>Controlled owner data</p></aside>
   <main class="conv-main"><header class="conv-topbar">Conversational Studio <span id="status" role="status"></span></header><section id="conv-thread" class="conv-thread" aria-live="polite"></section><div class="conv-composer-wrap"><form id="conv-composer-form" class="conv-composer"><div id="conv-slice-fields" class="conv-fields"></div><div class="conv-composer-row"><textarea id="conv-prompt-input"></textarea><button id="conv-submit-btn">Send</button></div></form></div></main>
@@ -21,7 +21,7 @@ function page(): string {
   function h(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;}
   function clearEl(e){e.replaceChildren();}function byId(id){return document.getElementById(id);}
   async function apiCall(name,params,body){var route=routes[name];var path=route.path.replace(/:id/g,encodeURIComponent(params&&params.id||''));if(route.method==='POST')window.testEffects++;else window.testReads++;
-    var res=await fetch(path,{method:route.method,headers:{'x-operator-token':'operator','content-type':'application/json'},body:body?JSON.stringify(body):undefined});var data=await res.json();if(!res.ok)throw Error('Request refused');return data.result;}
+    var res=await fetch(path,{method:route.method,headers:{'x-operator-token':'operator','content-type':'application/json'},body:body?JSON.stringify(body):undefined});var data=await res.json();if(!res.ok)throw Error('Request refused');if(!window.receiptLost&&name===${JSON.stringify(loss === 'lost-answer' ? 'conversationTriageAnswers' : loss === 'lost-start' ? 'conversationTriage' : '')}){window.receiptLost=true;throw Error('Lost receipt');}return data.result;}
   function renderActivityDetails(host,id){var rec=state.activities[id];if(!rec)return;var details=h('details','conv-activity');details.open=!rec.terminal;details.appendChild(h('summary',null,'Observed activity'));rec.events.forEach(function(e){details.appendChild(h('p',null,e.summary));});host.appendChild(details);}
   function renderAll(){var thread=byId('conv-thread');clearEl(thread);if(state.error)thread.appendChild(h('p','bad-text',state.error));if(state.workflow==='triage')sliceHandlers.triage.render(thread,ctx);else thread.appendChild(h('p',null,'Controlled sibling view'));}
   function connectActivityStream(id,handlers){var rec=state.activities[id]||(state.activities[id]={events:[],terminal:false});(async function(){try{var res=await fetch('/api/activity/'+id,{headers:{'x-operator-token':'operator'}});var reader=res.body.getReader();var buffer='';var decoder=new TextDecoder();for(;;){var chunk=await reader.read();if(chunk.done)return;buffer+=decoder.decode(chunk.value,{stream:true});var blocks=buffer.split('\\n\\n');buffer=blocks.pop();blocks.forEach(function(block){var line=block.split('\\n').find(function(l){return l.startsWith('data: ');});if(!line)return;var ev=JSON.parse(line.slice(6));if(rec.events.some(function(e){return e.sequence===ev.sequence;}))return;rec.events.push(ev);if(['waiting','completed','failed'].includes(ev.kind))rec.terminal=true;handlers.onEvent(ev);renderAll();});}}catch(_){handlers.onFailure();renderAll();}})();}
@@ -33,93 +33,108 @@ function page(): string {
 }
 
 for (const width of [1280, 390])
-  test(`a reporter clarifies a task and inspects its recommendation in Chrome at ${width}px`, async () => {
-    let release!: () => void;
-    const held = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    let version = 0;
-    let posts = 0;
-    let forbidden = 0;
-    const dimension = { known: true, summary: 'Booking overlap reported', evidenceIds: ['repo-proof'] };
-    const value = () => ({
-      triageId: 'triage-browser',
-      version,
-      status: version === 1 ? 'needs-info' : 'assessed',
-      rawPayload: 'SECRET_SENTINEL_PROVIDER',
-      outcome: {
-        status: version === 1 ? 'needs-info' : 'assessed',
-        assessment: {
-          repositoryId: 'booking',
-          repositorySnapshotDigest: 'a'.repeat(64),
-          provenance: 'mock',
-          classification: { value: 'defect', assertionIds: ['a1'] },
-          destination: { value: version === 1 ? 'undetermined' : 'uc03-repair', assertionIds: ['a1'] },
-          severity: { value: version === 1 ? 'undetermined' : 'P1', functionality: dimension, affectedUsers: dimension, workaround: dimension },
-          assertions: [{ id: 'a1', text: 'Overlap defect <img src=x onerror=alert(1)>', basis: 'inference', evidenceIds: ['repo-proof'] }],
-          evidenceIds: ['repo-proof'],
-          uncertainties: [],
-          questions: version === 1 ? [{ id: 'q-scope', text: 'Does this affect every booking?', reason: 'Needed for impact' }] : [],
-        },
-      },
-      citations: [
-        { id: 'repo-proof', kind: 'repository', repository: { repositoryId: 'booking', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 1, endLine: 2 } },
-      ],
-    });
-    const owner = createServer(async (req, res) => {
-      if (!req.url?.startsWith('/api/uc01/triage')) {
-        forbidden++;
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      if (req.method === 'POST') {
-        posts++;
-        if (posts === 1) await held;
-        version++;
-      }
-      res.end(JSON.stringify({ ok: true, result: value() }));
-    });
-    await new Promise<void>(resolve => owner.listen(0, '127.0.0.1', resolve));
-    const oa = owner.address();
-    assert(oa && typeof oa !== 'string');
-    const activity = createWorkspaceActivityRegistry();
-    const route = createConversationTriageRoutes({ activity, operatorToken: 'operator', getUc01TargetUrl: () => `http://127.0.0.1:${oa.port}` });
-    const server = createServer(async (req, res) => {
-      if (req.url === '/') {
-        res.setHeader('content-type', 'text/html; charset=utf-8');
-        res.end(page());
-      } else if (req.url === '/test/release') {
-        release();
-        res.end('{}');
-      } else if (req.url?.startsWith('/api/activity/')) activity.stream(req, res, req.url.slice('/api/activity/'.length), 'operator');
-      else if (!(await route(req, res, req.url ?? '/', 'operator'))) {
-        res.writeHead(404);
-        res.end();
-      }
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const sa = server.address();
-    assert(sa && typeof sa !== 'string');
-    const evidence = resolve('.agent-work/2026-12-15/studio014-t03');
-    mkdirSync(evidence, { recursive: true });
-    const emitted = import.meta.url.includes('/dist/');
-    const report = resolve(evidence, `browser-${emitted ? 'emitted' : 'source'}-${width}.json`);
-    try {
-      const result = await promisify(execFile)(process.execPath, [resolve('tests/runtime/support/conversation-triage-browser.mjs'), `http://127.0.0.1:${sa.port}`, String(width), report], {
-        timeout: 45000,
-        windowsHide: true,
+  for (const loss of ['normal', 'lost-answer', 'lost-start'])
+    test(`a reporter clarifies a task and inspects its recommendation in Chrome at ${width}px with ${loss}`, async () => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => {
+        release = resolve;
       });
-      assert.match(result.stdout, /"passed":14/u);
-      assert.equal(posts, 2);
-      assert.equal(forbidden, 0);
-      const observed = JSON.parse(readFileSync(report, 'utf8')) as { metrics: { width: number } };
-      assert.equal(observed.metrics.width, width);
-    } finally {
-      release();
-      activity.closeAll();
-      server.closeAllConnections();
-      owner.closeAllConnections();
-      await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => owner.close(() => resolve()))]);
-    }
-  });
+      let version = 0;
+      let posts = 0;
+      let forbidden = 0;
+      const dimension = { known: true, summary: 'Booking overlap reported', evidenceIds: ['repo-proof'] };
+      const value = () => ({
+        triageId: 'triage-browser',
+        version,
+        status: version < 3 ? 'needs-info' : 'assessed',
+        rawPayload: 'SECRET_SENTINEL_PROVIDER',
+        outcome: {
+          status: version < 3 ? 'needs-info' : 'assessed',
+          assessment: {
+            repositoryId: 'booking',
+            repositorySnapshotDigest: 'a'.repeat(64),
+            provenance: 'mock',
+            classification: { value: 'defect', assertionIds: ['a1'] },
+            destination: { value: version < 3 ? 'undetermined' : 'uc03-repair', assertionIds: ['a1'] },
+            severity: { value: version < 3 ? 'undetermined' : 'P1', functionality: dimension, affectedUsers: dimension, workaround: dimension },
+            assertions: [{ id: 'a1', text: 'Overlap defect <img src=x onerror=alert(1)>', basis: 'inference', evidenceIds: ['repo-proof'] }],
+            evidenceIds: ['repo-proof'],
+            uncertainties: [],
+            questions:
+              version < 3
+                ? [{ id: version === 1 ? 'q-scope' : 'q-workaround', text: version === 1 ? 'Does this affect every booking?' : 'Is a workaround available?', reason: 'Needed for impact' }]
+                : [],
+          },
+        },
+        citations: [
+          {
+            id: 'repo-proof',
+            kind: 'repository',
+            repository: { repositoryId: 'booking', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 1, endLine: 2 },
+          },
+        ],
+      });
+      const owner = createServer(async (req, res) => {
+        if (!req.url?.startsWith('/api/uc01/triage')) {
+          forbidden++;
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (req.method === 'POST') {
+          posts++;
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(Buffer.from(chunk));
+          if (posts > 1) {
+            const body = JSON.parse(Buffer.concat(chunks).toString()) as { expectedVersion: number; questionId: string };
+            assert.equal(body.expectedVersion, version);
+            assert.equal(body.questionId, version === 1 ? 'q-scope' : 'q-workaround');
+          }
+          if (posts === 1) await held;
+          version++;
+        }
+        res.end(JSON.stringify({ ok: true, result: value() }));
+      });
+      await new Promise<void>(resolve => owner.listen(0, '127.0.0.1', resolve));
+      const oa = owner.address();
+      assert(oa && typeof oa !== 'string');
+      const activity = createWorkspaceActivityRegistry();
+      const route = createConversationTriageRoutes({ activity, operatorToken: 'operator', getUc01TargetUrl: () => `http://127.0.0.1:${oa.port}` });
+      const server = createServer(async (req, res) => {
+        if (req.url === '/') {
+          res.setHeader('content-type', 'text/html; charset=utf-8');
+          res.end(page(loss));
+        } else if (req.url === '/test/release') {
+          release();
+          res.end('{}');
+        } else if (req.url?.startsWith('/api/activity/')) activity.stream(req, res, req.url.slice('/api/activity/'.length), 'operator');
+        else if (!(await route(req, res, req.url ?? '/', 'operator'))) {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const sa = server.address();
+      assert(sa && typeof sa !== 'string');
+      const evidence = resolve('.agent-work/2026-12-15/studio014-t03/repair-r1');
+      mkdirSync(evidence, { recursive: true });
+      const emitted = import.meta.url.includes('/dist/');
+      const report = resolve(evidence, `browser-${loss}-${emitted ? 'emitted' : 'source'}-${width}.json`);
+      try {
+        const result = await promisify(execFile)(process.execPath, [resolve('tests/runtime/support/conversation-triage-browser.mjs'), `http://127.0.0.1:${sa.port}`, String(width), report, loss], {
+          timeout: 45000,
+          windowsHide: true,
+        });
+        assert.match(result.stdout, /"passed":/u);
+        assert.equal(posts, loss === 'lost-start' ? 1 : 3);
+        assert.equal(forbidden, 0);
+        const observed = JSON.parse(readFileSync(report, 'utf8')) as { metrics: { width: number } };
+        assert.equal(observed.metrics.width, width);
+      } finally {
+        release();
+        activity.closeAll();
+        server.closeAllConnections();
+        owner.closeAllConnections();
+        await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => owner.close(() => resolve()))]);
+      }
+    });

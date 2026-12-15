@@ -177,6 +177,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
   async function owner(target: string, path: string, body?: ObjectValue): Promise<ObjectValue> {
     const response = await request(target.replace(/\/$/u, '') + path, {
       method: body ? 'POST' : 'GET',
+      redirect: 'error',
       headers: { 'x-operator-token': ctx.operatorToken, ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(ctx.timeoutMs ?? 28 * 60_000),
@@ -218,7 +219,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
     }
     return object(parsed['result']);
   }
-  async function run(id: string, op: Operation, path: string, body: ObjectValue): Promise<void> {
+  async function run(id: string, op: Operation, path: string, body: ObjectValue, taskId?: string): Promise<void> {
     try {
       const pending = owner(op.target, path, body);
       ctx.activity.emit(id, { kind: 'progress', stage: 'submission', summary: 'Assessment submission observed. Awaiting the triage owner.' });
@@ -235,6 +236,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
         op.result = { ...failure(status), reasonCode: code, error: code };
       } else {
         const result = project(raw);
+        if (taskId && (result['triageId'] !== taskId || result['version'] !== Number(body['expectedVersion']) + 1)) throw new Error('INVALID_OWNER_BINDING');
         op.taskId = String(result['triageId']);
         op.result = result;
         const prior = tasks.get(op.taskId);
@@ -377,7 +379,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
     const payload = answer
       ? { idempotencyKey: body['idempotencyKey'], expectedVersion: body['expectedVersion'], questionId: body['questionId'], answers: body['answers'] }
       : { idempotencyKey: body['idempotencyKey'], repositoryId: body['repositoryId'], issue: { title: issue['title'], body: issue['body'] } };
-    void run(activityId, op, `/api/uc01/triage${answer ? '/' + encodeURIComponent(id ?? '') + '/answers' : ''}`, payload);
+    void run(activityId, op, `/api/uc01/triage${answer ? '/' + encodeURIComponent(id ?? '') + '/answers' : ''}`, payload, answer ? id : undefined);
     return true;
   };
 }
