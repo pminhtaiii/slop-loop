@@ -20,7 +20,13 @@ import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
 
+import { createStudioActivity, type StudioOwners } from '../runtime/studio-activity.ts';
+import { createRecoveryOwner } from '../runtime/studio-uc04.ts';
+import { conversationPage } from '../runtime/studio-conversation.ts';
+import { inspectReview, type ReviewHost } from '../runtime/studio-uc06.ts';
+
 export interface WorkspaceUiCliArgs {
+  readonly studio?: { recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
@@ -237,8 +243,7 @@ export function proxyRequest(
   req.pipe(upstream);
 }
 
-function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
-  const html = renderWorkspaceUiHtml();
+function sendWorkspacePage(req: IncomingMessage, res: ServerResponse, html = renderWorkspaceUiHtml()): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': WORKSPACE_UI_CSP,
@@ -328,6 +333,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     storeRoot,
     fetch: options.fetch,
   };
+  const studio = createStudioActivity({
+    recovery: options.studio?.recovery ?? createRecoveryOwner(ucCtx),
+    review: input => inspectReview(options.studio?.reviewHost, input),
+    current: input => inspectReview(options.studio?.reviewHost, input),
+  });
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -356,6 +366,14 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (urlPath === '/conversation' && (method === 'GET' || method === 'HEAD')) {
+      sendWorkspacePage(req, res, conversationPage(!!options.studio));
+      return;
+    }
+    if (urlPath === '/api/studio' || urlPath.startsWith('/api/activity/')) {
+      void studio.handle(req, res, urlPath).catch(() => sendJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));
+      return;
+    }
     if (options.live && !options.hostPath && !options.targetUrl && (urlPath === '/api/experiments' || urlPath.startsWith('/api/experiments/'))) {
       sendJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
       return;
@@ -440,6 +458,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
           }
         : {}),
       close: async () => {
+        studio.close();
         await new Promise<void>(resolveClose => server.close(() => resolveClose()));
         if (closeEmbedded) await closeEmbedded();
       },
