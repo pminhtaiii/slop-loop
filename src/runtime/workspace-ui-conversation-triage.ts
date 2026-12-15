@@ -1,0 +1,128 @@
+/** Browser slice hook for Prototype A. Only owner result reads enable clarification; activity never grants authority. */
+export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
+  (function () {
+    var admittedRepositoryId = '';
+    function model(ctx) {
+      if (!ctx.state.triage) ctx.state.triage = { repositoryId: admittedRepositoryId, title: '', draft: '', answer: '', questionId: '', entries: [], current: null, pending: null, blocked: false, fetching: false };
+      return ctx.state.triage;
+    }
+    function card(ctx, parent, title, lines) {
+      var node = ctx.h('article', 'conv-card');
+      node.style.overflowWrap = 'anywhere';
+      node.appendChild(ctx.h('strong', null, title));
+      (lines || []).forEach(function(line) { node.appendChild(ctx.h('p', null, line)); });
+      parent.appendChild(node); return node;
+    }
+    function fields(ctx, t) {
+      var host = ctx.byId('conv-slice-fields'); if (!host) return;
+      host.classList.remove('hidden');
+      var mode = t.current && t.current.status === 'needs-info' ? 'answer' : 'start';
+      var rebuild = host.getAttribute('data-triage-mode') !== mode || !ctx.byId(mode === 'start' ? 'triage-title' : 'triage-question');
+      if (rebuild) {
+        ctx.clearEl(host); host.setAttribute('data-triage-mode',mode);
+        if (mode === 'start') {
+          [['triage-repository','Admitted repository ID','repositoryId'],['triage-title','Issue title','title']].forEach(function(spec) {
+            var label=ctx.h('label', 'muted', spec[1]); var input=ctx.h('input','conv-input'); input.id=spec[0];input.value=t[spec[2]];input.required=true;
+            if(spec[2]==='repositoryId'&&admittedRepositoryId)input.readOnly=true;
+            input.addEventListener('input',function(){t[spec[2]]=input.value;}); label.appendChild(input);host.appendChild(label);
+          });
+        } else {
+          var label=ctx.h('label','muted','Clarification question');var select=ctx.h('select','conv-input');select.id='triage-question';
+          t.current.questions.forEach(function(q) { var option=ctx.h('option',null,q.text);option.value=q.id;select.appendChild(option); });
+          if (!t.current.questions.some(function(q){return q.id===t.questionId;})) t.questionId=t.current.questions[0].id;
+          select.value=t.questionId;select.addEventListener('change',function(){t.questionId=select.value;});label.appendChild(select);host.appendChild(label);
+        }
+      }
+      var prompt=ctx.byId('conv-prompt-input');var button=ctx.byId('conv-submit-btn');
+      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Answer the current question':'Describe the reported behavior';prompt.required=true;
+        if(rebuild||prompt.getAttribute('data-triage-mode')!==mode){prompt.value=mode==='answer'?t.answer:t.draft;prompt.setAttribute('data-triage-mode',mode);}
+        prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else t.draft=prompt.value;};
+        prompt.disabled=!!t.pending || t.blocked || !!(t.current && mode==='start');
+      }
+      if(button){button.textContent=mode==='answer'?'Send answer':'Assess issue';button.disabled=!!t.pending || t.blocked || !!(t.current && mode==='start');}
+      Array.prototype.forEach.call(host.querySelectorAll('input,select'),function(input){input.disabled=!!t.pending||t.blocked||!!(t.current&&mode==='start');});
+    }
+    function assessment(ctx, thread, result) {
+      if(result.controlled) card(ctx,thread,'Controlled assessment',['Controlled owner data; this does not establish live model quality.']);
+      if(result.status!=='assessed'&&result.status!=='needs-info'){card(ctx,thread,'Assessment unavailable',[result.message || 'Outcome unknown. Reload current task before acting. No automatic retry.']);return;}
+      var summary=card(ctx,thread,result.status==='needs-info'?'Information needed':'Assessment recommendation',[
+        'Classification: '+result.classification.value,'Severity: '+result.severity.value,'Recommended destination: '+result.destination.value,
+        'Recommendation only. Choose any later workflow explicitly.'
+      ]);
+      result.destination.rationale.forEach(function(line){summary.appendChild(ctx.h('p',null,line));});
+      card(ctx,thread,'Impact assessment',['Functionality: '+(result.severity.functionality.known?'':'Unknown - ')+result.severity.functionality.summary,'Affected users: '+(result.severity.affectedUsers.known?'':'Unknown - ')+result.severity.affectedUsers.summary,'Workaround: '+(result.severity.workaround.known?'':'Unknown - ')+result.severity.workaround.summary]);
+      result.assertions.forEach(function(a){card(ctx,thread,a.basis,[a.text,a.evidenceIds.length?'Evidence: '+a.evidenceIds.join(', '):'No evidence supplied']);});
+      if(result.uncertainties.length)card(ctx,thread,'Remaining uncertainty',result.uncertainties);
+      result.questions.forEach(function(q){card(ctx,thread,'Clarification',[q.text,q.reason]);});
+      result.citations.forEach(function(c){
+        var source=card(ctx,thread,c.kind==='repository'?'Verified repository reference':'Reporter supplied evidence',[c.id]);
+        if(c.repository){source.appendChild(ctx.h('p','mono',c.repository.path+':'+c.repository.startLine+'-'+c.repository.endLine));
+          var details=ctx.h('details','conv-artifact');details.appendChild(ctx.h('summary','conv-artifact-head',c.preview?'Inspect excerpt':'Excerpt withheld'));
+          if(c.preview)details.appendChild(ctx.h('pre',null,c.preview));else details.appendChild(ctx.h('p',null,'The owner withheld this excerpt. No content is inferred.'));
+          source.appendChild(details);
+        }
+      });
+    }
+    async function finish(ctx,t,entry) {
+      if(t.fetching || ctx.state.workflow!=='triage' || t.pending!==entry.activityId)return;
+      t.fetching=true;
+      try {
+        var response=await ctx.apiCall('conversationTriageOperation',{id:entry.activityId});
+        if(ctx.state.workflow!=='triage'||t.pending!==entry.activityId)return;
+        if(response.state!=='completed'){t.blocked=true;ctx.state.error='Outcome is pending. Explicitly reload after inspecting activity.';return;}
+        entry.result=response.result;
+        if(response.result.triageId)t.current=response.result;
+        t.blocked=response.result.status!=='assessed'&&response.result.status!=='needs-info';
+        t.pending=null;ctx.state.pendingSubmit=false;ctx.setStatus(response.result.status==='needs-info'?'Needs information':response.result.status==='assessed'?'Assessed':'Outcome unknown');
+        ctx.state.streamBroken=false;
+        if(response.result.status==='needs-info')t.questionId='';
+      } catch (_) {
+        if(ctx.state.workflow==='triage'){t.blocked=true;ctx.state.error='Current assessment could not be read. Reload before answering. No automatic retry.';}
+      } finally {t.fetching=false;if(ctx.state.workflow==='triage')ctx.renderAll();}
+    }
+    function connect(ctx,t,entry) {
+      ctx.connectActivityStream(entry.activityId,{
+        onEvent:function(ev){if(ctx.state.workflow!=='triage'||t.pending!==entry.activityId)return;if(ev.workflow!=='triage'){t.blocked=true;ctx.state.streamBroken=true;ctx.state.error='Foreign activity rejected. Reload current task.';return;}if(ev.kind==='completed'||ev.kind==='waiting'||ev.kind==='failed')void finish(ctx,t,entry);},
+        onFailure:function(){if(ctx.state.workflow==='triage')t.blocked=true;}
+      });
+    }
+    sliceHandlers.triage={
+      configureRepository:function(id){if(typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))admittedRepositoryId=id;},
+      render:function(thread,ctx){
+        var t=model(ctx);fields(ctx,t);
+        card(ctx,thread,'Triage issue',['Submit one report for the selected admitted repository. Clarification preserves the same task.']);
+        t.entries.forEach(function(entry){thread.appendChild(ctx.h('div','conv-bubble',entry.text));ctx.renderActivityDetails(thread,entry.activityId,false);if(entry.result)assessment(ctx,thread,entry.result);});
+        if(t.current || t.pending){
+          var actions=card(ctx,thread,'Current task',[t.current?'Task: '+t.current.triageId:'Accepted operation; current task is not yet known.']);
+          var reload=ctx.h('button',null,'Reload current state');reload.type='button';reload.disabled=t.fetching;
+          reload.onclick=async function(){
+            if(t.fetching)return;ctx.state.error=null;
+            if(t.pending){var entry=t.entries.find(function(e){return e.activityId===t.pending;});var rec=ctx.state.activities[t.pending];
+              if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);}return;}
+            t.fetching=true;
+            try{var current=await ctx.apiCall('conversationTriageSession',{id:t.current.triageId});if(ctx.state.workflow!=='triage')return;t.current=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
+            catch(_){if(ctx.state.workflow==='triage'){t.blocked=true;ctx.state.error='Current task unavailable; actions remain disabled.';}}
+            finally{t.fetching=false;if(ctx.state.workflow==='triage')ctx.renderAll();}
+          };actions.appendChild(reload);
+        }
+      },
+      submit:async function(ctx){
+        var t=model(ctx);if(t.pending||t.blocked||ctx.state.streamBroken)return;
+        var answering=!!(t.current&&t.current.status==='needs-info');var prompt=ctx.byId('conv-prompt-input');var value=prompt?prompt.value.trim():'';
+        if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Repository, title and issue description are required.';ctx.renderAll();return;}
+        if(t.current&&!answering)return;
+        var entry={text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
+        t.pending='submitting';t.blocked=false;ctx.state.pendingSubmit=true;ctx.state.error=null;ctx.renderAll();
+        var payload=answering?{idempotencyKey:'triage-answer-'+crypto.randomUUID(),expectedVersion:t.current.version,questionId:t.questionId,answers:[value]}:{idempotencyKey:'triage-start-'+crypto.randomUUID(),repositoryId:t.repositoryId.trim(),issue:{title:t.title.trim(),body:value}};
+        try {
+          var receipt=await ctx.apiCall(answering?'conversationTriageAnswers':'conversationTriage',answering?{id:t.current.triageId}:{},payload);
+          entry.activityId=receipt.activityId;t.entries.push(entry);t.pending=receipt.activityId;
+          if(answering)t.answer='';else t.draft='';
+          if(ctx.state.workflow!=='triage')return;
+          prompt.value='';ctx.setStatus('Assessing');connect(ctx,t,entry);
+        } catch(_){t.blocked=true;if(ctx.state.workflow==='triage'){ctx.state.pendingSubmit=false;ctx.state.error='Submission outcome unknown. No automatic retry; inspect the owner before a fresh action.';}}
+        finally{if(ctx.state.workflow==='triage')ctx.renderAll();}
+      }
+    };
+  })();
+`;
