@@ -37,6 +37,11 @@ it('binds live triage, previews and continuation to one canonical root', async t
   mkdirSync(redirected);
   symlinkSync(a, join(redirected, 'uc01-targets'), 'junction');
   await assert.rejects(startWorkspaceUiServer({ live: true, port: 0, repoRoot: host, triageRoot: a, storeRoot: redirected }), /storage namespace/);
+  const nested = join(host, 'nested');
+  const namespace = join(nested, 'uc01-targets', first.id);
+  mkdirSync(namespace, { recursive: true });
+  symlinkSync(a, join(namespace, 'uc01-sessions'), 'junction');
+  await assert.rejects(startWorkspaceUiServer({ live: true, port: 0, repoRoot: host, triageRoot: a, storeRoot: nested }), /storage namespace/);
   const token = 'target-test-token-123456';
   const headers = { 'x-operator-token': token, 'content-type': 'application/json' };
   // A target .env must never configure the live provider.
