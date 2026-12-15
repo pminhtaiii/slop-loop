@@ -26,7 +26,6 @@ interface View {
 export interface StudioOwners {
   recovery(input: Recovery): Promise<View>;
   review(input: Review): Promise<View>;
-  current?(input: Review, view: View): Promise<View>;
 }
 interface Operation {
   id: string;
@@ -137,8 +136,12 @@ export function createStudioActivity(owners: StudioOwners, now = Date.now): { ha
     if (typeof cursor !== 'string') return json(res, 400, { error: 'Invalid cursor' });
     if (!match?.[2]) return subscribe(op, res, cursor);
     if (!op.view) return json(res, 409, { error: 'Operation pending' });
-    const view = op.input.workflow === 'UC-06' && owners.current && !op.view.failed ? await owners.current(op.input, op.view) : op.view;
-    return json(res, 200, view);
+    if (op.view.failed) return json(res, 200, op.view);
+    if (op.input.workflow === 'UC-06') return json(res, 200, await owners.review(op.input));
+    const current = await owners.recovery({ workflow: 'UC-04', taskId: op.input.taskId, action: 'inspect' });
+    // A compact summary belongs only to the inspected version. Never replay its command.
+    const compact = op.input.action === 'compact' && !current.failed && current.version === op.view.version;
+    return json(res, 200, compact ? { ...current, details: op.view.details } : current);
   }
   return {
     handle,

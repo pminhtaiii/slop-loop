@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { UC04_SCHEMA_VERSION, type TaskState } from '../../../src/persistence/contracts.ts';
+import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { runCli } from '../../../src/persistence/cli.ts';
 import { captureWorkspaceBaseline } from '../../../src/persistence/recovery.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { createRecoveryOwner } from '../../../src/runtime/studio-uc04.ts';
@@ -43,7 +45,7 @@ async function fixture(t: TestContext) {
   };
   const store = new DurableStore(storeRoot);
   await store.saveCheckpoint(state);
-  return { store, state, owner: createRecoveryOwner({ repoRoot, storeRoot }) };
+  return { store, state, repoRoot, storeRoot, owner: createRecoveryOwner({ repoRoot, storeRoot }) };
 }
 
 test('inspection and compact expose only bounded task facts and leave the version unchanged', async t => {
@@ -147,4 +149,42 @@ test('owner reconciliation that still needs verification reports a hold, never s
   assert.equal(held.failed, true);
   assert.match(held.summary, /paused/);
   assert.deepEqual(held.actions, ['compact']);
+});
+
+test('the CLI refuses to release a pause added after the Studio inspection', async t => {
+  const { owner, store } = await fixture(t);
+  const { version } = await owner({ taskId, action: 'inspect' });
+  await owner({ taskId, action: 'pause', version });
+  const pause = await store.loadPauseRecord(taskId);
+  assert.ok(pause?.active);
+  for (const expectedPauseRevision of [null, pause.revision - 1]) {
+    const result = await runCli(['resume', taskId], store, { expectedPauseRevision });
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(await store.loadPauseRecord(taskId), pause);
+  }
+});
+
+test('Studio rejects foreign and stale tasks and rechecks authority before returning controls', async t => {
+  const { owner, store, repoRoot, storeRoot } = await fixture(t);
+  const token = 'controlled-token';
+  const server = await startWorkspaceUiServer({ repoRoot, storeRoot, standalone: true, port: 0, token });
+  t.after(() => server.close());
+  const headers = { 'x-operator-token': token, 'content-type': 'application/json' };
+  async function start(id: string, action = 'inspect', version?: string) {
+    const response = await fetch(new URL('/api/studio', server.url), { method: 'POST', headers, body: JSON.stringify({ workflow: 'UC-04', taskId: id, action, version }) });
+    const { activityId } = (await response.json()) as { activityId: string };
+    const url = new URL('/api/activity/' + activityId, server.url);
+    const events = await (await fetch(url, { headers })).text();
+    assert.match(events, /completed|failed/);
+    return async () => (await (await fetch(url + '/result', { headers })).json()) as { version: string; actions: string[]; failed?: boolean };
+  }
+  const result = await start(taskId);
+  const { version } = await result();
+  await owner({ taskId, action: 'pause', version });
+  assert.deepEqual((await result()).actions, ['resume', 'compact']);
+  assert.equal((await (await start(taskId, 'resume', version))()).failed, true);
+  assert.equal((await store.loadPauseRecord(taskId))?.active, true);
+  assert.equal((await (await start('foreign'))()).failed, true);
+  await rm(storeRoot, { recursive: true, force: true });
+  assert.deepEqual((await result()).actions, []);
 });

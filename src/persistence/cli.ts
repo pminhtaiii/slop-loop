@@ -13,6 +13,8 @@ export interface CliResult {
 }
 
 export interface CliOptions {
+  /** When supplied, refuse a different pause record before acting. Null requires absence. */
+  readonly expectedPauseRevision?: number | null;
   readonly repoRoot?: string;
   readonly gitInspector?: (repoRoot: string) => Promise<WorkspaceBaseline>;
 }
@@ -74,6 +76,9 @@ export async function runCli(args: string[], storeInstance?: DurableStore, optio
         }
 
         const existingPause = await store.loadPauseRecord(taskId);
+        if (options?.expectedPauseRevision !== undefined && options.expectedPauseRevision !== (existingPause?.revision ?? null)) {
+          return { exitCode: 1, output: 'Task control changed. Inspect again.' };
+        }
         const pauseRec = await pauseTask(store, {
           taskId,
           expectedRevision: existingPause?.revision ?? 1,
@@ -103,6 +108,9 @@ export async function runCli(args: string[], storeInstance?: DurableStore, optio
         let unpaused = false;
         try {
           const pauseRecord = await store.loadPauseRecord(taskId);
+          if (options?.expectedPauseRevision !== undefined && options.expectedPauseRevision !== (pauseRecord?.revision ?? null)) {
+            return { exitCode: 1, output: 'Task control changed. Inspect again.' };
+          }
           if (pauseRecord?.active) {
             await resumeTask(store, {
               taskId,

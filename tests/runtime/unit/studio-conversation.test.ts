@@ -41,7 +41,7 @@ test('Studio detaches and replays completion without repeating the task operatio
   assert.doesNotMatch(last, /id: [12]/);
   assert.equal((await fetch(url, { headers: { ...headers, 'Last-Event-ID': '4' } })).status, 400);
   assert.equal(((await (await fetch(url + '/result', { headers })).json()) as { summary: string; failed?: boolean }).summary, 'Paused');
-  assert.equal(calls, 1);
+  assert.equal(calls, 2, 'one admitted inspection and one authorized result read');
 });
 test('the opt-in conversation keeps credentials out of the document and reports the absent host', async t => {
   const server = await startWorkspaceUiServer({ port: 0, token: headers['x-operator-token'], standalone: true });
@@ -58,6 +58,7 @@ test('the opt-in conversation keeps credentials out of the document and reports 
   assert.equal(((await (await fetch(url + '/result', { headers })).json()) as { summary: string; failed?: boolean }).summary, 'Review unavailable');
 });
 test('review result rechecks current authority after replay and withholds revoked evidence', async t => {
+  const held = Promise.withResolvers<undefined>();
   let verified = true,
     access = true,
     version = 'v1';
@@ -68,6 +69,7 @@ test('review result rechecks current authority after replay and withholds revoke
     studio: {
       reviewHost: {
         async current(taskId) {
+          await held.promise;
           if (taskId !== 'task-a') return null;
           return { taskId, version, verified, authorizedRefs: access ? ['evidence-9'] : [], review: { taskId, version, status: 'accepted', findings: [], evidenceRefs: ['evidence-9'] } };
         },
@@ -79,7 +81,20 @@ test('review result rechecks current authority after replay and withholds revoke
     const start = await fetch(new URL('/api/studio', server.url), { method: 'POST', headers, body: JSON.stringify({ workflow: 'UC-06', taskId, version: 'v1', action: 'review' }) });
     const { activityId } = (await start.json()) as { activityId: string };
     const url = new URL('/api/activity/' + activityId, server.url);
-    const history = await (await fetch(url, { headers })).text();
+    const stream = await fetch(url, { headers });
+    assert.ok(stream.body);
+    const reader = stream.body.getReader();
+    let first = '';
+    while (!first.includes('progress')) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      first += new TextDecoder().decode(chunk.value);
+    }
+    await reader.cancel();
+    held.resolve(undefined);
+    const history = await (await fetch(url, { headers: { ...headers, 'last-event-id': '2' } })).text();
+    assert.match(history, /id: 3/);
+    assert.doesNotMatch(history, /id: [12]/);
     assert.doesNotMatch(history, /evidence-9|accepted/);
     return async () => (await (await fetch(url + '/result', { headers })).json()) as { summary: string; failed?: boolean };
   };

@@ -8,7 +8,8 @@ try {
   for (const width of [1280, 390]) {
     const gate = Promise.withResolvers();
     const late = Promise.withResolvers();
-    let mutations = 0;
+    let mutations = 0,
+      paused = true;
     const token = 'controlled-studio-token';
     const server = await startWorkspaceUiServer({
       port: 0,
@@ -23,11 +24,13 @@ try {
           if (action === 'resume') {
             assert.equal(version, '1');
             mutations++;
+            paused = false;
           }
+          if (action === 'pause') paused = true;
           return {
-            summary: mutations ? 'Running' : 'Paused',
-            details: ['Task a · Run ' + (mutations ? 'two' : 'one'), '<img src=x onerror=alert()>'],
-            actions: mutations ? ['pause', 'compact'] : ['resume'],
+            summary: paused ? 'Paused' : 'Running',
+            details: [...(action === 'compact' ? ['One completed step'] : []), 'Task a · Run ' + (mutations ? 'two' : 'one'), '<img src=x onerror=alert()>'],
+            actions: paused ? ['resume'] : ['pause', 'compact'],
             version: '1',
           };
         },
@@ -101,6 +104,12 @@ try {
       await button('Resume').click();
       await visible('Task a · Run two');
       assert.equal(mutations, 1);
+      assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
+      await button('Compact').click();
+      await visible('One completed step');
+      await button('Pause').click();
+      await button('Resume').waitFor();
+      assert.equal(paused, true);
       await page.getByLabel('Task ID').fill('slow');
       await button('Inspect task').click();
       await visible('Checking task state…');
@@ -133,6 +142,25 @@ try {
       await button('Inspect review').click();
       await visible('Invalid activity. Inspect current state again.');
       assert.equal(await page.locator('#actions button').count(), 0);
+      await page.evaluate(() => {
+        const request = window.fetch,
+          schedule = window.setTimeout;
+        window.observed = { delays: [], posts: 0 };
+        window.setTimeout = (fn, delay) => {
+          window.observed.delays.push(delay);
+          return schedule(fn, 0);
+        };
+        window.fetch = (url, options) => {
+          if (options.method === 'POST') {
+            window.observed.posts++;
+            return request(url, options);
+          }
+          return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+        };
+      });
+      await button('Inspect review').click();
+      await visible('Connection interrupted. Inspect current state before trying again.');
+      assert.deepEqual(await page.evaluate(() => window.observed), { delays: [45000, 1000, 45000, 2000, 45000, 4000, 45000], posts: 1 });
       assert.deepEqual(errors, []);
       console.log('Passed Studio journey at ' + width);
     } finally {

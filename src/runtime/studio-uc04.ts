@@ -72,12 +72,14 @@ export function createRecoveryOwner(ctx: WorkspaceUc04TaskContext): (input: Reco
     try {
       if (action === 'inspect') return await inspect(taskId, action);
       return await store.withLock(`studio-${createHash('sha256').update(taskId).digest('hex')}`, async () => {
+        // Bind the CLI read and its owner compare-and-set to the same pause generation.
+        const expectedPauseRevision = (await store.loadPauseRecord(taskId))?.revision ?? null;
         const current = await inspect(taskId, action);
         if (current.failed) return current;
         if (!version || current.version !== version) return refused('Task state changed. Inspect again before continuing.');
         if (!current.actions.includes(action)) return refused('Action unavailable in this state. Inspect the task again.');
         if (action === 'compact') return current;
-        const result = await runCli([action, taskId], store, { repoRoot: ctx.repoRoot });
+        const result = await runCli([action, taskId], store, { repoRoot: ctx.repoRoot, expectedPauseRevision });
         if (result.exitCode !== 0) return refused('Task owner refused the action. Check the workspace and inspect again.');
         return inspect(taskId, action, true);
       });
