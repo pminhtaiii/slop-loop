@@ -9,7 +9,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 const [url, widthText, reportPath, loss = 'normal'] = process.argv.slice(2);
 const width = Number(widthText);
 assert(url && reportPath && [390, 1280].includes(width));
-const chromePath = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find(existsSync);
+const chromePath = [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+].find(existsSync);
 assert(chromePath, 'Installed Chrome required for browser acceptance');
 const profile = mkdtempSync(join(tmpdir(), 'triage-chrome-'));
 const chrome = spawn(chromePath, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {
