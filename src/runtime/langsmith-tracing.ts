@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
 import { resolveTraceUrl } from './langsmith-links.ts';
@@ -17,24 +17,55 @@ interface Attempt {
   active: boolean;
 }
 const attempts = new AsyncLocalStorage<Attempt>();
-const activeTimers = new Set<{ now: () => number; started: number }>();
+const cleanup = new AsyncLocalStorage<boolean>();
+const activeTimers = new Set<{ sample: () => number; started: number; paused?: number | undefined }>();
+
+// Exclude only time spent executing cleanup callbacks. The gaps between them
+// can contain real model or repository work, even on the same event loop.
+function sampleCleanup(pausing: boolean): void {
+  if (!cleanup.getStore()) return;
+  for (const timer of activeTimers) {
+    try {
+      // Entering the bound clock itself triggers async hooks.
+      const time = cleanup.exit(timer.sample);
+      if (pausing) timer.paused = time;
+      else if (timer.paused !== undefined) timer.started += Math.max(0, time - timer.paused);
+    } catch {
+      // Optional accounting must never interrupt cancellation or escape an async hook.
+      timer.paused = undefined;
+    }
+  }
+}
+
+// A deferred abort listener can resume during a later turn.
+let hasAborted = false;
+const cleanupCallbacks = createHook({
+  before: () => sampleCleanup(true),
+  after: () => sampleCleanup(false),
+});
 
 export function startAgentTimer(now: () => number): () => number {
-  const timer = { now, started: now() };
+  const timer = { started: now(), sample: AsyncLocalStorage.bind(now) };
   activeTimers.add(timer);
+  if (hasAborted) cleanupCallbacks.enable();
   return () => {
     activeTimers.delete(timer);
+    if (!activeTimers.size) cleanupCallbacks.disable();
     return Math.max(0, now() - timer.started);
   };
 }
 
 function abortExport(controller: AbortController): void {
-  const paused = Array.from(activeTimers, timer => ({ timer, before: timer.now() }));
-  try {
-    controller.abort();
-  } finally {
-    for (const { timer, before } of paused) timer.started += Math.max(0, timer.now() - before);
-  }
+  hasAborted = true;
+  if (activeTimers.size) cleanupCallbacks.enable();
+  cleanup.run(true, () => {
+    sampleCleanup(true);
+    try {
+      controller.abort();
+    } finally {
+      sampleCleanup(false);
+    }
+  });
 }
 
 let activeEvaluations = 0;

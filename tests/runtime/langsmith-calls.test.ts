@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
 import { prepareControlledUC03Host } from '../../src/runtime/uc03-host-bootstrap.ts';
-import { createCoderAgent } from '../../src/uc03/agent.ts';
+import { createCoderAgent, createCoderAgentV02 } from '../../src/uc03/agent.ts';
 import { runControlledUC03GraphV02 } from '../../src/uc03/graph-v02.ts';
 import { controlledGeneratedPlanFixture } from './support/uc03/controlled-host-journey.ts';
 import { FakeRepositoryPort } from './support/uc03/fake-repository.ts';
@@ -234,4 +235,77 @@ test('timed calls preserve errors and values while exporting only safe observed 
       { outcome: 'failure' },
     ],
   );
+});
+
+test('deferred export cleanup preserves both coder clocks and the next turn across contexts', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = await controlledGeneratedPlanFixture();
+  const host = prepareControlledUC03Host(fixture.host.inputs);
+  assert.equal(host.status, 'controlled-ready');
+  const input = { task: fixture.task, state: createFixtureTaskState({ node: 'Investigate' }), purpose: 'propose-plan' as const, evidence: [] };
+  const admission = await host.config.coderAdmission?.(input);
+  assert.ok(admission);
+  const admitted = { ...input, admission };
+  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch') {
+    const scope = new AsyncLocalStorage<number>();
+    let clock = 0;
+    let inspections = 0;
+    let signal: AbortSignal | undefined;
+    const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, request => {
+      signal = request.signal;
+      return new Promise<Response>((_, reject) => {
+        request.signal.addEventListener('abort', async () => {
+          clock += 20;
+          await Promise.resolve();
+          clock += 80;
+          reject(request.signal.reason);
+        });
+      });
+    });
+    await trace(async () => undefined);
+    await setImmediate();
+    let pending = true;
+    async function expire() {
+      if (!pending) return;
+      pending = false;
+      clock += 2;
+      scope.exit(() => {
+        context.mock.timers.tick(1999);
+        assert.equal(signal?.aborted, enabled ? false : undefined);
+        context.mock.timers.tick(1);
+        assert.equal(signal?.aborted, enabled ? true : undefined);
+      });
+      clock += 3;
+      await setImmediate();
+    }
+    const repository = new FakeRepositoryPort();
+    repository.listDir = async () => {
+      inspections++;
+      if (phase === 'dispatch') await expire();
+      return [];
+    };
+    const options = {
+      repository,
+      now() {
+        assert.equal(scope.getStore(), 1);
+        return clock;
+      },
+      budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
+    };
+    async function propose() {
+      if (phase === 'proposal') await expire();
+      const content = JSON.stringify({ kind: 'inspect', operation: 'list_dir', proposalId: 'inspect', args: { path: 'src' } });
+      return { outcome: 'observed' as const, result: { proposal: { proposalId: 'inspect', content }, observedUsage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } } };
+    }
+    const legacy = createCoderAgent({ ...options, propose });
+    const current = createCoderAgentV02({ ...options, model: { provenance: 'mock', propose } });
+    const turn = () => (modern ? current.turn(admitted) : legacy.turn(input.task, input.state, [], createFixtureProviderRequest()));
+    const results = await scope.run(1, async () => [await turn(), await turn()]);
+    assert.equal(results[0]?.outcome, 'proposal');
+    assert.equal(results[1]?.counters.activeMs, 5);
+    assert.equal(inspections, 2);
+    assert.equal(clock, enabled ? 105 : 5);
+    return results;
+  }
+  for (const modern of [false, true]) for (const phase of ['proposal', 'dispatch'] as const) assert.deepEqual(await run(true, modern, phase), await run(false, modern, phase));
 });
