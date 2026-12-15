@@ -5,6 +5,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { resolve } from 'node:path';
@@ -62,6 +63,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let rerankVariant: string | undefined;
   let rerankOnnxPath: string | undefined;
   let proxyTimeoutMs: number | undefined;
+  let repoRoot: string | undefined;
   let port = DEFAULT_PORT;
 
   for (let i = 0; i < args.length; i++) {
@@ -70,6 +72,10 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
+    } else if (arg === '--repo-root' && i + 1 < args.length) {
+      const value = args[++i]?.trim();
+      if (!value) throw new Error('INVALID_REPO_ROOT');
+      repoRoot = value;
     } else if (arg === '--standalone') {
       standalone = true;
     } else if (arg === '--live') {
@@ -127,6 +133,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     live,
     token,
     port,
+    ...(repoRoot !== undefined ? { repoRoot } : {}),
     ...(uc02Artifacts ? { uc02Artifacts } : {}),
     ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),
   };
@@ -248,11 +255,15 @@ function sendWorkspacePage(req: IncomingMessage, res: ServerResponse): void {
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  const repoRoot = options.repoRoot ?? process.cwd();
+  const repoRoot = options.repoRoot !== undefined ? resolve(process.cwd(), options.repoRoot) : process.cwd();
+  if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('INVALID_REPO_ROOT');
+  }
   const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
   const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
   if (options.live && !options.env) {
     loadWorkspaceEnv(repoRoot, liveEnv);
+    if (repoRoot !== process.cwd()) loadWorkspaceEnv(process.cwd(), liveEnv);
   }
 
   let targetUrl = options.targetUrl;
