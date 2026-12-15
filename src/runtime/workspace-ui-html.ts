@@ -2,6 +2,7 @@
  * HTML5 document renderer for the slop-loop Coding Agent Studio UI.
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WORKSPACE_UI_STYLE } from './workspace-ui-style.ts';
 import { WORKSPACE_UI_SCRIPT } from './workspace-ui-script.ts';
 import { WORKSPACE_UI_UC_VIEW_SCRIPT } from './workspace-ui-uc-view.ts';
@@ -232,4 +233,19 @@ ${WORKSPACE_UI_VIEW_SCRIPT}
 })();</script>
 </body>
 </html>`;
+}
+
+export function sendWorkspacePage(req: IncomingMessage, res: ServerResponse, html: string): void {
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': WORKSPACE_UI_CSP,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(html);
 }
