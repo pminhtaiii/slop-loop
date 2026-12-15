@@ -1,4 +1,4 @@
-﻿/** Run with Playwright and Chromium available to Node. Uses only loopback controlled owners. */
+﻿/** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
@@ -93,6 +93,7 @@ try {
       });
       await page.goto(new URL('/conversation', server.url).href);
       await visible('Controlled data');
+      assert.equal(await page.getByLabel('Verified version').isVisible(), false);
       await page.getByLabel('Operator token').fill(token);
       await page.getByLabel('Task ID').fill('a');
       await button('Inspect task').click();

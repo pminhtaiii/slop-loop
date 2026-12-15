@@ -5,7 +5,7 @@ export function conversationPage(controlled: boolean): string {
 <style>
 *{box-sizing:border-box}body{margin:0;color:#222421;background:#fffefa;font:15px/1.5 "Segoe UI",sans-serif;display:grid;grid-template-columns:238px minmax(0,1fr);height:100dvh}
 aside,header,footer{padding:22px}aside{background:#f3f3ee;border-right:1px solid #dedfd9}
-strong{font-size:18px;letter-spacing:-.5px}strong span{color:#bf481d}small,label,summary{font-size:13px;color:#555b54}label{display:block}
+strong{font-size:18px;letter-spacing:-.5px}strong span{color:#bf481d}small,label,summary{font-size:13px;color:#555b54}label:not([hidden]){display:block}
 nav{display:grid;gap:6px;margin:36px 0}button,input{font:inherit;border:1px solid #d6d8d1;border-radius:9px;background:#fffefa;padding:10px 14px;min-width:0;color:inherit}
 input{width:100%;margin-top:4px}button,summary{cursor:pointer}nav button{text-align:left;border-color:transparent;background:none}
 button[aria-pressed=true]{background:#ffe8d9;color:#913410;font-weight:600}button:hover{border-color:#bf481d}button:disabled{opacity:.55;cursor:wait}

@@ -98,14 +98,26 @@ function subscribe(op: Operation, res: ServerResponse, cursor: string) {
 
 const unavailable = { summary: 'Outcome unknown. Inspect current state before trying again.', details: [], actions: [], version: '', failed: true };
 
-export function createStudioActivity(owners: StudioOwners, now = Date.now): { handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void>; close(): void } {
+export function createStudioActivity(owners: StudioOwners, timeoutMs: number, now = Date.now): { handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void>; close(): void } {
   const operations = new Map<string, Operation>();
+  // Timing out detaches observation only. The owner may still complete the command.
+  async function observe(pending: Promise<View>): Promise<View> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<View>(resolve => {
+      timer = setTimeout(() => resolve(unavailable), timeoutMs);
+    });
+    try {
+      return await Promise.race([pending, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async function dispatch(op: Operation) {
     const input = op.input;
     try {
       const pending = input.workflow === 'UC-04' ? owners.recovery(input) : owners.review(input);
       emit(op, 'progress');
-      op.view = await pending;
+      op.view = await observe(pending);
     } catch {
       op.view = unavailable;
     }
@@ -137,8 +149,8 @@ export function createStudioActivity(owners: StudioOwners, now = Date.now): { ha
     if (!match?.[2]) return subscribe(op, res, cursor);
     if (!op.view) return json(res, 409, { error: 'Operation pending' });
     if (op.view.failed) return json(res, 200, op.view);
-    if (op.input.workflow === 'UC-06') return json(res, 200, await owners.review(op.input));
-    const current = await owners.recovery({ workflow: 'UC-04', taskId: op.input.taskId, action: 'inspect' });
+    if (op.input.workflow === 'UC-06') return json(res, 200, await observe(owners.review(op.input)));
+    const current = await observe(owners.recovery({ workflow: 'UC-04', taskId: op.input.taskId, action: 'inspect' }));
     // A compact summary belongs only to the inspected version. Never replay its command.
     const compact = op.input.action === 'compact' && !current.failed && current.version === op.view.version;
     return json(res, 200, compact ? { ...current, details: op.view.details } : current);

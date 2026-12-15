@@ -1,9 +1,4 @@
-/**
- * Standalone HTTP server & reverse proxy for the 3-pane Agent Workspace UI.
- * Serves the Workspace UI at `/` with strict CSP and proxies `/api/*` and `/classic`
- * to an existing console-server (`--target`) or an embedded one (`--host`).
- */
-
+/** Loopback Studio documents, authenticated local operations and console proxy. */
 import { resolveTriageTarget } from '../runtime/workspace-ui-target.ts';
 import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
@@ -325,10 +320,13 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     storeRoot,
     fetch: options.fetch,
   };
-  const studio = createStudioActivity({
-    recovery: options.studio?.recovery ?? createRecoveryOwner(ucCtx),
-    review: input => inspectReview(options.studio?.reviewHost, input),
-  });
+  const studio = createStudioActivity(
+    {
+      recovery: options.studio?.recovery ?? createRecoveryOwner(ucCtx),
+      review: input => inspectReview(options.studio?.reviewHost, input),
+    },
+    proxyTimeoutMs,
+  );
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';

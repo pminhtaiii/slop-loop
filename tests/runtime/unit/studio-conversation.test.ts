@@ -140,3 +140,32 @@ test('an interrupted task command stays unknown and a later inspection never rep
   }
   assert.deepEqual(calls, ['resume', 'inspect']);
 });
+
+test('a stalled owner ends observation with unknown outcome, permitting a fresh inspection only on request', async t => {
+  const calls: string[] = [];
+  const server = await startWorkspaceUiServer({
+    port: 0,
+    standalone: true,
+    token: headers['x-operator-token'],
+    proxyTimeoutMs: 50,
+    studio: {
+      recovery: async input => {
+        calls.push(input.action);
+        if (input.action === 'pause') await Promise.withResolvers<undefined>().promise;
+        return { summary: 'Current state', details: [], actions: [], version: '2' };
+      },
+    },
+  });
+  t.after(() => server.close());
+  for (const command of [{ ...inspect, action: 'pause', version: '1' }, inspect]) {
+    const start = await fetch(new URL('/api/studio', server.url), { method: 'POST', headers, body: JSON.stringify(command) });
+    assert.equal(start.status, 202);
+    const { activityId } = (await start.json()) as { activityId: string };
+    const url = new URL('/api/activity/' + activityId, server.url);
+    const stream = await fetch(url, { headers, signal: AbortSignal.timeout(3000) });
+    assert.match(await stream.text(), command.action === 'pause' ? /failed/ : /completed/);
+    const result = await fetch(url + '/result', { headers });
+    assert.match(await result.text(), command.action === 'pause' ? /Outcome unknown/ : /Current state/);
+  }
+  assert.deepEqual(calls, ['pause', 'inspect', 'inspect']);
+});
