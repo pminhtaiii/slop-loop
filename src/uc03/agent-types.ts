@@ -79,6 +79,8 @@ export interface CoderAgentOptions {
   readonly repository: RepositoryPort;
   readonly budget: CoderBudget;
   readonly now?: (() => number) | undefined;
+  /** Passive millisecond clock matching custom now. Omit to charge elapsed time without cleanup deductions. */
+  readonly cleanupNow?: (() => number) | undefined;
 }
 
 export type CoderTurnResult =

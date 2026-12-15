@@ -1,4 +1,4 @@
-import { AsyncLocalStorage, createHook } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook, executionAsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
 import { resolveTraceUrl } from './langsmith-links.ts';
@@ -17,26 +17,14 @@ interface Attempt {
   active: boolean;
 }
 const attempts = new AsyncLocalStorage<Attempt>();
-const cleanup = new AsyncLocalStorage<boolean>();
-const activeTimers = new Set<{ sample: () => number; started: number; depth: number; paused?: number | undefined }>();
+const activeTimers = new Set<{ sample: () => number; started: number; paused?: number | undefined }>();
+const transportResources = new WeakSet<object>();
+let transportDepth = 0;
 
-// Exclude only time spent executing cleanup callbacks. The gaps between them
-// can contain real model or repository work, even on the same event loop.
 function sampleCleanup(pausing: boolean): void {
-  if (!cleanup.getStore()) return;
   for (const timer of activeTimers) {
-    // A synchronous nested notification is already inside the outer interval.
-    if (pausing) {
-      timer.depth++;
-      if (timer.depth > 1) continue;
-    } else {
-      if (!timer.depth) continue;
-      timer.depth--;
-      if (timer.depth) continue;
-    }
     try {
-      // Entering the bound clock itself triggers async hooks.
-      const time = cleanup.exit(timer.sample);
+      const time = timer.sample();
       if (pausing) timer.paused = time;
       else if (timer.paused !== undefined) timer.started += Math.max(0, time - timer.paused);
     } catch {
@@ -46,33 +34,50 @@ function sampleCleanup(pausing: boolean): void {
   }
 }
 
-// A deferred transport callback can resume during a later turn.
-let hasExported = false;
-const cleanupCallbacks = createHook({
-  before: () => sampleCleanup(true),
-  after: () => sampleCleanup(false),
-});
-
-export function startAgentTimer(now: () => number): () => number {
-  const timer = { started: now(), sample: AsyncLocalStorage.bind(now), depth: 0 };
-  activeTimers.add(timer);
-  if (hasExported) cleanupCallbacks.enable();
-  return () => {
-    activeTimers.delete(timer);
-    if (!activeTimers.size) cleanupCallbacks.disable();
-    return Math.max(0, now() - timer.started);
-  };
+function enterTransport(): void {
+  if (++transportDepth === 1) sampleCleanup(true);
 }
 
-function abortExport(controller: AbortController): void {
-  cleanup.run(true, () => {
-    sampleCleanup(true);
-    try {
-      controller.abort();
-    } finally {
-      sampleCleanup(false);
-    }
-  });
+function leaveTransport(): void {
+  if (transportDepth === 1) sampleCleanup(false);
+  transportDepth--;
+}
+
+// A shared pool can restore its own async context during cancellation. Track
+// resources created on the transport stack, never the shared pool itself.
+const cleanupCallbacks = createHook({
+  init(_id, _type, _trigger, resource) {
+    if (transportDepth) transportResources.add(resource);
+  },
+  before() {
+    if (transportResources.has(executionAsyncResource())) enterTransport();
+  },
+  after() {
+    if (transportResources.has(executionAsyncResource())) leaveTransport();
+  },
+});
+
+function runTransport<T>(operation: () => T): T {
+  cleanupCallbacks.enable();
+  enterTransport();
+  try {
+    return operation();
+  } finally {
+    leaveTransport();
+  }
+}
+
+/** Invoke the returned finalizer once on every exit to release the bound request context.
+ * Only the optional passive clock is sampled around transport callbacks. */
+export function startAgentTimer(now: () => number, cleanupNow?: () => number): () => number {
+  const started = now();
+  if (!cleanupNow) return () => Math.max(0, now() - started);
+  const timer = { started, sample: AsyncLocalStorage.bind(cleanupNow) };
+  activeTimers.add(timer);
+  return () => {
+    activeTimers.delete(timer);
+    return Math.max(0, now() - timer.started);
+  };
 }
 
 let activeEvaluations = 0;
@@ -187,13 +192,10 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     } while (activeEvaluations);
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
-      abortExport(controller);
+      runTransport(() => controller.abort());
     }, 2000);
     deadline.unref?.();
-    // Transport and body continuations inherit their registration context, even on abort.
-    hasExported = true;
-    if (activeTimers.size) cleanupCallbacks.enable();
-    return cleanup.run(true, async () => {
+    return runTransport(async () => {
       try {
         const message = new Request(linkId ? `${runs}/${linkId}` : runs, {
           ...(linkId ? { method: 'GET' } : { method: 'POST', body: JSON.stringify(metadata) }),

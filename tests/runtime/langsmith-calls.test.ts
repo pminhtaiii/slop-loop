@@ -94,6 +94,7 @@ test('collector dispatch, delayed cancellation and timeout aborts cannot spend t
     const agent = createCoderAgent({
       repository,
       now: () => clock,
+      cleanupNow: () => clock,
       budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
       async propose() {
         if (timeout) {
@@ -247,15 +248,20 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
   const admission = await host.config.coderAdmission?.(input);
   assert.ok(admission);
   const admitted = { ...input, admission };
-  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch') {
+  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch' | 'settlement') {
     const scope = new AsyncLocalStorage<number>();
+    const pool = new EventEmitterAsyncResource({ name: 'shared-pool' });
+    const settlement = Promise.withResolvers<Response>();
+    let reads = 0;
     let clock = 0;
     let inspections = 0;
     let signal: AbortSignal | undefined;
     const trace = createLangSmithTracer({ EVALUATION_LANGSMITH_TRACING: String(enabled), EVALUATION_LANGSMITH_API_KEY: 'fake', EVALUATION_LANGSMITH_PROJECT: 'controlled' }, request => {
       signal = request.signal;
+      if (phase === 'settlement') return settlement.promise;
       return new Promise<Response>((_, reject) => {
-        request.signal.addEventListener('abort', async () => {
+        request.signal.addEventListener('abort', () => pool.emit('cancel'));
+        pool.once('cancel', async () => {
           clock += 20;
           await Promise.resolve();
           clock += 40;
@@ -297,14 +303,22 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     };
     const options = {
       repository,
-      now() {
-        assert.equal(scope.getStore(), 1);
-        return clock;
-      },
+      now: phase === 'settlement' ? () => reads++ : () => clock,
+      cleanupNow:
+        phase === 'settlement'
+          ? undefined
+          : () => {
+              assert.equal(scope.getStore(), 1);
+              return clock;
+            },
       budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
     };
     async function propose() {
       if (phase === 'proposal') await expire();
+      if (phase === 'settlement') {
+        settlement.resolve(new Response());
+        await setImmediate();
+      }
       const content = JSON.stringify({ kind: 'inspect', operation: 'list_dir', proposalId: 'inspect', args: { path: 'src' } });
       return { outcome: 'observed' as const, result: { proposal: { proposalId: 'inspect', content }, observedUsage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } } };
     }
@@ -312,11 +326,18 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     const current = createCoderAgentV02({ ...options, model: { provenance: 'mock', propose } });
     const turn = () => (modern ? current.turn(admitted) : legacy.turn(input.task, input.state, [], createFixtureProviderRequest()));
     const results = await scope.run(1, async () => [await turn(), await turn()]);
+    pool.emitDestroy();
+    if (phase === 'settlement') {
+      assert.equal(reads, 8);
+      assert.equal(results[1]?.counters.activeMs, 4);
+      assert.equal(inspections, 2);
+      return results;
+    }
     assert.equal(results[0]?.outcome, 'proposal');
     assert.equal(results[1]?.counters.activeMs, 5);
     assert.equal(inspections, 2);
     assert.equal(clock, enabled ? 105 : 5);
     return results;
   }
-  for (const modern of [false, true]) for (const phase of ['proposal', 'dispatch'] as const) assert.deepEqual(await run(true, modern, phase), await run(false, modern, phase));
+  for (const modern of [false, true]) for (const phase of ['proposal', 'dispatch', 'settlement'] as const) assert.deepEqual(await run(true, modern, phase), await run(false, modern, phase));
 });

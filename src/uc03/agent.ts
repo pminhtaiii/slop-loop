@@ -109,7 +109,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
   if (typeof options?.propose !== 'function') throw new Error('INVALID_PROPOSE: a model propose seam is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPort is required');
   const budget = assertBudget(options.budget);
-  const now = options.now ?? ((): number => Date.now());
+  const { now = Date.now, cleanupNow = options.now ? undefined : now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResult => ({ outcome: 'invalid', reason, counters: snapshot() });
@@ -127,7 +127,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
-      const proposalElapsed = startAgentTimer(now);
+      const proposalElapsed = startAgentTimer(now, cleanupNow);
       let result: ModelPortResult;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -165,7 +165,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         return { outcome: 'proposal', proposal, counters: snapshot() };
       }
 
-      const dispatchElapsed = startAgentTimer(now);
+      const dispatchElapsed = startAgentTimer(now, cleanupNow);
       let dispatched: Dispatch;
       try {
         dispatched = await dispatchInspect(task, options.repository, proposal);
@@ -189,6 +189,8 @@ export interface CoderAgentV02Options {
   /** Owner resolver for the exact run-check action; without it a run_check is refused before the repository is called. */
   readonly admissionContextForCheck?: TrustedHostExpectedContext['admissionContextForCheck'];
   readonly now?: (() => number) | undefined;
+  /** Passive millisecond clock matching custom now. Omit to charge elapsed time without cleanup deductions. */
+  readonly cleanupNow?: (() => number) | undefined;
 }
 
 /**
@@ -237,7 +239,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
   if (typeof options?.model?.propose !== 'function') throw new Error('INVALID_MODEL: a ModelPortV02 is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPortV02 is required');
   const budget = assertBudget(options.budget);
-  const now = options.now ?? ((): number => Date.now());
+  const { now = Date.now, cleanupNow = options.now ? undefined : now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResultV02 => ({ outcome: 'invalid', reason, counters: snapshot() });
@@ -264,7 +266,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const { admission } = input;
-      const proposalElapsed = startAgentTimer(now);
+      const proposalElapsed = startAgentTimer(now, cleanupNow);
       let result: Awaited<ReturnType<ModelPortV02['propose']>>;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -305,7 +307,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         return { outcome: 'proposal', proposal: parsed.value, counters: snapshot() };
       }
 
-      const dispatchElapsed = startAgentTimer(now);
+      const dispatchElapsed = startAgentTimer(now, cleanupNow);
       let dispatched: DispatchV02;
       try {
         dispatched = await dispatchInspectV02(task, options, input, parsed.value);
