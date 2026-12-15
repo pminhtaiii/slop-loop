@@ -13,7 +13,9 @@ const settings = {
 test('private values stay out of diagnostics and requests except the fixed collector key header', async context => {
   const diagnostics: unknown[][] = [];
   for (const method of ['log', 'info', 'debug', 'warn', 'error'] as const) {
-    context.mock.method(console, method, (...args: unknown[]) => { diagnostics.push(args); });
+    context.mock.method(console, method, (...args: unknown[]) => {
+      diagnostics.push(args);
+    });
   }
   const requests: Request[] = [];
   const trace = createLangSmithTracer(settings, async request => {
@@ -25,14 +27,20 @@ test('private values stay out of diagnostics and requests except the fixed colle
   const result = { payload, nested: [{ response: 'canary-response' }] };
   const failure = new Error('canary-error', { cause: payload });
   assert.equal(await trace(async () => result), result);
-  await assert.rejects(trace(async () => { throw failure; }), error => error === failure);
+  await assert.rejects(
+    trace(async () => {
+      throw failure;
+    }),
+    error => error === failure,
+  );
   await setImmediate();
   assert.equal(requests.length, 2);
   for (const request of requests) {
     assert.equal(request.url, 'https://api.smith.langchain.com/runs');
     assert.equal(request.redirect, 'error');
     assert.deepEqual(Object.fromEntries(request.headers), {
-      'content-type': 'application/json', 'x-api-key': settings.EVALUATION_LANGSMITH_API_KEY,
+      'content-type': 'application/json',
+      'x-api-key': settings.EVALUATION_LANGSMITH_API_KEY,
     });
     assert.doesNotMatch(await request.text(), /canary/);
   }
@@ -45,18 +53,33 @@ test('collector failures never change operation outcomes or trigger retries', as
   const trace = createLangSmithTracer(settings, request => {
     attempts.push(request);
     switch (attempts.length) {
-      case 1: throw new Error('sync transport error');
-      case 2: return Promise.reject(new Error('async transport error'));
-      case 3: return Promise.resolve(new Response(null, { status: 429 }));
-      case 4: return Promise.resolve(new Response(null, { status: 500 }));
-      default: return Promise.resolve(new Response());
+      case 1:
+        throw new Error('sync transport error');
+      case 2:
+        return Promise.reject(new Error('async transport error'));
+      case 3:
+        return Promise.resolve(new Response(null, { status: 429 }));
+      case 4:
+        return Promise.resolve(new Response(null, { status: 500 }));
+      default:
+        return Promise.resolve(new Response());
     }
   });
   const failure = new Error('operation failed');
   const result = { accepted: true };
-  await assert.rejects(trace(async () => { throw failure; }), error => error === failure);
+  await assert.rejects(
+    trace(async () => {
+      throw failure;
+    }),
+    error => error === failure,
+  );
   assert.equal(await trace(async () => result), result);
-  await assert.rejects(trace(() => { throw failure; }), error => error === failure);
+  await assert.rejects(
+    trace(() => {
+      throw failure;
+    }),
+    error => error === failure,
+  );
   assert.equal(await trace(async () => result), result);
   await setImmediate();
   context.mock.timers.tick(60_000);
@@ -70,9 +93,13 @@ test('collector failures never change operation outcomes or trigger retries', as
 test('each exporter drops overflow and recovers at two seconds even if transport ignores abort', async context => {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   const unhandled: unknown[] = [];
-  const record = (error: unknown) => { unhandled.push(error); };
+  const record = (error: unknown) => {
+    unhandled.push(error);
+  };
   process.on('unhandledRejection', record);
-  context.after(() => { process.off('unhandledRejection', record); });
+  context.after(() => {
+    process.off('unhandledRejection', record);
+  });
   const pending = Promise.withResolvers<Response>();
   const requests: Request[] = [];
   const trace = createLangSmithTracer(settings, request => {
@@ -80,7 +107,12 @@ test('each exporter drops overflow and recovers at two seconds even if transport
     return requests.length <= 64 ? pending.promise : Promise.resolve(new Response());
   });
   const failure = new Error('operation failed');
-  await assert.rejects(trace(async () => { throw failure; }), error => error === failure);
+  await assert.rejects(
+    trace(async () => {
+      throw failure;
+    }),
+    error => error === failure,
+  );
   for (let index = 1; index <= 64; index++) {
     assert.equal(await trace(async () => index), index);
   }
