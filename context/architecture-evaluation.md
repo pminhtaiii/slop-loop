@@ -1,6 +1,6 @@
 # Evaluation Surfaces and Controlled Harness
 
-See [architecture.md](architecture.md) for runtime authority and flow.
+[Runtime flow](architecture.md) and [LangSmith worker](../docs/langsmith-tracing.md).
 
 UC-02 shared v3 reuses native graders (36+10), keeping `limits-01..03` `not-run` on `tier: 'live'`; `live-campaign` (1-3 reps, 45-case default)/`report-html` + `eval/ragas` (`--sample-15`, `>=5s` spacing, VI HTML) report evidence. T041 closed with user exceptions. Ragas and ChatGPT scores are advisory. See [testing](testing.md).
 

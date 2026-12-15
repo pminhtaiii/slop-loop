@@ -1,6 +1,6 @@
 # Optional LangSmith export
 
-`createLangSmithTracer(settings, transport)` wraps an asynchronous host operation.
+`createLangSmithTracer(settings)` wraps an asynchronous host operation.
 It runs the operation once and leaves local `SanitizedTelemetry` independent.
 The evaluation console host connects it to graph executions.
 
@@ -15,17 +15,28 @@ copy them to SDK variables. Keep automatic LangSmith and LangChain tracing off:
 automatic callbacks could send raw inputs and outputs outside this allowlist.
 The exporter does not read SDK flags, change process settings or accept endpoint overrides.
 
-The default transport posts to `https://api.smith.langchain.com/runs` without
+A dedicated Node worker posts to `https://api.smith.langchain.com/runs` without
 following redirects. Only the `x-api-key` header carries the key. Each completed
 operation sends generated identifiers, fixed name and type, project, timestamps, empty
 inputs and bounded outcome and usage summaries. Neither raw results nor exceptions are sent.
 Delivery is best effort: the operation does not wait for delivery, failed sends
 are dropped without retries and process exit can lose outstanding requests.
-An operation result is not evidence of remote storage. Tests inject a fake transport.
+An operation result is not evidence of remote storage. The host retains hierarchy scopes and builds only allowlisted metadata before a bounded,
+nonwaiting worker handoff. The worker owns HTTP, private lookup, timeout aborts and response
+cleanup; it receives an empty environment and no inherited Node arguments. The explicit key
+travels in worker data and is used only in request headers. The 64-request cap includes queued
+handoffs, and each two-second deadline starts at admission, including worker startup. Expired
+or crashed-worker results are ignored. Workers are unreferenced so shutdown does not wait.
+No global async hooks, clock deductions or workflow-idle gates are installed: genuine model
+and tool elapsed time remains charged. `cleanupNow` is retained as an unused compatibility option.
+Offline tests may pass a transport closure as the second argument (on the host, without timing
+isolation), or `{ workerUrl }` for a trusted fake installed inside a real worker. Closures are never
+serialized. The optional `onAccepted` observer receives only generated ID and fixed span name;
+the synthetic sender uses it to report accepted metadata without moving HTTP onto the host.
 
 ## Private evaluation traces
 
-Use a designated US LangSmith project. Do not enter credentials in the console, command arguments or evidence. After an accepted root POST, the host reads `/runs/{id}` once and validates its private `app_path` against the generated root ID.
+Use a designated US LangSmith project. Do not enter credentials in the console, command arguments or evidence. After an accepted root POST, the worker reads `/runs/{id}` once and validates its private `app_path` against the generated root ID.
 
 Load the experiment again after execution. A private link appears only if the latest root was accepted and its private URL resolved. Sign in to LangSmith separately. A link is not evidence of complete delivery: requests can fail, expire or be dropped, and links are in memory only. A continuation starts a new trace. There is no sharing or retry.
 

@@ -26,7 +26,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
-import { startAgentTimer, traceAgentCall } from '../runtime/langsmith-tracing.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { parseCoderProposal } from './agent-proposal.ts';
 import type {
   CoderAgent,
@@ -46,6 +46,11 @@ import type { TrustedHostExpectedContext } from './investigation-types.ts';
 
 export * from './agent-types.ts';
 export { parseCoderProposal } from './agent-proposal.ts';
+
+function startTimer(now: () => number): () => number {
+  const started = now();
+  return () => Math.max(0, now() - started);
+}
 
 const WAITING_NODES: ReadonlySet<TaskNode> = new Set(['NeedsInfo', 'AwaitPlan', 'AwaitFeedback']);
 const TERMINAL_NODES: ReadonlySet<TaskNode> = new Set(['Deliver', 'Incomplete']);
@@ -109,7 +114,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
   if (typeof options?.propose !== 'function') throw new Error('INVALID_PROPOSE: a model propose seam is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPort is required');
   const budget = assertBudget(options.budget);
-  const { now = Date.now, cleanupNow = options.now ? undefined : now } = options;
+  const { now = Date.now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResult => ({ outcome: 'invalid', reason, counters: snapshot() });
@@ -127,7 +132,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
-      const proposalElapsed = startAgentTimer(now, cleanupNow);
+      const proposalElapsed = startTimer(now);
       let result: ModelPortResult;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -165,7 +170,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         return { outcome: 'proposal', proposal, counters: snapshot() };
       }
 
-      const dispatchElapsed = startAgentTimer(now, cleanupNow);
+      const dispatchElapsed = startTimer(now);
       let dispatched: Dispatch;
       try {
         dispatched = await dispatchInspect(task, options.repository, proposal);
@@ -189,7 +194,7 @@ export interface CoderAgentV02Options {
   /** Owner resolver for the exact run-check action; without it a run_check is refused before the repository is called. */
   readonly admissionContextForCheck?: TrustedHostExpectedContext['admissionContextForCheck'];
   readonly now?: (() => number) | undefined;
-  /** Passive millisecond clock matching custom now. Omit to charge elapsed time without cleanup deductions. */
+  /** @deprecated Export runs in a worker; this compatibility option is unused. */
   readonly cleanupNow?: (() => number) | undefined;
 }
 
@@ -239,7 +244,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
   if (typeof options?.model?.propose !== 'function') throw new Error('INVALID_MODEL: a ModelPortV02 is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPortV02 is required');
   const budget = assertBudget(options.budget);
-  const { now = Date.now, cleanupNow = options.now ? undefined : now } = options;
+  const { now = Date.now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResultV02 => ({ outcome: 'invalid', reason, counters: snapshot() });
@@ -266,7 +271,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const { admission } = input;
-      const proposalElapsed = startAgentTimer(now, cleanupNow);
+      const proposalElapsed = startTimer(now);
       let result: Awaited<ReturnType<ModelPortV02['propose']>>;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
@@ -307,7 +312,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         return { outcome: 'proposal', proposal: parsed.value, counters: snapshot() };
       }
 
-      const dispatchElapsed = startAgentTimer(now, cleanupNow);
+      const dispatchElapsed = startTimer(now);
       let dispatched: DispatchV02;
       try {
         dispatched = await dispatchInspectV02(task, options, input, parsed.value);

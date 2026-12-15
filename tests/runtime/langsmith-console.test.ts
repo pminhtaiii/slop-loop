@@ -45,7 +45,8 @@ test('synthetic CLI separates accepted sends from fresh-process retrieval, proje
       const run=runs.find(candidate=>path==='/runs/'+candidate.id);
       return run?Response.json({...run,session_id:project}):new Response(null,{status:404});
     };
-    await import('./scripts/eval/langsmith-synthetic.mjs');`;
+    const { runSynthetic } = await import('./scripts/eval/langsmith-synthetic.mjs');
+    await runSynthetic(fetch);`;
   function invoke(args: string[], runs: unknown[] = [], project = 'controlled', key = 'offline-fake') {
     return spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', fakeApi, 'synthetic', ...args], {
       encoding: 'utf8',

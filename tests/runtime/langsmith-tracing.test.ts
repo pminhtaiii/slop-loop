@@ -15,7 +15,7 @@ const settings = {
   LANGSMITH_ENDPOINT: 'https://ignored.invalid',
 };
 
-test('a resolved private link stays unpublished if another evaluation starts before delivery', async () => {
+test('a resolved private link remains available during an unrelated evaluation', async () => {
   const link: { url?: string } = {};
   const lookup = Promise.withResolvers<{ id: string; stream: ReadableStreamDefaultController<Uint8Array> }>();
   const trace = createLangSmithTracer(settings, async request => {
@@ -32,15 +32,14 @@ test('a resolved private link stays unpublished if another evaluation starts bef
   stream.close();
   await Promise.resolve();
   await createLangSmithTracer({})(async () => {
-    assert.equal(link.url, undefined);
     await setImmediate();
-    assert.equal(link.url, undefined);
+    assert.equal(link.url, `https://smith.langchain.com${path}`);
   }, done);
   await setImmediate();
   assert.equal(link.url, `https://smith.langchain.com${path}`);
 });
 
-test('a streamed private lookup waits until the next evaluation finishes before consuming the second chunk', async () => {
+test('a streamed private lookup completes during an unrelated evaluation', async () => {
   let pulls = 0;
   const body = Promise.withResolvers<Uint8Array>();
   const link: { url?: string } = {};
@@ -73,8 +72,8 @@ test('a streamed private lookup waits until the next evaluation finishes before 
   await createLangSmithTracer({})(async () => {
     body.resolve(new TextEncoder().encode(payload));
     await setImmediate();
-    assert.equal(pulls, 1);
-    assert.equal(link.url, undefined);
+    assert.equal(pulls, 2);
+    assert.equal(link.url, `https://smith.langchain.com${path}`);
   }, done);
   await setImmediate();
   assert.equal(pulls, 2);

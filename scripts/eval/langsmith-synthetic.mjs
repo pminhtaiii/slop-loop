@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
 
 const [mode, ...ids] = process.argv.slice(2);
@@ -6,19 +8,28 @@ const project = process.env.EVALUATION_LANGSMITH_PROJECT;
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
 const names = ['evaluation', 'Investigate', 'coder', 'read-file'];
 
-async function send() {
+async function send(transport) {
   const pending = [];
   const accepted = new Map();
-  const trace = createLangSmithTracer(process.env, request => {
-    const body = request.clone().json();
-    const response = fetch(request);
-    pending.push(
-      Promise.all([body, response]).then(([run, result]) => {
-        if (result.ok) accepted.set(run.name, run.id);
-      }),
-    );
-    return response;
-  });
+  const trace = createLangSmithTracer(
+    process.env,
+    transport
+      ? request => {
+          const body = request.clone().json();
+          const response = transport(request);
+          pending.push(
+            Promise.all([body, response]).then(([run, result]) => {
+              if (result.ok) accepted.set(run.name, run.id);
+            }),
+          );
+          return response;
+        }
+      : {
+          onAccepted: run => {
+            accepted.set(run.name, run.id);
+          },
+        },
+  );
   const completed = () => 'COMPLETED';
   await trace(
     () =>
@@ -32,7 +43,11 @@ async function send() {
       ),
     completed,
   );
-  await Promise.allSettled(pending);
+  if (transport) await Promise.allSettled(pending);
+  else {
+    const until = Date.now() + 2500;
+    while (!names.every(name => accepted.has(name)) && Date.now() < until) await wait(10);
+  }
   if (!names.every(name => accepted.has(name))) return false;
   console.log(names.map(name => accepted.get(name)).join(' '));
   return true;
@@ -79,8 +94,13 @@ async function retrieve() {
   return retrieved && matches && hierarchy;
 }
 
-process.exitCode = 1;
-if (process.env.EVALUATION_LANGSMITH_TRACING === 'true' && key && /^[!-~]+$/.test(key) && project && /^[A-Za-z0-9_-]{1,64}$/.test(project)) {
-  if (mode === 'send' && !ids.length && (await send())) process.exitCode = 0;
-  if (mode === 'retrieve' && ids.length === 4 && new Set(ids).size === 4 && ids.every(id => uuid.test(id)) && (await retrieve())) process.exitCode = 0;
+/** The injected transport is for the offline CLI fixture only; normal sends use the dedicated worker. */
+export async function runSynthetic(transport) {
+  process.exitCode = 1;
+  if (process.env.EVALUATION_LANGSMITH_TRACING === 'true' && key && /^[!-~]+$/.test(key) && project && /^[A-Za-z0-9_-]{1,64}$/.test(project)) {
+    if (mode === 'send' && !ids.length && (await send(transport))) process.exitCode = 0;
+    if (mode === 'retrieve' && ids.length === 4 && ids.every(id => uuid.test(id)) && new Set(ids).size === 4 && (await retrieve())) process.exitCode = 0;
+  }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runSynthetic();
