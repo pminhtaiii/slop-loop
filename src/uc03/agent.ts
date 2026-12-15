@@ -26,6 +26,7 @@ import {
 } from '../contracts/foundation/uc03.ts';
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { parseCoderProposal } from './agent-proposal.ts';
 import type {
   CoderAgent,
@@ -46,6 +47,11 @@ import type { TrustedHostExpectedContext } from './investigation-types.ts';
 export * from './agent-types.ts';
 export { parseCoderProposal } from './agent-proposal.ts';
 
+function startTimer(now: () => number): () => number {
+  const started = now();
+  return () => Math.max(0, now() - started);
+}
+
 const WAITING_NODES: ReadonlySet<TaskNode> = new Set(['NeedsInfo', 'AwaitPlan', 'AwaitFeedback']);
 const TERMINAL_NODES: ReadonlySet<TaskNode> = new Set(['Deliver', 'Incomplete']);
 
@@ -53,17 +59,17 @@ type Dispatch = { readonly ok: true; readonly tool: CoderToolResult } | { readon
 
 async function dispatchInspect(task: BugTask, repository: RepositoryPort, proposal: Extract<CoderProposal, { kind: 'inspect' }>): Promise<Dispatch> {
   if (proposal.operation === 'list_dir') {
-    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await repository.listDir(proposal.args.path) } };
+    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await traceAgentCall('list-dir', () => repository.listDir(proposal.args.path)) } };
   }
   if (proposal.operation === 'read_file') {
-    return { ok: true, tool: { kind: 'read-file', evidence: await repository.readFile(proposal.args.path) } };
+    return { ok: true, tool: { kind: 'read-file', evidence: await traceAgentCall('read-file', () => repository.readFile(proposal.args.path)) } };
   }
   if (proposal.operation === 'search_code') {
-    return { ok: true, tool: { kind: 'search-code', evidence: await repository.searchCode(proposal.args.query) } };
+    return { ok: true, tool: { kind: 'search-code', evidence: await traceAgentCall('search-code', () => repository.searchCode(proposal.args.query)) } };
   }
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
   if (check === undefined) return { ok: false, reason: 'CHECK_NOT_CONFIGURED' };
-  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await repository.runTests(check) } };
+  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await traceAgentCall('run-check', () => repository.runTests(check)) } };
 }
 
 /** Host-side binding to the exact observed state; returns a safe refusal code or null. */
@@ -108,11 +114,10 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
   if (typeof options?.propose !== 'function') throw new Error('INVALID_PROPOSE: a model propose seam is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPort is required');
   const budget = assertBudget(options.budget);
-  const now = options.now ?? ((): number => Date.now());
+  const { now = Date.now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResult => ({ outcome: 'invalid', reason, counters: snapshot() });
-  const elapsed = (started: number): number => Math.max(0, now() - started);
 
   return {
     get counters() {
@@ -127,19 +132,19 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       if (counters.modelCalls >= budget.maxModelCalls) return invalid('MODEL_CALL_BUDGET_EXHAUSTED');
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
-      const started = now();
+      const proposalElapsed = startTimer(now);
       let result: ModelPortResult;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
-        result = await options.propose(state, evidence, request);
+        result = await traceAgentCall('coder', () => options.propose(state, evidence, request));
       } catch {
         counters.modelOutputFailures += 1;
-        counters.activeMs += elapsed(started);
+        counters.activeMs += proposalElapsed();
         return invalid('MODEL_ERROR');
       }
-      counters.activeMs += elapsed(started);
+      counters.activeMs += proposalElapsed();
       if (result?.outcome !== 'observed') {
         counters.modelOutputFailures += 1;
         return invalid(`MODEL_${String(result?.outcome ?? 'invalid').toUpperCase()}`);
@@ -165,15 +170,15 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         return { outcome: 'proposal', proposal, counters: snapshot() };
       }
 
-      const dispatchStarted = now();
+      const dispatchElapsed = startTimer(now);
       let dispatched: Dispatch;
       try {
         dispatched = await dispatchInspect(task, options.repository, proposal);
       } catch {
-        counters.activeMs += elapsed(dispatchStarted);
+        counters.activeMs += dispatchElapsed();
         return invalid('TOOL_ERROR');
       }
-      counters.activeMs += elapsed(dispatchStarted);
+      counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
       return { outcome: 'proposal', proposal, tool: dispatched.tool, counters: snapshot() };
     },
@@ -189,6 +194,8 @@ export interface CoderAgentV02Options {
   /** Owner resolver for the exact run-check action; without it a run_check is refused before the repository is called. */
   readonly admissionContextForCheck?: TrustedHostExpectedContext['admissionContextForCheck'];
   readonly now?: (() => number) | undefined;
+  /** @deprecated Export runs in a worker; this compatibility option is unused. */
+  readonly cleanupNow?: (() => number) | undefined;
 }
 
 /**
@@ -237,11 +244,10 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
   if (typeof options?.model?.propose !== 'function') throw new Error('INVALID_MODEL: a ModelPortV02 is required');
   if (typeof options.repository?.listDir !== 'function' || typeof options.repository.runTests !== 'function') throw new Error('INVALID_REPOSITORY: a RepositoryPortV02 is required');
   const budget = assertBudget(options.budget);
-  const now = options.now ?? ((): number => Date.now());
+  const { now = Date.now } = options;
   const counters = { modelCalls: 0, modelOutputFailures: 0, repairs: 0, replans: 0, activeMs: 0 };
   const snapshot = (): CoderCounters => ({ ...counters });
   const invalid = (reason: string): CoderTurnResultV02 => ({ outcome: 'invalid', reason, counters: snapshot() });
-  const elapsed = (started: number): number => Math.max(0, now() - started);
 
   return {
     get counters() {
@@ -265,20 +271,19 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
       const { admission } = input;
-      const started = now();
+      const proposalElapsed = startTimer(now);
       let result: Awaited<ReturnType<ModelPortV02['propose']>>;
       // Inspection and failed proposals are repair attempts too; charge before dispatch.
       if (state.node === 'Repair') counters.repairs += 1;
       counters.modelCalls += 1;
       try {
-        // The model boundary alone claims, begins the attempt and records the outcome.
         result = await options.model.propose(state, evidence, admission.request, admission.context);
       } catch {
         counters.modelOutputFailures += 1;
-        counters.activeMs += elapsed(started);
+        counters.activeMs += proposalElapsed();
         return invalid('MODEL_ERROR');
       }
-      counters.activeMs += elapsed(started);
+      counters.activeMs += proposalElapsed();
       if (result?.outcome === 'uncertain') {
         // Never replayed: the provider may have settled the reservation already.
         return { outcome: 'unavailable', reason: `MODEL_UNCERTAIN:${result.reason ?? 'UNKNOWN'}`, counters: snapshot() };
@@ -307,15 +312,15 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         return { outcome: 'proposal', proposal: parsed.value, counters: snapshot() };
       }
 
-      const dispatchStarted = now();
+      const dispatchElapsed = startTimer(now);
       let dispatched: DispatchV02;
       try {
         dispatched = await dispatchInspectV02(task, options, input, parsed.value);
       } catch {
-        counters.activeMs += elapsed(dispatchStarted);
+        counters.activeMs += dispatchElapsed();
         return invalid('TOOL_ERROR');
       }
-      counters.activeMs += elapsed(dispatchStarted);
+      counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
       return { outcome: 'proposal', proposal: parsed.value, tool: dispatched.tool, counters: snapshot() };
     },
@@ -329,17 +334,20 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   const guard = options.guardedRead;
   if (proposal.operation === 'list_dir') {
     const path = proposal.args.path;
-    const entries = guard ? await guard.mediateRead({ kind: 'list', targetPath: path, execute: () => repository.listDir(path) }) : await repository.listDir(path);
+    const execute = () => traceAgentCall('list-dir', () => repository.listDir(path));
+    const entries = guard ? await guard.mediateRead({ kind: 'list', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'list-dir', path, entries } };
   }
   if (proposal.operation === 'read_file') {
     const path = proposal.args.path;
-    const evidence = guard ? await guard.mediateRead({ kind: 'read', targetPath: path, execute: () => repository.readFile(path) }) : await repository.readFile(path);
+    const execute = () => traceAgentCall('read-file', () => repository.readFile(path));
+    const evidence = guard ? await guard.mediateRead({ kind: 'read', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'read-file', evidence } };
   }
   if (proposal.operation === 'search_code') {
     const query = proposal.args.query;
-    const evidence = guard ? await guard.mediateRead({ kind: 'search', query, execute: () => repository.searchCode(query) }) : await repository.searchCode(query);
+    const execute = () => traceAgentCall('search-code', () => repository.searchCode(query));
+    const evidence = guard ? await guard.mediateRead({ kind: 'search', query, execute }) : await execute();
     return { ok: true, tool: { kind: 'search-code', evidence } };
   }
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
@@ -347,7 +355,7 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   // No owner admission for this exact action means no dispatch at all: the repository is not touched.
   const context = await options.admissionContextForCheck?.({ check, action: checkAction(check, input.admission.request), currentState: input.state });
   if (context === undefined) return { ok: false, reason: 'CHECK_ADMISSION_REQUIRED' };
-  const raw = await repository.runTests(check, context);
+  const raw = await traceAgentCall('run-check', () => repository.runTests(check, context));
   // Repository adapters may return richer records; only the canonical check-result fields may leave.
   const validated = validateCheckResult({
     checkId: raw.checkId,

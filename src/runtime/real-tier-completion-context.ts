@@ -23,6 +23,7 @@ import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02
 import type { UC03CompletionContextRequest, UC03TrustedCompletion } from '../uc03/graph-types.ts';
 import { requiredChecksPassed } from '../uc03/graph-validation.ts';
 import { currentPlanApprovalIsCurrent } from '../uc03/post-patch-verification-authority.ts';
+import { traceAgentCall } from './langsmith-tracing.ts';
 import { currentAuthority } from './real-tier-admissions.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 
@@ -74,7 +75,7 @@ async function resolveCompletionContext(
   }
   if (!baselineRecord || baselineRecord.acknowledgement.evidenceId !== baselineRef) return undefined;
 
-  const authorized = await repository.inspectDiff(task.initialRevisionDigest);
+  const authorized = await traceAgentCall('inspect-diff', () => repository.inspectDiff(task.initialRevisionDigest));
   const authorizedDiffDigest = authorized.diffDigest;
   if (computeCanonicalSha256(authorized.diff) !== authorizedDiffDigest || authorizedDiffDigest !== diffInfo.diffDigest) return undefined;
 
