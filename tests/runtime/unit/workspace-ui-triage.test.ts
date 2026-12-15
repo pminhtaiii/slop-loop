@@ -23,11 +23,16 @@ class ElementStub {
   get innerHTML(): never {
     throw Error('HTML rendering is forbidden');
   }
-  setAttribute() {}
+  attributes = new Map<string, string>();
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+  }
   focus() {
     this.focused = true;
   }
-  scrollIntoView() {}
+  scrollIntoView() {
+    assert.ok(this.focused);
+  }
   all(): ElementStub[] {
     return [this, ...this.children.flatMap(c => c.all())];
   }
@@ -44,9 +49,9 @@ function render(res: { status?: string; [key: string]: unknown }, loading = fals
     navigator: {},
     crypto: { randomUUID: () => 'controlled' },
     triageTarget: { name: 'Flight Agent', id: 'repo-1' },
-    renderAll() {},
-    setStatus() {},
-    recordUcHistory() {},
+    renderAll: () => undefined,
+    setStatus: () => undefined,
+    recordUcHistory: () => undefined,
     routeApi: async (...args: unknown[]) => {
       requests.push(args);
       return { status: 'assessed' };
@@ -126,6 +131,7 @@ test('needs-info submits a bound answer and session reload uses the existing GET
   view.find('Missing environment');
   const input = view.nodes.find(n => n.tag === 'textarea');
   assert.ok(input);
+  assert.equal(input.attributes.get('aria-label'), 'Which OS?');
   input.value = ' Windows ';
   view.find('Submit answer').onclick?.();
   await new Promise(resolve => setImmediate(resolve));
@@ -159,4 +165,17 @@ test('keeps loading, failures and undecided outcomes distinct', () => {
     view.find(label);
     view.find('Feature backlog');
   }
+});
+
+test('malformed stored lists leave valid evidence and reload available', () => {
+  const view = render({
+    status: 'assessed',
+    triageId: 'old',
+    version: 1,
+    citations: [null, { id: 'report', kind: 'reporter' }],
+    assessment: { questions: {}, assertions: 'bad', uncertainties: 'unknown', severity: { workaround: { evidenceIds: 3 } } },
+  });
+  view.find('Reload session');
+  view.find('[1]  Issue report');
+  view.find('Raw Triage JSON');
 });

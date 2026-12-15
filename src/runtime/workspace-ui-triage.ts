@@ -140,11 +140,12 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
       if (notice) note.appendChild(el("p", null, notice));
       if (outcome.nextAction) note.appendChild(el("p", null, outcome.nextAction));
     }
-    var citations = Array.isArray(res.citations) ? res.citations : [];
+    function list(value) { return Array.isArray(value) ? value.filter(Boolean) : []; }
+    var citations = list(res.citations).filter(function(entry){return typeof entry.id === "string";});
     var sources = new Map();
     citations.forEach(function(entry,i){ sources.set(entry.id, {number:i+1}); });
     function refs(parent, ids) {
-      (ids || []).forEach(function(id) {
+      list(ids).forEach(function(id) {
         var source = sources.get(id);
         if (!source) { parent.appendChild(el("span","mono", " " + id)); return; }
         var link = el("button", "triage-ref", "[" + source.number + "]");
@@ -157,7 +158,7 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
         parent.appendChild(link);
       });
     }
-    var missing = assessment.questions || res.missingInfo || res.questions || [];
+    var missing = list([assessment.questions, res.missingInfo, res.questions].find(Array.isArray));
     var reloadable = res.triageId && Number.isInteger(res.version);
     if (pending || missing.length) {
       var questions = section("Information needed", "triage-notice");
@@ -195,7 +196,7 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
         impact.appendChild(row);
       });
     }
-    var assertions = assessment.assertions || [];
+    var assertions = list(assessment.assertions);
     function finding(parent,a){
       var item = el("div","triage-item");
       var tone = a.basis === "fact" ? "ok" : a.basis === "inference" ? "info" : "warn";
@@ -236,9 +237,9 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
       var route = section("Recommended next step");
       route.appendChild(el("strong",null,triageLabel(destination.value)));
       route.appendChild(el("p","triage-muted","Recommendation only. No action has been taken."));
-      assertions.filter(function(a){return destination.assertionIds?.includes(a.id);}).forEach(function(a){finding(route,a);});
+      assertions.filter(function(a){return list(destination.assertionIds).includes(a.id);}).forEach(function(a){finding(route,a);});
     }
-    if (assessment.uncertainties?.length) {
+    if (Array.isArray(assessment.uncertainties) && assessment.uncertainties.length) {
       var unknowns = section("Remaining uncertainties");
       assessment.uncertainties.forEach(function(item){unknowns.appendChild(el("p",null,item));});
     }
