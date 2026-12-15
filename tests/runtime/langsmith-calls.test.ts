@@ -248,10 +248,12 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
   const admission = await host.config.coderAdmission?.(input);
   assert.ok(admission);
   const admitted = { ...input, admission };
-  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch' | 'settlement' | 'reuse', queued = false) {
+  async function run(enabled: boolean, modern: boolean, phase: 'proposal' | 'dispatch' | 'settlement' | 'early-settlement' | 'reuse', queued = false) {
     const scope = new AsyncLocalStorage<number>();
     const pool = new EventEmitterAsyncResource({ name: 'shared-pool' });
     const cancel = Promise.withResolvers<undefined>();
+    const cleanupDone = Promise.withResolvers<undefined>();
+    const earlySettlement = phase === 'early-settlement';
     if (queued) void cancel.promise.then(() => pool.emit('cancel'));
     let reusablePool: EventEmitterAsyncResource | undefined;
     const getReusablePool = () => (reusablePool ??= new EventEmitterAsyncResource({ name: 'reusable-pool' }));
@@ -260,6 +262,8 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     let clock = 0;
     let inspections = 0;
     let signal: AbortSignal | undefined;
+    let requestFinalized = false;
+    let cleanupStartedAfterFinalization = false;
     const modelWork = Promise.withResolvers<undefined>();
     void modelWork.promise.then(() => {
       clock += 3;
@@ -275,12 +279,21 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         request.signal.addEventListener('abort', () => {
           if (queued) cancel.resolve(undefined);
           else pool.emit('cancel');
+          if (earlySettlement) reject(request.signal.reason);
         });
         pool.once('cancel', async () => {
+          if (earlySettlement) {
+            await setImmediate();
+            cleanupStartedAfterFinalization = requestFinalized;
+          }
           clock += 20;
-          await Promise.resolve();
+          if (earlySettlement) await setImmediate();
+          else await Promise.resolve();
           clock += 40;
-          reject(request.signal.reason);
+          if (earlySettlement) {
+            modelWork.resolve(undefined);
+            cleanupDone.resolve(undefined);
+          } else reject(request.signal.reason);
         });
       }).finally(async () => {
         await Promise.resolve();
@@ -292,6 +305,7 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         clock += 40 - nested;
         close.emit('close');
         close.emitDestroy();
+        requestFinalized = true;
       });
     });
     await trace(async () => undefined);
@@ -307,8 +321,11 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         context.mock.timers.tick(1);
         assert.equal(signal?.aborted, enabled ? true : undefined);
       });
-      modelWork.resolve(undefined);
-      await setImmediate();
+      if (earlySettlement && enabled) await cleanupDone.promise;
+      else {
+        modelWork.resolve(undefined);
+        await setImmediate();
+      }
     }
     const repository = new FakeRepositoryPort();
     repository.listDir = async () => {
@@ -326,10 +343,10 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
               assert.equal(scope.getStore(), 1);
               return clock;
             },
-      budget: { maxModelCalls: 2, maxActiveMs: 10, maxRepairs: 1, maxReplans: 1 },
+      budget: { maxModelCalls: 2, maxActiveMs: earlySettlement ? 8 : 10, maxRepairs: 1, maxReplans: 1 },
     };
     async function propose() {
-      if (phase === 'proposal') await expire();
+      if (phase === 'proposal' || earlySettlement) await expire();
       if (phase === 'reuse') {
         const shared = getReusablePool();
         shared.once('model-work', () => {
@@ -350,6 +367,7 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
     const results = await scope.run(1, async () => [await turn(), await turn()]);
     pool.emitDestroy();
     reusablePool?.emitDestroy();
+    if (earlySettlement && enabled) assert.equal(cleanupStartedAfterFinalization, true);
     if (phase === 'reuse') {
       assert.equal(results[0]?.counters.activeMs, 10);
       assert.ok(results[0]?.outcome === 'invalid' && results[0].reason === 'ACTIVE_TIME_BUDGET_EXHAUSTED');
@@ -376,6 +394,9 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         assert.deepEqual(await run(true, modern, phase, true), await run(false, modern, phase, true));
       });
     }
+    await context.test(`${coder} excludes queued cleanup after immediate request rejection and charges the waiting model`, async () => {
+      assert.deepEqual(await run(true, modern, 'early-settlement', true), await run(false, modern, 'early-settlement', true));
+    });
     await context.test(`${coder} charges shared pool work after export settles`, async () => {
       assert.deepEqual(await run(true, modern, 'reuse'), await run(false, modern, 'reuse'));
     });

@@ -21,12 +21,12 @@ const attempts = new AsyncLocalStorage<Attempt>();
 const activeTimers = new Set<{ sample: () => number; started: number; paused?: number | undefined }>();
 interface Transport {
   active: boolean;
-  cancelling: boolean;
 }
 interface TransportScope {
   transport: Transport;
   callback: number | Promise<unknown> | undefined;
   previous: TransportScope | undefined;
+  aborting: boolean;
 }
 interface Settlement {
   transport?: Transport;
@@ -50,9 +50,9 @@ function sampleCleanup(pausing: boolean): void {
   }
 }
 
-function enterTransport(transport: Transport, callback?: number | Promise<unknown>): TransportScope {
+function enterTransport(transport: Transport, callback?: number | Promise<unknown>, aborting = false): TransportScope {
   const previous = transportScope;
-  const scope = { transport, callback, previous };
+  const scope = { transport, callback, previous, aborting };
   transportScope = scope;
   if (!previous) sampleCleanup(true);
   return scope;
@@ -93,8 +93,9 @@ promiseHooks.createHook({
     const source = pendingSettlements.get(promise);
     if (!source) return;
     pendingSettlements.delete(promise);
-    const transport = transportScope?.transport;
-    if (transport?.active && transport.cancelling) source.transport = transport;
+    // Seed workers directly notified by abort, then follow callbacks they create.
+    // Settlements from those workers can also wake unrelated application waiters.
+    if (transportScope?.aborting) source.transport = transportScope.transport;
   },
   before(promise) {
     const registered = transportPromises.get(promise);
@@ -106,9 +107,9 @@ promiseHooks.createHook({
   },
 });
 
-function runTransport<T>(transport: Transport, operation: () => T): T {
+function runTransport<T>(transport: Transport, operation: () => T, aborting = false): T {
   cleanupCallbacks.enable();
-  const scope = enterTransport(transport);
+  const scope = enterTransport(transport, undefined, aborting);
   try {
     return operation();
   } finally {
@@ -239,11 +240,11 @@ export function createLangSmithTracer(settings: Readonly<Record<string, string |
     do {
       await idle?.promise;
     } while (activeEvaluations);
-    const transportWork: Transport = { active: true, cancelling: false };
+    const transportWork: Transport = { active: true };
     const deadline = setTimeout(() => {
       outstanding.delete(controller);
-      transportWork.cancelling = true;
-      runTransport(transportWork, () => controller.abort());
+      // Queued abort callbacks can outlive the request's finalizer.
+      runTransport({ active: true }, () => controller.abort(), true);
     }, 2000);
     deadline.unref?.();
     return runTransport(transportWork, async () => {
