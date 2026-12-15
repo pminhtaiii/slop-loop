@@ -1,4 +1,6 @@
 /** Live UC-01/UC-06 auxiliary routes. Repair and consent require an admitted host. */
+import { join } from 'node:path';
+import type { TriageTarget } from './workspace-ui-target.ts';
 import { createConsoleServer } from './console-server.ts';
 import { fail } from './evaluation-service.ts';
 import { createUc01HttpService } from './uc01-http.ts';
@@ -11,6 +13,7 @@ export interface LiveConsoleUpstream {
 }
 
 export async function createLiveConsoleUpstream(options: {
+  readonly target?: TriageTarget | undefined;
   readonly repoRoot: string;
   readonly storeRoot: string;
   readonly operatorToken: string;
@@ -19,10 +22,10 @@ export async function createLiveConsoleUpstream(options: {
 }): Promise<LiveConsoleUpstream> {
   const env = options.env ?? process.env;
   const uc01 = createUc01HttpService({
-    repositoryId: 'workspace',
+    repositoryId: options.target?.id ?? 'workspace',
     gemini: resolveLiveGeminiConfig({ ...env, GEMINI_MODEL_ID: env['GEMINI_MODEL_ID']?.trim() || env['GEMINI_MODEL'] }),
-    repoRoot: options.repoRoot,
-    storeRoot: options.storeRoot,
+    repoRoot: options.target?.root ?? options.repoRoot,
+    storeRoot: options.target && options.target.id !== 'workspace' ? join(options.storeRoot, 'uc01-targets', options.target.id) : options.storeRoot,
     env,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });

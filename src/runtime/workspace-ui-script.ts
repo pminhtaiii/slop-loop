@@ -17,7 +17,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
   var THEME_KEY = "slop_workspace_theme";
   var TOKEN_KEY = "slop_workspace_token";
   var RUNS_KEY = "slop_workspace_runs";
-  var UC_HIST_KEY = "slop_workspace_uc_history";
+  var UC_HIST_KEY = "slop_workspace_uc_history" + (typeof triageTarget !== "undefined" && triageTarget ? ":" + triageTarget.id : "");
   var META_KEY = "slop_workspace_run_meta";
   var BG_KEY = "slop_workspace_bg";
   var DIM_KEY = "slop_workspace_dim";
@@ -86,7 +86,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
     runs: [],
     ucHistory: (function () {
       try {
-        var arr = JSON.parse(localStorage.getItem("slop_workspace_uc_history") || "[]");
+        var arr = JSON.parse(localStorage.getItem(UC_HIST_KEY) || "[]");
         return Array.isArray(arr) ? arr : [];
       } catch (_) { return []; }
     })(),
@@ -305,7 +305,7 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
   }
 
   function saveUcHistory() {
-    try { localStorage.setItem(UC_HIST_KEY, JSON.stringify(state.ucHistory.slice(0, 20))); } catch (_) {}
+    try { localStorage.setItem(UC_HIST_KEY, JSON.stringify(state.ucHistory.slice(0, 20), function(key,value){ return key === "preview" ? undefined : value; })); } catch (_) {}
   }
 
   function recordUcHistory(workflow, title, data) {

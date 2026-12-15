@@ -252,7 +252,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
     var text = (issueText || "").trim();
     if (!text || state.uc01Loading) return;
     var active = activeRepoName();
-    var targetRepo = state.repositoryIds.indexOf(active) !== -1 ? active : state.repositoryIds[0];
+    var targetRepo = typeof triageTarget !== "undefined" && triageTarget ? triageTarget.id : state.repositoryIds.indexOf(active) !== -1 ? active : state.repositoryIds[0];
     var payload = {
       idempotencyKey: "ui-triage-" + crypto.randomUUID(),
       issue: { title: text.split("\n")[0].slice(0, 120), body: text },
@@ -362,7 +362,7 @@ export const WORKSPACE_UI_UC01_UC02_SCRIPT = String.raw`
       var location = entry.repository;
       var source = location ? location.path + ":" + location.startLine + "-" + location.endLine : entry.kind + (entry.questionId ? " " + entry.questionId : "");
       sourceNames.set(entry.id, "[" + (index + 1) + "]");
-      card.appendChild(el("div", null, "[" + (index + 1) + "] " + source));
+      appendTriageCitation(card,entry,"[" + (index + 1) + "] " + source);
     });
     function citationRefs(ids) {
       return (ids || []).map(function (id) { return sourceNames.get(id) || id; }).join(" ");

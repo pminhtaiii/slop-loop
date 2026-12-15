@@ -15,7 +15,7 @@ function svgIcon(pathD: string): string {
   return `<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${pathD}</svg>`;
 }
 
-export function renderWorkspaceUiHtml(): string {
+export function renderWorkspaceUiHtml(target?: { readonly id: string; readonly name: string }): string {
   const iconMenu = svgIcon('<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>');
   const iconBug = svgIcon('<path d="M5.5 5.5h5v4a2.5 2.5 0 0 1-5 0v-4Z"/><path d="M6.5 5.5V4a1.5 1.5 0 0 1 3 0v1.5M3 7h2.5M10.5 7H13M3.5 11l2-1.2M12.5 11l-2-1.2"/>');
   const iconTriage = svgIcon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3M8 10.6h.01"/>');
@@ -224,6 +224,7 @@ export function renderWorkspaceUiHtml(): string {
   </div>
 
   <script>(function () {
+var triageTarget = ${JSON.stringify(target ? { id: target.id, name: target.name } : null).replaceAll('<', '\\u003c')};
 ${WORKSPACE_UI_SCRIPT}
 ${WORKSPACE_UI_UC_VIEW_SCRIPT}
 ${WORKSPACE_UI_WIDGETS_SCRIPT}
