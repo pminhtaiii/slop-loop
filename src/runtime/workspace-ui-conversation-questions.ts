@@ -94,11 +94,22 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         q.expired = Boolean(snap.expired);
         q.lastResult = snap;
         var lastTurn = q.turns.length ? q.turns[q.turns.length - 1] : null;
-        if (lastTurn && !lastTurn.result && !lastTurn.failed) { lastTurn.result = snap; lastTurn.error = null; }
+        var same = lastTurn && (!snap.activityId || snap.activityId === lastTurn.activityId);
+        var completed = snap.status === "completed" || Boolean(snap.clarification);
+        if (same && !lastTurn.result) {
+          if (completed || q.expired) {
+            lastTurn.result = snap;
+            lastTurn.failed = false;
+            lastTurn.error = null;
+          } else {
+            lastTurn.failed = true;
+            lastTurn.error = snap.status === "interrupted" ? "Question interrupted before an answer was saved." : lastTurn.error || "Question unfinished.";
+          }
+        }
         ctx.state.streamBroken = false;
         ctx.state.error = null;
         ctx.state.pendingSubmit = false;
-        ctx.setStatus(q.expired ? "Session Expired" : lastTurn && lastTurn.failed ? "Failed" : snap.clarification ? "Clarification Needed" : "Answered");
+        ctx.setStatus(q.expired ? "Session Expired" : snap.status === "interrupted" ? "Interrupted" : !same || !completed ? "Failed" : snap.clarification ? "Clarification Needed" : "Answered");
       } catch (err) {
         if (!current()) return;
         ctx.state.pendingSubmit = false;
@@ -220,6 +231,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         q.admitting = true;
         ++q.generation;
         q.freshDraft = text;
+        q.draft = "";
         if (promptInput) promptInput.value = "";
         ctx.setStatus("Submitting...");
         ctx.renderAll();
@@ -298,6 +310,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           q.admitting = false;
           if (ctx.state.workflow !== "questions") {
             q.blocked = !err.status || err.status >= 500;
+            if (!q.blocked && !q.draft) q.draft = text;
             q.error = q.blocked ? "Outcome unknown. Inspect session state." : err.message;
             return;
           }

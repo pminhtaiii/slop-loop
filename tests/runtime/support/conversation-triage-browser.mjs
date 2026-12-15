@@ -1,7 +1,8 @@
 /** Isolated Chrome driver for the triage slice. Opens its own headless profile and ephemeral debugging port. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -292,9 +293,15 @@ try {
   writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, loss, assertions, failure: String(error) }, null, 2));
   throw error;
 } finally {
-  if (ws?.readyState === WebSocket.OPEN) ws.close();
-  chrome.kill();
-  await new Promise(resolve => chrome.once('exit', resolve));
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise(resolve => chrome.once('exit', resolve));
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: ++nextId, method: 'Browser.close' }));
+    else chrome.kill();
+    const fallback = setTimeout(() => chrome.kill(), 5000);
+    await exited;
+    clearTimeout(fallback);
+  }
+  ws?.close();
   // Only this run's freshly-created temp profile is removed.
-  if (profile.startsWith(join(tmpdir(), 'triage-chrome-'))) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (profile.startsWith(join(tmpdir(), 'triage-chrome-'))) await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

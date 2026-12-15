@@ -115,6 +115,7 @@ export interface ConversationDispatchOptions {
   readonly urlPath: string;
   readonly proxyToken: string;
   readonly activityRegistry: WorkspaceActivityRegistry;
+  readonly triageRoute: (req: IncomingMessage, res: ServerResponse, path: string, scope: string) => Promise<boolean>;
   readonly getUc02TargetUrl: () => string | undefined;
   readonly getRepairTargetUrl: () => string | undefined;
   readonly isMissingRepairHost: () => boolean;
@@ -134,6 +135,10 @@ export function tryDispatchConversationApi(opts: ConversationDispatchOptions): b
       return true;
     }
     activityRegistry.stream(req, res, activityId, callerScope);
+    return true;
+  }
+  if (urlPath === '/api/conversations/triage' || urlPath.startsWith('/api/conversations/triage/')) {
+    void opts.triageRoute(req, res, urlPath, callerScope).catch(() => sendWorkspaceJsonError(res, 500, 'INTERNAL_ERROR', 'Triage unavailable.'));
     return true;
   }
   if (urlPath === '/api/conversations/questions' || urlPath.startsWith('/api/conversations/questions/')) {

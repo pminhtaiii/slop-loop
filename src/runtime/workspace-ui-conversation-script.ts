@@ -3,6 +3,7 @@
  * Keeps credentials in memory only, detaches readers cleanly on switch, and forbids status polling.
  */
 
+import { CONVERSATION_TRIAGE_SCRIPT } from './workspace-ui-conversation-triage.ts';
 import { CONVERSATION_QUESTIONS_SCRIPT } from './workspace-ui-conversation-questions.ts';
 import { CONVERSATION_REPAIR_SCRIPT } from './workspace-ui-conversation-repair.ts';
 import { WORKSPACE_UI_ROUTES } from './workspace-ui-routes.ts';
@@ -344,18 +345,34 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   function switchWorkflow(wf) {
     if (wf === state.workflow) return;
     detachStream();
-    state[state.workflow].blocked = state.streamBroken || state.pendingSubmit || Boolean(state[state.workflow].busy);
-    state[state.workflow].error = state.error;
-    ++state[state.workflow].generation;
+    var prev = state[state.workflow], next = state[wf] || {};
+    var prompt = byId("conv-prompt-input");
+    if(state.workflow==="triage"){
+      clearEl(byId("conv-slice-fields"));
+      byId("conv-submit-btn").textContent="Send";
+    }else{
+      prev.draft = prompt && prompt.value;
+      prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
+      ++prev.generation;
+    }
+    if(prompt){
+      prompt.oninput = null;
+      prompt.required = prompt.disabled = false;
+      prompt.value = next.draft || "";
+      prompt.setAttribute("aria-label","Conversation request");
+    }
+    prev.error = state.error;
+    prev.statusLabel = state.statusLabel;
     state.workflow = wf;
+    setStatus(next.statusLabel || "Ready");
     state.repair.approval = null;
     state.questions.pendingActivityId = null;
     state.repair.decisionSubmitting = false;
     state.repair.answerSubmitting = false;
-    state.error = state[wf].error || null;
-    state.streamBroken = Boolean(state[wf].blocked);
-    state.pendingSubmit = Boolean(state[wf].admitting);
-    if (state[wf].attach) state[wf].attach();
+    state.error = next.error || null;
+    state.streamBroken = Boolean(next.blocked);
+    state.pendingSubmit = Boolean(next.admitting);
+    if (next.attach) next.attach();
     renderAll();
   }
 
@@ -380,7 +397,6 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
       errCard.appendChild(h("p", null, state.error));
       thread.appendChild(errCard);
     }
-    var ctx = { state: state, h: h, clearEl: clearEl, apiCall: apiCall, connectActivityStream: connectActivityStream, renderActivityDetails: renderActivityDetails, renderAll: renderAll, setStatus: setStatus, byId: byId };
     var handler = sliceHandlers[state.workflow];
     if (handler && handler.render) {
       handler.render(thread, ctx);
@@ -397,6 +413,8 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     }
   }
 
+${CONVERSATION_TRIAGE_SCRIPT}
+  sliceHandlers.triage.configureRepository(document.body && document.body.getAttribute("data-repository"));
 ${CONVERSATION_QUESTIONS_SCRIPT}
   async function confirmPresentation(ctx, id, displayed) {
     var snapshot = await ctx.apiCall("repairStateRefresh", {id:id});
@@ -448,7 +466,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
         tokenInput.value = "";
         state.error = null;
         state.repair.catalogLoaded = false;
-        if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctxInit);
+        if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
         setStatus(memToken ? "Token Set" : "No Token");
         renderAll();
       });
@@ -458,16 +476,15 @@ ${CONVERSATION_REPAIR_SCRIPT}
       form.addEventListener("submit", function (ev) {
         if (ev && ev.preventDefault) ev.preventDefault();
         var handler = sliceHandlers[state.workflow];
-        var ctx = { state: state, h: h, clearEl: clearEl, apiCall: apiCall, connectActivityStream: connectActivityStream, renderActivityDetails: renderActivityDetails, renderAll: renderAll, setStatus: setStatus, byId: byId };
         if (handler && handler.submit) void handler.submit(ctx);
       });
     }
-    var ctxInit = { state: state, h: h, clearEl: clearEl, apiCall: apiCall, connectActivityStream: connectActivityStream, renderActivityDetails: renderActivityDetails, renderAll: renderAll, setStatus: setStatus, byId: byId };
     if (memToken && state.workflow === "repair") {
-      sliceHandlers.repair.initFromQuery(ctxInit);
+      sliceHandlers.repair.initFromQuery(ctx);
     }
     renderAll();
   }
 
+  var ctx = { state, h, clearEl, apiCall, connectActivityStream, renderActivityDetails, renderAll, setStatus, byId };
   bindUi();
 })();`;

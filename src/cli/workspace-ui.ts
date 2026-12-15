@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { createWorkspaceActivityRegistry, type WorkspaceActivityRegistry } from '../runtime/workspace-ui-activity.ts';
+import { createConversationTriageRoutes } from '../runtime/workspace-ui-activity-triage.ts';
 import { renderConversationUiHtml } from '../runtime/workspace-ui-conversation-html.ts';
 import { renderWorkspaceUiHtml, sendWorkspacePage } from '../runtime/workspace-ui-html.ts';
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
@@ -225,6 +226,12 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     throw new Error('MISSING_TARGET_URL');
   }
 
+  const triageRoute = createConversationTriageRoutes({
+    activity: activityRegistry,
+    operatorToken: proxyToken,
+    getUc01TargetUrl: () => liveTargetUrl ?? targetUrl,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
   const resolvedTarget = targetUrl ?? 'standalone';
   const ucCtx = {
     repoRoot,
@@ -285,7 +292,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !options.live));
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !options.live, target?.id));
         return;
       case 'local': {
         if (
@@ -295,6 +302,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             urlPath,
             proxyToken,
             activityRegistry,
+            triageRoute,
             getUc02TargetUrl: () => uc02TargetUrl,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
             isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),

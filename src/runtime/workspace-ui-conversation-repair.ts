@@ -38,7 +38,7 @@ ${REPAIR_ACTIONS}
     if(r.supersededAlert){var sup=h("div","conv-card error");sup.setAttribute("role","alert");card.appendChild(add(sup,[h("p",null,r.supersededAlert)]));}
     var ctrl=app&&app.control;
     if(ctrl&&exp&&exp.control&&
-        (ctrl.mode==="rejected"||(ctrl.version===exp.control.controlVersion&&exp.status==="waiting-approval"&&(ctrl.mode==="runnable"||ctrl.mode==="approved")))){
+        (ctrl.mode==="rejected"||(ctrl.version===exp.control.controlVersion&&(exp.status==="waiting-approval"||exp.status==="waiting-info")&&(ctrl.mode==="runnable"||ctrl.mode==="approved")))){
       var fb=mk("textarea","conv-input");fb.placeholder="Revision instructions (optional)";fb.setAttribute("aria-label","Revision instructions");fb.value=r.reviseFeedback||"";fb.addEventListener("input",function(){r.reviseFeedback=fb.value;});
       var dr=h("div","conv-actions");
       (ctrl.mode==="rejected"?[["revise",null,"Revise task"]]:[["resume","primary","Resume task"]]).forEach(function(c){dr.appendChild(btn(ctx,c[1],c[2],r.decisionSubmitting||ctx.state.streamBroken,function(){var ec=exp&&exp.control;if(!ec||!Number.isSafeInteger(ec.taskVersion)||ec.taskVersion<1||!Number.isSafeInteger(ec.controlVersion)||ec.controlVersion<0){ctx.state.error="Control versions unavailable; reload first.";return void ctx.renderAll();}var b={kind:c[0],expectedTaskVersion:ec.taskVersion,expectedControlVersion:ec.controlVersion,idempotencyKey:key("dir")};if(r.decisionRef&&c[0]==="resume")b.decisionRef=r.decisionRef;if(hasT(fb.value))b.feedback=fb.value.trim();void postAct(ctx,"repairContinueAsync",{id:r.experimentId},b,"decisionSubmitting",false);}));});

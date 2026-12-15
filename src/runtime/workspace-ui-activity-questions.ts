@@ -24,6 +24,9 @@ interface Tracked {
   opId: string | null;
   expired: boolean;
   active?: boolean;
+  unknown?: boolean;
+  receiptVersion?: number;
+  activityId?: string;
 }
 
 interface Runner {
@@ -159,7 +162,11 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   let op = opRes;
   const opId = idOr(op['operationId'], '');
   if (!opId || op['sessionId'] !== sid || op['taskId'] !== taskId) return failOp(r, actId, t, 502, 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
-  t.opId = opId;
+  const accepted = posInt(op['sessionVersion'], 0);
+  // Historical receipts are valid for this stream only.
+  t.unknown = false;
+  if (t.receiptVersion && accepted && accepted < t.receiptVersion) t = { ...t };
+  Object.assign(t, { opId, taskId, receiptVersion: accepted, activityId: actId });
   const retrieving = opRes['stage'] === 'retrieval-started';
   emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', { optionalFields: { sessionId: sid, taskId } });
   const p = await uc02(r, `/api/uc02/operations/${enc(opId)}`, 'GET', undefined, undefined, () => {
@@ -173,7 +180,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const ver = posInt(op['sessionVersion'], t.ver);
   const turnId = str(op['turnId']) ?? t.turnId;
   const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
-  if (t) Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
+  Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
   const fields = { sessionId: sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
   if (snap.kind === 'awaiting-clarification' || st === 'completed') {
     const wait = snap.kind === 'awaiting-clarification';
@@ -202,6 +209,7 @@ async function runWork(
   const call = async (path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, key?: string, tid: string | null = null) => {
     const res = await uc02(r, path, method, body, key);
     if (res.ok && rec(res.result)) return res.result;
+    if (res.status >= 400 && res.status < 500 && res.status !== 408) t.unknown = false;
     failOp(r, actId, t, res.status, res.code ?? 'UPSTREAM_ERROR', t.uc02Id ?? sid, tid);
     return null;
   };
@@ -219,7 +227,7 @@ async function runWork(
     ver = posInt(cr['sessionVersion'], ver);
     t.uc02Id = activeSid;
     t.ver = ver;
-    remember(r.tracker, t, activeSid);
+    if (!bound) remember(r.tracker, t, activeSid);
   } else if (isAsk || !ver || turnId === undefined) {
     const ex = await call(`${SESS}/${enc(activeSid)}`, 'GET', undefined, undefined, isAsk ? null : taskId);
     if (!ex) return;
@@ -238,9 +246,7 @@ async function runWork(
     }
     const st = await call(`${sBase}/tasks`, 'POST', { expectedSessionVersion: ver, repositoryId: repoId, question: q }, `${idem}-t`);
     if (!st) return;
-    t.taskId = str(st['taskId']) ?? 't-1';
-    t.ver = posInt(st['sessionVersion'], t.ver);
-    return finishQuestion(r, actId, t, activeSid, t.taskId, st);
+    return finishQuestion(r, actId, t, activeSid, str(st['taskId']) ?? '', st);
   }
   const clarId = clar ?? t.clarId ?? undefined;
   const posted = await call(
@@ -251,7 +257,6 @@ async function runWork(
     taskId,
   );
   if (!posted) return;
-  t.ver = posInt(posted['sessionVersion'], t.ver);
   await finishQuestion(r, actId, t, activeSid, taskId, posted);
 }
 
@@ -277,17 +282,17 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   const expired = t.expired || !session.ok || (rec(s) && (s['expired'] === true || s['closed'] === true));
   let op: Record<string, unknown> = {};
   if (!expired) {
-    if (!opId || !taskId) return err(res, 409, 'OUTCOME_UNKNOWN');
+    if (t.unknown || !opId || !taskId) return err(res, 409, 'OUTCOME_UNKNOWN');
     const sub = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
     if (!sub.ok || !rec(sub.result) || !matches(sub.result, sid, taskId, opId)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
     op = sub.result;
   }
   if (t.active || t.opId !== opId) return err(res, 409, 'SESSION_CHANGED');
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
-  const turnId = str(op['turnId']) ?? t.turnId;
+  const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
   const snap = buildSnap(sid, ver, expired, taskId, turnId, expired ? 'expired' : (str(op['status']) ?? 'running'), rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
-  json(res, 200, { ok: true, result: snap });
+  json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId } });
   return true;
 }
 
@@ -325,7 +330,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   if (rawSid && existing?.ownerScope !== callerScope) return err(res, 403, 'SESSION_FORBIDDEN');
   const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
-  if (existing?.active || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
+  if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
   const slot = ctx.activity.allocate({ ownerScope: callerScope, workflow: 'questions', bindingKey: sid });
   if (!slot.ok) return err(res, slot.status, slot.code);
 
@@ -344,7 +349,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   };
   if (existing && taskId) existing.taskId = taskId;
   t.active = true;
-  t.opId = null;
+  t.unknown = true;
   remember(tracker, t, sid);
   emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: sid, ...(taskId ? { taskId } : {}) } });
   json(res, 202, { ok: true, result: { activityId: slot.activityId, sessionId: sid, taskId: taskId ?? t.taskId ?? 'pending', ...(isAsk ? { repositoryId: repo ?? 'auto' } : { turnId: t.turnId }) } });

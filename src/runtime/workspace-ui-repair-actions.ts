@@ -13,7 +13,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       r.experimentId=id;
       r.hostMissing=false;
       r.maxExpVer=Math.max(r.maxExpVer,exp.version||0);
-      if(exp.status==="waiting-approval" || r.decisionRef || ctx.state.streamBroken){
+      if(exp.status==="waiting-approval" || exp.status==="waiting-info" || r.decisionRef || ctx.state.streamBroken){
         var approval=await ctx.apiCall("repairApprovalRead",{id:id});
         if(!current())return;
         r.approval=approval;
@@ -34,14 +34,15 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   }
   function isSup(r,ev,aid){if(!ev||ev.kind!=="waiting"||ev.stage!=="approval_pending")return false;if(r.resolvedIds[aid]||r.pendingActivityId!==aid)return true;return Boolean(ev.details&&typeof ev.details.version==="number"&&ev.details.version<r.maxExpVer);}
   function hooks(ctx,aid){
+    function current(){var r=ctx.state.repair;return ctx.state.workflow==="repair"&&!r.admitting&&r.pendingActivityId===aid&&!r.resolvedIds[aid];}
     return{
-      onEvent:function(ev){var r=ctx.state.repair;if(ev.details&&typeof ev.details.experimentId==="string"&&!r.experimentId)r.experimentId=ev.details.experimentId;if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
-      onTerminal:function(rec){var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;var id=(last&&last.details&&last.details.experimentId)||r.experimentId;if(id)void reloadState(ctx,id);else{ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect owner state.";ctx.renderAll();}},
-      onFailure:function(){ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
+      onEvent:function(ev){if(!current())return;var r=ctx.state.repair;if(ev.details&&typeof ev.details.experimentId==="string"&&!r.experimentId)r.experimentId=ev.details.experimentId;if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
+      onTerminal:function(rec){if(!current())return;var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;var id=(last&&last.details&&last.details.experimentId)||r.experimentId;if(id)void reloadState(ctx,id);else{ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect owner state.";ctx.renderAll();}},
+      onFailure:function(){if(!current())return;ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
     };
   }
   async function postAct(ctx,route,params,body,flag,relErr){
-    var r=ctx.state.repair;if(ctx.state.streamBroken||r.busy)return false;++r.generation;r.admitting=true;r.busy=true;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Submitting...");ctx.renderAll();
+    var r=ctx.state.repair;if(ctx.state.streamBroken||r.busy||r.admitting)return false;++r.generation;r.admitting=true;r.busy=true;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Submitting...");ctx.renderAll();
     try{if(route==="repairDecisionAsync")await confirmPresentation(ctx,params.id,r.approval);var res=await ctx.apiCall(route,params,body);r.admitting=false;if(route==="repairContinueAsync"){r.decisionRef=null;r.approval=null;}if(route==="repairDecisionAsync"){r.decisionRef=body.decision==="approve"&&res.decision&&res.decision.eventRef;r.approval=null;}if(r.pendingActivityId)r.resolvedIds[r.pendingActivityId]=true;r.pendingActivityId=res.activityId;r.activityIds.push(res.activityId);r.attach=function(){
         r.attach=null;
         ctx.state.pendingSubmit=true;
@@ -54,13 +55,16 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   function renderClarification(thread,ctx,exp){
     var group=exp.workflowClarification||exp.submission;
     if(!group||!group.questions||!group.questions.length)return;
-    var r=ctx.state.repair, q=exp.workflowClarification||group.questions[0];
+    var r=ctx.state.repair;
+    var q=exp.workflowClarification||group.questions.find(function(item){return !(exp.answers||[]).some(function(a){return a.questionId===item.questionId;});});
+    if(!q||(exp.answers||[]).some(function(a){return a.questionId===q.questionId;}))return;
+    var questions=exp.workflowClarification?group.questions:[q];
     if(!r.answers||r.draftDigest!==q.questionDigest){r.draftDigest=q.questionDigest;r.answers=[];}
     var card=ctx.h("div","conv-card approval");
     card.appendChild(ctx.h("strong",null,"Clarification Needed"));
-    var inputs=group.questions.map(function(item,i){
+    var inputs=questions.map(function(item,i){
       var field=mk("input","conv-input");
-      field.setAttribute("aria-label","Clarification answer"+(group.questions.length>1?" "+(i+1):""));
+      field.setAttribute("aria-label","Clarification answer"+(questions.length>1?" "+(i+1):""));
       field.value=r.answers[i]||"";
       field.addEventListener("input",function(){r.answers[i]=field.value;});
       add(card,[ctx.h("p",null,item.text),field]);

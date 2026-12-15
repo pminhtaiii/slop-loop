@@ -3,11 +3,12 @@ import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 type WorkspaceDestination =
   | { readonly kind: 'page' | 'local' }
-  | { readonly kind: 'conversation'; readonly workflow: 'questions' | 'repair' }
+  | { readonly kind: 'conversation'; readonly workflow: 'questions' | 'repair' | 'triage' }
   | { readonly kind: 'proxy'; readonly path?: string; readonly operatorToken: boolean }
   | { readonly kind: 'error'; readonly status: number; readonly code: string; readonly message: string };
 
 export function selectWorkspaceDestination(method: string, path: string, hasTarget: boolean): WorkspaceDestination {
+  if ((method === 'GET' || method === 'HEAD') && path === '/conversation/triage') return { kind: 'conversation', workflow: 'triage' };
   if ((method === 'GET' || method === 'HEAD') && (path === '/' || path === '/index.html')) return { kind: 'page' };
   if ((method === 'GET' || method === 'HEAD') && (path === '/conversation' || path === '/conversation/questions' || path === '/conversation/repair')) {
     return { kind: 'conversation', workflow: path === '/conversation/repair' ? 'repair' : 'questions' };

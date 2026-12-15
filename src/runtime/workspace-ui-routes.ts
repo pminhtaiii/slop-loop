@@ -1,5 +1,7 @@
+import { CONVERSATION_TRIAGE_ROUTES } from './workspace-ui-activity-triage.ts';
 /** Wire routes shared by the build-free browser client and workspace dispatch. */
 export const WORKSPACE_UI_ROUTES = {
+  ...CONVERSATION_TRIAGE_ROUTES,
   catalog: { method: 'GET', path: '/api/catalog' },
   experiments: { method: 'POST', path: '/api/experiments' },
   experiment: { method: 'GET', path: '/api/experiments/:id' },

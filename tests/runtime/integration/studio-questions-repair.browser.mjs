@@ -10,6 +10,12 @@ const token = 'controlled-studio-operator';
 const digest = 'sha256:' + 'a'.repeat(64);
 try {
   for (const width of [1280, 390]) {
+    const assessmentGate = Promise.withResolvers();
+    let reports = 0,
+      latest;
+    const intakeAnswers = [];
+    let intake = false;
+    let interrupted = false;
     const gate = Promise.withResolvers();
     let turns = 0,
       decisions = 0,
@@ -23,12 +29,47 @@ try {
       status,
       version: 2,
       control: { taskVersion: 1, controlVersion: mismatch || mode !== 'waiting' ? 3 : 2 },
-      workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] },
+      ...(intake
+        ? { answers: intakeAnswers, submission: { questions: ['repro', 'acceptance'].map((questionId, i) => ({ questionId, questionDigest: (i ? 'b' : 'a').repeat(64), text: questionId })) } }
+        : { workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] } }),
       milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [],
     });
     const host = createServer(async (req, res) => {
       const path = req.url;
       const send = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+      if (path === '/api/uc01/triage/issue') return send(latest);
+      if (path === '/api/uc01/triage' || path === '/api/uc01/triage/issue/answers') {
+        const answering = path.endsWith('/answers');
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw);
+        reports++;
+        if (answering) {
+          assert.equal(body.expectedVersion, 1);
+          assert.equal(body.questionId, 'when');
+          assert.deepEqual(body.answers, ['On checkout']);
+        } else await assessmentGate.promise;
+        const status = answering ? 'assessed' : 'needs-info';
+        const dimension = { known: true, summary: 'Checkout impacted', evidenceIds: [] };
+        latest = {
+          triageId: 'issue',
+          version: answering ? 2 : 1,
+          status,
+          outcome: {
+            status,
+            assessment: {
+              provenance: 'mock',
+              evidenceIds: [],
+              assertions: [],
+              questions: answering ? [] : [{ id: 'when', text: 'When does it fail?' }],
+              classification: { value: 'bug' },
+              destination: { value: 'investigate' },
+              severity: { value: 'P2', functionality: dimension, affectedUsers: dimension, workaround: dimension },
+            },
+          },
+        };
+        return send(latest);
+      }
       const session = { sessionId: 'session', sessionVersion: turns + 1, taskId: 'task', turnId: 'turn' + turns };
       if (path === '/api/uc02/capabilities') return send({ repositoryIds: ['repo'] });
       if (path === '/api/uc02/sessions' || path === '/api/uc02/sessions/session') return send(session);
@@ -38,6 +79,8 @@ try {
       }
       if (path.startsWith('/api/uc02/operations/')) {
         await gate.promise;
+        if (turns === 1 && req.headers['x-studio-wait']) return res.writeHead(503).end();
+        if (interrupted) return send({ ...session, operationId: 'op' + turns, status: 'interrupted', result: null });
         return send({
           ...session,
           operationId: 'op' + turns,
@@ -54,6 +97,13 @@ try {
       if (path === '/api/experiments/exp/answers') {
         let body = '';
         for await (const part of req) body += part;
+        if (intake) {
+          const answer = JSON.parse(body);
+          assert.equal(answer.questionId, intakeAnswers.length ? 'acceptance' : 'repro');
+          assert.deepEqual(answer.answers, [intakeAnswers.length ? 'Correct' : 'Steps']);
+          intakeAnswers.push(answer);
+          return send({ experiment: experiment() });
+        }
         assert.deepEqual(JSON.parse(body).answers, ['Round up', 'Calendar']);
         status = 'waiting-approval';
         return send({ experiment: experiment() });
@@ -121,6 +171,23 @@ try {
       await page.click('[data-conv-wf=' + workflow + ']');
     }
     try {
+      await open('/conversation/triage');
+      await page.click('#conv-submit-btn');
+      assert.equal(reports, 0);
+      await page.fill('#triage-repository', 'workspace');
+      await page.fill('#triage-title', 'Booking failed');
+      await page.fill('#conv-prompt-input', 'Overlap');
+      await page.click('#conv-submit-btn');
+      await page.getByText(/Assessment submission observed/).waitFor();
+      assessmentGate.resolve();
+      await page.locator('#triage-question').waitFor();
+      await page.fill('#conv-prompt-input', 'On checkout');
+      await page.click('#conv-submit-btn');
+      await page.getByText('Assessment recommendation').waitFor();
+      await page.getByText('Impact assessment').last().waitFor();
+      assert.equal(reports, 2);
+      await page.click('[data-conv-wf=questions]');
+      assert.equal(await page.inputValue('#conv-prompt-input'), '');
       await open('/conversation/questions');
       for (let i = 1; i <= 2; i++) {
         await page.fill('#conv-prompt-input', 'Question ' + i);
@@ -141,6 +208,10 @@ try {
       assert.equal(turns, 2);
       await page.getByText('src/a.py:2-4').first().press('Enter');
       await page.getByText('return value').first().waitFor();
+      interrupted = true;
+      await page.fill('#conv-prompt-input', 'Interrupted request');
+      await page.click('#conv-submit-btn');
+      await page.getByText('Question interrupted before an answer was saved.').waitFor();
       await open('/conversation/repair?experimentId=exp');
       await page.getByText(/Inspect exact action/).press('Enter');
       await page.getByText('second page').waitFor();
@@ -177,7 +248,30 @@ try {
       await page.getByText('Review: Review completed').waitFor();
       assert.equal(continued, 1);
       assert.equal(decisions, 2);
+      intake = true;
+      status = 'waiting-info';
+      mode = 'waiting';
+      await open('/conversation/repair?experimentId=exp');
+      for (const [label, value] of [
+        ['repro', 'Steps'],
+        ['acceptance', 'Correct'],
+      ]) {
+        await page.getByText(label, { exact: true }).waitFor();
+        await page.getByLabel('Clarification answer', { exact: true }).fill(value);
+        await page.getByText('Submit Answer').click();
+      }
+      await page.getByText('Submit Answer').waitFor({ state: 'detached' });
+      assert.equal(intakeAnswers.length, 2);
+      intake = false;
+      mode = 'runnable';
+      await open('/conversation/repair?experimentId=exp');
+      await page.getByText('Resume task').waitFor();
+      assert.equal(continued, 1);
       await open('/conversation/questions');
+      await page.fill('#conv-prompt-input', 'x'.repeat(33000));
+      await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
+      await page.getByText('INVALID_INPUT').waitFor();
+      assert.equal((await page.inputValue('#conv-prompt-input')).length, 33000);
       await page.route('**/api/conversations/questions', route => route.abort());
       await page.fill('#conv-prompt-input', 'Dropped request');
       await page.click('#conv-submit-btn');
@@ -185,7 +279,7 @@ try {
       await page.click('[data-conv-wf=repair]');
       await page.click('[data-conv-wf=questions]');
       assert.ok(await page.locator('#conv-submit-btn').isDisabled());
-      assert.equal(turns, 2);
+      assert.equal(turns, 3);
       assert.deepEqual(errors, []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       console.log('PASS', width);
@@ -195,6 +289,7 @@ try {
     } finally {
       gate.resolve();
       await page.close();
+      assessmentGate.resolve();
       await studio.close();
       host.close();
     }

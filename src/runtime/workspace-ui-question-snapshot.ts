@@ -18,7 +18,14 @@ function scrub(raw: string, tok: string, max = 1000, multi = false): string {
   return out.length <= max ? out : `${out.slice(0, Math.max(0, max - 1))}…`;
 }
 
-const scrubPath = (raw: string, tok: string): string => (/^(?:[A-Za-z]:\\|\/)/u.test(scrub(raw, tok, 240)) ? '[path]' : scrub(raw, tok, 240));
+function scrubPath(raw: string, tok: string): string {
+  if (raw.length > 240 || /[\\:\u0000-\u001f]/u.test(raw) || raw.split('/').some(part => !part || part === '.' || part === '..')) return '[path]';
+  const safe = tok.length >= 6 ? raw.replaceAll(tok, '[redacted]') : raw;
+  return safe
+    .split('/')
+    .map(part => sanitizeActivityText(part, 240))
+    .join('/');
+}
 
 export function buildSnap(
   sid: string,

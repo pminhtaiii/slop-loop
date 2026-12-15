@@ -6,9 +6,9 @@
 import { CONVERSATION_UI_SCRIPT } from './workspace-ui-conversation-script.ts';
 import { CONVERSATION_UI_STYLE } from './workspace-ui-conversation-style.ts';
 
-export type InitialConversationWorkflow = 'questions' | 'repair';
+export type InitialConversationWorkflow = 'questions' | 'repair' | 'triage';
 
-export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false): string {
+export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false, repositoryId = ''): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,12 +17,13 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <title>slop-loop — Conversational Agent Studio</title>
   <style>${CONVERSATION_UI_STYLE}</style>
 </head>
-<body data-initial-wf="${initialWorkflow}">
+<body data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
   <aside class="conv-sidebar" aria-label="Workflow navigation">
     <div class="conv-brand">slop-loop</div>
     <div class="conv-label">Workflows</div>
     <div class="conv-nav" id="conv-wf-nav">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
+      <button type="button" data-conv-wf="triage">Triage issue</button>
       <button type="button" data-conv-wf="repair">Fix bug &amp; Approval</button>
       <a href="/conversation">Task recovery and verified review</a>
     </div>

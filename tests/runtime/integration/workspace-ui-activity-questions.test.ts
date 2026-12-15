@@ -165,7 +165,7 @@ async function startControlledUc02Server(opts: ControlledUc02Options = {}): Prom
                     citations: [
                       {
                         evidenceId: 'ev1',
-                        path: 'src/booking/overlap.ts',
+                        path: 'src/app/overlap.ts',
                         range: { startLine: 12, endLine: 18 },
                         excerpt: 'return a.start < b.end && b.start < a.end;',
                         originalByteDigest: 'sha256:' + 'a'.repeat(64),
@@ -231,9 +231,7 @@ async function startControlledUc02Server(opts: ControlledUc02Options = {}): Prom
                       },
                     ],
               citations:
-                opts.mode === 'insufficient'
-                  ? []
-                  : [{ evidenceId: 'ev1', path: 'src/booking/overlap.ts', range: { startLine: 12, endLine: 18 }, excerpt: 'return a.start < b.end && b.start < a.end;' }],
+                opts.mode === 'insufficient' ? [] : [{ evidenceId: 'ev1', path: 'src/app/overlap.ts', range: { startLine: 12, endLine: 18 }, excerpt: 'return a.start < b.end && b.start < a.end;' }],
               limitations: opts.mode === 'insufficient' ? ['Only static route file was indexed; runtime logs unavailable.'] : [],
             },
           },
@@ -355,7 +353,7 @@ test('POST /api/conversations/questions validates inputs, refuses unconfigured U
     assert.equal(refreshBody.result.taskId, 't_ctrl_1');
     assert.equal(refreshBody.result.expired, false);
     assert.equal(refreshBody.result.claims.length, 1);
-    assert.equal(refreshBody.result.citations[0]?.path, 'src/booking/overlap.ts');
+    assert.equal(refreshBody.result.citations[0]?.path, 'src/app/overlap.ts');
     assert.equal(
       uc02.calls.every(call => call.path.startsWith('/api/uc02/')),
       true,
@@ -615,13 +613,30 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     const stream = await fetch(`${ui.url}/api/activity/${askJson.result.activityId}`, { headers: hdrs, signal: AbortSignal.timeout(30_000) });
     assert.equal(stream.status, 200);
     assert.ok(stream.body);
-    let events = '';
+    const decoder = new TextDecoder();
+    let pending = '';
+    const stages: string[] = [];
     for await (const chunk of stream.body) {
-      events += new TextDecoder().decode(chunk);
-      if (events.includes('"stage":"retrieval-started"')) answer.resolve(true);
+      pending += decoder.decode(chunk, { stream: true });
+      const frames = pending.split(/\r?\n\r?\n/u);
+      pending = frames.pop() ?? '';
+      for (const frame of frames) {
+        const data = frame
+          .split(/\r?\n/u)
+          .filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5))
+          .join('\n');
+        if (!data) continue;
+        const event = JSON.parse(data) as { activityId: string; stage: string; kind: string };
+        assert.equal(event.activityId, askJson.result.activityId);
+        if (event.kind === 'progress' && event.stage === 'retrieval-started') {
+          stages.push('retrieval');
+          answer.resolve(true);
+        }
+        if (event.kind === 'completed') stages.push('completed');
+      }
     }
-    assert.match(events, /"stage":"retrieval-started"/u);
-    assert.match(events, /"kind":"completed"/u);
+    assert.deepEqual(stages, ['retrieval', 'completed']);
 
     const ref = await fetch(`${ui.url}/api/conversations/questions/${encodeURIComponent(askJson.result.sessionId)}`, {
       headers: { 'x-operator-token': token, Origin: ui.url },
@@ -702,7 +717,12 @@ test('session refresh stays bound to the active receipt through transient errors
       if (mode === 'throw') throw new Error('worker interrupted');
       if (path.endsWith('/sessions')) return ok(mode === 'malformed' ? {} : session);
       if (path.endsWith('/tasks')) return ok({ ...session, operationId: 'first' });
-      if (path.endsWith('/turns')) return hold.promise.then(() => Response.json({ result: { ...session, operationId: 'second' } }));
+      if (path.endsWith('/turns')) {
+        if (mode === 'reject') return Promise.resolve(Response.json({ error: 'TURN_MISMATCH' }, { status: 409 }));
+        if (mode === 'uncertain') return Promise.resolve(Response.json({ error: 'UNAVAILABLE' }, { status: 503 }));
+        if (mode === 'replay') return ok({ ...session, operationId: 'first' });
+        return hold.promise.then(() => Response.json({ result: { ...session, sessionVersion: 3, operationId: 'second' } }));
+      }
       if (path.includes('/operations/'))
         return ok({ ...session, sessionId: mode === 'foreign' ? 'elsewhere' : 'session', operationId: path.split('/').at(-1), status: 'completed', result: { answer: path.split('/').at(-1) } });
       if (mode === 'temporary') return Promise.resolve(Response.json({ error: 'UNAVAILABLE' }, { status: 503 }));
@@ -740,5 +760,15 @@ test('session refresh stays bound to the active receipt through transient errors
   assert.doesNotMatch(pending, /first/u);
   hold.resolve(true);
   assert.match((await readSseFull(stream, headers)).text, /"kind":"completed"/u);
-  assert.match(await (await refresh()).text(), /"answer":"second"/u);
+  const confirmed = await (await refresh()).text();
+  assert.match(confirmed, /"answer":"second"/u);
+  mode = 'replay';
+  assert.match((await readSseFull(await post('/session/tasks/task/turns'), headers)).text, /"kind":"completed"/u);
+  assert.equal(await (await refresh()).text(), confirmed);
+  mode = 'reject';
+  assert.match((await readSseFull(await post('/session/tasks/task/turns'), headers)).text, /TURN_MISMATCH/u);
+  assert.equal(await (await refresh()).text(), confirmed);
+  mode = 'uncertain';
+  assert.match((await readSseFull(await post('/session/tasks/task/turns'), headers)).text, /UNAVAILABLE/u);
+  assert.equal((await refresh()).status, 409);
 });
