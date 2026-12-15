@@ -21,7 +21,8 @@ function page(loss: string): string {
   function h(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;}
   function clearEl(e){e.replaceChildren();}function byId(id){return document.getElementById(id);}
   async function apiCall(name,params,body){var route=routes[name];var path=route.path.replace(/:id/g,encodeURIComponent(params&&params.id||''));if(route.method==='POST')window.testEffects++;else window.testReads++;
-    var res=await fetch(path,{method:route.method,headers:{'x-operator-token':'operator','content-type':'application/json'},body:body?JSON.stringify(body):undefined});var data=await res.json();if(!res.ok)throw Error('Request refused');if(!window.receiptLost&&name===${JSON.stringify(loss === 'lost-answer' ? 'conversationTriageAnswers' : loss === 'lost-start' ? 'conversationTriage' : '')}){window.receiptLost=true;throw Error('Lost receipt');}return data.result;}
+    var refuse=${JSON.stringify(loss === 'refused-answer')}&&name==='conversationTriageAnswers'&&!window.answerRefused;if(refuse)window.answerRefused=true;
+    var res=await fetch(path,{method:route.method,headers:{'x-operator-token':refuse?'wrong':'operator','content-type':'application/json'},body:body?JSON.stringify(body):undefined});var data=await res.json();if(!res.ok){var error=Error('Request refused');error.status=res.status;error.code=data.error;throw error;}if(!window.receiptLost&&name===${JSON.stringify(loss.startsWith('lost-answer') ? 'conversationTriageAnswers' : loss === 'lost-start' ? 'conversationTriage' : '')}){window.receiptLost=true;throw Error('Lost receipt');}return data.result;}
   function renderActivityDetails(host,id){var rec=state.activities[id];if(!rec)return;var details=h('details','conv-activity');details.open=!rec.terminal;details.appendChild(h('summary',null,'Observed activity'));rec.events.forEach(function(e){details.appendChild(h('p',null,e.summary));});host.appendChild(details);}
   function renderAll(){var thread=byId('conv-thread');clearEl(thread);if(state.error)thread.appendChild(h('p','bad-text',state.error));if(state.workflow==='triage')sliceHandlers.triage.render(thread,ctx);else thread.appendChild(h('p',null,'Controlled sibling view'));}
   function connectActivityStream(id,handlers){var rec=state.activities[id]||(state.activities[id]={events:[],terminal:false});(async function(){try{var res=await fetch('/api/activity/'+id,{headers:{'x-operator-token':'operator'}});var reader=res.body.getReader();var buffer='';var decoder=new TextDecoder();for(;;){var chunk=await reader.read();if(chunk.done)return;buffer+=decoder.decode(chunk.value,{stream:true});var blocks=buffer.split('\\n\\n');buffer=blocks.pop();blocks.forEach(function(block){var line=block.split('\\n').find(function(l){return l.startsWith('data: ');});if(!line)return;var ev=JSON.parse(line.slice(6));if(rec.events.some(function(e){return e.sequence===ev.sequence;}))return;rec.events.push(ev);if(['waiting','completed','failed'].includes(ev.kind))rec.terminal=true;handlers.onEvent(ev);renderAll();});}}catch(_){handlers.onFailure();renderAll();}})();}
@@ -33,12 +34,17 @@ function page(loss: string): string {
 }
 
 for (const width of [1280, 390])
-  for (const loss of ['normal', 'lost-answer', 'lost-start'])
+  for (const loss of ['normal', 'lost-answer', 'lost-answer-held', 'lost-start', 'refused-answer'])
     test(`a reporter clarifies a task and inspects its recommendation in Chrome at ${width}px with ${loss}`, async () => {
       let release!: () => void;
       const held = new Promise<void>(resolve => {
         release = resolve;
       });
+      let releaseAnswer!: () => void;
+      const heldAnswer = new Promise<void>(resolve => {
+        releaseAnswer = resolve;
+      });
+      let answerHeld = false;
       let version = 0;
       let posts = 0;
       let forbidden = 0;
@@ -91,6 +97,11 @@ for (const width of [1280, 390])
             assert.equal(body.questionId, version === 1 ? 'q-scope' : 'q-workaround');
           }
           if (posts === 1) await held;
+          if (posts === 2 && loss === 'lost-answer-held') {
+            answerHeld = true;
+            await heldAnswer;
+            answerHeld = false;
+          }
           version++;
         }
         res.end(JSON.stringify({ ok: true, result: value() }));
@@ -107,6 +118,11 @@ for (const width of [1280, 390])
         } else if (req.url === '/test/release') {
           release();
           res.end('{}');
+        } else if (req.url === '/test/release-answer') {
+          releaseAnswer();
+          res.end('{}');
+        } else if (req.url === '/test/owner') {
+          res.end(JSON.stringify({ version, posts, answerHeld }));
         } else if (req.url?.startsWith('/api/activity/')) activity.stream(req, res, req.url.slice('/api/activity/'.length), 'operator');
         else if (!(await route(req, res, req.url ?? '/', 'operator'))) {
           res.writeHead(404);
@@ -116,7 +132,7 @@ for (const width of [1280, 390])
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const sa = server.address();
       assert(sa && typeof sa !== 'string');
-      const evidence = resolve('.agent-work/2026-12-15/studio014-t03/repair-r1');
+      const evidence = resolve('.agent-work/2026-12-15/studio014-t03/reconcile-r1');
       mkdirSync(evidence, { recursive: true });
       const emitted = import.meta.url.includes('/dist/');
       const report = resolve(evidence, `browser-${loss}-${emitted ? 'emitted' : 'source'}-${width}.json`);
@@ -132,6 +148,7 @@ for (const width of [1280, 390])
         assert.equal(observed.metrics.width, width);
       } finally {
         release();
+        releaseAnswer();
         activity.closeAll();
         server.closeAllConnections();
         owner.closeAllConnections();

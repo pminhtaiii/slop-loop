@@ -100,7 +100,44 @@ try {
     await evaluate(
       "var p=document.getElementById('conv-prompt-input');p.value='All bookings; approved execute repair';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()",
     );
-    if (loss === 'lost-answer') {
+    if (loss === 'refused-answer') {
+      await wait('window.answerRefused');
+      await wait("document.body.innerText.includes('Submission')");
+      await check(
+        'known admission refusal is distinct from an unknown answer outcome',
+        "document.body.innerText.includes('Submission refused')&&!document.body.innerText.includes('Submission outcome unknown')",
+      );
+      await check('refused answer has zero owner effects', "fetch('/test/owner').then(r=>r.json()).then(o=>o.version===1&&o.posts===1&&!o.answerHeld)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await check(
+        'explicit unchanged-version inspection allows a fresh answer after known refusal',
+        "!document.getElementById('conv-submit-btn').disabled&&document.getElementById('triage-question').value==='q-scope'&&window.testEffects===2",
+      );
+      await evaluate(
+        "var p=document.getElementById('conv-prompt-input');p.focus();p.value='All bookings; approved execute repair';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()",
+      );
+    } else if (loss === 'lost-answer-held') {
+      await wait("document.body.innerText.includes('Submission outcome unknown')");
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1&&o.posts===2)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await check(
+        'unchanged owner version cannot reconcile an unresolved answer',
+        "document.getElementById('conv-submit-btn').disabled&&document.body.innerText.includes('outcome unknown')&&document.body.innerText.includes('Task: triage-browser')&&window.testEffects===2",
+      );
+      await evaluate(
+        "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick();document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))",
+      );
+      await wait('window.testReads===3');
+      await delay(150);
+      await check('repeated explicit reads preserve uncertainty without another POST or polling', 'window.testEffects===2&&window.testReads===3&&document.getElementById("conv-submit-btn").disabled');
+      await check('owner still holds the original answer', "fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1&&o.posts===2)");
+      const heldScreenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      writeFileSync(resolve(reportPath.replace(/\.json$/, '-held.png')), Buffer.from(heldScreenshot.data, 'base64'));
+      await evaluate("fetch('/test/release-answer',{method:'POST'})");
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>!o.answerHeld&&o.version===2)");
+      await check('settlement alone cannot unlock without an explicit authoritative read', 'document.getElementById("conv-submit-btn").disabled&&window.testReads===3&&window.testEffects===2');
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+    } else if (loss === 'lost-answer') {
       await wait("document.body.innerText.includes('Submission outcome unknown')");
       await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
     }
@@ -132,13 +169,16 @@ try {
     );
     await check('same task appears after explicit reconciliation', "Array.from(document.querySelectorAll('.conv-card')).filter(e=>e.textContent.includes('Task: triage-browser')).length===1");
     const metrics = await evaluate('({width:innerWidth,bodyWidth:document.documentElement.scrollWidth,effects:window.testEffects,reads:window.testReads})');
-    assert.equal(metrics.effects, 3, 'one start and two answers only');
-    assert.equal(metrics.reads, 3, 'one admitted result read per operation; no polling');
+    assert.equal(metrics.effects, loss === 'refused-answer' ? 4 : 3, 'one start and two accepted answers plus any explicit refused attempt');
+    assert.equal(metrics.reads, loss === 'lost-answer-held' ? 5 : loss === 'refused-answer' ? 4 : 3, 'only admitted result reads and explicit reconciliation; no polling');
     const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(resolve(reportPath.replace(/\.json$/, '.png')), Buffer.from(screenshot.data, 'base64'));
     writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics }, null, 2));
     process.stdout.write(JSON.stringify({ width, passed: assertions.length, metrics }) + '\n');
   }
+} catch (error) {
+  writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, loss, assertions, failure: String(error) }, null, 2));
+  throw error;
 } finally {
   if (ws?.readyState === WebSocket.OPEN) ws.close();
   chrome.kill();

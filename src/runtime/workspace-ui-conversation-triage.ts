@@ -105,7 +105,10 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
               if(!entry){t.blocked=true;ctx.state.error='Operation receipt unavailable. Actions remain disabled.';ctx.renderAll();return;}
               if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);}return;}
             t.fetching=true;
-            try{var current=await ctx.apiCall('conversationTriageSession',{id:t.current.triageId});if(ctx.state.workflow!=='triage')return;t.current=current;t.pending=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
+            try{var current=await ctx.apiCall('conversationTriageSession',{id:t.current.triageId});if(ctx.state.workflow!=='triage')return;
+              // The prior task snapshot can remain readable while an answer is still running.
+              if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Submission outcome unknown. The owner has not advanced the task. Reload explicitly after inspecting the owner; no automatic retry.';return;}
+              t.current=current;t.pending=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
             catch(_){if(ctx.state.workflow==='triage'){t.blocked=true;ctx.state.error='Current task unavailable; actions remain disabled.';}}
             finally{t.fetching=false;if(ctx.state.workflow==='triage')ctx.renderAll();}
           };actions.appendChild(reload);
@@ -125,7 +128,13 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
           if(answering)t.answer='';else t.draft='';
           if(ctx.state.workflow!=='triage')return;
           prompt.value='';ctx.setStatus('Assessing');connect(ctx,t,entry);
-        } catch(_){t.entries.push(entry);t.blocked=true;if(ctx.state.workflow==='triage'){ctx.state.pendingSubmit=false;ctx.state.error='Submission outcome unknown. No automatic retry; inspect the owner before a fresh action.';}}
+        } catch(error){
+          // This route returns admission 4xx before dispatch; an unreadable receipt remains uncertain.
+          var refused=error&&error.status>=400&&error.status<500;
+          if(refused)t.pending=null;else t.entries.push(entry);
+          t.blocked=refused?!!t.current:true;
+          if(ctx.state.workflow==='triage'){ctx.state.pendingSubmit=false;ctx.state.error=refused?'Submission refused. Inspect the current task before a fresh action.':'Submission outcome unknown. No automatic retry; inspect the owner before a fresh action.';}
+        }
         finally{if(ctx.state.workflow==='triage')ctx.renderAll();}
       }
     };
