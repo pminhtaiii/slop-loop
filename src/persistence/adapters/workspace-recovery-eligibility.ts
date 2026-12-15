@@ -27,6 +27,7 @@ import { authorityFor, contextMatchesTask } from './state-port-v02-admission.ts'
 import { authorityOf } from './state-port-v02-verification-records.ts';
 import { reconciliationContext, isValidRecoveryEvidence } from './state-port-v02-reconcile-context.ts';
 import { outcomeContext } from './trusted-context.ts';
+import { validatePatchRecoveryIntentRecord } from './state-port-v02-patch-recovery.ts';
 import type { StoredClaimV02, StoredAttemptV02, ControlRecordV02 } from './state-port-v02-types.ts';
 import type { WorkspaceAuthorityBinding } from './workspace-operation-authority.ts';
 
@@ -110,7 +111,7 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
     if (name.startsWith('workspace-')) continue;
     if (
       !['docker-lifecycle.json', 'task.json', 'checkpoint.json', 'control.json', 'authority-publications.json', 'verification-decisions.json'].includes(name) &&
-      !/^(operation-|attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-)/u.test(name)
+      !/^(operation-|attempt-|outcome-|recon-|closure-|fence-|recovery-|link-outcome-|invalidation-|patch-intent-)/u.test(name)
     )
       return null;
     const path = store.statePath(taskId, name);
@@ -277,6 +278,13 @@ async function journal(store: StatePortStore, task: TaskState, control: ControlR
   for (const id of ids('fence-')) if (!claims.some(claim => claim.receipt.claimId === id) || !(await store.readFence(taskId, id))) return null;
   for (const id of ids('recovery-')) if (![...reconciliations.values()].some(row => row.predecessorReceiptId === id)) return null;
   for (const name of stateNames.filter(name => name.startsWith('invalidation-'))) if (!used.has(name.slice(0, -5))) return null;
+  for (const id of ids('patch-intent-')) {
+    const attempt = attempts.get(id);
+    const claim = attempt ? claims.find(c => c.receipt.claimId === attempt.claimId) : undefined;
+    if (!attempt || !claim || !validatePatchRecoveryIntentRecord(files[`patch-intent-${id}.json`], claim, attempt, id, ['attempting', 'dispatched', 'uncertain', 'settled'])) {
+      return null;
+    }
+  }
   return { claims, outcomes, files, settlements };
 }
 

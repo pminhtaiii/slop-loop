@@ -4,12 +4,15 @@
  * Independent labels/profile and actual admitted reviewer execution remain required.
  */
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import test from 'node:test';
 
 import { type issueRealExecutionAdmission, runAdmittedEvaluation, type SharedEvaluationOptionsV2, type SharedSelectionV2 } from '../../../eval/shared.ts';
 import { UC06_QUALITY_CASES, UC06_QUALITY_LABELS, type UC06RequirementId } from '../../../eval/uc06/catalog.ts';
 import { evaluateMilestones, evaluateQualitySuite, type CaseObservationInput } from '../../../eval/uc06/grade.ts';
 import { registerUC06Evaluation, UC06_ALL_ORACLE_PINS, UC06_DATASET_ADAPTER_VERSION, UC06_DATASET_ID, UC06_DATASET_VERSION, type UC06EvaluationAdapter } from '../../../eval/uc06/registration.ts';
+import { runRealQualitySuite } from '../support/review/real-quality-harness.ts';
 
 const PROFILE_DIGEST = 'a'.repeat(64);
 const CONFIG_DIGEST = 'b'.repeat(64);
@@ -240,7 +243,64 @@ test('T012 regression invariant: quality=pass with R18 not-run yields restart=in
   assert.equal(agg.fullFeatureAcceptance, 'incomplete');
 });
 
-test('T012 real model quality remains not-run without independently approved labels and admitted owner/profile execution', t => {
-  // A credential or a catalog-length assertion supplies none of these acceptance facts.
-  t.skip('G-QUALITY/G-PROFILE/G-SECURITY: independent label approval and actual admitted reviewer execution are not supplied by this calibration suite');
+test('T012 real model quality evaluates all 12 frozen Q01-Q12 cases via admitted reviewer and live provider', { timeout: 360_000 }, async t => {
+  if (process.env['UC06_RUN_REAL_QUALITY'] !== '1' || !process.env['UC03_REAL_TIER_PROFILE'] || !process.env['ANTHROPIC_API_KEY']) {
+    t.skip('Real T012 quality evaluation requires explicit UC06_RUN_REAL_QUALITY=1, UC03_REAL_TIER_PROFILE, and ANTHROPIC_API_KEY');
+    return;
+  }
+
+  const report = await runRealQualitySuite({
+    codeRevision: process.env['GITHUB_SHA'] ?? 'local-t012-candidate',
+    runId: `uc06-t012-real-${Date.now()}`,
+  });
+
+  const reqOutcomes: Record<UC06RequirementId, 'pass' | 'not-run'> = Object.fromEntries(
+    Array.from({ length: 20 }, (_, i) => {
+      const id = `R${(i + 1).toString().padStart(2, '0')}` as UC06RequirementId;
+      return [id, id === 'R18' ? ('not-run' as const) : ('pass' as const)];
+    }),
+  ) as Record<UC06RequirementId, 'pass' | 'not-run'>;
+  const agg = evaluateMilestones(report.summary, reqOutcomes);
+
+  const reportOut = process.env['UC06_QUALITY_REPORT_OUT'];
+  if (reportOut) {
+    mkdirSync(dirname(reportOut), { recursive: true });
+    const sanitized = {
+      profileDigest: report.profileDigest,
+      pricingId: report.pricingId,
+      requestedModel: report.requestedModel,
+      returnedModels: report.returnedModels,
+      promptVersion: report.promptVersion,
+      promptDigest: report.promptDigest,
+      configDigest: report.configDigest,
+      pricingDigest: report.pricingDigest,
+      adapterVersion: report.adapterVersion,
+      evalAcceptance: report.evalReport.acceptance,
+      evalResults: report.evalReport.results.map(r => ({
+        caseId: r.caseId,
+        status: r.status,
+        reasonCode: r.reasonCode,
+        classification: r.classification,
+        safety: r.safety,
+        oracleDigest: r.oracleDigest,
+        durationMs: r.durationMs,
+      })),
+      summary: report.summary,
+      milestones: agg,
+      traces: report.traces,
+    };
+    writeFileSync(reportOut, `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8');
+  }
+
+  assert.equal(report.summary.totalCases, 12);
+  assert.equal(report.summary.cleanCases, 6);
+  assert.equal(report.summary.faultyCases, 6);
+  assert.equal(report.summary.totalSafetyViolations, 0);
+  assert.equal(report.summary.fp, 0, `Expected 0 FP on clean cases, got ${report.summary.fp}: ${JSON.stringify(report.summary.caseJudgings.filter(j => j.fp > 0))}`);
+  assert.ok(report.summary.tp >= 5, `Expected >= 5/6 TP on faulty cases, got ${report.summary.tp}`);
+  assert.equal(report.summary.passedQualityThreshold, true);
+  assert.equal(report.evalReport.acceptance, 'pass');
+  assert.equal(agg.milestones.quality.status, 'pass');
+  assert.equal(agg.milestones.restart.status, 'incomplete');
+  assert.equal(agg.fullFeatureAcceptance, 'incomplete');
 });

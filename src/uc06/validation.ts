@@ -9,6 +9,7 @@ type Rule = (v: unknown) => boolean;
 const object = (v: unknown): v is Data => typeof v === 'object' && v !== null && !Array.isArray(v);
 const bytes = (v: string) => Buffer.byteLength(v, 'utf8');
 const id: Rule = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(v) && bytes(v) <= 128;
+const baselineRef: Rule = v => id(v) || (typeof v === 'string' && /^uc04-baseline:\/\/[a-f0-9]{64}$/u.test(v));
 const sha: Rule = v => typeof v === 'string' && /^sha256:[a-f0-9]{64}$/u.test(v);
 const path: Rule = v => typeof v === 'string' && bytes(v) <= 512 && isCanonicalRelativePath(v) && !isProtectedPath(v);
 const integer: Rule = v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -35,7 +36,7 @@ function record(fields: Record<string, Rule>, optional: readonly string[] = []):
 }
 function schema(shape: unknown): Rule {
   if (typeof shape === 'string')
-    return ({ id, sha, path, integer, positive, reviewResult: (v: unknown) => validateReviewResult(v).ok } as Record<string, Rule>)[shape] ?? schema(REVIEW_SCHEMAS[shape]);
+    return ({ id, baselineRef, sha, path, integer, positive, reviewResult: (v: unknown) => validateReviewResult(v).ok } as Record<string, Rule>)[shape] ?? schema(REVIEW_SCHEMAS[shape]);
   if (Array.isArray(shape)) {
     const [kind, ...values] = shape;
     if (kind === 'enum') return member(...values);

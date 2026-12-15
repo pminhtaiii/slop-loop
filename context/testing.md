@@ -22,7 +22,7 @@ Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integrat
 
 UC-06 contract validation:
 
-Use the source and fresh emitted safety, review-repair, grading, evaluation, evidence-store and workspace sets in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Optional live smoke needs `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners, not real T011 acceptance. Grader calibration is not real quality; evidence-store SIGKILL is partial T013. G-QUALITY stays open; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery, restart and benchmark commands (run source, rebuild, then emitted; these tests do not close full T012–T014/T018):
+Run source and emitted suites in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Opt-in real T011/T012 require `UC06_RUN_REAL_INTEGRATION=1` / `UC06_RUN_REAL_QUALITY=1`, Docker (`uc03-pytest:real-tier`, `docker:29-dind`), `UC03_REAL_TIER_PROFILE` (`openai/gpt-oss-120b`), and `ANTHROPIC_API_KEY`; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery/restart/benchmark (run source, rebuild, emitted):
 
 ```powershell
 node --test tests/runtime/uc04/recovery.test.ts tests/runtime/uc04/restart.test.ts tests/runtime/uc04/eval.test.ts

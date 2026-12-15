@@ -43,7 +43,7 @@ const SYSTEM_PROMPT =
 
 const PATCH_FORMAT_GUIDANCE =
   '\nFor this patch turn, propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef; omit evidenceRefs from propose-patch. ' +
-  'Use numeric hunk coordinates and counts including context lines; prefix each context line with a space. ' +
+  'Use numeric hunk coordinates where oldCount equals the exact count of " " and "-" lines and newCount equals the exact count of " " and "+" lines (never count a trailing empty line); prefix each context line with a space. ' +
   'The example is format only, not the requested change.\n' +
   'Unified diff example (format only):\n--- a/src/example.py\n+++ b/src/example.py\n@@ -1,2 +1,2 @@\n def value():\n-    return 1\n+    return 2\nEnd example.';
 

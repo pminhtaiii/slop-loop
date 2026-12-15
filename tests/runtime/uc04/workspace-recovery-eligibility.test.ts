@@ -363,7 +363,7 @@ check('all orphan journal record families refuse observation and activation with
   assert.equal(next.status, 'committed');
   if (next.status !== 'committed') throw new Error('successor refused');
   const storage = new StatePortStore(f.store, f.ids.taskId);
-  for (const family of ['attempt', 'outcome', 'recon', 'closure', 'fence', 'recovery']) {
+  for (const family of ['attempt', 'outcome', 'recon', 'closure', 'fence', 'recovery', 'patch-intent']) {
     const path = storage.statePath(f.ids.taskId, family + '-orphan.json');
     await storage.locked(f.ids.taskId, async () => storage.writeJson(path, { malformed: true }));
     const before = durableHashes(f.root);
