@@ -1,4 +1,5 @@
 /** Live UC-01/UC-06 auxiliary routes. Repair and consent require an admitted host. */
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TriageTarget } from './workspace-ui-target.ts';
 import { createConsoleServer } from './console-server.ts';
@@ -21,11 +22,19 @@ export async function createLiveConsoleUpstream(options: {
   readonly fetch?: typeof globalThis.fetch;
 }): Promise<LiveConsoleUpstream> {
   const env = options.env ?? process.env;
+  let storeRoot = options.storeRoot;
+  if (options.target && options.target.id !== 'workspace') {
+    for (const part of ['uc01-targets', options.target.id]) {
+      storeRoot = join(storeRoot, part);
+      const existing = lstatSync(storeRoot, { throwIfNoEntry: false });
+      if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('Invalid UC-01 storage namespace');
+    }
+  }
   const uc01 = createUc01HttpService({
     repositoryId: options.target?.id ?? 'workspace',
     gemini: resolveLiveGeminiConfig({ ...env, GEMINI_MODEL_ID: env['GEMINI_MODEL_ID']?.trim() || env['GEMINI_MODEL'] }),
     repoRoot: options.target?.root ?? options.repoRoot,
-    storeRoot: options.target && options.target.id !== 'workspace' ? join(options.storeRoot, 'uc01-targets', options.target.id) : options.storeRoot,
+    storeRoot,
     env,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
