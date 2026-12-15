@@ -1,5 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { WORKSPACE_UI_SCRIPT } from '../../../src/runtime/workspace-ui-script.ts';
+import { createUc01HttpStore } from '../../../src/runtime/uc01-http-store.ts';
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -120,6 +121,15 @@ it('binds live triage, previews and continuation to one canonical root', async t
   } finally {
     await again.close();
   }
+  const scoped = join(store, 'uc01-targets', first.id);
+  const id = path.slice(path.lastIndexOf('/') + 1);
+  const file = join(scoped, 'uc01-sessions', id + '.json');
+  const record = JSON.parse(readFileSync(file, 'utf8'));
+  const sessions = createUc01HttpStore(scoped);
+  writeFileSync(file, JSON.stringify({ ...record, citations: [{ kind: 'repository', preview: 1 }] }));
+  assert.throws(() => sessions.loadSession(id), /Corrupt triage session/);
+  writeFileSync(file, JSON.stringify({ ...record, citations: [{ kind: 'reporter', id: 'legacy' }] }));
+  assert.ok(sessions.loadSession(id));
   assert.deepEqual(readdirSync(a).sort(), ['.env', 'app.ts']);
   assert.equal(readFileSync(join(a, 'app.ts'), 'utf8'), 'export const marker = "FIRST_ONLY";');
 });
@@ -136,6 +146,8 @@ it('keeps shared workflow history visible while isolating triage across launches
     });
   }
   launch('workspace', 'recordUcHistory("triage","local",{});recordUcHistory("rag","question",{})');
+  const history = 'slop_workspace_uc_history';
+  values.set(history, JSON.stringify([null, {}, ...JSON.parse(values.get(history) ?? '[]')]));
   assert.equal(launch('A', 'recordUcHistory("triage","first",{});recordUcHistory("review","review",{})'), 'first,question,review');
   assert.equal(launch('B'), 'question,review');
   assert.equal(launch('workspace'), 'local,question,review');

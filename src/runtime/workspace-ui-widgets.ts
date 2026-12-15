@@ -8,7 +8,7 @@ import { WORKSPACE_UI_FILES_WIDGET_SCRIPT } from './workspace-ui-files-widget.ts
 const WORKSPACE_UI_CORE_WIDGETS_SCRIPT = String.raw`
   function appendTriageCitation(card,entry,label) {
       var location = entry.repository;
-      if (location && entry.preview) {
+      if (location && typeof entry.preview === "string" && entry.preview) {
         var details = el("details");
         details.appendChild(el("summary", "mono", label));
         details.appendChild(el("pre", "mono", entry.preview.split(/\r?\n/).map(function(line,i){return (location.startLine+i)+"  "+line;}).join("\n")));

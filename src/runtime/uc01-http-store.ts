@@ -224,6 +224,8 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
       !isPlainObject(parsed['outcome']) ||
       typeof parsed['outcome']['status'] !== 'string' ||
       !Array.isArray(parsed['answers']) ||
+      (parsed['citations'] !== undefined &&
+        (!Array.isArray(parsed['citations']) || !parsed['citations'].every((entry: unknown) => isPlainObject(entry) && (entry['preview'] === undefined || typeof entry['preview'] === 'string')))) ||
       (parsed['lastOperationFingerprint'] !== undefined && typeof parsed['lastOperationFingerprint'] !== 'string') ||
       (parsed['replayResults'] !== undefined && !isPlainObject(parsed['replayResults']))
     ) {

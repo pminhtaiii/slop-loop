@@ -24,7 +24,10 @@ const WORKSPACE_UI_CORE_SCRIPT = String.raw`
   function readHistory(key) {
     try {
       var arr = JSON.parse(localStorage.getItem(key) || "[]");
-      return Array.isArray(arr) ? arr : [];
+      return Array.isArray(arr) ? arr.filter(function(item) {
+        return item && typeof item.id === "string" && typeof item.title === "string" &&
+          ["triage","rag","review"].indexOf(item.workflow) !== -1;
+      }) : [];
     } catch (_) { return []; }
   }
 
