@@ -270,7 +270,7 @@ async function startFixtureUc02Server(behavior: {
         return;
       }
       if (method === 'POST' && url.pathname === '/api/uc02/sessions/s_dom_1/tasks') {
-        send(202, { ok: true, result: { operationId: 'op_dom_1', sessionId: 's_dom_1', taskId: 't_dom_1', sessionVersion: 2, status: 'accepted' } });
+        send(202, { ok: true, result: { stage: 'retrieval-started', operationId: 'op_dom_1', sessionId: 's_dom_1', taskId: 't_dom_1', sessionVersion: 2, status: 'accepted' } });
         return;
       }
       if (method === 'POST' && url.pathname === '/api/uc02/sessions/s_dom_1/tasks/t_dom_1/turns') {

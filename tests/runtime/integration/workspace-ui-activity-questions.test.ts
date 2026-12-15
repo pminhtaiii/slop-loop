@@ -322,13 +322,13 @@ test('POST /api/conversations/questions validates inputs, refuses unconfigured U
     const reader = sseRes.body.getReader();
     const decoder = new TextDecoder();
     let seen = '';
-    while (!seen.includes('"retrieval-started"')) {
+    while (!seen.includes('"accepted"')) {
       const chunk = await reader.read();
-      assert.equal(chunk.done, false, `Stream ended before retrieval-started: ${seen}`);
+      assert.equal(chunk.done, false, `Stream ended before accepted: ${seen}`);
       seen += decoder.decode(chunk.value, { stream: true });
     }
     assert.match(seen, /"kind":"started"/u);
-    assert.match(seen, /"stage":"retrieval-started"/u);
+    assert.match(seen, /"stage":"accepted"/u);
 
     // Ensure the downstream operation GET is genuinely held while progress is already visible!
     await uc02.enteredOperation;

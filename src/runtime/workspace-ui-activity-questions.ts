@@ -192,7 +192,8 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const opId = str(op['operationId']);
   if (opId) {
     t.opId = opId;
-    emit(r, actId, 'progress', 'retrieval-started', 'Question accepted. Waiting for retrieval.', { optionalFields: { sessionId: sid, taskId } });
+    const retrieving = opRes['stage'] === 'retrieval-started';
+    emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', { optionalFields: { sessionId: sid, taskId } });
     const p = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
     if (!p.ok || !rec(p.result)) return failOp(r, actId, t, p.status, p.code ?? 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
     op = p.result;

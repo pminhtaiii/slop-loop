@@ -76,6 +76,11 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       try {
         var snap = await ctx.apiCall("questionSessionRefresh", { sessionId: q.sessionId });
         if (snap && typeof snap === "object") {
+          if (["accepted","queued","running"].includes(snap.status)) {
+            ctx.state.streamBroken = true;
+            ctx.setStatus("Still running");
+            return ctx.renderAll();
+          }
           q.sessionId = snap.sessionId || q.sessionId;
           if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
           if (snap.taskId) q.taskId = snap.taskId;
@@ -240,7 +245,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
           var turn = { question: text, activityId: activityId, result: null, error: null, refreshed: false };
           q.turns.push(turn);
-          ctx.setStatus("Searching...");
+          ctx.setStatus("Submitted");
           ctx.renderAll();
 
           ctx.connectActivityStream(activityId, {
@@ -309,7 +314,8 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         } catch (err) {
           ctx.state.pendingSubmit = false;
           q.pendingActivityId = null;
-          ctx.state.error = (err && err.message) || "Question request failed.";
+          ctx.state.streamBroken = !err.status || err.status >= 500;
+          ctx.state.error = ctx.state.streamBroken ? "Outcome unknown. Inspect session state." : err.message;
           if (promptInput && !promptInput.value) promptInput.value = text;
           ctx.setStatus("Error");
           ctx.renderAll();

@@ -193,11 +193,11 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const m = ms[tr.idx];
       if (!isObj(m)) continue;
       const k = typeof m['kind'] === 'string' ? m['kind'] : 'stage_update',
-        st = STAGES[k] ?? k,
+        st = STAGES[k] ?? 'stage_update',
         out = typeof m['outcome'] === 'string' ? m['outcome'] : 'info',
         sum = txt(m['summary']) ?? st;
       if (out === 'failure' || (k === 'investigation_completed' && /fail/iu.test(sum))) tr.fc = true;
-      emit(aid, 'progress', st, sum, eid, undefined, { outcome: out });
+      emit(aid, 'progress', st, 'Milestone recorded.', eid, undefined, { outcome: out === 'success' || out === 'failure' ? out : 'info' });
     }
     const st = typeof exp['status'] === 'string' ? exp['status'] : '';
     if (!tr.fc && ['waiting-approval', 'completed', 'implemented-unverified'].includes(st)) {

@@ -308,6 +308,7 @@ test('direct UC-05 entry renders all 5 summary elements, every exact page, disab
     status: 'pending',
   });
 
+  const observedControl = (await service.list(taskId)).control;
   const backend = createConsoleServer({
     operatorToken: TOKEN,
     catalog: [
@@ -326,7 +327,7 @@ test('direct UC-05 entry renders all 5 summary elements, every exact page, disab
     repositoryIds: ['default-repo'],
     checkSetIds: ['checks-1'],
     approval: createConsoleApprovalPort(service, id => (id === experimentId ? taskId : undefined)),
-    controlVersions: () => ({ taskVersion: 2, controlVersion: 5 }),
+    controlVersions: () => ({ taskVersion: 2, controlVersion: observedControl.version }),
     service: {
       startExperiment: async () => fail('blocked', 'NOT_USED'),
       getExperiment: () => ({

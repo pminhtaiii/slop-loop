@@ -14,6 +14,18 @@ try {
     let turns = 0,
       decisions = 0,
       changed = false;
+    let mismatch = true,
+      mode = 'waiting',
+      status = 'waiting-approval',
+      continued = 0;
+    const experiment = () => ({
+      id: 'exp',
+      status,
+      version: 2,
+      control: { taskVersion: 1, controlVersion: mismatch || mode !== 'waiting' ? 3 : 2 },
+      submission: { questions: [{ questionId: 'clarify', questionDigest: digest, text: 'Which behavior?' }] },
+      milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [],
+    });
     const host = createServer(async (req, res) => {
       const path = req.url;
       const send = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
@@ -22,7 +34,7 @@ try {
       if (path === '/api/uc02/sessions' || path === '/api/uc02/sessions/session') return send(session);
       if (path === '/api/uc02/sessions/session/tasks' || path === '/api/uc02/sessions/session/tasks/task/turns') {
         turns++;
-        return send({ ...session, operationId: 'op' + turns, status: 'accepted' });
+        return send({ ...session, operationId: 'op' + turns, status: 'accepted', stage: 'retrieval-started' });
       }
       if (path.startsWith('/api/uc02/operations/')) {
         await gate.promise;
@@ -33,11 +45,26 @@ try {
         });
       }
       if (path === '/api/catalog') return send({ repositoryIds: ['repo'], checkSetIds: ['checks'] });
-      if (path === '/api/experiments/exp') return send({ id: 'exp', status: 'waiting-approval', version: 1, control: { taskVersion: 1, controlVersion: 2 } });
+      if (path === '/api/experiments') {
+        mode = 'waiting';
+        status = 'waiting-info';
+        return send({ experiment: experiment() });
+      }
+      if (path === '/api/experiments/exp/answers') {
+        status = 'waiting-approval';
+        return send({ experiment: experiment() });
+      }
+      if (path === '/api/experiments/exp/directions') return send({ experiment: experiment(), receipt: { receiptRef: 'resume' } });
+      if (path === '/api/experiments/exp/continue') {
+        continued++;
+        status = 'completed';
+        return send({ experiment: experiment() });
+      }
+      if (path === '/api/experiments/exp') return send(experiment());
       if (path === '/api/experiments/exp/approval')
         return send(
-          decisions
-            ? { control: { mode: 'rejected', version: 3 } }
+          mode !== 'waiting'
+            ? { control: { mode, version: 3 } }
             : {
                 control: { mode: 'waiting', version: 2 },
                 presentation: {
@@ -51,7 +78,8 @@ try {
         );
       if (path === '/api/experiments/exp/decision') {
         decisions++;
-        return send({ outcome: 'paused', eventRef: 'rejected' });
+        mode = decisions === 1 ? 'rejected' : 'runnable';
+        return send({ outcome: decisions === 1 ? 'paused' : 'ok', eventRef: mode });
       }
       res.writeHead(404).end();
     });
@@ -85,14 +113,45 @@ try {
       await open('/conversation/repair?experimentId=exp');
       await page.getByText(/Inspect exact action/).press('Enter');
       await page.getByText('second page').waitFor();
+      const approve = page.getByRole('button', { name: 'Approve Action' });
+      assert.ok(await approve.isDisabled());
+      mismatch = false;
+      await page.getByRole('button', { name: 'Reload owner state' }).click();
+      await page.locator('button:enabled').filter({ hasText: 'Approve Action' }).waitFor();
       changed = true;
       await page.getByRole('button', { name: 'Approve Action' }).click();
       await page.getByText(/Approval changed/).waitFor();
       assert.equal(decisions, 0);
-      await page.getByText('Reload owner state').click();
+      await page.getByRole('button', { name: 'Reload owner state' }).click();
       await page.getByRole('button', { name: 'Reject', exact: true }).click();
       await page.getByText('Revise task').waitFor();
       assert.equal(decisions, 1);
+      assert.equal(continued, 0);
+      await open('/conversation/repair');
+      await page.fill('#conv-prompt-input', 'Fix calculation');
+      await page.fill('#conv-repair-observed', 'Incorrect');
+      await page.fill('#conv-repair-expected', 'Correct');
+      await page.click('#conv-submit-btn');
+      await page.getByLabel('Clarification answer').fill('Round up');
+      await page.getByText('Submit Answer').click();
+      await approve.click();
+      await page.getByText(/Approved. Resume separately/).waitFor();
+      assert.equal(continued, 0);
+      await page.getByText('Resume task').click();
+      await page.getByText('Final Outcome: completed').waitFor();
+      await page.getByText('Checks: Verification passed').waitFor();
+      await page.getByText('Review: Review completed').waitFor();
+      assert.equal(continued, 1);
+      assert.equal(decisions, 2);
+      await open('/conversation/questions');
+      await page.route('**/api/conversations/questions', route => route.abort());
+      await page.fill('#conv-prompt-input', 'Dropped request');
+      await page.click('#conv-submit-btn');
+      await page.getByText(/Outcome unknown/).waitFor();
+      await page.click('[data-conv-wf=repair]');
+      await page.click('[data-conv-wf=questions]');
+      assert.ok(await page.locator('#conv-submit-btn').isDisabled());
+      assert.equal(turns, 2);
       assert.deepEqual(errors, []);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       console.log('PASS', width);

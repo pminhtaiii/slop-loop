@@ -342,13 +342,14 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   function switchWorkflow(wf) {
     if (wf === state.workflow) return;
     detachStream();
+    state[state.workflow].blocked = state.streamBroken || state.pendingSubmit || Boolean(state[state.workflow].busy);
     state.workflow = wf;
     state.repair.approval = null;
     state.questions.pendingActivityId = null;
     state.repair.decisionSubmitting = false;
     state.repair.answerSubmitting = false;
     state.error = null;
-    state.streamBroken = false;
+    state.streamBroken = Boolean(state[wf].blocked);
     state.pendingSubmit = false;
     renderAll();
   }
@@ -393,9 +394,12 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
 
 ${CONVERSATION_QUESTIONS_SCRIPT}
   async function confirmPresentation(ctx, id, displayed) {
+    var snapshot = await ctx.apiCall("repairStateRefresh", {id:id});
+    var exp = snapshot.experiment || snapshot;
     var current = await ctx.apiCall("repairApprovalRead", {id:id});
     if (ctx.state.workflow !== "repair" || ctx.state.repair.experimentId !== id ||
         ctx.state.repair.approval !== displayed || ctx.state.streamBroken ||
+        exp.id !== id || exp.status !== "waiting-approval" || !exp.control || exp.control.controlVersion !== displayed.control.version ||
         current.control.version !== displayed.control.version || current.control.mode !== "waiting" ||
         JSON.stringify(current.presentation) !== JSON.stringify(displayed.presentation) ||
         JSON.stringify(current.inspection) !== JSON.stringify(displayed.inspection)) {
@@ -409,6 +413,7 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
     if(!app||typeof app!=="object")return"No approval loaded";
     var c=app.control,p=app.presentation,ins=app.inspection;
     if(!c||c.mode!=="waiting"||!Number.isSafeInteger(c.version)||c.version<0)return"Control not waiting";
+    if(!exp||!exp.control||exp.control.controlVersion!==c.version)return"Control versions disagree. Reload owner state.";
     if(!p||typeof p.presentationDigest!=="string"||!DIG_RE.test(p.presentationDigest))return"Invalid digest";
     if(!Number.isSafeInteger(p.requestVersion)||p.requestVersion<1)return"Invalid request version";
     var cnt=p.page&&p.page.pageCount,el=p.elements;
