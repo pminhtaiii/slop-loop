@@ -687,9 +687,13 @@ test('duplicate decision non-replay, timeout refusal, waiting-info -> answers ->
 
 test('timed-out decision returns 504 UPSTREAM_TIMEOUT, emits failed, and never retries upstream', async t => {
   let upstreamDecisionCalls = 0;
+  // Fire the deadline only after the owner has received the decision.
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
   const upstream = createServer(async (req, res) => {
     await readBody(req);
     upstreamDecisionCalls += 1;
+    deadline.abort(new DOMException('Decision deadline', 'TimeoutError'));
     await new Promise(resolve => setTimeout(resolve, 120));
     sendJson(res, 200, { ok: true, result: { outcome: 'ok', eventRef: 'late-evt' } });
   });

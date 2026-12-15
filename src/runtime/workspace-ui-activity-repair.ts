@@ -14,6 +14,7 @@ const STAGES: Readonly<Record<string, string>> = {
   investigation_completed: 'investigate',
   plan_proposed: 'proposed_plan',
   plan_approved: 'approval_recorded',
+  patch_applied: 'patch_applied',
   verification_completed: 'verify',
   review_completed: 'review',
   replan_triggered: 'replan',
