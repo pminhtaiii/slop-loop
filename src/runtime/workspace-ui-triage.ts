@@ -156,13 +156,16 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
       card.appendChild(refresh);
       if (statusVal === "needs-info") missing.forEach(function (q) {
         if (!q.id) return;
-        var label = el("label", null, q.text);
-        var input = el("textarea");
+        var qWrap = el("div", "citation-card");
+        qWrap.appendChild(el("div", "msg-title", q.text));
+        var input = el("textarea", "field-input");
         input.placeholder = q.reason || "Your answer";
-        label.appendChild(input);
-        card.appendChild(label);
-        var submit = el("button", "btn sm", "Submit answer");
+        input.style.marginTop = "6px";
+        qWrap.appendChild(input);
+        var submit = el("button", "btn primary sm", "Submit answer");
         submit.type = "button";
+        submit.style.marginTop = "6px";
+        submit.style.alignSelf = "flex-start";
         submit.onclick = function () {
           var text = input.value.trim();
           if (!text) return;
@@ -173,7 +176,8 @@ export const WORKSPACE_UI_TRIAGE_SCRIPT = String.raw`
             answers: [text]
           });
         };
-        card.appendChild(submit);
+        qWrap.appendChild(submit);
+        card.appendChild(qWrap);
       });
     }
     renderRawJsonToggle(card, "Raw Triage JSON", res);
