@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { EventEmitterAsyncResource } from 'node:events';
 import test from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { createLangSmithTracer, traceAgentCall, traceAgentStep } from '../../src/runtime/langsmith-tracing.ts';
@@ -262,7 +263,14 @@ test('deferred export cleanup preserves both coder clocks and the next turn acro
         });
       }).finally(async () => {
         await Promise.resolve();
-        clock += 40;
+        const close = new EventEmitterAsyncResource({ name: 'transport-close' });
+        const nested = phase === 'proposal' ? 40 : 5;
+        close.once('close', () => {
+          clock += nested;
+        });
+        clock += 40 - nested;
+        close.emit('close');
+        close.emitDestroy();
       });
     });
     await trace(async () => undefined);

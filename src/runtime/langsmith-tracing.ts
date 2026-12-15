@@ -18,13 +18,22 @@ interface Attempt {
 }
 const attempts = new AsyncLocalStorage<Attempt>();
 const cleanup = new AsyncLocalStorage<boolean>();
-const activeTimers = new Set<{ sample: () => number; started: number; paused?: number | undefined }>();
+const activeTimers = new Set<{ sample: () => number; started: number; depth: number; paused?: number | undefined }>();
 
 // Exclude only time spent executing cleanup callbacks. The gaps between them
 // can contain real model or repository work, even on the same event loop.
 function sampleCleanup(pausing: boolean): void {
   if (!cleanup.getStore()) return;
   for (const timer of activeTimers) {
+    // A synchronous nested notification is already inside the outer interval.
+    if (pausing) {
+      timer.depth++;
+      if (timer.depth > 1) continue;
+    } else {
+      if (!timer.depth) continue;
+      timer.depth--;
+      if (timer.depth) continue;
+    }
     try {
       // Entering the bound clock itself triggers async hooks.
       const time = cleanup.exit(timer.sample);
@@ -45,7 +54,7 @@ const cleanupCallbacks = createHook({
 });
 
 export function startAgentTimer(now: () => number): () => number {
-  const timer = { started: now(), sample: AsyncLocalStorage.bind(now) };
+  const timer = { started: now(), sample: AsyncLocalStorage.bind(now), depth: 0 };
   activeTimers.add(timer);
   if (hasExported) cleanupCallbacks.enable();
   return () => {
