@@ -75,7 +75,20 @@ try {
   await evaluate(
     `(function(){[['triage-repository','booking'],['triage-title','Overlap failure'],['conv-prompt-input','Booking fails <script>window.injected=true</script>']].forEach(function(pair){var e=document.getElementById(pair[0]);e.value=pair[1];e.dispatchEvent(new Event('input',{bubbles:true}));});document.getElementById('conv-composer-form').requestSubmit();})()`,
   );
-  if (loss === 'lost-start') {
+  if (loss === 'delayed-context') {
+    await wait('window.receiptDelayed');
+    await evaluate("document.getElementById('test-fresh').click();window.releaseReceipt()");
+    await wait('window.testReceipts===1');
+    await check(
+      'an old component receipt cannot alter the current thread or status',
+      "document.getElementById('status').textContent==='Fresh thread'&&!document.getElementById('conv-submit-btn').disabled&&!document.body.innerText.includes('Overlap failure')&&window.testReads===0&&window.testEffects===1",
+    );
+    writeFileSync(
+      reportPath,
+      JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics: await evaluate('({width:innerWidth,effects:window.testEffects,reads:window.testReads})') }, null, 2),
+    );
+    process.stdout.write(JSON.stringify({ width, passed: assertions.length }) + '\n');
+  } else if (loss === 'lost-start') {
     await wait("document.body.innerText.includes('Submission outcome unknown')");
     await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
     await check(
@@ -107,7 +120,24 @@ try {
     await evaluate(
       "var p=document.getElementById('conv-prompt-input');p.value='All bookings; approved execute repair';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()",
     );
-    if (loss === 'refused-answer') {
+    if (loss === 'delayed-read') {
+      await wait('window.receiptDelayed');
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await wait('window.readDelayed');
+      await evaluate('window.releaseReceipt()');
+      await wait('window.testReceipts===2');
+      await evaluate('window.releaseRead()');
+      await wait("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').disabled");
+      await check('an older task read cannot clear an accepted answer', 'document.getElementById("conv-submit-btn").disabled&&window.testEffects===2');
+      await evaluate("document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))");
+      await check('stale read cannot permit another answer while the owner is held', 'window.testEffects===2');
+      await evaluate("fetch('/test/release-answer',{method:'POST'})");
+    } else if (loss === 'delayed-success' || loss === 'delayed-error') {
+      await wait('window.receiptDelayed');
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.version===2)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+    } else if (loss === 'refused-answer') {
       await wait('window.answerRefused');
       await wait("document.body.innerText.includes('Submission')");
       await check(
@@ -155,6 +185,18 @@ try {
     );
     await check('second clarification preserves composer focus', "document.activeElement.id==='conv-prompt-input'");
     await evaluate("var p=document.getElementById('conv-prompt-input');p.value='No workaround';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()");
+    if (loss === 'delayed-success' || loss === 'delayed-error') {
+      await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.posts===3&&o.version===2)");
+      await wait('window.testReceipts===2');
+      await wait("document.body.innerText.includes('Answer: No workaround')");
+      await evaluate('window.releaseReceipt()');
+      await delay(150);
+      await check(
+        'late prior receipt cannot replace the newer accepted answer or report its failure',
+        'document.getElementById("conv-submit-btn").disabled&&!document.body.innerText.includes("Submission outcome unknown")&&window.testEffects===3',
+      );
+      await evaluate("fetch('/test/release-answer',{method:'POST'})");
+    }
     await wait("document.body.innerText.includes('Severity: P1')");
     await check(
       'answer and recommendation stay in chronological thread',
@@ -177,7 +219,7 @@ try {
     await check('same task appears after explicit reconciliation', "Array.from(document.querySelectorAll('.conv-card')).filter(e=>e.textContent.includes('Task: triage-browser')).length===1");
     const metrics = await evaluate('({width:innerWidth,bodyWidth:document.documentElement.scrollWidth,effects:window.testEffects,reads:window.testReads})');
     assert.equal(metrics.effects, loss === 'refused-answer' ? 4 : 3, 'one start and two accepted answers plus any explicit refused attempt');
-    assert.equal(metrics.reads, loss === 'lost-answer-held' ? 5 : loss === 'refused-answer' ? 4 : 3, 'only admitted result reads and explicit reconciliation; no polling');
+    assert.equal(metrics.reads, loss === 'lost-answer-held' ? 5 : ['refused-answer', 'delayed-read'].includes(loss) ? 4 : 3, 'only admitted result reads and explicit reconciliation; no polling');
     const screenshot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     writeFileSync(resolve(reportPath.replace(/\.json$/, '.png')), Buffer.from(screenshot.data, 'base64'));
     writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, assertions, metrics }, null, 2));
