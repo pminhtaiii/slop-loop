@@ -231,6 +231,10 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
   }
 
   async function submitAnswer(run, answerText) {
+    if (state.answerSubmitting) return;
+    state.answerSubmitting = true;
+    setStatus("Submitting...", "warn");
+    renderAll();
     try {
       var id = runIdOf(run);
       var q = run.workflowClarification || (run.submission && run.submission.questions && run.submission.questions[0]) || {};
@@ -244,6 +248,9 @@ export const WORKSPACE_UI_ACTIONS_SCRIPT = String.raw`
       await refreshActive();
     } catch (err) {
       state.error = formatFriendlyError(err);
+      setStatus("Error", "err");
+    } finally {
+      state.answerSubmitting = false;
       renderAll();
     }
   }
