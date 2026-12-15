@@ -1,18 +1,15 @@
-/**
- * Standalone HTTP server & reverse proxy for the 3-pane Agent Workspace UI.
- * Serves the Workspace UI at `/` with strict CSP and proxies `/api/*` and `/classic`
- * to an existing console-server (`--target`) or an embedded one (`--host`).
- */
-
+/** Loopback Studio documents, authenticated local operations and console proxy. */
+import { resolveTriageTarget } from '../runtime/workspace-ui-target.ts';
+import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { createWorkspaceActivityRegistry, type WorkspaceActivityRegistry } from '../runtime/workspace-ui-activity.ts';
-import { renderConversationUiHtml, type InitialConversationWorkflow } from '../runtime/workspace-ui-conversation-html.ts';
-import { renderWorkspaceUiHtml, WORKSPACE_UI_CSP } from '../runtime/workspace-ui-html.ts';
+import { renderConversationUiHtml } from '../runtime/workspace-ui-conversation-html.ts';
+import { renderWorkspaceUiHtml, sendWorkspacePage } from '../runtime/workspace-ui-html.ts';
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
 import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
 import { loadWorkspaceEnv, resolveLiveGeminiConfig } from '../runtime/workspace-ui-live-gemini.ts';
@@ -24,7 +21,13 @@ import { proxyRequest, requireProxyTimeout, sendQuestionError, sendWorkspaceJson
 
 export { proxyRequest };
 
+import { createStudioActivity, type StudioOwners } from '../runtime/studio-activity.ts';
+import { createRecoveryOwner } from '../runtime/studio-recovery.ts';
+import { conversationPage } from '../runtime/studio-conversation.ts';
+import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
+
 export interface WorkspaceUiCliArgs {
+  readonly studio?: { recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
@@ -34,6 +37,8 @@ export interface WorkspaceUiCliArgs {
   /** Socket inactivity bound; configure to cover the backend's admitted operation bounds. */
   readonly proxyTimeoutMs?: number | undefined;
   readonly port: number;
+  readonly harnessRoot?: string;
+  readonly triageRoot?: string;
   readonly repoRoot?: string | undefined;
   readonly storeRoot?: string | undefined;
   readonly uc02TargetUrl?: string | undefined;
@@ -79,9 +84,9 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       targetUrl = args[++i];
     } else if (arg === '--host' && i + 1 < args.length) {
       hostPath = args[++i];
-    } else if (arg === '--repo-root' && i + 1 < args.length) {
-      const value = args[++i]?.trim();
-      if (!value) throw new Error('INVALID_REPO_ROOT');
+    } else if (arg === '--repo-root') {
+      const value = args[++i];
+      if (repoRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('INVALID_REPO_ROOT: expected one --repo-root directory');
       repoRoot = value;
     } else if (arg === '--standalone') {
       standalone = true;
@@ -140,44 +145,25 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     live,
     token,
     port,
-    ...(repoRoot !== undefined ? { repoRoot } : {}),
+    ...(repoRoot !== undefined ? { repoRoot, harnessRoot: process.cwd() } : {}),
     ...(uc02Artifacts ? { uc02Artifacts } : {}),
     ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),
   };
 }
 
-// Helpers extracted to workspace-ui-proxy.ts to keep CLI entry concise.
-
-function sendHtmlPage(req: IncomingMessage, res: ServerResponse, html: string): void {
-  res.writeHead(200, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Content-Security-Policy': WORKSPACE_UI_CSP,
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  });
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
-  }
-  res.end(html);
-}
-
-function sendConversationPage(req: IncomingMessage, res: ServerResponse, workflow: InitialConversationWorkflow): void {
-  sendHtmlPage(req, res, renderConversationUiHtml(workflow));
-}
-
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  const repoRoot = options.repoRoot !== undefined ? resolve(process.cwd(), options.repoRoot) : process.cwd();
+  // Programmatic callers historically supplied the harness through repoRoot.
+  const harness = resolve(options.harnessRoot ?? options.repoRoot ?? process.cwd());
+  const repoRoot = resolve(options.harnessRoot ?? process.cwd(), options.repoRoot ?? '.');
   if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error('INVALID_REPO_ROOT');
   }
   const storeRoot = options.storeRoot ?? resolve(process.cwd(), '.slop-loop', 'store');
+  const target = options.live ? resolveTriageTarget(harness, await resolveCanonicalPath(storeRoot), options.triageRoot ?? repoRoot) : undefined;
   const liveEnv: Record<string, string | undefined> = options.env ? { ...options.env } : { ...process.env };
   if (options.live && !options.env) {
-    loadWorkspaceEnv(repoRoot, liveEnv);
-    if (repoRoot !== process.cwd()) loadWorkspaceEnv(process.cwd(), liveEnv);
+    loadWorkspaceEnv(harness, liveEnv);
   }
 
   let targetUrl = options.targetUrl;
@@ -214,6 +200,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   if (options.live) {
     try {
       const consoleUpstream = await createLiveConsoleUpstream({
+        target,
         repoRoot,
         storeRoot,
         operatorToken: proxyToken,
@@ -243,6 +230,13 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     storeRoot,
     fetch: options.fetch,
   };
+  const studio = createStudioActivity(
+    {
+      recovery: options.studio?.recovery ?? createRecoveryOwner(ucCtx),
+      review: input => inspectReview(options.studio?.reviewHost, input),
+    },
+    proxyTimeoutMs,
+  );
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -271,6 +265,14 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (urlPath === '/conversation' && (method === 'GET' || method === 'HEAD')) {
+      sendWorkspacePage(req, res, conversationPage(!!options.studio));
+      return;
+    }
+    if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
+      void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));
+      return;
+    }
     if (options.live && !options.hostPath && !options.targetUrl && (urlPath === '/api/experiments' || urlPath.startsWith('/api/experiments/'))) {
       sendWorkspaceJsonError(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target for repair and human approval.');
       return;
@@ -279,10 +281,10 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     const destination = selectWorkspaceDestination(method, urlPath, resolvedTarget !== 'standalone');
     switch (destination.kind) {
       case 'page':
-        sendHtmlPage(req, res, renderWorkspaceUiHtml());
+        sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendConversationPage(req, res, destination.workflow);
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !options.live));
         return;
       case 'local': {
         if (
@@ -376,6 +378,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         : {}),
       close: async () => {
         activityRegistry.closeAll();
+        studio.close();
         await new Promise<void>(resolveClose => server.close(() => resolveClose()));
         if (closeEmbedded) await closeEmbedded();
       },

@@ -136,7 +136,12 @@ export async function resumeFromApproval(taskId: string, decision: HumanDecision
   });
 }
 
-export async function pauseTask(store: DurableStore, input: PauseTaskInput, currentOutstandingAttempts: readonly string[] = []): Promise<DeliberatePauseRecord> {
+export async function pauseTask(
+  store: DurableStore,
+  input: PauseTaskInput,
+  currentOutstandingAttempts: readonly string[] = [],
+  expectedPresence?: 'absent' | 'present',
+): Promise<DeliberatePauseRecord> {
   const val = validatePauseTaskInput(input);
   if (!val.ok) {
     throw new Error(`Invalid PauseTaskInput: ${val.errors.map(e => e.message).join(', ')}`);
@@ -144,6 +149,10 @@ export async function pauseTask(store: DurableStore, input: PauseTaskInput, curr
 
   return await store.withLock(`pause-${input.taskId}`, async () => {
     const existing = await store.loadPauseRecord(input.taskId);
+    // Revision 1 also denotes a first write. Preserve the caller's observation under the owner lock.
+    if (expectedPresence && (expectedPresence === 'present') !== Boolean(existing)) {
+      throw new StalePauseRevisionError('Pause record changed before the command acquired the lock.', expectedPresence === 'absent' ? 0 : input.expectedRevision, existing?.revision ?? 0);
+    }
     if (existing && existing.revision !== input.expectedRevision) {
       throw new StalePauseRevisionError(`Stale revision in pause request. Expected ${input.expectedRevision}, store has ${existing.revision}`, input.expectedRevision, existing.revision);
     }

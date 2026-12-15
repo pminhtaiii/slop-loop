@@ -7,6 +7,13 @@ import type { Pricing } from '../uc01/production-profile.ts';
 import { sha256Text, type Catalog, type Evidence, type Invocation, type Outcome } from '../uc01/contracts.ts';
 import type { UC01PolicyGuardOptions } from '../uc01/real-adapters.ts';
 
+export function projectCitations(entries: readonly Evidence[], excerpts: ReadonlyMap<string, string>): NonNullable<TriageSessionRecord['citations']> {
+  return entries.map(({ id, kind, repository, questionId, safeExcerptRef }) => {
+    const preview = repository ? excerpts.get(safeExcerptRef) : undefined;
+    return { id, kind, repository, questionId, ...(preview ? { preview } : {}) };
+  });
+}
+
 export interface IdempotencyEntry {
   readonly state: 'claimed' | 'pending' | 'committed' | 'retryable';
   readonly fingerprint: string;
@@ -23,7 +30,7 @@ export interface TriageSessionRecord {
   readonly snapshotDigest: string;
   readonly catalog: Catalog;
   readonly invocation: Invocation;
-  readonly citations?: readonly Pick<Evidence, 'id' | 'kind' | 'repository' | 'questionId'>[];
+  readonly citations?: readonly (Pick<Evidence, 'id' | 'kind' | 'repository' | 'questionId'> & { readonly preview?: string })[];
   outcome: Outcome;
   readonly answers: { questionId: string; text: string; questionText?: string | undefined; assessmentId?: string | undefined }[];
   readonly lastOperationFingerprint?: string | undefined;
@@ -217,6 +224,8 @@ export function createUc01HttpStore(storeRoot: string): Uc01HttpStore {
       !isPlainObject(parsed['outcome']) ||
       typeof parsed['outcome']['status'] !== 'string' ||
       !Array.isArray(parsed['answers']) ||
+      (parsed['citations'] !== undefined &&
+        (!Array.isArray(parsed['citations']) || !parsed['citations'].every((entry: unknown) => isPlainObject(entry) && (entry['preview'] === undefined || typeof entry['preview'] === 'string')))) ||
       (parsed['lastOperationFingerprint'] !== undefined && typeof parsed['lastOperationFingerprint'] !== 'string') ||
       (parsed['replayResults'] !== undefined && !isPlainObject(parsed['replayResults']))
     ) {

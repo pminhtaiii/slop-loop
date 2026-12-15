@@ -128,7 +128,7 @@ function isDriftErrno(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-async function resolveCanonicalPath(targetPath: string): Promise<string> {
+export async function resolveCanonicalPath(targetPath: string): Promise<string> {
   let current = resolve(targetPath);
   const tail: string[] = [];
   while (!existsSync(current)) {

@@ -8,7 +8,7 @@ import { CONVERSATION_UI_STYLE } from './workspace-ui-conversation-style.ts';
 
 export type InitialConversationWorkflow = 'questions' | 'repair';
 
-export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions'): string {
+export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -24,10 +24,7 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
     <div class="conv-nav" id="conv-wf-nav">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
       <button type="button" data-conv-wf="repair">Fix bug &amp; Approval</button>
-      <button type="button" data-conv-wf="triage" disabled>Triage issue (pending)</button>
-      <button type="button" data-conv-wf="recovery" disabled>Recover task (pending)</button>
-      <button type="button" data-conv-wf="review" disabled>Review work (pending)</button>
-      <button type="button" data-conv-wf="default" disabled>All workflows (pending)</button>
+      <a href="/conversation">Task recovery and verified review</a>
     </div>
     <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
@@ -37,6 +34,7 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <main class="conv-main">
     <header class="conv-topbar">
       <strong>Conversational Studio</strong>
+      ${controlled ? '<span class="conv-badge">Controlled</span>' : ''}
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <span class="grow"></span>
       <a class="conv-badge" href="/">Classic Studio</a>

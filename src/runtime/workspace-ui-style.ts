@@ -5,6 +5,7 @@
  * and glassmorphism wallpaper support.
  */
 
+import { TRIAGE_STYLE } from './workspace-ui-triage-style.ts';
 import { WORKSPACE_UI_COMPONENTS_STYLE } from './workspace-ui-style-components.ts';
 
 export const WORKSPACE_UI_BASE_STYLE = `
@@ -288,4 +289,4 @@ button.pill:hover { border-color: var(--border-strong); color: var(--text); }
 }
 `;
 
-export const WORKSPACE_UI_STYLE = `${WORKSPACE_UI_BASE_STYLE}\n${WORKSPACE_UI_COMPONENTS_STYLE}`;
+export const WORKSPACE_UI_STYLE = `${WORKSPACE_UI_BASE_STYLE}\n${WORKSPACE_UI_COMPONENTS_STYLE}\n${TRIAGE_STYLE}`;

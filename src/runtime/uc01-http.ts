@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { IssueAssessor } from '../uc01/assess.ts';
 import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
+import { projectCitations } from './uc01-http-store.ts';
 import { sha256Text, fixtureLimits, type Catalog, type Continuation, type Evidence, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
 import {
   buildUC01IntakeEvidence,
@@ -57,7 +58,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
     continuation?: Continuation,
   ): Promise<Outcome | { error: string }> => {
     const collect = (entries: readonly Evidence[]): void => {
-      for (const { id, kind, repository, questionId } of entries) citations.push({ id, kind, repository, questionId });
+      citations.push(...projectCitations(entries, excerptStore));
     };
     const excerptStore = new Map<string, string>();
     const evidenceRegistry = buildUC01IntakeEvidence(invocation, excerptStore);
