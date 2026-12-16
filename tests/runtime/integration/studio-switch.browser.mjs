@@ -198,12 +198,39 @@ try {
       assert.equal(await reload.count(), 0);
       assert.ok(await page.isDisabled('#conv-submit-btn'));
       assert.equal(reads.filter(path => path.endsWith('/approval')).length, 7);
-      await page.route('**/api/conversations/repairs/booking', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }));
+      await page.route('**/api/conversations/repairs/booking', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }), { times: 1 });
       await page.goto(studio.url + '/conversation/repair?experimentId=booking');
       await apply(token);
       await page.getByRole('alert').waitFor();
       await unavailable.waitFor();
       assert.equal(await page.getByText(/No pending approval/).count(), 0);
+      await reload.click();
+      await page.getByText(/Control: rejected/).waitFor();
+      const priorReads = reads.filter(path => path.includes('/booking')).length;
+      let attempts = 0;
+      await page.route('**/api/conversations/repairs', route => {
+        attempts++;
+        return route.abort();
+      });
+      await page.fill('#conv-repair-repo', 'repo');
+      await page.fill('#conv-repair-checkset', 'checks');
+      await page.fill('#conv-repair-observed', 'Overlap');
+      await page.fill('#conv-repair-expected', 'Reject');
+      await page.fill('#conv-prompt-input', 'Fix booking');
+      await page.click('#conv-submit-btn');
+      await page
+        .getByText(/Outcome unknown/)
+        .first()
+        .waitFor();
+      await select('approval');
+      await page.fill('#experiment', 'booking');
+      await open.click();
+      await page.getByText(/A repair is open/).waitFor();
+      await select('repair');
+      assert.equal(await reload.count(), 0);
+      assert.ok(await page.isDisabled('#conv-submit-btn'));
+      assert.equal(reads.filter(path => path.includes('/booking')).length, priorReads);
+      assert.equal(attempts, 1);
       assert.deepEqual(errors, []);
       console.log('PASS', width);
     } finally {
