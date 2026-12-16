@@ -112,7 +112,7 @@ function parseDecision(b: Obj) {
 function parseContinue(b: Obj) {
   if (!only(b, ['kind', 'expectedTaskVersion', 'expectedControlVersion', 'feedback', 'decisionRef', 'idempotencyKey'])) return;
   const k = b['kind'],
-    tv = intOf(b['expectedTaskVersion'], 1),
+    tv = intOf(b['expectedTaskVersion'], k === 'end' ? 0 : 1),
     cv = intOf(b['expectedControlVersion'], 0),
     fb = b['feedback'] === undefined ? undefined : txt(b['feedback'], 4096),
     dr = b['decisionRef'] === undefined ? undefined : idOf(b['decisionRef']),

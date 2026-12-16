@@ -30,11 +30,17 @@ try {
     const experiment = () => ({
       id: 'exp',
       status,
-      version: 2,
+      version: 2 + intakeAnswers.length,
+      taskId: intake ? null : 'task',
       control: mode === 'waiting' ? null : { taskVersion: 1, controlVersion: 3 },
       approvalControlVersion: mismatch ? 3 : 2,
       ...(intake
-        ? { answers: intakeAnswers, submission: { questions: ['repro', 'acceptance'].map((questionId, i) => ({ questionId, questionDigest: (i ? 'b' : 'a').repeat(64), text: questionId })) } }
+        ? {
+            answers: intakeAnswers,
+            submission: {
+              questions: ['q-reproduction', 'q-acceptance-criteria'].map((questionId, i) => ({ questionId, questionDigest: (i ? 'b' : 'a').repeat(64), text: i ? 'acceptance' : 'repro' })),
+            },
+          }
         : { workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] } }),
       milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [],
     });
@@ -95,7 +101,17 @@ try {
       }
       if (path === '/api/catalog') return send({ repositoryIds: ['repo'], checkSetIds: ['checks'] });
       if (path === '/api/experiments') {
-        if (++starts > 1) return res.writeHead(409).end(JSON.stringify({ ok: false, error: 'EXPERIMENT_ACTIVE' }));
+        if (intake && status === 'incomplete') {
+          let body = '';
+          for await (const part of req) body += part;
+          const bug = JSON.parse(body).source.bugInput;
+          assert.equal(bug.reproduction, 'Steps');
+          assert.deepEqual(bug.acceptanceCriteria, ['Correct']);
+          intake = false;
+          status = 'waiting-approval';
+          return send({ experiment: experiment() });
+        }
+        if (++starts > 1 && !intake) return res.writeHead(409).end(JSON.stringify({ ok: false, error: 'EXPERIMENT_ACTIVE' }));
         await repairGate.promise;
         mode = 'waiting';
         status = 'waiting-info';
@@ -106,7 +122,7 @@ try {
         for await (const part of req) body += part;
         if (intake) {
           const answer = JSON.parse(body);
-          assert.equal(answer.questionId, intakeAnswers.length ? 'acceptance' : 'repro');
+          assert.equal(answer.questionId, intakeAnswers.length ? 'q-acceptance-criteria' : 'q-reproduction');
           assert.deepEqual(answer.answers, [intakeAnswers.length ? 'Correct' : 'Steps']);
           intakeAnswers.push(answer);
           return send({ experiment: experiment() });
@@ -115,6 +131,17 @@ try {
         status = 'waiting-approval';
         return send({ experiment: experiment() });
       }
+      if (intake && path.endsWith('/directions')) {
+        let body = '';
+        for await (const part of req) body += part;
+        const direction = JSON.parse(body);
+        assert.equal(direction.kind, 'end');
+        assert.equal(direction.expectedTaskVersion, 0);
+        assert.equal(direction.expectedControlVersion, 0);
+        status = 'incomplete';
+        return send({ experiment: experiment(), receipt: { kind: 'direction' } });
+      }
+      if (intake && path.endsWith('/approval')) return res.writeHead(404).end();
       if (path === '/api/experiments/exp/directions') return send({ experiment: experiment(), receipt: { receiptRef: 'resume' } });
       if (path === '/api/experiments/exp/continue') {
         continued++;
@@ -154,7 +181,8 @@ try {
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       const open = async path => {
-        await page.goto(studio.url + path);
+        const origin = width === 1280 ? studio.url.replace('127.0.0.1', 'localhost') : studio.url;
+        await page.goto(origin + path);
         await page.fill('#conv-token-input', token);
         await page.click('#conv-btn-token');
       };
@@ -305,7 +333,11 @@ try {
         intake = true;
         status = 'waiting-info';
         mode = 'waiting';
-        await open('/conversation/repair?experimentId=exp');
+        await open('/conversation/repair');
+        await page.fill('#conv-prompt-input', 'Fix calculation');
+        await page.fill('#conv-repair-observed', 'Incorrect');
+        await page.fill('#conv-repair-expected', 'Correct');
+        await page.click('#conv-submit-btn');
         for (const [label, value] of [
           ['repro', 'Steps'],
           ['acceptance', 'Correct'],
@@ -316,10 +348,24 @@ try {
         }
         await page.getByText('Submit Answer').waitFor({ state: 'detached' });
         assert.equal(intakeAnswers.length, 2);
+        assert.equal(await page.getByText('Resume task').count(), 0);
+        assert.equal(await page.isDisabled('#conv-submit-btn'), true);
+        if (width === 390) await page.route('**/api/activity/*', route => route.fulfill({ status: 410 }), { times: 1 });
+        await page.getByText('End intake and edit').click();
+        if (width === 390) {
+          await page.getByText('Stream Interrupted', { exact: true }).waitFor();
+          assert.equal(await page.getByText('End intake and edit').isDisabled(), true);
+          await page.getByText('Reload owner state').click();
+        }
+        await page.getByText('Final Outcome: incomplete').waitFor();
+        assert.equal(await page.inputValue('#conv-prompt-input'), 'Fix calculation');
+        assert.equal(continued, 1);
+        assert.equal(intake, true);
+        await page.click('#conv-submit-btn');
+        await page.getByText('Repair Pipeline (waiting-approval)').waitFor();
+        assert.equal(intake, false);
+        status = 'waiting-info';
         mode = 'runnable';
-        await open('/conversation/repair?experimentId=exp');
-        await page.getByText('Resume task').waitFor();
-        intake = false;
         await open('/conversation/repair?experimentId=exp');
         await page.getByText('Submit Answer').waitFor();
         await page.getByText(/No pending approval/).waitFor();
