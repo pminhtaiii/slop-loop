@@ -58,6 +58,7 @@ ${REPAIR_ACTIONS}
     thread.appendChild(add(card,[acts]));
   }
   sliceHandlers.repair={
+    inspect:reloadState,
     initFromQuery:function(ctx){initMeta(ctx.state.repair);var qId=qExpId();if(qId){ctx.state.repair.experimentId=qId;void reloadState(ctx,qId);}void loadCatalog(ctx);},
     render:function(thread,ctx){
       initMeta(ctx.state.repair);ensureFields(ctx);void loadCatalog(ctx);

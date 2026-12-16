@@ -18,3 +18,5 @@ The user assigned ticket `03-triage.md` to Codex in parallel with Antigravity's 
 On 2026-12-15 the user separately authorized implementation of tickets 04 and 05 and their controlled browser and HTTP/SSE checks. Tickets 01–03 belong to another contributor. Ticket 06, live runs, owner authority changes and merging remain outside this release.
 
 On 2026-12-16 the user requested ticket 03 alongside follow-up fixes to tickets 01 and 02. This releases integration of the existing UC-01 slice into the opt-in Studio shell, routing and controlled journeys on the shared branch. Ticket 06, live provider runs, owner authority and merge decisions remain separate.
+
+On 2026-12-16 the user requested implementation of ticket 06 following the merge of the intake and loopback fixes. This releases the integrated default and controlled Studio journeys. Live providers, owner authority changes and merging the rollout PRs remain separate.

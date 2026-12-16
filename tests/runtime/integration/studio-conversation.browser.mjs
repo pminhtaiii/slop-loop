@@ -91,10 +91,13 @@ try {
           return new Response(body, { headers: response.headers, status: response.status });
         };
       });
-      await page.goto(new URL('/conversation', server.url).href);
+      await page.goto(new URL('/', server.url).href);
       await visible('Controlled data');
       assert.equal(await page.getByLabel('Verified version').isVisible(), false);
+      assert.equal(await page.locator('[data-conv-wf]').count(), 6);
       await page.getByLabel('Operator token').fill(token);
+      await button('Apply token').click();
+      await button('Task recovery').click();
       await page.getByLabel('Task ID').fill('a');
       await button('Inspect task').click();
       await visible('Paused');

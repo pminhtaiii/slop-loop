@@ -1,6 +1,6 @@
 /**
  * Prototype A HTML5 shell renderer for Conversational Coding Agent Studio (`/conversation*`).
- * Mounted separately so existing `/` remains default until Ticket 06.
+ * The previous workspace remains available at /workspace.
  */
 
 import { CONVERSATION_UI_SCRIPT } from './workspace-ui-conversation-script.ts';
@@ -24,8 +24,10 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
     <div class="conv-nav" id="conv-wf-nav">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
       <button type="button" data-conv-wf="triage">Triage issue</button>
-      <button type="button" data-conv-wf="repair">Fix bug &amp; Approval</button>
-      <a href="/conversation">Task recovery and verified review</a>
+      <button type="button" data-conv-wf="repair">Fix bug</button>
+      <button type="button" data-conv-wf="approval">Inspect approval</button>
+      <button type="button" data-conv-wf="recovery">Task recovery</button>
+      <button type="button" data-conv-wf="review">Verified review</button>
     </div>
     <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
@@ -35,10 +37,10 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <main class="conv-main">
     <header class="conv-topbar">
       <strong>Conversational Studio</strong>
-      ${controlled ? '<span class="conv-badge">Controlled</span>' : ''}
+      ${controlled ? '<span class="conv-badge">Controlled data</span>' : ''}
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <span class="grow"></span>
-      <a class="conv-badge" href="/">Classic Studio</a>
+      <a class="conv-badge" href="/workspace">Previous workspace</a>
     </header>
     <section class="conv-thread" id="conv-thread" aria-live="polite"></section>
     <div class="conv-inspector">
@@ -48,6 +50,19 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
       </details>
     </div>
     <div class="conv-composer-wrap">
+      <form id="task-form" class="conv-composer hidden" autocomplete="off">
+        <div class="conv-fields">
+          <label>Task ID<input class="conv-input" id="task" required maxlength="128" /></label>
+          <label hidden>Verified version<input class="conv-input" id="version" maxlength="256" /></label>
+          <button class="primary">Inspect task</button>
+        </div>
+        <div class="conv-actions" id="actions"></div>
+        <div id="task-status" role="status"></div>
+      </form>
+      <form class="conv-composer hidden" id="approval-form" autocomplete="off">
+        <label>Experiment ID<input class="conv-input" id="experiment" required pattern="[A-Za-z0-9][A-Za-z0-9._:&#45;]{0,127}" /></label>
+        <button class="primary">Open approval</button>
+      </form>
       <form class="conv-composer" id="conv-composer-form">
         <div class="conv-fields hidden" id="conv-slice-fields"></div>
         <div class="conv-composer-row">

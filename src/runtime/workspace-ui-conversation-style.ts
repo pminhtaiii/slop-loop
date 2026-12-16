@@ -44,6 +44,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .conv-topbar .grow { flex: 1 1 auto; }
 .conv-badge { font-size: 12px; color: var(--muted); background: var(--soft); padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); }
 .conv-thread {
+  overflow-wrap: anywhere;
   width: min(740px, 100%); margin: 0 auto; padding: 22px 18px 24px;
   display: flex; flex-direction: column; gap: 14px; flex: 1 0 auto;
 }
@@ -88,5 +89,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
   .conv-nav button { padding: 6px 10px; font-size: 13px; }
   .conv-topbar, .conv-thread, .conv-composer-wrap, .conv-inspector { padding-left: 12px; padding-right: 12px; }
   .conv-actions button { flex: 1 1 auto; }
+  .conv-topbar { position: static; }
 }
 `;
