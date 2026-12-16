@@ -28,7 +28,7 @@ export type ScanOptions = Readonly<{ env: RealTierEnvironment; repositoryRoot: s
 type LeakKind = 'ENDPOINT_LEAK' | 'CREDENTIAL_LEAK' | 'DIGEST_KEY_LEAK';
 
 /** `key` is the HMAC key for the hashed location; empty when the public default endpoint needs none. */
-type Needles = Readonly<{ endpoint: readonly RegExp[]; credential: RegExp | undefined; digestKey: RegExp | undefined; key: string }>;
+type Needles = Readonly<{ endpoint: readonly RegExp[]; credentials: readonly string[]; activeChecked: boolean; digestKey: RegExp | undefined; key: string }>;
 
 type ProfileLoad = Readonly<{ ok: true; profile: RealTierProfile }> | Readonly<{ ok: false; result: ScanResult }>;
 
@@ -92,14 +92,15 @@ const isLoopback = (href: string): boolean => LOOPBACK.has(new URL(href).hostnam
 
 /**
  * The needle set from one loaded profile: the resolved endpoint, each additional private endpoint, the
- * credential and the digest key. A private endpoint behind the public default still needs the key,
+ * supplied provider credentials and the digest key. A private endpoint behind the public default still needs the key,
  * because an unkeyed digest of a guessable private host path confirms a guess. A loopback endpoint
  * hides the remote host, so it is only scannable when the profile lists the remote private endpoint.
  */
 function needlesFor(profile: RealTierProfile, env: RealTierEnvironment): Readonly<{ ok: true; needles: Needles }> | Readonly<{ ok: false; result: ScanResult }> {
   const privateEndpoints = profile.privacy.additionalPrivateEndpoints;
   const key = profile.endpoint.href === GROQ_ENDPOINT ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
-  const credential = key?.trim() ? key : undefined;
+  // History and retained evidence can span provider changes.
+  const credentials = [env.ANTHROPIC_API_KEY, env.GROQ_API_KEY].filter((value): value is string => Boolean(value?.trim()));
   const digestKey = profile.endpointDigestKey === '' ? undefined : profile.endpointDigestKey;
   if (digestKey === undefined && privateEndpoints.length > 0) return { ok: false, result: scanError('endpoint-digest-key-missing') };
   if (isLoopback(profile.endpoint.href) && privateEndpoints.length === 0) return { ok: false, result: scanError('tunnel-endpoint-missing') };
@@ -107,7 +108,8 @@ function needlesFor(profile: RealTierProfile, env: RealTierEnvironment): Readonl
     ok: true,
     needles: {
       endpoint: [profile.endpoint.href, ...privateEndpoints].flatMap(endpointNeedles),
-      credential: credential === undefined ? undefined : new RegExp(escape(credential), 'u'),
+      credentials,
+      activeChecked: Boolean(key?.trim()),
       digestKey: digestKey === undefined ? undefined : new RegExp(escape(digestKey), 'u'),
       key: digestKey ?? '',
     },
@@ -121,7 +123,7 @@ function needlesOf(env: RealTierEnvironment, repositoryRoot: string): Readonly<{
 
 function leakAt(line: string, needles: Needles): LeakKind | undefined {
   if (needles.endpoint.some(needle => needle.test(line))) return 'ENDPOINT_LEAK';
-  if (needles.credential?.test(line) === true) return 'CREDENTIAL_LEAK';
+  if (needles.credentials.some(value => line.includes(value))) return 'CREDENTIAL_LEAK';
   return needles.digestKey?.test(line) === true ? 'DIGEST_KEY_LEAK' : undefined;
 }
 
@@ -243,7 +245,7 @@ export function scanDirectory(dir: string, options: ScanOptions): ScanResult {
     if (content === undefined) return scanError('file-unreadable');
     scanEntry(entry.path, content, resolved.needles, lines);
   }
-  return verdict(lines, resolved.needles.credential !== undefined);
+  return verdict(lines, resolved.needles.activeChecked);
 }
 
 // Real-tier §(d): no child process receives the provider credential, so git gets only these variables.
@@ -306,7 +308,7 @@ async function scanIndex(options: ScanOptions, listing: readonly string[]): Prom
   if (!listed.ok) return scanError('git-failure');
   const lines: string[] = [];
   const failure = await scanBlobs(bound.git, nulPaths(listed.stdout), ':', resolved.needles, lines);
-  return failure ?? verdict(lines, resolved.needles.credential !== undefined);
+  return failure ?? verdict(lines, resolved.needles.activeChecked);
 }
 
 /**
@@ -356,5 +358,5 @@ export async function scanRange(options: ScanOptions, base: string): Promise<Sca
     const failure = await scanBlobs(git, [...new Set(nulPaths(changed.stdout))], `${sha}:`, resolved.needles, lines);
     if (failure !== undefined) return failure;
   }
-  return verdict(lines, resolved.needles.credential !== undefined);
+  return verdict(lines, resolved.needles.activeChecked);
 }

@@ -14,6 +14,7 @@
  * host:port would be brute-forceable from an unsalted digest. Only the public default endpoint skips the
  * key and keeps the plain SHA-256.
  */
+import { isHostCredential } from '../foundation/deepseek-transport.ts';
 import { GROQ_ENDPOINT } from '../foundation/groq.ts';
 import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -225,6 +226,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
   const groq = profileEndpoint === GROQ_ENDPOINT;
   const credential = groq ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
   if (!credential?.trim()) deny('credential-missing', '$');
+  if (!isHostCredential(credential)) deny('credential-invalid', '$');
   const baseEndpoint = groq ? undefined : defined(env, 'ANTHROPIC_BASE_URL');
   const environmentEndpoint = baseEndpoint === undefined ? undefined : endpointFromBase(baseEndpoint);
   if (profileEndpoint !== undefined && environmentEndpoint !== undefined && normalizeUrl(profileEndpoint) !== normalizeUrl(environmentEndpoint)) {

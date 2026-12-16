@@ -7,7 +7,7 @@ import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
 import { scanDirectory } from '../../../src/runtime/real-tier-endpoint-scan.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 
-test('Groq selects only its own key and model, including for evidence scanning', t => {
+test('Groq uses only its own key and model while scans cover both providers', t => {
   const outsideRoot = mkdtempSync(join(tmpdir(), 'groq-'));
   t.after(() => rmSync(outsideRoot, { recursive: true, force: true }));
   const repoRoot = process.cwd();
@@ -57,6 +57,10 @@ test('Groq selects only its own key and model, including for evidence scanning',
   const refused = loadRealTierProfile(other);
   assert.equal(refused.ok ? 'accepted' : refused.reasonCode, 'credential-missing');
   const env = { ...other, GROQ_API_KEY: 'synthetic-groq-only' };
+  for (const key of ['1234567', 'invalid key', 'a'.repeat(513), 'nonascii-\u00e9']) {
+    const result = loadRealTierProfile({ ...env, GROQ_API_KEY: key });
+    assert.equal(result.ok ? 'accepted' : result.reasonCode, 'credential-invalid');
+  }
   const loaded = loadRealTierProfile(env);
   assert.ok(loaded.ok);
   assert.equal(loaded.value.credential, env.GROQ_API_KEY);
@@ -66,6 +70,15 @@ test('Groq selects only its own key and model, including for evidence scanning',
   mkdirSync(dir);
   writeFileSync(join(dir, 'result'), env.GROQ_API_KEY);
   assert.match(scanDirectory(dir, { env, repositoryRoot: repoRoot }).output, /CREDENTIAL_LEAK/u);
+  writeFileSync(join(dir, 'result'), env.ANTHROPIC_API_KEY);
+  assert.match(scanDirectory(dir, { env, repositoryRoot: repoRoot }).output, /CREDENTIAL_LEAK/u);
+  writeFileSync(join(dir, 'result'), 'clean');
+  assert.equal(scanDirectory(dir, { env: other, repositoryRoot: repoRoot }).output, 'SCAN_CLEAN credential-unchecked');
   writeFileSync(file, JSON.stringify({ ...defaults(), provider: { ...PROVIDER, endpoint: 'https://other.invalid/v1/messages' } }));
+  writeFileSync(join(dir, 'result'), env.GROQ_API_KEY);
+  const rollback = { ...env, ANTHROPIC_BASE_URL: undefined, ANTHROPIC_MODEL: undefined };
+  assert.match(scanDirectory(dir, { env: rollback, repositoryRoot: repoRoot }).output, /CREDENTIAL_LEAK/u);
+  const invalid = loadRealTierProfile({ ...rollback, ANTHROPIC_API_KEY: 'too-short key' });
+  assert.equal(invalid.ok ? 'accepted' : invalid.reasonCode, 'credential-invalid');
   assert.equal(loadRealTierProfile({ UC03_REAL_TIER_PROFILE: file, GROQ_API_KEY: env.GROQ_API_KEY }).ok, false);
 });

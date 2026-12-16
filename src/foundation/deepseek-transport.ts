@@ -87,8 +87,8 @@ function pinEndpoint(endpoint: string | undefined, allowInsecureHttp: boolean): 
   return url.href;
 }
 
-function assertHostCredential(apiKey: string): void {
-  if (!CREDENTIAL.test(apiKey)) throw new Error('INVALID_CREDENTIAL: host API key must be a printable host-only token');
+export function isHostCredential(apiKey: string): boolean {
+  return CREDENTIAL.test(apiKey);
 }
 
 function assertPricing(pricing: DeepSeekPricing): DeepSeekPricing {
@@ -192,7 +192,7 @@ async function boundedBody(response: Response, limit: number, timeoutMs: number)
 export function createDeepSeekTransport(options: DeepSeekTransportOptions): DeepSeekTransport {
   const endpoint = pinEndpoint(options.endpoint, options.allowInsecureHttp === true);
   const groq = endpoint === GROQ_ENDPOINT;
-  assertHostCredential(options.apiKey);
+  if (!isHostCredential(options.apiKey)) throw new Error('INVALID_CREDENTIAL: host API key must be a printable host-only token');
   const pricing = assertPricing(options.pricing);
   const reviewPrompt = admitReviewProfile(options.reviewPrompt);
   const runLimiter = options.runLimiter;
