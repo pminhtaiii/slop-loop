@@ -1,5 +1,16 @@
 # Decisions and Authorization: UC-01
 
+## T015 acceptance exceptions
+
+On 2026-12-16 (Asia/Bangkok), following the independent review, the user explicitly accepted T015 with the following two exceptions and authorized recording completion and updating the existing draft PRs.
+
+1. For the [before/after comparison](evaluation.md#aggregation-coursework-floor-and-regression-comparison), accept two full five-case runs using the revised prompt together with the matched C08/C15 subset before and after the change. The earlier full selection lacked a C15 response and used a different timeout. Do not infer a five-case improvement from the subset.
+2. Accept unavailable actual resource measurements on timeouts and provider errors. Keep each attempt, reason and full uncertain reservation separately from settled usage. This grants no exception to execution completeness, safety or the 80% classification floor.
+
+The [evidence](../../../docs/triage-quality.md) retains both C06 classification and destination failures. This decision applies only to T015. It does not accept T016, change the production model, authorize additional provider calls or approve a merge.
+
+## Historical authorization
+
 The [2026-10-30 delegated T011/T015 amendment](#delegated-t011t015-authority--2026-10-30) supersedes the historical unreleased wording below for those two tasks only.
 
 **Status**: T001 artifact and consumer-contract agreement approved on 2026-10-18 (Asia/Bangkok). T002–T010 completed under separate authorization at the controlled local level. On 2026-10-19 (Asia/Bangkok), the user authorized Phase 5, T009–T010, for configured recommendation through controlled shared ports. T014 was separately authorized on 2026-10-20 (Asia/Bangkok); T013 is separately authorized on 2026-10-28 for versioned receiver compatibility after UC-03 T011/T012; T011/T012, T015/T016 and real execution remain separately gated.
