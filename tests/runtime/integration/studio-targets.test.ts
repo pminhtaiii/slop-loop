@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+
+const token = 'controlled-operator';
+const buggy = 'def subtract(a,b): return a+b';
+const bugInput = { goal: 'Fix subtraction', observedBehavior: 'eight', expectedBehavior: 'two' };
+async function setup(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'studio-seed-'));
+  writeFileSync(join(root, 'calculator.py'), buggy);
+  const repair = { profileId: 'python', repositoryId: 'calc', checkSetId: 'unit' };
+  const local = { name: 'Billing', root, language: 'python', revision: 'v1', questionId: 'billing', repair };
+  const demo = { name: 'Calculator', root, language: 'python', revision: 'C01', seed: 'C01' as const, repair };
+  const reads: string[] = [];
+  const starts: { root: string; body: unknown }[] = [];
+  let now = 0;
+  const catalog = { profileId: 'python', repositoryIds: ['other', 'calc'], checkSetIds: ['unit', 'other'] };
+  const caps = { repositoryIds: ['other', 'billing'] };
+  const owner =
+    (dir: string): typeof fetch =>
+    async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const send = (result: unknown) => Response.json({ ok: true, result });
+      if (path === '/api/catalog') return send(catalog);
+      if (path === '/api/uc02/capabilities') return send(caps);
+      if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
+      if (path === '/api/uc02/sessions') return send({ sessionId: 's', sessionVersion: 1 });
+      if (path.startsWith('/api/uc02/')) return send({ sessionId: 's', taskId: 't', operationId: 'op', status: 'completed', result: null });
+      if (init?.method === 'GET') reads.push(dir);
+      return send({ id: path.split('/')[3] ?? 'exp' + starts.length, status: 'completed', version: 1 });
+    };
+  const ui = await startWorkspaceUiServer({
+    port: 0,
+    targetUrl: 'http://127.0.0.1:1',
+    token,
+    fetch: owner('unbound'),
+    studio: { targets: { current: () => [local, demo], fetchForRoot: owner, now: () => now } },
+  });
+  t.after(async () => {
+    await ui.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const request = (path: string, body?: unknown, caller = 'a') =>
+    fetch(ui.url + '/api/' + path, {
+      headers: { 'x-studio-caller': caller, 'x-operator-token': token, 'content-type': 'application/json' },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    });
+  const list = async () => {
+    const response = await request('conversations/targets');
+    assert.equal(response.status, 200);
+    const raw = await response.text();
+    assert.doesNotMatch(raw, /calculator\.py|checkSetId|profileId|controlled-operator|studio-seed-/u);
+    return (JSON.parse(raw) as { result: { selection: string; name: string }[] }).result;
+  };
+  const events = async (res: Response) => {
+    assert.equal(res.status, 202);
+    const { result } = (await res.json()) as { result: { activityId: string } };
+    const raw = await (await request('activity/' + result.activityId)).text();
+    assert.doesNotMatch(raw, /controlled-operator|studio-seed-/u);
+    assert.match(raw, /completed/u);
+    return raw;
+  };
+  return {
+    root,
+    repair,
+    local,
+    demo,
+    starts,
+    reads,
+    catalog,
+    caps,
+    request,
+    list,
+    events,
+    expire: () => {
+      now += 3600000;
+    },
+  };
+}
+
+test('the selected UC-02 ID reaches the owner regardless of catalog order', async t => {
+  const { list, request, events, starts, root } = await setup(t);
+  const [local, demo] = await list();
+  assert.ok(local && demo);
+  assert.equal(local.name, 'Billing');
+  const ask = (selection: string) => request('conversations/questions', { selection, question: 'Why?' });
+  assert.equal((await ask(demo.selection)).status, 400);
+  assert.equal(starts.length, 0);
+  await events(await ask(local.selection));
+  assert.deepEqual(starts, [
+    { root, body: {} },
+    { root, body: { expectedSessionVersion: 1, repositoryId: 'billing', question: 'Why?' } },
+  ]);
+});
+
+test('custom C01 dispatch uses independent copies, exact profile and pair, and read-only reopen', async t => {
+  const { list, request, events, starts, root, repair, reads } = await setup(t);
+  const selection = (await list())[1]?.selection;
+  for (const idempotencyKey of ['one', 'two']) {
+    const raw = await events(await request('conversations/repairs', { selection, bugInput, idempotencyKey }));
+    assert.match(raw, new RegExp('exp' + starts.length, 'u'));
+    assert.doesNotMatch(raw, /grade/iu);
+    const start = starts.at(-1);
+    assert.ok(start);
+    assert.notEqual(start.root, root);
+    const { profileId, ...pair } = repair;
+    assert.deepEqual(start.body, { profileId, idempotencyKey, source: { kind: 'bug', ...pair, bugInput } });
+    assert.equal(readFileSync(join(start.root, 'calculator.py'), 'utf8'), buggy);
+  }
+  const [a, b] = starts;
+  assert.ok(a && b);
+  writeFileSync(join(a.root, 'calculator.py'), 'fixed');
+  for (const dir of [root, b.root]) assert.equal(readFileSync(join(dir, 'calculator.py'), 'utf8'), buggy);
+  const reopened = await request('conversations/repairs/exp1');
+  assert.deepEqual(await reopened.json(), { ok: true, result: { id: 'exp1', status: 'completed', version: 1 } });
+  assert.equal(starts.length, 2);
+  assert.deepEqual(reads, [a.root]);
+});
+
+test('stale, unsupported, missing, forged, foreign and expired bindings never start', async t => {
+  const { local, catalog, caps, starts, root, list, request, expire } = await setup(t);
+  const [a, b] = await list();
+  assert.ok(a && b);
+  const bad = async (extra: Record<string, unknown> = {}, caller = 'a') => assert.equal((await request('conversations/repairs', { selection: b.selection, bugInput, ...extra }, caller)).status, 400);
+  await bad({ root });
+  assert.equal((await request('conversations/questions', { root, question: 'why?' })).status, 400);
+  assert.equal((await request('conversations/questions', { selection: a.selection, repositoryId: 'other', question: 'why?' })).status, 400);
+  await bad({ selection: root });
+  await bad({ bugInput: { ...bugInput, reproduction: 'override' } });
+  await bad({}, 'foreign');
+  catalog.checkSetIds = [];
+  await bad();
+  catalog.checkSetIds = ['unit'];
+  catalog.profileId = 'stale';
+  await bad();
+  catalog.profileId = 'python';
+  caps.repositoryIds = [];
+  const ask = () => request('conversations/questions', { selection: a.selection, question: 'why?' });
+  assert.equal((await ask()).status, 400);
+  caps.repositoryIds = ['billing'];
+  local.language = 'typescript';
+  assert.equal((await list()).length, 1);
+  assert.equal((await ask()).status, 400);
+  local.language = 'python';
+  local.revision = 'v2';
+  assert.equal((await ask()).status, 400);
+  writeFileSync(join(root, 'calculator.py'), 'changed');
+  await bad();
+  const fresh = (await list())[1]?.selection;
+  expire();
+  await bad({ selection: fresh });
+  await bad({ selection: (await list())[0]?.selection + 'x' });
+  assert.equal(starts.length, 0);
+});
+
+test('a local repair uses the registered root and does not accept bindings swapped during selection', async t => {
+  const { list, request, events, starts, root, local } = await setup(t);
+  const selection = (await list())[0]?.selection;
+  await events(await request('conversations/repairs', { selection, bugInput }));
+  assert.equal(starts[0]?.root, root);
+  local.repair = { profileId: 'python', repositoryId: 'other', checkSetId: 'other' };
+  assert.equal((await request('conversations/repairs', { selection, bugInput })).status, 400);
+  assert.equal(starts.length, 1);
+});

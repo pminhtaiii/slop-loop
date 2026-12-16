@@ -3,6 +3,8 @@
  * Keeps credentials in memory only, detaches readers cleanly on switch, and forbids status polling.
  */
 
+import { CONVERSATION_AUTO } from './workspace-ui-conversation-auto.ts';
+import { CONVERSATION_TARGETS } from './workspace-ui-conversation-targets.ts';
 import { CONVERSATION_STREAM } from './workspace-ui-conversation-stream.ts';
 import { TASK_CONVERSATION_SCRIPT } from './studio-conversation.ts';
 import { CONVERSATION_TRIAGE_SCRIPT } from './workspace-ui-conversation-triage.ts';
@@ -121,6 +123,8 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     return parsed && Object.prototype.hasOwnProperty.call(parsed, "result") ? parsed.result : parsed;
   }
 
+${CONVERSATION_TARGETS}
+${CONVERSATION_AUTO}
 ${CONVERSATION_STREAM}
 
   function renderActivityDetails(container, activityId, openByDefault) {
@@ -152,6 +156,8 @@ ${TASK_CONVERSATION_SCRIPT}
 
   function switchWorkflow(wf, inspectOnly) {
     if (wf === state.workflow && !state.repair.inspectOnly) return;
+    if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
+    if(state.workflow==="questions")cancelAuto();
     detachStream();
     if (tasks && isTask(state.workflow)) tasks.reset();
     var prev = state[state.workflow], next = state[wf] || {};
@@ -160,7 +166,7 @@ ${TASK_CONVERSATION_SCRIPT}
       clearEl(byId("conv-slice-fields"));
       byId("conv-submit-btn").textContent="Send";
     }else if(state.workflow==="questions"||state.workflow==="repair"){
-      prev.draft = prompt && prompt.value;
+      prev.draft = prev.intake?"":prompt && prompt.value;
       prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
       ++prev.generation;
     }
@@ -225,6 +231,8 @@ ${TASK_CONVERSATION_SCRIPT}
       infoCard.appendChild(h("p", "muted", "Enter an experiment ID to read its current state. Only a separate decision can approve or reject it."));
       thread.appendChild(infoCard);
     }
+    renderTargets();
+    renderAuto(thread);
     if (focusId) {
       for (var item of thread.querySelectorAll("details.conv-activity")) {
         if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});
@@ -309,6 +317,8 @@ ${CONVERSATION_REPAIR_SCRIPT}
         tokenInput.value = "";
         if (token === memToken) return;
         if (memToken) {
+          sliceHandlers.repair.cancelDescription(ctx);
+          cancelAuto();
           detachStream();
           var workflow = state.repair.inspectOnly ? "approval" : state.workflow;
           // Retired callbacks retain their own inactive context, including pending admissions.
@@ -323,6 +333,8 @@ ${CONVERSATION_REPAIR_SCRIPT}
           if (tasks && isTask(workflow)) tasks.select(workflow);
         }
         memToken = token;
+        if(auto){auto.checked=false;state.questions.autoKey=sessionStorage.getItem("studio.auto");}
+        void loadTargets();
         state.error = null;
         state.repair.catalogLoaded = false;
         if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
@@ -330,6 +342,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
         renderAll();
       });
     }
+    if(memToken)void loadTargets();
     var form = byId("conv-composer-form");
     if (form) {
       form.addEventListener("submit", function (ev) {
@@ -340,6 +353,9 @@ ${CONVERSATION_REPAIR_SCRIPT}
           renderAll();
           return;
         }
+        if(picker&&byId("conv-submit-btn").disabled)return;
+        if(auto && state.workflow==="questions" && !state.questions.sessionId && auto.checked)return void submitAuto();
+        if(state.workflow==="repair"&&!state.repair.intake)state.repair.autoTarget=null;
         var handler = sliceHandlers[state.workflow];
         if (handler && handler.submit) void handler.submit(ctx);
       });

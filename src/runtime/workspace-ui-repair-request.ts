@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { text } from 'node:stream/consumers';
@@ -16,4 +18,50 @@ export function executeRepair(url: URL, headers: Record<string, string>, body: s
     req.on('error', reject);
     req.end(body);
   });
+}
+
+const MAX_BODY = 64 * 1024;
+type Obj = Record<string, unknown>;
+export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v) as object | null);
+
+export async function readBody(req: IncomingMessage): Promise<Obj | [number, string, string]> {
+  const buf: Buffer[] = [];
+  let n = 0;
+  try {
+    for await (const c of req) {
+      const ch = Buffer.from(c as Uint8Array);
+      if ((n += ch.byteLength) > MAX_BODY) return [413, 'REQUEST_TOO_LARGE', 'Too large.'];
+      buf.push(ch);
+    }
+    const raw = Buffer.concat(buf).toString('utf8').trim(),
+      p: unknown = raw ? JSON.parse(raw) : null;
+    return isObj(p) ? p : [400, 'INVALID_REQUEST', 'Object required.'];
+  } catch {
+    return [400, 'INVALID_JSON', 'Invalid JSON.'];
+  }
+}
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+export const only = (o: Obj, ks: readonly string[]): boolean => Object.keys(o).every(k => ks.includes(k));
+export const txt = (v: unknown, max = 4096): string | undefined => (typeof v === 'string' && v.trim() && Buffer.byteLength(v, 'utf8') <= max ? v.trim() : undefined);
+export const listOk = (v: unknown, maxI: number, maxB: number): boolean => Array.isArray(v) && v.length <= maxI && v.every(x => txt(x, maxB));
+export const idOf = (v: unknown): string | undefined => (typeof v === 'string' && ID_RE.test(v) ? v : undefined);
+
+export function parseStart(b: Obj): { profileId?: string; source: Obj; idempotencyKey: string } | undefined {
+  if (!only(b, ['profileId', 'source', 'idempotencyKey'])) return;
+  const pid = b['profileId'] === undefined ? undefined : txt(b['profileId'], 128),
+    key = b['idempotencyKey'] === undefined ? `rep-${randomUUID()}` : idOf(b['idempotencyKey']),
+    s = b['source'];
+  if ((b['profileId'] !== undefined && !pid) || !key || !isObj(s)) return;
+  if (s['kind'] === 'catalog') {
+    return only(s, ['kind', 'caseIds']) && Array.isArray(s['caseIds']) && s['caseIds'].length && listOk(s['caseIds'], 128, 128)
+      ? { ...(pid ? { profileId: pid } : {}), idempotencyKey: key, source: s }
+      : undefined;
+  }
+  if (s['kind'] !== 'bug' || !only(s, ['kind', 'repositoryId', 'checkSetId', 'bugInput']) || !txt(s['repositoryId'], 128) || !txt(s['checkSetId'], 128) || !isObj(s['bugInput'])) return;
+  const bug = s['bugInput'];
+  if (!only(bug, ['goal', 'observedBehavior', 'expectedBehavior', 'reproduction', 'acceptanceCriteria', 'constraints'])) return;
+  if (!txt(bug['goal']) || !txt(bug['observedBehavior']) || !txt(bug['expectedBehavior']) || (bug['reproduction'] !== undefined && typeof bug['reproduction'] !== 'string')) return;
+  if ((bug['acceptanceCriteria'] !== undefined && !listOk(bug['acceptanceCriteria'], 16, 1024)) || (bug['constraints'] !== undefined && !listOk(bug['constraints'], 16, 1024))) return;
+  return { ...(pid ? { profileId: pid } : {}), idempotencyKey: key, source: s };
 }

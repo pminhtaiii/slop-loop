@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Use specs/015-studio-intake/spec.md and contracts/decisions.md in that feature. Verify through Studio browser and controlled HTTP/SSE journeys with simulated providers. Implementation requires separate release.
 

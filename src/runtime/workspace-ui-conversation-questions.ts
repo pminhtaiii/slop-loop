@@ -15,7 +15,9 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
     }
 
     function renderTurnResult(card, result, ctx) {
-      if (Array.isArray(result.claims) && result.claims.length) {
+      if(ctx.state.questions.autoTarget && (result.kind==="insufficient-evidence" || (result.status==="completed"&&!result.citations?.length&&!result.clarification))){
+        card.appendChild(ctx.h("p",null,"Insufficient evidence to answer this question."));
+      } else if (Array.isArray(result.claims) && result.claims.length) {
         result.claims.forEach(function (cl) {
           var cell = ctx.h("div", "conv-kv-cell");
           if (cl.kind) cell.appendChild(ctx.h("div", "conv-kv-label", cl.kind));
@@ -93,6 +95,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           }
           q.turns.push({question:pending.text,activityId:snap.activityId});
         }
+        if(q.autoKey)clearAuto(q);
         q.unconfirmed = null;
         q.sessionId = snap.sessionId || q.sessionId;
         if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
@@ -132,6 +135,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       ++q.generation;
       var draft = q.freshDraft || q.draft || "";
       q.sessionId = null;
+      q.autoTarget = null;
       q.sessionVersion = 0;
       q.unconfirmed = null;
       q.taskId = null;
@@ -156,6 +160,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var q = ctx.state.questions;
         syncComposer(ctx);
 
+        if(q.autoTarget)thread.appendChild(ctx.h("p",null,"Auto selected Ask codebase for "+q.autoTarget));
         if (!q.turns.length) {
           var intro = ctx.h("div", "conv-card");
           intro.appendChild(ctx.h("strong", null, "Ask codebase (Read-only UC-02)"));
@@ -203,7 +208,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           resetBtn.addEventListener("click", function () {
             startFreshDraft(ctx);
           });
-          recActions.appendChild(resetBtn);
+          if(!q.autoKey)recActions.appendChild(resetBtn);
           recCard.appendChild(recActions);
           thread.appendChild(recCard);
         }
@@ -225,10 +230,10 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         }
       },
 
-      submit: async function (ctx) {
+      submit: async function (ctx, admission) {
         var q = ctx.state.questions;
         var promptInput = ctx.byId("conv-prompt-input");
-        var text = promptInput && promptInput.value ? promptInput.value.trim() : "";
+        var text = admission ? admission.text : promptInput && promptInput.value ? promptInput.value.trim() : "";
         if (!text) {
           if (promptInput) promptInput.focus();
           return;
@@ -248,7 +253,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var isFollowUp = Boolean(q.sessionId && q.taskId && q.taskId !== "pending" && !q.expired);
         var submissionId = isFollowUp && globalThis.crypto?.randomUUID();
         try {
-          var startRes = isFollowUp
+          var startRes = admission ? admission : isFollowUp
             ? await ctx.apiCall(
                 "questionTurnAsync",
                 { sessionId: q.sessionId, taskId: q.taskId },
@@ -265,7 +270,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
                 {},
                 {
                   question: text,
-                  ...(q.repositoryId ? { repositoryId: q.repositoryId } : {}),
+                  ...(ctx.state.target?{selection:ctx.state.target.selection}:q.repositoryId ? { repositoryId: q.repositoryId } : {}),
                 },
               );
 

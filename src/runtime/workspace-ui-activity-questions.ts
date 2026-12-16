@@ -1,10 +1,11 @@
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
+import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSnap } from './workspace-ui-question-snapshot.ts';
 import { QUESTION_PRODUCT_PROFILES } from '../questions/config.ts';
-import type { ActivityEventInput, WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { readActivityBody, sendActivityJson as json, type ActivityEventInput, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 export interface ConversationQuestionsContext {
@@ -16,6 +17,7 @@ export interface ConversationQuestionsContext {
 
 interface Tracked {
   readonly ownerScope: string;
+  readonly selectedFetch?: typeof fetch;
   uc02Id: string | null;
   ver: number;
   taskId: string | null;
@@ -78,37 +80,9 @@ function decId(raw: string): string | null {
   }
 }
 
-function json(res: ServerResponse, status: number, body: unknown): void {
-  if (res.writableEnded || res.destroyed) return;
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
-  res.end(JSON.stringify(body));
-}
-
 function err(res: ServerResponse, st: number, code: string): boolean {
   json(res, st, { ok: false, error: { code, message: code } });
   return true;
-}
-
-async function readBody(req: IncomingMessage): Promise<{ ok: true; v: Record<string, unknown> } | { ok: false; st: number; code: string }> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  try {
-    for await (const c of req) {
-      const buf = c as Buffer;
-      if ((bytes += buf.byteLength) > 262_144) return (req.resume(), { ok: false, st: 413, code: 'BODY_TOO_LARGE' });
-      chunks.push(buf);
-    }
-  } catch {
-    return { ok: false, st: 400, code: 'REQUEST_ERROR' };
-  }
-  const text = Buffer.concat(chunks, bytes).toString('utf8').trim();
-  if (!text) return { ok: true, v: {} };
-  try {
-    const p: unknown = JSON.parse(text);
-    return rec(p) ? { ok: true, v: p } : { ok: false, st: 400, code: 'INVALID_JSON' };
-  } catch {
-    return { ok: false, st: 400, code: 'INVALID_JSON' };
-  }
 }
 
 async function uc02(
@@ -272,6 +246,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   const t = r.tracker.get(sessionId);
   if (!t || t.ownerScope !== scope) return err(res, 403, 'SESSION_FORBIDDEN');
   const sid = t.uc02Id ?? sessionId;
+  if (t.selectedFetch) r = { ...r, fetchFn: t.selectedFetch };
   const { taskId, opId } = t;
   if (t.active) {
     json(res, 200, { ok: true, result: { sessionId: sid, status: 'running' } });
@@ -305,9 +280,9 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   const targetUrl = ctx.getUc02TargetUrl();
   if (targetUrl && (!URL.canParse(targetUrl) || !['http:', 'https:'].includes(new URL(targetUrl).protocol))) return err(res, 503, 'INVALID_UC02_TARGET_URL');
   const tracker = trackerFor(ctx.activity);
-  const runner: Runner = { ctx, fetchFn: ctx.fetch ?? globalThis.fetch, targetUrl: targetUrl ?? '', tracker };
+  let runner: Runner = { ctx, fetchFn: ctx.fetch ?? globalThis.fetch, targetUrl: targetUrl ?? '', tracker };
   if (route.name === 'questionSessionRefresh') return !targetUrl ? err(res, 503, 'UPSTREAM_UNCONFIGURED') : handleGetSession(res, route.params['sessionId'] ?? '', callerScope, runner);
-  const parsed = await readBody(req);
+  const parsed = await readActivityBody(req);
   if (!parsed.ok) return err(res, parsed.st, parsed.code);
   const b = parsed.v;
   const q = typeof b['question'] === 'string' ? b['question'].trim() : '';
@@ -319,7 +294,15 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   if (badStr(b['submissionId'], /^[a-f0-9-]{36}$/u)) return err(res, 400, 'INVALID_INPUT');
   const rawSid = isAsk ? str(b['sessionId']) : decId(route.params['sessionId'] ?? '');
   const rawTask = isAsk ? null : decId(route.params['taskId'] ?? '');
-  const repo = str(b['repositoryId'])?.trim();
+  let repo = str(b['repositoryId'])?.trim();
+  if (isAsk && Object.keys(b).some(k => !['selection', 'question', 'idempotencyKey', 'sessionId', 'repositoryId', 'submissionId'].includes(k))) return err(res, 400, 'INVALID_INPUT');
+  if ('selection' in b) {
+    if (!isAsk || Object.keys(b).some(k => !['selection', 'question', 'idempotencyKey'].includes(k))) return err(res, 400, 'INVALID_INPUT');
+    const selected = await requestTargets(req)?.resolve(req, b['selection']);
+    if (!selected?.target.questionId) return err(res, 400, 'TARGET_UNAVAILABLE');
+    repo = selected.target.questionId;
+    runner = { ...runner, fetchFn: selected.fetch };
+  }
   if (
     isAsk
       ? (b['repositoryId'] !== undefined && (!repo || repo.length > 128)) || badStr(b['sessionId'], SAFE_ID)
@@ -333,6 +316,8 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
 
   const existing = rawSid ? tracker.get(rawSid) : undefined;
   if (rawSid && existing?.ownerScope !== callerScope) return err(res, 403, 'SESSION_FORBIDDEN');
+  if (isAsk && existing?.selectedFetch) return err(res, 400, 'TARGET_REQUIRED');
+  if (existing?.selectedFetch) runner = { ...runner, fetchFn: existing.selectedFetch };
   const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
   if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
@@ -344,6 +329,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   const clar = str(b['clarificationId']);
   const t: Tracked = existing ?? {
     ownerScope: callerScope,
+    ...('selection' in b ? { selectedFetch: runner.fetchFn } : {}),
     uc02Id: isAsk ? (rawSid ?? null) : sid,
     ver: expVer ?? 1,
     taskId,
@@ -364,4 +350,20 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
       t.active = false;
     });
   return true;
+}
+
+/** Use the already reserved intake activity and selected owner for a new read-only session. */
+export function startIntakeQuestion(ctx: ConversationQuestionsContext, ownerScope: string, activityId: string, repo: string, question: string, owner: typeof fetch): string {
+  const tracker = trackerFor(ctx.activity);
+  const runner = { ctx, targetUrl: ctx.getUc02TargetUrl() ?? '', tracker, fetchFn: owner };
+  const sid = 'qs_' + randomUUID();
+  const t: Tracked = { ownerScope, selectedFetch: owner, uc02Id: null, ver: 1, taskId: null, turnId: null, clarId: null, opId: null, expired: false, active: true, unknown: true };
+  remember(tracker, t, sid);
+  emit(runner, activityId, 'progress', 'admitted', 'Question admitted.', { optionalFields: { sessionId: sid } });
+  void runWork(runner, activityId, t, true, question, 'auto-' + activityId, sid, repo)
+    .catch(() => failOp(runner, activityId, t, 502, 'UPSTREAM_ERROR', sid, null))
+    .finally(() => {
+      t.active = false;
+    });
+  return sid;
 }

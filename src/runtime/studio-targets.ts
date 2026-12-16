@@ -1,0 +1,181 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath, stat } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
+
+interface Target {
+  readonly name: string;
+  readonly root: string;
+  readonly revision: string;
+  readonly language: string;
+  readonly seed?: 'C01';
+  readonly questionId?: string;
+  readonly repair?: { readonly profileId: string; readonly repositoryId: string; readonly checkSetId: string };
+}
+
+/** Operator-owned compatible bindings and transport for the controlled owner. Never accept a root from the browser. */
+export interface StudioTargets {
+  readonly current: () => readonly Target[];
+  readonly fetchForRoot: (root: string) => typeof fetch;
+  readonly now?: () => number;
+}
+
+interface TargetRegistry {
+  attach(req: IncomingMessage): void;
+  list(req: IncomingMessage): Promise<readonly { name: string; group: string; questions: boolean; repair: boolean; selection: string }[]>;
+  resolve(req: IncomingMessage, selection: unknown): Promise<{ target: Target; fetch: typeof fetch; repairFetch: typeof fetch; prepareRepair: () => Promise<typeof fetch> } | undefined>;
+  owner(scope: string, id: string): typeof fetch | undefined;
+  remember(scope: string, id: string, owner: typeof fetch): void;
+  close(): Promise<void>;
+}
+
+const requests = new WeakMap<IncomingMessage, TargetRegistry>();
+export function requestTargets(req: IncomingMessage): TargetRegistry | undefined {
+  return requests.get(req);
+}
+
+// Capture the exact C01 bytes being admitted. Never follow links out of the prepared tree.
+async function snapshot(root: string) {
+  const files = new Map<string, Buffer>();
+  const hash = createHash('sha256');
+  const pending = [''];
+  while (pending.length) {
+    const dir = pending.pop() ?? '';
+    for (const entry of (await readdir(join(root, dir), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isSymbolicLink()) throw new Error('INVALID_SEED');
+      const name = join(dir, entry.name);
+      const path = join(root, name);
+      if ((await realpath(path)) !== path) throw new Error('INVALID_SEED');
+      const info = await stat(path);
+      if (info.isDirectory()) {
+        pending.push(name);
+        continue;
+      }
+      if (!info.isFile()) throw new Error('INVALID_SEED');
+      const bytes = await readFile(path);
+      files.set(name, bytes);
+      hash.update(JSON.stringify([name, bytes.length])).update(bytes);
+    }
+  }
+  if (![...files.keys()].some(name => name.endsWith('.py'))) throw new Error('INVALID_SEED');
+  return { files, digest: hash.digest('hex') };
+}
+
+export function createTargetRegistry(config: StudioTargets, token: string, questions: string | undefined, repairs: string | undefined): TargetRegistry {
+  const owners = new Map<string, typeof fetch>();
+  const copies = new Set<string>();
+  const key = randomBytes(32);
+  const now = config.now ?? Date.now;
+  async function capabilities(base: string | undefined, path: string, fetchFn: typeof fetch) {
+    if (!base) return;
+    const origin = new URL(base).origin;
+    const res = await fetchFn(origin + path, { headers: { origin, 'x-operator-token': token }, redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return;
+    const raw: unknown = await res.json();
+    if (!raw || typeof raw !== 'object' || ('ok' in raw && raw.ok === false)) return;
+    const result = 'result' in raw ? raw.result : raw;
+    if (result && typeof result === 'object') return result as Record<string, unknown>;
+    return undefined;
+  }
+  const includes = (ids: unknown, id: string) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id) && Array.isArray(ids) && ids.includes(id);
+  async function repairReady(repair: NonNullable<Target['repair']>, fetchFn: typeof fetch) {
+    const catalog = await capabilities(repairs, '/api/catalog', fetchFn);
+    return (
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(repair.profileId) &&
+      catalog?.['profileId'] === repair.profileId &&
+      includes(catalog['repositoryIds'], repair.repositoryId) &&
+      includes(catalog['checkSetIds'], repair.checkSetId)
+    );
+  }
+  async function ready(target: Target) {
+    const { root, questionId, repair } = target;
+    if (target.seed !== undefined && target.seed !== 'C01') return false;
+    if (target.language !== 'python' || !target.revision || !/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(target.name) || (!questionId && !repair)) return false;
+    if ((await realpath(root)) !== root || !(await stat(root)).isDirectory()) return false;
+    const fetchFn = config.fetchForRoot(root);
+    if (questionId && !includes((await capabilities(questions, '/api/uc02/capabilities', fetchFn))?.['repositoryIds'], questionId)) return false;
+    if (repair && !(await repairReady(repair, fetchFn))) return false;
+    return target.seed ? await snapshot(root) : { digest: target.revision, files: null };
+  }
+  function sign(req: IncomingMessage, target: Target, expires: number, digest: string) {
+    return (
+      expires +
+      '.' +
+      createHmac('sha256', key)
+        .update(JSON.stringify([req.headers['x-studio-caller'], target, expires, digest]))
+        .digest('base64url')
+    );
+  }
+  const registry = {
+    owner(scope: string, id: string) {
+      return owners.get(scope + ':' + id);
+    },
+    remember(scope: string, id: string, owner: typeof fetch) {
+      owners.set(scope + ':' + id, owner);
+    },
+    async close() {
+      await Promise.all([...copies].map(path => rm(path, { recursive: true, force: true })));
+    },
+    attach(req: IncomingMessage) {
+      requests.set(req, registry);
+    },
+    async list(req: IncomingMessage) {
+      const rows = [];
+      for (const target of structuredClone(config.current())) {
+        const checked = await ready(target).catch(() => null);
+        if (checked)
+          rows.push({
+            name: target.name,
+            group: target.seed ? 'Demo' : 'Local',
+            questions: !!target.questionId,
+            repair: !!target.repair,
+            selection: sign(req, target, now() + 900000, checked.digest),
+          });
+      }
+      return rows;
+    },
+    async resolve(req: IncomingMessage, selection: unknown) {
+      if (typeof selection !== 'string') return;
+      const expires = Number(selection.split('.')[0]);
+      if (!(expires > now())) return;
+      for (const target of structuredClone(config.current())) {
+        const checked = await ready(target).catch(() => null);
+        if (!checked || sign(req, target, expires, checked.digest) !== selection) continue;
+        const current = () => expires > now() && config.current().some(item => sign(req, item, expires, checked.digest) === selection);
+        if (!current()) return;
+        const { files } = checked;
+        let bound: typeof fetch | undefined;
+        const prepareRepair = async () => {
+          if (bound) return bound;
+          let root = target.root;
+          if (files) {
+            root = await mkdtemp(join(tmpdir(), 'studio-C01-'));
+            copies.add(root);
+            for (const [name, bytes] of files) {
+              const path = join(root, name);
+              await mkdir(dirname(path), { recursive: true });
+              await writeFile(path, bytes, { flag: 'wx' });
+            }
+          }
+          const owner = config.fetchForRoot(root);
+          if (!target.repair || !(await repairReady(target.repair, owner)) || !current()) throw new Error('TARGET_UNAVAILABLE');
+          bound = owner;
+          return bound;
+        };
+        const repairFetch: typeof fetch = async (url, init) => (await prepareRepair())(url, init);
+        const questionOwner = config.fetchForRoot(target.root);
+        const questionFetch: typeof fetch = async (url, init) => {
+          if (init?.method === 'POST' && String(url).endsWith('/tasks')) {
+            const caps = await capabilities(questions, '/api/uc02/capabilities', questionOwner);
+            if (!target.questionId || !includes(caps?.['repositoryIds'], target.questionId) || !current()) throw new Error('TARGET_UNAVAILABLE');
+          }
+          return questionOwner(url, init);
+        };
+        return { target, fetch: questionFetch, repairFetch, prepareRepair };
+      }
+      return undefined;
+    },
+  };
+  return registry;
+}
