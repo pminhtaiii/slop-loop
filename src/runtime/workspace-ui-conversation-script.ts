@@ -128,7 +128,11 @@ ${CONVERSATION_STREAM}
     if (!rec || !rec.events.length) return;
     var details = document.createElement("details");
     details.className = "conv-activity";
-    if (openByDefault || !rec.terminal) details.setAttribute("open", "");
+    details.setAttribute("data-activity", activityId);
+    if (rec.expanded ?? (openByDefault || !rec.terminal)) details.setAttribute("open", "");
+    details.addEventListener("toggle", function () {
+      if (details.isConnected) rec.expanded = details.open;
+    });
     var sum = h("summary", null, rec.terminal ? (rec.events.length + " steps · " + rec.events[rec.events.length - 1].kind) : "Working… (" + rec.events.length + " steps)");
     details.appendChild(sum);
     rec.events.forEach(function (ev) {
@@ -200,6 +204,10 @@ ${TASK_CONVERSATION_SCRIPT}
       approvalForm.classList.toggle("hidden", state.workflow !== "approval");
       byId("conv-composer-form").classList.toggle("hidden", isTask(state.workflow) || state.workflow === "approval" || Boolean(state.repair.inspectOnly));
     }
+    var focused = document.activeElement;
+    var disclosure = focused && focused.closest?.("details.conv-activity");
+    var focusId = disclosure && disclosure.getAttribute("data-activity");
+    if (focusId && state.activities[focusId]) state.activities[focusId].expanded = disclosure.open;
     if (!isTask(state.workflow)) clearEl(thread);
     if (state.error) {
       var errCard = h("div", "conv-card error");
@@ -216,6 +224,11 @@ ${TASK_CONVERSATION_SCRIPT}
       infoCard.appendChild(h("strong", null, "Inspect a pending approval"));
       infoCard.appendChild(h("p", "muted", "Enter an experiment ID to read its current state. Only a separate decision can approve or reject it."));
       thread.appendChild(infoCard);
+    }
+    if (focusId) {
+      for (var item of thread.querySelectorAll("details.conv-activity")) {
+        if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});
+      }
     }
     var inspectorSummary = byId("conv-inspector-body");
     if (inspectorSummary) {

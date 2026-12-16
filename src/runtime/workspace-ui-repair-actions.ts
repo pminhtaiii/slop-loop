@@ -47,7 +47,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     return{
       onEvent:function(ev){if(!current())return;var r=ctx.state.repair;if(ev.details)select(r,ev.details.experimentId);if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
       onTerminal:function(rec){if(!current())return;var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;r.attach=null;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;select(r,last&&last.details&&last.details.experimentId);var id=r.experimentId;if(id)void reloadState(ctx,id);else{ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect owner state.";ctx.renderAll();}},
-      onFailure:function(){if(!current())return;ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
+      onFailure:function(){if(!current())return;ctx.state.repair.attach=null;ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
     };
   }
   async function postAct(ctx,route,params,body,flag,relErr,bug){

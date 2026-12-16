@@ -72,6 +72,18 @@ try {
       assert.deepEqual(reads, ['/api/experiments/booking', '/api/experiments/booking/approval']);
       assert.ok(await page.isHidden('#conv-composer-form'));
       assert.deepEqual(effects, []);
+      await select('repair');
+      const unavailable = page.getByText('Approval details unavailable. Reload owner state.');
+      await unavailable.waitFor();
+      assert.ok(await page.getByRole('button', { name: 'Approve Action' }).isDisabled());
+      assert.match(await page.getAttribute('#conv-prompt-input', 'placeholder'), /bug to repair/);
+      const reload = page.getByRole('button', { name: 'Reload owner state' });
+      await page.route('**/api/conversations/repairs/booking/approval', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }), { times: 1 });
+      await reload.click();
+      await page.getByRole('alert').waitFor();
+      await unavailable.waitFor();
+      await reload.click();
+      await inspect.waitFor();
       await apply('different-operator');
       assert.doesNotMatch(await page.locator('body').innerText(), /Exact booking change|Edit overlap|booking|switch-operator-sentinel/);
       await apply(token);
@@ -135,9 +147,51 @@ try {
       await page.getByText(/Control: rejected/).waitFor();
       assert.deepEqual(effects, ['/api/experiments/booking/decision']);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      assert.equal(reads.filter(path => path.endsWith('/approval')).length, 6);
+      assert.equal(reads.filter(path => path.endsWith('/approval')).length, 7);
       await select('questions');
       assert.equal(await page.inputValue('#conv-prompt-input'), 'Question draft');
+      await page.route('**/api/conversations/questions', route => route.fulfill({ status: 202, json: { activityId: 'progress' } }));
+      const releaseProgress = Promise.withResolvers();
+      let sequence = 0;
+      await page.route('**/api/activity/progress', async route => {
+        sequence++;
+        if (sequence > 1) await releaseProgress.promise;
+        const event = { activityId: 'progress', workflow: 'questions', sequence, kind: sequence === 1 ? 'started' : 'completed', stage: 'lookup', summary: 'Observed' };
+        await route.fulfill({ contentType: 'text/event-stream', body: 'id: ' + sequence + '\ndata: ' + JSON.stringify(event) + '\n\n' });
+      });
+      const activity = page.locator('details.conv-activity');
+      const summary = activity.locator('summary');
+      try {
+        await page.click('#conv-submit-btn');
+        await summary.press('Enter');
+        assert.equal(await activity.evaluate(el => el.open), false);
+      } finally {
+        releaseProgress.resolve();
+      }
+      await summary.filter({ hasText: '2 steps' }).waitFor();
+      assert.ok(await summary.evaluate(el => document.activeElement === el && !el.parentElement.open));
+      await select('repair');
+      let denied = 0;
+      await page.route('**/api/conversations/repairs', route => route.fulfill({ status: 202, json: { activityId: 'denied' } }));
+      await page.route('**/api/activity/denied', route => {
+        denied++;
+        return route.fulfill({ status: 403 });
+      });
+      await page.fill('#conv-repair-checkset', 'checks');
+      await page.fill('#conv-prompt-input', 'Verify booking');
+      await page.click('#conv-submit-btn');
+      await page
+        .getByText(/Activity unavailable/)
+        .first()
+        .waitFor();
+      await select('questions');
+      await select('repair');
+      await page
+        .getByText(/Activity unavailable/)
+        .first()
+        .waitFor();
+      assert.equal(denied, 1);
+      assert.ok(await reload.isEnabled());
       assert.deepEqual(errors, []);
       console.log('PASS', width);
     } finally {
