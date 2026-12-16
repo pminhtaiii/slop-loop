@@ -138,6 +138,7 @@ function admitProvider(options: QuestionProviderOptions): QuestionProviderCreati
   const url = typeof endpoint === 'string' ? pinnedEndpointUrl(endpoint, allowInsecureHttp === true) : undefined;
   if (
     !url ||
+    !url.pathname.endsWith('/messages') ||
     !['controlled', 'host'].includes(mode) ||
     typeof apiKey !== 'string' ||
     !/^[\x21-\x7e]{8,512}$/u.test(apiKey) ||

@@ -108,6 +108,7 @@ UC-05 shared evaluation registers 104 vectors for controlled grading/admission c
   - UC-05 complete real+restart catalog (Docker/Linux PTY required): `node tests/runtime/approvals/full-integration.ts --out <report.json>` and `node dist/tests/runtime/approvals/full-integration.js --out <report.json>` (plus `real-integration.{ts,js}` for the 82 `real` subset). Passes all 104 `C01`–`C24` vectors across two runs (`fullAcceptance: true`); excluded from default CI globs.
   - Real success campaign runner: `node dist/tests/runtime/integration/uc03-success-real-run.js --campaign`
   - Real success evidence checker: `node dist/tests/runtime/integration/uc03-success-real-evidence.js --evidence <dir>`
+  - UC-03 [Groq](../src/foundation/groq.ts) uses `GROQ_API_KEY`. Scan mixed history with both keys. Public pins belong in source only.
   - Real-tier leak scanner: `node dist/src/cli/real-tier-scan.js --dir <evidence-dir>` (also `--staged`, `--all`, `--range <base>`)
   - Operator local console (real-ready catalog-only, custom-bug deferred): `node dist/src/cli/evaluate.js serve --host <host.json>` (real-route browser evidence is local operator/T3-browser driven, not CI).
   CI never runs these commands because runner file names end in `-run`, `-probe`, or `-evidence` (e.g., `uc03-real-containment-probe.ts`, `uc03-approvals-real-probe.ts`, `uc03-success-real-run.ts`, `uc03-success-real-evidence.ts`), so the CI test globs (`tests/runtime/**/*.test.*` and `dist/tests/runtime/**/*.test.js`) skip them; `serve` is an operator command, not a test.

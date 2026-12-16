@@ -5,6 +5,7 @@
 
 import { validateProviderRequest, type ClarificationRecord, type ProviderRequest, type ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateClarification } from '../contracts/foundation/uc03/v01/validation/state/clarification.ts';
+import { GROQ_ENDPOINT, groqRequestBody } from './groq.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
 import type { HostModelTransportPayload } from './model.ts';
 import { REVIEW_SYSTEM_TEXT, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -48,10 +49,11 @@ const PATCH_FORMAT_GUIDANCE =
   'Unified diff example (format only):\n--- a/src/example.py\n+++ b/src/example.py\n@@ -1,2 +1,2 @@\n def value():\n-    return 1\n+    return 2\nEnd example.';
 
 /**
- * The one rule both pinning sites share: an absolute http(s) URL with no credentials, query or
+ * Accept the exact Groq endpoint or an absolute http(s) URL with no credentials, query or
  * fragment whose path ends in `/messages`; `http:` only when the operator acknowledged the risk.
  */
 export function pinnedEndpointUrl(raw: string, allowInsecureHttp = false): URL | undefined {
+  if (raw === GROQ_ENDPOINT) return new URL(raw);
   if (!URL.canParse(raw)) return undefined;
   const url = new URL(raw);
   const secure = url.protocol === 'https:' || (url.protocol === 'http:' && allowInsecureHttp);
@@ -163,7 +165,8 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
   }
   if (!Number.isFinite(caps.maxCostUsd) || caps.maxCostUsd <= 0) return { ok: false, reason: 'UNSUPPORTED_COST_BOUND: a finite positive cost bound is required before dispatch' };
-  const prompt = promptFor(payload, request);
+  // JSON mode requires an explicit JSON instruction. Keep the pinned review system text intact.
+  const prompt = (target === GROQ_ENDPOINT && request.role === 'reviewer' ? 'Return one JSON object.\n' : '') + promptFor(payload, request);
   // UTF-8 bytes upper-bound token count, so this bounds input without guessing a tokenizer.
   const inputBound = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(prompt, 'utf8');
   if (inputBound > caps.maxInputTokens) return { ok: false, reason: 'INPUT_TOKENS_UNBOUNDED: prompt exceeds the admitted input-token bound' };
@@ -174,5 +177,6 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (!Number.isSafeInteger(ceiling) || ceiling / 1_000_000 > caps.maxCostUsd) {
     return { ok: false, reason: 'COST_BOUND_UNSUPPORTED: conservative ceiling exceeds the admitted cost bound' };
   }
-  return { ok: true, request, body: requestBody(prompt, request, system), target };
+  const body = target === GROQ_ENDPOINT ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt) : requestBody(prompt, request, system);
+  return { ok: true, request, body, target };
 }
