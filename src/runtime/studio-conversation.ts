@@ -20,7 +20,7 @@ form button,#actions button:first-child{background:#a93c15;color:white;border-co
 @media(max-width:700px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}aside,header,footer,section{padding:12px 16px}nav{display:flex;margin:6px 0}button,input{padding:8px 10px}aside{border-right:none}header small{max-width:48%}}
 </style>
 <aside><strong><span>◩</span> Slop-loop Studio</strong>
-<nav aria-label="Workflow"><button aria-pressed="true">Task recovery</button><button aria-pressed="false">Verified review</button></nav>
+<nav aria-label="Workflow"><button aria-pressed="true">Task recovery</button><button aria-pressed="false">Verified review</button><a href="/conversation/questions">Ask codebase</a><a href="/conversation/repair">Fix bug &amp; approval</a><a href="/conversation/triage">Triage issue</a></nav>
 <label>Operator token<input id="token" type="password" autocomplete="off" required form="composer"></label></aside>
 <main><header><h1>Task recovery</h1><small>${controlled ? 'Controlled data' : 'Local workspace'}</small></header>
 <section aria-label="Conversation"><article>Inspect an existing task to see its current state and permitted actions.</article></section>

@@ -1,5 +1,7 @@
+import { CONVERSATION_TRIAGE_ROUTES } from './workspace-ui-activity-triage.ts';
 /** Wire routes shared by the build-free browser client and workspace dispatch. */
 export const WORKSPACE_UI_ROUTES = {
+  ...CONVERSATION_TRIAGE_ROUTES,
   catalog: { method: 'GET', path: '/api/catalog' },
   experiments: { method: 'POST', path: '/api/experiments' },
   experiment: { method: 'GET', path: '/api/experiments/:id' },
@@ -23,6 +25,16 @@ export const WORKSPACE_UI_ROUTES = {
   triageSession: { method: 'GET', path: '/api/uc01/triage/:id' },
   triageAnswers: { method: 'POST', path: '/api/uc01/triage/:id/answers' },
   triage: { method: 'POST', path: '/api/uc01/triage' },
+  activityStream: { method: 'GET', path: '/api/activity/:id' },
+  questionAskAsync: { method: 'POST', path: '/api/conversations/questions' },
+  questionTurnAsync: { method: 'POST', path: '/api/conversations/questions/:sessionId/tasks/:taskId/turns' },
+  questionSessionRefresh: { method: 'GET', path: '/api/conversations/questions/:sessionId' },
+  repairStartAsync: { method: 'POST', path: '/api/conversations/repairs' },
+  repairStateRefresh: { method: 'GET', path: '/api/conversations/repairs/:id' },
+  repairApprovalRead: { method: 'GET', path: '/api/conversations/repairs/:id/approval' },
+  repairDecisionAsync: { method: 'POST', path: '/api/conversations/repairs/:id/decision' },
+  repairContinueAsync: { method: 'POST', path: '/api/conversations/repairs/:id/continue' },
+  repairAnswerAsync: { method: 'POST', path: '/api/conversations/repairs/:id/answers' },
 } as const;
 
 export type WorkspaceRouteName = keyof typeof WORKSPACE_UI_ROUTES;

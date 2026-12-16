@@ -13,7 +13,7 @@ export interface QuestionRuntimeHost {
   readonly tier?: 'controlled' | 'host';
   binding(repositoryId: unknown): RepositoryBindingV1 | undefined;
   configurationDigest(profile: QuestionBudgetProfileV1): string;
-  run(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl): Promise<QuestionInvestigationRun>;
+  run(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl, onRetrieval?: () => void): Promise<QuestionInvestigationRun>;
   close(): Promise<void>;
 }
 export type QuestionCommandKind = 'create-session' | 'start-task' | 'continue-task' | 'rebind' | 'switch-repository' | 'compact' | 'close' | 'cancel';
@@ -33,7 +33,7 @@ export interface QuestionService {
   listSessions(input: { readonly cursor?: string; readonly limit: number }): Promise<QuestionServiceResult>;
   session(sessionId: string): Promise<QuestionServiceResult>;
   task(sessionId: string, taskId: string, input: { readonly cursor?: string; readonly limit: number }): Promise<QuestionServiceResult>;
-  operation(operationId: string): Promise<QuestionServiceResult>;
+  operation(operationId: string, wait?: boolean, onRetrieval?: () => void): Promise<QuestionServiceResult>;
   /** Host supervision waits for accepted in-process work. This never resumes restored interrupted operations. */
   drain(): Promise<void>;
   close(): Promise<void>;

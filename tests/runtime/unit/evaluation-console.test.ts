@@ -661,7 +661,7 @@ test('controlVersions attaches validated owner versions across view endpoints an
     service: stub.service,
     catalog: [catalogEntry],
     operatorToken: TOKEN,
-    approval: stub.approval,
+    approval: { ...stub.approval, waitingVersion: async id => (id === 'exp-001' ? 7 : undefined) },
     comparison: stub.comparison,
     controlVersions,
   });
@@ -701,6 +701,9 @@ test('controlVersions attaches validated owner versions across view endpoints an
     assert.equal(throwing.body.includes('owner-secret'), false);
 
     nextControl = null;
+    const pending = await call(address.port, 'GET', '/api/experiments/exp-001', { headers: { host: `127.0.0.1:${address.port}` } });
+    assert.equal(JSON.parse(pending.body).result.control, null);
+    assert.equal(JSON.parse(pending.body).result.approvalControlVersion, 7);
     const recovered = await mutation(address.port, '/api/experiments/exp-001/directions', { idempotencyKey: 'k-after', kind: 'end', expectedTaskVersion: 0, expectedControlVersion: 0 });
     assert.equal(recovered.status, 200);
     assert.equal(JSON.parse(recovered.body).result.experiment.control, null);

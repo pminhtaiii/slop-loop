@@ -33,6 +33,7 @@ export interface ConsoleArtifact {
 
 /** Narrow local shape of the UC-05 approval API; `src/approvals/*` is neither imported nor reimplemented. */
 export interface ConsoleApprovalPort {
+  waitingVersion?(experimentId: string): Promise<number | undefined>;
   presentation(experimentId: string): ConsoleOutcome;
   decide(input: unknown): ConsoleOutcome;
 }
@@ -197,7 +198,10 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
     if (!plainRecord(val)) return result;
     const exp = val['experiment'] ?? val;
     if (!plainRecord(exp) || typeof exp['id'] !== 'string') return result;
-    const view = Object.freeze({ ...exp, control: safeControlVersions(await controlVersions(exp['id'])) });
+    const control = safeControlVersions(await controlVersions(exp['id']));
+    // Waiting suppresses direction versions. Read consent evidence separately.
+    const approvalControlVersion = !control && exp['status'] === 'waiting-approval' ? versionValue(await approval?.waitingVersion?.(exp['id'])) : undefined;
+    const view = Object.freeze({ ...exp, control, approvalControlVersion });
     return { ok: true, value: val['experiment'] ? Object.freeze({ ...val, experiment: view }) : view };
   };
 

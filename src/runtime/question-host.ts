@@ -177,7 +177,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     result: { schemaVersion: 'repository-question/1', identity, usage: { status: 'missing' }, ...questionStop(reason) },
     retrieval: null,
   });
-  async function runOne(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl): Promise<QuestionInvestigationRun> {
+  async function runOne(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl, onRetrieval?: () => void): Promise<QuestionInvestigationRun> {
     const identity = validateQuestionIdentity(request?.identity),
       profile = validateQuestionBudgetProfile(request?.profile);
     if (!identity.ok || !profile.ok || !request.budget || !(control?.signal instanceof AbortSignal) || !Number.isFinite(control.deadlineEpochMs)) throw new TypeError('QUESTION_HOST_REQUEST_INVALID');
@@ -198,6 +198,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     const continuation = { context: request.context, sourceReferences: request.sourceReferences };
     const prepared = prepareQuestionContinuation(continuation, identity.value, profile.value);
     if (!prepared) return stopped(identity.value, 'context-limit');
+    onRetrieval?.();
     const source = await sources.admit(
       { repositoryId: identity.value.binding.repositoryId, identity: identity.value, profile: profile.value, indexProfile: refreshProfile, budget: request.budget },
       control,
@@ -308,9 +309,9 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     tier,
     binding: id => (typeof id === 'string' && repositoryIds.includes(id) ? sources.binding(id) : undefined),
     configurationDigest,
-    run(request, control) {
+    run(request, control, onRetrieval) {
       const controller = new AbortController();
-      const pending = runOne(request, { ...control, signal: AbortSignal.any([control.signal, controller.signal]) });
+      const pending = runOne(request, { ...control, signal: AbortSignal.any([control.signal, controller.signal]) }, onRetrieval);
       active.set(controller, pending);
       void pending.finally(() => active.delete(controller)).catch(() => undefined);
       return pending;
