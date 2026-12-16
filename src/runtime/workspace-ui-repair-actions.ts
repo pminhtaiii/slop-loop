@@ -13,7 +13,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       r.experimentId=id;
       r.hostMissing=false;
       r.maxExpVer=Math.max(r.maxExpVer,exp.version||0);
-      if(exp.status==="waiting-approval" || exp.status==="waiting-info" || r.decisionRef || ctx.state.streamBroken){
+      if(!tasklessIntake(exp) && (exp.status==="waiting-approval" || exp.status==="waiting-info" || r.decisionRef || ctx.state.streamBroken)){
         var approval=await ctx.apiCall("repairApprovalRead",{id:id});
         if(!current())return;
         r.approval=approval;
@@ -59,6 +59,37 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       if(ctx.state.workflow==="repair")r.attach();
       return true;}
     catch(e){r.admitting=false;r.busy=false;r[flag]=false;if(relErr)r.approval=null;var unknown=(!e.status||e.status>=500)&&!String(e.message).includes("Approval changed");r.blocked=unknown;r.error=unknown?"Outcome unknown. Inspect owner state before another action. "+errOf(e,""):errOf(e,"Refused");if(ctx.state.workflow!=="repair")return false;ctx.state.pendingSubmit=false;ctx.state.streamBroken=unknown;ctx.state.error=r.error;ctx.setStatus(unknown?"Unknown":"Refused");ctx.renderAll();return false;}
+  }
+  function tasklessIntake(exp){
+    return exp&&exp.taskId===null&&!exp.workflowClarification&&exp.submission?.questions?.length;
+  }
+  function intakePending(r){return tasklessIntake(r.experiment)&&r.experiment.status==="waiting-info";}
+  function renderIntake(thread,ctx,exp){
+    var r=ctx.state.repair,h=ctx.h;
+    var card=h("div","conv-card");
+    card.appendChild(h("p",null,"No task started. End this intake, review the recorded answers in the form, then submit a new repair."));
+    card.appendChild(btn(ctx,"primary","End intake and edit",r.busy||ctx.state.streamBroken,function(){
+      if(r.experiment!==exp)return;
+      function fill(id,value,prop){
+        var field=ctx.byId("conv-"+id);
+        if(!field||field.value.trim()||!hasT(value))return;
+        field.value=value;
+        if(prop)r[prop]=value;
+      }
+
+      exp.submission.questions.forEach(function(q){
+        var answer=exp.answers?.find(function(a){return a.questionId===q.questionId&&a.questionDigest===q.questionDigest;});
+        if(!Array.isArray(answer?.answers))return;
+        var value=answer.answers.join("; ");
+        if(q.questionId==="q-reproduction")fill("repair-check",value,"failingCheck");
+        if(q.questionId==="q-acceptance-criteria")fill("repair-acceptance",value,"acceptanceText");
+        if(q.questionId==="q-intent")fill("prompt-input",value);
+      });
+      fill("prompt-input",r.submittedBug?.goal);
+      void postAct(ctx,"repairContinueAsync",{id:exp.id},{kind:"end",expectedTaskVersion:0,expectedControlVersion:0,idempotencyKey:key("end")},"decisionSubmitting",false);
+    }));
+    card.appendChild(btn(ctx,null,"Reload owner state",r.busy&&!ctx.state.streamBroken,function(){void reloadState(ctx,exp.id);}));
+    thread.appendChild(card);
   }
   function answered(exp,q){
     return (exp.answers||[]).some(function(a){return a.questionId===q.questionId&&a.questionDigest===q.questionDigest;});

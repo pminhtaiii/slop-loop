@@ -263,7 +263,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
   return async (req, res, path, scope) => {
     if (path !== '/api/conversations/triage' && !path.startsWith('/api/conversations/triage/')) return false;
     const localPort = req.socket.localPort;
-    if (req.headers.host !== `127.0.0.1:${localPort}` || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+    if ((req.headers.host !== `127.0.0.1:${localPort}` && req.headers.host !== `localhost:${localPort}`) || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
       send(res, 403, 'FORBIDDEN_HOST');
       return true;
     }
