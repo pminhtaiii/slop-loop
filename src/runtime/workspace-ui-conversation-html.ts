@@ -1,6 +1,6 @@
 /**
  * Prototype A HTML5 shell renderer for Conversational Coding Agent Studio (`/conversation*`).
- * Mounted separately so existing `/` remains default until Ticket 06.
+ * The previous workspace remains available at /workspace.
  */
 
 import { CONVERSATION_UI_SCRIPT } from './workspace-ui-conversation-script.ts';
@@ -8,7 +8,7 @@ import { CONVERSATION_UI_STYLE } from './workspace-ui-conversation-style.ts';
 
 export type InitialConversationWorkflow = 'questions' | 'repair' | 'triage';
 
-export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false, repositoryId = ''): string {
+export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false, repositoryId = '', repositoryName = ''): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -18,15 +18,18 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <style>${CONVERSATION_UI_STYLE}</style>
 </head>
 <body data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
-  <aside class="conv-sidebar" aria-label="Workflow navigation">
+  <aside class="conv-sidebar">
     <div class="conv-brand">slop-loop</div>
+    ${repositoryName ? '<div class="muted">Triage repository: ' + repositoryName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</div>' : ''}
     <div class="conv-label">Workflows</div>
-    <div class="conv-nav" id="conv-wf-nav">
+    <nav class="conv-nav" id="conv-wf-nav" aria-label="Workflow navigation">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
       <button type="button" data-conv-wf="triage">Triage issue</button>
-      <button type="button" data-conv-wf="repair">Fix bug &amp; Approval</button>
-      <a href="/conversation">Task recovery and verified review</a>
-    </div>
+      <button type="button" data-conv-wf="repair">Fix bug</button>
+      <button type="button" data-conv-wf="approval">Inspect approval</button>
+      <button type="button" data-conv-wf="recovery">Task recovery</button>
+      <button type="button" data-conv-wf="review">Verified review</button>
+    </nav>
     <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
     <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
@@ -35,10 +38,10 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <main class="conv-main">
     <header class="conv-topbar">
       <strong>Conversational Studio</strong>
-      ${controlled ? '<span class="conv-badge">Controlled</span>' : ''}
+      ${controlled ? '<span class="conv-badge">Controlled data</span>' : ''}
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <span class="grow"></span>
-      <a class="conv-badge" href="/">Classic Studio</a>
+      <a class="conv-badge" href="/workspace">Previous workspace</a>
     </header>
     <section class="conv-thread" id="conv-thread" aria-live="polite"></section>
     <div class="conv-inspector">
@@ -48,6 +51,19 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
       </details>
     </div>
     <div class="conv-composer-wrap">
+      <form id="task-form" class="conv-composer hidden" autocomplete="off">
+        <div class="conv-fields">
+          <label>Task ID<input class="conv-input" id="task" required maxlength="128" /></label>
+          <label hidden>Verified version<input class="conv-input" id="version" maxlength="256" /></label>
+          <button id="task-submit" class="primary">Inspect task</button>
+        </div>
+        <div class="conv-actions" id="actions"></div>
+        <div id="task-status" role="status"></div>
+      </form>
+      <form class="conv-composer hidden" id="approval-form" autocomplete="off">
+        <label>Experiment ID<input class="conv-input" id="experiment" required pattern="[A-Za-z0-9][A-Za-z0-9._:&#45;]{0,127}" /></label>
+        <button class="primary">Open approval</button>
+      </form>
       <form class="conv-composer" id="conv-composer-form">
         <div class="conv-fields hidden" id="conv-slice-fields"></div>
         <div class="conv-composer-row">

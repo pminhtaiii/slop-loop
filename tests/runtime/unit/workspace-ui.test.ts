@@ -127,7 +127,7 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(pageRes.headers.get('content-security-policy'), WORKSPACE_UI_CSP);
       assert.equal(pageRes.headers.get('x-content-type-options'), 'nosniff');
       const html = await pageRes.text();
-      assert.ok(html.includes('slop-loop — Coding Agent Studio'));
+      assert.ok(html.includes('slop-loop — Conversational Agent Studio'));
 
       const autoRes = await fetch(`${ui.url}/api/catalog`);
       assert.equal(autoRes.status, 401, 'The proxy cannot issue operator authority to an unauthenticated caller');
@@ -343,7 +343,7 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(res.status, 200);
       assert.match(forwardedBody, /Check diff/u);
 
-      const html = await (await fetch(ui.url + '/')).text();
+      const html = await (await fetch(ui.url + '/workspace')).text();
       assert.match(html, /triageIssue/u);
       assert.match(html, /\/api\/uc01\/triage/u);
 

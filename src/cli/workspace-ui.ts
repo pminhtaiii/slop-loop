@@ -24,7 +24,6 @@ export { proxyRequest };
 
 import { createStudioActivity, type StudioOwners } from '../runtime/studio-activity.ts';
 import { createRecoveryOwner } from '../runtime/studio-recovery.ts';
-import { conversationPage } from '../runtime/studio-conversation.ts';
 import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
 
 export interface WorkspaceUiCliArgs {
@@ -273,10 +272,6 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
-    if (urlPath === '/conversation' && (method === 'GET' || method === 'HEAD')) {
-      sendWorkspacePage(req, res, conversationPage(!!options.studio));
-      return;
-    }
     if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
       void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));
       return;
@@ -292,7 +287,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, false, target?.id));
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !!options.studio, target?.id, target?.name));
         return;
       case 'local': {
         if (

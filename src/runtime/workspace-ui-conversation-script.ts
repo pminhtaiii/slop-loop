@@ -3,6 +3,8 @@
  * Keeps credentials in memory only, detaches readers cleanly on switch, and forbids status polling.
  */
 
+import { CONVERSATION_STREAM } from './workspace-ui-conversation-stream.ts';
+import { TASK_CONVERSATION_SCRIPT } from './studio-conversation.ts';
 import { CONVERSATION_TRIAGE_SCRIPT } from './workspace-ui-conversation-triage.ts';
 import { CONVERSATION_QUESTIONS_SCRIPT } from './workspace-ui-conversation-questions.ts';
 import { CONVERSATION_REPAIR_SCRIPT } from './workspace-ui-conversation-repair.ts';
@@ -20,41 +22,45 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   var silenceTimer = null;
   var sliceHandlers = {};
 
-  var state = {
-    workflow: (typeof document !== "undefined" && document.body && document.body.getAttribute("data-initial-wf")) || "questions",
-    statusLabel: "Ready",
-    error: null,
-    streamBroken: false,
-    pendingSubmit: false,
-    activities: {},
-    questions: {
-      generation: 0,
-      sessionId: null,
-      sessionVersion: 0,
-      taskId: null,
-      turnId: null,
-      repositoryId: "",
-      expired: false,
-      draft: "",
-      turns: [],
-      pendingActivityId: null,
-      lastResult: null,
-    },
-    repair: {
-      generation: 0,
-      experimentId: null,
-      experiment: null,
-      approval: null,
-      pendingActivityId: null,
-      targetRepo: "",
-      bugText: "",
-      failingCheck: "",
-      observedText: "",
-      expectedText: "",
-      decisionSubmitting: false,
-      supersededAlert: null,
-    },
-  };
+  function initialState(workflow) {
+    return {
+      workflow: workflow,
+      statusLabel: "Ready",
+      error: null,
+      streamBroken: false,
+      pendingSubmit: false,
+      activities: {},
+      recovery: {}, review: {}, approval: {},
+      questions: {
+        generation: 0,
+        sessionId: null,
+        sessionVersion: 0,
+        taskId: null,
+        turnId: null,
+        repositoryId: "",
+        expired: false,
+        draft: "",
+        turns: [],
+        pendingActivityId: null,
+        lastResult: null,
+      },
+      repair: {
+        generation: 0,
+        experimentId: null,
+        experiment: null,
+        approval: null,
+        pendingActivityId: null,
+        targetRepo: "",
+        bugText: "",
+        failingCheck: "",
+        observedText: "",
+        expectedText: "",
+        decisionSubmitting: false,
+        supersededAlert: null,
+      },
+    };
+  }
+  var state = initialState((typeof document !== "undefined" && document.body && document.body.getAttribute("data-initial-wf")) || "questions");
 
   function byId(id) {
     return typeof document !== "undefined" ? document.getElementById(id) : null;
@@ -115,221 +121,18 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     return parsed && Object.prototype.hasOwnProperty.call(parsed, "result") ? parsed.result : parsed;
   }
 
-  function detachStream() {
-    streamGeneration += 1;
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    if (silenceTimer) {
-      clearTimeout(silenceTimer);
-      silenceTimer = null;
-    }
-    if (activeAbort) {
-      try { activeAbort.abort(); } catch (_) {}
-      activeAbort = null;
-    }
-  }
-
-  function validateEventPayload(rawObj, expectedActivityId) {
-    if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return null;
-    if (rawObj.activityId !== expectedActivityId) return null;
-    if (typeof rawObj.sequence !== "number" || !Number.isInteger(rawObj.sequence) || rawObj.sequence < 1) return null;
-    if (rawObj.workflow !== state.workflow || typeof rawObj.stage !== "string" || typeof rawObj.summary !== "string") return null;
-    if (!Object.hasOwn(VALID_KINDS, rawObj.kind)) return null;
-    return rawObj;
-  }
-
-  function appendActivityEvent(activityId, ev) {
-    var rec = state.activities[activityId];
-    if (!rec) {
-      rec = { events: [], lastSeq: 0, terminal: false, broken: false, unavailable: false };
-      state.activities[activityId] = rec;
-    }
-    if (ev.sequence <= rec.lastSeq) return "duplicate";
-    if (ev.sequence !== rec.lastSeq + 1) return "gap";
-    rec.events.push(ev);
-    rec.lastSeq = ev.sequence;
-    if (ev.kind === "completed" || ev.kind === "failed" || ev.kind === "waiting") {
-      rec.terminal = true;
-    }
-    return "ok";
-  }
-
-  function connectActivityStream(activityId, handlers) {
-    detachStream();
-    var myGen = streamGeneration;
-    if (!state.activities[activityId]) {
-      state.activities[activityId] = { events: [], lastSeq: 0, terminal: false, broken: false, unavailable: false };
-    }
-    state.streamBroken = false;
-    var retries = 0;
-
-    function clearSilence() {
-      if (silenceTimer) {
-        clearTimeout(silenceTimer);
-        silenceTimer = null;
-      }
-    }
-
-    function armSilence(ctrl) {
-      clearSilence();
-      silenceTimer = setTimeout(function () {
-        if (myGen !== streamGeneration) return;
-        try { ctrl.abort(); } catch (_) {}
-        scheduleReconnect();
-      }, SILENCE_TIMEOUT_MS);
-    }
-
-    function failStream(msg, unavailable) {
-      if (myGen !== streamGeneration) return;
-      clearSilence();
-      state.streamBroken = true;
-      state.pendingSubmit = false;
-      state.error = msg;
-      if (state.activities[activityId] && unavailable) state.activities[activityId].unavailable = true;
-      setStatus("Stream Interrupted");
-      if (handlers && handlers.onFailure) handlers.onFailure(msg);
-      renderAll();
-    }
-
-    function scheduleReconnect() {
-      if (myGen !== streamGeneration || retryTimer) return;
-      clearSilence();
-      var rec = state.activities[activityId];
-      if (rec && rec.terminal) return;
-      if (retries >= RETRY_DELAYS_MS.length) {
-        failStream("Activity history connection lost after bounded retries. Refresh state before acting.", true);
-        return;
-      }
-      var delay = RETRY_DELAYS_MS[retries++];
-      setStatus("Reconnecting...");
-      renderAll();
-      retryTimer = setTimeout(function () {
-        retryTimer = null;
-        if (myGen === streamGeneration) void runAttempt();
-      }, delay);
-    }
-
-    async function runAttempt() {
-      if (myGen !== streamGeneration) return;
-      var ctrl = typeof AbortController !== "undefined" ? new AbortController() : { abort: function () {}, signal: undefined };
-      activeAbort = ctrl;
-      var rec = state.activities[activityId];
-      var hdrs = {};
-      if (memToken) hdrs["x-operator-token"] = memToken;
-      if (rec && rec.lastSeq > 0) hdrs["Last-Event-ID"] = String(rec.lastSeq);
-      try {
-        var streamRoute = routeUrl("activityStream", { id: activityId });
-        armSilence(ctrl);
-        var res = await fetch(streamRoute.path, { method: "GET", headers: hdrs, signal: ctrl.signal });
-        if (myGen !== streamGeneration) { return; }
-        if (!res.ok) {
-          clearSilence();
-          if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410 || res.status === 400) {
-            failStream("Activity unavailable (" + res.status + "). Use an authorized refresh where supported.", res.status === 404 || res.status === 410);
-            return;
-          }
-          scheduleReconnect();
-          return;
-        }
-        if (!res.body || typeof res.body.getReader !== "function") {
-          failStream("Browser streaming unsupported.", true);
-          return;
-        }
-        var reader = res.body.getReader();
-        var decoder = new TextDecoder("utf-8");
-        var buffer = "";
-        var curId = null;
-        var curData = [];
-
-        function flushBlock() {
-          if (!curData.length) { curId = null; return "ok"; }
-          var rawText = curData.join("\n");
-          var frameId = curId;
-          curId = null;
-          curData = [];
-          var obj = null;
-          try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
-          var valid = validateEventPayload(obj, activityId);
-          if (!valid || String(valid.sequence) !== frameId) return "malformed";
-          var status = appendActivityEvent(activityId, valid);
-          if (status === "gap") return "gap";
-          if (status === "ok") {
-            if (handlers && handlers.onEvent) handlers.onEvent(valid);
-            renderAll();
-          }
-          return "ok";
-        }
-
-        for (;;) {
-          var next = await reader.read();
-          if (myGen !== streamGeneration) { try { await reader.cancel(); } catch (_) {} return; }
-          if (next.done) {
-            buffer += decoder.decode();
-            break;
-          }
-          armSilence(ctrl);
-          buffer += decoder.decode(next.value, { stream: true });
-          var lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() || "";
-          for (var i = 0; i < lines.length; i++) {
-            var line = lines[i];
-            if (line === "") {
-              var outcome = flushBlock();
-              if (outcome === "malformed") {
-                try { await reader.cancel(); } catch (_) {}
-                failStream("Malformed activity event received; pending actions disabled.", false);
-                return;
-              }
-              if (state.activities[activityId].terminal) {
-                clearSilence();
-                void reader.cancel().catch(function(){});
-                if (handlers && handlers.onTerminal) handlers.onTerminal(state.activities[activityId]);
-                renderAll();
-                return;
-              }
-              if (outcome === "gap") {
-                try { await reader.cancel(); } catch (_) {}
-                scheduleReconnect();
-                return;
-              }
-            } else if (line.charAt(0) === ":") {
-              // Comment heartbeat refreshes silence timer only.
-            } else if (line.indexOf("id:") === 0) {
-              curId = line.slice(3).trim();
-            } else if (line.indexOf("data:") === 0) {
-              curData.push(line.slice(5).trimStart());
-            } else if (line.indexOf("event:") !== 0 && line.indexOf("retry:") !== 0) {
-              try { await reader.cancel(); } catch (_) {}
-              failStream("Malformed SSE frame line; pending actions disabled.", false);
-              return;
-            }
-          }
-        }
-        clearSilence();
-        if (buffer.trim() !== "") {
-          failStream("Truncated SSE frame received; pending actions disabled.", false);
-          return;
-        }
-        // EOF without terminal frame is an interruption, never inferred success.
-        scheduleReconnect();
-      } catch (err) {
-        if (myGen !== streamGeneration) return;
-        clearSilence();
-        scheduleReconnect();
-      }
-    }
-
-    void runAttempt();
-  }
+${CONVERSATION_STREAM}
 
   function renderActivityDetails(container, activityId, openByDefault) {
     var rec = activityId ? state.activities[activityId] : null;
     if (!rec || !rec.events.length) return;
     var details = document.createElement("details");
     details.className = "conv-activity";
-    if (openByDefault || !rec.terminal) details.setAttribute("open", "");
+    details.setAttribute("data-activity", activityId);
+    if (rec.expanded ?? (openByDefault || !rec.terminal)) details.setAttribute("open", "");
+    details.addEventListener("toggle", function () {
+      if (details.isConnected) rec.expanded = details.open;
+    });
     var sum = h("summary", null, rec.terminal ? (rec.events.length + " steps · " + rec.events[rec.events.length - 1].kind) : "Working… (" + rec.events.length + " steps)");
     details.appendChild(sum);
     rec.events.forEach(function (ev) {
@@ -342,15 +145,21 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     container.appendChild(details);
   }
 
-  function switchWorkflow(wf) {
-    if (wf === state.workflow) return;
+${TASK_CONVERSATION_SCRIPT}
+  var taskForm = byId("task-form"), approvalForm = byId("approval-form");
+  var tasks = taskForm && bindTasks(taskForm);
+  function isTask(name) { return name === "review" || name === "recovery"; }
+
+  function switchWorkflow(wf, inspectOnly) {
+    if (wf === state.workflow && !state.repair.inspectOnly) return;
     detachStream();
+    if (tasks && isTask(state.workflow)) tasks.reset();
     var prev = state[state.workflow], next = state[wf] || {};
     var prompt = byId("conv-prompt-input");
     if(state.workflow==="triage"){
       clearEl(byId("conv-slice-fields"));
       byId("conv-submit-btn").textContent="Send";
-    }else{
+    }else if(state.workflow==="questions"||state.workflow==="repair"){
       prev.draft = prompt && prompt.value;
       prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
       ++prev.generation;
@@ -364,24 +173,25 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     prev.error = state.error;
     prev.statusLabel = state.statusLabel;
     state.workflow = wf;
-    setStatus(next.statusLabel || "Ready");
+    state.repair.inspectOnly = Boolean(inspectOnly);
+    setStatus(inspectOnly ? "Inspecting approval" : next.statusLabel || "Ready");
     state.repair.approval = null;
     state.questions.pendingActivityId = null;
-    state.repair.decisionSubmitting = false;
-    state.repair.answerSubmitting = false;
-    state.error = next.error || null;
+    state.error = inspectOnly ? null : next.error || null;
     state.streamBroken = Boolean(next.blocked);
     state.pendingSubmit = Boolean(next.admitting);
+    if (tasks && isTask(wf)) tasks.select(wf);
     if (next.attach) next.attach();
     renderAll();
   }
 
   function renderNav() {
+    var selected = state.repair.inspectOnly ? "approval" : state.workflow;
     var navBtns = document.querySelectorAll("[data-conv-wf]");
     for (var i = 0; i < navBtns.length; i++) {
       var target = navBtns[i].getAttribute("data-conv-wf");
-      navBtns[i].classList.toggle("chosen", target === state.workflow);
-      navBtns[i].setAttribute("aria-pressed", target === state.workflow ? "true" : "false");
+      navBtns[i].classList.toggle("chosen", target === selected);
+      navBtns[i].setAttribute("aria-pressed", target === selected ? "true" : "false");
     }
   }
 
@@ -389,7 +199,16 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     renderNav();
     var thread = byId("conv-thread");
     if (!thread) return;
-    clearEl(thread);
+    if (tasks) {
+      taskForm.classList.toggle("hidden", !isTask(state.workflow));
+      approvalForm.classList.toggle("hidden", state.workflow !== "approval");
+      byId("conv-composer-form").classList.toggle("hidden", isTask(state.workflow) || state.workflow === "approval" || Boolean(state.repair.inspectOnly));
+    }
+    var focused = document.activeElement;
+    var disclosure = focused && focused.closest?.("details.conv-activity");
+    var focusId = disclosure && disclosure.getAttribute("data-activity");
+    if (focusId && state.activities[focusId]) state.activities[focusId].expanded = disclosure.open;
+    if (!isTask(state.workflow)) clearEl(thread);
     if (state.error) {
       var errCard = h("div", "conv-card error");
       errCard.setAttribute("role", "alert");
@@ -400,11 +219,16 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     var handler = sliceHandlers[state.workflow];
     if (handler && handler.render) {
       handler.render(thread, ctx);
-    } else {
+    } else if (state.workflow === "approval") {
       var infoCard = h("div", "conv-card");
-      infoCard.appendChild(h("strong", null, "Workflow not yet released in this slice"));
-      infoCard.appendChild(h("p", "muted", "Choose Ask codebase or Fix bug & Approval in the sidebar."));
+      infoCard.appendChild(h("strong", null, "Inspect a pending approval"));
+      infoCard.appendChild(h("p", "muted", "Enter an experiment ID to read its current state. Only a separate decision can approve or reject it."));
       thread.appendChild(infoCard);
+    }
+    if (focusId) {
+      for (var item of thread.querySelectorAll("details.conv-activity")) {
+        if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});
+      }
     }
     var inspectorSummary = byId("conv-inspector-body");
     if (inspectorSummary) {
@@ -419,6 +243,9 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
   async function confirmPresentation(ctx, id, displayed) {
     var snapshot = await ctx.apiCall("repairStateRefresh", {id:id});
     var exp = snapshot.experiment || snapshot;
+    if (ctx.state.workflow !== "repair" || ctx.state.repair.approval !== displayed) {
+      throw new Error("Approval changed. Reload and inspect the current action.");
+    }
     var current = await ctx.apiCall("repairApprovalRead", {id:id});
     if (ctx.state.workflow !== "repair" || ctx.state.repair.experimentId !== id ||
         ctx.state.repair.approval !== displayed || ctx.state.streamBroken ||
@@ -459,12 +286,43 @@ ${CONVERSATION_REPAIR_SCRIPT}
         });
       })(navBtns[i]);
     }
+    if (approvalForm) approvalForm.onsubmit = function(event) {
+      event.preventDefault();
+      if (state.workflow !== "approval") return;
+      var id = byId("experiment").value.trim(), r = state.repair;
+      if (!memToken || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
+        setStatus("Apply a token and enter a valid experiment ID.");
+        return;
+      }
+      if (r.busy || r.admitting || (r.experimentId && r.experimentId !== id)) {
+        setStatus("A repair is open. Inspect another experiment in a separate tab.");
+        return;
+      }
+      switchWorkflow("repair", true);
+      sliceHandlers.repair.inspect(ctx, id);
+    };
     var tokenBtn = byId("conv-btn-token");
     var tokenInput = byId("conv-token-input");
     if (tokenBtn && tokenInput) {
       tokenBtn.addEventListener("click", function () {
-        memToken = (tokenInput.value || "").trim();
+        var token = (tokenInput.value || "").trim();
         tokenInput.value = "";
+        if (token === memToken) return;
+        if (memToken) {
+          detachStream();
+          var workflow = state.repair.inspectOnly ? "approval" : state.workflow;
+          // Retired callbacks retain their own inactive context, including pending admissions.
+          state.workflow = null;
+          state = initialState(workflow);
+          ctx = makeContext();
+          clearEl(byId("conv-slice-fields"));
+          ["conv-prompt-input", "experiment", "task", "version"].forEach(function(id) {
+            var field = byId(id);
+            if (field) field.value = "";
+          });
+          if (tasks && isTask(workflow)) tasks.select(workflow);
+        }
+        memToken = token;
         state.error = null;
         state.repair.catalogLoaded = false;
         if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
@@ -476,6 +334,12 @@ ${CONVERSATION_REPAIR_SCRIPT}
     if (form) {
       form.addEventListener("submit", function (ev) {
         if (ev && ev.preventDefault) ev.preventDefault();
+        if (state.repair.inspectOnly) return;
+        if (!memToken) {
+          state.error = "Apply an operator token before submitting.";
+          renderAll();
+          return;
+        }
         var handler = sliceHandlers[state.workflow];
         if (handler && handler.submit) void handler.submit(ctx);
       });
@@ -486,6 +350,9 @@ ${CONVERSATION_REPAIR_SCRIPT}
     renderAll();
   }
 
-  var ctx = { state, h, clearEl, apiCall, connectActivityStream, renderActivityDetails, renderAll, setStatus, byId };
+  function makeContext() {
+    return { state, h, clearEl, apiCall, connectActivityStream, renderActivityDetails, renderAll, setStatus, byId };
+  }
+  var ctx = makeContext();
   bindUi();
 })();`;

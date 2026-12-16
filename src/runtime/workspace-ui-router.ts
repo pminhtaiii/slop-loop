@@ -9,8 +9,8 @@ type WorkspaceDestination =
 
 export function selectWorkspaceDestination(method: string, path: string, hasTarget: boolean): WorkspaceDestination {
   if ((method === 'GET' || method === 'HEAD') && path === '/conversation/triage') return { kind: 'conversation', workflow: 'triage' };
-  if ((method === 'GET' || method === 'HEAD') && (path === '/' || path === '/index.html')) return { kind: 'page' };
-  if ((method === 'GET' || method === 'HEAD') && (path === '/conversation' || path === '/conversation/questions' || path === '/conversation/repair')) {
+  if ((method === 'GET' || method === 'HEAD') && (path === '/workspace' || path === '/index.html')) return { kind: 'page' };
+  if ((method === 'GET' || method === 'HEAD') && (path === '/' || path === '/conversation' || path === '/conversation/questions' || path === '/conversation/repair')) {
     return { kind: 'conversation', workflow: path === '/conversation/repair' ? 'repair' : 'questions' };
   }
   const route = matchWorkspaceRoute(method, path);

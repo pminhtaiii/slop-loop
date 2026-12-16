@@ -20,9 +20,9 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
       var mode = t.current && t.current.status === 'needs-info' ? 'answer' : 'start';
       var assessmentKey = mode === 'answer' ? JSON.stringify([t.current.triageId,t.current.version,t.current.questions]) : '';
       var focusedId = document.activeElement && document.activeElement.id;
-      var rebuild = host.getAttribute('data-triage-assessment') !== assessmentKey || host.getAttribute('data-triage-mode') !== mode || !ctx.byId(mode === 'start' ? 'triage-title' : 'triage-question');
+      var rebuild = t.assessmentKey !== assessmentKey || host.getAttribute('data-triage-mode') !== mode || !ctx.byId(mode === 'start' ? 'triage-title' : 'triage-question');
       if (rebuild) {
-        ctx.clearEl(host); host.setAttribute('data-triage-mode',mode);host.setAttribute('data-triage-assessment',assessmentKey);
+        ctx.clearEl(host); host.setAttribute('data-triage-mode',mode);t.assessmentKey=assessmentKey;
         if (mode === 'start') {
           [['triage-repository','Admitted repository ID','repositoryId'],['triage-title','Issue title','title']].forEach(function(spec) {
             var label=ctx.h('label', 'muted', spec[1]); var input=ctx.h('input','conv-input'); input.id=spec[0];input.value=t[spec[2]];input.required=true;

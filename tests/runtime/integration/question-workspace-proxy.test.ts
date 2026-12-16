@@ -67,7 +67,7 @@ test('workspace UC02 proxy refuses untrusted POST before rewriting Origin or inj
     assert.deepEqual(await allowed.json(), { origin: target });
     assert.equal(effects, 1);
 
-    const htmlResponse = await fetch(proxy.url + '/');
+    const htmlResponse = await fetch(proxy.url + '/workspace');
     assert.equal(htmlResponse.status, 200);
     const html = await htmlResponse.text();
     assert.match(html, /askCodebase/u);

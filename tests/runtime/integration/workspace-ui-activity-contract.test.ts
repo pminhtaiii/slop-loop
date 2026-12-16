@@ -273,7 +273,7 @@ test('live HTTP SSE flushes started/progress before completion, emits heartbeats
   }
 });
 
-test('workspace UI mounts /conversation without changing default /, enforces auth/origin on /api/activity/:id, and parses client script cleanly', async () => {
+test('workspace UI defaults to conversation, retains the previous workspace and enforces activity admission', async () => {
   const html = renderConversationUiHtml('questions');
   const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1];
   assert.ok(script);
@@ -285,15 +285,26 @@ test('workspace UI mounts /conversation without changing default /, enforces aut
     const defaultRes = await fetch(ui.url + '/');
     assert.equal(defaultRes.status, 200);
     const defaultText = await defaultRes.text();
-    assert.match(defaultText, /slop-loop — Coding Agent Studio/u);
+    assert.match(defaultText, /data-initial-wf="questions"/u);
+    assert.match(defaultText, /href="\/workspace"/u);
+    for (const workflow of ['questions', 'repair', 'approval', 'triage', 'review', 'recovery']) {
+      assert.ok(defaultText.includes('data-conv-wf="' + workflow + '"'));
+    }
+    for (const path of ['/workspace', '/index.html']) {
+      const previous = await fetch(ui.url + path);
+      assert.equal(previous.status, 200);
+      const page = await previous.text();
+      assert.match(page, /slop-loop — Coding Agent Studio/u);
+      assert.ok(!page.includes(token));
+    }
 
     const convRes = await fetch(ui.url + '/conversation');
     assert.equal(convRes.status, 200);
     const convText = await convRes.text();
     assert.match(convText, /Verified review/u);
-    for (const workflow of ['questions', 'repair']) {
+    assert.equal(convText, defaultText);
+    for (const workflow of ['questions', 'repair', 'triage']) {
       const path = '/conversation/' + workflow;
-      assert.ok(convText.includes(path));
       const page = await fetch(ui.url + path);
       assert.equal(page.status, 200);
       const text = await page.text();
