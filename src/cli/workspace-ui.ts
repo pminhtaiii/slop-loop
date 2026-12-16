@@ -299,7 +299,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             activityRegistry,
             triageRoute,
             getUc02TargetUrl: () => uc02TargetUrl ?? targetUrl,
-            repairTimeoutMs: options.proxyTimeoutMs ?? 30 * 60_000,
+            repairTimeoutMs: options.proxyTimeoutMs ?? 90 * 60_000,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
             isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),
             fetch: options.fetch,

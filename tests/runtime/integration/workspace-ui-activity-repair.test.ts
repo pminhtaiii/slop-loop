@@ -163,6 +163,9 @@ test('configured repair deadline retains the admitted ID for a read-only reload 
   const events = await readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
   assert.ok(events.some(e => (e['details'] as { experimentId?: string } | undefined)?.experimentId === 'exp-slow'));
   assert.equal(events.at(-1)?.['outcomeCode'], 'UPSTREAM_TIMEOUT');
+  assert.equal(events.at(-1)?.['kind'], 'waiting');
+  assert.equal(events.at(-1)?.['stage'], 'status_unknown');
+  assert.deepEqual(events.at(-1)?.['details'], { experimentId: 'exp-slow' });
   const reload = await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers });
   assert.equal(reload.status, 200);
   assert.equal(starts, 1);

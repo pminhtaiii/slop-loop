@@ -160,6 +160,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
+  let executionId: string | undefined;
   async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string) {
     let status = 502;
     try {
@@ -171,7 +172,10 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
         execution && !ctx.fetch
           ? await executeRepair(new URL(o + p), headers, body, signal, hint => {
               const id = idOf(hint);
-              if (id && aid && p === '/api/experiments') emit(aid, 'progress', 'investigating', 'Experiment started.', id);
+              if (id && aid && p === '/api/experiments' && !executionId) {
+                executionId = id;
+                emit(aid, 'progress', 'investigating', 'Experiment started.', id);
+              }
             })
           : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
       status = r.status;
@@ -188,6 +192,10 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const up = await callUp(m, p, b, aid);
     if (up.ok && up.status >= 200 && up.status < 300) return up.body;
     const e = upErr(up);
+    if (executionId && !up.ok && up.c === 'UPSTREAM_TIMEOUT') {
+      emit(aid, 'waiting', 'status_unknown', 'Wait expired. Reload owner state before taking action.', executionId, up.c);
+      return undefined;
+    }
     fail(aid, e.c, e.m);
     if (res) sendErr(res, up.status, e.c, e.m, aid);
     return undefined;
@@ -249,6 +257,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       ref = rcpt ? idOf(rcpt['receiptRef']) : undefined,
       ver = de ? intOf(de['version'], 1) : undefined;
     if (!ref || ver === undefined) return void fail(aid, 'CONTINUATION_UNAVAILABLE', 'Missing receipt.', eid);
+    executionId = eid;
     const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
     const exp = b === undefined ? undefined : expOf(b);
     if (b !== undefined && !exp) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);

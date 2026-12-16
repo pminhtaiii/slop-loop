@@ -399,7 +399,8 @@ test('direct UC-05 entry renders all 5 summary elements, every exact page, disab
 
   // Reject records rejection, never resumes, shows Resume/Revise task, and owner refusal keeps task stopped.
   direct.button('Reject').click();
-  await settle(20);
+  // The decision event can arrive before the owner reload renders the direction controls.
+  for (let i = 0; i < 250 && !direct.thread.textContent.includes('Revise task'); i++) await settle(1);
   assert.match(direct.thread.textContent, /Rejected/u);
   assert.equal(direct.button('Revise task').disabled, false);
   direct.button('Revise task').click();
