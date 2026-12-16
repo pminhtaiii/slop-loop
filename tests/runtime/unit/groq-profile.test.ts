@@ -4,10 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
-import { scanDirectory } from '../../../src/runtime/real-tier-endpoint-scan.ts';
+import { scanDirectory, scanStaged } from '../../../src/runtime/real-tier-endpoint-scan.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 
-test('Groq uses only its own key and model while scans cover both providers', t => {
+test('Groq uses only its own key and model while scans cover both providers', async t => {
   const outsideRoot = mkdtempSync(join(tmpdir(), 'groq-'));
   t.after(() => rmSync(outsideRoot, { recursive: true, force: true }));
   const repoRoot = process.cwd();
@@ -68,6 +68,21 @@ test('Groq uses only its own key and model while scans cover both providers', t 
   assert.ok(!JSON.stringify(loaded.value).includes(env.GROQ_API_KEY));
   const dir = join(outsideRoot, 'evidence');
   mkdirSync(dir);
+  const staged = (path: string, content: string) =>
+    scanStaged({
+      env,
+      repositoryRoot: repoRoot,
+      git: async args => ({ ok: true, stdout: args[0] === 'diff' ? path : content }),
+    });
+  const pin = "export const endpoint = '" + PROVIDER.endpoint + "';";
+  assert.equal((await staged('src/provider.ts', pin)).exitCode, 0);
+  assert.match((await staged('evidence.txt', pin)).output, /ENDPOINT_LEAK/u);
+  assert.match((await staged('src/provider.ts', pin + env.GROQ_API_KEY)).output, /CREDENTIAL_LEAK/u);
+  assert.match((await staged('src/provider.ts', PROVIDER.endpoint)).output, /ENDPOINT_LEAK/u);
+  for (const endpoint of [PROVIDER.endpoint, encodeURIComponent(PROVIDER.endpoint), new URL(PROVIDER.endpoint).hostname]) {
+    writeFileSync(join(dir, 'result'), endpoint);
+    assert.match(scanDirectory(dir, { env, repositoryRoot: repoRoot }).output, /ENDPOINT_LEAK/u);
+  }
   writeFileSync(join(dir, 'result'), env.GROQ_API_KEY);
   assert.match(scanDirectory(dir, { env, repositoryRoot: repoRoot }).output, /CREDENTIAL_LEAK/u);
   writeFileSync(join(dir, 'result'), env.ANTHROPIC_API_KEY);

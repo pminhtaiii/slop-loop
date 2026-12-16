@@ -101,7 +101,7 @@ export function assertNoSecret(value: unknown, path: string): void {
 }
 
 /**
- * The shared operator-endpoint rule (T049): an absolute http(s) URL with no credentials, query or
+ * The shared operator-endpoint rule (T049): the exact pinned Groq chat URL or an absolute http(s) URL with no credentials, query or
  * fragment whose path ends in `/messages`; `http:` only with an explicit acknowledgement.
  */
 export function endpointOf(value: unknown, path: string, allowInsecureHttp = false): Readonly<{ origin: string; path: string }> {

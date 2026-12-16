@@ -28,7 +28,7 @@ export type ScanOptions = Readonly<{ env: RealTierEnvironment; repositoryRoot: s
 type LeakKind = 'ENDPOINT_LEAK' | 'CREDENTIAL_LEAK' | 'DIGEST_KEY_LEAK';
 
 /** `key` is the HMAC key for the hashed location; empty when the public default endpoint needs none. */
-type Needles = Readonly<{ endpoint: readonly RegExp[]; credentials: readonly string[]; activeChecked: boolean; digestKey: RegExp | undefined; key: string }>;
+type Needles = Readonly<{ groq: boolean; endpoint: readonly RegExp[]; credentials: readonly string[]; activeChecked: boolean; digestKey: RegExp | undefined; key: string }>;
 
 type ProfileLoad = Readonly<{ ok: true; profile: RealTierProfile }> | Readonly<{ ok: false; result: ScanResult }>;
 
@@ -64,7 +64,7 @@ export function scanError(code: string): ScanResult {
 /** Needles for one endpoint: the URL forms, their once-encoded forms, the host and the port rule. */
 function endpointNeedles(href: string): readonly RegExp[] {
   // The pinned default is a public host, so it carries no needle and never blocks a publication.
-  if (href === GROQ_ENDPOINT || href === DEFAULT_REAL_TIER_ENDPOINT || href === new URL(DEFAULT_REAL_TIER_ENDPOINT).href) return [];
+  if (href === DEFAULT_REAL_TIER_ENDPOINT || href === new URL(DEFAULT_REAL_TIER_ENDPOINT).href) return [];
   const url = new URL(href);
   const host = url.hostname;
   const port = url.port;
@@ -107,6 +107,7 @@ function needlesFor(profile: RealTierProfile, env: RealTierEnvironment): Readonl
   return {
     ok: true,
     needles: {
+      groq: profile.endpoint.href === GROQ_ENDPOINT,
       endpoint: [profile.endpoint.href, ...privateEndpoints].flatMap(endpointNeedles),
       credentials,
       activeChecked: Boolean(key?.trim()),
@@ -121,8 +122,10 @@ function needlesOf(env: RealTierEnvironment, repositoryRoot: string): Readonly<{
   return resolved.ok ? needlesFor(resolved.profile, env) : resolved;
 }
 
-function leakAt(line: string, needles: Needles): LeakKind | undefined {
-  if (needles.endpoint.some(needle => needle.test(line))) return 'ENDPOINT_LEAK';
+function leakAt(line: string, needles: Needles, sourceLiteral = false): LeakKind | undefined {
+  // Git source contains the public provider pins. Always check the original bytes for credentials.
+  const endpointText = sourceLiteral && needles.groq ? line.replace(/'api\.groq\.com'|'https:\/\/api\.groq\.com\/openai\/v1\/(?:messages|chat(?:\/completions)?)'/gu, "''") : line;
+  if (needles.endpoint.some(needle => needle.test(endpointText))) return 'ENDPOINT_LEAK';
   if (needles.credentials.some(value => line.includes(value))) return 'CREDENTIAL_LEAK';
   return needles.digestKey?.test(line) === true ? 'DIGEST_KEY_LEAK' : undefined;
 }
@@ -180,12 +183,12 @@ function scanPath(path: string, needles: Needles, lines: string[]): void {
   if (kind !== undefined) lines.push(`${locationOf(path, needles)}:0 ${kind}`);
 }
 
-function scanEntry(path: string, content: string, needles: Needles, lines: string[]): void {
+function scanEntry(path: string, content: string, needles: Needles, lines: string[], sourceLiteral = false): void {
   const pathKind = pathLeak(path, needles);
   const location = locationOf(path, needles);
   if (pathKind !== undefined) lines.push(`${location}:0 ${pathKind}`);
   content.split(/\r?\n/u).forEach((line, index) => {
-    const kind = leakAt(line, needles);
+    const kind = leakAt(line, needles, sourceLiteral);
     if (kind !== undefined) lines.push(`${location}:${index + 1} ${kind}`);
   });
 }
@@ -277,7 +280,7 @@ async function scanBlobs(git: ScanGit, paths: readonly string[], revision: strin
   for (const path of paths) {
     const blob = await git(['show', `${revision}${path}`]);
     if (!blob.ok) return scanError('blob-unreadable');
-    scanEntry(path, textOf(blob.stdout), needles, lines);
+    scanEntry(path, textOf(blob.stdout), needles, lines, /^(?:src|tests)\/.*\.ts$/u.test(path));
   }
   return undefined;
 }

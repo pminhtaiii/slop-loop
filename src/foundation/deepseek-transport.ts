@@ -80,8 +80,8 @@ function pinEndpoint(endpoint: string | undefined, allowInsecureHttp: boolean): 
   if (url === undefined) {
     throw new Error(
       allowInsecureHttp
-        ? 'INVALID_ENDPOINT: endpoint must be an absolute http(s) URL with no credentials, query or fragment and a path ending in /messages'
-        : 'INVALID_ENDPOINT: endpoint must be an absolute https URL with no credentials, query or fragment and a path ending in /messages, or http with allowInsecureHttp',
+        ? 'INVALID_ENDPOINT: use the exact pinned Groq chat URL or an absolute http(s) URL with no credentials, query or fragment and a path ending in /messages'
+        : 'INVALID_ENDPOINT: use the exact pinned Groq chat URL or an absolute https URL with no credentials, query or fragment and a path ending in /messages, or http with allowInsecureHttp',
     );
   }
   return url.href;
