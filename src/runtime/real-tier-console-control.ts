@@ -87,7 +87,7 @@ export function createRealConsoleApproval(sessions: ReadonlyMap<string, RealCons
       const session = sessions.get(experimentId);
       if (!session || session.terminal) return undefined;
       const { control } = await session.approvalService.list(session.task.taskId);
-      return control.mode === 'waiting' ? control.version : undefined;
+      return !session.terminal && sessions.get(experimentId) === session && control.mode === 'waiting' ? control.version : undefined;
     },
     presentation(experimentId) {
       const session = sessions.get(experimentId);
