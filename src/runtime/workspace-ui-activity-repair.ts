@@ -98,7 +98,9 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
           : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
       status = r.status;
       const t = await r.text();
-      return { ok: true as const, status, body: t ? (JSON.parse(t) as unknown) : null };
+      const result: unknown = t ? JSON.parse(t) : null;
+      if (executionId && status < 300 && expOf(result)?.['id'] !== executionId) return { ok: false as const, status: 502, c: 'INVALID_EXPERIMENT_RESPONSE', m: 'Wrong experiment.' };
+      return { ok: true as const, status, body: result };
     } catch (err) {
       if (err instanceof SyntaxError) return { ok: false as const, status: status >= 400 ? status : 502, c: 'UPSTREAM_INVALID_JSON', m: 'Non-JSON.' };
       const to = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
@@ -155,7 +157,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
       if (b === undefined) return;
       const next = expOf(b);
-      if (!next) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
+      if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
       cur = next;
       project(aid, cur, tr);
     }
@@ -183,7 +185,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     executionId = eid;
     const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
     const exp = b === undefined ? undefined : expOf(b);
-    if (b !== undefined && !exp) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
+    if (b !== undefined && exp?.['id'] !== eid) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
     if (exp) await projectResult(aid, exp, true);
   }
 
@@ -192,10 +194,14 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     if (Array.isArray(body)) return void sendErr(res, ...body);
     const v = await parse(body);
     if (!v) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
-    const slot = ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey: bind(v) });
-    if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Capacity exhausted.');
+    const bindingKey = bind(v);
+    const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
+    const targets = !eid && 'selection' in body ? requestTargets(req) : undefined;
+    const slot = targets ? targets.structuredStart(scope, bindingKey, [body['selection'], v], allocate) : allocate();
+    if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
+    if ('replay' in slot) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
-    return { v, id: slot.activityId };
+    return { v, id: slot.activityId, release: 'release' in slot ? slot.release : undefined };
   }
 
   return { emit, fail, callUp, callOk, projectResult, contDir, admit };
@@ -253,6 +259,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     if (!a) return true;
     const selectedOwner = await selected?.prepareRepair().catch(() => undefined);
     if ((selected && !selectedOwner) || targets?.pendingRepairs.has(callerScope)) {
+      a.release?.();
       await selected?.discard();
       const code = selected && !selectedOwner ? 'TARGET_UNAVAILABLE' : 'ADMISSION_UNKNOWN';
       ops.fail(a.id, code, 'Repair was not dispatched.');
@@ -266,6 +273,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       ops.emit(a.id, 'progress', 'investigating', 'Starting investigation.');
       const b = await ops.callOk(a.id, 'POST', '/api/experiments', a.v, undefined, async () => {
         targets?.pendingRepairs.delete(callerScope);
+        a.release?.();
         await selected?.discard();
       });
       const exp = b === undefined ? undefined : expOf(b);
@@ -284,6 +292,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
 
   if (route.name === 'repairStateRefresh' || route.name === 'repairApprovalRead') {
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
+    if (up.ok && up.status < 400 && route.name === 'repairStateRefresh' && expOf(up.body)?.['id'] !== rawId) return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Wrong experiment.'), true);
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {
       const e = upErr(up);
@@ -322,7 +331,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-c', 'directions', parseContinue);
     if (!op) return true;
     const dr = unwrap(op.up);
-    if (!dr) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    if (!dr || expOf(dr)?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
     okRes(res, { activityId: op.id, direction: dr });
     if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
     else {
@@ -336,7 +345,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-a', 'answers', parseAnswer);
     if (!op) return true;
     const exp = expOf(op.up);
-    if (!exp) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
+    if (exp?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
     okRes(res, { activityId: op.id, experiment: exp });
     ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
     await ops.projectResult(op.id, exp);

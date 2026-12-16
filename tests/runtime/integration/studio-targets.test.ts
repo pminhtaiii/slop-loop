@@ -8,7 +8,7 @@ import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 const token = 'controlled-operator';
 const buggy = 'def subtract(a,b): return a+b';
 const bugInput = { goal: 'Fix subtraction', observedBehavior: 'eight', expectedBehavior: 'two' };
-async function setup(t: TestContext) {
+async function setup(t: TestContext, mode = '') {
   const root = mkdtempSync(join(tmpdir(), 'studio-seed-'));
   writeFileSync(join(root, 'calculator.py'), buggy);
   const repair = { profileId: 'python', repositoryId: 'calc', checkSetId: 'unit' };
@@ -27,6 +27,11 @@ async function setup(t: TestContext) {
       if (path === '/api/catalog') return send(catalog);
       if (path === '/api/uc02/capabilities') return send(caps);
       if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
+      if (mode === 'lost' && path === '/api/uc02/sessions') throw new Error('lost');
+      if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
+      if (mode === 'revoked' && path === '/api/uc02/sessions' && starts.length === 1) caps.repositoryIds.length = 0;
+      if (mode === 'foreign' && path.endsWith('/directions')) return send({ experiment: { id: 'other', version: 2 }, receipt: { receiptRef: 'r1' } });
+      if (mode === 'foreign') return send(init?.method === 'GET' ? { id: 'other', status: 'completed' } : { id: 'exp1', status: 'running' });
       if (path === '/api/uc02/sessions') return send({ sessionId: 's', sessionVersion: 1 });
       if (path.startsWith('/api/uc02/')) return send({ sessionId: 's', taskId: 't', operationId: 'op', status: 'completed', result: null });
       if (init?.method === 'GET') reads.push(dir);
@@ -180,4 +185,50 @@ test('prepared reproduction comes only from the host and missing owners never fa
   assert.equal((await request('conversations/repairs/exp1', undefined, 'foreign')).status, 409);
   assert.equal((await request('conversations/repairs/missing')).status, 409);
   assert.deepEqual(reads, []);
+});
+
+test('settled structured retries reuse one calculator activity and reject key conflicts', async t => {
+  const { list, request, events, starts } = await setup(t);
+  const [local, demo] = await list();
+  const body = { selection: demo?.selection, bugInput, idempotencyKey: 'same' };
+  const post = (input = body) => request('conversations/repairs', input);
+  const [first, concurrent] = await Promise.all([post().then(events), post().then(events)]);
+  assert.equal(concurrent, first);
+  assert.equal(await events(await post()), first);
+  assert.equal((await post({ ...body, selection: local?.selection })).status, 409);
+  assert.equal((await post({ ...body, bugInput: { ...bugInput, goal: 'Different' } })).status, 409);
+  assert.equal(starts.length, 1);
+});
+
+for (const mode of ['lost', 'revoked']) {
+  test('question session admission with ' + mode + ' owner', async t => {
+    const { list, request, starts, caps } = await setup(t, mode);
+    const selection = (await list())[0]?.selection;
+    const ask = () => request('conversations/questions', { selection, question: 'Why?' });
+    const { result } = (await (await ask()).json()) as { result: { activityId: string; sessionId: string } };
+    assert.match(await (await request('activity/' + result.activityId)).text(), /failed/u);
+    assert.equal(starts.length, 1);
+    if (mode === 'lost') {
+      assert.equal((await request('conversations/questions/' + result.sessionId)).status, 409);
+      assert.equal((await ask()).status, 409);
+      assert.equal(starts.length, 1);
+    } else {
+      caps.repositoryIds.push('other', 'billing');
+      assert.equal((await ask()).status, 202);
+    }
+  });
+}
+
+test('foreign owner state cannot complete an activity or authorize continuation', async t => {
+  const { list, request, starts } = await setup(t, 'foreign');
+  const selection = (await list())[0]?.selection;
+  const response = await request('conversations/repairs', { selection, bugInput, idempotencyKey: 'one' });
+  const { result } = (await response.json()) as { result: { activityId: string } };
+  const stream = await (await request('activity/' + result.activityId)).text();
+  assert.doesNotMatch(stream, /other|completed/u);
+  assert.match(stream, /INVALID_EXPERIMENT_RESPONSE/u);
+  assert.equal((await request('conversations/repairs/exp1')).status, 502);
+  const resume = await request('conversations/repairs/exp1/continue', { kind: 'resume', expectedTaskVersion: 1, expectedControlVersion: 0, idempotencyKey: 'k2' });
+  assert.equal(resume.status, 502);
+  assert.equal(starts.length, 2);
 });

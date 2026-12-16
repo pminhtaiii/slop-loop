@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath, stat } from 'node:fs/promises';
+import type { ActivityAllocationResult } from './workspace-ui-activity.ts';
 import type { IncomingMessage } from 'node:http';
 
 interface Target {
@@ -23,9 +24,26 @@ export interface StudioTargets {
   readonly now?: () => number;
 }
 
+function structuredHistory() {
+  const starts = new Map<string, { fingerprint: string; activityId: string }>();
+  return (scope: string, binding: string, request: unknown, allocate: () => ActivityAllocationResult) => {
+    const key = JSON.stringify([scope, binding]);
+    const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+    const prior = starts.get(key);
+    if (prior) return prior.fingerprint === fingerprint ? ({ ok: true, activityId: prior.activityId, replay: true } as const) : ({ ok: false, status: 409, code: 'IDEMPOTENCY_CONFLICT' } as const);
+    // Never evict a key and silently turn its retry into a new experiment.
+    if (starts.size >= 1024) return { ok: false, status: 503, code: 'CAPACITY_EXHAUSTED' } as const;
+    const slot = allocate();
+    if (!slot.ok) return slot;
+    starts.set(key, { fingerprint, activityId: slot.activityId });
+    return { ...slot, release: () => starts.delete(key) };
+  };
+}
+
 interface TargetRegistry {
   findExperiment: StudioTargets['findExperiment'];
   pendingRepairs: Set<string>;
+  structuredStart: ReturnType<typeof structuredHistory>;
   attach(req: IncomingMessage): void;
   list(req: IncomingMessage): Promise<readonly { name: string; group: string; questions: boolean; repair: boolean; selection: string }[]>;
   resolve(req: IncomingMessage, selection: unknown): Promise<{ target: Target; fetch: typeof fetch; discard: () => Promise<void>; prepareRepair: () => Promise<typeof fetch> } | undefined>;
@@ -114,6 +132,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
   const registry = {
     findExperiment: config.findExperiment,
     pendingRepairs: new Set<string>(),
+    structuredStart: structuredHistory(),
     owner(scope: string, id: string) {
       return owners.get(scope + ':' + id);
     },
@@ -190,7 +209,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         const questionFetch: typeof fetch = async (url, init) => {
           if (init?.method === 'POST' && String(url).endsWith('/tasks')) {
             const caps = await capabilities(questions, '/api/uc02/capabilities', questionOwner);
-            if (!target.questionId || !includes(caps?.['repositoryIds'], target.questionId) || !current()) throw new Error('TARGET_UNAVAILABLE');
+            if (!target.questionId || !includes(caps?.['repositoryIds'], target.questionId) || !current()) return Response.json({ error: 'TARGET_UNAVAILABLE' }, { status: 409 });
           }
           return questionOwner(url, init);
         };
