@@ -35,19 +35,23 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   function isSup(r,ev,aid){if(!ev||ev.kind!=="waiting"||ev.stage!=="approval_pending")return false;if(r.resolvedIds[aid]||r.pendingActivityId!==aid)return true;return Boolean(ev.details&&typeof ev.details.version==="number"&&ev.details.version<r.maxExpVer);}
   function hooks(ctx,aid,bug){
     function current(){var r=ctx.state.repair;return ctx.state.workflow==="repair"&&!r.admitting&&r.pendingActivityId===aid&&!r.resolvedIds[aid];}
+    // The admission belongs to the new start. Only an explicit refusal can restore the previous experiment.
+    var previous;
+    if(bug){
+      var repair=ctx.state.repair;
+      previous={experimentId:repair.experimentId,experiment:repair.experiment,submittedBug:repair.submittedBug,decisionRef:repair.decisionRef,maxExpVer:repair.maxExpVer};
+      repair.submittedBug=bug;
+      repair.experimentId=null;repair.experiment=null;repair.approval=null;repair.decisionRef=null;repair.maxExpVer=0;
+    }
     function select(r,id){
-      if(!id||(!bug&&r.experimentId))return;
-      if(bug){
-        r.submittedBug=bug;
-        r.experiment=null;r.approval=null;r.decisionRef=null;r.maxExpVer=0;
-        bug=null;
-      }
-      r.experimentId=id;
+      if(id&&!r.experimentId)r.experimentId=id;
     }
     return{
       onEvent:function(ev){if(!current())return;var r=ctx.state.repair;if(ev.details)select(r,ev.details.experimentId);if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
-      onTerminal:function(rec){if(!current())return;var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;r.attach=null;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;select(r,last&&last.details&&last.details.experimentId);var id=r.experimentId;if(id)void reloadState(ctx,id);else{ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect owner state.";ctx.renderAll();}},
-      onFailure:function(){if(!current())return;ctx.state.repair.attach=null;ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
+      onTerminal:function(rec){if(!current())return;var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;r.attach=null;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;select(r,last&&last.details&&last.details.experimentId);
+        if(previous&&!r.experimentId&&last&&last.kind==="failed"&&last.outcomeCode==="EXPERIMENT_ACTIVE")Object.assign(r,previous);
+        var id=r.experimentId;if(id)void reloadState(ctx,id);else{ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect owner state.";ctx.renderAll();}},
+      onFailure:function(){if(!current())return;ctx.state.repair.attach=null;if(bug&&!ctx.state.repair.experimentId)ctx.state.error+=" Repair outcome unknown. Inspect the new experiment in a separate tab before continuing.";ctx.state.pendingSubmit=false;ctx.state.repair.decisionSubmitting=false;ctx.state.repair.answerSubmitting=false;}
     };
   }
   async function postAct(ctx,route,params,body,flag,relErr,bug){

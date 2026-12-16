@@ -191,7 +191,19 @@ try {
         .first()
         .waitFor();
       assert.equal(denied, 1);
-      assert.ok(await reload.isEnabled());
+      await page
+        .getByText(/Repair outcome unknown/)
+        .first()
+        .waitFor();
+      assert.equal(await reload.count(), 0);
+      assert.ok(await page.isDisabled('#conv-submit-btn'));
+      assert.equal(reads.filter(path => path.endsWith('/approval')).length, 7);
+      await page.route('**/api/conversations/repairs/booking', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }));
+      await page.goto(studio.url + '/conversation/repair?experimentId=booking');
+      await apply(token);
+      await page.getByRole('alert').waitFor();
+      await unavailable.waitFor();
+      assert.equal(await page.getByText(/No pending approval/).count(), 0);
       assert.deepEqual(errors, []);
       console.log('PASS', width);
     } finally {

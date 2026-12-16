@@ -29,7 +29,7 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
   }
 ${REPAIR_ACTIONS}
   function ensureFields(ctx){
-    var prompt=ctx.byId("conv-prompt-input");if(prompt)prompt.placeholder="Describe the bug to repair...";
+    var prompt=ctx.byId("conv-prompt-input");if(prompt){prompt.placeholder="Describe the bug to repair...";prompt.setAttribute("aria-label","Repair goal");}
     var box=ctx.byId("conv-slice-fields"),sb=ctx.byId("conv-submit-btn"),r=ctx.state.repair;if(sb)sb.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));if(!box)return;box.classList.remove("hidden");if(ctx.byId("conv-repair-repo"))return;ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
     [["repo","Admitted repository","targetRepo","Repository ID"],["checkset","Check set ID","checkSetId","Check set ID"],["observed","Observed behavior","observedText","Observed (required)"],["expected","Expected behavior","expectedText","Expected (required)"],["check","Failing check command","failingCheck","Check command"],["acceptance","Acceptance criteria","acceptanceText","Acceptance (optional)"],["ref","Reference context only","referenceText","Ref URL/path"]].forEach(function(d){var i=mk("input","conv-input");i.id="conv-repair-"+d[0];i.type="text";i.placeholder=d[3];i.setAttribute("aria-label",d[1]);i.value=r[d[2]]||"";i.addEventListener("input",function(){r[d[2]]=i.value;});box.appendChild(i);});
   }
@@ -46,7 +46,7 @@ ${REPAIR_ACTIONS}
       return void thread.appendChild(add(card,[ctrl.mode!=="rejected"?h("p","ok-text",(exp.status==="waiting-info"?"Answer recorded. Resume separately to continue.":"Approved. Resume separately to continue.")):h("p","bad-text","Rejected — held until explicit direction."),fb,dr]));
     }
     var pres=app&&app.presentation;
-    if(!pres||!ctrl||ctrl.mode!=="waiting"||(exp&&exp.status!=="waiting-approval"))return void thread.appendChild(add(card,[h("p","muted",(exp&&exp.status==="waiting-approval"&&(!ctrl||ctrl.mode==="waiting")?"Approval details unavailable. Reload owner state.":"No pending approval.")+(ctrl&&ctrl.mode?" Control: "+ctrl.mode:"")),add(h("div","conv-actions"),[btn(ctx,"primary","Approve Action",true),btn(ctx,"danger","Reject",true)])]));
+    if(!pres||!ctrl||ctrl.mode!=="waiting"||(exp&&exp.status!=="waiting-approval"))return void thread.appendChild(add(card,[h("p","muted",(!exp||(exp.status==="waiting-approval"&&(!ctrl||ctrl.mode==="waiting"))?"Approval details unavailable. Reload owner state.":"No pending approval.")+(ctrl&&ctrl.mode?" Control: "+ctrl.mode:"")),add(h("div","conv-actions"),[btn(ctx,"primary","Approve Action",true),btn(ctx,"danger","Reject",true)])]));
     var el=pres.elements||{},grid=h("div","conv-kv");
     [["Action",el.action],["Reason",el.necessity],["Targets",Array.isArray(el.targets)?el.targets.join(", "):el.targets],["Consequences",el.consequences],["Verification",el.verificationStatus],["Presentation Digest",pres.presentationDigest],["Request / Control Version",String(pres.requestVersion||"?")+" / "+String(ctrl.version)]].forEach(function(p){kv(grid,ctx,p[0],String(p[1]||"Missing"));});
     card.appendChild(grid);
