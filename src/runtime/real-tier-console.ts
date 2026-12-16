@@ -201,7 +201,8 @@ export function createRealTierConsoleFactory(
       try {
         const bound = await bindRealTierTask(fresh, {
           caseId: entry.caseId,
-          ids: (kind, caseId) => `${kind}-${caseId}-${runNonce}-${caseSeq}`,
+          // Catalog restarts must still detect retained originals. Only new exploratory submissions get fresh IDs.
+          ids: customTask ? (kind, caseId) => `${kind}-${caseId}-${runNonce}-${caseSeq}` : undefined,
           expectedEntry: { caseDigest: entry.caseDigest, fixtureDigest: entry.fixtureDigest },
           pins,
           identity: configuration.identity,
