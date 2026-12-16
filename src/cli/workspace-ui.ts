@@ -287,7 +287,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !!options.studio, target?.id));
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !!options.studio, target?.id, target?.name));
         return;
       case 'local': {
         if (

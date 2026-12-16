@@ -1,7 +1,7 @@
 /** Conversational Studio Prototype A stylesheet with responsive 390px layout and scrollable artifacts. */
 export const CONVERSATION_UI_STYLE = `
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; }
+html, body { margin: 0; padding: 0; max-width: 100%; }
 body {
   font: 15px/1.5 'Segoe UI', Arial, sans-serif;
   background: var(--bg); color: var(--fg);
@@ -72,7 +72,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .conv-composer textarea, .conv-input {
   flex: 1 1 200px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg);
 }
-.conv-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.conv-sidebar .conv-input { flex: none; }
+.conv-input, .conv-fields > * { min-width: 0; max-width: 100%; }
+.conv-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 8px; }
 .conv-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .conv-kv-cell { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .conv-kv-label { font-size: 11px; color: var(--muted); text-transform: uppercase; }

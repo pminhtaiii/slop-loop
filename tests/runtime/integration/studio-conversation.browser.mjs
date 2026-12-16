@@ -8,6 +8,7 @@ try {
   for (const width of [1280, 390]) {
     const gate = Promise.withResolvers();
     const late = Promise.withResolvers();
+    const previousOperator = Promise.withResolvers();
     let mutations = 0,
       paused = true;
     const token = 'controlled-studio-token';
@@ -36,6 +37,7 @@ try {
         },
         reviewHost: {
           async current(taskId) {
+            if (taskId === 'previous') await previousOperator.promise;
             await gate.promise;
             const version = 'v1',
               ref = 'evidence-12';
@@ -61,6 +63,21 @@ try {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     const button = name => page.getByRole('button', { name, exact: true });
+    const assertFits = async () => {
+      assert.deepEqual(
+        await page.evaluate(() => {
+          const controls = document.querySelectorAll('button, input, textarea, summary, [role=status], .conv-badge');
+          return [...controls]
+            .filter(el => {
+              const rect = el.getBoundingClientRect();
+              return rect.width && (rect.left < 0 || rect.right > innerWidth);
+            })
+            .map(el => el.id || el.textContent);
+        }),
+        [],
+      );
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    };
     const visible = text => page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
     try {
       // Deliver actual server frames in fragments and replay the first observation.
@@ -94,13 +111,29 @@ try {
       await page.goto(new URL('/', server.url).href);
       await visible('Controlled data');
       assert.equal(await page.getByLabel('Verified version').isVisible(), false);
-      assert.equal(await page.locator('[data-conv-wf]').count(), 6);
+      const navigation = page.getByRole('navigation', { name: 'Workflow navigation' });
+      assert.deepEqual(await navigation.getByRole('button').allTextContents(), ['Ask codebase', 'Triage issue', 'Fix bug', 'Inspect approval', 'Task recovery', 'Verified review']);
+      assert.equal(await button('Ask codebase').getAttribute('aria-pressed'), 'true');
+      const inspector = page.locator('#conv-inspector summary');
+      await inspector.press('Enter');
+      await page
+        .locator('#conv-inspector-body')
+        .getByText(/questions/i)
+        .waitFor();
+      await inspector.press('Space');
+      assert.equal(await page.locator('#conv-inspector-body').isVisible(), false);
+      assert.ok(await page.getByLabel('Operator token').evaluate(el => el.clientHeight < 64));
       await page.getByLabel('Operator token').fill(token);
       await button('Apply token').click();
       await button('Task recovery').click();
+      await assertFits();
+      await page.getByLabel('Task ID').fill('   ');
+      await button('Inspect task').click();
+      await visible('Complete the selection.');
       await page.getByLabel('Task ID').fill('a');
       await button('Inspect task').click();
       await visible('Paused');
+      assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
       await page.locator('summary').first().press('Enter');
       await visible('Request admitted');
       assert.equal(await page.getByText('Request admitted').count(), 1);
@@ -123,8 +156,16 @@ try {
       await page.getByLabel('Verified version').fill('v1');
       await button('Inspect review').click();
       await visible('Checking verified review…');
+      await page.locator('#conv-thread summary').press('Enter');
       gate.resolve();
       await visible('Changes requested');
+      assert.ok(
+        await page
+          .locator('#conv-thread summary')
+          .first()
+          .evaluate(el => el === document.activeElement),
+      );
+      await assertFits();
       await page.getByLabel('Verified version').fill('v2');
       await button('Inspect review').click();
       await visible('Review unavailable');
@@ -142,6 +183,25 @@ try {
         await button('Inspect review').click();
         await visible(summary);
       }
+      await page.getByLabel('Task ID').fill('previous');
+      await button('Inspect review').click();
+      await visible('Checking verified review…');
+      await page.getByLabel('Operator token').fill('different-operator');
+      await button('Apply token').click();
+      previousOperator.resolve();
+      assert.equal(await page.getByLabel('Task ID').inputValue(), '');
+      assert.equal(await page.getByLabel('Verified version').inputValue(), '');
+      await page.getByLabel('Task ID').fill('a');
+      await page.getByLabel('Verified version').fill('v1');
+      await button('Inspect review').click();
+      await visible('Request refused. Check the selection and operator access.');
+      await assertFits();
+      assert.equal(await page.getByText('Changes requested').count(), 0);
+      assert.ok(!(await page.content()).includes(token));
+      await page.getByLabel('Operator token').fill(token);
+      await button('Apply token').click();
+      await page.getByLabel('Task ID').fill('a');
+      await page.getByLabel('Verified version').fill('v1');
       await page.route('**/api/activity/*', route => route.fulfill({ contentType: 'text/event-stream', body: 'id: 1\ndata: {}\n\n' }));
       await button('Inspect review').click();
       await visible('Invalid activity. Inspect current state again.');
@@ -168,6 +228,7 @@ try {
       assert.deepEqual(errors, []);
       console.log('Passed Studio journey at ' + width);
     } finally {
+      previousOperator.resolve();
       gate.resolve();
       late.resolve();
       await page.close();

@@ -43,7 +43,7 @@ test('Studio detaches and replays completion without repeating the task operatio
   assert.equal(((await (await fetch(url + '/result', { headers })).json()) as { summary: string; failed?: boolean }).summary, 'Paused');
   assert.equal(calls, 2, 'one admitted inspection and one authorized result read');
 });
-test('the opt-in conversation keeps credentials out of the document and reports the absent host', async t => {
+test('the conversation keeps credentials out of the document and reports the absent host', async t => {
   const server = await startWorkspaceUiServer({ port: 0, token: headers['x-operator-token'], standalone: true });
   t.after(() => server.close());
   const doc = await fetch(new URL('/conversation', server.url));

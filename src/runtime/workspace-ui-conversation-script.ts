@@ -22,42 +22,45 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   var silenceTimer = null;
   var sliceHandlers = {};
 
-  var state = {
-    workflow: (typeof document !== "undefined" && document.body && document.body.getAttribute("data-initial-wf")) || "questions",
-    statusLabel: "Ready",
-    error: null,
-    streamBroken: false,
-    pendingSubmit: false,
-    activities: {},
-    recovery: {}, review: {}, approval: {},
-    questions: {
-      generation: 0,
-      sessionId: null,
-      sessionVersion: 0,
-      taskId: null,
-      turnId: null,
-      repositoryId: "",
-      expired: false,
-      draft: "",
-      turns: [],
-      pendingActivityId: null,
-      lastResult: null,
-    },
-    repair: {
-      generation: 0,
-      experimentId: null,
-      experiment: null,
-      approval: null,
-      pendingActivityId: null,
-      targetRepo: "",
-      bugText: "",
-      failingCheck: "",
-      observedText: "",
-      expectedText: "",
-      decisionSubmitting: false,
-      supersededAlert: null,
-    },
-  };
+  function initialState(workflow) {
+    return {
+      workflow: workflow,
+      statusLabel: "Ready",
+      error: null,
+      streamBroken: false,
+      pendingSubmit: false,
+      activities: {},
+      recovery: {}, review: {}, approval: {},
+      questions: {
+        generation: 0,
+        sessionId: null,
+        sessionVersion: 0,
+        taskId: null,
+        turnId: null,
+        repositoryId: "",
+        expired: false,
+        draft: "",
+        turns: [],
+        pendingActivityId: null,
+        lastResult: null,
+      },
+      repair: {
+        generation: 0,
+        experimentId: null,
+        experiment: null,
+        approval: null,
+        pendingActivityId: null,
+        targetRepo: "",
+        bugText: "",
+        failingCheck: "",
+        observedText: "",
+        expectedText: "",
+        decisionSubmitting: false,
+        supersededAlert: null,
+      },
+    };
+  }
+  var state = initialState((typeof document !== "undefined" && document.body && document.body.getAttribute("data-initial-wf")) || "questions");
 
   function byId(id) {
     return typeof document !== "undefined" ? document.getElementById(id) : null;
@@ -143,8 +146,8 @@ ${TASK_CONVERSATION_SCRIPT}
   var tasks = taskForm && bindTasks(taskForm);
   function isTask(name) { return name === "review" || name === "recovery"; }
 
-  function switchWorkflow(wf) {
-    if (wf === state.workflow) return;
+  function switchWorkflow(wf, inspectOnly) {
+    if (wf === state.workflow && !state.repair.inspectOnly) return;
     detachStream();
     if (tasks && isTask(state.workflow)) tasks.reset();
     var prev = state[state.workflow], next = state[wf] || {};
@@ -166,12 +169,11 @@ ${TASK_CONVERSATION_SCRIPT}
     prev.error = state.error;
     prev.statusLabel = state.statusLabel;
     state.workflow = wf;
-    setStatus(next.statusLabel || "Ready");
+    state.repair.inspectOnly = Boolean(inspectOnly);
+    setStatus(inspectOnly ? "Inspecting approval" : next.statusLabel || "Ready");
     state.repair.approval = null;
     state.questions.pendingActivityId = null;
-    state.repair.decisionSubmitting = false;
-    state.repair.answerSubmitting = false;
-    state.error = next.error || null;
+    state.error = inspectOnly ? null : next.error || null;
     state.streamBroken = Boolean(next.blocked);
     state.pendingSubmit = Boolean(next.admitting);
     if (tasks && isTask(wf)) tasks.select(wf);
@@ -180,11 +182,12 @@ ${TASK_CONVERSATION_SCRIPT}
   }
 
   function renderNav() {
+    var selected = state.repair.inspectOnly ? "approval" : state.workflow;
     var navBtns = document.querySelectorAll("[data-conv-wf]");
     for (var i = 0; i < navBtns.length; i++) {
       var target = navBtns[i].getAttribute("data-conv-wf");
-      navBtns[i].classList.toggle("chosen", target === state.workflow);
-      navBtns[i].setAttribute("aria-pressed", target === state.workflow ? "true" : "false");
+      navBtns[i].classList.toggle("chosen", target === selected);
+      navBtns[i].setAttribute("aria-pressed", target === selected ? "true" : "false");
     }
   }
 
@@ -195,7 +198,7 @@ ${TASK_CONVERSATION_SCRIPT}
     if (tasks) {
       taskForm.classList.toggle("hidden", !isTask(state.workflow));
       approvalForm.classList.toggle("hidden", state.workflow !== "approval");
-      byId("conv-composer-form").classList.toggle("hidden", isTask(state.workflow) || state.workflow === "approval");
+      byId("conv-composer-form").classList.toggle("hidden", isTask(state.workflow) || state.workflow === "approval" || Boolean(state.repair.inspectOnly));
     }
     if (!isTask(state.workflow)) clearEl(thread);
     if (state.error) {
@@ -227,6 +230,9 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
   async function confirmPresentation(ctx, id, displayed) {
     var snapshot = await ctx.apiCall("repairStateRefresh", {id:id});
     var exp = snapshot.experiment || snapshot;
+    if (ctx.state.workflow !== "repair" || ctx.state.repair.approval !== displayed) {
+      throw new Error("Approval changed. Reload and inspect the current action.");
+    }
     var current = await ctx.apiCall("repairApprovalRead", {id:id});
     if (ctx.state.workflow !== "repair" || ctx.state.repair.experimentId !== id ||
         ctx.state.repair.approval !== displayed || ctx.state.streamBroken ||
@@ -269,6 +275,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
     }
     if (approvalForm) approvalForm.onsubmit = function(event) {
       event.preventDefault();
+      if (state.workflow !== "approval") return;
       var id = byId("experiment").value.trim(), r = state.repair;
       if (!memToken || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
         setStatus("Apply a token and enter a valid experiment ID.");
@@ -278,16 +285,31 @@ ${CONVERSATION_REPAIR_SCRIPT}
         setStatus("A repair is open. Inspect another experiment in a separate tab.");
         return;
       }
-      switchWorkflow("repair");
+      switchWorkflow("repair", true);
       sliceHandlers.repair.inspect(ctx, id);
     };
     var tokenBtn = byId("conv-btn-token");
     var tokenInput = byId("conv-token-input");
     if (tokenBtn && tokenInput) {
       tokenBtn.addEventListener("click", function () {
-        if (tasks && isTask(state.workflow)) tasks.select(state.workflow);
-        memToken = (tokenInput.value || "").trim();
+        var token = (tokenInput.value || "").trim();
         tokenInput.value = "";
+        if (token === memToken) return;
+        if (memToken) {
+          detachStream();
+          var workflow = state.repair.inspectOnly ? "approval" : state.workflow;
+          // Retired callbacks retain their own inactive context, including pending admissions.
+          state.workflow = null;
+          state = initialState(workflow);
+          ctx = makeContext();
+          clearEl(byId("conv-slice-fields"));
+          ["conv-prompt-input", "experiment", "task", "version"].forEach(function(id) {
+            var field = byId(id);
+            if (field) field.value = "";
+          });
+          if (tasks && isTask(workflow)) tasks.select(workflow);
+        }
+        memToken = token;
         state.error = null;
         state.repair.catalogLoaded = false;
         if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
@@ -299,6 +321,12 @@ ${CONVERSATION_REPAIR_SCRIPT}
     if (form) {
       form.addEventListener("submit", function (ev) {
         if (ev && ev.preventDefault) ev.preventDefault();
+        if (state.repair.inspectOnly) return;
+        if (!memToken) {
+          state.error = "Apply an operator token before submitting.";
+          renderAll();
+          return;
+        }
         var handler = sliceHandlers[state.workflow];
         if (handler && handler.submit) void handler.submit(ctx);
       });
@@ -309,6 +337,9 @@ ${CONVERSATION_REPAIR_SCRIPT}
     renderAll();
   }
 
-  var ctx = { state, h, clearEl, apiCall, connectActivityStream, renderActivityDetails, renderAll, setStatus, byId };
+  function makeContext() {
+    return { state, h, clearEl, apiCall, connectActivityStream, renderActivityDetails, renderAll, setStatus, byId };
+  }
+  var ctx = makeContext();
   bindUi();
 })();`;

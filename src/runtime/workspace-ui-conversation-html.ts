@@ -8,7 +8,7 @@ import { CONVERSATION_UI_STYLE } from './workspace-ui-conversation-style.ts';
 
 export type InitialConversationWorkflow = 'questions' | 'repair' | 'triage';
 
-export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false, repositoryId = ''): string {
+export function renderConversationUiHtml(initialWorkflow: InitialConversationWorkflow = 'questions', controlled = false, repositoryId = '', repositoryName = ''): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -18,17 +18,18 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
   <style>${CONVERSATION_UI_STYLE}</style>
 </head>
 <body data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
-  <aside class="conv-sidebar" aria-label="Workflow navigation">
+  <aside class="conv-sidebar">
     <div class="conv-brand">slop-loop</div>
+    ${repositoryName ? '<div class="muted">Triage repository: ' + repositoryName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</div>' : ''}
     <div class="conv-label">Workflows</div>
-    <div class="conv-nav" id="conv-wf-nav">
+    <nav class="conv-nav" id="conv-wf-nav" aria-label="Workflow navigation">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
       <button type="button" data-conv-wf="triage">Triage issue</button>
       <button type="button" data-conv-wf="repair">Fix bug</button>
       <button type="button" data-conv-wf="approval">Inspect approval</button>
       <button type="button" data-conv-wf="recovery">Task recovery</button>
       <button type="button" data-conv-wf="review">Verified review</button>
-    </div>
+    </nav>
     <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
     <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
@@ -54,7 +55,7 @@ export function renderConversationUiHtml(initialWorkflow: InitialConversationWor
         <div class="conv-fields">
           <label>Task ID<input class="conv-input" id="task" required maxlength="128" /></label>
           <label hidden>Verified version<input class="conv-input" id="version" maxlength="256" /></label>
-          <button class="primary">Inspect task</button>
+          <button id="task-submit" class="primary">Inspect task</button>
         </div>
         <div class="conv-actions" id="actions"></div>
         <div id="task-status" role="status"></div>

@@ -2,7 +2,7 @@
 export const TASK_CONVERSATION_SCRIPT = String.raw`
 function bindTasks(form) {
  const thread=byId('conv-thread'),task=byId('task'),version=byId('version');
- const submit=form.querySelector('button'),statusLine=byId('task-status'),actions=byId('actions');
+ const submit=byId('task-submit'),statusLine=byId('task-status'),actions=byId('actions');
  let workflow,active;
 function add(parent,tag,text){
  const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;
@@ -67,6 +67,7 @@ async function run(action,revision){
  const flow=workflow,taskId=task.value.trim();
  if(!taskId||(flow==='UC-06'&&!revision?.trim())){statusLine.textContent='Complete the selection.';return}
  const controller=new AbortController(),signal=controller.signal;
+ if(document.activeElement===submit||actions.contains(document.activeElement))task.focus();
  active=controller;submit.disabled=true;actions.replaceChildren();
  if(flow==='UC-06')thread.replaceChildren();
  const article=add(thread,'article','');
@@ -96,7 +97,8 @@ async function run(action,revision){
   if(!view.failed&&flow==='UC-04')for(const name of view.actions){
    if(!['pause','resume','compact'].includes(name))continue;
    const button=add(actions,'button',name[0].toUpperCase()+name.slice(1));
-   button.onclick=()=>{task.focus();run(name,view.version)};
+   button.type='button';
+   button.onclick=()=>run(name,view.version);
   }
  }catch(error){
   if(!signal.aborted)statusLine.textContent=typeof error==='string'?error:'Outcome unknown. Inspect current state before trying again.';
