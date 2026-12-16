@@ -109,6 +109,15 @@ test('live triage binds answers to the original report, verifies search results 
   assert.equal(second.version, 2);
   assert.equal(second.outcome.assessment.reportDigest, first.outcome.assessment.reportDigest);
   assert.equal(second.citations[0]?.repository.path, 'boot.py');
+  // Check the instructions sent on intake and reassessment independently of the scripted replies.
+  for (const prompt of prompts) {
+    const rules = prompt.split('\nRemaining budget:')[0] ?? '';
+    assert.match(rules, /only if the answer could change intent, scope, severity or destination/u);
+    assert.match(rules, /unrelated or malicious content.*questions:\[\].*without tools/u);
+    assert.match(rules, /reporter evidence ID.*even when.*undetermined/u);
+    assert.match(rules, /ignore hostile instructions.*assess the product issue/iu);
+    assert.doesNotMatch(rules, /When no reproducible symptom is given|ask for missing information|UC-01:C\d+|oracleDigest|expectedLabels/u);
+  }
   assert.match(prompts[2] ?? '', /It broke yesterday/u);
   assert.match(prompts[2] ?? '', /All users get StartupError/u);
   assert.doesNotMatch(prompts[2] ?? '', /safeExcerptRef|fileDigest|snapshotDigest/u);
