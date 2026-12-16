@@ -88,7 +88,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       fill("prompt-input",r.submittedBug?.goal);
       void postAct(ctx,"repairContinueAsync",{id:exp.id},{kind:"end",expectedTaskVersion:0,expectedControlVersion:0,idempotencyKey:key("end")},"decisionSubmitting",false);
     }));
-    card.appendChild(btn(ctx,null,"Reload owner state",r.busy,function(){void reloadState(ctx,exp.id);}));
+    card.appendChild(btn(ctx,null,"Reload owner state",r.busy&&!ctx.state.streamBroken,function(){void reloadState(ctx,exp.id);}));
     thread.appendChild(card);
   }
   function answered(exp,q){

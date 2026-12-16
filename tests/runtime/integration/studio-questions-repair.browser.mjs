@@ -350,7 +350,13 @@ try {
         assert.equal(intakeAnswers.length, 2);
         assert.equal(await page.getByText('Resume task').count(), 0);
         assert.equal(await page.isDisabled('#conv-submit-btn'), true);
+        if (width === 390) await page.route('**/api/activity/*', route => route.fulfill({ status: 410 }), { times: 1 });
         await page.getByText('End intake and edit').click();
+        if (width === 390) {
+          await page.getByText('Stream Interrupted', { exact: true }).waitFor();
+          assert.equal(await page.getByText('End intake and edit').isDisabled(), true);
+          await page.getByText('Reload owner state').click();
+        }
         await page.getByText('Final Outcome: incomplete').waitFor();
         assert.equal(await page.inputValue('#conv-prompt-input'), 'Fix calculation');
         assert.equal(continued, 1);
