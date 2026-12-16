@@ -24,15 +24,16 @@ export interface StudioTargets {
   readonly now?: () => number;
 }
 
+export type StructuredSlot = { ok: false; status: number; code: string } | { ok: true; activityId: string; replay?: boolean; release?: () => void };
 function structuredHistory() {
   const starts = new Map<string, { fingerprint: string; activityId: string }>();
-  return (scope: string, binding: string, request: unknown, allocate: () => ActivityAllocationResult) => {
+  return (scope: string, binding: string, request: unknown, allocate: () => ActivityAllocationResult): StructuredSlot => {
     const key = JSON.stringify([scope, binding]);
     const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const prior = starts.get(key);
-    if (prior) return prior.fingerprint === fingerprint ? ({ ok: true, activityId: prior.activityId, replay: true } as const) : ({ ok: false, status: 409, code: 'IDEMPOTENCY_CONFLICT' } as const);
+    if (prior) return prior.fingerprint === fingerprint ? { ok: true, activityId: prior.activityId, replay: true } : { ok: false, status: 409, code: 'IDEMPOTENCY_CONFLICT' };
     // Never evict a key and silently turn its retry into a new experiment.
-    if (starts.size >= 1024) return { ok: false, status: 503, code: 'CAPACITY_EXHAUSTED' } as const;
+    if (starts.size >= 1024) return { ok: false, status: 503, code: 'CAPACITY_EXHAUSTED' };
     const slot = allocate();
     if (!slot.ok) return slot;
     starts.set(key, { fingerprint, activityId: slot.activityId });

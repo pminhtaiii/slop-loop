@@ -1,5 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { requestTargets } from './studio-targets.ts';
+import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { executeRepair, isObj, readBody, parseStart, only, txt, intOf, parseDecision, parseContinue, parseAnswer, idOf } from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
@@ -197,11 +197,11 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const bindingKey = bind(v);
     const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
     const targets = !eid && 'selection' in body ? requestTargets(req) : undefined;
-    const slot = targets ? targets.structuredStart(scope, bindingKey, [body['selection'], v], allocate) : allocate();
+    const slot: StructuredSlot = targets ? targets.structuredStart(scope, bindingKey, [body['selection'], v], allocate) : allocate();
     if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
-    if ('replay' in slot) return void okRes(res, { activityId: slot.activityId });
+    if (slot.replay) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
-    return { v, id: slot.activityId, release: 'release' in slot ? slot.release : undefined };
+    return { v, id: slot.activityId, release: slot.release };
   }
 
   return { emit, fail, callUp, callOk, projectResult, contDir, admit };
