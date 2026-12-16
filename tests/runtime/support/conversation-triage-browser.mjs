@@ -297,9 +297,27 @@ try {
     const exited = new Promise(resolve => chrome.once('exit', resolve));
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: ++nextId, method: 'Browser.close' }));
     else chrome.kill();
-    const fallback = setTimeout(() => chrome.kill(), 5000);
-    await exited;
-    clearTimeout(fallback);
+    const waitForExit = async () => {
+      let timer;
+      try {
+        return await Promise.race([
+          exited.then(() => true),
+          new Promise(resolve => {
+            timer = setTimeout(() => resolve(false), 5000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    if (!(await waitForExit())) {
+      chrome.kill('SIGKILL');
+      if (!(await waitForExit())) {
+        ws?.close();
+        chrome.unref();
+        throw new Error('Chrome did not exit. Retained profile ' + profile);
+      }
+    }
   }
   ws?.close();
   // Only this run's freshly-created temp profile is removed.

@@ -19,11 +19,11 @@ function scrub(raw: string, tok: string, max = 1000, multi = false): string {
 }
 
 function scrubPath(raw: string, tok: string): string {
-  if (raw.length > 240 || /[\\:\u0000-\u001f]/u.test(raw) || raw.split('/').some(part => !part || part === '.' || part === '..')) return '[path]';
+  if (Buffer.byteLength(raw, 'utf8') > 1024 || /[\\:\u0000-\u001f]/u.test(raw) || raw.split('/').some(part => !part || part === '.' || part === '..')) return '[path]';
   const safe = tok.length >= 6 ? raw.replaceAll(tok, '[redacted]') : raw;
   return safe
     .split('/')
-    .map(part => sanitizeActivityText(part, 240))
+    .map(part => sanitizeActivityText(part, 1024, false))
     .join('/');
 }
 

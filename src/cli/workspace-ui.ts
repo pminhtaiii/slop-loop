@@ -292,7 +292,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !options.live, target?.id));
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, false, target?.id));
         return;
       case 'local': {
         if (
@@ -303,7 +303,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             proxyToken,
             activityRegistry,
             triageRoute,
-            getUc02TargetUrl: () => uc02TargetUrl,
+            getUc02TargetUrl: () => uc02TargetUrl ?? targetUrl,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
             isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),
             fetch: options.fetch,

@@ -1,5 +1,5 @@
 /**
- * Shared client runtime & streaming fetch SSE client for Conversational Coding Agent Studio.
+ * Studio stream and workflow state.
  * Keeps credentials in memory only, detaches readers cleanly on switch, and forbids status polling.
  */
 
@@ -422,13 +422,14 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
     var current = await ctx.apiCall("repairApprovalRead", {id:id});
     if (ctx.state.workflow !== "repair" || ctx.state.repair.experimentId !== id ||
         ctx.state.repair.approval !== displayed || ctx.state.streamBroken ||
-        exp.id !== id || exp.status !== "waiting-approval" || !exp.control || exp.control.controlVersion !== displayed.control.version ||
+        exp.id !== id || exp.status !== "waiting-approval" || approvalVersion(exp) !== displayed.control.version ||
         current.control.version !== displayed.control.version || current.control.mode !== "waiting" ||
         JSON.stringify(current.presentation) !== JSON.stringify(displayed.presentation) ||
         JSON.stringify(current.inspection) !== JSON.stringify(displayed.inspection)) {
       throw new Error("Approval changed. Reload and inspect the current action.");
     }
   }
+  function approvalVersion(exp){return exp.control === null ? exp.approvalControlVersion : exp.control?.controlVersion;}
   function consentErr(st,app,exp){
     var DIG_RE=/^sha256:[a-f0-9]{64}$/,hasT=function(v){return typeof v==="string"&&v.trim().length>0;};
     if(st.streamBroken||st.repair.decisionSubmitting)return"Stream broken or pending";
@@ -436,7 +437,7 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
     if(!app||typeof app!=="object")return"No approval loaded";
     var c=app.control,p=app.presentation,ins=app.inspection;
     if(!c||c.mode!=="waiting"||!Number.isSafeInteger(c.version)||c.version<0)return"Control not waiting";
-    if(!exp||!exp.control||exp.control.controlVersion!==c.version)return"Control versions disagree. Reload owner state.";
+    if(!exp||approvalVersion(exp)!==c.version)return"Control versions disagree. Reload owner state.";
     if(!p||typeof p.presentationDigest!=="string"||!DIG_RE.test(p.presentationDigest))return"Invalid digest";
     if(!Number.isSafeInteger(p.requestVersion)||p.requestVersion<1)return"Invalid request version";
     var cnt=p.page&&p.page.pageCount,el=p.elements;

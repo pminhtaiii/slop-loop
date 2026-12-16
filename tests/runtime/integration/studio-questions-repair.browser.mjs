@@ -11,11 +11,14 @@ const digest = 'sha256:' + 'a'.repeat(64);
 try {
   for (const width of [1280, 390]) {
     const assessmentGate = Promise.withResolvers();
+    const repairGate = Promise.withResolvers();
+    let starts = 0;
     let reports = 0,
       latest;
     const intakeAnswers = [];
     let intake = false;
-    let interrupted = false;
+    let interrupted = false,
+      accounting = false;
     const gate = Promise.withResolvers();
     let turns = 0,
       decisions = 0,
@@ -28,7 +31,8 @@ try {
       id: 'exp',
       status,
       version: 2,
-      control: { taskVersion: 1, controlVersion: mismatch || mode !== 'waiting' ? 3 : 2 },
+      control: mode === 'waiting' ? null : { taskVersion: 1, controlVersion: 3 },
+      approvalControlVersion: mismatch ? 3 : 2,
       ...(intake
         ? { answers: intakeAnswers, submission: { questions: ['repro', 'acceptance'].map((questionId, i) => ({ questionId, questionDigest: (i ? 'b' : 'a').repeat(64), text: questionId })) } }
         : { workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] } }),
@@ -80,6 +84,7 @@ try {
       if (path.startsWith('/api/uc02/operations/')) {
         await gate.promise;
         if (turns === 1 && req.headers['x-studio-wait']) return res.writeHead(503).end();
+        if (accounting) return send({ ...session, operationId: 'op' + turns, status: 'accounting-pending' });
         if (interrupted) return send({ ...session, operationId: 'op' + turns, status: 'interrupted', result: null });
         return send({
           ...session,
@@ -90,6 +95,8 @@ try {
       }
       if (path === '/api/catalog') return send({ repositoryIds: ['repo'], checkSetIds: ['checks'] });
       if (path === '/api/experiments') {
+        if (++starts > 1) return res.writeHead(409).end(JSON.stringify({ ok: false, error: 'EXPERIMENT_ACTIVE' }));
+        await repairGate.promise;
         mode = 'waiting';
         status = 'waiting-info';
         return send({ experiment: experiment() });
@@ -139,159 +146,210 @@ try {
     });
     await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
     const targetUrl = 'http://127.0.0.1:' + host.address().port;
-    const studio = await startWorkspaceUiServer({ port: 0, token, targetUrl, uc02TargetUrl: targetUrl });
-    const page = await browser.newPage({ viewport: { width, height: 850 } });
-    page.setDefaultTimeout(12000);
-    const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    const open = async path => {
-      await page.goto(studio.url + path);
-      await page.fill('#conv-token-input', token);
-      await page.click('#conv-btn-token');
-    };
-    async function switchDuringAdmission(path, workflow, other) {
-      const received = Promise.withResolvers();
-      const release = Promise.withResolvers();
-      await page.route(
-        path,
-        async route => {
-          const response = await route.fetch();
-          received.resolve();
-          await release.promise;
-          await route.fulfill({ response });
-        },
-        { times: 1 },
-      );
-      await page.click('#conv-submit-btn');
-      await received.promise;
-      await page.click('[data-conv-wf=' + other + ']');
-      const admitted = page.waitForResponse(response => response.url().endsWith(path.slice(2)));
-      release.resolve();
-      await admitted;
-      await page.click('[data-conv-wf=' + workflow + ']');
-    }
+    let studio, page;
     try {
-      await open('/conversation/triage');
-      await page.click('#conv-submit-btn');
-      assert.equal(reports, 0);
-      await page.fill('#triage-repository', 'workspace');
-      await page.fill('#triage-title', 'Booking failed');
-      await page.fill('#conv-prompt-input', 'Overlap');
-      await page.click('#conv-submit-btn');
-      await page.getByText(/Assessment submission observed/).waitFor();
-      assessmentGate.resolve();
-      await page.locator('#triage-question').waitFor();
-      await page.fill('#conv-prompt-input', 'On checkout');
-      await page.click('#conv-submit-btn');
-      await page.getByText('Assessment recommendation').waitFor();
-      await page.getByText('Impact assessment').last().waitFor();
-      assert.equal(reports, 2);
-      await page.click('[data-conv-wf=questions]');
-      assert.equal(await page.inputValue('#conv-prompt-input'), '');
-      await open('/conversation/questions');
-      for (let i = 1; i <= 2; i++) {
-        await page.fill('#conv-prompt-input', 'Question ' + i);
-        if (i === 1) {
-          await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
-          await page.getByText(/retrieval-started/).waitFor();
-          assert.equal(await page.getByText('Controlled answer 1').count(), 0);
-          gate.resolve();
-        } else {
-          await page.route('**/api/conversations/questions/session', route => route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } }), { times: 1 });
+      studio = await startWorkspaceUiServer({ port: 0, token, targetUrl });
+      page = await browser.newPage({ viewport: { width, height: 850 } });
+      page.setDefaultTimeout(12000);
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      const open = async path => {
+        await page.goto(studio.url + path);
+        await page.fill('#conv-token-input', token);
+        await page.click('#conv-btn-token');
+      };
+      async function switchDuringAdmission(path, workflow, other) {
+        const received = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        await page.route(
+          path,
+          async route => {
+            const response = await route.fetch();
+            received.resolve();
+            await release.promise;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+        let timer;
+        try {
           await page.click('#conv-submit-btn');
-          await page.getByText('Refresh session state').waitFor();
-          assert.ok(await page.locator('#conv-submit-btn').isDisabled());
-          await page.getByText('Refresh session state').click();
+          await Promise.race([
+            received.promise,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Missing POST ' + path)), 12000);
+            }),
+          ]);
+          await page.click('[data-conv-wf=' + other + ']');
+          const admitted = page.waitForResponse(response => response.url().endsWith(path.slice(2)));
+          release.resolve();
+          await admitted;
+          await page.click('[data-conv-wf=' + workflow + ']');
+        } finally {
+          clearTimeout(timer);
+          release.resolve();
         }
-        await page.getByText('Controlled answer ' + i).waitFor();
       }
-      assert.equal(turns, 2);
-      await page.getByText('src/a.py:2-4').first().press('Enter');
-      await page.getByText('return value').first().waitFor();
-      interrupted = true;
-      await page.fill('#conv-prompt-input', 'Interrupted request');
-      await page.click('#conv-submit-btn');
-      await page.getByText('Question interrupted before an answer was saved.').waitFor();
-      await open('/conversation/repair?experimentId=exp');
-      await page.getByText(/Inspect exact action/).press('Enter');
-      await page.getByText('second page').waitFor();
-      const approve = page.getByRole('button', { name: 'Approve Action' });
-      assert.ok(await approve.isDisabled());
-      mismatch = false;
-      await page.getByRole('button', { name: 'Reload owner state' }).click();
-      await page.locator('button:enabled').filter({ hasText: 'Approve Action' }).waitFor();
-      changed = true;
-      await page.getByRole('button', { name: 'Approve Action' }).click();
-      await page.getByText(/Approval changed/).waitFor();
-      assert.equal(decisions, 0);
-      await page.getByRole('button', { name: 'Reload owner state' }).click();
-      await page.getByRole('button', { name: 'Reject', exact: true }).click();
-      await page.getByText('Revise task').waitFor();
-      assert.equal(decisions, 1);
-      assert.equal(continued, 0);
-      await open('/conversation/repair');
-      await page.fill('#conv-prompt-input', 'Fix calculation');
-      await page.fill('#conv-repair-observed', 'Incorrect');
-      await page.fill('#conv-repair-expected', 'Correct');
-      await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
-      await page.getByLabel('Clarification answer 1').fill('Round up');
-      await page.getByText('Submit Answer').click();
-      await page.getByLabel('Clarification answer 2').fill('Calendar');
-      await page.getByText('Submit Answer').click();
-      await approve.click();
-      await page.getByText(/Approved. Resume separately/).waitFor();
-      assert.equal(continued, 0);
-      await open('/conversation/repair?experimentId=exp');
-      await page.getByText('Resume task').click();
-      await page.getByText('Final Outcome: completed').waitFor();
-      await page.getByText('Checks: Verification passed').waitFor();
-      await page.getByText('Review: Review completed').waitFor();
-      assert.equal(continued, 1);
-      assert.equal(decisions, 2);
-      intake = true;
-      status = 'waiting-info';
-      mode = 'waiting';
-      await open('/conversation/repair?experimentId=exp');
-      for (const [label, value] of [
-        ['repro', 'Steps'],
-        ['acceptance', 'Correct'],
-      ]) {
-        await page.getByText(label, { exact: true }).waitFor();
-        await page.getByLabel('Clarification answer', { exact: true }).fill(value);
+      try {
+        await open('/conversation/triage');
+        await page.click('#conv-submit-btn');
+        assert.equal(reports, 0);
+        await page.fill('#triage-repository', 'workspace');
+        await page.fill('#triage-title', 'Booking failed');
+        await page.fill('#conv-prompt-input', 'Overlap');
+        await page.click('#conv-submit-btn');
+        await page.getByText(/Assessment submission observed/).waitFor();
+        assessmentGate.resolve();
+        await page.locator('#triage-question').waitFor();
+        await page.fill('#conv-prompt-input', 'On checkout');
+        await page.click('#conv-submit-btn');
+        await page.getByText('Assessment recommendation').waitFor();
+        await page.getByText('Impact assessment').last().waitFor();
+        assert.equal(reports, 2);
+        await page.click('[data-conv-wf=questions]');
+        assert.equal(await page.inputValue('#conv-prompt-input'), '');
+        await open('/conversation/questions');
+        for (let i = 1; i <= 2; i++) {
+          await page.fill('#conv-prompt-input', 'Question ' + i);
+          if (i === 1) {
+            await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
+            await page.getByText(/retrieval-started/).waitFor();
+            assert.equal(await page.getByText('Controlled answer 1').count(), 0);
+            gate.resolve();
+          } else {
+            await page.route('**/api/conversations/questions/session', route => route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } }), { times: 1 });
+            await page.click('#conv-submit-btn');
+            await page.getByText('Refresh session state').waitFor();
+            assert.ok(await page.locator('#conv-submit-btn').isDisabled());
+            await page.getByText('Refresh session state').click();
+          }
+          await page.getByText('Controlled answer ' + i).waitFor();
+        }
+        assert.equal(turns, 2);
+        await page.getByText('src/a.py:2-4').first().press('Enter');
+        await page.getByText('return value').first().waitFor();
+        accounting = true;
+        await page.route(
+          '**/api/conversations/questions/session/tasks/task/turns',
+          async route => {
+            await route.fetch();
+            await route.abort();
+          },
+          { times: 1 },
+        );
+        await page.fill('#conv-prompt-input', 'Recover this turn');
+        await page.click('#conv-submit-btn');
+        await page.getByText(/Outcome unknown/).waitFor();
+        await page.getByText('Refresh session state').click();
+        await page.getByText('Accounting pending', { exact: true }).first().waitFor();
+        assert.ok(await page.locator('#conv-submit-btn').isDisabled());
+        accounting = false;
+        await page.getByText('Refresh session state').click();
+        await page.getByText('Controlled answer 3').waitFor();
+        assert.equal(await page.getByText('Recover this turn').count(), 1);
+        assert.equal(turns, 3);
+        interrupted = true;
+        await page.fill('#conv-prompt-input', 'Interrupted request');
+        await page.click('#conv-submit-btn');
+        await page.getByText('Question interrupted before an answer was saved.').waitFor();
+        await open('/conversation/repair?experimentId=exp');
+        await page.getByText(/Inspect exact action/).press('Enter');
+        await page.getByText('second page').waitFor();
+        const approve = page.getByRole('button', { name: 'Approve Action' });
+        assert.ok(await approve.isDisabled());
+        mismatch = false;
+        await page.getByRole('button', { name: 'Reload owner state' }).click();
+        await page.locator('button:enabled').filter({ hasText: 'Approve Action' }).waitFor();
+        changed = true;
+        await page.getByRole('button', { name: 'Approve Action' }).click();
+        await page.getByText(/Approval changed/).waitFor();
+        assert.equal(decisions, 0);
+        await page.getByRole('button', { name: 'Reload owner state' }).click();
+        await page.getByRole('button', { name: 'Reject', exact: true }).click();
+        await page.getByText('Revise task').waitFor();
+        assert.equal(decisions, 1);
+        assert.equal(continued, 0);
+        await open('/conversation/repair');
+        await page.fill('#conv-prompt-input', 'Fix calculation');
+        await page.fill('#conv-repair-observed', 'Incorrect');
+        await page.fill('#conv-repair-expected', 'Correct');
+        await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
+        await page.getByText('Starting investigation.').first().waitFor({ state: 'attached' });
+        await page.click('[data-conv-wf=questions]');
+        await page.click('[data-conv-wf=repair]');
+        repairGate.resolve();
+        await page.getByLabel('Clarification answer 1').fill('Round up');
+        assert.equal(starts, 1);
+        await page.fill('#conv-prompt-input', 'Refused replacement');
+        await page.click('#conv-submit-btn');
+        await page
+          .getByText(/EXPERIMENT_ACTIVE/)
+          .first()
+          .waitFor();
+        await page.getByText('Reload owner state').waitFor();
+        assert.equal(await page.getByLabel('Clarification answer 1').inputValue(), 'Round up');
+        assert.equal(starts, 2);
         await page.getByText('Submit Answer').click();
+        await page.getByLabel('Clarification answer 2').fill('Calendar');
+        await page.getByText('Submit Answer').click();
+        await approve.click();
+        await page.getByText(/Approved. Resume separately/).waitFor();
+        assert.equal(continued, 0);
+        await open('/conversation/repair?experimentId=exp');
+        await page.getByText('Resume task').click();
+        await page.getByText('Final Outcome: completed').waitFor();
+        await page.getByText('Checks: Verification passed').waitFor();
+        await page.getByText('Review: Review completed').waitFor();
+        assert.equal(continued, 1);
+        assert.equal(decisions, 2);
+        intake = true;
+        status = 'waiting-info';
+        mode = 'waiting';
+        await open('/conversation/repair?experimentId=exp');
+        for (const [label, value] of [
+          ['repro', 'Steps'],
+          ['acceptance', 'Correct'],
+        ]) {
+          await page.getByText(label, { exact: true }).waitFor();
+          await page.getByLabel('Clarification answer', { exact: true }).fill(value);
+          await page.getByText('Submit Answer').click();
+        }
+        await page.getByText('Submit Answer').waitFor({ state: 'detached' });
+        assert.equal(intakeAnswers.length, 2);
+        mode = 'runnable';
+        await open('/conversation/repair?experimentId=exp');
+        await page.getByText('Resume task').waitFor();
+        intake = false;
+        await open('/conversation/repair?experimentId=exp');
+        await page.getByText('Submit Answer').waitFor();
+        await page.getByText(/No pending approval/).waitFor();
+        assert.equal(await page.getByText('Resume task').count(), 0);
+        assert.equal(continued, 1);
+        await open('/conversation/questions');
+        await page.fill('#conv-prompt-input', 'x'.repeat(33000));
+        await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
+        await page.getByText('INVALID_INPUT').waitFor();
+        assert.equal((await page.inputValue('#conv-prompt-input')).length, 33000);
+        await page.route('**/api/conversations/questions', route => route.abort());
+        await page.fill('#conv-prompt-input', 'Dropped request');
+        await page.click('#conv-submit-btn');
+        await page.getByText(/Outcome unknown/).waitFor();
+        await page.click('[data-conv-wf=repair]');
+        await page.click('[data-conv-wf=questions]');
+        assert.ok(await page.locator('#conv-submit-btn').isDisabled());
+        assert.equal(turns, 4);
+        assert.deepEqual(errors, []);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        console.log('PASS', width);
+      } catch (error) {
+        console.error(errors, await page.locator('body').innerText());
+        throw error;
       }
-      await page.getByText('Submit Answer').waitFor({ state: 'detached' });
-      assert.equal(intakeAnswers.length, 2);
-      intake = false;
-      mode = 'runnable';
-      await open('/conversation/repair?experimentId=exp');
-      await page.getByText('Resume task').waitFor();
-      assert.equal(continued, 1);
-      await open('/conversation/questions');
-      await page.fill('#conv-prompt-input', 'x'.repeat(33000));
-      await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
-      await page.getByText('INVALID_INPUT').waitFor();
-      assert.equal((await page.inputValue('#conv-prompt-input')).length, 33000);
-      await page.route('**/api/conversations/questions', route => route.abort());
-      await page.fill('#conv-prompt-input', 'Dropped request');
-      await page.click('#conv-submit-btn');
-      await page.getByText(/Outcome unknown/).waitFor();
-      await page.click('[data-conv-wf=repair]');
-      await page.click('[data-conv-wf=questions]');
-      assert.ok(await page.locator('#conv-submit-btn').isDisabled());
-      assert.equal(turns, 3);
-      assert.deepEqual(errors, []);
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      console.log('PASS', width);
-    } catch (error) {
-      console.error(errors, await page.locator('body').innerText());
-      throw error;
     } finally {
       gate.resolve();
-      await page.close();
+      repairGate.resolve();
       assessmentGate.resolve();
-      await studio.close();
-      host.close();
+      await Promise.all([page?.close(), studio?.close(), new Promise(resolve => host.close(resolve))]);
     }
   }
 } finally {

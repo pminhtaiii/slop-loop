@@ -691,6 +691,7 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
       await new Promise<void>(resolve => evictedServer.close(() => resolve()));
     }
   } finally {
+    answer.resolve(true);
     await ui.close();
     await service.drain();
     await service.close();

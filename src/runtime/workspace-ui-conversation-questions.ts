@@ -80,12 +80,20 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var snap = await ctx.apiCall("questionSessionRefresh", { sessionId: q.sessionId });
         if (!current()) return;
         if (!snap || typeof snap !== "object" || !snap.status) throw new Error("Invalid question state.");
-        if (["accepted","queued","running"].includes(snap.status)) {
+        if (["accepted","queued","running","accounting-pending"].includes(snap.status)) {
           ctx.state.pendingSubmit = false;
           ctx.state.streamBroken = true;
-          ctx.setStatus("Still running");
+          ctx.setStatus(snap.status==="accounting-pending"?"Accounting pending":"Still running");
           return ctx.renderAll();
         }
+        var pending = q.unconfirmed;
+        if (pending && !snap.expired) {
+          if (!snap.activityId || snap.submissionId !== pending.submissionId || q.turns.some(function(t){return t.activityId===snap.activityId;})) {
+            throw new Error("Submission not confirmed. Refresh session state.");
+          }
+          q.turns.push({question:pending.text,activityId:snap.activityId});
+        }
+        q.unconfirmed = null;
         q.sessionId = snap.sessionId || q.sessionId;
         if (typeof snap.sessionVersion === "number") q.sessionVersion = snap.sessionVersion;
         if (snap.taskId) q.taskId = snap.taskId;
@@ -125,6 +133,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       var draft = q.freshDraft || q.draft || "";
       q.sessionId = null;
       q.sessionVersion = 0;
+      q.unconfirmed = null;
       q.taskId = null;
       q.turnId = null;
       q.clarificationId = null;
@@ -237,6 +246,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         ctx.renderAll();
 
         var isFollowUp = Boolean(q.sessionId && q.taskId && q.taskId !== "pending" && !q.expired);
+        var submissionId = isFollowUp && globalThis.crypto?.randomUUID();
         try {
           var startRes = isFollowUp
             ? await ctx.apiCall(
@@ -244,6 +254,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
                 { sessionId: q.sessionId, taskId: q.taskId },
                 {
                   question: text,
+                  submissionId: submissionId || undefined,
                   expectedSessionVersion: q.sessionVersion || 1,
                   expectedTurnId: q.turnId,
                   ...(q.clarificationId ? { clarificationId: q.clarificationId } : {}),
@@ -308,6 +319,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           if (ctx.state.workflow === "questions") q.attach();
         } catch (err) {
           q.admitting = false;
+          if (submissionId && (!err.status || err.status >= 500)) q.unconfirmed = {submissionId:submissionId,text:text};
           if (ctx.state.workflow !== "questions") {
             q.blocked = !err.status || err.status >= 500;
             if (!q.blocked && !q.draft) q.draft = text;
@@ -318,7 +330,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           q.pendingActivityId = null;
           ctx.state.streamBroken = !err.status || err.status >= 500;
           ctx.state.error = ctx.state.streamBroken ? "Outcome unknown. Inspect session state." : err.message;
-          if (promptInput && !promptInput.value) promptInput.value = text;
+          if (!q.unconfirmed && promptInput && !promptInput.value) promptInput.value = text;
           ctx.setStatus("Error");
           ctx.renderAll();
         }

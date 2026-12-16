@@ -98,16 +98,16 @@ export interface WorkspaceActivityRegistry {
   closeAll(): void;
 }
 
-export function sanitizeActivityText(raw: string, maxChars = 480): string {
-  const scrubbed = raw
+export function sanitizeActivityText(raw: string, maxChars = 480, trim = true): string {
+  const cleaned = raw
     .replaceAll('\r', ' ')
     .replaceAll('\n', ' ')
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu, '[redacted]')
     .replace(/\b(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+/giu, '$1=[redacted]')
     .replace(/\b(?:AIza[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|gsk_[0-9A-Za-z_-]{8,})\b/gu, '[redacted]')
     .replace(/[A-Za-z]:\\[^\s"'`]+/gu, '[path]')
-    .replace(/\/(?:Users|home|tmp|var|etc|app|root|mnt|c|workspace)\/[^\s"'`]+/giu, '[path]')
-    .trim();
+    .replace(/\/(?:Users|home|tmp|var|etc|app|root|mnt|c|workspace)\/[^\s"'`]+/giu, '[path]');
+  const scrubbed = trim ? cleaned.trim() : cleaned;
   if (scrubbed.length <= maxChars) return scrubbed;
   return `${scrubbed.slice(0, Math.max(0, maxChars - 1))}…`;
 }
