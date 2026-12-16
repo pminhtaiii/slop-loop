@@ -104,7 +104,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
   };
 
   return {
-    async startExperiment(input: unknown): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>> {
+    async startExperiment(input: unknown, onAdmitted?: (id: string) => void): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>> {
       const request = record(input, ['source', 'profileId', 'idempotencyKey']);
       if (!request) return fail('invalid-input', 'INVALID_REQUEST');
       const key = keyValue(request['idempotencyKey']);
@@ -158,6 +158,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
       };
       experiments.set(id, experiment);
       activeId = id;
+      onAdmitted?.(id);
 
       // Incomplete bug intake is non-executable: no task, run, workspace, port or graph call.
       if (source.kind === 'bug' && source.status === 'needs-info') {

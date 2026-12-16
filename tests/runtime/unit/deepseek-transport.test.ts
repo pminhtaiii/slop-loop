@@ -557,6 +557,7 @@ test('confirmation refusal or rejection cancels a fulfilled response body withou
 
 const GROQ_MODEL = 'openai/gpt-oss-120b';
 const GROQ_USAGE = { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 };
+const GROQ_LIMITS = { modelId: GROQ_MODEL, maxInputTokens: 8192, maxBillableTokens: 10240 };
 const GROQ_MESSAGE = { role: 'assistant', content: PROPOSAL_TEXT };
 
 function groqResponse(choices: unknown, usage: unknown = GROQ_USAGE): Response {
@@ -565,7 +566,8 @@ function groqResponse(choices: unknown, usage: unknown = GROQ_USAGE): Response {
 
 test('Groq sends only bearer credentials and bounded JSON chat for coder and pinned reviewer', async () => {
   for (const role of ['coder', 'reviewer'] as const) {
-    const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message: GROQ_MESSAGE }]));
+    const message = role === 'coder' ? { ...GROQ_MESSAGE, content: JSON.stringify({ proposal: JSON.parse(PROPOSAL_TEXT) }) } : GROQ_MESSAGE;
+    const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message }]));
     const provider = createDeepSeekTransport({
       endpoint: GROQ_ENDPOINT,
       apiKey: KEY,
@@ -573,7 +575,7 @@ test('Groq sends only bearer credentials and bounded JSON chat for coder and pin
       fetch: fetchImpl,
       reviewPrompt: { ...DEEPSEEK_REVIEW_PROMPT, maxResponseBytes: 4096, maxOutputBytes: 1024 },
     });
-    const payload = payloadFor({ modelId: GROQ_MODEL, role, purpose: role === 'reviewer' ? 'final-review' : 'propose-plan' });
+    const payload = payloadFor({ ...GROQ_LIMITS, role, purpose: role === 'reviewer' ? 'final-review' : 'propose-plan' });
     const result = await provider.execute(payload);
     assert.deepEqual(result, { proposal: { proposalId: 'chatcmpl-1', content: PROPOSAL_TEXT }, observedUsage: { inputTokens: 120, outputTokens: 40, billableTokens: 160, costUsd: 0.00016 } });
     assert.deepEqual(provider.lastModelIdentity, { requested: GROQ_MODEL, returned: GROQ_MODEL });
@@ -584,15 +586,50 @@ test('Groq sends only bearer credentials and bounded JSON chat for coder and pin
     assert.deepEqual(call.init.headers, { 'content-type': 'application/json', authorization: 'Bearer ' + KEY });
     const body = requestBody(call.init);
     const messages = body['messages'] as { role: string; content: string }[];
-    assert.deepEqual(body, { model: GROQ_MODEL, max_completion_tokens: payload.request.maxOutputTokens, stream: false, response_format: { type: 'json_object' }, messages });
+    assert.deepEqual(body, {
+      model: GROQ_MODEL,
+      max_completion_tokens: payload.request.maxOutputTokens,
+      stream: false,
+      response_format: role === 'coder' ? body['response_format'] : { type: 'json_object' },
+      messages,
+    });
     assert.deepEqual(
       messages.map(message => message.role),
       ['system', 'user'],
     );
+    if (role === 'coder') {
+      const format = body['response_format'] as {
+        type: string;
+        json_schema: { strict: boolean; schema: { properties: { proposal: { anyOf: { additionalProperties: boolean; properties: { kind: { enum: string[] } } }[] } } } };
+      };
+      assert.equal(format.type, 'json_schema');
+      assert.equal(format.json_schema.strict, true);
+      const variants = format.json_schema.schema.properties.proposal.anyOf;
+      assert.ok(variants.every(v => v.additionalProperties === false));
+      assert.deepEqual(
+        variants.map(v => v.properties.kind.enum[0]),
+        ['inspect', 'propose-plan', 'request-info', 'stop'],
+      );
+    }
     assert.match(String(messages[0]?.content), role === 'reviewer' ? /Review the supplied candidate/ : /bounded code-repair planner/);
     assert.match(JSON.stringify(messages), /JSON/);
     assert.ok(messages[1]?.content.includes(payload.request.providerRequestId));
   }
+});
+
+test('Groq restricts patch turns to inspection and approved patches, accounting for schema bytes', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message: { ...GROQ_MESSAGE, content: JSON.stringify({ proposal: JSON.parse(PROPOSAL_TEXT) }) } }]));
+  const provider = createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, purpose: 'propose-patch' }));
+  assert.ok('proposal' in result);
+  const call = calls[0];
+  assert.ok(call);
+  const format = JSON.stringify(requestBody(call.init)['response_format']);
+  assert.match(format, /propose-patch/u);
+  assert.doesNotMatch(format, /propose-plan|request-info/u);
+  const denied = await provider.execute(payloadFor({ modelId: GROQ_MODEL }));
+  assert.ok('outcome' in denied && denied.outcome === 'denied');
+  assert.equal(calls.length, 1);
 });
 
 test('Groq preserves reported charges on incomplete, tool or malformed answers and rejects inconsistent usage', async () => {
@@ -603,9 +640,10 @@ test('Groq preserves reported charges on incomplete, tool or malformed answers a
     [{ ...choice, finish_reason: 'length' }],
     [{ ...choice, message: { ...GROQ_MESSAGE, tool_calls: [{}] } }],
     [{ ...choice, message: { ...GROQ_MESSAGE, content: '[]' } }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, content: '{"proposal":{},"extra":true}' } }],
   ]) {
     const { fetchImpl } = fakeFetch(() => groqResponse(choices));
-    const result = await createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor({ modelId: GROQ_MODEL }));
+    const result = await createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor(GROQ_LIMITS));
     assert.ok('outcome' in result && result.outcome === 'invalid');
     assert.equal(result.observedUsage?.billableTokens, 160);
   }
@@ -614,7 +652,7 @@ test('Groq preserves reported charges on incomplete, tool or malformed answers a
   const denied = await provider.execute(payloadFor({ modelId: GROQ_MODEL, maxInputTokens: 1 }));
   assert.ok('outcome' in denied && denied.outcome === 'denied');
   assert.equal(calls.length, 0);
-  const result = await provider.execute(payloadFor({ modelId: GROQ_MODEL }));
+  const result = await provider.execute(payloadFor(GROQ_LIMITS));
   assert.ok('outcome' in result && result.outcome === 'invalid');
   assert.equal(result.observedUsage, undefined);
 });

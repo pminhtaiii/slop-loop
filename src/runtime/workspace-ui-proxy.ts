@@ -117,6 +117,7 @@ export interface ConversationDispatchOptions {
   readonly activityRegistry: WorkspaceActivityRegistry;
   readonly triageRoute: (req: IncomingMessage, res: ServerResponse, path: string, scope: string) => Promise<boolean>;
   readonly getUc02TargetUrl: () => string | undefined;
+  readonly repairTimeoutMs?: number;
   readonly getRepairTargetUrl: () => string | undefined;
   readonly isMissingRepairHost: () => boolean;
   readonly fetch?: typeof globalThis.fetch | undefined;
@@ -160,6 +161,7 @@ export function tryDispatchConversationApi(opts: ConversationDispatchOptions): b
     void handleConversationRepairRoute(req, res, urlPath, callerScope, {
       activity: activityRegistry,
       getTargetUrl: opts.getRepairTargetUrl,
+      executionTimeoutMs: opts.repairTimeoutMs,
       isMissingRepairHost: opts.isMissingRepairHost,
       operatorToken: proxyToken,
     })

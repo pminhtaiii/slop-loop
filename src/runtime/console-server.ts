@@ -345,7 +345,13 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       if (!mutationAllowed(req, res)) return;
       const body = await readBody(req, res);
       if (body === null) return;
-      await serialView(res, () => service.startExperiment(body.value));
+      // Studio can reconnect by ID while the graph runs. Preserve the final status and body for every client.
+      const onAdmitted = (id: string) => {
+        if (req.headers['x-studio-progress'] === '1' && !res.destroyed) {
+          res.writeEarlyHints({ link: `</api/experiments/${encodeURIComponent(id)}>; rel="status"`, 'x-experiment-id': id });
+        }
+      };
+      await serialView(res, () => service.startExperiment(body.value, onAdmitted));
       return;
     }
 

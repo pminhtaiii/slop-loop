@@ -1,6 +1,7 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { executeRepair } from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
@@ -27,6 +28,7 @@ export interface ConversationRepairContext {
   readonly isMissingRepairHost: () => boolean;
   readonly operatorToken: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
+  readonly executionTimeoutMs?: number | undefined;
   readonly timeoutMs?: number | undefined;
 }
 
@@ -158,16 +160,20 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
-  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown) {
+  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string) {
     let status = 502;
     try {
-      const r = await (ctx.fetch ?? globalThis.fetch)(`${o}${p}`, {
-        method: m,
-        redirect: 'error',
-        headers: { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) },
-        signal: AbortSignal.timeout(ctx.timeoutMs ?? TIMEOUT_MS),
-        ...(m === 'POST' ? { body: JSON.stringify(b ?? {}) } : {}),
-      });
+      const execution = m === 'POST' && (p === '/api/experiments' || p.endsWith('/continue'));
+      const signal = AbortSignal.timeout((execution ? ctx.executionTimeoutMs : undefined) ?? ctx.timeoutMs ?? TIMEOUT_MS);
+      const headers = { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) };
+      const body = JSON.stringify(b ?? {});
+      const r =
+        execution && !ctx.fetch
+          ? await executeRepair(new URL(o + p), headers, body, signal, hint => {
+              const id = idOf(hint);
+              if (id && aid && p === '/api/experiments') emit(aid, 'progress', 'investigating', 'Experiment started.', id);
+            })
+          : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
       status = r.status;
       const t = await r.text();
       return { ok: true as const, status, body: t ? (JSON.parse(t) as unknown) : null };
@@ -179,8 +185,8 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   }
 
   async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse) {
-    const up = await callUp(m, p, b);
-    if (up.ok && up.status < 400) return up.body;
+    const up = await callUp(m, p, b, aid);
+    if (up.ok && up.status >= 200 && up.status < 300) return up.body;
     const e = upErr(up);
     fail(aid, e.c, e.m);
     if (res) sendErr(res, up.status, e.c, e.m, aid);

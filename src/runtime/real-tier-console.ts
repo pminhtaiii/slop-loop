@@ -201,6 +201,7 @@ export function createRealTierConsoleFactory(
       try {
         const bound = await bindRealTierTask(fresh, {
           caseId: entry.caseId,
+          ids: (kind, caseId) => `${kind}-${caseId}-${runNonce}-${caseSeq}`,
           expectedEntry: { caseDigest: entry.caseDigest, fixtureDigest: entry.fixtureDigest },
           pins,
           identity: configuration.identity,

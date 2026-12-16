@@ -5,7 +5,7 @@
 
 import { validateProviderRequest, type ClarificationRecord, type ProviderRequest, type ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateClarification } from '../contracts/foundation/uc03/v01/validation/state/clarification.ts';
-import { GROQ_ENDPOINT, groqRequestBody } from './groq.ts';
+import { GROQ_ENDPOINT, groqCoderFormat, groqRequestBody, strictGroqCoder } from './groq.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
 import type { HostModelTransportPayload } from './model.ts';
 import { REVIEW_SYSTEM_TEXT, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -160,6 +160,8 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   }
   let system = request.role === 'reviewer' ? REVIEW_SYSTEM_TEXT : SYSTEM_PROMPT;
   if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
+  const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose) : undefined;
+  if (format) system += ' Return the selected object as the sole field "proposal" of the root JSON object.';
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
@@ -168,7 +170,7 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   // JSON mode requires an explicit JSON instruction. Keep the pinned review system text intact.
   const prompt = (target === GROQ_ENDPOINT && request.role === 'reviewer' ? 'Return one JSON object.\n' : '') + promptFor(payload, request);
   // UTF-8 bytes upper-bound token count, so this bounds input without guessing a tokenizer.
-  const inputBound = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(prompt, 'utf8');
+  const inputBound = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(prompt, 'utf8') + (format ? Buffer.byteLength(JSON.stringify(format), 'utf8') : 0);
   if (inputBound > caps.maxInputTokens) return { ok: false, reason: 'INPUT_TOKENS_UNBOUNDED: prompt exceeds the admitted input-token bound' };
   if (inputBound + request.maxOutputTokens > caps.maxBillableTokens) {
     return { ok: false, reason: 'BILLABLE_BOUND_UNSUPPORTED: admitted billable bound cannot cover the conservative input and output ceiling' };
@@ -177,6 +179,6 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (!Number.isSafeInteger(ceiling) || ceiling / 1_000_000 > caps.maxCostUsd) {
     return { ok: false, reason: 'COST_BOUND_UNSUPPORTED: conservative ceiling exceeds the admitted cost bound' };
   }
-  const body = target === GROQ_ENDPOINT ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt) : requestBody(prompt, request, system);
+  const body = target === GROQ_ENDPOINT ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt, format) : requestBody(prompt, request, system);
   return { ok: true, request, body, target };
 }

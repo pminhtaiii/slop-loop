@@ -134,6 +134,40 @@ test('POST /api/conversations/repairs validates input and checks capacity before
   assert.equal(upstreamCalls.length, 0);
 });
 
+test('configured repair deadline retains the admitted ID for a read-only reload without replaying the start', { timeout: 15000 }, async t => {
+  let starts = 0;
+  const upstream = createServer(async (req, res) => {
+    if (req.method === 'POST') {
+      starts++;
+      await readBody(req);
+      assert.equal(req.headers['x-studio-progress'], '1');
+      res.writeEarlyHints({ link: '</api/experiments/exp-slow>; rel="status"', 'x-experiment-id': 'exp-slow' });
+      return;
+    }
+    assert.equal(req.url, '/api/experiments/exp-slow');
+    sendJson(res, 200, { ok: true, result: { id: 'exp-slow', status: 'running', version: 1 } });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const addr = upstream.address();
+  assert.ok(addr && typeof addr === 'object');
+  const ui = await startWorkspaceUiServer({ targetUrl: `http://127.0.0.1:${addr.port}`, token: TOKEN, port: 0, proxyTimeoutMs: 1000 });
+  t.after(async () => {
+    upstream.closeAllConnections();
+    upstream.close();
+    await ui.close();
+  });
+  const headers = { 'Content-Type': 'application/json', 'x-operator-token': TOKEN, origin: ui.url };
+  const response = await fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify({ source: { kind: 'catalog', caseIds: ['C01'] } }) });
+  assert.equal(response.status, 202);
+  const { result } = (await response.json()) as { result: { activityId: string } };
+  const events = await readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
+  assert.ok(events.some(e => (e['details'] as { experimentId?: string } | undefined)?.experimentId === 'exp-slow'));
+  assert.equal(events.at(-1)?.['outcomeCode'], 'UPSTREAM_TIMEOUT');
+  const reload = await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers });
+  assert.equal(reload.status, 200);
+  assert.equal(starts, 1);
+});
+
 test('POST /api/conversations/repairs streams incremental SSE before held upstream, reads owner once, scrubs secrets, and enforces caller isolation', async t => {
   const upstreamCalls: UpstreamCall[] = [];
   let releasePost!: () => void;
@@ -152,6 +186,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
     };
     upstreamCalls.push(call);
     if (req.method === 'POST' && req.url === '/api/experiments') {
+      res.writeEarlyHints({ link: '</api/experiments/exp-held-1>; rel="status"', 'x-experiment-id': 'exp-held-1' });
       await postHeld;
       sendJson(res, 200, {
         ok: true,
@@ -237,8 +272,23 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
   const initialText = new TextDecoder().decode(firstChunk.value);
   assert.match(initialText, /"kind":"started"/u);
 
+  // The same experiment must be recoverable before the long-running graph returns.
+  let expired = false;
+  const safety = setTimeout(() => {
+    expired = true;
+    releasePost();
+  }, 3000);
+  let early = initialText;
+  while (!early.includes('exp-held-1') && upstreamCalls.length <= 1) {
+    const part = await reader.read();
+    if (part.done) break;
+    early += new TextDecoder().decode(part.value);
+  }
+  clearTimeout(safety);
   releasePost();
-  let rest = initialText;
+  assert.equal(expired, false, 'missing early experiment ID');
+  assert.match(early, /"experimentId":"exp-held-1"/u);
+  let rest = early;
   for (;;) {
     const next = await reader.read();
     if (next.done) break;

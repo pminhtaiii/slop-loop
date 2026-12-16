@@ -1,11 +1,39 @@
 export const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
 
-export function groqRequestBody(model: string, maxOutputTokens: number, system: string, prompt: string): string {
+export function strictGroqCoder(model: string, role: string): boolean {
+  return role === 'coder' && (model === 'openai/gpt-oss-120b' || model === 'openai/gpt-oss-20b');
+}
+
+/** Strict structured outputs need a closed root object. Keep the proposal union inside that envelope. */
+export function groqCoderFormat(purpose: string): { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } } {
+  const string = { type: 'string' };
+  const strings = { type: 'array', items: string };
+  const object = (properties: Record<string, unknown>) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+  const variant = (kind: string, fields: Record<string, unknown>) => object({ kind: { type: 'string', enum: [kind] }, proposalId: string, ...fields });
+  const anyOf = [
+    variant('inspect', {
+      operation: { type: 'string', enum: ['list_dir', 'read_file', 'search_code', 'run_check'] },
+      args: { anyOf: [object({ path: string }), object({ query: string }), object({ checkId: string })] },
+    }),
+  ];
+  if (purpose === 'propose-patch' || purpose === 'propose-repair') {
+    anyOf.push(variant('propose-patch', { diff: string, targetPaths: strings, approvedPlanRef: string }));
+  } else {
+    anyOf.push(
+      variant('propose-plan', { diagnosis: string, strategy: string, suspectedLocations: strings, scopedPaths: strings, evidenceRefs: strings }),
+      variant('request-info', { questions: { type: 'array', items: object({ questionId: string, text: string }) }, evidenceRefs: strings }),
+      variant('stop', { reasonCode: string, summary: string, evidenceRefs: strings }),
+    );
+  }
+  return { type: 'json_schema', json_schema: { name: 'coder_proposal', strict: true, schema: object({ proposal: { anyOf } }) } };
+}
+
+export function groqRequestBody(model: string, maxOutputTokens: number, system: string, prompt: string, format?: ReturnType<typeof groqCoderFormat>): string {
   return JSON.stringify({
     model,
     max_completion_tokens: maxOutputTokens,
     stream: false,
-    response_format: { type: 'json_object' },
+    response_format: format ?? { type: 'json_object' },
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: prompt },
