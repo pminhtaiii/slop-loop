@@ -41,7 +41,7 @@ export const CONVERSATION_AUTO = String.raw`
   }
   async function submitAuto(action){
     var q=state.questions, input=byId("conv-prompt-input");
-    var text=input.value.trim(),key=q.autoKey||crypto.randomUUID();
+    var original=action?null:input.value,text=input.value.trim(),key=q.autoKey||crypto.randomUUID();
     if(!action&&(!text||q.autoKey||auto.disabled||!state.target))return;
     var attempt={};
     q.attempt=attempt;
@@ -72,12 +72,14 @@ export const CONVERSATION_AUTO = String.raw`
       // A switch after dispatch detaches. Keep the key until the user returns to check status.
       if(state.workflow!=="questions"&&(state.workflow!=="repair"||state.repair.inspectOnly))return;
       clearAuto(q);
+      var edited=input.value!==original?input.value:null;
       input.value="";
       if(state.workflow==="questions")switchWorkflow("repair");
-      return receiveAutoRepair(ctx,key,result,action);
+      if(edited!==null)input.value=edited;
+      return receiveAutoRepair(ctx,key,result,action,edited===null?"":null);
     }else if(result?.state==="started"&&result.activityId&&result.sessionId&&state.workflow==="questions"){
       q.autoTarget=result.target;
-      return sliceHandlers.questions.submit(ctx,{...result,text:action?"Recovered question":text});
+      return sliceHandlers.questions.submit(ctx,{...result,original:original,text:action?"Recovered question":text});
     }
     renderAll();
   }

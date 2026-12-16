@@ -157,3 +157,27 @@ test('a late start cannot overtake cancellation, and a failed latest check overr
   assert.doesNotMatch(stream, /"kind":"completed"/);
   assert.equal(starts.length, 1);
 });
+
+test('owner lookup recovers ambiguous admission without a second POST', async t => {
+  const { ui, send, request, draft, options, starts } = await fixture();
+  t.after(() => ui.close());
+  options.lose = true;
+  const a = await receipt(await send());
+  await (await request('activity/' + a.activityId)).text();
+  options.recovered = 'exp1';
+  const recovered = await receipt(await request('conversations/intake', { action: 'status', idempotencyKey: draft.idempotencyKey }));
+  assert.equal(recovered.experimentId, 'exp1');
+  assert.equal((await request('conversations/repairs/exp1')).status, 200);
+  assert.equal(starts.length, 1);
+});
+test('confirmed active experiment refusal releases the caller reservation', async t => {
+  const { ui, send, request, options, starts } = await fixture();
+  t.after(() => ui.close());
+  options.refused = true;
+  const a = await receipt(await send());
+  assert.match(await (await request('activity/' + a.activityId)).text(), /EXPERIMENT_ACTIVE/);
+  options.refused = false;
+  const b = await receipt(await send({ idempotencyKey: 'retry' }));
+  assert.match(await (await request('activity/' + b.activityId)).text(), /completed/);
+  assert.equal(starts.length, 2);
+});

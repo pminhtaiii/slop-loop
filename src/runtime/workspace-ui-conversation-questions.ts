@@ -136,6 +136,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       var draft = q.freshDraft || q.draft || "";
       q.sessionId = null;
       q.autoTarget = null;
+      clearAuto(q);
       q.sessionVersion = 0;
       q.unconfirmed = null;
       q.taskId = null;
@@ -246,7 +247,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         ++q.generation;
         q.freshDraft = text;
         q.draft = "";
-        if (promptInput) promptInput.value = "";
+        if (promptInput&&(!admission||promptInput.value===admission.original)) promptInput.value = "";
         ctx.setStatus("Submitting...");
         ctx.renderAll();
 

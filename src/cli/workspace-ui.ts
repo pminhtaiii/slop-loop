@@ -247,15 +247,10 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     },
     proxyTimeoutMs,
   );
+  const missingHost = Boolean(options.live) && !options.hostPath && !options.targetUrl;
+  const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
   const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, uc02TargetUrl ?? targetUrl, targetUrl) : undefined;
-  const intake = createIntake(
-    options.studio?.intake,
-    activityRegistry,
-    proxyToken,
-    options.live && !options.hostPath && !options.targetUrl ? undefined : targetUrl,
-    options.studio?.auto,
-    uc02TargetUrl ?? targetUrl,
-  );
+  const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, uc02TargetUrl ?? targetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -328,9 +323,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             activityRegistry,
             triageRoute,
             getUc02TargetUrl: () => uc02TargetUrl ?? targetUrl,
-            repairTimeoutMs: options.proxyTimeoutMs ?? 90 * 60_000,
+            repairTimeoutMs,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
-            isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),
+            isMissingRepairHost: () => resolvedTarget === 'standalone' || missingHost,
             fetch: options.fetch,
           })
         ) {

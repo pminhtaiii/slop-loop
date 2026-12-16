@@ -1,7 +1,9 @@
 export const CONVERSATION_TARGETS = String.raw`
   var picker=byId("python-target");
   routes.targets={method:"GET",path:"/api/conversations/targets"};
+  var expiryTimer;
   async function loadTargets(){
+    clearTimeout(expiryTimer);
     if(!picker)return;
     var active=state;
     state.target=null;
@@ -21,6 +23,11 @@ export const CONVERSATION_TARGETS = String.raw`
         if(opt.children.length)picker.appendChild(opt);
       });
       picker.disabled=!rows.length;
+      if(rows.length)expiryTimer=setTimeout(function(){
+        if(active!==state)return;
+        state.error="Project selection expired. Choose a project again.";
+        void loadTargets();
+      },14*60*1000);
       picker.onchange=function(){
         if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
         cancelAuto();

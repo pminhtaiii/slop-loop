@@ -30,6 +30,8 @@ async function startFixture(auto?: IntakeProvider) {
     changed: false,
     missing: false,
     lose: false,
+    refused: false,
+    recovered: '',
     failed: false,
     allowed: true,
     maxCalls: 20,
@@ -59,6 +61,7 @@ async function startFixture(auto?: IntakeProvider) {
     if (path === '/api/catalog') return Response.json({ profileId: 'python', repositoryIds: ['other', 'calc'], checkSetIds: ['wrong', 'unit'] });
     if (path === '/api/experiments') {
       starts.push(JSON.parse(String(init?.body)) as unknown);
+      if (options.refused) return Response.json({ error: { code: 'EXPERIMENT_ACTIVE' } }, { status: 409 });
       if (options.lose) throw new Error('lost');
     }
     if (options.phase) {
@@ -113,7 +116,11 @@ async function startFixture(auto?: IntakeProvider) {
     token,
     studio: {
       ...(auto ? { auto } : {}),
-      targets: { current: () => (auto ? [{ ...target, name: 'Other', questionId: 'other', repair: { ...target.repair, repositoryId: 'other' } }, target] : [target]), fetchForRoot: () => owner },
+      targets: {
+        findExperiment: async (transport, key) => (transport === owner && key.startsWith('rep-') ? options.recovered : undefined),
+        current: () => (auto ? [{ ...target, name: 'Other', questionId: 'other', repair: { ...target.repair, repositoryId: 'other' } }, target] : [target]),
+        fetchForRoot: () => owner,
+      },
       intake: {
         maxTokens: options.maxTokens,
         maxConcurrent: options.maxConcurrent,

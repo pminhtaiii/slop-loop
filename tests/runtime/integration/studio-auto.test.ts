@@ -18,6 +18,8 @@ test('one Decision 2 request starts the original question on the selected reposi
   const stream = await events();
   assert.match(stream, /answered/u);
   assert.equal(await events(), stream);
+  assert.ok(a.sessionId && stream.includes(a.sessionId));
+  assert.equal((await request('conversations/questions/s1')).status, 403);
   assert.equal(calls.length, 1);
   assert.deepEqual(JSON.parse(calls[0] ?? ''), {
     model: 'gemini-decision-2',
@@ -39,6 +41,17 @@ test('one Decision 2 request starts the original question on the selected reposi
   assert.equal(posts[1]?.key, 'auto-' + a.activityId + '-t');
   const snap = await request('conversations/questions/' + a.sessionId);
   assert.match(await snap.text(), /calculator.py/u);
+});
+
+test('telemetry failure preserves a valid provider decision', async t => {
+  const { provider, submit, request } = await setup(t);
+  Object.assign(provider, {
+    record: () => {
+      throw new Error('telemetry unavailable');
+    },
+  });
+  const a = await read(await submit());
+  assert.match(await (await request('activity/' + a.activityId)).text(), /answered/u);
 });
 
 test('uncertain, incomplete, mixed, negated and invalid decisions never start an owner', async t => {
@@ -149,6 +162,8 @@ test('ambiguous owner receipts stay locked, scoped and replayable without repeat
   assert.deepEqual(await read(await submit(status)), start);
   assert.deepEqual(await read(await submit()), start);
   assert.equal((await submit(status, { 'x-studio-caller': 'foreign' })).status, 404);
+  assert.equal((await submit({ ...input, idempotencyKey: 'fresh' })).status, 409);
+  assert.equal((await request('conversations/questions', { selection: input.selection, question })).status, 409);
   const session = 'conversations/questions/' + start.sessionId;
   assert.equal((await request(session, undefined, { 'x-studio-caller': 'foreign' })).status, 403);
   assert.equal((await request(session)).status, 409);

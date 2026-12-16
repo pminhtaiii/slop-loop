@@ -171,6 +171,7 @@ try {
       const inspect = async () => {
         await page.getByText(/Inspect exact action/).press('Enter');
         await visible('Page 2 of 2');
+        await page.getByRole('button', { name: 'Approve Action', disabled: false }).waitFor();
       };
       const approve = button('Approve Action');
       assert.ok(await approve.isDisabled());

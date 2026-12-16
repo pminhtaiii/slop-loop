@@ -52,7 +52,11 @@ export function createIntakeCall(
     } catch {
       return undefined;
     } finally {
-      config.record?.({ correlation: id, durationMs: Date.now() - start, calls, tokens, outcome: stop.aborted ? 'aborted' : outcome });
+      try {
+        config.record?.({ correlation: id, durationMs: Date.now() - start, calls, tokens, outcome: stop.aborted ? 'aborted' : outcome });
+      } catch {
+        // Optional telemetry cannot change the provider outcome.
+      }
     }
   };
 }

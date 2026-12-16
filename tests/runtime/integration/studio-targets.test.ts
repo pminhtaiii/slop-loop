@@ -165,3 +165,19 @@ test('a local repair uses the registered root and does not accept bindings swapp
   assert.equal((await request('conversations/repairs', { selection, bugInput })).status, 400);
   assert.equal(starts.length, 1);
 });
+
+test('prepared reproduction comes only from the host and missing owners never fall back', async t => {
+  const { repair, request, list, events, starts, reads } = await setup(t);
+  Object.assign(repair, { reproduction: 'Run calculator subtraction' });
+  const selection = (await list())[0]?.selection;
+  const complete = { ...bugInput, acceptanceCriteria: ['Returns two'] };
+  await events(await request('conversations/repairs', { selection, bugInput: complete, idempotencyKey: 'complete' }));
+  assert.deepEqual(starts[0]?.body, {
+    profileId: 'python',
+    idempotencyKey: 'complete',
+    source: { kind: 'bug', repositoryId: 'calc', checkSetId: 'unit', bugInput: { ...complete, reproduction: 'Run calculator subtraction' } },
+  });
+  assert.equal((await request('conversations/repairs/exp1', undefined, 'foreign')).status, 409);
+  assert.equal((await request('conversations/repairs/missing')).status, 409);
+  assert.deepEqual(reads, []);
+});

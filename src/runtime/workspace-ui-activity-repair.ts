@@ -1,15 +1,12 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { requestTargets } from './studio-targets.ts';
-import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { executeRepair, isObj, readBody, parseStart, only, txt, listOk, idOf } from './workspace-ui-repair-request.ts';
+import { executeRepair, isObj, readBody, parseStart, only, txt, intOf, parseDecision, parseContinue, parseAnswer, idOf } from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
-const SHA_RE = /^sha256:[a-f0-9]{64}$/u;
-const QD_RE = /^(?:sha256:)?[a-f0-9]{64}$/u;
 const STAGES: Readonly<Record<string, string>> = {
   investigation_completed: 'investigate',
   plan_proposed: 'proposed_plan',
@@ -32,7 +29,6 @@ export interface ConversationRepairContext {
 }
 
 type Obj = Record<string, unknown>;
-const intOf = (v: unknown, min: number) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : undefined);
 const codeOf = (v: unknown, fb = 'UPSTREAM_ERROR') => (typeof v === 'string' && CODE_RE.test(v) ? v : fb);
 const unwrap = (b: unknown) => (isObj(b) ? (isObj(b['result']) ? b['result'] : b) : undefined);
 const expOf = (b: unknown) => {
@@ -57,42 +53,6 @@ export const sendJson = (res: ServerResponse, s: number, body: unknown): void =>
 const okRes = (res: ServerResponse, result: unknown) => sendJson(res, 202, { ok: true, result });
 const sendErr = (res: ServerResponse, s: number, c: string, m: string, aid?: string) =>
   sendJson(res, s, { ok: false, error: { code: codeOf(c, 'REQUEST_FAILED'), message: sanitizeActivityText(m, 240), ...(aid ? { activityId: aid } : {}) } });
-
-function parseDecision(b: Obj) {
-  if (!only(b, ['presentationDigest', 'expectedVersion', 'decision', 'idempotencyKey'])) return;
-  const pd = b['presentationDigest'],
-    ev = intOf(b['expectedVersion'], 1),
-    dec = b['decision'],
-    key = idOf(b['idempotencyKey']);
-  return typeof pd === 'string' && SHA_RE.test(pd) && ev !== undefined && (dec === 'approve' || dec === 'reject') && key
-    ? { presentationDigest: pd, expectedVersion: ev, decision: dec, idempotencyKey: key }
-    : undefined;
-}
-
-function parseContinue(b: Obj) {
-  if (!only(b, ['kind', 'expectedTaskVersion', 'expectedControlVersion', 'feedback', 'decisionRef', 'idempotencyKey'])) return;
-  const k = b['kind'],
-    tv = intOf(b['expectedTaskVersion'], k === 'end' ? 0 : 1),
-    cv = intOf(b['expectedControlVersion'], 0),
-    fb = b['feedback'] === undefined ? undefined : txt(b['feedback'], 4096),
-    dr = b['decisionRef'] === undefined ? undefined : idOf(b['decisionRef']),
-    key = b['idempotencyKey'] === undefined ? `dir-${randomUUID()}` : idOf(b['idempotencyKey']);
-  return (k === 'resume' || k === 'revise' || k === 'end') && tv !== undefined && cv !== undefined && (b['feedback'] === undefined || fb) && (b['decisionRef'] === undefined || dr) && key
-    ? { kind: k, expectedTaskVersion: tv, expectedControlVersion: cv, feedback: fb, decisionRef: dr, idempotencyKey: key }
-    : undefined;
-}
-
-function parseAnswer(b: Obj) {
-  if (!only(b, ['questionId', 'questionDigest', 'experimentVersion', 'expectedVersion', 'answers', 'idempotencyKey'])) return;
-  const qid = idOf(b['questionId']),
-    qd = b['questionDigest'],
-    ev = intOf(b['expectedVersion'] ?? b['experimentVersion'], 1),
-    key = b['idempotencyKey'] === undefined ? `ans-${randomUUID()}` : idOf(b['idempotencyKey']),
-    raw = b['answers'];
-  return qid && typeof qd === 'string' && QD_RE.test(qd) && ev !== undefined && key && Array.isArray(raw) && raw.length && listOk(raw, 16, 1024)
-    ? { questionId: qid, questionDigest: qd, expectedVersion: ev, answers: (raw as string[]).map(s => s.trim()), idempotencyKey: key }
-    : undefined;
-}
 
 function originOf(c: ConversationRepairContext) {
   const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
@@ -146,7 +106,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     }
   }
 
-  async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse) {
+  async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse, refused?: () => Promise<void>) {
     const up = await callUp(m, p, b, aid);
     if (up.ok && up.status >= 200 && up.status < 300) return up.body;
     const e = upErr(up);
@@ -154,6 +114,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       emit(aid, 'waiting', 'status_unknown', 'Wait expired. Reload owner state before taking action.', executionId, up.c);
       return undefined;
     }
+    if (up.ok && up.status === 409 && e.c === 'EXPERIMENT_ACTIVE') await refused?.();
     fail(aid, e.c, e.m);
     if (res) sendErr(res, up.status, e.c, e.m, aid);
     return undefined;
@@ -241,7 +202,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 }
 
 /** Dispatch exactly once after intake reservation. Lost owner receipts are ambiguous. */
-export async function startIntakeRepair(ctx: ConversationRepairContext, aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void): Promise<void> {
+export async function startIntakeRepair(ctx: ConversationRepairContext, aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void): Promise<true | undefined> {
   const origin = originOf(ctx);
   if (!origin) return;
   const ops = makeOps(ctx, origin);
@@ -249,11 +210,16 @@ export async function startIntakeRepair(ctx: ConversationRepairContext, aid: str
   const result = await ops.callUp('POST', '/api/experiments', body, aid);
   const exp = result.ok && result.status >= 200 && result.status < 300 ? expOf(result.body) : undefined;
   if (!exp) {
+    if (result.ok && result.status === 409 && upErr(result).c === 'EXPERIMENT_ACTIVE') {
+      ops.fail(aid, 'EXPERIMENT_ACTIVE', 'Another experiment is active.');
+      return true;
+    }
     ops.emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.');
     return;
   }
   remember(String(exp['id']));
   await ops.projectResult(aid, exp);
+  return undefined;
 }
 
 export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {
@@ -263,8 +229,9 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
   if (!origin) return (sendErr(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target.'), true);
   const targets = requestTargets(req);
   const owner = targets?.owner(callerScope, route.params['id'] ?? '');
+  if (targets && route.name !== 'repairStartAsync' && !owner) return (sendErr(res, 409, 'OWNER_UNAVAILABLE', 'No unique repair owner. Reconcile with the operator.'), true);
   let ops = makeOps(owner ? { ...ctx, fetch: owner } : ctx, origin);
-  let selectedOwner: typeof fetch | undefined;
+  let selected: Awaited<ReturnType<NonNullable<typeof targets>['resolve']>>;
 
   if (route.name === 'repairStartAsync') {
     const a = await ops.admit<NonNullable<ReturnType<typeof parseStart>>>(
@@ -276,22 +243,35 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
         if (!('selection' in body)) return parseStart(body);
         const bugInput = body['bugInput'];
         if (!only(body, ['selection', 'idempotencyKey', 'bugInput']) || !isObj(bugInput) || 'reproduction' in bugInput) return;
-        const selected = await requestTargets(req)?.resolve(req, body['selection']);
+        selected = await targets?.resolve(req, body['selection']);
         if (!selected?.target.repair) return;
         const { profileId, repositoryId, checkSetId } = selected.target.repair;
-        selectedOwner = selected.repairFetch;
-        ops = makeOps({ ...ctx, fetch: selectedOwner }, origin);
+        if (selected.target.repair.reproduction) bugInput['reproduction'] = selected.target.repair.reproduction;
         return parseStart({ profileId, idempotencyKey: body['idempotencyKey'], source: { kind: 'bug', repositoryId, checkSetId, bugInput } });
       },
     );
     if (!a) return true;
+    const selectedOwner = await selected?.prepareRepair().catch(() => undefined);
+    if ((selected && !selectedOwner) || targets?.pendingRepairs.has(callerScope)) {
+      await selected?.discard();
+      const code = selected && !selectedOwner ? 'TARGET_UNAVAILABLE' : 'ADMISSION_UNKNOWN';
+      ops.fail(a.id, code, 'Repair was not dispatched.');
+      sendErr(res, 409, code, 'Repair was not dispatched.', a.id);
+      return true;
+    }
+    if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner }, origin);
+    targets?.pendingRepairs.add(callerScope);
     okRes(res, { activityId: a.id });
     void (async () => {
       ops.emit(a.id, 'progress', 'investigating', 'Starting investigation.');
-      const b = await ops.callOk(a.id, 'POST', '/api/experiments', { ...(a.v.profileId ? { profileId: a.v.profileId } : {}), idempotencyKey: a.v.idempotencyKey, source: a.v.source });
+      const b = await ops.callOk(a.id, 'POST', '/api/experiments', a.v, undefined, async () => {
+        targets?.pendingRepairs.delete(callerScope);
+        await selected?.discard();
+      });
       const exp = b === undefined ? undefined : expOf(b);
       if (b !== undefined && !exp) return void ops.fail(a.id, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid response.');
-      if (exp && selectedOwner) targets?.remember(callerScope, String(exp['id']), selectedOwner);
+      if (exp) targets?.pendingRepairs.delete(callerScope);
+      if (exp) targets?.remember(callerScope, String(exp['id']), selectedOwner ?? ctx.fetch ?? globalThis.fetch);
       if (exp) await ops.projectResult(a.id, exp);
     })();
     return true;

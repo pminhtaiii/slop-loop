@@ -65,3 +65,46 @@ export function parseStart(b: Obj): { profileId?: string; source: Obj; idempoten
   if ((bug['acceptanceCriteria'] !== undefined && !listOk(bug['acceptanceCriteria'], 16, 1024)) || (bug['constraints'] !== undefined && !listOk(bug['constraints'], 16, 1024))) return;
   return { ...(pid ? { profileId: pid } : {}), idempotencyKey: key, source: s };
 }
+
+const SHA_RE = /^sha256:[a-f0-9]{64}$/u;
+const QD_RE = /^(?:sha256:)?[a-f0-9]{64}$/u;
+export const intOf = (v: unknown, min: number): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : undefined);
+export function parseDecision(b: Obj): { presentationDigest: string; expectedVersion: number; decision: 'approve' | 'reject'; idempotencyKey: string } | undefined {
+  if (!only(b, ['presentationDigest', 'expectedVersion', 'decision', 'idempotencyKey'])) return;
+  const pd = b['presentationDigest'],
+    ev = intOf(b['expectedVersion'], 1),
+    dec = b['decision'],
+    key = idOf(b['idempotencyKey']);
+  return typeof pd === 'string' && SHA_RE.test(pd) && ev !== undefined && (dec === 'approve' || dec === 'reject') && key
+    ? { presentationDigest: pd, expectedVersion: ev, decision: dec, idempotencyKey: key }
+    : undefined;
+}
+
+export function parseContinue(
+  b: Obj,
+):
+  | { kind: 'resume' | 'revise' | 'end'; expectedTaskVersion: number; expectedControlVersion: number; feedback: string | undefined; decisionRef: string | undefined; idempotencyKey: string }
+  | undefined {
+  if (!only(b, ['kind', 'expectedTaskVersion', 'expectedControlVersion', 'feedback', 'decisionRef', 'idempotencyKey'])) return;
+  const k = b['kind'],
+    tv = intOf(b['expectedTaskVersion'], k === 'end' ? 0 : 1),
+    cv = intOf(b['expectedControlVersion'], 0),
+    fb = b['feedback'] === undefined ? undefined : txt(b['feedback'], 4096),
+    dr = b['decisionRef'] === undefined ? undefined : idOf(b['decisionRef']),
+    key = b['idempotencyKey'] === undefined ? `dir-${randomUUID()}` : idOf(b['idempotencyKey']);
+  return (k === 'resume' || k === 'revise' || k === 'end') && tv !== undefined && cv !== undefined && (b['feedback'] === undefined || fb) && (b['decisionRef'] === undefined || dr) && key
+    ? { kind: k, expectedTaskVersion: tv, expectedControlVersion: cv, feedback: fb, decisionRef: dr, idempotencyKey: key }
+    : undefined;
+}
+
+export function parseAnswer(b: Obj): { questionId: string; questionDigest: string; expectedVersion: number; answers: string[]; idempotencyKey: string } | undefined {
+  if (!only(b, ['questionId', 'questionDigest', 'experimentVersion', 'expectedVersion', 'answers', 'idempotencyKey'])) return;
+  const qid = idOf(b['questionId']),
+    qd = b['questionDigest'],
+    ev = intOf(b['expectedVersion'] ?? b['experimentVersion'], 1),
+    key = b['idempotencyKey'] === undefined ? `ans-${randomUUID()}` : idOf(b['idempotencyKey']),
+    raw = b['answers'];
+  return qid && typeof qd === 'string' && QD_RE.test(qd) && ev !== undefined && key && Array.isArray(raw) && raw.length && listOk(raw, 16, 1024)
+    ? { questionId: qid, questionDigest: qd, expectedVersion: ev, answers: (raw as string[]).map(s => s.trim()), idempotencyKey: key }
+    : undefined;
+}

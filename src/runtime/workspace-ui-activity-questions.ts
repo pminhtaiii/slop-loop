@@ -1,5 +1,6 @@
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
+import { type Tracked, trackerFor, remember, pendingQuestion } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -15,23 +16,6 @@ export interface ConversationQuestionsContext {
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
-interface Tracked {
-  readonly ownerScope: string;
-  readonly selectedFetch?: typeof fetch;
-  uc02Id: string | null;
-  ver: number;
-  taskId: string | null;
-  turnId: string | null;
-  clarId: string | null;
-  opId: string | null;
-  expired: boolean;
-  active?: boolean;
-  unknown?: boolean;
-  receiptVersion?: number;
-  activityId?: string;
-  submissionId?: string | undefined;
-}
-
 interface Runner {
   readonly ctx: ConversationQuestionsContext;
   readonly fetchFn: typeof globalThis.fetch;
@@ -44,7 +28,6 @@ const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const SAFE_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 const IN_FLIGHT = new Set(['accepted', 'queued', 'running']);
 const EXPIRED = new Set(['SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'SESSION_CLOSED']);
-const trackers = new WeakMap<WorkspaceActivityRegistry, Map<string, Tracked>>();
 const completionMs = Math.max(...Object.values(QUESTION_PRODUCT_PROFILES).map(profile => profile.runtime.maxElapsedMsTask)) + 30_000;
 const SESS = '/api/uc02/sessions';
 const enc = encodeURIComponent;
@@ -56,20 +39,6 @@ const codeOf = (v: unknown, fb: string): string => (typeof v === 'string' && SAF
 const posInt = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : fb);
 const expErr = (st: number, c?: string): boolean => st === 410 || (c !== undefined && EXPIRED.has(c)) || (st === 404 && c === 'NOT_FOUND');
 const badStr = (v: unknown, re?: RegExp): boolean => v !== undefined && (typeof v !== 'string' || (re !== undefined && !re.test(v)));
-
-function trackerFor(act: WorkspaceActivityRegistry): Map<string, Tracked> {
-  let m = trackers.get(act);
-  if (!m) trackers.set(act, (m = new Map()));
-  return m;
-}
-
-function remember(m: Map<string, Tracked>, entry: Tracked, key: string): void {
-  if (!m.has(key) && m.size >= 256) {
-    const first = m.keys().next().value;
-    if (first !== undefined) m.delete(first);
-  }
-  m.set(key, entry);
-}
 
 function decId(raw: string): string | null {
   try {
@@ -129,7 +98,7 @@ function failOp(r: Runner, actId: string, t: Tracked, st: number, code: string, 
   if (exp) t.expired = true;
   emit(r, actId, 'failed', exp ? 'session-expired' : 'failed', exp ? 'Session expired.' : 'Upstream failed.', {
     outcomeCode: exp ? 'SESSION_EXPIRED' : codeOf(code, 'UPSTREAM_ERROR'),
-    optionalFields: { sessionId: sid, ...(taskId ? { taskId } : {}), ...(exp ? { expired: true } : {}) },
+    optionalFields: { sessionId: t.studioId ?? sid, ...(taskId ? { taskId } : {}), ...(exp ? { expired: true } : {}) },
   });
 }
 
@@ -143,9 +112,11 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   if (t.receiptVersion && accepted && accepted < t.receiptVersion) t = { ...t };
   Object.assign(t, { opId, taskId, receiptVersion: accepted, activityId: actId, submissionId });
   const retrieving = opRes['stage'] === 'retrieval-started';
-  emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', { optionalFields: { sessionId: sid, taskId } });
+  emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', {
+    optionalFields: { sessionId: t.studioId ?? sid, taskId },
+  });
   const p = await uc02(r, `/api/uc02/operations/${enc(opId)}`, 'GET', undefined, undefined, () => {
-    if (!retrieving) emit(r, actId, 'progress', 'retrieval-started', 'Retrieving repository evidence.', { optionalFields: { sessionId: sid, taskId } });
+    if (!retrieving) emit(r, actId, 'progress', 'retrieval-started', 'Retrieving repository evidence.', { optionalFields: { sessionId: t.studioId ?? sid, taskId } });
   });
   if (!p.ok || !rec(p.result)) return failOp(r, actId, t, p.status, p.code ?? 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
   op = p.result;
@@ -156,7 +127,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const turnId = str(op['turnId']) ?? t.turnId;
   const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
   Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
-  const fields = { sessionId: sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
+  const fields = { sessionId: t.studioId ?? sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
   if (snap.kind === 'awaiting-clarification' || st === 'completed') {
     const wait = snap.kind === 'awaiting-clarification';
     emit(r, actId, wait ? 'waiting' : 'completed', wait ? 'awaiting-clarification' : 'answered', wait ? 'Clarification needed.' : 'Answer ready.', {
@@ -189,7 +160,7 @@ async function runWork(
     failOp(r, actId, t, res.status, res.code ?? 'UPSTREAM_ERROR', t.uc02Id ?? sid, tid);
     return null;
   };
-  let activeSid = isAsk ? t.uc02Id : sid;
+  let activeSid = t.uc02Id ?? (isAsk ? null : sid);
   let ver = isAsk ? t.ver || 1 : (expVer ?? t.ver);
   let turnId = expTurn !== undefined ? expTurn : t.turnId;
   let taskId = t.taskId ?? 'pending';
@@ -198,12 +169,12 @@ async function runWork(
     if (!cr) return;
     activeSid = idOr(cr['sessionId'], '');
     if (!activeSid) return failOp(r, actId, t, 502, 'INVALID_UPSTREAM_RESPONSE', sid, null);
-    const bound = r.tracker.get(activeSid);
+    const bound = t.selectedFetch ? undefined : r.tracker.get(activeSid);
     if (bound && bound.ownerScope !== t.ownerScope) return failOp(r, actId, t, 403, 'SESSION_FORBIDDEN', sid, null);
     ver = posInt(cr['sessionVersion'], ver);
     t.uc02Id = activeSid;
     t.ver = ver;
-    if (!bound) remember(r.tracker, t, activeSid);
+    if (!bound && !t.selectedFetch) remember(r.tracker, t, activeSid);
   } else if (isAsk || !ver || turnId === undefined) {
     const ex = await call(`${SESS}/${enc(activeSid)}`, 'GET', undefined, undefined, isAsk ? null : taskId);
     if (!ex) return;
@@ -249,7 +220,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   if (t.selectedFetch) r = { ...r, fetchFn: t.selectedFetch };
   const { taskId, opId } = t;
   if (t.active) {
-    json(res, 200, { ok: true, result: { sessionId: sid, status: 'running' } });
+    json(res, 200, { ok: true, result: { sessionId: t.studioId ?? sid, status: 'running' } });
     return true;
   }
   const session = await uc02(r, `${SESS}/${enc(sid)}`);
@@ -268,7 +239,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   if (!expired && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
   const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
-  const snap = buildSnap(sid, ver, expired, taskId, turnId, expired ? 'expired' : (str(op['status']) ?? 'running'), rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
+  const snap = buildSnap(t.studioId ?? sid, ver, expired, taskId, turnId, expired ? 'expired' : (str(op['status']) ?? 'running'), rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
   json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId, submissionId: t.submissionId } });
   return true;
@@ -314,11 +285,12 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   )
     return err(res, 400, 'INVALID_INPUT');
 
+  if (isAsk && pendingQuestion(ctx.activity, callerScope)) return err(res, 409, 'ADMISSION_UNKNOWN');
   const existing = rawSid ? tracker.get(rawSid) : undefined;
   if (rawSid && existing?.ownerScope !== callerScope) return err(res, 403, 'SESSION_FORBIDDEN');
   if (isAsk && existing?.selectedFetch) return err(res, 400, 'TARGET_REQUIRED');
   if (existing?.selectedFetch) runner = { ...runner, fetchFn: existing.selectedFetch };
-  const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.uc02Id ?? rawSid ?? '');
+  const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.studioId ?? existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
   if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
   const slot = ctx.activity.allocate({ ownerScope: callerScope, workflow: 'questions', bindingKey: sid });
@@ -329,7 +301,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   const clar = str(b['clarificationId']);
   const t: Tracked = existing ?? {
     ownerScope: callerScope,
-    ...('selection' in b ? { selectedFetch: runner.fetchFn } : {}),
+    ...('selection' in b ? { selectedFetch: runner.fetchFn, studioId: sid } : {}),
     uc02Id: isAsk ? (rawSid ?? null) : sid,
     ver: expVer ?? 1,
     taskId,
@@ -342,7 +314,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   t.active = true;
   t.unknown = true;
   remember(tracker, t, sid);
-  emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: sid, ...(taskId ? { taskId } : {}) } });
+  emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: t.studioId ?? sid, ...(taskId ? { taskId } : {}) } });
   json(res, 202, { ok: true, result: { activityId: slot.activityId, sessionId: sid, taskId: taskId ?? t.taskId ?? 'pending', ...(isAsk ? { repositoryId: repo ?? 'auto' } : { turnId: t.turnId }) } });
   void runWork(runner, slot.activityId, t, isAsk, q, str(b['idempotencyKey']) ?? `q-${randomUUID()}`, sid, repo, expVer, expTurn, clar, str(b['submissionId']))
     .catch(() => failOp(runner, slot.activityId, t, 502, 'UPSTREAM_ERROR', sid, taskId))
@@ -357,7 +329,7 @@ export function startIntakeQuestion(ctx: ConversationQuestionsContext, ownerScop
   const tracker = trackerFor(ctx.activity);
   const runner = { ctx, targetUrl: ctx.getUc02TargetUrl() ?? '', tracker, fetchFn: owner };
   const sid = 'qs_' + randomUUID();
-  const t: Tracked = { ownerScope, selectedFetch: owner, uc02Id: null, ver: 1, taskId: null, turnId: null, clarId: null, opId: null, expired: false, active: true, unknown: true };
+  const t: Tracked = { ownerScope, studioId: sid, selectedFetch: owner, uc02Id: null, ver: 1, taskId: null, turnId: null, clarId: null, opId: null, expired: false, active: true, unknown: true };
   remember(tracker, t, sid);
   emit(runner, activityId, 'progress', 'admitted', 'Question admitted.', { optionalFields: { sessionId: sid } });
   void runWork(runner, activityId, t, true, question, 'auto-' + activityId, sid, repo)

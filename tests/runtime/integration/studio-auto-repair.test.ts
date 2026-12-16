@@ -61,7 +61,7 @@ for (const scenario of ['unchanged', 'edited', 'missing', 'low missing', 'unreso
   });
 
 test('lost owner receipt locks both manual repair paths and fresh keys', async t => {
-  const { ui, send, draft, request, options, counts } = await repairFixture();
+  const { ui, send, draft, request, options, counts, policy, first } = await repairFixture();
   t.after(() => ui.close());
   options.lose = true;
   const a = await read(await send());
@@ -71,6 +71,10 @@ test('lost owner receipt locks both manual repair paths and fresh keys', async t
   assert.equal((await request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey: 'new' })).status, 409);
   assert.equal((await request('conversations/intake', { action: 'status', idempotencyKey: draft.idempotencyKey }, 'other')).status, 404);
   assert.deepEqual(counts(), [1, 1, 1]);
+  policy.decision = clear;
+  const q = await read(await send({ selection: first, text: question, idempotencyKey: 'unrelated' }));
+  assert.match(await (await request('activity/' + q.activityId)).text(), /answered/);
+  assert.deepEqual(counts(), [2, 1, 1]);
 });
 
 test('one composer distinguishes cited question, unsupported request, and incompatible target', async t => {

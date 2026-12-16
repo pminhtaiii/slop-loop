@@ -11,6 +11,7 @@ import { sendJson, startIntakeRepair } from './workspace-ui-activity-repair.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 
 import { createClassifier, explicitRepair, uncertain } from './studio-routing.ts';
+import { pendingQuestion } from './studio-question-sessions.ts';
 import { startIntakeQuestion } from './workspace-ui-activity-questions.ts';
 
 interface Draft {
@@ -26,6 +27,7 @@ interface Draft {
   state: 'extracting' | 'clarify' | 'manual' | 'cancelled' | 'started' | 'unknown';
   target?: string;
   experimentId?: string;
+  reconcile?: (() => Promise<void>) | undefined;
   sessionId?: string;
   suggestion?: 'repair';
 }
@@ -36,9 +38,10 @@ export function createIntake(
   url: string | undefined,
   auto: IntakeProvider | undefined,
   questionUrl: string | undefined,
+  executionTimeoutMs: number,
 ): { handle: (req: IncomingMessage, res: ServerResponse) => Promise<void>; blockRetry: (req: IncomingMessage, res: ServerResponse, path: string) => boolean } {
   // A lost owner receipt cannot be resolved by submitting another key.
-  const pendingRepairs = new Set<string>();
+
   const drafts = new Map<string, Draft>();
   // A navigation can deliver its cancellation before the original POST body.
   const cancelled = new Set<string>();
@@ -63,8 +66,11 @@ export function createIntake(
     if (Array.isArray(b)) return refuse(b[0]);
     const key = idOf(b['idempotencyKey']);
     if (!key) return refuse();
+    const { pendingRepairs } = targets;
     const scope = studioScope(req, token);
-    const identity = scope + ':' + key;
+    const identity = createHash('sha256')
+      .update(JSON.stringify([scope, key]))
+      .digest('hex');
     let draft = drafts.get(identity);
     const reply = (d: Draft) =>
       sendJson(res, 202, {
@@ -83,10 +89,15 @@ export function createIntake(
       });
     if (only(b, ['idempotencyKey', 'action']) && (b['action'] === 'status' || b['action'] === 'cancel')) {
       if (!draft) {
-        if (b['action'] === 'cancel' && drafts.size + cancelled.size < 1024) cancelled.add(identity);
+        if (b['action'] === 'cancel' && !cancelled.has(identity)) {
+          cancelled.add(identity);
+          // A pre-arrival cancellation covers the lifetime of the signed selection.
+          setTimeout(() => cancelled.delete(identity), 900000).unref();
+        }
         return refuse(404);
       }
       if (b['action'] === 'cancel' && ['extracting', 'clarify'].includes(draft.state)) stop(draft, 'cancelled');
+      if (draft.state === 'unknown' && b['action'] === 'status') await draft.reconcile?.();
       return reply(draft);
     }
     const { selection, version, mode } = b;
@@ -105,11 +116,23 @@ export function createIntake(
       .update(JSON.stringify([mode, selection, text]))
       .digest('hex');
     if (draft?.hashes[version - 1]) return hash === draft.hashes[version - 1] ? reply(draft) : refuse(409);
-    if (pendingRepairs.has(scope)) return refuseRetry(res);
+    if (pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) return refuseRetry(res);
+    if (mode === 'auto' && pendingQuestion(activity, scope)) return sendJson(res, 409, { ok: false, error: { code: 'ADMISSION_UNKNOWN', message: 'Check the current question.' } });
     if (!draft) {
       if (version !== 1) return refuse(409);
       if (cancelled.has(identity)) return refuse(409);
-      if (drafts.size + cancelled.size >= 1024) return refuse(429);
+      // The activity registry limits live work. Retire old receipts to hashed
+      // tombstones so even a delayed replay cannot dispatch a second start.
+      if (drafts.size >= 1024) {
+        for (const [key, old] of drafts) {
+          if (old.state === 'manual' || old.state === 'cancelled' || old.experimentId || old.sessionId) {
+            drafts.delete(key);
+            cancelled.add(key);
+            break;
+          }
+        }
+        if (drafts.size >= 1024) return refuse(429);
+      }
       const slot = activity.allocate({ ownerScope: scope, workflow: mode === 'auto' ? 'default' : 'repair', bindingKey: identity });
       if (!slot.ok) return refuse(429);
       draft = { mode, activityId: slot.activityId, controller: new AbortController(), selection, hashes: [], state: 'extracting', text: '', facts: {} };
@@ -138,7 +161,7 @@ export function createIntake(
       if (decision === 'question') {
         if (!questionUrl || uncertain(input)) return manual();
         const current = await targets.resolve(req, selection).catch(() => undefined);
-        if (!current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
+        if (pendingQuestion(activity, scope) || !current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
         activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Ask codebase for ' + d.target });
         d.state = 'started';
         d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: () => questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch);
@@ -173,22 +196,43 @@ export function createIntake(
     }
     const selected = await targets.resolve(req, selection).catch(() => undefined);
     if (!selected?.target.repair || !repairEligible()) return manual();
-    const { profileId, repositoryId, checkSetId } = selected.target.repair;
-    const body = parseStart({ profileId, idempotencyKey: 'rep-' + d.activityId, source: { kind: 'bug', repositoryId, checkSetId, bugInput: facts } });
+    const { profileId, repositoryId, checkSetId, reproduction } = selected.target.repair;
+    const body = parseStart({
+      profileId,
+      idempotencyKey: 'rep-' + d.activityId,
+      source: { kind: 'bug', repositoryId, checkSetId, bugInput: reproduction ? { ...facts, reproduction, acceptanceCriteria: [facts.expectedBehavior] } : facts },
+    });
     if (!body) return manual();
     const owner = await selected.prepareRepair().catch(() => undefined);
-    if (!owner || !repairEligible() || pendingRepairs.has(scope)) return manual();
+    if (!owner || !repairEligible() || pendingRepairs.has(scope)) {
+      await selected.discard();
+      return manual();
+    }
     pendingRepairs.add(scope);
     d.spans = undefined;
     d.text = '';
     d.state = 'started';
-    void startIntakeRepair({ activity, operatorToken: token, getTargetUrl: () => url, isMissingRepairHost: () => false, fetch: owner }, d.activityId, body, id => {
+    const remember = (id: string) => {
       targets.remember(scope, id, owner);
       d.experimentId = id;
+      d.state = 'started';
+      d.reconcile = undefined;
       pendingRepairs.delete(scope);
-    }).then(
-      () => {
-        if (!d.experimentId) d.state = 'unknown';
+    };
+    const lookup = targets.findExperiment;
+    if (lookup)
+      d.reconcile = async () => {
+        const id = idOf(await lookup(owner, body.idempotencyKey).catch(() => undefined));
+        if (id && d.state === 'unknown') remember(id);
+      };
+    void startIntakeRepair({ activity, executionTimeoutMs, operatorToken: token, getTargetUrl: () => url, isMissingRepairHost: () => false, fetch: owner }, d.activityId, body, remember).then(
+      async refused => {
+        if (refused) {
+          pendingRepairs.delete(scope);
+          d.state = 'manual';
+          d.reconcile = undefined;
+          await selected.discard();
+        } else if (!d.experimentId) d.state = 'unknown';
       },
       () => {
         d.state = 'unknown';
@@ -200,7 +244,7 @@ export function createIntake(
   return {
     handle,
     blockRetry(req, res, path) {
-      if (req.method !== 'POST' || path !== '/api/conversations/repairs' || !pendingRepairs.has(studioScope(req, token))) return false;
+      if (req.method !== 'POST' || path !== '/api/conversations/repairs' || !requestTargets(req)?.pendingRepairs.has(studioScope(req, token))) return false;
       refuseRetry(res);
       return true;
     },

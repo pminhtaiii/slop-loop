@@ -41,6 +41,7 @@ export const CONVERSATION_INTAKE = String.raw`
   }
   async function submitDescription(ctx,action,text){
     var r=ctx.state.repair;
+    var original=action?null:ctx.byId("conv-prompt-input").value;
     var id=r.intake?.id||crypto.randomUUID(), d={id:id,state:"extracting"};
     var mode=r.intake?.mode||"repair";
     var payload=action?{idempotencyKey:id,action:action}:{idempotencyKey:id,mode:mode,selection:ctx.state.target.selection,text:text,version:(r.intake?.version||0)+1};
@@ -62,18 +63,18 @@ export const CONVERSATION_INTAKE = String.raw`
       }
     }
     if(r.intake!==d||ctx.state!==state)return;
-    return receiveDescription(ctx,id,result,action,mode);
+    return receiveDescription(ctx,id,result,action,mode,original);
   }
-  receiveAutoRepair=function(ctx,id,result,action){
+  receiveAutoRepair=function(ctx,id,result,action,original){
     markIntake(id);
-    return receiveDescription(ctx,id,result,action,"auto");
+    return receiveDescription(ctx,id,result,action,"auto",original);
   };
-  function receiveDescription(ctx,id,result,action,mode){
+  function receiveDescription(ctx,id,result,action,mode,original){
     var r=ctx.state.repair,input=ctx.byId("conv-prompt-input");
     if(result?.suggestion==="repair")r.autoTarget=result.target;
     if(result?.state==="clarify"&&!action){
       r.intake={...result,id:id,mode:mode};
-      input.value=result.confirmText||"";
+      if(input.value===original)input.value=result.confirmText||"";
       ctx.renderAll();
       input.focus();
       return;
@@ -82,9 +83,10 @@ export const CONVERSATION_INTAKE = String.raw`
     if(result?.state==="started"&&result.activityId){
       r.intake=null;
       var bug=Object.assign({repositoryId:result.target},result.facts);
-      if(ctx.state.workflow==="repair")input.value="";
+      if(ctx.state.workflow==="repair"&&input.value===original)input.value="";
       if(result.experimentId&&action&&ctx.state.workflow==="repair"){
         bindStart(r,bug);
+        r.busy=false;
         r.experimentId=result.experimentId;
         void reloadState(ctx,r.experimentId);
         return;
@@ -95,7 +97,7 @@ export const CONVERSATION_INTAKE = String.raw`
       r.autoTarget=null;
       markIntake("");
       if(result.state==="manual")ctx.state.error="No repair started. Use the structured form with observed and expected behavior.";
-      else if(ctx.state.workflow==="repair")input.value="";
+      else if(ctx.state.workflow==="repair"&&input.value===original)input.value="";
     }else r.intake={id:id,state:"unknown"};
     ctx.renderAll();
   }

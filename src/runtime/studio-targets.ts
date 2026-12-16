@@ -11,20 +11,24 @@ interface Target {
   readonly language: string;
   readonly seed?: 'C01';
   readonly questionId?: string;
-  readonly repair?: { readonly profileId: string; readonly repositoryId: string; readonly checkSetId: string };
+  readonly repair?: { readonly reproduction?: string; readonly profileId: string; readonly repositoryId: string; readonly checkSetId: string };
 }
 
 /** Operator-owned compatible bindings and transport for the controlled owner. Never accept a root from the browser. */
 export interface StudioTargets {
   readonly current: () => readonly Target[];
   readonly fetchForRoot: (root: string) => typeof fetch;
+  /** Optional read-only lookup on the exact transport that received the start. */
+  readonly findExperiment?: (owner: typeof fetch, idempotencyKey: string) => Promise<string | undefined>;
   readonly now?: () => number;
 }
 
 interface TargetRegistry {
+  findExperiment: StudioTargets['findExperiment'];
+  pendingRepairs: Set<string>;
   attach(req: IncomingMessage): void;
   list(req: IncomingMessage): Promise<readonly { name: string; group: string; questions: boolean; repair: boolean; selection: string }[]>;
-  resolve(req: IncomingMessage, selection: unknown): Promise<{ target: Target; fetch: typeof fetch; repairFetch: typeof fetch; prepareRepair: () => Promise<typeof fetch> } | undefined>;
+  resolve(req: IncomingMessage, selection: unknown): Promise<{ target: Target; fetch: typeof fetch; discard: () => Promise<void>; prepareRepair: () => Promise<typeof fetch> } | undefined>;
   owner(scope: string, id: string): typeof fetch | undefined;
   remember(scope: string, id: string, owner: typeof fetch): void;
   close(): Promise<void>;
@@ -63,7 +67,7 @@ async function snapshot(root: string) {
 }
 
 export function createTargetRegistry(config: StudioTargets, token: string, questions: string | undefined, repairs: string | undefined): TargetRegistry {
-  const owners = new Map<string, typeof fetch>();
+  const owners = new Map<string, typeof fetch | undefined>();
   const copies = new Set<string>();
   const key = randomBytes(32);
   const now = config.now ?? Date.now;
@@ -108,11 +112,15 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     );
   }
   const registry = {
+    findExperiment: config.findExperiment,
+    pendingRepairs: new Set<string>(),
     owner(scope: string, id: string) {
       return owners.get(scope + ':' + id);
     },
     remember(scope: string, id: string, owner: typeof fetch) {
-      owners.set(scope + ':' + id, owner);
+      const key = scope + ':' + id;
+      // Bare owner IDs are not globally unique. Never redirect an existing link.
+      owners.set(key, owners.has(key) && owners.get(key) !== owner ? undefined : owner);
     },
     async close() {
       await Promise.all([...copies].map(path => rm(path, { recursive: true, force: true })));
@@ -145,12 +153,26 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         const current = () => expires > now() && config.current().some(item => sign(req, item, expires, checked.digest) === selection);
         if (!current()) return;
         const { files } = checked;
+        let copy: string | undefined;
+        const discard = async () => {
+          if (!copy) return;
+          if (
+            !(await rm(copy, { recursive: true, force: true }).then(
+              () => true,
+              () => false,
+            ))
+          )
+            return; // close retries cleanup
+          copies.delete(copy);
+          copy = undefined;
+        };
         let bound: typeof fetch | undefined;
         const prepareRepair = async () => {
           if (bound) return bound;
           let root = target.root;
           if (files) {
             root = await mkdtemp(join(tmpdir(), 'studio-C01-'));
+            copy = root;
             copies.add(root);
             for (const [name, bytes] of files) {
               const path = join(root, name);
@@ -163,7 +185,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           bound = owner;
           return bound;
         };
-        const repairFetch: typeof fetch = async (url, init) => (await prepareRepair())(url, init);
+
         const questionOwner = config.fetchForRoot(target.root);
         const questionFetch: typeof fetch = async (url, init) => {
           if (init?.method === 'POST' && String(url).endsWith('/tasks')) {
@@ -172,7 +194,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           }
           return questionOwner(url, init);
         };
-        return { target, fetch: questionFetch, repairFetch, prepareRepair };
+        return { target, fetch: questionFetch, discard, prepareRepair };
       }
       return undefined;
     },
