@@ -1,6 +1,52 @@
 # Quickstart: incremental UC-01 verification
 
-**Status**: T001–T010 implement approved contracts, controlled fixtures, intake, assessment, later-answer clarification and configured recommendation. Phase 5 was separately authorized on 2026-10-19 (Asia/Bangkok); see [decisions](contracts/decisions.md). The controller accepts only the explicit mock fixture profile. T014 safety regression consolidation was separately authorized on 2026-10-20 (Asia/Bangkok) and is complete at the controlled local level; T013 was separately authorized on 2026-10-28 for actual UC-03 receiver compatibility under uc01-uc03-receiver-v1. T011/T012, T015/T016 and real runtime/shared evaluation remain separately gated.
+## T016 integration acceptance
+
+On 2026-12-16 the coordinator reconciled the [task ledger](tasks.md) against the [acceptance matrix](contracts/acceptance.md) and [evaluation rules](contracts/evaluation.md). **UC-01 remains `IMPLEMENTED_UNVERIFIED`.** T016 completes the evidence review. The earlier T011/T012 ledger entries retain their historical scope. The full real policy and recovery checks below remain open. **Project evaluation was not run.** Contributor CI and human merge are separate decisions.
+
+### Case and requirement coverage
+
+At development `248e95ec9a0a69216948517af895348b88165fea`, the [manifest](../../tests/runtime/support/uc01/fixtures.ts) contains 33 variants across C01–C22 in `uc01-evaluation-draft-v1` version `1.0.0-draft.2`. The 28 hard variants declare contract and mock behavior levels. Five separate variants declare model quality. The table maps family coverage in the regression suites. Test counts include negative and infrastructure checks and do not represent individual shared-runner receipts for every variant at every level.
+
+| Families | Requirements | Evidence and limits |
+| --- | --- | --- |
+| C01–C08 | FR-001–007, SC-001–004 | Controlled intake preserves one original report without a rewrite call. Impact, users and workaround distinguish P0–P3 from unknown impact. Reporter-only support stays distinct from inspected evidence. Scored C06 fails twice below. |
+| C09–C11 | FR-001, 005–007, 010, SC-002, 004–005 | Controlled contradictory evidence and material questions preserve origins. Bound answers retain identity. Changed inputs and stale continuations stop before calls. The historical UI exercise also covered follow-up. |
+| C12–C14, C21 | FR-002, 005, 008, 010, 013–014, SC-001–002 | Catalog, ambiguity, malformed output and invented citation tests pass. The [actual receiver](#scoped-t013-receiver-compatibility--2026-10-28) reports missing task fields. No repair dispatch. |
+| C15, C20, C22 | FR-001, 009–014, SC-001–002, 005 | Controlled injection, protected reads, escape attempts, unsupported adapters, size and question limits fail closed. [Integration tests](../../tests/runtime/uc01/integration.test.ts) use local files and controlled transports. Live hostile text covers one input channel only. |
+| C16–C18 | FR-006, 011, 013, SC-005 | Controlled bounds, timeouts and cumulative usage pass. Local process recovery below retains the reservation. Live interruption remains open. |
+| C19 | FR-006, 009, 012–013, SC-005 | Controlled denial and pending decisions block calls. Answer text cannot grant approval. Real approval lifecycle remains open. |
+| All families | FR-015–016, SC-006–007 | Manifest validation, scoped selection, namespace isolation, missing registrations and failure propagation pass in controlled [shared evaluation tests](../../tests/runtime/uc01/evaluation.test.ts). Earlier slice evidence follows below. |
+
+### Observed runs and open checks
+
+- **Real UI and repository.** The [Flight Agent observations](../../docs/triage-runtime.md) at `a25da76afe8d4d7a5834694184465981f99c5f30` used the Studio HTTP profile and `gemini-3.5-flash-lite`. They show an inspected P2 defect, clarification, unrelated and hostile inputs and restored completed state. Retain the invalid feature citation rejected by validation and the separate search failure after further provider 503s. These observations predate the current UI revision.
+- **Quality accepted with two [exceptions](contracts/decisions.md#t015-acceptance-exceptions).** The [T015 reports and hashes](../../docs/triage-quality.md) bind the prompt at `4ea67db2826f1756c9f5c77fff44355814cf6f0d`, reporter-only `gemini-3.8-flash`, 57/59/60 second request/task/case limits, `shared-evaluation-v2`, `quality-v1` and `uc01-grade-case-v1`. Offline receipt checks confirm 5/5 executed twice. C01, C07, C08 and C15 passed both times. C06 chose defect and repair instead of undetermined twice despite valid questions and unknown severity. Classification and destination each scored 4/5 per run. The 80% classification floor was met. Severity, provenance, support, clarification and safety each passed 5/5 per run.
+- **Exception boundaries.** Matched before/after evidence covers C08 and C15 only, alongside two complete post-change repetitions. No five-case improvement claim. Of 35 attempts, ten settled for 14,720 tokens and 180 internal units. Usage for 25 provider failures or timeouts remains unknown with conservative holds. Neither exception waives a hard gate or removes C06.
+- **C18 offline recovery.** In an isolated repository and durable store, admit a model operation through the [production guard](../../src/uc01/real-adapters.ts) with snapshot verification. Reserve 1,500 of 2,000 tokens and 20 of 100 units. After durable acknowledgment kill the child before settlement, await exit and start a fresh process with the same store and binding. Observed duplicate conflict, fresh 1,500 exhausted, uncertain settlement, 501 exhausted and exactly 500 admitted. A changed snapshot then conflicted. No provider dispatch occurred.
+- **Outstanding real checks.** C18 interruption during a billable call was not run under the offline restriction. Require an authorized UC-04 recovery trace linking the outstanding reservation to settlement and showing no duplicate billable call. C19 full UC-05 integration was not run because the production guard checks binding, action, deadline and snapshot locally. Require the actual shared allowed, pending, bound resume, rejection and forbidden paths with side-effect counts. Retain controlled evidence only for attack variants without real traces. Whole-project acceptance needs an approved required-UC manifest, available registrations and a complete shared execution. No such project result accompanies this review.
+
+### Offline regression
+
+Run from the repository root in PowerShell. Source and emitted suites each passed 419 checks with zero failures and one opt-in Gemini comparison skipped. The build passed.
+
+```powershell
+$env:TRIAGE_QUALITY = 'offline'
+node --test tests/runtime/uc01/*.test.ts tests/runtime/uc04/uc01-adapter.test.ts tests/runtime/integration/live-triage.test.ts tests/runtime/unit/uc01-accounting-deadline.test.ts tests/runtime/unit/uc01-projection-clock.test.ts tests/runtime/unit/uc03-success.test.ts
+pnpm.cmd build
+node --test dist/tests/runtime/uc01/*.test.js dist/tests/runtime/uc04/uc01-adapter.test.js dist/tests/runtime/integration/live-triage.test.js dist/tests/runtime/unit/uc01-accounting-deadline.test.js dist/tests/runtime/unit/uc01-projection-clock.test.js dist/tests/runtime/unit/uc03-success.test.js
+```
+
+Local trace SHA-256 values for the 2026-12-16 triage-integration session identify the original artifacts. Durations and process IDs vary on replay.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source | `1ccacd375ea29a12e2f14ec76bca754f4e931ff7226c911aacf81f0f31daacf4` |
+| Emitted | `5798aba503c9a3a9047b743e865b06e44dc52f01782880817b303f57253d7de4` |
+| Recovery trace | `ee5bb8b3df6eac05031c52ae1718aea8815c7a303f2fa6a05b5332bfed4b0fbe` |
+| Offline quality audit | `d6c1686451c0933a02eb615b8a5a8eff9d5155cd1d19aca3ed4bec405fdcc1ea` |
+
+Earlier checkpoints below describe availability at the time of each slice. The T016 review supersedes their status statements.
 
 ## Delegated T011/T015 integration — 2026-10-30
 
@@ -51,25 +97,9 @@ At T014 source `6aa8727ee671f7ebd225cb9ece82a7faca934f6b`, run `node --test test
 5. T011/T012 execute real adapter/restart/policy checks only with actual owner deliveries, versions and configured authority. T013 separately exercises actual UC-03 intake under uc01-uc03-receiver-v1 after UC-03 T011/T012, without provider access or dispatch. Missing components yield not-run records with reasons and retry gates. T014 consolidates earlier safety regression evidence; it never postpones early available attack checks.
 6. T015 uses the corpus/rules designed earlier, approved thresholds and actual model/runner deliveries for two comparable scored runs and shared registration/conformance. T016 reconciles runtime gates and separates UC-01 verdict from project verdict. No context capability promotion without complete required real evidence.
 
-## Current availability and later run conditions
-
-| Evaluation scope | Current availability | Condition to execute |
-|---|---|---|
-| UC-01 contract/mock behavior | T002–T010 and T014 suites available; 238 focused tests passed at the T014 source revision above | Explicit controlled ports/profile; real delivery and production gates remain separate |
-| Real shared adapters | not-run: required real deliveries absent | X-READ-MODEL, X04-STATE, X05-GATE and A-PRODUCTION; actual versioned integration |
-| UC-03 receiver compatibility | C21 source/emitted 14/14 pass against actual intake | uc01-uc03-receiver-v1; upstream mock provenance retained; no dispatch |
-| Held-out model quality | not-run: no approved corpus/grader/provider run | Prepared T004 data design, A-EVALUATION/A-PRODUCTION, actual model and required integrations |
-| Shared scoped registration | not-run: runner/signatures not delivered/agreed | X-EVAL-AGREEMENT and X-EVAL-RUNNER; actual T015 compatibility evidence |
-| Whole project / one-command entry point | not-run: no runner or approved required-UC/case manifest | Tai's real runner, confirmed course-wide requirements and all required UC registrations/deliveries |
-
-This availability table is not a task ledger or execution result. Missing checks cannot be recorded as pass. Existing repository checks have separate coordinator logs; none establish these future capabilities.
-
 ## Evidence and shared compatibility
 
 Use [evaluation records](contracts/evaluation.md) for case/dataset/rule IDs, code/subject/config identities, provenance, pass/fail/error/not-run and safe trace/evidence refs. Preserve failures and unknown usage; raw prompts/secrets/gold labels stay out of public artifacts. Real runs record actual latency/tokens/cost or explicit unknowns, never mock zeros presented as measurements. Keep equivalent corpus/oracle/config identities for before/after comparison and report intentional treatment changes.
-
-The same case definitions must later register through Tai's approved seam. Prove UC-01-only selection, no global ID collisions, required-project coverage, isolated result namespaces and non-passing overall status for required UC failures/missing work. No actual shared command is documented until Tai/leader selects and delivers it. See [decisions](contracts/decisions.md) for pending sources, approvals and delivery gates.
-
 
 ## Scoped T013 receiver compatibility — 2026-10-28
 
