@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ProviderRequest } from '../../../src/contracts/foundation/uc03.ts';
 import { buildTransportPayload, executeTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
-import { createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
+import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
+import { DEEPSEEK_REVIEW_PROMPT, createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
 import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
 import { parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
 import { createFixtureProviderRequest, createFixtureSourceEvidence, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
@@ -125,8 +126,11 @@ test('patch turns receive exact patch fields and a valid numeric unified hunk ex
   }
 });
 
-test('refuses every endpoint but a pinned absolute messages URL', () => {
+test('refuses unsupported endpoints and near matches for the pinned Groq URL', () => {
   const attempts = [
+    GROQ_ENDPOINT + '/',
+    GROQ_ENDPOINT + '?',
+    GROQ_ENDPOINT.replace('api.groq.com', 'example.com'),
     'http://api.deepseek.com/anthropic/v1/messages',
     'https://api.deepseek.com/v1/chat',
     'https://user:pass@api.deepseek.com/anthropic/v1/messages',
@@ -549,4 +553,68 @@ test('confirmation refusal or rejection cancels a fulfilled response body withou
     assert.equal(calls.length, 1);
     assert.equal(cancelled, 1);
   }
+});
+
+const GROQ_MODEL = 'openai/gpt-oss-120b';
+const GROQ_USAGE = { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 };
+const GROQ_MESSAGE = { role: 'assistant', content: PROPOSAL_TEXT };
+
+function groqResponse(choices: unknown, usage: unknown = GROQ_USAGE): Response {
+  return jsonResponse({ id: 'chatcmpl-1', model: GROQ_MODEL, choices, usage });
+}
+
+test('Groq sends only bearer credentials and bounded JSON chat for coder and pinned reviewer', async () => {
+  for (const role of ['coder', 'reviewer'] as const) {
+    const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message: GROQ_MESSAGE }]));
+    const provider = createDeepSeekTransport({
+      endpoint: GROQ_ENDPOINT,
+      apiKey: KEY,
+      pricing: PRICING,
+      fetch: fetchImpl,
+      reviewPrompt: { ...DEEPSEEK_REVIEW_PROMPT, maxResponseBytes: 4096, maxOutputBytes: 1024 },
+    });
+    const payload = payloadFor({ modelId: GROQ_MODEL, role, purpose: role === 'reviewer' ? 'final-review' : 'propose-plan' });
+    const result = await provider.execute(payload);
+    assert.deepEqual(result, { proposal: { proposalId: 'chatcmpl-1', content: PROPOSAL_TEXT }, observedUsage: { inputTokens: 120, outputTokens: 40, billableTokens: 160, costUsd: 0.00016 } });
+    assert.deepEqual(provider.lastModelIdentity, { requested: GROQ_MODEL, returned: GROQ_MODEL });
+    const call = calls[0];
+    assert.ok(call);
+    assert.equal(call.url, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.equal(call.init.redirect, 'manual');
+    assert.deepEqual(call.init.headers, { 'content-type': 'application/json', authorization: 'Bearer ' + KEY });
+    const body = requestBody(call.init);
+    const messages = body['messages'] as { role: string; content: string }[];
+    assert.deepEqual(body, { model: GROQ_MODEL, max_completion_tokens: payload.request.maxOutputTokens, stream: false, response_format: { type: 'json_object' }, messages });
+    assert.deepEqual(
+      messages.map(message => message.role),
+      ['system', 'user'],
+    );
+    assert.match(String(messages[0]?.content), role === 'reviewer' ? /Review the supplied candidate/ : /bounded code-repair planner/);
+    assert.match(JSON.stringify(messages), /JSON/);
+    assert.ok(messages[1]?.content.includes(payload.request.providerRequestId));
+  }
+});
+
+test('Groq preserves reported charges on incomplete, tool or malformed answers and rejects inconsistent usage', async () => {
+  const choice = { finish_reason: 'stop', message: GROQ_MESSAGE };
+  for (const choices of [
+    [],
+    [choice, choice],
+    [{ ...choice, finish_reason: 'length' }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, tool_calls: [{}] } }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, content: '[]' } }],
+  ]) {
+    const { fetchImpl } = fakeFetch(() => groqResponse(choices));
+    const result = await createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor({ modelId: GROQ_MODEL }));
+    assert.ok('outcome' in result && result.outcome === 'invalid');
+    assert.equal(result.observedUsage?.billableTokens, 160);
+  }
+  const { fetchImpl, calls } = fakeFetch(() => groqResponse([choice], { ...GROQ_USAGE, total_tokens: 1 }));
+  const provider = createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const denied = await provider.execute(payloadFor({ modelId: GROQ_MODEL, maxInputTokens: 1 }));
+  assert.ok('outcome' in denied && denied.outcome === 'denied');
+  assert.equal(calls.length, 0);
+  const result = await provider.execute(payloadFor({ modelId: GROQ_MODEL }));
+  assert.ok('outcome' in result && result.outcome === 'invalid');
+  assert.equal(result.observedUsage, undefined);
 });

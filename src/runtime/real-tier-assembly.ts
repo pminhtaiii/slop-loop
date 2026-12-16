@@ -1,3 +1,4 @@
+import { GROQ_ENDPOINT } from '../foundation/groq.ts';
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
 import { boundConsequentialCommands, type ConsequentialConfiguration, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
 import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
@@ -273,7 +274,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     status: 'assembly-ready',
     workspaceHost: dependencies.host ? async () => dependencies.host as TrustedDockerHost : workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
-    providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
+    providerIdentity: Object.freeze({ providerId: profile.endpoint.href === GROQ_ENDPOINT ? 'provider-groq' : 'provider-deepseek', modelId: profile.endpoint.model }),
     profile,
     metadata: metadataOf(profile),
     owners,

@@ -1,7 +1,7 @@
 /**
- * DeepSeek Anthropic-messages transport (runtime-evaluation/1, T003; operator pinning T049).
+ * DeepSeek messages and Groq chat transport (runtime-evaluation/1, T003; operator pinning T049).
  *
- * Host-only, nonstreaming, thinking-disabled JSON text over native fetch.
+ * Host-only, nonstreaming, JSON text over native fetch.
  * Admission is conservative and precedes dispatch; every post-dispatch failure is uncertain.
  * Owned path: src/foundation/deepseek-transport.ts
  */
@@ -11,6 +11,7 @@ import { validateProviderUsage } from '../contracts/foundation/uc03.ts';
 import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPayload } from './model.ts';
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
+import { GROQ_ENDPOINT, groqAnswer } from './groq.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
 
 export type { DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -31,7 +32,7 @@ export interface DeepSeekTransport extends HostModelTransport {
 }
 
 export interface DeepSeekTransportOptions {
-  /** Operator-pinned `<base>/messages` URL; the public DeepSeek endpoint when omitted. */
+  /** Operator-pinned `<base>/messages` URL or exact Groq chat endpoint; the public DeepSeek endpoint when omitted. */
   readonly endpoint?: string | undefined;
   /** Explicit acknowledgement that a plain-`http` endpoint was chosen by the operator. */
   readonly allowInsecureHttp?: boolean | undefined;
@@ -98,15 +99,18 @@ function assertPricing(pricing: DeepSeekPricing): DeepSeekPricing {
   return Object.freeze({ ...pricing });
 }
 
-function parseUsage(raw: unknown, pricing: DeepSeekPricing): { readonly ok: true; readonly usage: ProviderUsage } | { readonly ok: false; readonly error: ValidationError } {
+function parseUsage(raw: unknown, pricing: DeepSeekPricing, groq: boolean): { readonly ok: true; readonly usage: ProviderUsage } | { readonly ok: false; readonly error: ValidationError } {
   if (!isRecord(raw)) return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Provider usage must be an object') };
-  const inputTokens = raw['input_tokens'];
-  const outputTokens = raw['output_tokens'];
-  const cacheTokens = raw['cache_read_input_tokens'] ?? 0;
+  const inputTokens = raw[groq ? 'prompt_tokens' : 'input_tokens'];
+  const outputTokens = raw[groq ? 'completion_tokens' : 'output_tokens'];
+  const cacheTokens = groq ? 0 : (raw['cache_read_input_tokens'] ?? 0);
   if (!isNonNegativeInteger(inputTokens) || !isNonNegativeInteger(outputTokens) || !isNonNegativeInteger(cacheTokens)) {
     return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Provider usage token counts must be non-negative integers') };
   }
   const billableTokens = inputTokens + outputTokens + cacheTokens;
+  if (groq && raw['total_tokens'] !== undefined && raw['total_tokens'] !== billableTokens) {
+    return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Reported total disagrees with prompt and completion counts') };
+  }
   const costUsd = microUsd(pricing, inputTokens, outputTokens, cacheTokens) / 1_000_000;
   if (!Number.isSafeInteger(billableTokens) || !Number.isFinite(costUsd)) {
     return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Provider usage exceeds bounded accounting') };
@@ -120,22 +124,29 @@ function invalidContent(path: string, code: string, message: string, observedUsa
 }
 
 /** One text block carrying one JSON object; tool calls, extra blocks and reasoning blocks refuse. */
-function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, maxOutputBytes?: number): ParsedMessage {
+function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, maxOutputBytes?: number): ParsedMessage {
   if (!isRecord(raw)) return invalidContent('message', 'INVALID_TYPE', 'Provider response must be a JSON object');
-  const usage = parseUsage(raw['usage'], pricing);
+  const usage = parseUsage(raw['usage'], pricing, groq);
   const observedUsage = usage.ok ? usage.usage : undefined;
   if (!usage.ok) return invalidContent('usage', usage.error.code, usage.error.message);
   if (raw['type'] !== undefined && raw['type'] !== 'message') return invalidContent('type', 'UNEXPECTED_CONTENT', 'Provider response is not a message', observedUsage);
   const model = raw['model'];
   if (typeof model !== 'string' || !model.trim()) return invalidContent('model', 'MISSING_MODEL', 'Provider response must identify the returned model', observedUsage);
-  const content = raw['content'];
-  if (!Array.isArray(content) || content.length !== 1) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Provider content must be exactly one block', observedUsage);
-  const block = content[0];
-  if (!isRecord(block) || block['type'] !== 'text' || typeof block['text'] !== 'string' || !block['text'].trim()) {
-    return invalidContent('content', 'UNEXPECTED_CONTENT', 'Provider content must be a single non-empty text block', observedUsage);
+  let text: string;
+  if (groq) {
+    const answer = groqAnswer(raw['choices']);
+    if (answer === undefined) return invalidContent('choices', 'UNEXPECTED_CONTENT', 'Expected one completed assistant answer without tools', observedUsage);
+    text = answer;
+  } else {
+    const content = raw['content'];
+    if (!Array.isArray(content) || content.length !== 1) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Provider content must be exactly one block', observedUsage);
+    const block = content[0];
+    if (!isRecord(block) || block['type'] !== 'text' || typeof block['text'] !== 'string' || !block['text'].trim()) {
+      return invalidContent('content', 'UNEXPECTED_CONTENT', 'Provider content must be a single non-empty text block', observedUsage);
+    }
+    if (raw['stop_reason'] === 'tool_use') return invalidContent('stop_reason', 'TOOL_CALL_FORBIDDEN', 'Provider requested an unsupported tool call', observedUsage);
+    text = block['text'];
   }
-  if (raw['stop_reason'] === 'tool_use') return invalidContent('stop_reason', 'TOOL_CALL_FORBIDDEN', 'Provider requested an unsupported tool call', observedUsage);
-  const text = block['text'];
   if (maxOutputBytes !== undefined && Buffer.byteLength(text, 'utf8') > maxOutputBytes)
     return invalidContent('content', 'OUTPUT_TOO_LARGE', 'Provider content exceeds the admitted byte bound', observedUsage);
   let contentValue: unknown;
@@ -180,6 +191,7 @@ async function boundedBody(response: Response, limit: number, timeoutMs: number)
 
 export function createDeepSeekTransport(options: DeepSeekTransportOptions): DeepSeekTransport {
   const endpoint = pinEndpoint(options.endpoint, options.allowInsecureHttp === true);
+  const groq = endpoint === GROQ_ENDPOINT;
   assertHostCredential(options.apiKey);
   const pricing = assertPricing(options.pricing);
   const reviewPrompt = admitReviewProfile(options.reviewPrompt);
@@ -231,8 +243,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'anthropic-version': ANTHROPIC_VERSION,
-            'x-api-key': options.apiKey,
+            ...(groq ? { authorization: `Bearer ${options.apiKey}` } : { 'anthropic-version': ANTHROPIC_VERSION, 'x-api-key': options.apiKey }),
           },
           body: admission.body,
           redirect: 'manual',
@@ -295,7 +306,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
         runLimiter?.settle(call);
         return { outcome: 'invalid', errors: [validationError('body', 'MALFORMED_JSON', 'Provider response body is not JSON')] };
       }
-      const parsed = parseMessage(body, pricing, admission.request, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : undefined);
+      const parsed = parseMessage(body, pricing, admission.request, groq, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : undefined);
       // Only parsed usage from a validated 2xx replaces the provisional charge; anything else keeps it.
       runLimiter?.settle(call, parsed.ok ? parsed.usage : parsed.observedUsage);
       if (!parsed.ok) {

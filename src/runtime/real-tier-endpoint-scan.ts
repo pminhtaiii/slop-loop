@@ -9,6 +9,7 @@
  * `<location>` hashed when the path itself would reveal a needle, so a needle, a matched line and a
  * child-process error are never echoed. Exit codes: 0 clean, 1 leak, 2 scan error.
  */
+import { GROQ_ENDPOINT } from '../foundation/groq.ts';
 import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -63,7 +64,7 @@ export function scanError(code: string): ScanResult {
 /** Needles for one endpoint: the URL forms, their once-encoded forms, the host and the port rule. */
 function endpointNeedles(href: string): readonly RegExp[] {
   // The pinned default is a public host, so it carries no needle and never blocks a publication.
-  if (href === DEFAULT_REAL_TIER_ENDPOINT || href === new URL(DEFAULT_REAL_TIER_ENDPOINT).href) return [];
+  if (href === GROQ_ENDPOINT || href === DEFAULT_REAL_TIER_ENDPOINT || href === new URL(DEFAULT_REAL_TIER_ENDPOINT).href) return [];
   const url = new URL(href);
   const host = url.hostname;
   const port = url.port;
@@ -80,7 +81,10 @@ function endpointNeedles(href: string): readonly RegExp[] {
 /** Resolves the profile through T047, then derives the needles in memory. Absent key means unchecked. */
 export function resolveScanProfile(env: RealTierEnvironment, repositoryRoot: string): ProfileLoad {
   const credential = env.ANTHROPIC_API_KEY?.trim() ? env.ANTHROPIC_API_KEY : undefined;
-  const loaded = loadRealTierProfile({ ...env, ANTHROPIC_API_KEY: credential ?? UNCHECKED_CREDENTIAL }, { repositoryRoot });
+  const loaded = loadRealTierProfile(
+    { ...env, ANTHROPIC_API_KEY: credential ?? UNCHECKED_CREDENTIAL, GROQ_API_KEY: env.GROQ_API_KEY?.trim() ? env.GROQ_API_KEY : UNCHECKED_CREDENTIAL },
+    { repositoryRoot },
+  );
   return loaded.ok ? { ok: true, profile: loaded.value } : { ok: false, result: scanError(loaded.reasonCode) };
 }
 
@@ -94,7 +98,8 @@ const isLoopback = (href: string): boolean => LOOPBACK.has(new URL(href).hostnam
  */
 function needlesFor(profile: RealTierProfile, env: RealTierEnvironment): Readonly<{ ok: true; needles: Needles }> | Readonly<{ ok: false; result: ScanResult }> {
   const privateEndpoints = profile.privacy.additionalPrivateEndpoints;
-  const credential = env.ANTHROPIC_API_KEY?.trim() ? env.ANTHROPIC_API_KEY : undefined;
+  const key = profile.endpoint.href === GROQ_ENDPOINT ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
+  const credential = key?.trim() ? key : undefined;
   const digestKey = profile.endpointDigestKey === '' ? undefined : profile.endpointDigestKey;
   if (digestKey === undefined && privateEndpoints.length > 0) return { ok: false, result: scanError('endpoint-digest-key-missing') };
   if (isLoopback(profile.endpoint.href) && privateEndpoints.length === 0) return { ok: false, result: scanError('tunnel-endpoint-missing') };
