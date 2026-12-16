@@ -131,7 +131,7 @@ export interface ExperimentReceipt {
 }
 
 export interface EvaluationService {
-  startExperiment(input: unknown): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>>;
+  startExperiment(input: unknown, onAdmitted?: (id: string) => void): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>>;
   getExperiment(id: unknown): ServiceResult<ExperimentView>;
   answerClarification(input: unknown): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>>;
   issueDirection(input: unknown): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ServiceControlReceipt | ExperimentReceipt }>>>;

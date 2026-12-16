@@ -11,7 +11,7 @@ import { validateProviderUsage } from '../contracts/foundation/uc03.ts';
 import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPayload } from './model.ts';
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
-import { GROQ_ENDPOINT, groqAnswer } from './groq.ts';
+import { GROQ_ENDPOINT, groqAnswer, strictGroqCoder } from './groq.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
 
 export type { DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -156,6 +156,10 @@ function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderR
     return invalidContent('content', 'CONTENT_NOT_JSON', 'Provider content is not JSON text', observedUsage);
   }
   if (!isRecord(contentValue)) return invalidContent('content', 'CONTENT_NOT_OBJECT', 'Provider content must be one JSON object', observedUsage);
+  if (groq && strictGroqCoder(request.modelId, request.role)) {
+    if (Object.keys(contentValue).length !== 1 || !isRecord(contentValue['proposal'])) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Expected a single coder proposal', observedUsage);
+    text = JSON.stringify(contentValue['proposal']);
+  }
   const responseId = typeof raw['id'] === 'string' && RESPONSE_ID.test(raw['id']) ? raw['id'] : request.providerRequestId;
   return { ok: true, proposal: { proposalId: responseId, content: text }, usage: usage.usage, model: model.trim() };
 }

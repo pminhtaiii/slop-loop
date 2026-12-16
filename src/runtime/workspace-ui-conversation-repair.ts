@@ -67,11 +67,12 @@ ${REPAIR_ACTIONS}
       if(r.hostMissing){var hc=h("div","conv-card error");hc.setAttribute("role","alert");thread.appendChild(add(hc,[h("strong",null,"REAL_REPAIR_HOST_REQUIRED"),h("p",null,"Start Studio with --host or --target.")]));}
       if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Target: "+b.repositoryId+" ("+b.checkSetId+")"),h("p",null,b.goal),h("p","muted","Observed: "+b.observedBehavior+" | Expected: "+b.expectedBehavior),b.reproduction?h("p","mono","Check: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Experiment "+r.experimentId),h("p","muted","Direct UC-05 owner inspection")]));}
       else if(!r.hostMissing)thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Fix bug & UC-05 Approval"),h("p","muted","Submit bug details to follow milestones and consent.")]));
+      if(r.experimentId&&r.submittedBug){var link=h("a","muted","Reopen experiment "+r.experimentId);link.href="/conversation/repair?experimentId="+encodeURIComponent(r.experimentId);thread.appendChild(link);}
       r.activityIds.forEach(function(aid){ctx.renderActivityDetails(thread,aid,aid===r.pendingActivityId);});
       if(exp){
         var st=stageState(exp),sc=h("div","conv-card"),grid=h("div","conv-kv");
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
-        ST.forEach(function(l,i){kv(grid,ctx,(i+1)+". "+l,st.f[i]?"Failed":st.d[i]?"Done":(i===4&&st.vc)||(i===5&&st.rc)?"Cleared by new patch":"Pending");});
+        ST.forEach(function(l,i){kv(grid,ctx,(i+1)+". "+l,st.f[i]?"Failed":st.d[i]?"Done":(i===4&&st.vc)||(i===5&&st.rc)?"Cleared by new patch":(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Not recorded":"Pending"));});
         var fMs=st.ms.filter(function(m){return m&&(m.outcome==="failure"||(m.kind==="investigation_completed"&&/fail/i.test(m.summary||"")));}),pMs=st.ms.filter(function(m){return m&&m.kind==="plan_proposed";});
         thread.appendChild(add(sc,[h("strong",null,"Repair Pipeline ("+(exp.status||"active")+")"),grid,h("p",fMs.length?"bad-text":"muted","Failing check: "+(fMs.length?fMs[fMs.length-1].summary:"No failing check observed.")),h("p",null,"Proposed plan: "+(pMs.length?pMs[pMs.length-1].summary:((r.approval&&r.approval.presentation&&r.approval.presentation.elements&&r.approval.presentation.elements.action)||"None proposed.")))]));
         var rep=exp.workflowReport,diff=(rep&&rep.diff)||exp.diff;
@@ -80,7 +81,7 @@ ${REPAIR_ACTIONS}
         if(exp.status==="waiting-info")renderClarification(thread,ctx,exp);
       }
       if(tasklessIntake(exp)){if(exp.status==="waiting-info")renderIntake(thread,ctx,exp);}
-      else if(r.experimentId)renderApproval(thread,ctx,exp);
+      else if(r.experimentId&&(!r.busy||ctx.state.streamBroken||exp))renderApproval(thread,ctx,exp);
       if(exp&&(exp.workflowReport||["completed","failed","incomplete","implemented-unverified"].indexOf(exp.status)!==-1)){var rp=exp.workflowReport||{};thread.appendChild(add(h("div","conv-card"),[h("strong",null,(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Final Outcome: ":"Current report: ")+exp.status),Array.isArray(rp.failureReasons)&&rp.failureReasons.length?h("p","bad-text","Failures: "+rp.failureReasons.join("; ")):null,rp.safeNextAction?h("p","muted","Next: "+rp.safeNextAction):null]));}
     },
     submit:async function(ctx){
