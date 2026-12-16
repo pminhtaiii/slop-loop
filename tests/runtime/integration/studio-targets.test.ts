@@ -25,7 +25,17 @@ async function setup(t: TestContext, mode = '') {
       const path = new URL(String(url)).pathname;
       const send = (result: unknown) => Response.json({ ok: true, result });
       if (path === '/api/catalog') return send(catalog);
-      if (path === '/api/uc02/capabilities') return send(caps);
+      if (path === '/api/uc02/capabilities') {
+        if (starts.length === 1 && mode === 'offline') {
+          mode = '';
+          throw new Error('offline');
+        }
+        if (starts.length === 1 && mode === 'malformed') {
+          mode = '';
+          return new Response('{');
+        }
+        return send(caps);
+      }
       if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
       if (mode === 'lost' && path === '/api/uc02/sessions') throw new Error('lost');
       if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
@@ -200,7 +210,7 @@ test('settled structured retries reuse one calculator activity and reject key co
   assert.equal(starts.length, 1);
 });
 
-for (const mode of ['lost', 'revoked']) {
+for (const mode of ['lost', 'revoked', 'offline', 'malformed']) {
   test('question session admission with ' + mode + ' owner', async t => {
     const { list, request, starts, caps } = await setup(t, mode);
     const selection = (await list())[0]?.selection;
@@ -213,7 +223,9 @@ for (const mode of ['lost', 'revoked']) {
       assert.equal((await ask()).status, 409);
       assert.equal(starts.length, 1);
     } else {
-      caps.repositoryIds.push('other', 'billing');
+      const refresh = await request('conversations/questions/' + result.sessionId);
+      assert.match(await refresh.text(), /"status":"refused"/);
+      if (mode === 'revoked') caps.repositoryIds.push('other', 'billing');
       assert.equal((await ask()).status, 202);
     }
   });

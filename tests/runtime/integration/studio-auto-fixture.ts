@@ -16,7 +16,7 @@ async function startFixture() {
   const calls: string[] = [],
     records: unknown[] = [],
     posts: { path: string; body: unknown; key: string | null }[] = [];
-  const options = { decide: async (signal: AbortSignal): Promise<unknown> => (signal.aborted ? null : clear), lose: false, groq: 0 };
+  const options = { decide: async (signal: AbortSignal): Promise<unknown> => (signal.aborted ? null : clear), revoke: false, lose: false, groq: 0 };
   const provider: IntakeProvider & { allowed: boolean; maxCalls: number; timeoutMs: number; maxTokens: number } = {
     allowed: true,
     maxCalls: 100,
@@ -33,7 +33,7 @@ async function startFixture() {
     const path = new URL(String(url)).pathname;
     const send = (result: unknown) => Response.json({ ok: true, result });
     if (path === '/api/catalog') return send({ profileId: 'python', repositoryIds: ['calc'], checkSetIds: ['unit'] });
-    if (path === '/api/uc02/capabilities') return send({ repositoryIds: ['wrong', 'billing'] });
+    if (path === '/api/uc02/capabilities') return send({ repositoryIds: options.revoke && posts.at(-1)?.path === '/api/uc02/sessions' ? [] : ['wrong', 'billing'] });
     if (init?.method === 'POST') posts.push({ path, body: JSON.parse(String(init.body)) as unknown, key: new Headers(init.headers).get('idempotency-key') });
     const sessionId = 's' + posts.filter(p => p.path === '/api/uc02/sessions').length;
     if (path === '/api/uc02/sessions') return send({ sessionId, sessionVersion: 1 });

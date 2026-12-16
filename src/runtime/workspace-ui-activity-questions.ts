@@ -223,6 +223,10 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
     json(res, 200, { ok: true, result: { sessionId: t.studioId ?? sid, status: 'running' } });
     return true;
   }
+  if (t.selectedFetch && t.unknown === false && !taskId && !opId) {
+    json(res, 200, { ok: true, result: { sessionId, status: 'refused' } });
+    return true;
+  }
   if (!t.uc02Id && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
   const session = await uc02(r, `${SESS}/${enc(sid)}`);
   if (!session.ok && !expErr(session.status, session.code)) return err(res, 502, session.code ?? 'UPSTREAM_ERROR');

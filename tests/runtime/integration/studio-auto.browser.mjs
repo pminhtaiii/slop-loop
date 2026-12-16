@@ -80,6 +80,16 @@ try {
       await page.waitForFunction(() => !document.getElementById('auto-mode').disabled);
       assert.equal(posts.length, 5);
       options.decide = async () => clear;
+      options.revoke = true;
+      await page.selectOption('#python-target', { label: 'Billing' });
+      await auto.check();
+      await send(question);
+      await page.getByText(/Question refused/).waitFor();
+      assert.equal(posts.length, 6);
+      options.revoke = false;
+      await send(question);
+      await page.getByText('calculator.py:3', { exact: true }).waitFor();
+      await open();
       options.lose = true;
       await page.selectOption('#python-target', { label: 'Billing' });
       await auto.check();
@@ -92,8 +102,8 @@ try {
       await page.getByText('Check Auto status').click();
       await page.getByText('Actions paused').waitFor();
       assert.equal(await submit.isDisabled(), true);
-      assert.equal(posts.length, 7);
-      assert.equal(calls.length, 4);
+      assert.equal(posts.length, 10);
+      assert.equal(calls.length, 5);
       console.log(width, 'target change cancelled, lost owner receipt locked before and after reload');
       console.log(width, 'cited answer after lost response, follow-up insufficiency, manual fallback, keyboard, layout passed');
     } finally {

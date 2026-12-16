@@ -41,7 +41,7 @@ export const CONVERSATION_INTAKE = String.raw`
   }
   async function submitDescription(ctx,action,text){
     var r=ctx.state.repair;
-    var original=action?null:ctx.byId("conv-prompt-input").value;
+    var original=action?(r.intake?.confirmText??null):ctx.byId("conv-prompt-input").value;
     var id=r.intake?.id||crypto.randomUUID(), d={id:id,state:"extracting"};
     var mode=r.intake?.mode||"repair";
     var payload=action?{idempotencyKey:id,action:action}:{idempotencyKey:id,mode:mode,selection:ctx.state.target.selection,text:text,version:(r.intake?.version||0)+1};

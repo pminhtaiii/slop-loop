@@ -209,7 +209,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         const questionOwner = config.fetchForRoot(target.root);
         const questionFetch: typeof fetch = async (url, init) => {
           if (init?.method === 'POST' && String(url).endsWith('/tasks')) {
-            const caps = await capabilities(questions, '/api/uc02/capabilities', questionOwner);
+            const caps = await capabilities(questions, '/api/uc02/capabilities', questionOwner).catch(() => undefined);
             if (!target.questionId || !includes(caps?.['repositoryIds'], target.questionId) || !current()) return Response.json({ error: 'TARGET_UNAVAILABLE' }, { status: 409 });
           }
           return questionOwner(url, init);

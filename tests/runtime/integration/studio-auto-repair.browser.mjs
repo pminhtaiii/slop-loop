@@ -79,6 +79,16 @@ try {
       await visible(/Auto selected Ask codebase for Other/);
       assert.equal(questions.length, 1);
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
+      for (const changeTarget of [false, true]) {
+        await open();
+        policy.decision = low;
+        await send(positive);
+        await visible(/Edit your description/);
+        if (changeTarget) await page.selectOption('#python-target', { label: 'Other' });
+        else await button('Cancel draft').click();
+        await button('Cancel draft').waitFor({ state: 'hidden' });
+        assert.equal(await prompt.inputValue(), '');
+      }
       for (const partial of [false, true]) {
         await open();
         before = counts();

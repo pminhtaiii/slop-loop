@@ -88,6 +88,11 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           ctx.setStatus(snap.status==="accounting-pending"?"Accounting pending":"Still running");
           return ctx.renderAll();
         }
+        if (snap.status === "refused") {
+          startFreshDraft(ctx);
+          ctx.state.error = "Question refused. Choose a project and try again.";
+          return ctx.renderAll();
+        }
         var pending = q.unconfirmed;
         if (pending && !snap.expired) {
           if (!snap.activityId || snap.submissionId !== pending.submissionId || q.turns.some(function(t){return t.activityId===snap.activityId;})) {
