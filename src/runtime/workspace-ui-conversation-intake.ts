@@ -6,7 +6,7 @@ export const CONVERSATION_INTAKE = String.raw`
   }
   if(picker)window.addEventListener("pagehide",function(){
     var draft=state.repair.intake;
-    if(!draft||!memToken||draft.state==="unknown")return;
+    if(!draft||!memToken)return;
     void fetch(routes.intake.path,{
       method:"POST",keepalive:true,headers:{"Content-Type":"application/json","x-operator-token":memToken},
       body:JSON.stringify({idempotencyKey:draft.id,action:"cancel"})
@@ -42,7 +42,7 @@ export const CONVERSATION_INTAKE = String.raw`
   async function submitDescription(ctx,action,text){
     var r=ctx.state.repair;
     var original=action?(r.intake?.confirmText??null):ctx.byId("conv-prompt-input").value;
-    var id=r.intake?.id||crypto.randomUUID(), d={id:id,state:"extracting"};
+    var id=r.intake?.id||crypto.randomUUID(), d={id:id,state:"extracting",confirmText:original};
     var mode=r.intake?.mode||"repair";
     var payload=action?{idempotencyKey:id,action:action}:{idempotencyKey:id,mode:mode,selection:ctx.state.target.selection,text:text,version:(r.intake?.version||0)+1};
     r.intake=d;
@@ -58,6 +58,8 @@ export const CONVERSATION_INTAKE = String.raw`
         if(payload.version>1)return submitDescription(ctx,"cancel");
         result={state:"manual"};
       }else{
+        // Cancel only unfinished work. An admitted repair returns its existing receipt.
+        if(!action)return submitDescription(ctx,"cancel");
         try{result=await ctx.apiCall("intake",{},{idempotencyKey:id,action:"status"});}
         catch(_){result={state:"unknown"};}
       }
@@ -109,6 +111,6 @@ export const CONVERSATION_INTAKE = String.raw`
     void submitDescription(ctx,"cancel");
   }
   function cancelDescription(ctx){
-    if(ctx.state.repair.intake&&ctx.state.repair.intake.state!=="unknown")void submitDescription(ctx,"cancel");
+    if(ctx.state.repair.intake)void submitDescription(ctx,"cancel");
   }
 `;

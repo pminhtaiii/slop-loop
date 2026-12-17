@@ -285,7 +285,6 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       void intake.handle(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNKNOWN', 'Check intake status.'));
       return;
     }
-    if (intake.blockRetry(req, res, urlPath)) return;
     if (urlPath === '/api/conversations/targets') {
       if (!targets || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
       void targets

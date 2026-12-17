@@ -154,6 +154,39 @@ try {
       release.resolve();
       check(before, [1, 1, 0], 'double Send and target switch');
       await open();
+      for (const manual of [true, false]) {
+        if (manual) await button('Fix bug').press('Enter');
+        const extracting = Promise.withResolvers(),
+          resume = Promise.withResolvers();
+        options.extract = async input => {
+          extracting.resolve();
+          await resume.promise;
+          return extract(input);
+        };
+        const path = '**/api/conversations/intake';
+        let late;
+        await page.route(
+          path,
+          async route => {
+            late = route.fetch();
+            await extracting.promise;
+            await route.abort();
+          },
+          { times: 1 },
+        );
+        before = counts();
+        const cancelled = page.waitForResponse(response => response.url().endsWith('/conversations/intake') && response.request().postDataJSON().action === 'cancel');
+        try {
+          await send(positive);
+          assert.equal((await (await cancelled).json()).result.state, 'cancelled');
+          await page.selectOption('#python-target', { label: 'Other' });
+        } finally {
+          resume.resolve();
+        }
+        assert.equal((await (await late).json()).result.state, 'cancelled');
+        check(before, [manual ? 0 : 1, 1, 0], 'lost response during extraction and target switch');
+        await open();
+      }
       options.timeoutMs = 30;
       options.extract = async (input, signal) => {
         await new Promise(resolve => signal.addEventListener('abort', resolve));

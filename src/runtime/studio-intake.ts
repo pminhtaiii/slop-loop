@@ -39,7 +39,7 @@ export function createIntake(
   auto: IntakeProvider | undefined,
   questionUrl: () => string | undefined,
   executionTimeoutMs: number,
-): { handle: (req: IncomingMessage, res: ServerResponse) => Promise<void>; blockRetry: (req: IncomingMessage, res: ServerResponse, path: string) => boolean } {
+): { handle: (req: IncomingMessage, res: ServerResponse) => Promise<void> } {
   // A lost owner receipt cannot be resolved by submitting another key.
 
   const drafts = new Map<string, Draft>();
@@ -235,12 +235,5 @@ export function createIntake(
     );
     reply(d);
   }
-  return {
-    handle,
-    blockRetry(req, res, path) {
-      if (req.method !== 'POST' || path !== '/api/conversations/repairs' || !requestTargets(req)?.pendingRepairs.has(studioScope(req, token))) return false;
-      refuseRetry(res);
-      return true;
-    },
-  };
+  return { handle };
 }

@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath, stat } from 'node:fs/promises';
@@ -29,7 +30,7 @@ function structuredHistory() {
   const starts = new Map<string, { fingerprint: string; activityId: string }>();
   return (scope: string, binding: string, request: unknown, allocate?: () => ActivityAllocationResult): StructuredSlot | undefined => {
     const key = JSON.stringify([scope, binding]);
-    const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+    const fingerprint = computeCanonicalSha256(request);
     const prior = starts.get(key);
     if (prior) return prior.fingerprint === fingerprint ? { ok: true, activityId: prior.activityId, replay: true } : { ok: false, status: 409, code: 'IDEMPOTENCY_CONFLICT' };
     if (!allocate) return;

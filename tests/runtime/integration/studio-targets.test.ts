@@ -16,6 +16,7 @@ async function setup(t: TestContext, mode = '') {
   const demo = { name: 'Calculator', root, language: 'python', revision: 'C01', seed: 'C01' as const, repair };
   const reads: string[] = [];
   const starts: { root: string; body: unknown }[] = [];
+  const hold = Promise.withResolvers<undefined>();
   let now = 0;
   const catalog = { profileId: 'python', repositoryIds: ['other', 'calc'], checkSetIds: ['unit', 'other'] };
   const caps = { repositoryIds: ['other', 'billing'] };
@@ -37,6 +38,7 @@ async function setup(t: TestContext, mode = '') {
         return send(caps);
       }
       if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
+      if (mode === 'held' && path === '/api/experiments') await hold.promise;
       if (mode === 'profile' && path === '/api/experiments' && starts.length === 1) return Response.json({ error: 'PROFILE_MISMATCH' }, { status: 503 });
       if (mode === 'lost' && path === '/api/uc02/sessions') throw new Error('lost');
       if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
@@ -80,6 +82,7 @@ async function setup(t: TestContext, mode = '') {
     return raw;
   };
   return {
+    hold,
     root,
     repair,
     local,
@@ -198,6 +201,23 @@ test('prepared reproduction comes only from the host and missing owners never fa
   assert.deepEqual(reads, []);
 });
 
+test('pending repair returns its receipt but blocks another key', async t => {
+  const { list, request, hold, starts, events } = await setup(t, 'held');
+  const [, demo] = await list();
+  const post = (idempotencyKey: string) => request('conversations/repairs', { selection: demo?.selection, bugInput, idempotencyKey });
+  const first = await post('held');
+  try {
+    const replay = await post('held');
+    assert.equal(replay.status, 202);
+    assert.deepEqual(await replay.json(), await first.clone().json());
+    assert.equal((await post('fresh')).status, 409);
+  } finally {
+    hold.resolve(undefined);
+  }
+  await events(first);
+  assert.equal(starts.length, 1);
+});
+
 test('settled structured retries reuse one calculator activity and reject key conflicts', async t => {
   const { list, request, events, starts, expire } = await setup(t);
   const [local, demo] = await list();
@@ -206,6 +226,8 @@ test('settled structured retries reuse one calculator activity and reject key co
   const [first, concurrent] = await Promise.all([post().then(events), post().then(events)]);
   assert.equal(concurrent, first);
   expire();
+  const reordered = { idempotencyKey: body.idempotencyKey, bugInput: { expectedBehavior: 'two', goal: 'Fix subtraction', observedBehavior: 'eight' }, selection: body.selection };
+  assert.equal(await events(await post(reordered)), first);
   assert.equal(await events(await post()), first);
   assert.equal((await post({ ...body, selection: local?.selection })).status, 409);
   assert.equal((await post({ ...body, bugInput: { ...bugInput, goal: 'Different' } })).status, 409);

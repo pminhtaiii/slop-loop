@@ -8,7 +8,7 @@ export const CONVERSATION_AUTO = String.raw`
     state.questions.autoKey=sessionStorage.getItem("studio.auto");
     window.addEventListener("pagehide",function(){
       var q=state.questions;
-      if(q.routing)void fetch(routes.auto.path,{method:"POST",keepalive:true,headers:{"content-type":"application/json","x-operator-token":memToken},body:JSON.stringify({action:"cancel",idempotencyKey:q.autoKey})}).catch(function(){});
+      if(q.autoKey&&memToken)void fetch(routes.auto.path,{method:"POST",keepalive:true,headers:{"content-type":"application/json","x-operator-token":memToken},body:JSON.stringify({action:"cancel",idempotencyKey:q.autoKey})}).catch(function(){});
     });
   }
   function clearAuto(q){
@@ -37,7 +37,7 @@ export const CONVERSATION_AUTO = String.raw`
     }
   }
   function cancelAuto(){
-    if(auto&&state.questions.routing)void submitAuto("cancel");
+    if(auto&&state.questions.autoKey)void submitAuto("cancel");
   }
   async function submitAuto(action){
     var q=state.questions, input=byId("conv-prompt-input");
@@ -56,7 +56,7 @@ export const CONVERSATION_AUTO = String.raw`
     }catch(e){
       if(state.questions!==q||attempt!==q.attempt)return;
       if(!action&&([400,413,429].includes(e.status)||e.code==="INTAKE_BUSY"))result={state:"manual"};
-      else if(!action)return submitAuto("status");
+      else if(!action)return submitAuto("cancel");
     }
     if(state.questions!==q||attempt!==q.attempt)return;
     if(action==="status"&&["extracting","clarify"].includes(result?.state))return submitAuto("cancel");

@@ -196,19 +196,20 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined | Promise<T | undefined>, eid?: string) {
     const body = await readBody(req);
     if (Array.isArray(body)) return void sendErr(res, ...body);
-    const targets = !eid && 'selection' in body ? requestTargets(req) : undefined;
+    const registry = !eid ? requestTargets(req) : undefined;
+    const targets = 'selection' in body ? registry : undefined;
     const key = targets && idOf(body['idempotencyKey']);
-    const fingerprint = JSON.stringify(body);
-    const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, fingerprint);
+    const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, body);
     if (prior) {
       if (!prior.ok) return void sendErr(res, prior.status, prior.code, 'Cannot admit request.');
       return void okRes(res, { activityId: prior.activityId });
     }
+    if (registry?.pendingRepairs.has(scope)) return void sendErr(res, 409, 'ADMISSION_UNKNOWN', 'Reconcile the current repair with the operator.');
     const v = await parse(body);
     if (!v) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
     const bindingKey = bind(v);
     const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
-    const slot: StructuredSlot = targets?.structuredStart(scope, bindingKey, fingerprint, allocate) ?? allocate();
+    const slot: StructuredSlot = targets?.structuredStart(scope, bindingKey, body, allocate) ?? allocate();
     if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
     if (slot.replay) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
@@ -263,8 +264,8 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
         selected = await targets?.resolve(req, body['selection']);
         if (!selected?.target.repair) return;
         const { profileId, repositoryId, checkSetId } = selected.target.repair;
-        if (selected.target.repair.reproduction) bugInput['reproduction'] = selected.target.repair.reproduction;
-        return parseStart({ profileId, idempotencyKey: body['idempotencyKey'], source: { kind: 'bug', repositoryId, checkSetId, bugInput } });
+        const { reproduction } = selected.target.repair;
+        return parseStart({ profileId, idempotencyKey: body['idempotencyKey'], source: { kind: 'bug', repositoryId, checkSetId, bugInput: reproduction ? { ...bugInput, reproduction } : bugInput } });
       },
     );
     if (!a) return true;
