@@ -14,6 +14,7 @@ async function setup(t: TestContext, mode = '') {
   const repair = { profileId: 'python', repositoryId: 'calc', checkSetId: 'unit' };
   const local = { name: 'Billing', root, language: 'python', revision: 'v1', questionId: 'billing', repair };
   const demo = { name: 'Calculator', root, language: 'python', revision: 'C01', seed: 'C01' as const, repair };
+  const resolvedRoots: string[] = [];
   const reads: string[] = [];
   const starts: { root: string; body: unknown }[] = [];
   const hold = Promise.withResolvers<undefined>();
@@ -44,7 +45,7 @@ async function setup(t: TestContext, mode = '') {
       if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
       if (mode === 'revoked' && path === '/api/uc02/sessions' && starts.length === 1) caps.repositoryIds.length = 0;
       if (mode === 'foreign' && path.endsWith('/directions')) return send({ experiment: { id: 'other', version: 2 }, receipt: { receiptRef: 'r1' } });
-      if (mode === 'foreign') return send(init?.method === 'GET' ? { id: 'other', status: 'completed' } : { id: 'exp1', status: 'running' });
+      if (mode === 'foreign') return send(init?.method === 'GET' ? { id: 'other', status: 'completed' } : { id: 'exp1', status: 'running', version: 1 });
       if (path === '/api/uc02/sessions') return send({ sessionId: 's', sessionVersion: 1 });
       if (path.startsWith('/api/uc02/')) return send({ sessionId: 's', taskId: 't', operationId: 'op', status: 'completed', result: null });
       if (init?.method === 'GET') reads.push(dir);
@@ -55,7 +56,16 @@ async function setup(t: TestContext, mode = '') {
     targetUrl: 'http://127.0.0.1:1',
     token,
     fetch: owner('unbound'),
-    studio: { targets: { current: () => [local, demo], fetchForRoot: owner, now: () => now } },
+    studio: {
+      targets: {
+        current: () => [local, demo],
+        fetchForRoot: dir => {
+          resolvedRoots.push(dir);
+          return owner(dir);
+        },
+        now: () => now,
+      },
+    },
   });
   t.after(async () => {
     await ui.close();
@@ -89,6 +99,7 @@ async function setup(t: TestContext, mode = '') {
     demo,
     starts,
     reads,
+    resolvedRoots,
     catalog,
     caps,
     request,
@@ -143,7 +154,8 @@ test('stale, unsupported, missing, forged, foreign and expired bindings never st
   const { local, catalog, caps, starts, root, list, request, expire } = await setup(t);
   const [a, b] = await list();
   assert.ok(a && b);
-  const bad = async (extra: Record<string, unknown> = {}, caller = 'a') => assert.equal((await request('conversations/repairs', { selection: b.selection, bugInput, ...extra }, caller)).status, 400);
+  const bad = async (extra: Record<string, unknown> = {}, caller = 'a') =>
+    assert.equal((await request('conversations/repairs', { selection: b.selection, bugInput, idempotencyKey: 'invalid-target', ...extra }, caller)).status, 400);
   await bad({ root });
   assert.equal((await request('conversations/questions', { root, question: 'why?' })).status, 400);
   assert.equal((await request('conversations/questions', { selection: a.selection, repositoryId: 'other', question: 'why?' })).status, 400);
@@ -178,10 +190,10 @@ test('stale, unsupported, missing, forged, foreign and expired bindings never st
 test('a local repair uses the registered root and does not accept bindings swapped during selection', async t => {
   const { list, request, events, starts, root, local } = await setup(t);
   const selection = (await list())[0]?.selection;
-  await events(await request('conversations/repairs', { selection, bugInput }));
+  await events(await request('conversations/repairs', { selection, bugInput, idempotencyKey: 'original' }));
   assert.equal(starts[0]?.root, root);
   local.repair = { profileId: 'python', repositoryId: 'other', checkSetId: 'other' };
-  assert.equal((await request('conversations/repairs', { selection, bugInput })).status, 400);
+  assert.equal((await request('conversations/repairs', { selection, bugInput, idempotencyKey: 'swapped' })).status, 400);
   assert.equal(starts.length, 1);
 });
 
@@ -199,6 +211,26 @@ test('prepared reproduction comes only from the host and missing owners never fa
   assert.equal((await request('conversations/repairs/exp1', undefined, 'foreign')).status, 409);
   assert.equal((await request('conversations/repairs/missing')).status, 409);
   assert.deepEqual(reads, []);
+});
+
+test('legacy repair admission without a selection still accepts an omitted key', async t => {
+  const { request, resolvedRoots } = await setup(t);
+  const response = await request('conversations/repairs', { source: { kind: 'bug', repositoryId: 'calc', checkSetId: 'unit', bugInput } });
+  assert.equal(response.status, 202);
+  assert.deepEqual(resolvedRoots, []);
+});
+
+test('selected structured repairs require a valid key before resolving or copying a target', async t => {
+  const { list, request, starts, resolvedRoots } = await setup(t);
+  const selection = (await list())[1]?.selection;
+  assert.ok(selection);
+  resolvedRoots.length = 0;
+  for (const idempotencyKey of [undefined, undefined, '', null, 'bad key', 42]) {
+    const response = await request('conversations/repairs', { selection, bugInput, idempotencyKey });
+    assert.equal(response.status, 400);
+  }
+  assert.deepEqual(resolvedRoots, []);
+  assert.deepEqual(starts, []);
 });
 
 test('pending repair returns its receipt but blocks another key', async t => {

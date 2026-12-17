@@ -141,7 +141,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     acceptVersion(scope: string, id: string, version: number | undefined, experiment: Record<string, unknown>) {
       const key = scope + ':' + id;
       const latest = versions.get(key);
-      if (version === undefined) return latest === undefined;
+      if (version === undefined) return false;
       if (latest && version < latest.version) return false;
       // Identity-only direction receipts advance the floor without erasing a full read.
       if (!('status' in experiment)) {

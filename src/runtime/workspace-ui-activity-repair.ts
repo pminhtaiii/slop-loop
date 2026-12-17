@@ -194,6 +194,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const registry = !eid ? requestTargets(req) : undefined;
     const targets = 'selection' in body ? registry : undefined;
     const key = targets && idOf(body['idempotencyKey']);
+    if (targets && !key) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
     const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, body);
     if (prior) {
       if (!prior.ok) return void sendErr(res, prior.status, prior.code, 'Cannot admit request.');

@@ -126,6 +126,25 @@ test('a closed intake connection cancels held extraction without a second POST',
 });
 
 for (const path of ['intake', 'structured']) {
+  for (const status of ['completed', 'running'])
+    test(path + ' withholds unversioned ' + status + ' evidence until a versioned read', async t => {
+      const { ui, send, request, options, starts, draft } = await fixture();
+      t.after(() => ui.close());
+      const passed = { id: 'exp1', status: 'completed', milestones: [{ kind: 'verification_completed', outcome: 'success' }], diff: { patch: 'B' } };
+      options.experiment = status === 'completed' ? { ...passed, diff: { patch: 'A' } } : { id: 'exp1', status, milestones: [{ kind: 'verification_completed', outcome: 'failure' }] };
+      options.readExperiment = passed;
+      const response = path === 'intake' ? await send() : await request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey: 'first' });
+      const result = await receipt(response);
+      const events = await (await request('activity/' + result.activityId)).text();
+      assert.doesNotMatch(events, /"kind":"completed"|diff_available/);
+      assert.match(events, /status_unknown/);
+      const reload = () => request('conversations/repairs/exp1');
+      assert.equal((await reload()).status, 502);
+      options.readExperiment = { ...passed, version: 5 };
+      assert.deepEqual(await (await reload()).json(), options.readExperiment);
+      assert.equal(starts.length, 1);
+    });
+
   test(path + ' binds passing checks to the displayed top-level diff on reload', async t => {
     const { ui, send, request, options, starts, draft } = await fixture();
     t.after(() => ui.close());
