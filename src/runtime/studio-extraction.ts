@@ -22,12 +22,21 @@ export function permitted(value: unknown): string | undefined {
 /** Offsets are half-open UTF-16 ranges. A clarification may only fill absent roles from the new text. */
 export function extractFacts(raw: unknown, input: string, previous?: { text: string; facts: Facts }): Facts | undefined {
   if (!isObj(raw) || !only(raw, [...roles])) return;
+  const quotes = roles.some(role => typeof raw[role] === 'string');
+  if (roles.every(role => raw[role] === null)) return;
   const facts: Facts = {};
   const ranges: { start: number; end: number }[] = [];
   for (const role of roles) {
-    const span = raw[role];
+    let span = raw[role];
     const prior = previous?.facts[role];
     if (span === null && !prior) continue;
+    // Groq quotes must identify exactly one UTF-16 range. Explicit span adapters retain their supplied offsets.
+    if (quotes) {
+      if (typeof span !== 'string') return;
+      const start = input.indexOf(span);
+      if (start < 0 || start !== input.lastIndexOf(span)) return;
+      span = { start, end: start + span.length, text: span };
+    }
     if (!isObj(span) || !only(span, ['start', 'end', 'text'])) return;
     const { start, end, text } = span;
     if (
