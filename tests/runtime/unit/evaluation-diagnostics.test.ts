@@ -313,7 +313,21 @@ test('repair failure summaries identify the stage and never echo opaque output',
 test('restored delivery without checkpoint evidence records a bounded failure milestone', async () => {
   const task = createFixtureBugTask();
   const state = createGraphTaskState(task, { node: 'Deliver', outcome: 'COMPLETED', changedPaths: [] });
-  const result = await createDeliverNode({} as never)({ task, state, milestones: [], reasons: [] });
+  const result = await createDeliverNode({} as never)({
+    task,
+    state,
+    milestones: [],
+    reasons: [],
+    baseline: undefined,
+    verificationResults: [],
+    reviewResult: undefined,
+    reviewRequest: undefined,
+    patchAdmission: undefined,
+    patchReceipt: undefined,
+    failureEvidence: [],
+    finalReport: undefined,
+    terminalOutcome: undefined,
+  });
   assert.equal(result.terminalOutcome, 'INCOMPLETE');
   assert.equal(result.milestones?.at(-1)?.kind, 'task_failed');
   assert.match(result.milestones?.at(-1)?.summary ?? '', /checkpoint evidence is missing/);
