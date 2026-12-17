@@ -854,13 +854,17 @@ test('timed-out decision returns 504 UPSTREAM_TIMEOUT, emits failed, and never r
   assert.equal(upstreamDecisionCalls, 1);
 });
 
-for (const mode of ['refused', 'contradictory', 'hint'])
-  test('legacy repair handles CONFLICTING_REPLAY with registry: ' + mode, async t => {
+for (const mode of ['refused', 'contradictory', 'hint', 'versionless', 'stale', 'mismatch'])
+  test('repair registry reconciles start responses: ' + mode, async t => {
     let starts = 0;
     const upstream = createServer(async (req, res) => {
       await readBody(req);
-      if (++starts > 1) return sendJson(res, 200, { ok: true, result: { id: 'exp2', status: 'completed', version: 1 } });
-      if (mode === 'hint') res.writeEarlyHints({ link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' });
+      starts++;
+      if (mode === 'stale' && starts === 1) return sendJson(res, 200, { ok: true, result: { id: 'exp1', status: 'completed', version: 2 } });
+      if (mode === 'refused' && starts > 1) return sendJson(res, 200, { ok: true, result: { id: 'exp2', status: 'completed', version: 1 } });
+      if (mode !== 'refused' && mode !== 'contradictory') res.writeEarlyHints({ link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' });
+      if (mode === 'versionless' || mode === 'stale' || mode === 'mismatch')
+        return sendJson(res, 200, { ok: true, result: { id: mode === 'mismatch' ? 'exp2' : 'exp1', status: 'completed', ...(mode === 'versionless' ? {} : { version: 1 }) } });
       sendJson(res, 409, { ok: false, error: 'CONFLICTING_REPLAY', ...(mode === 'contradictory' ? { result: { id: 'exp1' } } : {}) });
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
@@ -879,6 +883,7 @@ for (const mode of ['refused', 'contradictory', 'hint'])
       const { result } = (await response.json()) as { result: { activityId: string } };
       return readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
     };
+    if (mode === 'stale') assert.equal((await events(await post('seed'))).at(-1)?.['kind'], 'completed');
     const first = await events(await post('wrong'));
     if (mode === 'refused') {
       assert.equal(first.at(-1)?.['outcomeCode'], 'CONFLICTING_REPLAY');
@@ -887,6 +892,6 @@ for (const mode of ['refused', 'contradictory', 'hint'])
     } else {
       assert.equal(first.at(-1)?.['stage'], 'status_unknown');
       assert.equal((await post('corrected')).status, 409);
-      assert.equal(starts, 1);
+      assert.equal(starts, mode === 'stale' ? 2 : 1);
     }
   });

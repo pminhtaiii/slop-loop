@@ -313,6 +313,7 @@ test('repair failure summaries identify the stage and never echo opaque output',
 test('restored delivery without checkpoint evidence records a bounded failure milestone', async () => {
   const task = createFixtureBugTask();
   const state = createGraphTaskState(task, { node: 'Deliver', outcome: 'COMPLETED', changedPaths: [] });
+  // Missing checkpoint evidence must stop delivery before any port is accessed.
   const result = await createDeliverNode({} as never)({
     task,
     state,

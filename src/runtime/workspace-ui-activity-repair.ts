@@ -54,13 +54,15 @@ function originOf(c: ConversationRepairContext) {
   return raw ? URL.parse(raw)?.origin : undefined;
 }
 
+type OnAdmission = (id: string, provisional: boolean) => void;
+
 function makeOps(ctx: ConversationRepairContext, o: string) {
   const emit = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
     ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
   let executionId: string | undefined;
-  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: (id: string, provisional: boolean) => void) {
+  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
     let status = 502;
     try {
       const execution = m === 'POST' && (p === '/api/experiments' || p.endsWith('/continue'));
@@ -130,12 +132,14 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     }
   }
 
-  async function projectResult(aid: string, init: Obj, fcInit = false) {
+  async function projectResult(aid: string, init: Obj, fcInit = false, remember?: OnAdmission) {
     const tr = { idx: 0, fc: fcInit, diff: false };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    if (ctx.acceptVersion && !ctx.acceptVersion(id, version, init)) return void stale();
+    const accepted = !ctx.acceptVersion || ctx.acceptVersion(id, version, init);
+    remember?.(id, !accepted);
+    if (!accepted) return void stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
@@ -200,13 +204,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return { v, id: slot.activityId, release: slot.release };
   }
 
-  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string, provisional: boolean) => void, release?: () => Promise<void>): Promise<true | undefined> {
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: OnAdmission, release?: () => Promise<void>): Promise<true | undefined> {
     emit(aid, 'progress', 'investigating', 'Starting investigation.');
     const up = await callUp('POST', '/api/experiments', body, aid, remember);
     const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
     if (exp) {
-      remember(String(exp['id']), false);
-      await projectResult(aid, exp);
+      await projectResult(aid, exp, false, remember);
       return;
     }
     // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
@@ -228,7 +231,7 @@ export async function startIntakeRepair(
   ctx: ConversationRepairContext,
   aid: string,
   body: NonNullable<ReturnType<typeof parseStart>>,
-  remember: (id: string, provisional: boolean) => void,
+  remember: OnAdmission,
   discard: () => Promise<void>,
 ): Promise<true | undefined> {
   const origin = originOf(ctx);
