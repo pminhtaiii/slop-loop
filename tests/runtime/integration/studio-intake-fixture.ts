@@ -31,6 +31,7 @@ async function startFixture(auto?: IntakeProvider) {
     missing: false,
     lose: false,
     refused: false,
+    ownerStatus: 200,
     recovered: '',
     failed: false,
     allowed: true,
@@ -109,7 +110,7 @@ async function startFixture(auto?: IntakeProvider) {
       }
       return result(state());
     }
-    return Response.json(options.experiment);
+    return Response.json(options.experiment, { status: options.ownerStatus });
   };
   const ui = await startWorkspaceUiServer({
     port: 0,

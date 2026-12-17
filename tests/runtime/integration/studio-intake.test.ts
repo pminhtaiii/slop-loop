@@ -126,13 +126,19 @@ test('a closed intake connection cancels held extraction without a second POST',
 });
 
 for (const path of ['intake', 'structured']) {
-  for (const invalid of [
-    { ok: false, result: { id: 'other', status: 'completed' } },
-    { id: 'other', status: 'invalid' },
-  ]) {
+  for (const [status, invalid] of [
+    [200, { ok: false, result: { id: 'other', status: 'completed' } }],
+    [200, { id: 'other', status: 'invalid' }],
+    [409, { ok: true, result: { id: 'other', status: 'running' }, error: { code: 'EXPERIMENT_ACTIVE' } }],
+    [503, { error: 'PROFILE_MISMATCH', experiment: { id: 'other', status: 'running' } }],
+    [502, { error: 'UNAVAILABLE' }],
+    [0, { error: 'lost' }],
+  ] as const) {
     test(path + ' keeps admission locked for ' + JSON.stringify(invalid), async t => {
       const { ui, send, request, options, starts, draft } = await fixture();
       t.after(() => ui.close());
+      options.lose = !status;
+      options.ownerStatus = status;
       options.experiment = invalid;
       const post = (idempotencyKey: string) => (path === 'intake' ? send({ idempotencyKey }) : request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey }));
       const result = await receipt(await post('first'));

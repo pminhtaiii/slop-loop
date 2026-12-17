@@ -101,7 +101,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     }
   }
 
-  async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse, refused?: () => Promise<void>) {
+  async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse) {
     const up = await callUp(m, p, b, aid);
     if (up.ok && up.status >= 200 && up.status < 300) return up.body;
     const e = upErr(up);
@@ -109,7 +109,6 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       emit(aid, 'waiting', 'status_unknown', 'Wait expired. Reload owner state before taking action.', executionId, up.c);
       return undefined;
     }
-    if (up.ok && refusedStart(up.status, e.c)) await refused?.();
     fail(aid, e.c, e.m);
     if (res) sendErr(res, up.status, e.c, e.m, aid);
     return undefined;
@@ -205,28 +204,34 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return { v, id: slot.activityId, release: slot.release };
   }
 
-  return { emit, fail, callUp, callOk, projectResult, contDir, admit };
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void, release?: () => Promise<void>): Promise<true | undefined> {
+    emit(aid, 'progress', 'investigating', 'Starting investigation.');
+    const up = await callUp('POST', '/api/experiments', body, aid);
+    const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
+    if (exp) {
+      remember(String(exp['id']));
+      await projectResult(aid, exp);
+      return;
+    }
+    // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
+    if (!executionId && up.ok && refusedStart(up.status, up.body)) {
+      await release?.();
+      const error = upErr(up);
+      fail(aid, error.c, error.m);
+      return true;
+    }
+    emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.', executionId, up.ok ? undefined : up.c);
+    return;
+  }
+
+  return { emit, fail, callUp, callOk, projectResult, contDir, admit, start };
 }
 
 /** Dispatch exactly once after intake reservation. Lost owner receipts are ambiguous. */
 export async function startIntakeRepair(ctx: ConversationRepairContext, aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void): Promise<true | undefined> {
   const origin = originOf(ctx);
   if (!origin) return;
-  const ops = makeOps(ctx, origin);
-  ops.emit(aid, 'progress', 'investigating', 'Starting investigation.');
-  const result = await ops.callUp('POST', '/api/experiments', body, aid);
-  const exp = result.ok && result.status >= 200 && result.status < 300 ? expOf(result.body) : undefined;
-  if (!exp) {
-    if (result.ok && refusedStart(result.status, upErr(result).c)) {
-      ops.fail(aid, upErr(result).c, upErr(result).m);
-      return true;
-    }
-    ops.emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.');
-    return;
-  }
-  remember(String(exp['id']));
-  await ops.projectResult(aid, exp);
-  return undefined;
+  return makeOps(ctx, origin).start(aid, body, remember);
 }
 
 export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {
@@ -270,19 +275,19 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner }, origin);
     targets?.pendingRepairs.add(callerScope);
     okRes(res, { activityId: a.id });
-    void (async () => {
-      ops.emit(a.id, 'progress', 'investigating', 'Starting investigation.');
-      const b = await ops.callOk(a.id, 'POST', '/api/experiments', a.v, undefined, async () => {
+    void ops.start(
+      a.id,
+      a.v,
+      id => {
+        targets?.pendingRepairs.delete(callerScope);
+        targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
+      },
+      async () => {
         targets?.pendingRepairs.delete(callerScope);
         a.release?.();
         await selected?.discard();
-      });
-      const exp = b === undefined ? undefined : expOf(b);
-      if (b !== undefined && !exp) return void ops.emit(a.id, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.');
-      if (exp) targets?.pendingRepairs.delete(callerScope);
-      if (exp) targets?.remember(callerScope, String(exp['id']), selectedOwner ?? ctx.fetch ?? globalThis.fetch);
-      if (exp) await ops.projectResult(a.id, exp);
-    })();
+      },
+    );
     return true;
   }
 

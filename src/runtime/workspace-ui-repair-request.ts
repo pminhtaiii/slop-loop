@@ -47,7 +47,11 @@ export const txt = (v: unknown, max = 4096): string | undefined => (typeof v ===
 export const listOk = (v: unknown, maxI: number, maxB: number): boolean => Array.isArray(v) && v.length <= maxI && v.every(x => txt(x, maxB));
 export const idOf = (v: unknown): string | undefined => (typeof v === 'string' && ID_RE.test(v) ? v : undefined);
 
-export function refusedStart(status: number, code: string): boolean {
+export function refusedStart(status: number, body: unknown): boolean {
+  if (!isObj(body) || !only(body, ['ok', 'error']) || ('ok' in body && body['ok'] !== false)) return false;
+  const error = body['error'];
+  if (isObj(error) && (!only(error, ['code', 'message']) || ('message' in error && typeof error['message'] !== 'string'))) return false;
+  const code = isObj(error) ? error['code'] : error;
   return (status === 409 && code === 'EXPERIMENT_ACTIVE') || (status === 503 && code === 'PROFILE_MISMATCH');
 }
 
