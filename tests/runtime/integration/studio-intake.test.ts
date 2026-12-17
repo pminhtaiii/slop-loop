@@ -21,6 +21,45 @@ async function receipt(response: Response) {
   const { result } = (await response.json()) as { result: { state: string; activityId: string; facts: unknown; experimentId?: string } };
   return result;
 }
+test('detailed Groq repair uses strict quotes and starts once with exact source facts', async t => {
+  const { ui, send, options, calls, starts } = await fixture();
+  t.after(() => ui.close());
+  const input = 'Fix the subtraction bug in calculator.py in this Python repository. The subtract function returns 8 for subtract(5, 3). It should return 2.';
+  const quotes = { goal: 'Fix the subtraction bug in calculator.py', observedBehavior: 'The subtract function returns 8 for subtract(5, 3)', expectedBehavior: 'It should return 2' };
+  options.extract = async () => quotes;
+  const result = await receipt(await send({ text: input }));
+  assert.equal(calls.length, 1);
+  const { response_format: format } = JSON.parse(calls[0] ?? '{}') as { response_format: { type: string; json_schema: { strict: boolean; schema: unknown } } };
+  assert.equal(format.type, 'json_schema');
+  assert.equal(format.json_schema.strict, true);
+  assert.deepEqual(format.json_schema.schema, {
+    type: 'object',
+    properties: Object.fromEntries(Object.keys(quotes).map(key => [key, { type: ['string', 'null'] }])),
+    required: Object.keys(quotes),
+    additionalProperties: false,
+  });
+  assert.deepEqual(result.facts, quotes);
+  assert.equal(starts.length, 1);
+});
+
+test('unverifiable quotes fall back without starting a repair', async t => {
+  const { ui, send, options, starts } = await fixture();
+  t.after(() => ui.close());
+  for (const [i, output] of [
+    { ...facts, goal: 'invented' },
+    { ...facts, goal: 'eight' },
+    { ...facts, goal: 'Actual eight' },
+    { ...facts, goal: 'two' },
+    { ...facts, extra: 'unexpected' },
+    { ...facts, goal: spans(text)['goal'] },
+    { goal: null, observedBehavior: null, expectedBehavior: null },
+  ].entries()) {
+    options.extract = async () => output;
+    assert.equal((await receipt(await send({ text: text + ' two', idempotencyKey: 'invalid-' + i }))).state, 'manual');
+  }
+  assert.equal(starts.length, 0);
+});
+
 test('one clarification supplies the missing field and duplicate Sends do not repeat work', async t => {
   const { ui, send, request, starts, calls } = await fixture();
   t.after(() => ui.close());
