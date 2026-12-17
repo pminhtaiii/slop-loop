@@ -173,3 +173,23 @@ test('ambiguous owner receipts stay locked, scoped and replayable without repeat
   assert.equal(posts.length, 2);
   assert.equal(calls.length, 1);
 });
+
+test('Auto rechecks its owner key after a concurrent manual admission', async t => {
+  const { submit, options, request, input, posts } = await setup(t);
+  const entered = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  options.decide = async () => {
+    entered.resolve(undefined);
+    await release.promise;
+    return clear;
+  };
+  options.lose = true;
+  const pending = submit();
+  await entered.promise;
+  const { activityId } = await read(await submit());
+  const manual = await read(await request('conversations/questions', { selection: input.selection, question: 'Different?', idempotencyKey: 'auto-' + activityId }));
+  assert.match(await (await request('activity/' + manual.activityId)).text(), /failed/);
+  release.resolve(undefined);
+  assert.equal((await read(await pending)).state, 'manual');
+  assert.equal(posts.length, 2);
+});

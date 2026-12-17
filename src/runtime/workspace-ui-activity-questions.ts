@@ -1,6 +1,6 @@
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
-import { type Tracked, trackerFor, remember, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
+import { type Tracked, type AutoQuestionReservation, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -174,7 +174,7 @@ async function runWork(
     ver = posInt(cr['sessionVersion'], ver);
     t.uc02Id = activeSid;
     t.ver = ver;
-    if (!bound && !t.selectedFetch) remember(r.tracker, t, activeSid);
+    if (!bound && !t.selectedFetch) r.tracker.set(activeSid, t);
   } else if (isAsk || !ver || turnId === undefined) {
     const ex = await call(`${SESS}/${enc(activeSid)}`, 'GET', undefined, undefined, isAsk ? null : taskId);
     if (!ex) return;
@@ -298,6 +298,8 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.studioId ?? existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
   if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
+  const evictions = existing ? [] : questionEvictions(tracker, 'selection' in b);
+  if (!evictions) return err(res, 503, 'QUESTION_CAPACITY_EXHAUSTED');
   const slot = ctx.activity.allocate({ ownerScope: callerScope, workflow: 'questions', bindingKey: sid });
   if (!slot.ok) return err(res, slot.status, slot.code);
 
@@ -323,7 +325,8 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   }
   t.active = true;
   t.unknown = true;
-  remember(tracker, t, sid);
+  for (const key of evictions) tracker.delete(key);
+  if (!existing) tracker.set(sid, t);
   emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: t.studioId ?? sid, ...(taskId ? { taskId } : {}) } });
   json(res, 202, { ok: true, result: { activityId: slot.activityId, sessionId: sid, taskId: taskId ?? t.taskId ?? 'pending', ...(isAsk ? { repositoryId: repo ?? 'auto' } : { turnId: t.turnId }) } });
   void runWork(runner, slot.activityId, t, isAsk, q, key, sid, repo, expVer, expTurn, clar, str(b['submissionId']))
@@ -334,33 +337,13 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   return true;
 }
 
-/** Use the already reserved intake activity and selected owner for a new read-only session. */
-export function startIntakeQuestion(ctx: ConversationQuestionsContext, ownerScope: string, activityId: string, repo: string, question: string, owner: typeof fetch, admissionKey: string): string {
-  const tracker = trackerFor(ctx.activity);
+export function startIntakeQuestion(ctx: ConversationQuestionsContext, activityId: string, repo: string, question: string, reservation: AutoQuestionReservation): void {
+  const { tracker, sid, t, ownerKey, owner } = reservation;
   const runner = { ctx, targetUrl: ctx.getUc02TargetUrl() ?? '', tracker, fetchFn: owner };
-  const sid = 'qs_' + randomUUID();
-  const t: Tracked = {
-    ownerScope,
-    admissionKey,
-    questionDigest: questionDigest(question),
-    studioId: sid,
-    selectedFetch: owner,
-    uc02Id: null,
-    ver: 1,
-    taskId: null,
-    turnId: null,
-    clarId: null,
-    opId: null,
-    expired: false,
-    active: true,
-    unknown: true,
-  };
-  remember(tracker, t, sid);
   emit(runner, activityId, 'progress', 'admitted', 'Question admitted.', { optionalFields: { sessionId: sid } });
-  void runWork(runner, activityId, t, true, question, 'auto-' + activityId, sid, repo)
+  void runWork(runner, activityId, t, true, question, ownerKey, sid, repo)
     .catch(() => failOp(runner, activityId, t, 502, 'UPSTREAM_ERROR', sid, null))
     .finally(() => {
       t.active = false;
     });
-  return sid;
 }

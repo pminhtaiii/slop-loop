@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 
+import { clear } from './studio-auto-fixture.ts';
 import { high, positive, extract } from './studio-auto-repair-fixture.ts';
 const token = 'controlled-operator';
 const buggy = 'def subtract(a,b): return a+b';
 const bugInput = { goal: 'Fix subtraction', observedBehavior: 'eight', expectedBehavior: 'two' };
-async function setup(t: TestContext, mode = '') {
+async function setup(t: TestContext, mode = '', decision = high) {
   const root = mkdtempSync(join(tmpdir(), 'studio-seed-'));
   writeFileSync(join(root, 'calculator.py'), buggy);
   const repair = { profileId: 'python', repositoryId: 'calc', checkSetId: 'unit' };
@@ -46,7 +47,10 @@ async function setup(t: TestContext, mode = '') {
       }
       if (mode === 'held' && path === '/api/experiments') await hold.promise;
       if (mode === 'profile' && path === '/api/experiments' && starts.length === 1) return Response.json({ error: 'PROFILE_MISMATCH' }, { status: 503 });
-      if (mode === 'lost' && dir !== 'unbound' && path === '/api/uc02/sessions') throw new Error('lost');
+      if (mode === 'lost' && dir !== 'unbound' && path === '/api/uc02/sessions') {
+        if (new Headers(init?.headers).get('idempotency-key') === 'held-s') await hold.promise;
+        throw new Error('lost');
+      }
       if (mode === 'lost' && dir !== 'unbound' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
       if (mode === 'revoked' && path === '/api/uc02/sessions' && starts.length === 1) caps.repositoryIds.length = 0;
       if (mode === 'foreign' && path.endsWith('/directions')) return send({ experiment: { id: 'other', version: 2 }, receipt: { receiptRef: 'r1' } });
@@ -62,7 +66,7 @@ async function setup(t: TestContext, mode = '') {
     token,
     fetch: owner('unbound'),
     studio: {
-      auto: { ...policy, complete: async () => high },
+      auto: { ...policy, complete: async () => decision },
       intake: { ...policy, complete: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(extract(positive)) } }] }) },
       targets: {
         current: () => [local, demo],
@@ -369,3 +373,39 @@ for (const independent of ['questions', 'intake'])
     assert.equal(starts.length, independent === 'questions' ? 3 : 2);
     assert.equal((await ask('Why now?')).status, 409);
   });
+
+test('lost Auto session protects the owner key and client key across question routes', async t => {
+  const { list, request, starts } = await setup(t, 'lost', clear);
+  const selection = (await list())[0]?.selection;
+  const auto = { selection, version: 1, mode: 'auto', text: 'Why now?', idempotencyKey: 'client' };
+  const { result } = (await (await request('conversations/intake', auto)).json()) as { result: { activityId: string } };
+  assert.match(await (await request('activity/' + result.activityId)).text(), /failed/);
+  const owner = 'auto-' + result.activityId;
+  for (const idempotencyKey of ['client', owner]) {
+    assert.equal((await request('conversations/questions', { selection, question: 'Changed?', idempotencyKey })).status, 409);
+  }
+  assert.equal((await request('conversations/intake', { ...auto, text: 'Changed?', idempotencyKey: owner })).status, 409);
+  assert.equal((await request('conversations/questions', { selection, question: 'Why  now?' })).status, 409);
+  assert.equal(starts.length, 1);
+  assert.equal((await request('conversations/questions', { selection, question: 'Independent?' })).status, 202);
+});
+
+test('question capacity evicts a settled session and protects unresolved and in-flight starts', async t => {
+  const { list, request, starts, events, hold } = await setup(t, 'lost', clear);
+  const selection = (await list())[0]?.selection;
+  const ask = (i: number) => request('conversations/questions', { selection, question: 'Why ' + i + '?', idempotencyKey: i === 254 ? 'held' : 'key-' + i });
+  await events(await request('conversations/questions', { question: 'Settled?' }));
+  for (let i = 0; i < 254; i++) {
+    const { result } = (await (await ask(i)).json()) as { result: { activityId: string } };
+    assert.match(await (await request('activity/' + result.activityId)).text(), /failed/);
+  }
+  assert.equal((await ask(254)).status, 202);
+  const pair = await Promise.all([ask(255), ask(256)]);
+  assert.deepEqual(pair.map(r => r.status).sort(), [202, 503]);
+  hold.resolve(undefined);
+  assert.equal((await ask(0)).status, 409);
+  assert.equal((await ask(257)).status, 503);
+  const auto = await request('conversations/intake', { selection, version: 1, mode: 'auto', text: 'Different?', idempotencyKey: 'extra' });
+  assert.match(await auto.text(), /"state":"manual"/);
+  assert.equal(starts.length, 258);
+});

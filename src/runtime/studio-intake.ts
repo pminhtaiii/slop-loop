@@ -11,7 +11,7 @@ import { startIntakeRepair } from './workspace-ui-activity-repair.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 
 import { createClassifier, explicitRepair, uncertain } from './studio-routing.ts';
-import { pendingQuestion } from './studio-question-sessions.ts';
+import { pendingQuestion, reserveAutoQuestion } from './studio-question-sessions.ts';
 import { startIntakeQuestion } from './workspace-ui-activity-questions.ts';
 
 interface Draft {
@@ -161,10 +161,13 @@ export function createIntake(
       if (decision === 'question') {
         if (!questionUrl() || uncertain(input)) return manual();
         const current = await targets.resolve(req, selection).catch(() => undefined);
-        if (pendingQuestion(activity, scope, text, key) || !current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
+        if (!current?.target.questionId || !eligible()) return manual();
+        const reservation = reserveAutoQuestion(activity, scope, d.activityId, input, current.fetch, key);
+        if (!reservation) return manual();
         activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Ask codebase for ' + d.target });
         d.state = 'started';
-        d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch, key);
+        d.sessionId = reservation.sid;
+        startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: questionUrl }, d.activityId, current.target.questionId, input, reservation);
         return reply(d);
       }
       if (decision !== 'repair' && decision !== 'draft') return manual();
