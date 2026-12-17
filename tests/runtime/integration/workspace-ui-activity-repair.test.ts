@@ -164,7 +164,7 @@ for (const selected of [false, true])
               fetchForRoot: () => fetch,
             },
           }
-        : undefined,
+        : {},
     });
     t.after(async () => {
       upstream.closeAllConnections();
