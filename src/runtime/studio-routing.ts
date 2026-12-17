@@ -58,6 +58,6 @@ export function uncertain(input: string): boolean {
   // Permit comparisons and descriptive verbs in read-only questions, keeping command clauses visible.
   const text = normalize(input)
     .replace(/^(which|what) ([\p{L}\p{N}_-]+) change\b/u, '$1 $2')
-    .replace(/^(does|do) ([^?.!;,]+ use [^?.!;,]+) or ([^?.!;,]+)\?$/u, '$1 $2 $3?');
+    .replace(/^(does|do) ([^?.!;,]+ use [^?.!;,]+) or ((?:(?:a|an|the) (?:[\w-]+ )?)?[\w-]+)\?$/u, '$1 $2 $3?');
   return /\b(?:fix|repair|no|not|never|don't|do not|won't|can't|shouldn't|then|and also|or|change|modify|edit|delete)\b/u.test(text);
 }

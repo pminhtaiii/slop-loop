@@ -66,6 +66,24 @@ test('telemetry failure preserves a valid provider decision', async t => {
   assert.match(await (await request('activity/' + a.activityId)).text(), /answered/u);
 });
 
+test('mixed commands stay manual even with a confident question decision', async t => {
+  const { input, submit, options, posts } = await setup(t);
+  const mixed = [
+    'Does it retry or delete the order?',
+    'Which files change the status? Change them back.',
+    'Explain authentication or deploy it',
+    'Do a rollback or deploy it?',
+    'Does billing use cents or please update the rounding logic?',
+    'Does billing use cents or update the currency?',
+  ];
+  for (const [index, text] of mixed.entries()) {
+    const result = await read(await submit({ ...input, text, idempotencyKey: 'mixed' + index }));
+    assert.equal(result.state, 'manual', text);
+  }
+  assert.deepEqual(posts, []);
+  assert.equal(options.groq, 0);
+});
+
 test('uncertain, incomplete, mixed, negated and invalid decisions never start an owner', async t => {
   const { input, submit, options, calls, posts } = await setup(t);
   const choice = (question: unknown, repair: number, other: number, answer = 'question') => ({ ...clear, choice: { answer, probabilities: { question, repair, other } } });
@@ -73,10 +91,6 @@ test('uncertain, incomplete, mixed, negated and invalid decisions never start an
     ['Why?', choice(0.899, 0.101, 0)],
     ['Where?', { ...clear, inScope: { answer: true, probability: 0.899 } }],
     ['What?', { ...clear, complete: { answer: true, probability: 0.699 } }],
-    ['Does it retry or delete the order?', clear],
-    ['Which files change the status? Change them back.', clear],
-    ['Explain authentication or deploy it', clear],
-    ['Do a rollback or deploy it?', clear],
     ['Tie', choice(0.5, 0.5, 0)],
     ['Deploy', choice(0, 0, 1, 'other')],
     ['Repair it', choice(0, 1, 0, 'repair')],
