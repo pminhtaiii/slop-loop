@@ -139,8 +139,14 @@ export function createIntake(
     const input = version === 1 || editing ? text : d.text + '\n' + text;
     d.hashes.push(hash);
     d.state = 'extracting';
+    // Only the submitting connection owns this version. Losing a status read must not cancel it.
+    const disconnect = () => {
+      if (!res.writableFinished && d.hashes.length === version && (d.state === 'extracting' || d.state === 'clarify')) stop(d, 'cancelled');
+    };
+    if (res.destroyed) return disconnect();
+    res.once('close', disconnect);
     const { signal } = d.controller;
-    const eligible = () => !signal.aborted && (mode === 'auto' ? auto : provider)?.allowed === true && studioScope(req, token) === scope && !workspaceApiRefusal(req, token);
+    const eligible = () => !res.destroyed && !signal.aborted && (mode === 'auto' ? auto : provider)?.allowed === true && studioScope(req, token) === scope && !workspaceApiRefusal(req, token);
     const manual = () => {
       if (!signal.aborted) stop(d, 'manual');
       reply(d);

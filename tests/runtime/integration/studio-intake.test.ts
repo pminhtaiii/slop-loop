@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fixture, facts, spans, text } from './studio-intake-fixture.ts';
+import { fixture, facts, spans, text, token } from './studio-intake-fixture.ts';
 
 test('Fix bug dispatches exact facts once and recovers the same activity', async t => {
   const { ui, send, request, starts, calls } = await fixture();
@@ -95,6 +95,57 @@ for (const reason of ['cancel', 'timeout', 'changed'])
     assert.equal(calls.length, 1);
     assert.equal(starts.length, 0);
   });
+test('a closed intake connection cancels held extraction without a second POST', async t => {
+  const { ui, request, options, starts, draft } = await fixture();
+  t.after(() => ui.close());
+  const entered = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<undefined>();
+  options.extract = async (input, signal) => {
+    entered.resolve(signal);
+    await release.promise;
+    return spans(input);
+  };
+  const controller = new AbortController();
+  const pending = fetch(ui.url + '/api/conversations/intake', {
+    method: 'POST',
+    headers: { 'x-operator-token': token, 'content-type': 'application/json', 'x-studio-caller': '' },
+    body: JSON.stringify(draft),
+    signal: controller.signal,
+  });
+  const signal = await entered.promise;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  try {
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  } finally {
+    release.resolve(undefined);
+  }
+  const result = await receipt(await request('conversations/intake', { action: 'status', idempotencyKey: draft.idempotencyKey }));
+  assert.equal(result.state, 'cancelled');
+  assert.equal(starts.length, 0);
+});
+
+for (const path of ['intake', 'structured']) {
+  for (const invalid of [
+    { ok: false, result: { id: 'other', status: 'completed' } },
+    { id: 'other', status: 'invalid' },
+  ]) {
+    test(path + ' keeps admission locked for ' + JSON.stringify(invalid), async t => {
+      const { ui, send, request, options, starts, draft } = await fixture();
+      t.after(() => ui.close());
+      options.experiment = invalid;
+      const post = (idempotencyKey: string) => (path === 'intake' ? send({ idempotencyKey }) : request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey }));
+      const result = await receipt(await post('first'));
+      const events = await (await request('activity/' + result.activityId)).text();
+      assert.match(events, /status_unknown/);
+      assert.doesNotMatch(events, /completed|other/);
+      assert.equal((await request('conversations/repairs/other')).status, 409);
+      assert.equal((await post('second')).status, 409);
+      assert.equal(starts.length, 1);
+    });
+  }
+}
+
 test('ambiguous owner response remains unknown on replay', async t => {
   const { ui, send, request, options, starts } = await fixture();
   t.after(() => ui.close());

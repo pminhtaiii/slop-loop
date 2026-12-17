@@ -1,7 +1,7 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { executeRepair, isObj, readBody, parseStart, only, txt, intOf, parseDecision, parseContinue, parseAnswer, idOf } from './workspace-ui-repair-request.ts';
+import { refusedStart, expOf, unwrap, executeRepair, isObj, readBody, parseStart, only, txt, intOf, parseDecision, parseContinue, parseAnswer, idOf } from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
@@ -30,13 +30,6 @@ export interface ConversationRepairContext {
 
 type Obj = Record<string, unknown>;
 const codeOf = (v: unknown, fb = 'UPSTREAM_ERROR') => (typeof v === 'string' && CODE_RE.test(v) ? v : fb);
-const unwrap = (b: unknown) => (isObj(b) ? (isObj(b['result']) ? b['result'] : b) : undefined);
-const expOf = (b: unknown) => {
-  const i = unwrap(b),
-    e = i && isObj(i['experiment']) ? i['experiment'] : i;
-  return e && idOf(e['id']) ? e : undefined;
-};
-
 export const sendJson = (res: ServerResponse, s: number, body: unknown): void => {
   if (res.writableEnded || res.destroyed) return;
   const raw = JSON.stringify(body);
@@ -71,10 +64,6 @@ function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; st
     c = codeOf(isObj(e) ? e['code'] : e, fb),
     raw = isObj(e) && typeof e['message'] === 'string' ? e['message'] : typeof e === 'string' ? e : c;
   return { c, m: sanitizeActivityText(raw, 240) };
-}
-
-function refusedStart(status: number, code: string): boolean {
-  return (status === 409 && code === 'EXPERIMENT_ACTIVE') || (status === 503 && code === 'PROFILE_MISMATCH');
 }
 
 function makeOps(ctx: ConversationRepairContext, o: string) {
@@ -182,7 +171,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 
   async function contDir(aid: string, eid: string, dr: Obj, pfx: string) {
     const rcpt = isObj(dr['receipt']) ? dr['receipt'] : undefined,
-      de = expOf(dr),
+      de = expOf(dr, true),
       ref = rcpt ? idOf(rcpt['receiptRef']) : undefined,
       ver = de ? intOf(de['version'], 1) : undefined;
     if (!ref || ver === undefined) return void fail(aid, 'CONTINUATION_UNAVAILABLE', 'Missing receipt.', eid);
@@ -289,7 +278,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
         await selected?.discard();
       });
       const exp = b === undefined ? undefined : expOf(b);
-      if (b !== undefined && !exp) return void ops.fail(a.id, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid response.');
+      if (b !== undefined && !exp) return void ops.emit(a.id, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.');
       if (exp) targets?.pendingRepairs.delete(callerScope);
       if (exp) targets?.remember(callerScope, String(exp['id']), selectedOwner ?? ctx.fetch ?? globalThis.fetch);
       if (exp) await ops.projectResult(a.id, exp);
@@ -343,7 +332,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-c', 'directions', parseContinue);
     if (!op) return true;
     const dr = unwrap(op.up);
-    if (!dr || expOf(dr)?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    if (!dr || expOf(dr, true)?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
     okRes(res, { activityId: op.id, direction: dr });
     if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
     else {

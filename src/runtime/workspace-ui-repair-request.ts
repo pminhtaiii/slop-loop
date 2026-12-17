@@ -47,6 +47,31 @@ export const txt = (v: unknown, max = 4096): string | undefined => (typeof v ===
 export const listOk = (v: unknown, maxI: number, maxB: number): boolean => Array.isArray(v) && v.length <= maxI && v.every(x => txt(x, maxB));
 export const idOf = (v: unknown): string | undefined => (typeof v === 'string' && ID_RE.test(v) ? v : undefined);
 
+export function refusedStart(status: number, code: string): boolean {
+  return (status === 409 && code === 'EXPERIMENT_ACTIVE') || (status === 503 && code === 'PROFILE_MISMATCH');
+}
+
+// Owners can return a raw snapshot or a success envelope. Never unwrap a refusal as success.
+export function unwrap(body: unknown): Obj | undefined {
+  if (!isObj(body) || 'error' in body || ('ok' in body && body['ok'] !== true)) return;
+  if (!('result' in body)) return 'ok' in body ? undefined : body;
+  const result = body['result'];
+  return body['ok'] === true && isObj(result) && !('error' in result) && !('ok' in result) ? result : undefined;
+}
+
+const statuses = new Set(['running', 'waiting-info', 'waiting-approval', 'completed', 'failed', 'incomplete', 'implemented-unverified']);
+
+export function expOf(body: unknown, direction = false): Obj | undefined {
+  const result = unwrap(body);
+  if (!result) return;
+  const exp = 'experiment' in result ? result['experiment'] : result;
+  if (!isObj(exp) || !idOf(exp['id']) || 'error' in exp || 'ok' in exp) return;
+  if ('version' in exp && intOf(exp['version'], 0) === undefined) return;
+  // Direction receipts may carry only the experiment identity and version.
+  if (direction && !('status' in exp)) return exp;
+  return typeof exp['status'] === 'string' && statuses.has(exp['status']) ? exp : undefined;
+}
+
 export function parseStart(b: Obj): { profileId?: string; source: Obj; idempotencyKey: string } | undefined {
   if (!only(b, ['profileId', 'source', 'idempotencyKey'])) return;
   const pid = b['profileId'] === undefined ? undefined : txt(b['profileId'], 128),
