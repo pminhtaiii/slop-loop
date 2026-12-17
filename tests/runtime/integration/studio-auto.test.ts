@@ -25,9 +25,22 @@ test('one Decision 2 request starts the original question on the selected reposi
     model: 'gemini-decision-2',
     input: question,
     questions: [
-      { id: 'choice', question: 'Which workflow is requested?', choices: ['question', 'repair', 'other'] },
-      { id: 'inScope', question: 'Is this solely a repository question or a bug repair?' },
-      { id: 'complete', question: 'Is the request complete without further context?' },
+      {
+        id: 'choice',
+        question:
+          'Which single workflow is requested? Requests for explanation, location or diagnosis are questions even when describing a bug. Repair requires an explicit instruction to fix a bug. Choose other for mixed, withdrawn, ambiguous or unrelated requests.',
+        choices: ['question', 'repair', 'other'],
+      },
+      {
+        id: 'inScope',
+        question:
+          'The user is in a coding workspace with a repository selected. Treat questions about functions, errors, behavior, architecture, configuration, tests and tooling as referring to this repository by default, even without a file or project name. Is this solely a request to understand that code or explicitly repair a bug in it? Exclude unrelated, mixed, negated and withdrawn requests.',
+      },
+      {
+        id: 'complete',
+        question:
+          'For a question, can investigation BEGIN in the selected repository? A clear topic and information need suffice. Repository-wide overviews count. Do not require filenames, code snippets, a known answer or reproduction steps. Unresolved references without a subject are incomplete. For repair require a goal, observed behavior and expected behavior.',
+      },
     ],
   });
   assert.deepEqual(records, [
@@ -43,6 +56,18 @@ test('one Decision 2 request starts the original question on the selected reposi
   assert.match(await snap.text(), /calculator.py/u);
 });
 
+for (const text of ['Which files change the order status?', 'Does the API use Redis or an in-memory cache?']) {
+  test('Auto accepts a read-only question at 70% completeness: ' + text, async t => {
+    const { input, submit, options, posts, request } = await setup(t);
+    options.decide = async () => ({ ...clear, complete: { answer: true, probability: 0.7 } });
+    const result = await read(await submit({ ...input, text }));
+    assert.equal(result.state, 'started');
+    assert.match(await (await request('activity/' + result.activityId)).text(), /answered/u);
+    assert.deepEqual(posts[1]?.body, { expectedSessionVersion: 1, repositoryId: 'billing', question: text });
+    assert.equal(options.groq, 0);
+  });
+}
+
 test('telemetry failure preserves a valid provider decision', async t => {
   const { provider, submit, request } = await setup(t);
   Object.assign(provider, {
@@ -54,13 +79,31 @@ test('telemetry failure preserves a valid provider decision', async t => {
   assert.match(await (await request('activity/' + a.activityId)).text(), /answered/u);
 });
 
+test('mixed commands stay manual even with a confident question decision', async t => {
+  const { input, submit, options, posts } = await setup(t);
+  const mixed = [
+    'Does it retry or delete the order?',
+    'Which files change the status? Change them back.',
+    'Explain authentication or deploy it',
+    'Do a rollback or deploy it?',
+    'Does billing use cents or please update the rounding logic?',
+    'Does billing use cents or update the currency?',
+  ];
+  for (const [index, text] of mixed.entries()) {
+    const result = await read(await submit({ ...input, text, idempotencyKey: 'mixed' + index }));
+    assert.equal(result.state, 'manual', text);
+  }
+  assert.deepEqual(posts, []);
+  assert.equal(options.groq, 0);
+});
+
 test('uncertain, incomplete, mixed, negated and invalid decisions never start an owner', async t => {
   const { input, submit, options, calls, posts } = await setup(t);
   const choice = (question: unknown, repair: number, other: number, answer = 'question') => ({ ...clear, choice: { answer, probabilities: { question, repair, other } } });
   const examples: [string, unknown][] = [
     ['Why?', choice(0.899, 0.101, 0)],
     ['Where?', { ...clear, inScope: { answer: true, probability: 0.899 } }],
-    ['What?', { ...clear, complete: { answer: true, probability: 0.899 } }],
+    ['What?', { ...clear, complete: { answer: true, probability: 0.699 } }],
     ['Tie', choice(0.5, 0.5, 0)],
     ['Deploy', choice(0, 0, 1, 'other')],
     ['Repair it', choice(0, 1, 0, 'repair')],
