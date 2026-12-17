@@ -19,6 +19,7 @@ async function setup(t: TestContext, mode = '', decision = high) {
   const resolvedRoots: string[] = [];
   const reads: string[] = [];
   const starts: { root: string; body: unknown }[] = [];
+  const refresh = { status: 503, error: 'SESSION_NOT_FOUND' };
   const hold = Promise.withResolvers<undefined>();
   let now = 0;
   const catalog = { profileId: 'python', repositoryIds: ['other', 'calc'], checkSetIds: ['unit', 'other'] };
@@ -47,6 +48,12 @@ async function setup(t: TestContext, mode = '', decision = high) {
       }
       if (mode === 'held' && path === '/api/experiments') await hold.promise;
       if (mode === 'profile' && path === '/api/experiments' && starts.length === 1) return Response.json({ error: 'PROFILE_MISMATCH' }, { status: 503 });
+      if (mode === 'lostTask' && path.endsWith('/tasks') && starts.length === 2) throw Error('lost');
+      if (mode === 'lostTask' && path === '/api/uc02/sessions/s') return Response.json({ ok: false, error: refresh.error }, { status: refresh.status });
+      if (mode === 'lost' && dir === 'unbound' && new Headers(init?.headers).get('idempotency-key') === 'recover-s' && path === '/api/uc02/sessions') {
+        if (starts.length === 1) return Response.json({ error: 'REFUSED' }, { status: 400 });
+        await hold.promise;
+      }
       if (mode === 'lost' && dir !== 'unbound' && path === '/api/uc02/sessions') {
         if (new Headers(init?.headers).get('idempotency-key') === 'held-s') await hold.promise;
         throw new Error('lost');
@@ -107,6 +114,7 @@ async function setup(t: TestContext, mode = '', decision = high) {
     return raw;
   };
   return {
+    refresh,
     close,
     hold,
     root,
@@ -409,3 +417,64 @@ test('question capacity evicts a settled session and protects unresolved and in-
   assert.match(await auto.text(), /"state":"manual"/);
   assert.equal(starts.length, 258);
 });
+
+test('lost Auto task blocks manual retries through contradictory refresh errors until confirmed expiry', async t => {
+  const { list, request, starts, refresh, events } = await setup(t, 'lostTask', clear);
+  const selection = (await list())[0]?.selection;
+  const text = 'Why now?';
+  const { result } = (await (await request('conversations/intake', { selection, version: 1, mode: 'auto', text, idempotencyKey: 'client' })).json()) as {
+    result: { activityId: string; sessionId: string };
+  };
+  assert.match(await (await request('activity/' + result.activityId)).text(), /failed/);
+  const retry = () => request('conversations/questions', { selection, question: text });
+  const read = () => request('conversations/questions/' + result.sessionId);
+  assert.equal((await retry()).status, 409);
+  for (const [status, error] of [
+    [503, 'SESSION_NOT_FOUND'],
+    [410, 'UPSTREAM_ERROR'],
+    [409, 'SESSION_CLOSED'],
+    [404, 'NOT_FOUND'],
+    [200, 'SESSION_EXPIRED'],
+  ] as const) {
+    Object.assign(refresh, { status, error });
+    assert.equal((await read()).status, 502);
+    assert.equal((await retry()).status, 409);
+    for (const idempotencyKey of ['client', 'auto-' + result.activityId]) assert.equal((await request('conversations/questions', { selection, question: 'Changed?', idempotencyKey })).status, 409);
+    assert.equal(starts.length, 2);
+  }
+  Object.assign(refresh, { status: 404, error: 'SESSION_NOT_FOUND' });
+  assert.match(await (await read()).text(), /"expired":true/);
+  await events(await retry());
+  assert.equal(starts.length, 4);
+});
+
+for (const room of [false, true])
+  test('legacy retry reserves its owner alias with room=' + room, async t => {
+    const { list, request, starts, hold } = await setup(t, 'lost', clear);
+    const selection = (await list())[0]?.selection;
+    const body = { question: 'Legacy?', idempotencyKey: 'recover' };
+    const { result } = (await (await request('conversations/questions', body)).json()) as { result: { sessionId: string; activityId: string } };
+    assert.match(await (await request('activity/' + result.activityId)).text(), /REFUSED/);
+    const ask = (i: number) => request('conversations/questions', { selection, question: 'Why ' + i + '?' });
+    for (let i = 0; i < (room ? 254 : 255); i++) {
+      const { result: slot } = (await (await ask(i)).json()) as { result: { activityId: string } };
+      assert.match(await (await request('activity/' + slot.activityId)).text(), /failed/);
+    }
+    const retry = () => request('conversations/questions', { ...body, sessionId: result.sessionId });
+    const before = starts.length;
+    const res = await retry();
+    if (!room) {
+      assert.equal(res.status, 503);
+      assert.equal((await retry()).status, 503);
+      assert.equal(starts.length, before);
+      return;
+    }
+    assert.equal(res.status, 202);
+    assert.equal((await ask(300)).status, 503);
+    assert.equal((await retry()).status, 409);
+    hold.resolve(undefined);
+    const recovered = (await res.json()) as { result: { activityId: string } };
+    assert.match(await (await request('activity/' + recovered.result.activityId)).text(), /completed/);
+    for (const id of [result.sessionId, 's']) assert.equal((await request('conversations/questions/' + id)).status, 200);
+    assert.equal((await ask(0)).status, 409);
+  });

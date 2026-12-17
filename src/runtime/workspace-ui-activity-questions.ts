@@ -1,6 +1,6 @@
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
-import { type Tracked, type AutoQuestionReservation, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
+import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -27,7 +27,6 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const SAFE_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 const IN_FLIGHT = new Set(['accepted', 'queued', 'running']);
-const EXPIRED = new Set(['SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'SESSION_CLOSED']);
 const completionMs = Math.max(...Object.values(QUESTION_PRODUCT_PROFILES).map(profile => profile.runtime.maxElapsedMsTask)) + 30_000;
 const SESS = '/api/uc02/sessions';
 const enc = encodeURIComponent;
@@ -37,7 +36,6 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 const idOr = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_ID.test(v) ? v : fb);
 const codeOf = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_CODE.test(v) ? v : fb);
 const posInt = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : fb);
-const expErr = (st: number, c?: string): boolean => st === 410 || (c !== undefined && EXPIRED.has(c)) || (st === 404 && c === 'NOT_FOUND');
 const badStr = (v: unknown, re?: RegExp): boolean => v !== undefined && (typeof v !== 'string' || (re !== undefined && !re.test(v)));
 
 function decId(raw: string): string | null {
@@ -82,6 +80,7 @@ async function uc02(
   if (!res) return { ok: false, status: 502, code: 'UPSTREAM_UNREACHABLE' };
   if (res.headers.get('x-studio-stage') === 'retrieval-started') onRetrieval?.();
   const parsed: unknown = await res.json().catch(() => null);
+  if (rec(parsed) && ((!res.ok && parsed['ok'] === true) || ('error' in parsed && 'result' in parsed))) return { ok: false, status: 502, code: 'INVALID_UPSTREAM_RESPONSE' };
   if (!res.ok || (rec(parsed) && parsed['ok'] === false)) {
     const e = rec(parsed) ? parsed['error'] : undefined;
     return { ok: false, status: res.status, code: codeOf(typeof e === 'string' ? e : rec(e) ? e['code'] : undefined, `HTTP_${res.status}`) };
@@ -94,7 +93,7 @@ function emit(r: Runner, id: string, kind: ActivityEventInput['kind'], stage: st
 }
 
 function failOp(r: Runner, actId: string, t: Tracked, st: number, code: string, sid: string, taskId: string | null): void {
-  const exp = expErr(st, code);
+  const exp = sessionExpired(st, code);
   if (exp) t.expired = true;
   emit(r, actId, 'failed', exp ? 'session-expired' : 'failed', exp ? 'Session expired.' : 'Upstream failed.', {
     outcomeCode: exp ? 'SESSION_EXPIRED' : codeOf(code, 'UPSTREAM_ERROR'),
@@ -229,7 +228,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   }
   if (!t.uc02Id && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
   const session = await uc02(r, `${SESS}/${enc(sid)}`);
-  if (!session.ok && !expErr(session.status, session.code)) return err(res, 502, session.code ?? 'UPSTREAM_ERROR');
+  if (!session.ok && !sessionExpired(session.status, session.code, Boolean(t.selectedFetch && t.unknown))) return err(res, 502, session.code ?? 'UPSTREAM_ERROR');
   const s = session.result;
   if (session.ok && (!rec(s) || s['sessionId'] !== sid)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
   const expired = t.expired || !session.ok || (rec(s) && (s['expired'] === true || s['closed'] === true));
@@ -298,7 +297,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.studioId ?? existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
   if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
-  const evictions = existing ? [] : questionEvictions(tracker, 'selection' in b);
+  const evictions = questionEvictions(tracker, 'selection' in b, existing);
   if (!evictions) return err(res, 503, 'QUESTION_CAPACITY_EXHAUSTED');
   const slot = ctx.activity.allocate({ ownerScope: callerScope, workflow: 'questions', bindingKey: sid });
   if (!slot.ok) return err(res, slot.status, slot.code);
