@@ -10,7 +10,18 @@ export function executeRepair(url: URL, headers: Record<string, string>, body: s
   return new Promise<{ status: number; text: () => Promise<string> }>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1' }, signal }, res => {
-      resolve({ status: res.statusCode ?? 502, text: () => text(res) });
+      resolve({
+        status: res.statusCode ?? 502,
+        text: async () => {
+          try {
+            return await text(res);
+          } catch (error) {
+            // A deadline during a partial body can surface as ECONNRESET.
+            signal.throwIfAborted();
+            throw error;
+          }
+        },
+      });
     });
     req.on('information', info => {
       const id = info.headers['x-experiment-id'];

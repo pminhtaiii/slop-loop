@@ -144,6 +144,7 @@ for (const selected of [false, true])
         await readBody(req);
         if (req.headers['x-studio-progress'] !== '1') return;
         res.writeEarlyHints({ link: '</api/experiments/exp-slow>; rel="status"', 'x-experiment-id': 'exp-slow' });
+        if (selected) res.write('{"result":');
         return;
       }
       if (req.url === '/api/catalog') return sendJson(res, 200, { ok: true, result: { profileId: 'python', repositoryIds: ['calc'], checkSetIds: ['unit'] } });

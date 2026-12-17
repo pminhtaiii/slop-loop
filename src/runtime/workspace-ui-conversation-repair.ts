@@ -81,7 +81,7 @@ ${CONVERSATION_INTAKE}
         var st=stageState(exp),sc=h("div","conv-card"),grid=h("div","conv-kv");
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
         var stopped=st.ms.findLast(function(m){return m&&m.kind==="task_failed";});
-        if(stopped&&stopped.summary&&exp.status==="incomplete")thread.appendChild(h("p","bad-text",stopped.summary));
+        if(stopped&&stopped.summary&&["incomplete","implemented-unverified"].includes(exp.status))thread.appendChild(h("p","bad-text",stopped.summary));
         ST.forEach(function(l,i){kv(grid,ctx,(i+1)+". "+l,st.f[i]?"Failed":st.d[i]?"Done":(i===4&&st.vc)||(i===5&&st.rc)?"Cleared by new patch":(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Not recorded":"Pending"));});
         var check=st.f[4]&&st.ms.findLast(function(m){return m&&m.kind==="verification_completed";});
         var baseline=st.ms.findLast(function(m){return m&&m.kind==="investigation_completed";});

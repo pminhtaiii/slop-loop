@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createDeliverNode } from '../../../src/uc03/graph-deliver.ts';
 
 import {
   computeCanonicalSha256,
@@ -307,4 +308,13 @@ test('repair failure summaries identify the stage and never echo opaque output',
   assert.match(failureSummary('Patch', [reason]), /patch.*unified diff/i);
   assert.match(failureSummary('Investigate', ['REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:PRIVATE_MARKER']), /investigate.*invalid proposal/i);
   assert.doesNotMatch(failureSummary('Patch', ['replan-owner-outcome-uncertain', reason, 'PRIVATE_MARKER']), /PRIVATE_MARKER|unified diff|invalid proposal/i);
+});
+
+test('restored delivery without checkpoint evidence records a bounded failure milestone', async () => {
+  const task = createFixtureBugTask();
+  const state = createGraphTaskState(task, { node: 'Deliver', outcome: 'COMPLETED', changedPaths: [] });
+  const result = await createDeliverNode({} as never)({ task, state, milestones: [], reasons: [] });
+  assert.equal(result.terminalOutcome, 'INCOMPLETE');
+  assert.equal(result.milestones?.at(-1)?.kind, 'task_failed');
+  assert.match(result.milestones?.at(-1)?.summary ?? '', /checkpoint evidence is missing/);
 });
