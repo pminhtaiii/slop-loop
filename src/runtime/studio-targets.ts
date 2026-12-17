@@ -148,7 +148,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         if (latest?.version !== version) versions.set(key, { version });
         return true;
       }
-      const evidence = computeCanonicalSha256([experiment['status'], experiment['milestones'] ?? [], experiment['workflowReport'] ?? null]);
+      const evidence = computeCanonicalSha256([experiment['status'], experiment['milestones'] ?? [], experiment['workflowReport'] ?? null, experiment['diff'] ?? null]);
       if (latest?.version === version && latest.evidence && latest.evidence !== evidence) return false;
       versions.set(key, { version, evidence });
       return true;

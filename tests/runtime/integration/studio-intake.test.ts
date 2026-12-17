@@ -126,6 +126,26 @@ test('a closed intake connection cancels held extraction without a second POST',
 });
 
 for (const path of ['intake', 'structured']) {
+  test(path + ' binds passing checks to the displayed top-level diff on reload', async t => {
+    const { ui, send, request, options, starts, draft } = await fixture();
+    t.after(() => ui.close());
+    const original = { id: 'exp1', version: 4, status: 'completed', milestones: [{ kind: 'verification_completed', outcome: 'success' }], diff: { patch: 'A' } };
+    options.experiment = original;
+    const response = path === 'intake' ? await send() : await request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey: 'first' });
+    const result = await receipt(response);
+    assert.match(await (await request('activity/' + result.activityId)).text(), /"kind":"completed"/);
+    const reload = () => request('conversations/repairs/exp1');
+    assert.deepEqual(await (await reload()).json(), original);
+    const changed = { ...original, diff: { patch: 'B' } };
+    options.readExperiment = changed;
+    assert.equal((await reload()).status, 502);
+    options.readExperiment = original;
+    assert.deepEqual(await (await reload()).json(), original);
+    options.readExperiment = { ...changed, version: 5 };
+    assert.deepEqual(await (await reload()).json(), options.readExperiment);
+    assert.equal(starts.length, 1);
+  });
+
   for (const version of [3, 4])
     test(path + ' rejects conflicting completion at version ' + version, async t => {
       const { ui, send, request, options, starts, draft } = await fixture();
