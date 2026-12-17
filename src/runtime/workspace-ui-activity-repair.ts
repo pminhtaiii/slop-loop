@@ -2,6 +2,7 @@
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  upErr,
   sendJson,
   sendErr,
   okRes,
@@ -21,7 +22,7 @@ import {
   parseAnswer,
   idOf,
 } from './workspace-ui-repair-request.ts';
-import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
@@ -50,22 +51,10 @@ export interface ConversationRepairContext {
 type Obj = Record<string, unknown>;
 function originOf(c: ConversationRepairContext) {
   const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
-  if (!raw) return undefined;
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return undefined;
-  }
+  return raw ? URL.parse(raw)?.origin : undefined;
 }
 
-function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }) {
-  if (!up.ok) return { c: up.c, m: up.m };
-  const fb = `HTTP_${up.status}`,
-    e = isObj(up.body) ? up.body['error'] : undefined,
-    c = codeOf(isObj(e) ? e['code'] : e, fb),
-    raw = isObj(e) && typeof e['message'] === 'string' ? e['message'] : typeof e === 'string' ? e : c;
-  return { c, m: sanitizeActivityText(raw, 240) };
-}
+type OnAdmission = (id: string, provisional: boolean) => void;
 
 function makeOps(ctx: ConversationRepairContext, o: string) {
   const emit = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
@@ -73,7 +62,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
   let executionId: string | undefined;
-  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string) {
+  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
     let status = 502;
     try {
       const execution = m === 'POST' && (p === '/api/experiments' || p.endsWith('/continue'));
@@ -81,11 +70,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const headers = { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) };
       const body = JSON.stringify(b ?? {});
       const r =
-        execution && !ctx.fetch
+        execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
           ? await executeRepair(new URL(o + p), headers, body, signal, hint => {
               const id = idOf(hint);
               if (id && aid && p === '/api/experiments' && !executionId) {
                 executionId = id;
+                remember?.(id, true);
                 emit(aid, 'progress', 'investigating', 'Experiment started.', id);
               }
             })
@@ -142,12 +132,14 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     }
   }
 
-  async function projectResult(aid: string, init: Obj, fcInit = false) {
+  async function projectResult(aid: string, init: Obj, fcInit = false, remember?: OnAdmission) {
     const tr = { idx: 0, fc: fcInit, diff: false };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    if (ctx.acceptVersion && !ctx.acceptVersion(id, version, init)) return void stale();
+    const accepted = !ctx.acceptVersion || ctx.acceptVersion(id, version, init);
+    remember?.(id, !accepted);
+    if (!accepted) return void stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
@@ -212,13 +204,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return { v, id: slot.activityId, release: slot.release };
   }
 
-  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void, release?: () => Promise<void>): Promise<true | undefined> {
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: OnAdmission, release?: () => Promise<void>): Promise<true | undefined> {
     emit(aid, 'progress', 'investigating', 'Starting investigation.');
-    const up = await callUp('POST', '/api/experiments', body, aid);
+    const up = await callUp('POST', '/api/experiments', body, aid, remember);
     const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
     if (exp) {
-      remember(String(exp['id']));
-      await projectResult(aid, exp);
+      await projectResult(aid, exp, false, remember);
       return;
     }
     // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
@@ -240,7 +231,7 @@ export async function startIntakeRepair(
   ctx: ConversationRepairContext,
   aid: string,
   body: NonNullable<ReturnType<typeof parseStart>>,
-  remember: (id: string) => void,
+  remember: OnAdmission,
   discard: () => Promise<void>,
 ): Promise<true | undefined> {
   const origin = originOf(ctx);
@@ -288,13 +279,15 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       return true;
     }
     if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner, acceptVersion }, origin);
-    targets?.pendingRepairs.add(callerScope);
+    const pending: { id?: string } = {};
+    targets?.pendingRepairs.set(callerScope, pending);
     okRes(res, { activityId: a.id });
     void ops.start(
       a.id,
       a.v,
-      id => {
-        targets?.pendingRepairs.delete(callerScope);
+      (id, provisional) => {
+        pending.id = id;
+        if (!provisional && targets?.pendingRepairs.get(callerScope) === pending) targets.pendingRepairs.delete(callerScope);
         targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
       },
       async () => {
@@ -315,8 +308,12 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
     if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
       const exp = expOf(up.body);
-      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
+      if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+      // Release only the matching terminal admission.
+      if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
+        targets.pendingRepairs.delete(callerScope);
+      }
     }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {

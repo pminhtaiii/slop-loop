@@ -134,42 +134,78 @@ test('POST /api/conversations/repairs validates input and checks capacity before
   assert.equal(upstreamCalls.length, 0);
 });
 
-test('configured repair deadline retains the admitted ID for a read-only reload without replaying the start', { timeout: 15000 }, async t => {
-  let starts = 0;
-  const upstream = createServer(async (req, res) => {
-    if (req.method === 'POST') {
-      starts++;
-      await readBody(req);
-      assert.equal(req.headers['x-studio-progress'], '1');
-      res.writeEarlyHints({ link: '</api/experiments/exp-slow>; rel="status"', 'x-experiment-id': 'exp-slow' });
-      return;
+for (const selected of [false, true])
+  test('configured repair deadline retains the admitted ID for read-only reload, selected=' + selected, { timeout: 15000 }, async t => {
+    let terminal = false;
+    let redirect = false;
+    let starts = 0;
+    const upstream = createServer(async (req, res) => {
+      if (req.method === 'POST') {
+        starts++;
+        await readBody(req);
+        if (req.headers['x-studio-progress'] !== '1') return;
+        res.writeEarlyHints({ link: '</api/experiments/exp-slow>; rel="status"', 'x-experiment-id': 'exp-slow' });
+        if (selected) res.write('{"result":');
+        return;
+      }
+      if (req.url === '/api/catalog') return sendJson(res, 200, { ok: true, result: { profileId: 'python', repositoryIds: ['calc'], checkSetIds: ['unit'] } });
+      assert.equal(req.url, '/api/experiments/exp-slow');
+      sendJson(res, redirect ? 300 : 200, { ok: true, result: { id: 'exp-slow', status: terminal ? 'incomplete' : 'running', version: terminal ? 2 : 1 } });
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const addr = upstream.address();
+    assert.ok(addr && typeof addr === 'object');
+    const ui = await startWorkspaceUiServer({
+      targetUrl: `http://127.0.0.1:${addr.port}`,
+      token: TOKEN,
+      port: 0,
+      proxyTimeoutMs: 1000,
+      studio: selected
+        ? {
+            targets: {
+              current: () => [{ name: 'Calculator', root: process.cwd(), language: 'python', revision: 'one', repair: { profileId: 'python', repositoryId: 'calc', checkSetId: 'unit' } }],
+              fetchForRoot: () => fetch,
+            },
+          }
+        : {},
+    });
+    t.after(async () => {
+      upstream.closeAllConnections();
+      upstream.close();
+      await ui.close();
+    });
+    const headers = { 'Content-Type': 'application/json', 'x-operator-token': TOKEN, origin: ui.url };
+    const body = selected
+      ? {
+          selection: ((await (await fetch(ui.url + '/api/conversations/targets', { headers })).json()) as { result: { selection: string }[] }).result[0]?.selection,
+          idempotencyKey: 'slow-selected',
+          bugInput: { goal: 'Fix subtraction', observedBehavior: 'eight', expectedBehavior: 'two' },
+        }
+      : { source: { kind: 'catalog', caseIds: ['C01'] } };
+    const response = await fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify(body) });
+    assert.equal(response.status, 202);
+    const { result } = (await response.json()) as { result: { activityId: string } };
+    const events = await readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
+    assert.ok(events.some(e => (e['details'] as { experimentId?: string } | undefined)?.experimentId === 'exp-slow'));
+    assert.equal(events.at(-1)?.['outcomeCode'], 'UPSTREAM_TIMEOUT');
+    assert.equal(events.at(-1)?.['kind'], 'waiting');
+    assert.equal(events.at(-1)?.['stage'], 'status_unknown');
+    assert.deepEqual(events.at(-1)?.['details'], { experimentId: 'exp-slow' });
+    const reload = await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers });
+    assert.equal(reload.status, 200);
+    assert.equal(starts, 1);
+    if (selected) {
+      const retry = () => fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify({ ...body, idempotencyKey: 'next-repair' }) });
+      assert.equal((await retry()).status, 409);
+      terminal = true;
+      redirect = true;
+      assert.equal((await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers })).status, 502);
+      assert.equal((await retry()).status, 409);
+      redirect = false;
+      assert.equal((await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers })).status, 200);
+      assert.equal((await retry()).status, 202);
     }
-    assert.equal(req.url, '/api/experiments/exp-slow');
-    sendJson(res, 200, { ok: true, result: { id: 'exp-slow', status: 'running', version: 1 } });
   });
-  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
-  const addr = upstream.address();
-  assert.ok(addr && typeof addr === 'object');
-  const ui = await startWorkspaceUiServer({ targetUrl: `http://127.0.0.1:${addr.port}`, token: TOKEN, port: 0, proxyTimeoutMs: 1000 });
-  t.after(async () => {
-    upstream.closeAllConnections();
-    upstream.close();
-    await ui.close();
-  });
-  const headers = { 'Content-Type': 'application/json', 'x-operator-token': TOKEN, origin: ui.url };
-  const response = await fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify({ source: { kind: 'catalog', caseIds: ['C01'] } }) });
-  assert.equal(response.status, 202);
-  const { result } = (await response.json()) as { result: { activityId: string } };
-  const events = await readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
-  assert.ok(events.some(e => (e['details'] as { experimentId?: string } | undefined)?.experimentId === 'exp-slow'));
-  assert.equal(events.at(-1)?.['outcomeCode'], 'UPSTREAM_TIMEOUT');
-  assert.equal(events.at(-1)?.['kind'], 'waiting');
-  assert.equal(events.at(-1)?.['stage'], 'status_unknown');
-  assert.deepEqual(events.at(-1)?.['details'], { experimentId: 'exp-slow' });
-  const reload = await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers });
-  assert.equal(reload.status, 200);
-  assert.equal(starts, 1);
-});
 
 test('POST /api/conversations/repairs streams incremental SSE before held upstream, reads owner once, scrubs secrets, and enforces caller isolation', async t => {
   const upstreamCalls: UpstreamCall[] = [];
@@ -823,13 +859,17 @@ test('timed-out decision returns 504 UPSTREAM_TIMEOUT, emits failed, and never r
   assert.equal(upstreamDecisionCalls, 1);
 });
 
-for (const mode of ['refused', 'contradictory', 'hint'])
-  test('legacy repair handles CONFLICTING_REPLAY with registry: ' + mode, async t => {
+for (const mode of ['refused', 'contradictory', 'hint', 'versionless', 'stale', 'mismatch'])
+  test('repair registry reconciles start responses: ' + mode, async t => {
     let starts = 0;
     const upstream = createServer(async (req, res) => {
       await readBody(req);
-      if (++starts > 1) return sendJson(res, 200, { ok: true, result: { id: 'exp2', status: 'completed', version: 1 } });
-      if (mode === 'hint') res.writeEarlyHints({ link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' });
+      starts++;
+      if (mode === 'stale' && starts === 1) return sendJson(res, 200, { ok: true, result: { id: 'exp1', status: 'completed', version: 2 } });
+      if (mode === 'refused' && starts > 1) return sendJson(res, 200, { ok: true, result: { id: 'exp2', status: 'completed', version: 1 } });
+      if (mode !== 'refused' && mode !== 'contradictory') res.writeEarlyHints({ link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' });
+      if (mode === 'versionless' || mode === 'stale' || mode === 'mismatch')
+        return sendJson(res, 200, { ok: true, result: { id: mode === 'mismatch' ? 'exp2' : 'exp1', status: 'completed', ...(mode === 'versionless' ? {} : { version: 1 }) } });
       sendJson(res, 409, { ok: false, error: 'CONFLICTING_REPLAY', ...(mode === 'contradictory' ? { result: { id: 'exp1' } } : {}) });
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
@@ -848,6 +888,7 @@ for (const mode of ['refused', 'contradictory', 'hint'])
       const { result } = (await response.json()) as { result: { activityId: string } };
       return readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
     };
+    if (mode === 'stale') assert.equal((await events(await post('seed'))).at(-1)?.['kind'], 'completed');
     const first = await events(await post('wrong'));
     if (mode === 'refused') {
       assert.equal(first.at(-1)?.['outcomeCode'], 'CONFLICTING_REPLAY');
@@ -856,6 +897,6 @@ for (const mode of ['refused', 'contradictory', 'hint'])
     } else {
       assert.equal(first.at(-1)?.['stage'], 'status_unknown');
       assert.equal((await post('corrected')).status, 409);
-      assert.equal(starts, 1);
+      assert.equal(starts, mode === 'stale' ? 2 : 1);
     }
   });

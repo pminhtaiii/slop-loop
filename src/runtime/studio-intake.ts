@@ -211,16 +211,18 @@ export function createIntake(
       await selected.discard();
       return manual();
     }
-    pendingRepairs.add(scope);
+    const pending: { id?: string } = {};
+    pendingRepairs.set(scope, pending);
     d.spans = undefined;
     d.text = '';
     d.state = 'started';
-    const remember = (id: string) => {
+    const remember = (id: string, provisional = false) => {
       targets.remember(scope, id, owner);
       d.experimentId = id;
       d.state = 'started';
       d.reconcile = undefined;
-      pendingRepairs.delete(scope);
+      pending.id = id;
+      if (!provisional && pendingRepairs.get(scope) === pending) pendingRepairs.delete(scope);
     };
     const lookup = targets.findExperiment;
     if (lookup)

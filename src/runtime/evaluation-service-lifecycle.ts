@@ -99,7 +99,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     // A result without a report has none: the previous execution's report is not the current one.
     const report = result.workflowReport;
     experiment.workflowReport = report == null ? null : deepFreeze(structuredClone(report));
-    experiment.milestones = appendMilestoneViews(experiment.milestones, result.milestones);
+    if (experiment.task !== null) experiment.milestones = appendMilestoneViews(experiment.milestones, result.milestones);
     if (TERMINAL.has(experiment.status)) activeId = activeId === experiment.id ? undefined : activeId;
   };
 

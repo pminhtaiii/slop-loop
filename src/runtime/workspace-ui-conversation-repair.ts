@@ -80,6 +80,8 @@ ${CONVERSATION_INTAKE}
       if(exp){
         var st=stageState(exp),sc=h("div","conv-card"),grid=h("div","conv-kv");
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
+        var stopped=st.ms.findLast(function(m){return m&&m.kind==="task_failed";});
+        if(stopped&&stopped.summary&&["incomplete","implemented-unverified"].includes(exp.status))thread.appendChild(h("p","bad-text",stopped.summary));
         ST.forEach(function(l,i){kv(grid,ctx,(i+1)+". "+l,st.f[i]?"Failed":st.d[i]?"Done":(i===4&&st.vc)||(i===5&&st.rc)?"Cleared by new patch":(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Not recorded":"Pending"));});
         var check=st.f[4]&&st.ms.findLast(function(m){return m&&m.kind==="verification_completed";});
         var baseline=st.ms.findLast(function(m){return m&&m.kind==="investigation_completed";});
@@ -87,16 +89,16 @@ ${CONVERSATION_INTAKE}
         var failure=check?(check.summary||"Verification failed. Details unavailable."):baseline&&baseline.summary&&/fail/i.test(baseline.summary)&&!/^no failing check/i.test(baseline.summary)?baseline.summary:null;
         var proposal=plan?(plan.summary||"Details unavailable."):(r.approval?.presentation?.elements?.action||"None proposed.");
         thread.appendChild(add(sc,[h("strong",null,"Repair Pipeline ("+(exp.status||"active")+")"),grid,
-          h("p",failure?"bad-text":"muted","Failing check: "+(failure||"No failing check observed.")),
+          h("p",failure?"bad-text":"muted","Failing check: "+(failure||(baseline?"No failing check observed.":"No check result recorded."))),
           h("p",null,"Proposed plan: "+proposal)]));
         var rep=exp.workflowReport,diff=(rep&&rep.diff)||exp.diff;
         if(st.d[3]||(diff&&(diff.patch||(Array.isArray(diff.changedFiles)&&diff.changedFiles.length)))){var fl=diff&&Array.isArray(diff.changedFiles)&&diff.changedFiles.length?diff.changedFiles.join(", "):"Patch diff";thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Applied Patch"),diff&&(diff.patch||(Array.isArray(diff.changedFiles)&&diff.changedFiles.length))?add(h("div","conv-artifact"),[h("div","conv-artifact-head",fl),h("pre",null,String(diff.patch||"Changed: "+fl))]):h("p","muted","Patch applied.")]));}
-        thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Current Checks & Review"),h("p",st.f[4]?"bad-text":st.d[4]?"ok-text":"muted","Checks: "+(st.vc?"Cleared by newer patch":st.f[4]?"Verification failed":st.d[4]?"Verification passed":exp.status==="completed"?"Not recorded":"Pending")),h("p",st.f[5]?"bad-text":st.d[5]?"ok-text":"muted","Review: "+(st.rc?"Cleared by newer patch":st.f[5]?"Review failed":st.d[5]?"Review completed":"Withheld / unavailable")),rep&&Array.isArray(rep.limitations)&&rep.limitations.length?h("p","muted","Withheld: "+rep.limitations.join("; ")):null]));
+        thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Current Checks & Review"),h("p",st.f[4]?"bad-text":st.d[4]?"ok-text":"muted","Checks: "+(st.vc?"Cleared by newer patch":st.f[4]?"Verification failed":st.d[4]?"Verification passed":["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Not recorded":"Pending")),h("p",st.f[5]?"bad-text":st.d[5]?"ok-text":"muted","Review: "+(st.rc?"Cleared by newer patch":st.f[5]?"Review failed":st.d[5]?"Review completed":"Withheld / unavailable")),rep&&Array.isArray(rep.limitations)&&rep.limitations.length?h("p","muted","Withheld: "+rep.limitations.join("; ")):null]));
         if(exp.status==="waiting-info")renderClarification(thread,ctx,exp);
       }
       if(tasklessIntake(exp)){if(exp.status==="waiting-info")renderIntake(thread,ctx,exp);}
       else if(r.experimentId&&(!r.busy||ctx.state.streamBroken||exp))renderApproval(thread,ctx,exp);
-      if(exp&&(exp.workflowReport||["completed","failed","incomplete","implemented-unverified"].indexOf(exp.status)!==-1)){var rp=exp.workflowReport||{};thread.appendChild(add(h("div","conv-card"),[h("strong",null,(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Final Outcome: ":"Current report: ")+exp.status),Array.isArray(rp.failureReasons)&&rp.failureReasons.length?h("p","bad-text","Failures: "+rp.failureReasons.join("; ")):null,rp.safeNextAction?h("p","muted","Next: "+rp.safeNextAction):null]));}
+      if(exp&&(exp.workflowReport||["completed","failed","incomplete","implemented-unverified"].indexOf(exp.status)!==-1)){var rp=exp.workflowReport||{};thread.appendChild(add(h("div","conv-card"),[h("strong",null,(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Final Outcome: ":"Current report: ")+exp.status),rp.safeNextAction?h("p","muted","Next: "+rp.safeNextAction):null]));}
     },
     submit:async function(ctx){
       if(ctx.state.pendingSubmit||ctx.state.streamBroken||ctx.state.repair.busy||intakePending(ctx.state.repair))return;initMeta(ctx.state.repair);

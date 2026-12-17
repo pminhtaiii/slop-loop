@@ -45,7 +45,7 @@ function structuredHistory() {
 
 interface TargetRegistry {
   findExperiment: StudioTargets['findExperiment'];
-  pendingRepairs: Set<string>;
+  pendingRepairs: Map<string, { id?: string }>;
   structuredStart: ReturnType<typeof structuredHistory>;
   attach(req: IncomingMessage): void;
   list(req: IncomingMessage): Promise<readonly { name: string; group: string; questions: boolean; repair: boolean; selection: string }[]>;
@@ -137,7 +137,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
   }
   const registry = {
     findExperiment: config.findExperiment,
-    pendingRepairs: new Set<string>(),
+    pendingRepairs: new Map<string, { id?: string }>(),
     structuredStart: structuredHistory(),
     acceptVersion(scope: string, id: string, version: number | undefined, experiment: Record<string, unknown>) {
       const key = scope + ':' + id;

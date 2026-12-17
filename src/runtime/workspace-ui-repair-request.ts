@@ -10,7 +10,18 @@ export function executeRepair(url: URL, headers: Record<string, string>, body: s
   return new Promise<{ status: number; text: () => Promise<string> }>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1' }, signal }, res => {
-      resolve({ status: res.statusCode ?? 502, text: () => text(res) });
+      resolve({
+        status: res.statusCode ?? 502,
+        text: async () => {
+          try {
+            return await text(res);
+          } catch (error) {
+            // A deadline during a partial body can surface as ECONNRESET.
+            signal.throwIfAborted();
+            throw error;
+          }
+        },
+      });
     });
     req.on('information', info => {
       const id = info.headers['x-experiment-id'];
@@ -156,4 +167,13 @@ export function parseAnswer(b: Obj): { questionId: string; questionDigest: strin
   return qid && typeof qd === 'string' && QD_RE.test(qd) && ev !== undefined && key && Array.isArray(raw) && raw.length && listOk(raw, 16, 1024)
     ? { questionId: qid, questionDigest: qd, expectedVersion: ev, answers: (raw as string[]).map(s => s.trim()), idempotencyKey: key }
     : undefined;
+}
+
+export function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }): { c: string; m: string } {
+  if (!up.ok) return { c: up.c, m: up.m };
+  const fb = `HTTP_${up.status}`,
+    e = isObj(up.body) ? up.body['error'] : undefined,
+    c = codeOf(isObj(e) ? e['code'] : e, fb),
+    raw = isObj(e) && typeof e['message'] === 'string' ? e['message'] : typeof e === 'string' ? e : c;
+  return { c, m: sanitizeActivityText(raw, 240) };
 }

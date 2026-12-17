@@ -17,7 +17,7 @@ import type { TrustedHostExpectedContext, TrustedHostPort } from './investigatio
 import { extractCheckTestSelectors } from './selectors.ts';
 import type { evaluateDeterministicCompletion, CompletionPredicateInput, TrustedReviewRecord } from './verification.ts';
 import { buildFinalReport, type FinalReport } from './report.ts';
-import { samePaths } from './graph-validation.ts';
+import { addMilestone, samePaths } from './graph-validation.ts';
 import type { UC03GraphState } from './graph-state.ts';
 import type { UC03CompletionContextRequest, UC03CompletionContextResolver, UC03RepositoryAdmission } from './graph-types.ts';
 import { loadVerifiedPatchAncestry } from './graph-patch-ancestry.ts';
@@ -401,11 +401,14 @@ export function incompleteDelivery(
     failureReasons: reasons,
     milestones: state.milestones,
   });
+  const summary = reasons.includes('Restored Deliver is missing graph checkpoint evidence required for the completion predicate')
+    ? 'Delivery stopped because required checkpoint evidence is missing.'
+    : 'Delivery stopped because completion could not be verified.';
   return {
     state: state.state.outcome === 'COMPLETED' ? undefined : state.state,
     finalReport: report,
     terminalOutcome: report.outcome,
     reasons: report.failureReasons,
-    milestones: state.milestones,
+    milestones: addMilestone(state.milestones ?? [], state.state.taskId, state.state.runId, 'Deliver', 'task_failed', summary, 'failure'),
   };
 }
