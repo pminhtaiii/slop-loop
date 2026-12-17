@@ -551,7 +551,9 @@ test('enforces auth, origin, foreign caller isolation, capacity refusal before d
   }
 });
 
-test('integrates end-to-end with real createQuestionHttpServer + createQuestionService and enforces eviction + slow-reader cleanup', async () => {
+test('integrates end-to-end with real createQuestionHttpServer + createQuestionService and enforces eviction + slow-reader cleanup', async t => {
+  // Hold the operation lease steady while the scripted host waits for the SSE reader.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'ui-q-real-')));
   const token = 'real-uc02-integration-token-123';
   const binding = {
@@ -664,6 +666,12 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
     });
     assert.match(sse2.text, /"kind":"completed"/u);
     assert.equal(hostRuns, 2);
+    const latest = await fetch(ui.url + '/api/conversations/questions/' + refJson.result.sessionId, { headers: hdrs });
+    assert.equal(latest.status, 200);
+    const { result } = (await latest.json()) as typeof refJson;
+    assert.equal(result.kind, 'insufficient-evidence');
+    assert.match(result.answer, /Controlled real-service answer #2/u);
+    assert.notEqual(result.turnId, refJson.result.turnId);
 
     // Eviction & slow-reader cleanup check with controlled clock.
     let nowMs = 5_000_000;

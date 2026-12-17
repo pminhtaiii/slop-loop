@@ -21,6 +21,12 @@ export interface Tracked {
   submissionId?: string | undefined;
 }
 
+export function sessionExpired(status: number, code: string | undefined, unknownSelectedRead = false): boolean {
+  // UC-02 reads report missing sessions with 404. SESSION_CLOSED is a command conflict.
+  if (status === 404 && code === 'SESSION_NOT_FOUND') return true;
+  return !unknownSelectedRead && ((status === 410 && code === 'SESSION_EXPIRED') || (status === 409 && code === 'SESSION_CLOSED'));
+}
+
 const trackers = new WeakMap<WorkspaceActivityRegistry, Map<string, Tracked>>();
 export function trackerFor(act: WorkspaceActivityRegistry): Map<string, Tracked> {
   let m = trackers.get(act);
@@ -29,14 +35,15 @@ export function trackerFor(act: WorkspaceActivityRegistry): Map<string, Tracked>
 }
 
 // Apply these evictions synchronously after activity allocation, before any owner call.
-export function questionEvictions(tracker: Map<string, Tracked>, selected: boolean): string[] | undefined {
+export function questionEvictions(tracker: Map<string, Tracked>, selected: boolean, existing?: Tracked): string[] | undefined {
   // Legacy sessions also acquire an owner ID alias when the session POST returns.
-  let needed = tracker.size + (selected ? 1 : 2) - 256;
+  if (existing?.uc02Id) return [];
+  let needed = tracker.size + (selected || existing ? 1 : 2) - 256;
   for (const t of tracker.values()) if (t.active && !t.selectedFetch && !t.uc02Id) needed++;
   const keys: string[] = [];
   if (needed <= 0) return keys;
   for (const [key, t] of tracker) {
-    if (t.active || (t.unknown && !t.expired)) continue;
+    if (t === existing || t.active || (t.unknown && !t.expired)) continue;
     keys.push(key);
     if (keys.length === needed) return keys;
   }
