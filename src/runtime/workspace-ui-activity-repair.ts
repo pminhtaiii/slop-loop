@@ -308,9 +308,9 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
     if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
       const exp = expOf(up.body);
-      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
+      if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
-      // Only an authoritative terminal read of this admission can release a lost start.
+      // Release only the matching terminal admission.
       if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
         targets.pendingRepairs.delete(callerScope);
       }
