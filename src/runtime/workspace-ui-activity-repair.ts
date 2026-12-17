@@ -73,6 +73,10 @@ function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; st
   return { c, m: sanitizeActivityText(raw, 240) };
 }
 
+function refusedStart(status: number, code: string): boolean {
+  return (status === 409 && code === 'EXPERIMENT_ACTIVE') || (status === 503 && code === 'PROFILE_MISMATCH');
+}
+
 function makeOps(ctx: ConversationRepairContext, o: string) {
   const emit = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
     ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
@@ -116,7 +120,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       emit(aid, 'waiting', 'status_unknown', 'Wait expired. Reload owner state before taking action.', executionId, up.c);
       return undefined;
     }
-    if (up.ok && up.status === 409 && e.c === 'EXPERIMENT_ACTIVE') await refused?.();
+    if (up.ok && refusedStart(up.status, e.c)) await refused?.();
     fail(aid, e.c, e.m);
     if (res) sendErr(res, up.status, e.c, e.m, aid);
     return undefined;
@@ -192,12 +196,19 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined | Promise<T | undefined>, eid?: string) {
     const body = await readBody(req);
     if (Array.isArray(body)) return void sendErr(res, ...body);
+    const targets = !eid && 'selection' in body ? requestTargets(req) : undefined;
+    const key = targets && idOf(body['idempotencyKey']);
+    const fingerprint = JSON.stringify(body);
+    const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, fingerprint);
+    if (prior) {
+      if (!prior.ok) return void sendErr(res, prior.status, prior.code, 'Cannot admit request.');
+      return void okRes(res, { activityId: prior.activityId });
+    }
     const v = await parse(body);
     if (!v) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
     const bindingKey = bind(v);
     const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
-    const targets = !eid && 'selection' in body ? requestTargets(req) : undefined;
-    const slot: StructuredSlot = targets ? targets.structuredStart(scope, bindingKey, [body['selection'], v], allocate) : allocate();
+    const slot: StructuredSlot = targets?.structuredStart(scope, bindingKey, fingerprint, allocate) ?? allocate();
     if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
     if (slot.replay) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
@@ -216,8 +227,8 @@ export async function startIntakeRepair(ctx: ConversationRepairContext, aid: str
   const result = await ops.callUp('POST', '/api/experiments', body, aid);
   const exp = result.ok && result.status >= 200 && result.status < 300 ? expOf(result.body) : undefined;
   if (!exp) {
-    if (result.ok && result.status === 409 && upErr(result).c === 'EXPERIMENT_ACTIVE') {
-      ops.fail(aid, 'EXPERIMENT_ACTIVE', 'Another experiment is active.');
+    if (result.ok && refusedStart(result.status, upErr(result).c)) {
+      ops.fail(aid, upErr(result).c, upErr(result).m);
       return true;
     }
     ops.emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.');

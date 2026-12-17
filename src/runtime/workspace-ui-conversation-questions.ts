@@ -155,7 +155,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       ctx.setStatus("Ready");
       var promptInput = ctx.byId("conv-prompt-input");
       if (promptInput) {
-        if (draft) promptInput.value = draft;
+        if (draft && !promptInput.value) promptInput.value = draft;
         promptInput.focus();
       }
       ctx.renderAll();

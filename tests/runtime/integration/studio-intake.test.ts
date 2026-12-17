@@ -147,7 +147,7 @@ for (const decision of ['reject', 'approve'])
 test('a late start cannot overtake cancellation, and a failed latest check overrides a completion label', async t => {
   const { ui, send, request, options, starts, calls } = await fixture();
   t.after(() => ui.close());
-  await request('conversations/intake', { action: 'cancel', idempotencyKey: 'cancel-first' });
+  for (const action of ['cancel', 'status']) assert.equal((await receipt(await request('conversations/intake', { action, idempotencyKey: 'cancel-first' }))).state, 'cancelled');
   assert.equal((await send({ idempotencyKey: 'cancel-first' })).status, 409);
   assert.equal(calls.length, 0);
   options.experiment['milestones'] = [{ kind: 'verification_completed', outcome: 'failure' }];
@@ -180,4 +180,12 @@ test('confirmed active experiment refusal releases the caller reservation', asyn
   const b = await receipt(await send({ idempotencyKey: 'retry' }));
   assert.match(await (await request('activity/' + b.activityId)).text(), /completed/);
   assert.equal(starts.length, 2);
+});
+
+test('disclosure policy can keep otherwise valid prose local', async t => {
+  const { ui, send, options, calls, starts } = await fixture();
+  t.after(() => ui.close());
+  options.permitsText = input => input !== text;
+  assert.equal((await receipt(await send())).state, 'manual');
+  assert.deepEqual([calls.length, starts.length], [0, 0]);
 });

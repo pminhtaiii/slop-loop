@@ -156,7 +156,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  // Programmatic callers historically supplied the harness through repoRoot.
+  // Legacy callers pass the harness through repoRoot.
   const harness = resolve(options.harnessRoot ?? options.repoRoot ?? process.cwd());
   const repoRoot = resolve(options.harnessRoot ?? process.cwd(), options.repoRoot ?? '.');
   if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -249,8 +249,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   );
   const missingHost = Boolean(options.live) && !options.hostPath && !options.targetUrl;
   const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
-  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, uc02TargetUrl ?? targetUrl, targetUrl) : undefined;
-  const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, uc02TargetUrl ?? targetUrl, repairTimeoutMs);
+  const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
+  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -322,7 +323,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             proxyToken,
             activityRegistry,
             triageRoute,
-            getUc02TargetUrl: () => uc02TargetUrl ?? targetUrl,
+            getUc02TargetUrl,
             repairTimeoutMs,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
             isMissingRepairHost: () => resolvedTarget === 'standalone' || missingHost,

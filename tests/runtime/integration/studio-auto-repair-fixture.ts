@@ -26,6 +26,7 @@ async function setup(enabled: boolean) {
     enabled
       ? {
           allowed: true,
+          permitsText: () => true,
           maxCalls: 100,
           maxTokens: 500000,
           maxConcurrent: 1,

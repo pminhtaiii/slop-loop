@@ -65,6 +65,23 @@ try {
       assert.equal(options.groq, 0);
       await open();
       await auto.check();
+      const delayed = Promise.withResolvers(),
+        resume = Promise.withResolvers();
+      await page.route(
+        '**/api/conversations/intake',
+        async route => {
+          delayed.resolve();
+          await resume.promise;
+          await route.continue();
+        },
+        { times: 1 },
+      );
+      await send(question);
+      await delayed.promise;
+      await page.getByText('Cancel routing').click();
+      await page.waitForFunction(() => !document.getElementById('auto-mode').disabled);
+      resume.resolve();
+      await auto.check();
       const entered = Promise.withResolvers(),
         release = Promise.withResolvers();
       options.decide = async () => {
@@ -83,9 +100,17 @@ try {
       options.revoke = true;
       await page.selectOption('#python-target', { label: 'Billing' });
       await auto.check();
+      const refusal = Promise.withResolvers();
+      options.decide = async () => {
+        await refusal.promise;
+        return clear;
+      };
       await send(question);
+      await prompt.fill('New question typed during routing');
+      refusal.resolve();
       await page.getByText(/Question refused/).waitFor();
       assert.equal(posts.length, 6);
+      assert.equal(await prompt.inputValue(), 'New question typed during routing');
       options.revoke = false;
       await send(question);
       await page.getByText('calculator.py:3', { exact: true }).waitFor();

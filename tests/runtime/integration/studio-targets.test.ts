@@ -37,6 +37,7 @@ async function setup(t: TestContext, mode = '') {
         return send(caps);
       }
       if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
+      if (mode === 'profile' && path === '/api/experiments' && starts.length === 1) return Response.json({ error: 'PROFILE_MISMATCH' }, { status: 503 });
       if (mode === 'lost' && path === '/api/uc02/sessions') throw new Error('lost');
       if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
       if (mode === 'revoked' && path === '/api/uc02/sessions' && starts.length === 1) caps.repositoryIds.length = 0;
@@ -198,12 +199,13 @@ test('prepared reproduction comes only from the host and missing owners never fa
 });
 
 test('settled structured retries reuse one calculator activity and reject key conflicts', async t => {
-  const { list, request, events, starts } = await setup(t);
+  const { list, request, events, starts, expire } = await setup(t);
   const [local, demo] = await list();
   const body = { selection: demo?.selection, bugInput, idempotencyKey: 'same' };
   const post = (input = body) => request('conversations/repairs', input);
   const [first, concurrent] = await Promise.all([post().then(events), post().then(events)]);
   assert.equal(concurrent, first);
+  expire();
   assert.equal(await events(await post()), first);
   assert.equal((await post({ ...body, selection: local?.selection })).status, 409);
   assert.equal((await post({ ...body, bugInput: { ...bugInput, goal: 'Different' } })).status, 409);
@@ -242,5 +244,15 @@ test('foreign owner state cannot complete an activity or authorize continuation'
   assert.equal((await request('conversations/repairs/exp1')).status, 502);
   const resume = await request('conversations/repairs/exp1/continue', { kind: 'resume', expectedTaskVersion: 1, expectedControlVersion: 0, idempotencyKey: 'k2' });
   assert.equal(resume.status, 502);
+  assert.equal(starts.length, 2);
+});
+
+test('confirmed profile refusal releases the reservation for a corrected repair', async t => {
+  const { list, request, events, starts } = await setup(t, 'profile');
+  const [local] = await list();
+  const post = (idempotencyKey: string) => request('conversations/repairs', { selection: local?.selection, bugInput, idempotencyKey });
+  const { result } = (await (await post('wrong')).json()) as { result: { activityId: string } };
+  assert.match(await (await request('activity/' + result.activityId)).text(), /PROFILE_MISMATCH/);
+  await events(await post('corrected'));
   assert.equal(starts.length, 2);
 });

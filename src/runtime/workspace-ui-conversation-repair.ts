@@ -103,7 +103,7 @@ ${CONVERSATION_INTAKE}
       var r=ctx.state.repair,byId=ctx.byId,pEl=byId("conv-prompt-input"),oEl=byId("conv-repair-observed"),eEl=byId("conv-repair-expected");
       var val=function(el,fb){return(el?el.value:fb||"").trim();},goal=val(pEl,""),obs=val(oEl,r.observedText),ex=val(eEl,r.expectedText);
       if(picker){
-        if(repairActive(r)||r.intake&&r.intake.state!=="clarify")return;
+        if(!ctx.state.target||repairActive(r)||r.intake&&r.intake.state!=="clarify")return;
         if(goal&&(r.intake||!obs&&!ex&&!val(byId("conv-repair-acceptance"))&&!val(byId("conv-repair-ref"))))return submitDescription(ctx,null,goal);
       }
       var bad=[[!goal,pEl,"Describe bug goal."],[!obs,oEl,"Provide observed behavior."],[!ex,eEl,"Provide expected behavior."]].find(function(x){return x[0];});

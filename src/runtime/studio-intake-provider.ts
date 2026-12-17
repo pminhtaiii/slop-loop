@@ -3,6 +3,7 @@ import { isObj } from './workspace-ui-repair-request.ts';
 
 export interface IntakeProvider {
   readonly allowed: boolean;
+  readonly permitsText?: (input: string) => boolean;
   readonly maxCalls: number;
   readonly maxTokens: number;
   readonly timeoutMs: number;
@@ -25,7 +26,7 @@ export function createIntakeCall(
   if (config && (![config.maxCalls, config.maxTokens, config.timeoutMs, config.maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0) || typeof config.complete !== 'function'))
     throw new Error('INVALID_INTAKE_LIMITS');
   return async (input, id, signal) => {
-    if (config?.allowed !== true || signal.aborted) return;
+    if (config?.allowed !== true || signal.aborted || config.permitsText?.(input) !== true) return;
     const body = encode(input);
     // Reserve a conservative byte-per-token bound, including the full output allowance even on failure.
     const charge = Buffer.byteLength(body) + outputLimit;

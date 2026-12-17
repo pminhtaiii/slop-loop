@@ -81,9 +81,14 @@ try {
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
       for (const changeTarget of [false, true]) {
         await open();
+        await button('Fix bug').click();
+        await prompt.fill('Unsent old repair');
+        await button('Ask codebase').click();
+        await auto.check();
         policy.decision = low;
         await send(positive);
         await visible(/Edit your description/);
+        assert.equal(await prompt.inputValue(), positive);
         if (changeTarget) await page.selectOption('#python-target', { label: 'Other' });
         else await button('Cancel draft').click();
         await button('Cancel draft').waitFor({ state: 'hidden' });

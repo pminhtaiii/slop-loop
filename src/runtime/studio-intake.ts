@@ -37,7 +37,7 @@ export function createIntake(
   token: string,
   url: string | undefined,
   auto: IntakeProvider | undefined,
-  questionUrl: string | undefined,
+  questionUrl: () => string | undefined,
   executionTimeoutMs: number,
 ): { handle: (req: IncomingMessage, res: ServerResponse) => Promise<void>; blockRetry: (req: IncomingMessage, res: ServerResponse, path: string) => boolean } {
   // A lost owner receipt cannot be resolved by submitting another key.
@@ -90,10 +90,12 @@ export function createIntake(
     if (only(b, ['idempotencyKey', 'action']) && (b['action'] === 'status' || b['action'] === 'cancel')) {
       if (!draft) {
         if (b['action'] === 'cancel' && !cancelled.has(identity)) {
+          if (cancelled.size >= 1024) return refuse(429);
           cancelled.add(identity);
           // A pre-arrival cancellation covers the lifetime of the signed selection.
           setTimeout(() => cancelled.delete(identity), 900000).unref();
         }
+        if (cancelled.has(identity)) return sendJson(res, 202, { ok: true, result: { state: 'cancelled' } });
         return refuse(404);
       }
       if (b['action'] === 'cancel' && ['extracting', 'clarify'].includes(draft.state)) stop(draft, 'cancelled');
@@ -116,23 +118,15 @@ export function createIntake(
       .update(JSON.stringify([mode, selection, text]))
       .digest('hex');
     if (draft?.hashes[version - 1]) return hash === draft.hashes[version - 1] ? reply(draft) : refuse(409);
+    if (!draft && ((pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) || (mode === 'auto' && pendingQuestion(activity, scope))))
+      return sendJson(res, 409, { ok: false, error: { code: 'INTAKE_BUSY', message: 'Check the current task before starting another.' } });
     if (pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) return refuseRetry(res);
     if (mode === 'auto' && pendingQuestion(activity, scope)) return sendJson(res, 409, { ok: false, error: { code: 'ADMISSION_UNKNOWN', message: 'Check the current question.' } });
     if (!draft) {
       if (version !== 1) return refuse(409);
       if (cancelled.has(identity)) return refuse(409);
-      // The activity registry limits live work. Retire old receipts to hashed
-      // tombstones so even a delayed replay cannot dispatch a second start.
-      if (drafts.size >= 1024) {
-        for (const [key, old] of drafts) {
-          if (old.state === 'manual' || old.state === 'cancelled' || old.experimentId || old.sessionId) {
-            drafts.delete(key);
-            cancelled.add(key);
-            break;
-          }
-        }
-        if (drafts.size >= 1024) return refuse(429);
-      }
+      // Keep replay receipts bounded without making old keys reusable.
+      if (drafts.size >= 1024) return refuse(429);
       const slot = activity.allocate({ ownerScope: scope, workflow: mode === 'auto' ? 'default' : 'repair', bindingKey: identity });
       if (!slot.ok) return refuse(429);
       draft = { mode, activityId: slot.activityId, controller: new AbortController(), selection, hashes: [], state: 'extracting', text: '', facts: {} };
@@ -159,12 +153,12 @@ export function createIntake(
       const decision = await classify(input, d.activityId, signal).catch(() => undefined);
       if (!eligible()) return manual();
       if (decision === 'question') {
-        if (!questionUrl || uncertain(input)) return manual();
+        if (!questionUrl() || uncertain(input)) return manual();
         const current = await targets.resolve(req, selection).catch(() => undefined);
         if (pendingQuestion(activity, scope) || !current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
         activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Ask codebase for ' + d.target });
         d.state = 'started';
-        d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: () => questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch);
+        d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch);
         return reply(d);
       }
       if (decision !== 'repair' && decision !== 'draft') return manual();

@@ -27,11 +27,12 @@ export interface StudioTargets {
 export type StructuredSlot = { ok: false; status: number; code: string } | { ok: true; activityId: string; replay?: boolean; release?: () => void };
 function structuredHistory() {
   const starts = new Map<string, { fingerprint: string; activityId: string }>();
-  return (scope: string, binding: string, request: unknown, allocate: () => ActivityAllocationResult): StructuredSlot => {
+  return (scope: string, binding: string, request: unknown, allocate?: () => ActivityAllocationResult): StructuredSlot | undefined => {
     const key = JSON.stringify([scope, binding]);
     const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const prior = starts.get(key);
     if (prior) return prior.fingerprint === fingerprint ? { ok: true, activityId: prior.activityId, replay: true } : { ok: false, status: 409, code: 'IDEMPOTENCY_CONFLICT' };
+    if (!allocate) return;
     // Never evict a key and silently turn its retry into a new experiment.
     if (starts.size >= 1024) return { ok: false, status: 503, code: 'CAPACITY_EXHAUSTED' };
     const slot = allocate();
@@ -85,7 +86,7 @@ async function snapshot(root: string) {
   return { files, digest: hash.digest('hex') };
 }
 
-export function createTargetRegistry(config: StudioTargets, token: string, questions: string | undefined, repairs: string | undefined): TargetRegistry {
+export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined): TargetRegistry {
   const owners = new Map<string, typeof fetch | undefined>();
   const copies = new Set<string>();
   const key = randomBytes(32);
@@ -117,7 +118,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     if (target.language !== 'python' || !target.revision || !/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(target.name) || (!questionId && !repair)) return false;
     if ((await realpath(root)) !== root || !(await stat(root)).isDirectory()) return false;
     const fetchFn = config.fetchForRoot(root);
-    if (questionId && !includes((await capabilities(questions, '/api/uc02/capabilities', fetchFn))?.['repositoryIds'], questionId)) return false;
+    if (questionId && !includes((await capabilities(questions(), '/api/uc02/capabilities', fetchFn))?.['repositoryIds'], questionId)) return false;
     if (repair && !(await repairReady(repair, fetchFn))) return false;
     return target.seed ? await snapshot(root) : { digest: target.revision, files: null };
   }
@@ -209,7 +210,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         const questionOwner = config.fetchForRoot(target.root);
         const questionFetch: typeof fetch = async (url, init) => {
           if (init?.method === 'POST' && String(url).endsWith('/tasks')) {
-            const caps = await capabilities(questions, '/api/uc02/capabilities', questionOwner).catch(() => undefined);
+            const caps = await capabilities(questions(), '/api/uc02/capabilities', questionOwner).catch(() => undefined);
             if (!target.questionId || !includes(caps?.['repositoryIds'], target.questionId) || !current()) return Response.json({ error: 'TARGET_UNAVAILABLE' }, { status: 409 });
           }
           return questionOwner(url, init);

@@ -55,10 +55,11 @@ export const CONVERSATION_AUTO = String.raw`
       result=await apiCall("auto",{},action?{action:action,idempotencyKey:key}:{mode:"auto",selection:state.target.selection,text:input.value,version:1,idempotencyKey:key});
     }catch(e){
       if(state.questions!==q||attempt!==q.attempt)return;
-      if(!action&&[400,413,429].includes(e.status))result={state:"manual"};
+      if(!action&&([400,413,429].includes(e.status)||e.code==="INTAKE_BUSY"))result={state:"manual"};
       else if(!action)return submitAuto("status");
     }
     if(state.questions!==q||attempt!==q.attempt)return;
+    if(action==="status"&&["extracting","clarify"].includes(result?.state))return submitAuto("cancel");
     q.routing=false;
     auto.checked=false;
     if(result?.state==="manual"||result?.state==="cancelled"){
@@ -75,7 +76,7 @@ export const CONVERSATION_AUTO = String.raw`
       var edited=input.value!==original?input.value:null;
       input.value="";
       if(state.workflow==="questions")switchWorkflow("repair");
-      if(edited!==null)input.value=edited;
+      input.value=edited??"";
       return receiveAutoRepair(ctx,key,result,action,edited===null?"":null);
     }else if(result?.state==="started"&&result.activityId&&result.sessionId&&state.workflow==="questions"){
       q.autoTarget=result.target;

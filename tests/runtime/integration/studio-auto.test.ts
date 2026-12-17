@@ -162,7 +162,9 @@ test('ambiguous owner receipts stay locked, scoped and replayable without repeat
   assert.deepEqual(await read(await submit(status)), start);
   assert.deepEqual(await read(await submit()), start);
   assert.equal((await submit(status, { 'x-studio-caller': 'foreign' })).status, 404);
-  assert.equal((await submit({ ...input, idempotencyKey: 'fresh' })).status, 409);
+  const busy = await submit({ ...input, idempotencyKey: 'fresh' });
+  assert.equal(busy.status, 409);
+  assert.match(await busy.text(), /INTAKE_BUSY/);
   assert.equal((await request('conversations/questions', { selection: input.selection, question })).status, 409);
   const session = 'conversations/questions/' + start.sessionId;
   assert.equal((await request(session, undefined, { 'x-studio-caller': 'foreign' })).status, 403);

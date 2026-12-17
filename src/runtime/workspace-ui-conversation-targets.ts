@@ -10,6 +10,7 @@ export const CONVERSATION_TARGETS = String.raw`
     picker.disabled=true;
     clearEl(picker);
     picker.appendChild(new Option("Choose a project",""));
+    renderTargets();
     if(!memToken)return;
     try{
       var rows=await apiCall("targets",{});

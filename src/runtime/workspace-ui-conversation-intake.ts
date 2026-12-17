@@ -54,7 +54,7 @@ export const CONVERSATION_INTAKE = String.raw`
       result=await ctx.apiCall("intake",{},payload);
     }catch(e){
       if(r.intake!==d)return;
-      if(!action&&[400,413,429].includes(e.status)){
+      if(!action&&([400,413,429].includes(e.status)||e.code==="INTAKE_BUSY")){
         if(payload.version>1)return submitDescription(ctx,"cancel");
         result={state:"manual"};
       }else{
@@ -79,7 +79,7 @@ export const CONVERSATION_INTAKE = String.raw`
       input.focus();
       return;
     }
-    if(result?.state==="clarify"&&action==="status")return submitDescription(ctx,"cancel");
+    if(["extracting","clarify"].includes(result?.state)&&action==="status")return submitDescription(ctx,"cancel");
     if(result?.state==="started"&&result.activityId){
       r.intake=null;
       var bug=Object.assign({repositoryId:result.target},result.facts);

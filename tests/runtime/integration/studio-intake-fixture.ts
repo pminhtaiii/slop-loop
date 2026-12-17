@@ -34,6 +34,7 @@ async function startFixture(auto?: IntakeProvider) {
     recovered: '',
     failed: false,
     allowed: true,
+    permitsText: (input: string) => input.length > 0,
     maxCalls: 20,
     maxTokens: 100000,
     timeoutMs: 5000,
@@ -124,6 +125,7 @@ async function startFixture(auto?: IntakeProvider) {
       intake: {
         maxTokens: options.maxTokens,
         maxConcurrent: options.maxConcurrent,
+        permitsText: input => options.permitsText(input),
         get allowed() {
           return options.allowed;
         },

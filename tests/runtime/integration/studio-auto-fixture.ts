@@ -19,6 +19,7 @@ async function startFixture() {
   const options = { decide: async (signal: AbortSignal): Promise<unknown> => (signal.aborted ? null : clear), revoke: false, lose: false, groq: 0 };
   const provider: IntakeProvider & { allowed: boolean; maxCalls: number; timeoutMs: number; maxTokens: number } = {
     allowed: true,
+    permitsText: () => true,
     maxCalls: 100,
     maxTokens: 500000,
     maxConcurrent: 1,
