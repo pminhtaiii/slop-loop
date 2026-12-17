@@ -13,7 +13,7 @@ import {
 } from '../../../src/contracts/foundation/uc03.ts';
 import { DIAGNOSTIC_ATTRIBUTIONS, DIAGNOSTIC_COMPONENTS, DIAGNOSTIC_STAGES, createEvaluationDiagnostic } from '../../../src/runtime/evaluation-diagnostics.ts';
 import { runUC03Graph, type UC03GraphPorts } from '../../../src/uc03/graph.ts';
-import { diagnosticForOutcome } from '../../../src/uc03/graph-diagnostics.ts';
+import { failureSummary, diagnosticForOutcome } from '../../../src/uc03/graph-diagnostics.ts';
 import { executeReplan } from '../../../src/uc03/repair.ts';
 import { createGraphTaskState } from '../support/uc03/graph-fixtures.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -300,4 +300,11 @@ test('an uncertain replan driven through the real producer yields a workflow/unk
 test('repair exhaustion has a specific workflow diagnostic', () => {
   const diagnostic = refused('REAL_PROFILE_GENERATION_INVALID: REPAIR_BUDGET_EXHAUSTED');
   assert.deepEqual([diagnostic?.component, diagnostic?.attribution, diagnostic?.reasonCode], ['workflow', 'unknown', 'repair-budget-exhausted']);
+});
+
+test('repair failure summaries identify the stage and never echo opaque output', () => {
+  const reason = 'REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:DIFF_NOT_UNIFIED';
+  assert.match(failureSummary('Patch', [reason]), /patch.*unified diff/i);
+  assert.match(failureSummary('Investigate', ['REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:PRIVATE_MARKER']), /investigate.*invalid proposal/i);
+  assert.doesNotMatch(failureSummary('Patch', ['replan-owner-outcome-uncertain', reason, 'PRIVATE_MARKER']), /PRIVATE_MARKER|unified diff|invalid proposal/i);
 });

@@ -80,6 +80,8 @@ ${CONVERSATION_INTAKE}
       if(exp){
         var st=stageState(exp),sc=h("div","conv-card"),grid=h("div","conv-kv");
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
+        var stopped=st.ms.findLast(function(m){return m&&m.kind==="task_failed";});
+        if(stopped&&stopped.summary&&exp.status==="incomplete")thread.appendChild(h("p","bad-text",stopped.summary));
         ST.forEach(function(l,i){kv(grid,ctx,(i+1)+". "+l,st.f[i]?"Failed":st.d[i]?"Done":(i===4&&st.vc)||(i===5&&st.rc)?"Cleared by new patch":(["completed","failed","incomplete","implemented-unverified"].includes(exp.status)?"Not recorded":"Pending"));});
         var check=st.f[4]&&st.ms.findLast(function(m){return m&&m.kind==="verification_completed";});
         var baseline=st.ms.findLast(function(m){return m&&m.kind==="investigation_completed";});
@@ -87,7 +89,7 @@ ${CONVERSATION_INTAKE}
         var failure=check?(check.summary||"Verification failed. Details unavailable."):baseline&&baseline.summary&&/fail/i.test(baseline.summary)&&!/^no failing check/i.test(baseline.summary)?baseline.summary:null;
         var proposal=plan?(plan.summary||"Details unavailable."):(r.approval?.presentation?.elements?.action||"None proposed.");
         thread.appendChild(add(sc,[h("strong",null,"Repair Pipeline ("+(exp.status||"active")+")"),grid,
-          h("p",failure?"bad-text":"muted","Failing check: "+(failure||"No failing check observed.")),
+          h("p",failure?"bad-text":"muted","Failing check: "+(failure||(baseline?"No failing check observed.":"No check result recorded."))),
           h("p",null,"Proposed plan: "+proposal)]));
         var rep=exp.workflowReport,diff=(rep&&rep.diff)||exp.diff;
         if(st.d[3]||(diff&&(diff.patch||(Array.isArray(diff.changedFiles)&&diff.changedFiles.length)))){var fl=diff&&Array.isArray(diff.changedFiles)&&diff.changedFiles.length?diff.changedFiles.join(", "):"Patch diff";thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Applied Patch"),diff&&(diff.patch||(Array.isArray(diff.changedFiles)&&diff.changedFiles.length))?add(h("div","conv-artifact"),[h("div","conv-artifact-head",fl),h("pre",null,String(diff.patch||"Changed: "+fl))]):h("p","muted","Patch applied.")]));}

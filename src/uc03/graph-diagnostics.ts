@@ -48,6 +48,27 @@ function coderRefusal(reasons: readonly string[]): (typeof CODER_REFUSALS)[numbe
   return undefined;
 }
 
+// Only fixed descriptions cross the milestone boundary. Never copy provider text or opaque owner references.
+export function failureSummary(node: TaskState['node'], reasons: readonly string[]): string {
+  const stage = stageForNode(node);
+  const refusal = coderRefusal(reasons);
+  let detail = 'No specific failure reason was recorded.';
+  switch (refusal?.reasonCode) {
+    case 'coder-proposal-invalid':
+      detail = reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_NOT_UNIFIED') ? 'The proposed patch was not a valid unified diff.' : 'The model returned an invalid proposal.';
+      break;
+    case 'coder-dispatch-failed':
+      detail = 'The model request failed or its outcome is uncertain.';
+      break;
+    case 'coder-tool-refused':
+      detail = 'A repository tool or check was refused.';
+      break;
+    case 'repair-budget-exhausted':
+      detail = 'The repair budget was exhausted.';
+  }
+  return 'Repair stopped at ' + stage + '. ' + detail;
+}
+
 /**
  * The graph state carries no diagnostic annotation, so a non-complete route outcome is reported from
  * the persisted node and milestones, optionally labelled with one recognised bounded coder-boundary

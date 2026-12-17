@@ -73,7 +73,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
   let executionId: string | undefined;
-  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string) {
+  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: (id: string, provisional: boolean) => void) {
     let status = 502;
     try {
       const execution = m === 'POST' && (p === '/api/experiments' || p.endsWith('/continue'));
@@ -81,11 +81,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const headers = { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) };
       const body = JSON.stringify(b ?? {});
       const r =
-        execution && !ctx.fetch
+        execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
           ? await executeRepair(new URL(o + p), headers, body, signal, hint => {
               const id = idOf(hint);
               if (id && aid && p === '/api/experiments' && !executionId) {
                 executionId = id;
+                remember?.(id, true);
                 emit(aid, 'progress', 'investigating', 'Experiment started.', id);
               }
             })
@@ -212,12 +213,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return { v, id: slot.activityId, release: slot.release };
   }
 
-  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void, release?: () => Promise<void>): Promise<true | undefined> {
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string, provisional: boolean) => void, release?: () => Promise<void>): Promise<true | undefined> {
     emit(aid, 'progress', 'investigating', 'Starting investigation.');
-    const up = await callUp('POST', '/api/experiments', body, aid);
+    const up = await callUp('POST', '/api/experiments', body, aid, remember);
     const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
     if (exp) {
-      remember(String(exp['id']));
+      remember(String(exp['id']), false);
       await projectResult(aid, exp);
       return;
     }
@@ -240,7 +241,7 @@ export async function startIntakeRepair(
   ctx: ConversationRepairContext,
   aid: string,
   body: NonNullable<ReturnType<typeof parseStart>>,
-  remember: (id: string) => void,
+  remember: (id: string, provisional: boolean) => void,
   discard: () => Promise<void>,
 ): Promise<true | undefined> {
   const origin = originOf(ctx);
@@ -293,8 +294,8 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     void ops.start(
       a.id,
       a.v,
-      id => {
-        targets?.pendingRepairs.delete(callerScope);
+      (id, provisional) => {
+        if (!provisional) targets?.pendingRepairs.delete(callerScope);
         targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
       },
       async () => {

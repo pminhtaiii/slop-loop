@@ -215,12 +215,12 @@ export function createIntake(
     d.spans = undefined;
     d.text = '';
     d.state = 'started';
-    const remember = (id: string) => {
+    const remember = (id: string, provisional = false) => {
       targets.remember(scope, id, owner);
       d.experimentId = id;
       d.state = 'started';
       d.reconcile = undefined;
-      pendingRepairs.delete(scope);
+      if (!provisional) pendingRepairs.delete(scope);
     };
     const lookup = targets.findExperiment;
     if (lookup)

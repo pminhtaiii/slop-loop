@@ -1,5 +1,7 @@
 # Coding Agent Studio
 
+For a selected repair using the built-in HTTP transport, [Studio](../src/runtime/workspace-ui-activity-repair.ts) binds the experiment ID from the console's early admission hint to the selected owner for reload. An ambiguous final response keeps another start blocked. Custom transports retain their own dispatch behavior. The repair panel displays the [bounded failure summary](../src/uc03/graph-diagnostics.ts) when the graph records a failed task milestone. A missing check result does not establish that checks passed.
+
 [Repair extraction](../src/runtime/studio-intake-provider.ts) requests three verbatim quotes in a strict Groq response. Studio derives UTF-16 offsets from unique matches and checks them against the submitted text. Ambiguous, overlapping or fabricated quotes stop admission. The [intake tests](../tests/runtime/integration/studio-intake.test.ts) exercise the detailed calculator request and rejection cases.
 
 When an operator supplies an Auto classifier, [Studio routing](../src/runtime/studio-routing.ts) requires 90% intent and repository scope confidence. Read-only questions need 70% completeness. Repair still requires an explicit instruction and 90% completeness for direct routing. Lower repair completeness requires confirmation. The [HTTP tests](../tests/runtime/integration/studio-auto.test.ts) cover descriptive questions and mixed commands with controlled providers. Live Auto stays disabled by default.
