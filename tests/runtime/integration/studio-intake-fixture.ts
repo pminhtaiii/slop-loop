@@ -26,6 +26,8 @@ async function startFixture(auto?: IntakeProvider) {
   const calls: string[] = [];
   const options = {
     phase: 0,
+    distinctIds: false,
+    directionVersion: undefined as number | undefined,
     mode: 'waiting',
     changed: false,
     missing: false,
@@ -65,12 +67,13 @@ async function startFixture(auto?: IntakeProvider) {
     if (path === '/api/experiments') {
       starts.push(JSON.parse(String(init?.body)) as unknown);
       if (options.refused) return Response.json({ error: { code: 'EXPERIMENT_ACTIVE' } }, { status: 409 });
+      if (options.distinctIds) options.experiment['id'] = 'exp' + starts.length;
       if (options.lose) throw new Error('lost');
     }
     if (options.phase) {
       const result = (data: unknown) => Response.json({ ok: true, result: data });
       const state = () => ({
-        id: 'exp1',
+        id: options.experiment['id'],
         version: options.phase,
         status: options.phase < 3 ? 'waiting-approval' : options.failed ? 'failed' : 'completed',
         control: { taskVersion: options.phase, controlVersion: options.phase },
@@ -102,7 +105,7 @@ async function startFixture(auto?: IntakeProvider) {
       if (path.endsWith('/directions')) {
         if (options.mode !== 'approved') return new Response(null, { status: 409 });
         actions.push('resume');
-        return result({ receipt: { receiptRef: 'receipt' }, experiment: state() });
+        return result({ receipt: { receiptRef: 'receipt' }, experiment: options.directionVersion === undefined ? state() : { id: options.experiment['id'], version: options.directionVersion } });
       }
       if (path.endsWith('/continue')) {
         actions.push('continue');

@@ -123,6 +123,33 @@ for (const reason of ['timeout', 'cancel', 'target', 'invalid', 'failure'])
     assert.doesNotMatch(JSON.stringify([calls, classifications, stream]), /controlled-operator|sentinel|selection/);
     assert.deepEqual(counts(), [1, 1, 0]);
   });
+for (const directionVersion of [1, 4])
+  test('Auto binds resume direction version ' + directionVersion + ' before continuing from version 2', async t => {
+    const { ui, options, send, request, actions, starts } = await repairFixture();
+    t.after(() => ui.close());
+    options.phase = 2;
+    options.directionVersion = directionVersion;
+    const base = 'conversations/repairs/exp1';
+    const start = await read(await send());
+    assert.match(await (await request('activity/' + start.activityId)).text(), /approval_pending/);
+    options.mode = 'approved';
+    const response = await request(base + '/continue', { kind: 'resume', expectedTaskVersion: 2, expectedControlVersion: 2, idempotencyKey: 'resume', decisionRef: 'decision2' });
+    if (directionVersion === 1) {
+      assert.equal(response.status, 502);
+      assert.deepEqual(actions, ['resume']);
+    } else {
+      const resume = await read(response);
+      const stream = await (await request('activity/' + resume.activityId)).text();
+      assert.match(stream, /direction_recorded.*status_unknown/s);
+      assert.doesNotMatch(stream, /"kind":"completed"/);
+      assert.deepEqual(actions, ['resume', 'continue']);
+      assert.equal((await request(base)).status, 502);
+      options.phase = 4;
+      assert.equal((await request(base)).status, 200);
+    }
+    assert.equal(starts.length, 1);
+  });
+
 for (const decision of ['approve', 'reject'])
   test('Auto holds for current inspections and explicit continuation: ' + decision, async t => {
     const { ui, options, send, request, counts, actions } = await repairFixture();

@@ -50,7 +50,7 @@ interface TargetRegistry {
   attach(req: IncomingMessage): void;
   list(req: IncomingMessage): Promise<readonly { name: string; group: string; questions: boolean; repair: boolean; selection: string }[]>;
   resolve(req: IncomingMessage, selection: unknown): Promise<{ target: Target; fetch: typeof fetch; discard: () => Promise<void>; prepareRepair: () => Promise<typeof fetch> } | undefined>;
-  acceptVersion(scope: string, id: string, version: number | undefined): boolean;
+  acceptVersion(scope: string, id: string, version: number | undefined, experiment: Record<string, unknown>): boolean;
   owner(scope: string, id: string): typeof fetch | undefined;
   remember(scope: string, id: string, owner: typeof fetch): void;
   close(): Promise<void>;
@@ -89,7 +89,7 @@ async function snapshot(root: string) {
 }
 
 export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined): TargetRegistry {
-  const versions = new Map<string, number>();
+  const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   const copies = new Set<string>();
   const key = randomBytes(32);
@@ -138,12 +138,19 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     findExperiment: config.findExperiment,
     pendingRepairs: new Set<string>(),
     structuredStart: structuredHistory(),
-    acceptVersion(scope: string, id: string, version: number | undefined) {
+    acceptVersion(scope: string, id: string, version: number | undefined, experiment: Record<string, unknown>) {
       const key = scope + ':' + id;
       const latest = versions.get(key);
       if (version === undefined) return latest === undefined;
-      if (latest !== undefined && version < latest) return false;
-      versions.set(key, version);
+      if (latest && version < latest.version) return false;
+      // Identity-only direction receipts advance the floor without erasing a full read.
+      if (!('status' in experiment)) {
+        if (latest?.version !== version) versions.set(key, { version });
+        return true;
+      }
+      const evidence = computeCanonicalSha256([experiment['status'], experiment['milestones'] ?? [], experiment['workflowReport'] ?? null]);
+      if (latest?.version === version && latest.evidence && latest.evidence !== evidence) return false;
+      versions.set(key, { version, evidence });
       return true;
     },
     owner(scope: string, id: string) {

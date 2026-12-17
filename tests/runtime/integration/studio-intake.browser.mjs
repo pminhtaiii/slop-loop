@@ -4,6 +4,7 @@ import { fixture, token, text, spans } from './studio-intake-fixture.ts';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 const { ui, options, starts, calls, actions } = await fixture();
+options.distinctIds = true;
 try {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 850 } });

@@ -38,7 +38,7 @@ const STAGES: Readonly<Record<string, string>> = {
 
 export interface ConversationRepairContext {
   readonly activity: WorkspaceActivityRegistry;
-  readonly acceptVersion?: ((id: string, version: number | undefined) => boolean) | undefined;
+  readonly acceptVersion?: ((id: string, version: number | undefined, experiment: Obj) => boolean) | undefined;
   readonly getTargetUrl: () => string | undefined;
   readonly isMissingRepairHost: () => boolean;
   readonly operatorToken: string;
@@ -147,7 +147,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    if (ctx.acceptVersion && !ctx.acceptVersion(id, version)) return void stale();
+    if (ctx.acceptVersion && !ctx.acceptVersion(id, version, init)) return void stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
@@ -156,7 +156,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const next = expOf(b);
       if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
       const nextVersion = intOf(next['version'], 0);
-      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion))) return void stale();
+      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion, next))) return void stale();
       cur = next;
       project(aid, cur, tr);
     }
@@ -308,7 +308,8 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
     if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
       const exp = expOf(up.body);
-      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0)))) return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
+        return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
     }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {
@@ -348,7 +349,10 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-c', 'directions', parseContinue);
     if (!op) return true;
     const dr = unwrap(op.up);
-    if (!dr || expOf(dr, true)?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    const direction = expOf(dr, true);
+    const version = direction && intOf(direction['version'], 1);
+    if (!dr || direction?.['id'] !== rawId || version === undefined || (acceptVersion && !acceptVersion(rawId, version, direction)))
+      return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
     okRes(res, { activityId: op.id, direction: dr });
     if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
     else {

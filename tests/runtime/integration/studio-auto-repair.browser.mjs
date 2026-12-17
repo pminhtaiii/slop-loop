@@ -8,6 +8,7 @@ const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [390, 1280]) {
     const { ui, policy, counts, options, actions, questions } = await repairFixture();
+    options.distinctIds = true;
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     try {
       page.setDefaultTimeout(6000);
