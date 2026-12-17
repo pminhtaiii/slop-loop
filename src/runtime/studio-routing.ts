@@ -10,9 +10,22 @@ export function createClassifier(config: IntakeProvider | undefined): ReturnType
         model: 'gemini-decision-2',
         input,
         questions: [
-          { id: 'choice', question: 'Which single workflow is requested? Requests for explanation, location or diagnosis are questions even when describing a bug. Repair requires an explicit instruction to fix a bug. Choose other for mixed, withdrawn, ambiguous or unrelated requests.', choices: ['question', 'repair', 'other'] },
-          { id: 'inScope', question: 'The user is in a coding workspace with a repository selected. Treat questions about functions, errors, behavior, architecture, configuration, tests and tooling as referring to this repository by default, even without a file or project name. Is this solely a request to understand that code or explicitly repair a bug in it? Exclude unrelated, mixed, negated and withdrawn requests.' },
-          { id: 'complete', question: 'For a question, can investigation BEGIN in the selected repository? A clear topic and information need suffice. Repository-wide overviews count. Do not require filenames, code snippets, a known answer or reproduction steps. Unresolved references without a subject are incomplete. For repair require a goal, observed behavior and expected behavior.' },
+          {
+            id: 'choice',
+            question:
+              'Which single workflow is requested? Requests for explanation, location or diagnosis are questions even when describing a bug. Repair requires an explicit instruction to fix a bug. Choose other for mixed, withdrawn, ambiguous or unrelated requests.',
+            choices: ['question', 'repair', 'other'],
+          },
+          {
+            id: 'inScope',
+            question:
+              'The user is in a coding workspace with a repository selected. Treat questions about functions, errors, behavior, architecture, configuration, tests and tooling as referring to this repository by default, even without a file or project name. Is this solely a request to understand that code or explicitly repair a bug in it? Exclude unrelated, mixed, negated and withdrawn requests.',
+          },
+          {
+            id: 'complete',
+            question:
+              'For a question, can investigation BEGIN in the selected repository? A clear topic and information need suffice. Repository-wide overviews count. Do not require filenames, code snippets, a known answer or reproduction steps. Unresolved references without a subject are incomplete. For repair require a goal, observed behavior and expected behavior.',
+          },
         ],
       }),
     decision,
