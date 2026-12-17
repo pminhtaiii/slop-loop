@@ -91,7 +91,8 @@ async function snapshot(root: string) {
 export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined): TargetRegistry {
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
-  const copies = new Set<string>();
+  // Only retry failed discards. A dispatched owner may outlive Studio.
+  const failedDiscards = new Set<string>();
   const key = randomBytes(32);
   const now = config.now ?? Date.now;
   async function capabilities(base: string | undefined, path: string, fetchFn: typeof fetch) {
@@ -162,7 +163,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
       owners.set(key, owners.has(key) && owners.get(key) !== owner ? undefined : owner);
     },
     async close() {
-      await Promise.all([...copies].map(path => rm(path, { recursive: true, force: true })));
+      await Promise.all([...failedDiscards].map(path => rm(path, { recursive: true, force: true })));
     },
     attach(req: IncomingMessage) {
       requests.set(req, registry);
@@ -201,8 +202,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
               () => false,
             ))
           )
-            return; // close retries cleanup
-          copies.delete(copy);
+            failedDiscards.add(copy);
           copy = undefined;
         };
         let bound: typeof fetch | undefined;
@@ -212,7 +212,6 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           if (files) {
             root = await mkdtemp(join(tmpdir(), 'studio-C01-'));
             copy = root;
-            copies.add(root);
             for (const [name, bytes] of files) {
               const path = join(root, name);
               await mkdir(dirname(path), { recursive: true });

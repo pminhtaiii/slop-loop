@@ -822,3 +822,40 @@ test('timed-out decision returns 504 UPSTREAM_TIMEOUT, emits failed, and never r
   await new Promise(resolve => setTimeout(resolve, 140));
   assert.equal(upstreamDecisionCalls, 1);
 });
+
+for (const mode of ['refused', 'contradictory', 'hint'])
+  test('legacy repair handles CONFLICTING_REPLAY with registry: ' + mode, async t => {
+    let starts = 0;
+    const upstream = createServer(async (req, res) => {
+      await readBody(req);
+      if (++starts > 1) return sendJson(res, 200, { ok: true, result: { id: 'exp2', status: 'completed', version: 1 } });
+      if (mode === 'hint') res.writeEarlyHints({ link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' });
+      sendJson(res, 409, { ok: false, error: 'CONFLICTING_REPLAY', ...(mode === 'contradictory' ? { result: { id: 'exp1' } } : {}) });
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const addr = upstream.address();
+    assert.ok(addr && typeof addr === 'object');
+    const ui = await startWorkspaceUiServer({ targetUrl: 'http://127.0.0.1:' + addr.port, token: TOKEN, port: 0, studio: { targets: { current: () => [], fetchForRoot: () => fetch } } });
+    t.after(async () => {
+      upstream.close();
+      await ui.close();
+    });
+    const headers = { 'content-type': 'application/json', 'x-operator-token': TOKEN, origin: ui.url };
+    const post = (idempotencyKey: string) =>
+      fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify({ idempotencyKey, source: { kind: 'catalog', caseIds: ['C01'] } }) });
+    const events = async (response: Response) => {
+      assert.equal(response.status, 202);
+      const { result } = (await response.json()) as { result: { activityId: string } };
+      return readSseEvents(ui.url + '/api/activity/' + result.activityId, headers);
+    };
+    const first = await events(await post('wrong'));
+    if (mode === 'refused') {
+      assert.equal(first.at(-1)?.['outcomeCode'], 'CONFLICTING_REPLAY');
+      assert.equal((await events(await post('corrected'))).at(-1)?.['kind'], 'completed');
+      assert.equal(starts, 2);
+    } else {
+      assert.equal(first.at(-1)?.['stage'], 'status_unknown');
+      assert.equal((await post('corrected')).status, 409);
+      assert.equal(starts, 1);
+    }
+  });

@@ -1,6 +1,6 @@
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
-import { type Tracked, trackerFor, remember, pendingQuestion } from './studio-question-sessions.ts';
+import { type Tracked, trackerFor, remember, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -290,7 +290,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   )
     return err(res, 400, 'INVALID_INPUT');
 
-  if (isAsk && pendingQuestion(ctx.activity, callerScope)) return err(res, 409, 'ADMISSION_UNKNOWN');
+  if (isAsk && pendingQuestion(ctx.activity, callerScope, q, str(b['idempotencyKey']))) return err(res, 409, 'ADMISSION_UNKNOWN');
   const existing = rawSid ? tracker.get(rawSid) : undefined;
   if (rawSid && existing?.ownerScope !== callerScope) return err(res, 403, 'SESSION_FORBIDDEN');
   if (isAsk && existing?.selectedFetch) return err(res, 400, 'TARGET_REQUIRED');
@@ -316,12 +316,17 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
     expired: false,
   };
   if (existing && taskId) existing.taskId = taskId;
+  const key = str(b['idempotencyKey']) ?? 'q-' + randomUUID();
+  if (t.selectedFetch) {
+    t.questionDigest = questionDigest(q);
+    t.admissionKey = key;
+  }
   t.active = true;
   t.unknown = true;
   remember(tracker, t, sid);
   emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: t.studioId ?? sid, ...(taskId ? { taskId } : {}) } });
   json(res, 202, { ok: true, result: { activityId: slot.activityId, sessionId: sid, taskId: taskId ?? t.taskId ?? 'pending', ...(isAsk ? { repositoryId: repo ?? 'auto' } : { turnId: t.turnId }) } });
-  void runWork(runner, slot.activityId, t, isAsk, q, str(b['idempotencyKey']) ?? `q-${randomUUID()}`, sid, repo, expVer, expTurn, clar, str(b['submissionId']))
+  void runWork(runner, slot.activityId, t, isAsk, q, key, sid, repo, expVer, expTurn, clar, str(b['submissionId']))
     .catch(() => failOp(runner, slot.activityId, t, 502, 'UPSTREAM_ERROR', sid, taskId))
     .finally(() => {
       t.active = false;
@@ -330,11 +335,26 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
 }
 
 /** Use the already reserved intake activity and selected owner for a new read-only session. */
-export function startIntakeQuestion(ctx: ConversationQuestionsContext, ownerScope: string, activityId: string, repo: string, question: string, owner: typeof fetch): string {
+export function startIntakeQuestion(ctx: ConversationQuestionsContext, ownerScope: string, activityId: string, repo: string, question: string, owner: typeof fetch, admissionKey: string): string {
   const tracker = trackerFor(ctx.activity);
   const runner = { ctx, targetUrl: ctx.getUc02TargetUrl() ?? '', tracker, fetchFn: owner };
   const sid = 'qs_' + randomUUID();
-  const t: Tracked = { ownerScope, studioId: sid, selectedFetch: owner, uc02Id: null, ver: 1, taskId: null, turnId: null, clarId: null, opId: null, expired: false, active: true, unknown: true };
+  const t: Tracked = {
+    ownerScope,
+    admissionKey,
+    questionDigest: questionDigest(question),
+    studioId: sid,
+    selectedFetch: owner,
+    uc02Id: null,
+    ver: 1,
+    taskId: null,
+    turnId: null,
+    clarId: null,
+    opId: null,
+    expired: false,
+    active: true,
+    unknown: true,
+  };
   remember(tracker, t, sid);
   emit(runner, activityId, 'progress', 'admitted', 'Question admitted.', { optionalFields: { sessionId: sid } });
   void runWork(runner, activityId, t, true, question, 'auto-' + activityId, sid, repo)

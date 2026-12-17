@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 
+import { high, positive, extract } from './studio-auto-repair-fixture.ts';
 const token = 'controlled-operator';
 const buggy = 'def subtract(a,b): return a+b';
 const bugInput = { goal: 'Fix subtraction', observedBehavior: 'eight', expectedBehavior: 'two' };
@@ -21,12 +22,13 @@ async function setup(t: TestContext, mode = '') {
   let now = 0;
   const catalog = { profileId: 'python', repositoryIds: ['other', 'calc'], checkSetIds: ['unit', 'other'] };
   const caps = { repositoryIds: ['other', 'billing'] };
+  const policy = { allowed: true, permitsText: () => true, maxCalls: 10, maxTokens: 500000, maxConcurrent: 1, timeoutMs: 5000 };
   const owner =
     (dir: string): typeof fetch =>
     async (url, init) => {
       const path = new URL(String(url)).pathname;
       const send = (result: unknown) => Response.json({ ok: true, result });
-      if (path === '/api/catalog') return send(catalog);
+      if (path === '/api/catalog') return send(mode === 'badCopy' && dir !== root ? {} : catalog);
       if (path === '/api/uc02/capabilities') {
         if (starts.length === 1 && mode === 'offline') {
           mode = '';
@@ -39,10 +41,13 @@ async function setup(t: TestContext, mode = '') {
         return send(caps);
       }
       if (init?.method === 'POST') starts.push({ root: dir, body: JSON.parse(String(init.body)) as unknown });
+      if (path === '/api/experiments' && starts.length === 1) {
+        if (mode === 'lostRepair') throw Error('lost');
+      }
       if (mode === 'held' && path === '/api/experiments') await hold.promise;
       if (mode === 'profile' && path === '/api/experiments' && starts.length === 1) return Response.json({ error: 'PROFILE_MISMATCH' }, { status: 503 });
-      if (mode === 'lost' && path === '/api/uc02/sessions') throw new Error('lost');
-      if (mode === 'lost' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
+      if (mode === 'lost' && dir !== 'unbound' && path === '/api/uc02/sessions') throw new Error('lost');
+      if (mode === 'lost' && dir !== 'unbound' && path.includes('/sessions/')) return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
       if (mode === 'revoked' && path === '/api/uc02/sessions' && starts.length === 1) caps.repositoryIds.length = 0;
       if (mode === 'foreign' && path.endsWith('/directions')) return send({ experiment: { id: 'other', version: 2 }, receipt: { receiptRef: 'r1' } });
       if (mode === 'foreign') return send(init?.method === 'GET' ? { id: 'other', status: 'completed' } : { id: 'exp1', status: 'running', version: 1 });
@@ -57,6 +62,8 @@ async function setup(t: TestContext, mode = '') {
     token,
     fetch: owner('unbound'),
     studio: {
+      auto: { ...policy, complete: async () => high },
+      intake: { ...policy, complete: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(extract(positive)) } }] }) },
       targets: {
         current: () => [local, demo],
         fetchForRoot: dir => {
@@ -67,8 +74,12 @@ async function setup(t: TestContext, mode = '') {
       },
     },
   });
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= ui.close());
   t.after(async () => {
-    await ui.close();
+    hold.resolve(undefined);
+    await close();
+    for (const dir of resolvedRoots) if (dir !== root && dir.startsWith(join(tmpdir(), 'studio-C01-'))) rmSync(dir, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   });
   const request = (path: string, body?: unknown, caller = 'a') =>
@@ -92,6 +103,7 @@ async function setup(t: TestContext, mode = '') {
     return raw;
   };
   return {
+    close,
     hold,
     root,
     repair,
@@ -310,3 +322,50 @@ test('confirmed profile refusal releases the reservation for a corrected repair'
   await events(await post('corrected'));
   assert.equal(starts.length, 2);
 });
+
+for (const route of ['repairs', 'intake'])
+  for (const mode of ['held', 'accepted', 'lostRepair', 'profile', 'badCopy']) {
+    test(route + ' calculator copy lifetime on ' + mode, async t => {
+      const { list, request, starts, close, hold, resolvedRoots } = await setup(t, mode);
+      const selection = (await list())[1]?.selection;
+      const response = await request('conversations/' + route, { selection, idempotencyKey: 'one', ...(route === 'repairs' ? { bugInput } : { version: 1, mode: 'repair', text: positive }) });
+      if (mode === 'badCopy') {
+        if (route === 'repairs') assert.equal(response.status, 409);
+        else assert.match(await response.text(), /"state":"manual"/);
+        const copy = resolvedRoots.find(dir => dir.includes('studio-C01-'));
+        assert.ok(copy);
+        assert.equal(existsSync(copy), false);
+        assert.equal(starts.length, 0);
+        return;
+      }
+      assert.equal(response.status, 202);
+      const { result } = (await response.json()) as { result: { activityId: string } };
+      if (mode !== 'held') {
+        const events = await (await request('activity/' + result.activityId)).text();
+        assert.match(events, mode === 'profile' ? /PROFILE_MISMATCH/ : mode === 'accepted' ? /completed/ : /status_unknown/);
+      }
+      assert.equal(starts.length, 1);
+      const dir = starts[0]?.root;
+      assert.ok(dir);
+      await close();
+      if (mode === 'profile') assert.equal(existsSync(dir), false);
+      else assert.equal(readFileSync(join(dir, 'calculator.py'), 'utf8'), buggy);
+      hold.resolve(undefined);
+    });
+  }
+for (const independent of ['questions', 'intake'])
+  test('lost selected session allows independent ' + independent, async t => {
+    const { list, request, starts, events } = await setup(t, 'lost');
+    const selection = (await list())[0]?.selection;
+    const ask = (question: string) => request('conversations/questions', { question });
+    const { result } = (await (await request('conversations/questions', { selection, question: 'Why now?', idempotencyKey: 'pending' })).json()) as { result: { activityId: string } };
+    assert.match(await (await request('activity/' + result.activityId)).text(), /failed/);
+    assert.equal((await ask('Why  now?')).status, 409);
+    assert.equal((await request('conversations/questions', { question: 'Changed?', idempotencyKey: 'pending' })).status, 409);
+    assert.equal((await request('conversations/intake', { selection, version: 1, mode: 'auto', text: 'Why now?', idempotencyKey: 'fresh' })).status, 409);
+    await events(
+      independent === 'questions' ? await ask('What is the default?') : await request('conversations/intake', { selection, version: 1, mode: 'auto', text: positive, idempotencyKey: 'new' }),
+    );
+    assert.equal(starts.length, independent === 'questions' ? 3 : 2);
+    assert.equal((await ask('Why now?')).status, 409);
+  });

@@ -118,10 +118,10 @@ export function createIntake(
       .update(JSON.stringify([mode, selection, text]))
       .digest('hex');
     if (draft?.hashes[version - 1]) return hash === draft.hashes[version - 1] ? reply(draft) : refuse(409);
-    if (!draft && ((pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) || (mode === 'auto' && pendingQuestion(activity, scope))))
+    if (!draft && ((pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) || (mode === 'auto' && pendingQuestion(activity, scope, text, key))))
       return sendJson(res, 409, { ok: false, error: { code: 'INTAKE_BUSY', message: 'Check the current task before starting another.' } });
     if (pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) return refuseRetry(res);
-    if (mode === 'auto' && pendingQuestion(activity, scope)) return sendJson(res, 409, { ok: false, error: { code: 'ADMISSION_UNKNOWN', message: 'Check the current question.' } });
+    if (mode === 'auto' && pendingQuestion(activity, scope, text, key)) return sendJson(res, 409, { ok: false, error: { code: 'ADMISSION_UNKNOWN', message: 'Check the current question.' } });
     if (!draft) {
       if (version !== 1) return refuse(409);
       if (cancelled.has(identity)) return refuse(409);
@@ -161,10 +161,10 @@ export function createIntake(
       if (decision === 'question') {
         if (!questionUrl() || uncertain(input)) return manual();
         const current = await targets.resolve(req, selection).catch(() => undefined);
-        if (pendingQuestion(activity, scope) || !current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
+        if (pendingQuestion(activity, scope, text, key) || !current?.target.questionId || !eligible() || !activity.bindIntake(d.activityId, 'questions')) return manual();
         activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Ask codebase for ' + d.target });
         d.state = 'started';
-        d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch);
+        d.sessionId = startIntakeQuestion({ activity, operatorToken: token, getUc02TargetUrl: questionUrl }, scope, d.activityId, current.target.questionId, input, current.fetch, key);
         return reply(d);
       }
       if (decision !== 'repair' && decision !== 'draft') return manual();
@@ -230,13 +230,13 @@ export function createIntake(
       d.activityId,
       body,
       remember,
+      selected.discard,
     ).then(
-      async refused => {
+      refused => {
         if (refused) {
           pendingRepairs.delete(scope);
           d.state = 'manual';
           d.reconcile = undefined;
-          await selected.discard();
         } else if (!d.experimentId) d.state = 'unknown';
       },
       () => {

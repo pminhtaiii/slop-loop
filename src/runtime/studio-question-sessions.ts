@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 export interface Tracked {
   readonly ownerScope: string;
@@ -11,6 +12,8 @@ export interface Tracked {
   expired: boolean;
   active?: boolean;
   unknown?: boolean;
+  questionDigest?: string;
+  admissionKey?: string;
   studioId?: string;
   receiptVersion?: number;
   activityId?: string;
@@ -32,6 +35,13 @@ export function remember(m: Map<string, Tracked>, entry: Tracked, key: string): 
   m.set(key, entry);
 }
 
-export function pendingQuestion(activity: WorkspaceActivityRegistry, scope: string): boolean {
-  return [...trackerFor(activity).values()].some(t => t.ownerScope === scope && t.selectedFetch && t.unknown && !t.expired);
+export function questionDigest(text: string): string {
+  return createHash('sha256').update(text.normalize('NFKC').trim().replace(/\s+/gu, ' ')).digest('hex');
+}
+
+export function pendingQuestion(activity: WorkspaceActivityRegistry, scope: string, text: string, key?: string): boolean {
+  const digest = questionDigest(text);
+  return [...trackerFor(activity).values()].some(
+    t => t.ownerScope === scope && t.selectedFetch && t.unknown && !t.expired && (t.questionDigest === digest || (key !== undefined && t.admissionKey === key)),
+  );
 }

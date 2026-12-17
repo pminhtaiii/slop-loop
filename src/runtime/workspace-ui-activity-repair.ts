@@ -236,10 +236,16 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 }
 
 /** Dispatch exactly once after intake reservation. Lost owner receipts are ambiguous. */
-export async function startIntakeRepair(ctx: ConversationRepairContext, aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void): Promise<true | undefined> {
+export async function startIntakeRepair(
+  ctx: ConversationRepairContext,
+  aid: string,
+  body: NonNullable<ReturnType<typeof parseStart>>,
+  remember: (id: string) => void,
+  discard: () => Promise<void>,
+): Promise<true | undefined> {
   const origin = originOf(ctx);
   if (!origin) return;
-  return makeOps(ctx, origin).start(aid, body, remember);
+  return makeOps(ctx, origin).start(aid, body, remember, discard);
 }
 
 export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {

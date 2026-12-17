@@ -72,7 +72,7 @@ export function refusedStart(status: number, body: unknown): boolean {
   const error = body['error'];
   if (isObj(error) && (!only(error, ['code', 'message']) || ('message' in error && typeof error['message'] !== 'string'))) return false;
   const code = isObj(error) ? error['code'] : error;
-  return (status === 409 && code === 'EXPERIMENT_ACTIVE') || (status === 503 && code === 'PROFILE_MISMATCH');
+  return (status === 409 && (code === 'EXPERIMENT_ACTIVE' || code === 'CONFLICTING_REPLAY')) || (status === 503 && code === 'PROFILE_MISMATCH');
 }
 
 // Owners can return a raw snapshot or a success envelope. Never unwrap a refusal as success.
