@@ -157,3 +157,12 @@ export function parseAnswer(b: Obj): { questionId: string; questionDigest: strin
     ? { questionId: qid, questionDigest: qd, expectedVersion: ev, answers: (raw as string[]).map(s => s.trim()), idempotencyKey: key }
     : undefined;
 }
+
+export function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }) {
+  if (!up.ok) return { c: up.c, m: up.m };
+  const fb = `HTTP_${up.status}`,
+    e = isObj(up.body) ? up.body['error'] : undefined,
+    c = codeOf(isObj(e) ? e['code'] : e, fb),
+    raw = isObj(e) && typeof e['message'] === 'string' ? e['message'] : typeof e === 'string' ? e : c;
+  return { c, m: sanitizeActivityText(raw, 240) };
+}

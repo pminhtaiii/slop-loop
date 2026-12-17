@@ -2,6 +2,7 @@
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  upErr,
   sendJson,
   sendErr,
   okRes,
@@ -21,7 +22,7 @@ import {
   parseAnswer,
   idOf,
 } from './workspace-ui-repair-request.ts';
-import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
@@ -50,21 +51,7 @@ export interface ConversationRepairContext {
 type Obj = Record<string, unknown>;
 function originOf(c: ConversationRepairContext) {
   const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
-  if (!raw) return undefined;
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return undefined;
-  }
-}
-
-function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }) {
-  if (!up.ok) return { c: up.c, m: up.m };
-  const fb = `HTTP_${up.status}`,
-    e = isObj(up.body) ? up.body['error'] : undefined,
-    c = codeOf(isObj(e) ? e['code'] : e, fb),
-    raw = isObj(e) && typeof e['message'] === 'string' ? e['message'] : typeof e === 'string' ? e : c;
-  return { c, m: sanitizeActivityText(raw, 240) };
+  return raw ? URL.parse(raw)?.origin : undefined;
 }
 
 function makeOps(ctx: ConversationRepairContext, o: string) {
@@ -289,13 +276,15 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       return true;
     }
     if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner, acceptVersion }, origin);
-    targets?.pendingRepairs.add(callerScope);
+    const pending: { id?: string } = {};
+    targets?.pendingRepairs.set(callerScope, pending);
     okRes(res, { activityId: a.id });
     void ops.start(
       a.id,
       a.v,
       (id, provisional) => {
-        if (!provisional) targets?.pendingRepairs.delete(callerScope);
+        pending.id = id;
+        if (!provisional && targets?.pendingRepairs.get(callerScope) === pending) targets.pendingRepairs.delete(callerScope);
         targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
       },
       async () => {
@@ -318,6 +307,10 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       const exp = expOf(up.body);
       if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+      // Only an authoritative terminal read of this admission can release a lost start.
+      if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
+        targets.pendingRepairs.delete(callerScope);
+      }
     }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {

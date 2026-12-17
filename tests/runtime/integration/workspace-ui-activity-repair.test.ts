@@ -136,6 +136,7 @@ test('POST /api/conversations/repairs validates input and checks capacity before
 
 for (const selected of [false, true])
   test('configured repair deadline retains the admitted ID for read-only reload, selected=' + selected, { timeout: 15000 }, async t => {
+    let terminal = false;
     let starts = 0;
     const upstream = createServer(async (req, res) => {
       if (req.method === 'POST') {
@@ -147,7 +148,7 @@ for (const selected of [false, true])
       }
       if (req.url === '/api/catalog') return sendJson(res, 200, { ok: true, result: { profileId: 'python', repositoryIds: ['calc'], checkSetIds: ['unit'] } });
       assert.equal(req.url, '/api/experiments/exp-slow');
-      sendJson(res, 200, { ok: true, result: { id: 'exp-slow', status: 'running', version: 1 } });
+      sendJson(res, 200, { ok: true, result: { id: 'exp-slow', status: terminal ? 'incomplete' : 'running', version: terminal ? 2 : 1 } });
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
     const addr = upstream.address();
@@ -191,6 +192,13 @@ for (const selected of [false, true])
     const reload = await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers });
     assert.equal(reload.status, 200);
     assert.equal(starts, 1);
+    if (selected) {
+      const retry = () => fetch(ui.url + '/api/conversations/repairs', { method: 'POST', headers, body: JSON.stringify({ ...body, idempotencyKey: 'next-repair' }) });
+      assert.equal((await retry()).status, 409);
+      terminal = true;
+      assert.equal((await fetch(ui.url + '/api/conversations/repairs/exp-slow', { headers })).status, 200);
+      assert.equal((await retry()).status, 202);
+    }
   });
 
 test('POST /api/conversations/repairs streams incremental SSE before held upstream, reads owner once, scrubs secrets, and enforces caller isolation', async t => {
