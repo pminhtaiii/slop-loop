@@ -6,8 +6,8 @@ import { studioScope } from './workspace-ui-proxy.ts';
 import { requestTargets } from './studio-targets.ts';
 import { createExtractor, type IntakeProvider } from './studio-intake-provider.ts';
 import { permitted, extractFacts, roles, type Facts } from './studio-extraction.ts';
-import { idOf, only, parseStart, readBody } from './workspace-ui-repair-request.ts';
-import { sendJson, startIntakeRepair } from './workspace-ui-activity-repair.ts';
+import { sendJson, idOf, only, parseStart, readBody } from './workspace-ui-repair-request.ts';
+import { startIntakeRepair } from './workspace-ui-activity-repair.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 
 import { createClassifier, explicitRepair, uncertain } from './studio-routing.ts';
@@ -225,7 +225,12 @@ export function createIntake(
         const id = idOf(await lookup(owner, body.idempotencyKey).catch(() => undefined));
         if (id && d.state === 'unknown') remember(id);
       };
-    void startIntakeRepair({ activity, executionTimeoutMs, operatorToken: token, getTargetUrl: () => url, isMissingRepairHost: () => false, fetch: owner }, d.activityId, body, remember).then(
+    void startIntakeRepair(
+      { activity, acceptVersion: targets.acceptVersion.bind(targets, scope), executionTimeoutMs, operatorToken: token, getTargetUrl: () => url, isMissingRepairHost: () => false, fetch: owner },
+      d.activityId,
+      body,
+      remember,
+    ).then(
       async refused => {
         if (refused) {
           pendingRepairs.delete(scope);

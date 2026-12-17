@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import { sanitizeActivityText } from './workspace-ui-activity.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { text } from 'node:stream/consumers';
@@ -22,6 +23,25 @@ export function executeRepair(url: URL, headers: Record<string, string>, body: s
 
 const MAX_BODY = 64 * 1024;
 type Obj = Record<string, unknown>;
+const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
+export const codeOf = (v: unknown, fb = 'UPSTREAM_ERROR'): string => (typeof v === 'string' && CODE_RE.test(v) ? v : fb);
+export const sendJson = (res: ServerResponse, s: number, body: unknown): void => {
+  if (res.writableEnded || res.destroyed) return;
+  const raw = JSON.stringify(body);
+  res.writeHead(s, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(raw, 'utf8'),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(raw);
+};
+
+export const okRes = (res: ServerResponse, result: unknown): void => sendJson(res, 202, { ok: true, result });
+export const sendErr = (res: ServerResponse, s: number, c: string, m: string, aid?: string): void =>
+  sendJson(res, s, { ok: false, error: { code: codeOf(c, 'REQUEST_FAILED'), message: sanitizeActivityText(m, 240), ...(aid ? { activityId: aid } : {}) } });
+
 export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v) as object | null);
 
 export async function readBody(req: IncomingMessage): Promise<Obj | [number, string, string]> {

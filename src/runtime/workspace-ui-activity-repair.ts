@@ -1,12 +1,30 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { refusedStart, expOf, unwrap, executeRepair, isObj, readBody, parseStart, only, txt, intOf, parseDecision, parseContinue, parseAnswer, idOf } from './workspace-ui-repair-request.ts';
+import {
+  sendJson,
+  sendErr,
+  okRes,
+  codeOf,
+  refusedStart,
+  expOf,
+  unwrap,
+  executeRepair,
+  isObj,
+  readBody,
+  parseStart,
+  only,
+  txt,
+  intOf,
+  parseDecision,
+  parseContinue,
+  parseAnswer,
+  idOf,
+} from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
-const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 const STAGES: Readonly<Record<string, string>> = {
   investigation_completed: 'investigate',
   plan_proposed: 'proposed_plan',
@@ -20,6 +38,7 @@ const STAGES: Readonly<Record<string, string>> = {
 
 export interface ConversationRepairContext {
   readonly activity: WorkspaceActivityRegistry;
+  readonly acceptVersion?: ((id: string, version: number | undefined) => boolean) | undefined;
   readonly getTargetUrl: () => string | undefined;
   readonly isMissingRepairHost: () => boolean;
   readonly operatorToken: string;
@@ -29,24 +48,6 @@ export interface ConversationRepairContext {
 }
 
 type Obj = Record<string, unknown>;
-const codeOf = (v: unknown, fb = 'UPSTREAM_ERROR') => (typeof v === 'string' && CODE_RE.test(v) ? v : fb);
-export const sendJson = (res: ServerResponse, s: number, body: unknown): void => {
-  if (res.writableEnded || res.destroyed) return;
-  const raw = JSON.stringify(body);
-  res.writeHead(s, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(raw, 'utf8'),
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  });
-  res.end(raw);
-};
-
-const okRes = (res: ServerResponse, result: unknown) => sendJson(res, 202, { ok: true, result });
-const sendErr = (res: ServerResponse, s: number, c: string, m: string, aid?: string) =>
-  sendJson(res, s, { ok: false, error: { code: codeOf(c, 'REQUEST_FAILED'), message: sanitizeActivityText(m, 240), ...(aid ? { activityId: aid } : {}) } });
-
 function originOf(c: ConversationRepairContext) {
   const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
   if (!raw) return undefined;
@@ -143,6 +144,10 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 
   async function projectResult(aid: string, init: Obj, fcInit = false) {
     const tr = { idx: 0, fc: fcInit, diff: false };
+    const id = String(init['id']);
+    const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
+    const version = intOf(init['version'], 0);
+    if (ctx.acceptVersion && !ctx.acceptVersion(id, version)) return stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
@@ -150,6 +155,8 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       if (b === undefined) return;
       const next = expOf(b);
       if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
+      const nextVersion = intOf(next['version'], 0);
+      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion))) return stale();
       cur = next;
       project(aid, cur, tr);
     }
@@ -242,7 +249,8 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
   const targets = requestTargets(req);
   const owner = targets?.owner(callerScope, route.params['id'] ?? '');
   if (targets && route.name !== 'repairStartAsync' && !owner) return (sendErr(res, 409, 'OWNER_UNAVAILABLE', 'No unique repair owner. Reconcile with the operator.'), true);
-  let ops = makeOps(owner ? { ...ctx, fetch: owner } : ctx, origin);
+  const acceptVersion = targets?.acceptVersion.bind(targets, callerScope);
+  let ops = makeOps({ ...ctx, fetch: owner ?? ctx.fetch, acceptVersion }, origin);
   let selected: Awaited<ReturnType<NonNullable<typeof targets>['resolve']>>;
 
   if (route.name === 'repairStartAsync') {
@@ -272,7 +280,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       sendErr(res, 409, code, 'Repair was not dispatched.', a.id);
       return true;
     }
-    if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner }, origin);
+    if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner, acceptVersion }, origin);
     targets?.pendingRepairs.add(callerScope);
     okRes(res, { activityId: a.id });
     void ops.start(
@@ -298,7 +306,10 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
 
   if (route.name === 'repairStateRefresh' || route.name === 'repairApprovalRead') {
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
-    if (up.ok && up.status < 400 && route.name === 'repairStateRefresh' && expOf(up.body)?.['id'] !== rawId) return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Wrong experiment.'), true);
+    if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
+      const exp = expOf(up.body);
+      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0)))) return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+    }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {
       const e = upErr(up);

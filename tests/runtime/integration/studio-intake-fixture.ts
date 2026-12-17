@@ -32,6 +32,7 @@ async function startFixture(auto?: IntakeProvider) {
     lose: false,
     refused: false,
     ownerStatus: 200,
+    readExperiment: undefined as Record<string, unknown> | undefined,
     recovered: '',
     failed: false,
     allowed: true,
@@ -110,6 +111,7 @@ async function startFixture(auto?: IntakeProvider) {
       }
       return result(state());
     }
+    if (init?.method === 'GET' && options.readExperiment) return Response.json(options.readExperiment);
     return Response.json(options.experiment, { status: options.ownerStatus });
   };
   const ui = await startWorkspaceUiServer({

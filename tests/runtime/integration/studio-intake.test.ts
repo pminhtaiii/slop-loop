@@ -126,6 +126,25 @@ test('a closed intake connection cancels held extraction without a second POST',
 });
 
 for (const path of ['intake', 'structured']) {
+  test(path + ' ignores older owner completion and accepts a fresh read', async t => {
+    const { ui, send, request, options, starts, draft } = await fixture();
+    t.after(() => ui.close());
+    options.experiment = { id: 'exp1', version: 4, status: 'running', milestones: [{ kind: 'verification_completed', outcome: 'failure' }] };
+    options.readExperiment = { id: 'exp1', version: 3, status: 'completed', milestones: [] };
+    const response = path === 'intake' ? await send() : await request('conversations/repairs', { selection: draft.selection, bugInput: facts, idempotencyKey: 'first' });
+    const result = await receipt(response);
+    const events = await (await request('activity/' + result.activityId)).text();
+    assert.doesNotMatch(events, /"kind":"completed"/);
+    assert.match(events, /status_unknown/);
+    const reload = () => request('conversations/repairs/exp1');
+    assert.equal((await reload()).status, 502);
+    options.readExperiment = { id: 'exp1', status: 'completed' };
+    assert.equal((await reload()).status, 502);
+    options.readExperiment = { id: 'exp1', version: 5, status: 'failed' };
+    assert.equal((await reload()).status, 200);
+    assert.equal(starts.length, 1);
+  });
+
   for (const [status, invalid] of [
     [200, { ok: false, result: { id: 'other', status: 'completed' } }],
     [200, { id: 'other', status: 'invalid' }],
