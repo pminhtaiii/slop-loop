@@ -147,7 +147,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    if (ctx.acceptVersion && !ctx.acceptVersion(id, version)) return stale();
+    if (ctx.acceptVersion && !ctx.acceptVersion(id, version)) return void stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
@@ -156,7 +156,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const next = expOf(b);
       if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
       const nextVersion = intOf(next['version'], 0);
-      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion))) return stale();
+      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion))) return void stale();
       cur = next;
       project(aid, cur, tr);
     }
